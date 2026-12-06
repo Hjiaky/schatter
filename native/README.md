@@ -56,8 +56,9 @@ On Windows the screen's sound is what the output device plays (WASAPI's
 loopback). On Linux, sharing the screen's sound needs PipeWire with `pactl`,
 `pw-link`, `pw-dump` and `parec` (`pipewire-pulse`, `pulseaudio-utils`);
 without them the screen is shared without sound. What is shown (the whole
-screen, a monitor, a window), the pointer and the sound are chosen with a
-right click on the Share button of the voice panel. Under Wayland the screen
+screen, a monitor, a window), whether it is text or a game, the pointer and
+the sound are chosen with a right click on the Share button of the voice
+panel, also while the screen is shared: the share follows. Under Wayland the screen
 is chosen in the desktop's own dialog (the portal).
 
 Packages: `native.yml` makes an AppImage

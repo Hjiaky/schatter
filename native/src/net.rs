@@ -24,7 +24,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use schatter_audio::{Backend, Devices, Mixer, Status, VoiceEncoder};
@@ -161,7 +161,7 @@ pub enum Cmd {
         held: bool,
     },
     Share(bool),
-    /// How a share is made, from the next one on.
+    /// How the screen is shared: a share that runs follows.
     ShareOptions(ShareOptions),
     Watch {
         user: String,
@@ -850,10 +850,50 @@ struct Share {
     /// The most its pictures may take, and how many a second were asked.
     ceiling: u32,
     fps: u32,
+    /// The widest and highest it sends, where its thread reads that.
+    size: Arc<AtomicU64>,
+    /// Set while no call takes its pictures: it looks at nothing then.
+    paused: Arc<AtomicBool>,
+    /// What it looks at, and how: what a share has to be made again for.
+    options: ShareOptions,
     /// The screen's sound, while it is shared with it.
     #[cfg(any(target_os = "linux", windows))]
     sound: Option<crate::share_sound::ShareSound>,
 }
+
+impl Share {
+    /// Whether it can go on as a share with `options`: the same thing
+    /// looked at, the same pointer and sound. The rest it is told.
+    fn fits(&self, options: &ShareOptions) -> bool {
+        (
+            &self.options.target,
+            self.options.pointer,
+            self.options.sound,
+        ) == (&options.target, options.pointer, options.sound)
+    }
+
+    /// Goes on with `options`, from a whole picture.
+    fn tune(&mut self, options: &ShareOptions, rate: Rate, ceiling: u32) {
+        self.rate = rate;
+        self.ceiling = ceiling;
+        self.fps = options.fps.clamp(1, 60);
+        self.size.store(pack_size(options.max), Ordering::Relaxed);
+        self.steer.set(self.rate.tick(Instant::now()));
+        self.options = options.clone();
+    }
+}
+
+fn pack_size((w, h): (u32, u32)) -> u64 {
+    u64::from(w) << 32 | u64::from(h)
+}
+
+fn unpack_size(size: u64) -> (u32, u32) {
+    ((size >> 32) as u32, size as u32)
+}
+
+/// How long a share whose call broke waits for the next call before it
+/// lets go of the screen.
+const PARK_FOR: Duration = Duration::from_secs(45);
 
 impl Drop for Share {
     fn drop(&mut self) {
@@ -964,6 +1004,10 @@ struct Worker {
     /// When to join voice again after it broke, and how often that was
     /// tried in a row.
     rejoin_at: Option<tokio::time::Instant>,
+    /// A share whose call ended while it was still wanted, kept for the
+    /// call that follows, and until when: a call made again goes on with
+    /// what was shared, and under Wayland nobody is asked a second time.
+    parked: Option<(Share, tokio::time::Instant)>,
     voice_tries: u32,
     unread: u32,
     mixer: Mixer,
@@ -1106,6 +1150,7 @@ impl Worker {
             want_share: false,
             share_stopping: false,
             rejoin_at: None,
+            parked: None,
             voice_tries: 0,
             unread: 0,
             mixer: Mixer::new(),
@@ -1297,6 +1342,10 @@ impl Worker {
                     for server in due {
                         self.connect(&server);
                     }
+                }
+                _ = until(self.parked.as_ref().map(|p| p.1)) => {
+                    self.parked = None;
+                    self.trace(|| "share let go".into());
                 }
                 _ = until(self.rejoin_at) => {
                     self.rejoin_at = None;
@@ -2013,6 +2062,9 @@ impl Worker {
             }
             Cmd::Share(on) => {
                 self.want_share = on;
+                if !on {
+                    self.parked = None;
+                }
                 // Before the call is up there is nothing to ask of it yet;
                 // it is asked when it is (see `Connected`).
                 if let Some(call) = &mut self.call
@@ -2045,7 +2097,7 @@ impl Worker {
                     self.voice_status();
                 }
             }
-            Cmd::ShareOptions(options) => self.share_options = options,
+            Cmd::ShareOptions(options) => self.share_with(options),
             Cmd::SetScreenVolume { user, volume } => {
                 let volume = if volume.is_finite() {
                     volume.clamp(0.0, 2.0)
@@ -3339,6 +3391,7 @@ impl Worker {
     fn forget_voice(&mut self) {
         self.want_voice = None;
         self.want_share = false;
+        self.parked = None;
         self.rejoin_at = None;
         self.voice_tries = 0;
     }
@@ -3353,6 +3406,100 @@ impl Worker {
 
     /// Ends the call, if there is one, and tells the server. What is
     /// wanted (`want_voice`) is the caller's to decide.
+    /// Starts sending the screen into the call, whose slots for it are
+    /// there: with the share kept from the call before, if it still fits
+    /// what is asked, or with a new one.
+    fn begin_share(&mut self) {
+        let Some(call) = &mut self.call else { return };
+        let mbit = self
+            .conns
+            .get(&call.server)
+            .map_or(1, |c| c.limits.screen_mbit.max(1));
+        let options = self.share_options.clone();
+        let ceiling = options.bitrate(mbit);
+        let rate = Rate::new(
+            Instant::now(),
+            ceiling,
+            options.fps,
+            options.motion,
+            options.sound,
+            call.estimate,
+        );
+        // The core looks for room for all of it; until it has found some
+        // the share sends what the estimate allows.
+        call.call.want_bitrate(rate.wanted());
+        let kept = self.parked.take().map(|(share, _)| share);
+        call.share = Some(match kept.filter(|share| share.fits(&options)) {
+            Some(mut share) => {
+                share.tune(&options, rate, ceiling);
+                share.keyframe.store(true, Ordering::Relaxed);
+                share.paused.store(false, Ordering::Relaxed);
+                if self.trace {
+                    println!("TRACE share kept");
+                }
+                share
+            }
+            None => share_on_a_thread(
+                self.side_tx.clone(),
+                rate,
+                ceiling,
+                options,
+                self.stage.clone(),
+            ),
+        });
+    }
+
+    /// Takes how the screen is to be shared. A share that runs follows:
+    /// its size, pictures a second, bit rate and kind at once; what it
+    /// looks at and its pointer with a new look at the screen, in the
+    /// slots it has; its sound by being asked of the server again.
+    fn share_with(&mut self, options: ShareOptions) {
+        if self.share_options == options {
+            return;
+        }
+        self.share_options = options.clone();
+        if self.parked.as_ref().is_some_and(|(s, _)| !s.fits(&options)) {
+            self.parked = None;
+        }
+        let Some(call) = &mut self.call else { return };
+        let Some(share) = &mut call.share else { return };
+        if share.options.sound != options.sound {
+            // The slots are the server's: taken back and asked for again,
+            // in that order. The end that comes between is this side's.
+            self.share_stopping = true;
+            call.share = None;
+            call.call.want_bitrate(0);
+            let (server, audio) = (call.server.clone(), options.sound);
+            self.send_to(&server, |handle| async move {
+                if handle.request(Request::ScreenStop).await.is_ok() {
+                    let _ = handle.request(Request::ScreenStart { audio }).await;
+                }
+            });
+            self.trace(|| "share asked again".into());
+        } else if !share.fits(&options) {
+            call.share = None;
+            self.begin_share();
+            self.trace(|| "share looks elsewhere".into());
+        } else {
+            let mbit = self
+                .conns
+                .get(&call.server)
+                .map_or(1, |c| c.limits.screen_mbit.max(1));
+            let ceiling = options.bitrate(mbit);
+            let rate = Rate::new(
+                Instant::now(),
+                ceiling,
+                options.fps,
+                options.motion,
+                options.sound,
+                call.estimate,
+            );
+            call.call.want_bitrate(rate.wanted());
+            share.tune(&options, rate, ceiling);
+            self.trace(|| "share tuned".into());
+        }
+    }
+
     async fn end_call(&mut self) {
         self.share_stopping = false;
         if let Some(mut call) = self.call.take() {
@@ -3365,7 +3512,14 @@ impl Worker {
             self.mixer.clear();
             self.speaking.store(false, Ordering::Relaxed);
             self.stage.remove(OWN_SCREEN);
-            call.share = None;
+            // A share still wanted waits for the call that follows.
+            self.parked = None;
+            if let Some(share) = call.share.take()
+                && self.want_share
+            {
+                share.paused.store(true, Ordering::Relaxed);
+                self.parked = Some((share, tokio::time::Instant::now() + PARK_FOR));
+            }
             // Closing a sound card can take its time, and a driver that
             // hangs must not hang the connection with it.
             if let Some(devices) = call.devices.take() {
@@ -3531,30 +3685,7 @@ impl Worker {
             // that is being captured is not captured a second time.
             Some(VoiceEvent::ScreenReady { .. }) if call.share.is_some() => {}
             Some(VoiceEvent::ScreenReady { .. }) => {
-                let mbit = self
-                    .conns
-                    .get(&call.server)
-                    .map_or(1, |c| c.limits.screen_mbit.max(1));
-                let options = self.share_options.clone();
-                let ceiling = options.bitrate(mbit);
-                let rate = Rate::new(
-                    Instant::now(),
-                    ceiling,
-                    options.fps,
-                    options.motion,
-                    options.sound,
-                    call.estimate,
-                );
-                // The core looks for room for all of it; until it has
-                // found some the share sends what the estimate allows.
-                call.call.want_bitrate(rate.wanted());
-                call.share = Some(share_on_a_thread(
-                    self.side_tx.clone(),
-                    rate,
-                    ceiling,
-                    options,
-                    self.stage.clone(),
-                ));
+                self.begin_share();
                 self.pictures_sent = 0;
                 self.trace(|| "sharing on".into());
                 self.voice_status();
@@ -3703,6 +3834,17 @@ impl Worker {
             Side::EphFailed(server, id, why) => {
                 self.eph_out.remove(&(server.clone(), id.clone()));
                 self.tell(Update::EphFailed { server, id, why });
+                return;
+            }
+            // A share that waits for a call and cannot go on: nobody is
+            // shown it now, and the next call looks at the screen afresh.
+            Side::ShareFailed(of, _)
+                if self
+                    .parked
+                    .as_ref()
+                    .is_some_and(|(s, _)| Arc::ptr_eq(&s.stop, &of)) =>
+            {
+                self.parked = None;
                 return;
             }
             _ => {}
@@ -4038,6 +4180,10 @@ impl Screen {
     }
 }
 
+/// How many shares were begun: a test counts them.
+#[cfg(test)]
+static SHARES: AtomicUsize = AtomicUsize::new(0);
+
 /// A thread that looks at the screen as often as its [`Steer`] says and
 /// hands over each look as an encoded picture, until its [`Share`] is
 /// dropped. Once a second it says what it did ([`Side::ShareSent`]).
@@ -4048,10 +4194,14 @@ fn share_on_a_thread(
     options: ShareOptions,
     stage: Stage,
 ) -> Share {
+    #[cfg(test)]
+    SHARES.fetch_add(1, Ordering::SeqCst);
     let stop = Arc::new(AtomicBool::new(false));
     // The first picture has to be a whole one.
     let keyframe = Arc::new(AtomicBool::new(true));
     let steer = Arc::new(Steer::new(rate.tick(Instant::now())));
+    let size = Arc::new(AtomicU64::new(pack_size(options.max)));
+    let paused = Arc::new(AtomicBool::new(false));
     #[allow(unused_mut)]
     let mut share = Share {
         stop: stop.clone(),
@@ -4060,6 +4210,9 @@ fn share_on_a_thread(
         steer: steer.clone(),
         ceiling,
         fps: options.fps.clamp(1, 60),
+        size: size.clone(),
+        paused: paused.clone(),
+        options: options.clone(),
         #[cfg(any(target_os = "linux", windows))]
         sound: None,
     };
@@ -4124,13 +4277,20 @@ fn share_on_a_thread(
             let mut second = Instant::now();
             let mut sent = Sent::default();
             while !stop.load(Ordering::Relaxed) {
+                if paused.load(Ordering::Relaxed) {
+                    // No call takes pictures: nothing is looked at.
+                    std::thread::sleep(Duration::from_millis(100));
+                    due = Instant::now();
+                    previewed = None;
+                    continue;
+                }
                 let plan = steer.plan();
                 let looked = Instant::now();
                 let picture = match screen.grab() {
                     Ok(picture) => {
                         // Held: two thirds of the width and height it
                         // would be sent at, whatever the screen's size.
-                        let (mut w, mut h) = options.max;
+                        let (mut w, mut h) = unpack_size(size.load(Ordering::Relaxed));
                         if plan.held {
                             let (by, of) = crate::rate::FLOOR_SCALE;
                             w = w.min(picture.width).saturating_mul(by) / of;
@@ -5050,6 +5210,104 @@ mod fix_08 {
                 _ => return false,
             }
         }
+    }
+
+    /// A share that runs takes a new size without being begun again, and
+    /// goes on in the call that follows a call made again; what it looks
+    /// at differently, it looks at afresh.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs a screen: e2e.sh runs it"]
+    async fn a_share_follows_its_settings_and_outlives_its_call() {
+        use schatter_core::wire::ChannelKind;
+        let dir = scratch("share-kept");
+        let (a, claim) = server(&dir.join("a")).await;
+        let (cmds, mut updates) = thread(&dir.join("me"));
+        let key = format!("http://{a}");
+        cmds.send(Cmd::Connect {
+            address: key.clone(),
+            invite: None,
+            claim,
+        })
+        .unwrap();
+        let ready = online(&mut updates, Duration::from_secs(20)).await;
+        let voice = ready
+            .channels
+            .iter()
+            .find(|c| c.kind == ChannelKind::Voice)
+            .unwrap()
+            .id
+            .clone();
+        cmds.send(Cmd::JoinVoice {
+            server: key.clone(),
+            channel: voice,
+        })
+        .unwrap();
+        assert!(connected(&mut updates, &key).await, "no call");
+        // Pictures no wider than `width`, within 20 s.
+        async fn shared(updates: &mut mpsc::Receiver<Update>, width: u32) -> Option<ShareStats> {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+            loop {
+                match tokio::time::timeout_at(deadline, updates.recv()).await {
+                    Ok(Some(Update::Share(Some(stats))))
+                        if stats.width <= width && stats.mbit > 0.0 =>
+                    {
+                        return Some(stats);
+                    }
+                    Ok(Some(_)) => {}
+                    _ => return None,
+                }
+            }
+        }
+        let options = |width, pointer| ShareOptions {
+            max: (width, width),
+            fps: 15,
+            pointer,
+            ..ShareOptions::default()
+        };
+        let before = SHARES.load(Ordering::SeqCst);
+        cmds.send(Cmd::ShareOptions(options(800, true))).unwrap();
+        cmds.send(Cmd::Share(true)).unwrap();
+        let first = shared(&mut updates, 800).await.expect("no share");
+        assert!(first.width > 400, "{first:?}");
+        assert_eq!(SHARES.load(Ordering::SeqCst), before + 1);
+        // A smaller size: the same share sends it.
+        cmds.send(Cmd::ShareOptions(options(400, true))).unwrap();
+        let smaller = shared(&mut updates, 400).await.expect("not tuned");
+        assert_eq!(SHARES.load(Ordering::SeqCst), before + 1, "{smaller:?}");
+        // The call is made again (the devices were chosen anew): the
+        // share goes on in the next one.
+        cmds.send(Cmd::Devices {
+            input: String::new(),
+            output: String::new(),
+        })
+        .unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            match tokio::time::timeout_at(deadline, updates.recv()).await {
+                Ok(Some(Update::Voice(status))) if !status.connected => break,
+                Ok(Some(_)) => {}
+                _ => panic!("the call was not made again"),
+            }
+        }
+        assert!(connected(&mut updates, &key).await, "no second call");
+        // What was still waiting from the first call is past by now.
+        while updates.try_recv().is_ok() {}
+        shared(&mut updates, 400)
+            .await
+            .expect("no share in the second call");
+        assert_eq!(SHARES.load(Ordering::SeqCst), before + 1);
+        // Without the pointer: looked at afresh, in the slots it has.
+        cmds.send(Cmd::ShareOptions(options(400, false))).unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while SHARES.load(Ordering::SeqCst) == before + 1 {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "not looked at afresh"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        shared(&mut updates, 400).await.expect("no share after it");
+        cmds.send(Cmd::Share(false)).unwrap();
     }
 
     /// What a call and a table ask of a server that stops reading holds

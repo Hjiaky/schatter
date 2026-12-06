@@ -1075,6 +1075,23 @@ impl Client {
         if let Err(e) = self.store.save_prefs(&self.prefs) {
             self.notice = Some((cut(&e, 300), Instant::now()));
         }
+        self.share_follows();
+    }
+
+    /// A share that runs takes what was just chosen for it: its size,
+    /// pictures a second, kind, pointer, sound and what it shows.
+    pub(crate) fn share_follows(&mut self) {
+        if !(self.voice.sharing && self.want_share) {
+            return;
+        }
+        // What is gone is not shared, nor anything in its place: the
+        // share goes on with what it has.
+        let Some(target) = self.share_target() else {
+            return;
+        };
+        let mut options = self.share_options();
+        options.target = target;
+        self.send(Cmd::ShareOptions(options));
     }
 
     /// Takes the look from the settings.

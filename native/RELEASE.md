@@ -108,7 +108,8 @@ tried", and that list is what stands between this and 0.1.0.
   window can be closed into. Keys that mute and deafen while another
   program is in front.
 - **Coming back.** A lost connection is made again by itself, and the
-  voice channel is joined again.
+  voice channel is joined again. A shared screen goes on in the call that
+  follows without being chosen again.
 - **Schrottdrift.** Artillery, turn by turn, for two to eight, each with
   a team of machines on floating islands of scrap that break
   (`../games/schrottdrift/README.md`): picked in the Games button's list,

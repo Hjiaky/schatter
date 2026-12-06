@@ -1073,6 +1073,7 @@ impl Client {
                         // another window once its program starts again.
                         if value.starts_with("window:") {
                             this.share_window = Some(value.clone());
+                            this.share_follows();
                         } else {
                             this.share_window = None;
                             this.prefs.share_target = value.clone();
@@ -1091,12 +1092,34 @@ impl Client {
         if windows {
             targets_list = targets_list.child(parts::hint(t("native.share.windowNote"), th));
         }
+        // Text or a game: asked where sharing starts, as the web client
+        // asks it, and taken by a share that runs.
+        let mut kinds = col().gap(S1);
+        for (value, label) in [
+            ("detail", t("sidebar.share.detail")),
+            ("motion", t("sidebar.share.motion")),
+        ] {
+            kinds = kinds.child(
+                parts::check(
+                    format!("set-kind-{value}"),
+                    label,
+                    p.screen_hint == value,
+                    th,
+                )
+                .on_press(move |this: &mut Client| {
+                    this.prefs.screen_hint = value.into();
+                    this.save_prefs();
+                    this.trace(|| format!("share kind {value}"));
+                }),
+            );
+        }
         vec![
             col()
                 .w(288.0)
                 .padding(S2)
                 .gap(S3)
                 .child(parts::field(t("native.share.what"), targets_list, th))
+                .child(parts::field(t("settings.screen.what"), kinds, th))
                 .child(
                     parts::check(
                         "set-pointer",

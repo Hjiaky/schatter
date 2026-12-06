@@ -121,8 +121,8 @@ or does something the web client cannot:
   programs (the web shows those too, in its desktop app), and whether
   closing the window keeps the program in the tray. The quick gate controls that sat in the voice panel
   went: they ran over its edge, and Settings → Voice and Ctrl+G do the same.
-- **Screen sharing**: what is shown (screen, monitor, window), the pointer
-  and the screen's sound, which a browser asks or decides for itself when a
+- **Screen sharing**: what is shown (screen, monitor, window), text or a
+  game, the pointer and the screen's sound, which a browser asks or decides for itself when a
   share starts, are chosen with a right click on the Share button of the
   voice panel; Settings → Screen sharing is the web client's page.
 - **Unread dot** in the rail: to the left of a server here, at its top right

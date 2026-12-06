@@ -1423,7 +1423,19 @@ versions the server does not (`native/README.md`). It runs on Linux
   `voice_join`), closed on purpose (`moved`, `kicked`, `timed_out`,
   `no_access`, `channel_deleted`, said in the web client's words) or that
   never came up is not: that is someone's decision, or would fail the same
-  way.
+  way. A screen that was shared when its call ended, and is still wanted,
+  is kept for the call that follows: its thread looks at nothing
+  meanwhile, and goes on from a whole picture when the next call has its
+  slots, so that under Wayland nobody is asked for the screen a second
+  time. One share is kept at most, for 45 seconds, and not past leaving,
+  stopping the share or choosing something else to show.
+- **A share that runs is told.** Size, pictures a second, bit rate and
+  kind (text or a game) are taken by the share's thread from the next
+  picture on; another thing to show or the pointer switched makes a new
+  look at the screen in the slots the share has; its sound is asked of the
+  server again (`screen_stop`, then `screen_start`), since the slots are
+  the server's. Choosing other sound devices still makes the call again;
+  the share is kept through it as through any other.
 - **What is kept.** `identity.json` (the web client's format, readable by
   its owner only on Unix; on Windows the profile's own permissions);
   `server.json`: the servers in the rail (32 at most) and the key of
@@ -2288,7 +2300,10 @@ numbers:
     connected in time. A download is held in memory until its hash is
     checked, at most two at once, each no larger than the size its message
     signed (and 2 GB); it is not streamed to the file. Under Wayland a
-    screen share's portal dialog cannot be cancelled while it is open. On
+    screen share's portal dialog cannot be cancelled while it is open, and
+    switching a share's sound on or off while it runs asks for the screen
+    again there. Other sound devices are taken by making the call again,
+    not in the call that runs: the others hear a gap of about a second. On
     X11 and Windows a shared window is read from the screen where it
     stands, so whatever lies over it is shared too; the share menu says
     so. A screen the server takes away is known by a rule that was tested
