@@ -14,6 +14,10 @@ export default {
   'native.share.what': 'Was gezeigt wird',
   'native.share.pointer': 'Den Mauszeiger im Bild zeigen',
   'native.share.sound': 'Auch den Ton des Bildschirms teilen',
+  'native.people.lossUp': 'Pakete verloren beim Senden',
+  'native.people.lossDown': 'Pakete verloren beim Empfangen',
+  'native.people.sentInAll': 'Insgesamt gesendet',
+  'native.people.receivedInAll': 'Insgesamt empfangen',
   'native.share.gone':
     'Was zum Teilen gewählt war, ist nicht mehr da. Wähle neu: Rechtsklick auf „Bildschirm teilen“.',
   'native.share.windowNote':

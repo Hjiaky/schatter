@@ -15,6 +15,10 @@ export default {
   'native.share.what': 'What is shown',
   'native.share.pointer': 'Show the mouse pointer in the picture',
   'native.share.sound': 'Share the sound of the screen too',
+  'native.people.lossUp': 'Packets lost, sending',
+  'native.people.lossDown': 'Packets lost, receiving',
+  'native.people.sentInAll': 'Sent in all',
+  'native.people.receivedInAll': 'Received in all',
   'native.share.gone':
     'What was chosen to share is not there any more. Choose again: right click on “Share your screen”.',
   'native.share.windowNote':
