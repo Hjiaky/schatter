@@ -115,6 +115,8 @@ fn frames() -> Vec<String> {
         format!(
             r##"{{"t":"audit","entries":[{{"seq":1,"id":"a","actor":"{user}","ts":1,"at":2,"act":"{{}}","sig":null}}],"more":true,"next":7}}"##
         ),
+        // A page of nothing the reader is shown, and where to go on from.
+        r##"{"t":"audit","entries":[],"more":true,"next":9000000000000000000}"##.into(),
         format!(
             r##"{{"t":"member_info","info":{{"user":"{user}","name":"n","status":"member","joined_at":1,"invite":"c","invited_by":null}}}}"##
         ),

@@ -465,11 +465,18 @@ async fn the_window_with_something_in_it() {
     screenshot("look-16b-share-menu");
     // The menu hangs above the button: the note on sharing a window (a
     // window is offered here) stands under the targets and lifts them.
-    click(447, 615);
+    click(447, 507);
     app.expect("what is shared chosen", |l| {
         l == "TRACE share target screen"
     })
     .await;
+    // Text or a game is asked in the same place.
+    click(447, 715);
+    app.expect("a game chosen", |l| l == "TRACE share kind motion")
+        .await;
+    click(447, 679);
+    app.expect("text chosen", |l| l == "TRACE share kind detail")
+        .await;
     xdotool(&["key", "Escape"]);
     tokio::time::sleep(Duration::from_millis(300)).await;
     click(291, 849);

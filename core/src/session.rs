@@ -355,6 +355,12 @@ impl Handle {
         self.requests.send(request).await.map_err(|_| Error::Closed)
     }
 
+    /// Waits for a place in the queue and holds it: what is sent through
+    /// it goes out in its turn. Fails once the session is closed.
+    pub(crate) async fn reserve(&self) -> Result<mpsc::Permit<'_, Request>> {
+        self.requests.reserve().await.map_err(|_| Error::Closed)
+    }
+
     /// Writes a message into a channel; returns its id. `meta` is compact
     /// JSON next to the text (what it replies to, its files), signed with it.
     pub async fn say(&self, channel: &str, content: &str, meta: Option<&str>) -> Result<String> {
@@ -1234,10 +1240,13 @@ fn check(
             sig,
             verified,
         } => *verified = verify::deleted(server_id, channel, id, by, *ts, sig),
-        Frame::Audit { entries, .. } => {
+        Frame::Audit { entries, next, .. } => {
             for e in entries.iter_mut().take(MAX_CHECKED) {
                 e.verified = verify::audit(server_id, e);
             }
+            // Entries are counted from one: no other place is one to go
+            // on from.
+            *next = next.filter(|n| *n > 0);
         }
         _ => {}
     }

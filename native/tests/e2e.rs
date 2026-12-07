@@ -386,6 +386,8 @@ impl Bot {
                     }
                     Some(VoiceEvent::ScreenEnded) => self.screen_ready = false,
                     Some(VoiceEvent::KeyframeWanted) => self.keyframe = true,
+                    // What the connection carries is the program's to follow.
+                    Some(VoiceEvent::Estimate(_) | VoiceEvent::Link(_)) => {}
                     Some(VoiceEvent::Closed(_)) | None => {
                         self.call = None;
                         self.connected = false;
@@ -674,6 +676,14 @@ async fn the_program_from_the_outside() {
         l == "TRACE message general Mo signed hello from the window"
     })
     .await;
+    // Typing is doing something: the one server connected, which keeps
+    // presence, was told so, once.
+    app.expect(&mut bot, "being active", |l| l == "TRACE active 1")
+        .await;
+    assert!(
+        app.saw(|l| l.starts_with("TRACE active")).is_none(),
+        "told of being active more than once in half a minute"
+    );
     screenshot("2-text");
 
     // ---- pool for two at this window: two games on the game thread, in
@@ -1115,6 +1125,21 @@ async fn the_program_from_the_outside() {
     })
     .await;
     screenshot("5-watching-blue");
+    // A double click on it fills the screen with it; Escape goes back.
+    xdotool(&["mousemove", "900", "400"]);
+    xdotool(&["click", "--repeat", "2", "--delay", "80", "1"]);
+    app.expect(&mut bot, "her screen filling the screen", |l| {
+        l == "TRACE stage full true"
+    })
+    .await;
+    std::thread::sleep(Duration::from_millis(2500));
+    screenshot("5b-full-screen");
+    xdotool(&["key", "Escape"]);
+    app.expect(&mut bot, "the window again", |l| {
+        l == "TRACE stage full false"
+    })
+    .await;
+    std::thread::sleep(Duration::from_millis(500));
     // She stops; the program stops watching by itself.
     bot.call.as_ref().unwrap().stop_screen().await.unwrap();
     bot.screen = None;

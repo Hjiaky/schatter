@@ -1,7 +1,9 @@
-//! The screen's sound on Windows: what is played comes back by WASAPI's
-//! loopback. The program plays a tone itself (its own sound is in the
-//! loopback, as in the desktop app's). Run under Wine by
-//! `native/windows.sh`, or on Windows.
+//! The screen's sound on Windows. The program plays a tone itself: on
+//! Windows 10 2004 and later it must not come back (the process loopback
+//! leaves this program's own sound out, the call's voices with it); on an
+//! older Windows, where all that is played is read back, it must. Wine
+//! refuses both; this is for a real Windows with a sound device:
+//! `cargo test -p schatter-audio --test loopback -- --ignored --nocapture`.
 #![cfg(windows)]
 
 use std::sync::{Arc, Mutex};
@@ -11,7 +13,7 @@ use schatter_audio::{Backend, Devices, Mixer, ShareSound};
 
 #[test]
 #[ignore = "needs a sound device to play on and read back"]
-fn what_is_played_comes_back_as_the_screens_sound() {
+fn the_screens_sound_leaves_this_programs_own_out_where_windows_can() {
     let got: Arc<Mutex<Vec<f32>>> = Arc::default();
     let into = got.clone();
     let sound = ShareSound::start(move |pcm| {
@@ -22,6 +24,7 @@ fn what_is_played_comes_back_as_the_screens_sound() {
         }
     })
     .expect("loopback");
+    let own = sound.has_own_sound();
     let mixer = Mixer::new();
     let devices = Devices::open_playback(mixer.clone(), Backend::System);
     let tone: Vec<f32> = (0..48_000 * 3)
@@ -33,6 +36,15 @@ fn what_is_played_comes_back_as_the_screens_sound() {
     drop(sound);
     let got = got.lock().unwrap();
     let left: Vec<f32> = got.chunks_exact(2).map(|f| f[0]).collect();
+    if !own {
+        let peak = left.iter().fold(0f32, |m, s| m.max(s.abs()));
+        println!(
+            "process loopback: {} samples came back, at most {peak:.3}",
+            left.len()
+        );
+        assert!(peak < 0.01, "this program's own tone came back");
+        return;
+    }
     let first = left
         .iter()
         .position(|s| s.abs() > 0.05)

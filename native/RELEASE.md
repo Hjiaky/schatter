@@ -8,6 +8,22 @@ for downloads; an imported name checked; a late failure of an old share
 ending no newer one; its Start menu entry apart from the Electron app's).
 The list under "Not tried" still holds.
 
+## Since 0.1.0
+
+- **Screen sharing on Windows** captures with Windows.Graphics.Capture
+  where Windows has it (10 1903 and later): from the GPU, so that what
+  the GPU draws (games, video, browsers) is no longer black or slow to
+  read, and a window is shared alone, without what lies over it. Else
+  with DXGI desktop duplication (Windows 8 and later, screens only), else
+  with GDI as before. A capture lost to a display change, sleep, a GPU
+  reset, a prompt or the lock screen is made again, or the next way is
+  taken, and the share goes on; the best way is tried again later.
+- **The screen's sound on Windows** leaves this program's own sound out
+  (WASAPI's process loopback, Windows 10 2004 and later), so that the
+  call's voices are not sent back to the call. On an older Windows it is
+  still all that is played.
+- None of this has run on Windows itself (see "Not tried").
+
 ## 0.1.0-rc.2
 
 The second release candidate of the native client. Since rc.1 it looks
@@ -53,9 +69,12 @@ tried", and that list is what stands between this and 0.1.0.
   in the line to write in. Files arrive in pieces and are checked against
   the hashes their sender signed; they are written to disk only where they
   are saved. Notifications for them never carry their text.
-- **People.** The members list with roles and who is online, a card for
+- **People.** The members list with roles and who is online, guests
+  folded at its foot where the server tells them from members, a card for
   each, direct messages (and who may start one), blocking, a picture of
-  one's own. A poke from the card asks someone for their attention, with
+  one's own. A server is told that one does something (a key, a click),
+  twice a minute at most, so that others see for how long one has been
+  idle. A poke from the card asks someone for their attention, with
   a line of why; one that arrives knocks twice, stands at the top of the
   window until dismissed and, with the window in the background, is a
   notification (where the server has pokes; at most four shown per server,
@@ -75,13 +94,19 @@ tried", and that list is what stands between this and 0.1.0.
   again from its row, on every device of the person, and comes back by
   itself with the next message.
 - **Moderation and administration.** Invites (made, listed, revoked),
-  roles, time-outs, kicks and bans with reasons, the audit log. Channels
-  made, renamed, reordered and deleted, with who may see and do what in
-  each (groups and their access). The server's name, icon and who may
+  roles (making someone a member in good standing, or a guest again,
+  among them), time-outs, kicks and bans with reasons, the audit log in
+  the web client's words, read on past entries one is not shown.
+  Channels made, renamed, reordered and deleted, with who may see and do
+  what in each (groups and their access, deleting others' messages among
+  it). The server's name, icon and who may
   invite.
 - **Voice.** Joining and leaving, mute, deafen, who is in which channel
   and who speaks. A volume per person. The microphone and speakers of
-  one's choice. Push to talk on a key of one's choice, while the window is
+  one's choice, also changed in a call that runs: the call goes on. A
+  device that is unplugged in a call is made up for by the system's
+  default one, said once, and gone back to when it is there again. Push
+  to talk on a key of one's choice, while the window is
   in front, as in the web client. Tones for joining,
   leaving, muting. A test of the microphone in the settings: its level,
   whether the gate lets it through, and hearing oneself. A call that the
@@ -106,16 +131,25 @@ tried", and that list is what stands between this and 0.1.0.
   the pointer and the sound are chosen with a right click on the Share
   button. Under Wayland
   the desktop's own dialog chooses. The screen's sound goes with it: on
-  Linux without one's own (PipeWire), on Windows all that is played
-  (WASAPI's loopback), as the desktop app does on each. One's own share
-  is shown small in the voice panel. Up to four screens are watched at
-  once, one large or side by side, full screen. Each shows who watches. A screen's sound has a volume
+  Linux and Windows without one's own (PipeWire; WASAPI's process
+  loopback, on Windows 10 2004 and later, and all that is played before). On Linux the
+  share menu lists the programs that play sound (32 at most): every one
+  is heard, or those ticked, and a share that runs follows a new choice
+  without being started again. One's own share
+  is shown small in the voice panel, and with it what it sends right now
+  (`1080p · 60 fps · 7.8 Mbit/s`). A share follows its connection: it is
+  told what the way to the server carries and sends that much, "text and
+  code" with fewer pictures, "games and video" smaller, down to the web
+  client's floor. Up to six screens are watched at
+  once, one large or beside each other in one or two rows. One of them, or
+  all, fills the screen (its button, or a double click; Escape goes back). Each shows who watches. A screen's sound has a volume
   and can be muted. H.264 in both directions.
 - **The desktop.** A tray icon (show, mute, deafen, leave, quit) that the
   window can be closed into. Keys that mute and deafen while another
   program is in front.
 - **Coming back.** A lost connection is made again by itself, and the
-  voice channel is joined again.
+  voice channel is joined again. A shared screen goes on in the call that
+  follows without being chosen again.
 - **Schrottdrift.** Artillery, turn by turn, for two to eight, each with
   a team of machines on floating islands of scrap that break
   (`../games/schrottdrift/README.md`): picked in the Games button's list,
@@ -143,7 +177,43 @@ tried", and that list is what stands between this and 0.1.0.
 
 ## What it does not do yet
 
-Nothing the web client does is missing. Where they differ:
+The web client does these, and this program does not:
+
+- **Cases, the collection and skins**, and the picture behind a person's
+  card: none of it is shown, opened or set here.
+- **The inbox** (the bell) and notifications of reactions to one's
+  messages.
+- **Conversations of all servers in one view**, with its archive, and
+  the "New message" dialog: here a conversation is opened from a
+  person's card, on the server it is on.
+- **Writing in a voice channel** (the feature `voice_text`).
+- **The picture viewer with zoom**, and sound and video played in the
+  chat: a picture opens large and no larger, and a sound or a film is a
+  file to download.
+- **Who reacted**: a reaction shows the server's count and no names.
+- **A person's card from a message**: it opens from the list of members,
+  not from an author's name or picture and not from a mention.
+- **The length a server allows a message**: the line stops at 4000
+  characters whatever the server says, and does not count down. A line
+  that will vanish is not said to be one before it is sent, and nothing
+  is pasted from the clipboard but text.
+- **The changelog** ("What's new").
+- **Zoom** of the whole window, and the **taskbar's flash** for a
+  mention.
+- **On Windows: the tray and notifications.** Both are there on Linux.
+- **Updating itself**: see below.
+- **Bringing along** what a browser or the desktop app kept, other than
+  the identity (which is exported there and imported here): servers,
+  settings and one's own sounds are set up again.
+
+Smaller things, where what is there differs:
+
+- **Access lists**: where a channel has no list of its own, the dialog
+  says who may by default, not what the server's own default list says.
+- An entry of the audit log nobody signed says "not signed: only the
+  server says so", where the web says "not signed".
+
+And where they differ otherwise:
 
 - The bell's list and the list of direct messages show no member's card
   when a row is pointed at, as the web client's do; a click opens the
@@ -204,6 +274,9 @@ On Linux, with the real system services and no person:
     button covers 4.02 times the pixels).
 - `share-sound.sh`, in a real PipeWire session:
   - another program's tone comes out of the share's sink;
+  - with nothing picked that tone is not in it; the player is listed by
+    its name, is heard once it is picked in the share that runs, and
+    is silent again once let go;
   - the whole program shares its screen with that sound, and the other
     participant hears it as a clean tone;
   - in a "room" whose speakers play into the microphone, through ALSA as a
@@ -229,11 +302,30 @@ On Linux, with the real system services and no person:
   GPU), input methods, and keyboards other than the one `xdotool` types.
 - **Windows itself.** The window as Rune draws it was not built for
   Windows nor started under Wine since the rewrite (the GPUI window was
-  not drawn there). The
-  screen's sound (WASAPI's loopback) is refused by Wine; `tests/loopback.rs`
-  is for a real Windows. The Windows CI job is written to do the rest on a
+  not drawn there). None of the capture made since 0.1.0 has run on a
+  real Windows: Windows.Graphics.Capture, DXGI desktop duplication, the
+  pointer drawn from DXGI's shapes, several monitors in one picture, a
+  capture made again after a display change, sleep or the lock screen,
+  and the fall from one way to the next were checked by the compiler and
+  by tests of their arithmetic on Linux only. Wine has neither way, so
+  under it every share should fall to GDI; `windows.sh` was not run
+  since. The yellow border is asked away and
+  has no setting yet. The
+  screen's sound (WASAPI's process loopback, and the loopback of the
+  whole output it falls back to) is refused by Wine; `tests/loopback.rs`
+  and the ignored test in `src/process_loopback.rs` are for a real
+  Windows with a sound device, which the CI runner does not have.
+  `tests/windows_capture.rs` reads the desktop each way and is run by the
+  Windows CI job. The Windows CI job is written to do the rest on a
   real Windows: start the program and read its window back, then install
   with the installer, start the installed program and uninstall.
+- **A plug pulled.** That a call goes on with the system's default device
+  when its microphone or headphones are lost, and goes back to the chosen
+  ones when they return, was tried with two of ALSA's `null` devices and
+  with a stream's error made up (`crates/audio`, one test of them
+  `--ignored`), not with a real headset: what a real driver says when its
+  device is gone, and how long the system takes to list it again, was not
+  seen.
 - **A real room and a real voice.** The echo canceller and the voice gate
   ran on sound played by programs, not on a person with speakers and a
   microphone. The gate was measured on made-up speech and noise and on

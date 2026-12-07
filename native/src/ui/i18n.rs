@@ -73,6 +73,29 @@ pub fn exists(key: &str) -> bool {
     find(words::EN, key).is_some()
 }
 
+/// Whether a text names something to be filled in, `{name}`: such a text
+/// is asked for with [`tp`] or [`tn`], or the braces are shown.
+#[cfg(test)]
+fn has_blank(text: &str) -> bool {
+    text.split('{').skip(1).any(|after| {
+        after.find('}').is_some_and(|close| {
+            close > 0
+                && after[..close]
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_')
+        })
+    })
+}
+
+/// Whether the words under `key` have something to fill in, in either
+/// language.
+#[cfg(test)]
+fn wants_filling(key: &str) -> bool {
+    [words::EN, words::DE]
+        .iter()
+        .any(|table| find(table, key).is_some_and(has_blank))
+}
+
 /// The text under `key` in the language in use; English where it has none,
 /// the key where neither has.
 pub fn t(key: &str) -> String {
@@ -185,6 +208,8 @@ mod tests {
         // Keys are written as string literals in calls of t, tp and tn.
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut missing = Vec::new();
+        // Words with something to fill in, asked for without it.
+        let mut unfilled = Vec::new();
         let mut stack = vec![dir];
         while let Some(dir) = stack.pop() {
             for entry in std::fs::read_dir(&dir).unwrap().flatten() {
@@ -197,17 +222,22 @@ mod tests {
                     continue;
                 }
                 let text = std::fs::read_to_string(&path).unwrap();
-                for call in ["t(\"", "tp(\"", "tn(\""] {
+                for name in ["t", "tp", "tn"] {
+                    let call = &format!("{name}(");
                     for (at, _) in text.match_indices(call) {
                         // Not part of a longer name (`hint("`).
                         let before = text[..at].chars().next_back();
                         if before.is_some_and(|c| c.is_alphanumeric() || c == '_') {
                             continue;
                         }
-                        let rest = &text[at + call.len()..];
+                        // The key may stand on the line after the call.
+                        let Some(rest) = text[at + call.len()..].trim_start().strip_prefix('"')
+                        else {
+                            continue;
+                        };
                         let Some(end) = rest.find('"') else { continue };
                         let key = &rest[..end];
-                        let known = if call == "tn(\"" {
+                        let known = if name == "tn" {
                             exists(&format!("{key}_one")) && exists(&format!("{key}_other"))
                         } else {
                             exists(key)
@@ -215,11 +245,18 @@ mod tests {
                         if !known && !key.contains('{') {
                             missing.push(format!("{}: {key}", path.display()));
                         }
+                        if name == "t" && wants_filling(key) {
+                            unfilled.push(format!("{}: {key}", path.display()));
+                        }
                     }
                 }
             }
         }
         assert!(missing.is_empty(), "no words for {missing:#?}");
+        assert!(
+            unfilled.is_empty(),
+            "asked for with t, not tp, so their braces would show: {unfilled:#?}"
+        );
     }
 
     #[test]
@@ -227,6 +264,13 @@ mod tests {
         assert_eq!(fill("Hi {name}, {x}", &[("name", "Mo")]), "Hi Mo, {x}");
         assert_eq!(fill("{ open", &[]), "{ open");
         assert_eq!(fill("a {b c} d", &[]), "a {b c} d");
+        assert!(has_blank("a message by {name}."));
+        assert!(has_blank("{count} of {max_n}"));
+        assert!(!has_blank("no braces"));
+        assert!(!has_blank("{} and { open and {b c}"));
+        // The words of a deletion name whose message it was.
+        assert!(wants_filling("chat.delete.other"));
+        assert!(!wants_filling("chat.delete.own"));
         let parts = parts("Read <link>the rules</link> first.");
         assert_eq!(
             parts,

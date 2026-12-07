@@ -607,6 +607,7 @@ impl Client {
                         at: Some((p.x, p.y)),
                         kind: MenuKind::Share,
                     });
+                    s.hear_programs();
                 })
                 // As the key for it does (`ui.rs`).
                 .on_press(|s: &mut Client| s.toggle_share()),
@@ -628,7 +629,14 @@ impl Client {
                 col()
                     .px(S2)
                     .child(small(status, if live { th.live } else { th.text_2 }))
-                    .child(small(place, th.text_3).truncate()),
+                    .child(small(place, th.text_3).truncate())
+                    // What the share sends, as the web client says it.
+                    .children(self.share_stats.as_ref().map(|stats| {
+                        small(super::share_line(stats), th.text_3)
+                            .key("share-stats")
+                            .truncate()
+                            .help(super::share_detail(stats))
+                    })),
             )
             .child(buttons)
             .children(self.own_preview(cx));

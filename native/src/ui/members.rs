@@ -2,6 +2,7 @@
 //! name, and a card for each with what one may do about them.
 
 use rune::{Cursor, Cx, El, ScrollSpec, TextEdit, Tx, col, row, text, text_input};
+use schatter_core::State;
 use schatter_core::wire::MAX_POKE_TEXT;
 use schatter_core::wire::{Action, Member, Request, Role};
 
@@ -29,24 +30,85 @@ fn by_rank_and_name(a: &Member, b: &Member) -> std::cmp::Ordering {
         .then_with(|| a.id.cmp(&b.id))
 }
 
-/// The first `n` of those online (or not), in the order they are listed:
-/// chosen from all of them, not from the first so many by key, and in time
-/// that grows with their number, not with its square.
+/// A part of the list: those online, those not, and, where the server has
+/// the role `regular`, everyone below it, folded at the foot.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Part {
+    Online,
+    Offline,
+    Guests,
+}
+
+/// Whether the server tells guests from members: it lists the feature, or
+/// it is from just before the feature was named and someone bears the role
+/// (`hasRegular` on the web). On any other nobody is a guest, and taking a
+/// role away makes someone a plain member again.
+pub fn has_regular(state: &State) -> bool {
+    state.server.has("regular") || state.members.values().any(|m| m.role == Role::Regular)
+}
+
+impl Part {
+    fn holds(self, m: &Member, regular: bool) -> bool {
+        let guest = regular && m.role < Role::Regular;
+        match self {
+            Part::Online => m.online && !guest,
+            Part::Offline => !m.online && !guest,
+            Part::Guests => guest,
+        }
+    }
+
+    /// Guests who are online come first; everyone else by rank and name.
+    fn order(self, a: &Member, b: &Member) -> std::cmp::Ordering {
+        match self {
+            Part::Guests => b.online.cmp(&a.online),
+            _ => std::cmp::Ordering::Equal,
+        }
+        .then_with(|| by_rank_and_name(a, b))
+    }
+}
+
+/// The first `n` of a part of the list, in the order they are listed, and
+/// how many it has in all: chosen from all of them, not from the first so
+/// many by key, and in time that grows with their number, not with its
+/// square.
 fn first_shown<'a>(
     members: impl Iterator<Item = &'a Member>,
-    online: bool,
+    part: Part,
+    regular: bool,
     n: usize,
-) -> Vec<&'a Member> {
-    let mut these: Vec<&Member> = members.filter(|m| m.online == online).collect();
+) -> (Vec<&'a Member>, usize) {
+    let mut these: Vec<&Member> = members.filter(|m| part.holds(m, regular)).collect();
+    let all = these.len();
     if n == 0 {
-        return Vec::new();
+        return (Vec::new(), all);
     }
     if these.len() > n {
-        these.select_nth_unstable_by(n - 1, |a, b| by_rank_and_name(a, b));
+        these.select_nth_unstable_by(n - 1, |a, b| part.order(a, b));
         these.truncate(n);
     }
-    these.sort_by(|a, b| by_rank_and_name(a, b));
-    these
+    these.sort_by(|a, b| part.order(a, b));
+    (these, all)
+}
+
+/// What taking the role of an admin or a moderator away leaves someone
+/// with: a member in good standing where the server has that role.
+fn demoted(regular: bool) -> Role {
+    if regular { Role::Regular } else { Role::Member }
+}
+
+/// What may be done about someone's standing as a member (`regular`), by
+/// `me` to someone of `theirs`: make them one, take it away, or nothing.
+/// Moderators and above, about someone below them, where the server has
+/// the role.
+fn regular_step(regular: bool, me: Role, theirs: Role) -> Option<Role> {
+    if !regular || me < Role::Mod || theirs >= me {
+        return None;
+    }
+    match theirs {
+        Role::Member => Some(Role::Regular),
+        Role::Regular => Some(Role::Member),
+        _ => None,
+    }
 }
 
 pub fn role_label(role: Role) -> String {
@@ -91,25 +153,43 @@ impl Client {
             _ => None,
         };
         let mut first = true;
-        for online in [true, false] {
-            let these = first_shown(state.members.values(), online, MAX_SHOWN);
-            if these.is_empty() {
+        let regular = has_regular(state);
+        let guests_open = self.prefs.guests_open;
+        for part in [Part::Online, Part::Offline, Part::Guests] {
+            let (these, all) = first_shown(state.members.values(), part, regular, MAX_SHOWN);
+            if all == 0 {
                 continue;
             }
             // `.head`: the label of the group, 16 pixels below the one above.
-            let mut head = row().h(H_ICON).pl(S2).center_y().child(small(
-                if online {
-                    t("people.group.online")
-                } else {
-                    t("people.group.offline")
-                },
-                th.text_3,
-            ));
+            let mut head = row().h(H_ICON).pl(S2).center_y();
+            head = match part {
+                Part::Online => head.child(small(t("people.group.online"), th.text_3)),
+                Part::Offline => head.child(small(t("people.group.offline"), th.text_3)),
+                // `.fold`: a button that opens and shuts them, with how
+                // many there are.
+                Part::Guests => head
+                    .key("members-guests")
+                    .gap(S1)
+                    .cursor(Cursor::Pointer)
+                    .child(small(if guests_open { "▾" } else { "▸" }, th.text_3))
+                    .child(small(
+                        format!("{} — {all}", t("people.group.guests")),
+                        th.text_3,
+                    ))
+                    .on_press(|s: &mut Client| {
+                        s.prefs.guests_open = !s.prefs.guests_open;
+                        s.save_prefs();
+                        s.trace(|| format!("guests {}", s.prefs.guests_open));
+                    }),
+            };
             if !first {
                 head = head.mt(S4);
             }
             column = column.child(head);
             first = false;
+            if part == Part::Guests && !guests_open {
+                continue;
+            }
             for m in these.into_iter().take(MAX_SHOWN) {
                 let face = self.face(&key, &m.id);
                 let speaking = self.levels.get(&m.id).copied().unwrap_or(0.0) > 0.02;
@@ -139,7 +219,7 @@ impl Client {
                 };
                 let label = if timed_out {
                     Some(t("people.timedOut"))
-                } else if m.role != Role::Member {
+                } else if m.role > Role::Regular {
                     Some(role_label(m.role))
                 } else {
                     None
@@ -242,6 +322,7 @@ impl Client {
         let in_voice = state.voice.get(user).cloned();
         let can_manage = s.can_manage();
         let outranks = me.role > m.role;
+        let regular = has_regular(state);
         let timed_out = m.muted_until.is_some_and(|u| u > time::now_ms());
         let name = cut(&m.name, 32);
         let short = format!(
@@ -325,8 +406,8 @@ impl Client {
                             format!("{:.0} ms", r.clamp(0.0, 100_000.0))
                         }),
                     ));
-                    more.push((t("people.lossUp"), percent(v.loss_up)));
-                    more.push((t("people.lossDown"), percent(v.loss_down)));
+                    more.push((t("native.people.lossUp"), percent(v.loss_up)));
+                    more.push((t("native.people.lossDown"), percent(v.loss_down)));
                     more.push((
                         t("people.sending"),
                         format!("{}/s", super::chat::size(v.rate_up)),
@@ -335,8 +416,11 @@ impl Client {
                         t("people.receiving"),
                         format!("{}/s", super::chat::size(v.rate_down)),
                     ));
-                    more.push((t("people.sentInAll"), super::chat::size(v.bytes_up)));
-                    more.push((t("people.receivedInAll"), super::chat::size(v.bytes_down)));
+                    more.push((t("native.people.sentInAll"), super::chat::size(v.bytes_up)));
+                    more.push((
+                        t("native.people.receivedInAll"),
+                        super::chat::size(v.bytes_down),
+                    ));
                 }
                 out.push(fact_table(more, th));
             }
@@ -448,7 +532,11 @@ impl Client {
                     false,
                 )
                 .on_press(move |this: &mut Client| {
-                    let role = if is_admin { Role::Member } else { Role::Admin };
+                    let role = if is_admin {
+                        demoted(regular)
+                    } else {
+                        Role::Admin
+                    };
                     this.act(
                         &k,
                         Action::Role {
@@ -461,7 +549,39 @@ impl Client {
                 }),
             );
         }
-        if !mine && moderation && me.role >= Role::Admin && outranks && m.role <= Role::Mod {
+        // Moderators and above say who is a member in good standing.
+        if !mine && let Some(role) = regular_step(regular, me.role, m.role) {
+            let (k, u2) = (k.clone(), u.clone());
+            out.push(
+                item(
+                    "card-regular",
+                    "user",
+                    if role == Role::Regular {
+                        t("people.makeRegular")
+                    } else {
+                        t("people.removeRegular")
+                    },
+                    false,
+                )
+                .on_press(move |this: &mut Client| {
+                    this.act(
+                        &k,
+                        Action::Role {
+                            user: u2.clone(),
+                            role,
+                        },
+                        Acting::Other,
+                    );
+                    this.menu = None;
+                }),
+            );
+        }
+        if !mine
+            && moderation
+            && me.role >= Role::Admin
+            && outranks
+            && matches!(m.role, Role::Member | Role::Regular | Role::Mod)
+        {
             let is_mod = m.role == Role::Mod;
             let (k, u2) = (k.clone(), u.clone());
             out.push(
@@ -476,7 +596,7 @@ impl Client {
                     false,
                 )
                 .on_press(move |this: &mut Client| {
-                    let role = if is_mod { Role::Member } else { Role::Mod };
+                    let role = if is_mod { demoted(regular) } else { Role::Mod };
                     this.act(
                         &k,
                         Action::Role {
@@ -779,11 +899,11 @@ mod tests {
         let mut all: Vec<Member> = (0..20_001).map(|i| member(i, false)).collect();
         // The last by key is the one online.
         all[20_000].online = true;
-        let online = first_shown(all.iter(), true, MAX_SHOWN);
+        let online = first_shown(all.iter(), Part::Online, false, MAX_SHOWN).0;
         assert_eq!(online.len(), 1);
         assert_eq!(online[0].id, all[20_000].id);
         // Those listed are the first in the order shown, in that order.
-        let offline = first_shown(all.iter(), false, MAX_SHOWN);
+        let offline = first_shown(all.iter(), Part::Offline, false, MAX_SHOWN).0;
         assert_eq!(offline.len(), MAX_SHOWN);
         let mut expected: Vec<&Member> = all.iter().filter(|m| !m.online).collect();
         expected.sort_by(|a, b| by_rank_and_name(a, b));
@@ -796,10 +916,68 @@ mod tests {
         let mut c = member(3, true);
         c.name = "zed".into();
         c.role = Role::Admin;
-        let order: Vec<&str> = first_shown([&a, &b, &c].into_iter(), true, 10)
+        let order: Vec<&str> = first_shown([&a, &b, &c].into_iter(), Part::Online, false, 10)
+            .0
             .iter()
             .map(|m| m.name.as_str())
             .collect();
         assert_eq!(order, ["zed", "Alice", "bob"]);
+    }
+
+    #[test]
+    fn guests_are_folded_at_the_foot_only_where_the_server_has_the_role() {
+        let mut guest_on = member(1, true);
+        guest_on.name = "zoe".into();
+        let mut guest_off = member(2, false);
+        guest_off.name = "adam".into();
+        let mut regular_on = member(3, true);
+        regular_on.role = Role::Regular;
+        let mut mod_off = member(4, false);
+        mod_off.role = Role::Mod;
+        // A role this program does not know ranks below everyone.
+        let mut unknown = member(5, true);
+        unknown.role = Role::Unknown;
+        unknown.name = "yann".into();
+        let all = [&guest_on, &guest_off, &regular_on, &mod_off, &unknown];
+        let ids = |part, regular| -> Vec<&str> {
+            first_shown(all.into_iter(), part, regular, 10)
+                .0
+                .iter()
+                .map(|m| m.name.as_str())
+                .collect()
+        };
+        // Without the role everybody is listed as online or not.
+        assert_eq!(ids(Part::Online, false).len(), 3);
+        assert_eq!(ids(Part::Offline, false).len(), 2);
+        assert!(ids(Part::Guests, false).is_empty());
+        // With it: members and above above, guests below, online first.
+        assert_eq!(ids(Part::Online, true), [regular_on.name.as_str()]);
+        assert_eq!(ids(Part::Offline, true), [mod_off.name.as_str()]);
+        assert_eq!(ids(Part::Guests, true), ["zoe", "yann", "adam"]);
+        // How many there are is said of all of them, not of those drawn.
+        let (shown, count) = first_shown(all.into_iter(), Part::Guests, true, 1);
+        assert_eq!((shown.len(), count), (1, 3));
+        assert_eq!(shown[0].name, "zoe");
+    }
+
+    #[test]
+    fn standing_is_given_and_taken_by_those_above_where_the_server_has_it() {
+        use Role::*;
+        // Not where the server has no such role.
+        assert_eq!(regular_step(false, Owner, Member), None);
+        // Moderators and above, about someone below them.
+        assert_eq!(regular_step(true, Mod, Member), Some(Regular));
+        assert_eq!(regular_step(true, Mod, Regular), Some(Member));
+        assert_eq!(regular_step(true, Admin, Member), Some(Regular));
+        assert_eq!(regular_step(true, Regular, Member), None);
+        assert_eq!(regular_step(true, Member, Member), None);
+        // Nothing about one's equals, those above, or a role not known.
+        assert_eq!(regular_step(true, Mod, Mod), None);
+        assert_eq!(regular_step(true, Mod, Admin), None);
+        assert_eq!(regular_step(true, Owner, Admin), None);
+        assert_eq!(regular_step(true, Owner, Unknown), None);
+        // Taking a higher role away leaves a member where there are guests.
+        assert_eq!(demoted(true), Regular);
+        assert_eq!(demoted(false), Member);
     }
 }

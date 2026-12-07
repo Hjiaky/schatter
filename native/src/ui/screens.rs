@@ -25,12 +25,28 @@ impl Client {
             _ => self.watching.clone(),
         };
         let several = self.watching.len() > 1;
-        // `.stage`: the tiles, with the channel's margins.
-        let mut tiles = row().h(STAGE).w_full().px(S5).pb(S2).gap(S2);
-        for user in users {
-            tiles = tiles.child(self.tile(&user, several, cx));
+        // Up to three beside each other; more stand in two rows.
+        let per_row = if users.len() > 3 {
+            users.len().div_ceil(2)
+        } else {
+            users.len()
+        };
+        let mut rows = col().w_full().gap(S2);
+        // `.stage`: the tiles, with the channel's margins; filling the
+        // screen, the whole window on black.
+        rows = if self.stage_full {
+            rows.key("stage-full").h_full().fill(self.th.media)
+        } else {
+            rows.h(STAGE).px(S5).pb(S2)
+        };
+        for users in users.chunks(per_row.max(1)) {
+            let mut tiles = row().grow(1.0).min_h(0.0).w_full().gap(S2);
+            for user in users {
+                tiles = tiles.child(self.tile(user, several, cx));
+            }
+            rows = rows.child(tiles);
         }
-        Some(tiles)
+        Some(rows)
     }
 
     fn tile(&self, user: &str, several: bool, cx: &mut Cx<Client>) -> El {
@@ -65,6 +81,8 @@ impl Client {
             .contains(user)
             .then(|| self.sound_controls(user, &name, cx));
         let (u1, u2) = (user.to_owned(), user.to_owned());
+        let (u3, u4) = (user.to_owned(), user.to_owned());
+        let full = self.stage_full;
         let badge = |key: String| {
             row()
                 .key(key)
@@ -96,8 +114,15 @@ impl Client {
             .child(
                 parts::icon_btn_c(format!("full-{user}"), "expand", th.on_media, th)
                     .fill(th.media_scrim)
-                    .named(t("voice.tile.fullScreen"))
-                    .on_press_tx(|_: &mut Client, tx| tx.toggle_full_screen()),
+                    .named(if full {
+                        t("voice.tile.leaveFull")
+                    } else {
+                        t("voice.tile.fullScreen")
+                    })
+                    .on_press_tx(move |s: &mut Client, tx| {
+                        let on = !s.stage_full;
+                        s.fill_screen(Some(u3.clone()), on, tx)
+                    }),
             )
             .child(
                 parts::icon_btn_c(format!("stop-{user}"), "x", th.on_media, th)
@@ -111,6 +136,12 @@ impl Client {
             .clip_rounded(RADIUS)
             .fill(th.media)
             .center()
+            // The second press of two fills the screen with it, or goes
+            // back, as on the web.
+            .on_double_press_tx(move |s: &mut Client, tx| {
+                let on = !s.stage_full;
+                s.fill_screen(Some(u4.clone()), on, tx)
+            })
             .child(screen)
             .child(
                 el().pin(Some(S3), None, None, Some(S3))
@@ -177,7 +208,7 @@ impl Client {
                     .child(small(label, th.on_media))
                     .on_press(move |s: &mut Client| {
                         let v = (s.prefs.screen_volumes.get(&u).copied().unwrap_or(1.0) + delta)
-                            .clamp(0.0, 1.0);
+                            .clamp(0.0, 2.0);
                         let v = (v * 10.0).round() / 10.0;
                         if s.prefs.screen_volumes.len() < 512
                             || s.prefs.screen_volumes.contains_key(&u)

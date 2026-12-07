@@ -2870,7 +2870,7 @@ fn message(m: Rc<MsgRow>, th: &Theme) -> El {
     }
     if m.can_delete {
         any = true;
-        let (id, mine) = (m.id.clone(), m.mine);
+        let (id, mine, name) = (m.id.clone(), m.mine, m.name.clone());
         tools = tools.child(
             parts::icon_btn(format!("chat-t-del-{}", m.id), "trash", false, th)
                 .named(t("chat.deleteMessage"))
@@ -2883,7 +2883,7 @@ fn message(m: Rc<MsgRow>, th: &Theme) -> El {
                         body: if mine {
                             t("chat.delete.own")
                         } else {
-                            t("chat.delete.other")
+                            tp("chat.delete.other", &[("name", &name)])
                         },
                         action: t("common.delete"),
                         danger: true,

@@ -105,9 +105,16 @@ jobs:
         working-directory: native
         env:
           SCHATTER_AUDIO_EXPECT_NONE: 1
-      # The screen captured with GDI: a window painted one colour, the
-      # whole screen and that window alone.
+      # The screen captured the way the program does (Windows.Graphics.Capture
+      # where the runner has it): a window painted one colour, the whole
+      # screen and that window alone.
       - run: cargo test -p schatter-video --test video --locked -- --ignored a_painted_window
+        working-directory: native
+      # Each way of capturing (Windows.Graphics.Capture, DXGI desktop
+      # duplication, GDI) reads the runner's desktop, or says why not; a
+      # window is read alone where Windows can, and one that is gone ends
+      # the capture. What they print says which ways the runner has.
+      - run: cargo test -p schatter-video --test windows_capture --locked -- --ignored --nocapture
         working-directory: native
       # The program draws its window (on the runner's WARP adapter).
       - run: cargo test --test windows_window --locked -- --ignored --nocapture
