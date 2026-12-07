@@ -10,7 +10,9 @@
 //! (some with pictures), a busy channel and a call of four who take turns
 //! speaking; two smaller ones beside it. The members are made of the core.
 //! A second Chromium shares a screen into the call for both to watch
-//! (`measure.mjs`). The program is the release build in a window on a
+//! (`measure.mjs`); then members share screens of their own, encoded
+//! once beforehand, for the program to watch: larger, faster, two and six
+//! at once, and one filling the screen. The program is the release build in a window on a
 //! virtual display, driven with keys; it says once a second how often it
 //! built its window and its rows (`TRACE drawn`).
 //!
@@ -25,7 +27,7 @@
 //! client a built `../client/dist` and Playwright: run `./measure.sh`.
 //! `MEASURE_QUICK=1` runs a tenth of everything, to try the script itself;
 //! `MEASURE_WEB=0` leaves the web client out, `MEASURE_NATIVE=0` the
-//! program; `MEASURE_APP=FILE` measures another build of the program; `MEASURE_JSON=FILE` writes
+//! program, `MEASURE_ONLY=watch` all but the program watching screens; `MEASURE_APP=FILE` measures another build of the program; `MEASURE_JSON=FILE` writes
 //! every number there.
 
 use std::collections::VecDeque;

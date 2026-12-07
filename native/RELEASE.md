@@ -723,8 +723,11 @@ client in Chromium 1243 with a window, as a stand-in for the desktop app,
 against the same three servers on localhost: one with a hundred members
 who are connected, a channel of 3000 messages (40 with pictures), a busy
 channel and a call of four who take turns speaking; two smaller ones. Four
-cores of a Xeon at 2.3 GHz, 15 GB, no graphics card. Memory is PSS over
-all of a client's processes; the processor is in per cent of one core.
+cores of a Xeon at 2.1 GHz, 15 GB, no graphics card (the numbers before
+the screens were made cheaper, below, came from a Xeon at 2.3 GHz, where
+the same build watched a screen at 127 % that here took 158 %). Memory is
+PSS over all of a client's processes; the processor is in per cent of one
+core.
 
 Read them with three things in mind. Neither client had a graphics card:
 Rune paints on the processor here (its `rune-cpu-paint` thread) and so
@@ -735,31 +738,47 @@ on top of these.
 
 | | native | web client |
 |---|---|---|
-| start to a window with messages in it (the middle of five) | 47 ms | 471 ms |
-| memory after start | 159 MB | 443 MB |
-| processor, idle | 0.2 % | 1.1 % |
+| start to a window with messages in it (the middle of five) | 51 ms | 671 ms |
+| memory after start | 151 MB | 454 MB |
+| processor, idle | 0.2 % | 1.5 % |
 | frames drawn while idle | 0 a second | |
-| a history of 3000 messages scrolled to its beginning | 8.5 s, 4.4 s of processor | 24.4 s, 30.5 s of processor |
-| memory after it (2000 messages kept by either) | 166 MB | 695 MB |
-| processor, a busy channel (two messages a second) | 5.7 % | 9.8 % |
-| processor, in a call of five | 6.8 % | 33.0 % |
-| memory in the call | 173 MB | 675 MB |
-| processor, watching a screen (1280 × 720, 30 a second) | 127 % | 48 % |
-| processor, sharing a screen | 58 % | 79 % |
-| memory while sharing | 226 MB | 755 MB |
-| memory after the call | 165 MB | 694 MB |
-| memory after four more calls, each with a share | 172 MB | |
-| an hour's traffic in three minutes (3000 messages to the channel on screen, 1000 to others, replies, reactions, edits, deletions): processor | 37 %, 39 %, 38 % (its thirds) | 130 %, 139 %, 116 % |
-| memory before it, and after each third | 173, 183, 183, 184 MB | 698, 873, 980, 1528 MB |
+| a history of 3000 messages scrolled to its beginning | 9.5 s, 4.9 s of processor | 32.8 s, 41.7 s of processor |
+| memory after it (2000 messages kept by either) | 158 MB | 705 MB |
+| processor, a busy channel (two messages a second) | 4.9 % | 11.7 % |
+| processor, in a call of five | 7.1 % | 41.5 % |
+| memory in the call | 161 MB | 686 MB |
+| processor, watching a screen (1280 × 720, 30 a second) | 100 % | 60 % |
+| processor, sharing a screen | 67 % | 91 % |
+| memory after the call | 175 MB | 708 MB |
+| memory after four more calls, each with a share | 160 MB | |
+| an hour's traffic in three minutes (3000 messages to the channel on screen, 1000 to others, replies, reactions, edits, deletions): processor | 34 %, 41 %, 44 % (its thirds) | 134 %, 136 %, 137 % |
+| memory before it, and after each third | 160, 171, 176, 176 MB | 713, 895, 970, 1040 MB |
+
+Watching more, the program alone (screens shared by members made of the
+core, `measure.sh`; the call of five goes on beside them):
+
+| | processor | frames drawn | pictures shown |
+|---|---|---|---|
+| 1280 × 720, 30 a second | 102 % | 30 a second | 30 a second |
+| 1920 × 1080, 30 a second | 109 % | 32 | 30 |
+| 1920 × 1080, 60 a second | 181 % | 55 | 53 |
+| two screens of 1280 × 720 at 30 | 71 % | 46 | 60 |
+| six screens of 1280 × 720 at 30 | 120 % | 54 | 179 |
+| 1920 × 1080 at 30, filling the screen (1600 × 1000) | 184 % | 17 | 15 |
+
+Memory while sharing (301 MB) is no longer in the first table: it is now
+measured after the six screens and the screen that fills the window,
+which leave their pictures to the allocator until the call ends (175 MB
+after it).
 
 The program holds 2000 messages of a channel and no more, so the second
-and third third of the hour show whether anything else grows: 0.6 and
-0.8 MB. `measure.sh` fails if the last third adds 15 MB, or two calls
+and third third of the hour show whether anything else grows: 4.5 and
+0.1 MB. `measure.sh` fails if the last third adds 15 MB, or two calls
 after the first three do. The web client had not drawn all of the hour
-when it ended (1802 messages in the page), and in earlier runs, where
+when it ended (1680 messages in the page), and in earlier runs, where
 its call came after the hour, it did not answer for four minutes.
 
-Of the 159 MB after start, 45 are LLVM and 20 Mesa's drivers, which
+Of the memory after start (159 MB when it was looked into), 45 are LLVM and 20 Mesa's drivers, which
 Vulkan on the processor brings and a graphics card's driver does not, and
 34 the program's own file.
 
@@ -808,24 +827,94 @@ both measured by the same script.
 - **A picture that arrived waited to be shown** until something else
   made the rows anew. It is shown when it arrives.
 
+### Watching screens, and what was done
+
+The table above was measured after these changes; before them, on the
+same machine and by the same script (`MEASURE_ONLY=watch`), the program
+needed:
+
+| | before | after |
+|---|---|---|
+| the browser's screen, 1280 × 720 at 30 | 158 % | 100 % |
+| 1920 × 1080 at 30 | 190 % | 109 % |
+| 1920 × 1080 at 60 | 204 %, 24 frames drawn a second | 181 %, 55 |
+| two screens | 127 % | 71 % |
+| six screens | 209 %, 16 frames a second | 120 %, 54 |
+| one filling the screen | 249 %, 14 frames a second | 184 %, 17 |
+
+Before, each picture was converted to blue-first BGRA at its full size
+into a new buffer of its own, gone over once more to turn it red first,
+handed to Rune, copied by Rune into its atlas, hashed by Rune whole to
+find what changed, and drawn smaller with four texels a pixel. Pictures
+that came faster than the window drew were all converted, and replaced
+unseen.
+
+- **A picture is made at the size it is drawn.** The tile says where it
+  is laid out and at what scale; the decoder's planes go straight to
+  red-first RGBA at that size, averaged where it is smaller
+  (`schatter_video::Yuv::to_rgba`), in one pass. 1920 × 1080 drawn at
+  800 × 450 is converted, copied and hashed as 800 × 450: a sixth.
+- **Rune draws it pixel for pixel**, from the nearest texel: one texel a
+  pixel where it took four.
+- **Pictures the window has not caught up with are not made.** A picture
+  is made once the window has drawn a frame since the last one; the
+  others are decoded (the next frame builds on them) and dropped. At 60
+  a second the window now draws 55 frames where it drew 24, since it no
+  longer waits behind conversions it would never show; six screens draw
+  54 frames where they drew 16. A screen in no view (another channel's
+  chat) or behind a covered window gets a picture once a second.
+- **The buffer goes back and forth** between the decoder and Rune
+  (`Pixels::replace`): a screen that plays allocates nothing.
+- **The conversion itself** is written so that the release build, which
+  checks overflow, adds whole rows at a time: 1920 × 1080 to 1280 × 720
+  takes 8 ms where the first version took 14 (`cargo test --release -p
+  schatter-video -- --ignored how_long`).
+
+The trace says for each screen once a second what was made of it
+(`TRACE made`: pictures decoded, the size made, the time it took, and
+how many were dropped because the window had not drawn or did not show
+the screen); `stage.rs` tests the dropping, the sizes and the buffer, and
+`tests/e2e.rs` that a screen is made no larger than it is shared.
+
 ### What remains slow or large
 
-- **Watching a screen without a graphics card: 127 % of a core**, where
-  Chromium needs 48 %. 65 are Rune painting, 42 the window's thread
-  (which hands Rune each picture; the window is not built again while a
-  screen plays), 14 the decoder. This is Rune drawing 30 pictures a
-  second on the processor; nothing in this program's own code is in it,
-  and with a graphics card it was not measured (see "Not tried").
-- **Sharing: 58 %**, 40 of them the share's thread (capture and
+- **Watching a screen without a graphics card: 100 % of a core**, where
+  Chromium needs 60 %. 50 are Rune's painting threads, 29 the window's
+  thread (which also paints, and hands Rune each picture), 15 the
+  decoder with the conversion, 7 the call itself. Of what perf saw while
+  the program watched, Rune's painter took the most: `Painter::put` (the
+  blend of each pixel into the frame) 22 % of all samples, `Painter::draw`
+  16 %, `shade::image_texel` 7 %, `shade::sd_rounded` 3 %. What would
+  need a change in Rune (held to its commit here):
+  - an image that is opaque, not turned and drawn pixel for pixel could
+    be copied into the frame a row at a time (`render/cpu_boot/raster.rs`,
+    `Painter::image`, which shades each pixel as the GPU's shader would:
+    the rounded box's distance, the texel through sRGB tables, a blend in
+    floats);
+  - a `Pixels` set anew is copied whole into the CPU atlas
+    (`rune-image/src/pixels.rs`, `ImageAtlas::place_at_inner`), where it
+    could be drawn from its own buffer;
+  - its texels are hashed whole at every frame to find what changed
+    (`render/cpu_boot/damage.rs`, `image`), though its generation already
+    says that it did, and every tile it covers is painted again
+    (`painter.rs`, `recoloured`) where only the rows that differ need be;
+  - on X11 a frame goes to the server through the socket (`PutImage`,
+    `platform/cpu_frames/x11.rs`), where shared memory (MIT-SHM) would
+    spare a copy.
+  A screen that fills the screen (1600 × 1000 painted each frame) is
+  where this shows most: 17 frames a second, 184 %. With a graphics
+  card none of this is on the processor; that was not measured (see "Not
+  tried").
+- **Sharing: 67 %**, 46 of them the share's thread (capture and
   encoder), which was measured here and not changed.
-- **The hour in three minutes: 38 %.** 17 messages a second is no channel
+- **The hour in three minutes: 40 %.** 17 messages a second is no channel
   anyone reads; each still draws its frames (some 40 a second), and a
   reaction, an edit or a deletion makes all rows anew (about 9 ms at
   2000).
-- **Scrolling a long history takes 8.5 s for 3000 messages**, and the
+- **Scrolling a long history takes 9.5 s for 3000 messages**, and the
   processor is not what it waits for: the server hands out 50 messages a
   request and eight requests a second after the first twenty.
-- **159 MB after start**, of which 65 are the processor standing in for a
+- **151 MB after start**, of which some 65 are the processor standing in for a
   graphics card.
 - **Not looked at:** what Rune keeps of glyphs (the memory of the hour
   says it does not grow with messages in Latin script and a few emoji;
