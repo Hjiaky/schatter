@@ -473,7 +473,16 @@ async fn the_window_with_something_in_it() {
     click(1223, 98);
     app.expect("the offer noticed", |l| l == "TRACE noticed 9.0.0")
         .await;
-    let settings = std::fs::read_to_string(app_dir.join("settings.json")).unwrap();
+    // The trace line comes before the file is written and synced: it is
+    // waited for.
+    let mut settings = String::new();
+    for _ in 0..50 {
+        settings = std::fs::read_to_string(app_dir.join("settings.json")).unwrap();
+        if settings.contains("\"9.0.0\"") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
     assert!(settings.contains("\"9.0.0\""), "{settings}");
 
     // Its menu: Mo owns it.

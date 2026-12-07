@@ -28,6 +28,25 @@ fn trimmed(field: &TextEdit) -> String {
     field.text.trim().to_owned()
 }
 
+/// What a name's field says is wrong with it while it can still be
+/// changed, if anything is: the web's rule and words (`names.rs`), at the
+/// server's limit. Nothing for a field that holds nothing yet.
+fn name_problem(field: &TextEdit, limit: usize) -> Option<String> {
+    if field.text.trim().is_empty() {
+        return None;
+    }
+    crate::names::error(&field.text, limit)
+}
+
+/// A button that cannot be pressed now: faded, with nothing to press.
+fn faded(button: El, th: &Theme) -> El {
+    button
+        .disabled(true)
+        .opacity(0.5)
+        .hover_fill(th.accent)
+        .cursor(Cursor::Default)
+}
+
 /// A dialog's field (`.input`): one line, of at most `max` characters.
 fn boxed(
     field: &TextEdit,
@@ -51,6 +70,14 @@ fn boxed(
 }
 
 // ---------------------------------------------------------------- state
+
+/// Whose name it is, for how long it may be.
+#[derive(Clone, Copy)]
+pub enum NameOf {
+    Person,
+    Channel,
+    Server,
+}
 
 pub struct AddServer {
     pub address: TextEdit,
@@ -622,14 +649,39 @@ impl Client {
         );
     }
 
+    /// How long a name may be on a server: what it says, or what servers
+    /// allowed before they said (`limitOf`).
+    pub(super) fn name_limit(&self, key: &str, what: NameOf) -> usize {
+        let limits = self
+            .server(key)
+            .and_then(|s| s.state.as_ref())
+            .map(|st| st.server.limits);
+        match what {
+            NameOf::Person => crate::names::limit(limits.map_or(0, |l| l.name), 32),
+            NameOf::Channel => crate::names::limit(limits.map_or(0, |l| l.channel_name), 48),
+            NameOf::Server => crate::names::limit(limits.map_or(0, |l| l.server_name), 48),
+        }
+    }
+
+    /// How long one's own name may be: one name goes to every server, so the
+    /// least any of them allows (`nameLimit`).
+    pub(super) fn own_name_limit(&self) -> usize {
+        self.servers
+            .iter()
+            .filter_map(|s| s.state.as_ref())
+            .map(|st| crate::names::limit(st.server.limits.name, 32))
+            .min()
+            .unwrap_or(32)
+    }
+
     pub(super) fn create_channel_go(&mut self, tx: &mut Tx) {
         let Some(Dialog::CreateChannel(d)) = &self.dialog else {
             return;
         };
-        let name = trimmed(&d.name);
-        if name.is_empty() {
+        let limit = self.name_limit(&d.server, NameOf::Channel);
+        let Some(name) = crate::names::sendable(&d.name.text, limit) else {
             return;
-        }
+        };
         let (server, kind) = (d.server.clone(), d.kind);
         self.act(
             &server,
@@ -1573,6 +1625,7 @@ impl Client {
 
     fn create_channel_view(&self, d: &CreateChannel, cx: &mut Cx<Client>) -> El {
         let th = &self.th;
+        let problem = name_problem(&d.name, self.name_limit(&d.server, NameOf::Channel));
         let mut kinds = parts::seg(th);
         for (label, kind) in [
             (t("dialogs.newChannel.text"), ChannelKind::Text),
@@ -1599,7 +1652,7 @@ impl Client {
                     &d.name,
                     "dlg-create-name",
                     String::new(),
-                    48,
+                    crate::names::HARD,
                     |s| match &mut s.dialog {
                         Some(Dialog::CreateChannel(d)) => Some(&mut d.name),
                         _ => None,
@@ -1609,13 +1662,15 @@ impl Client {
                 .on_submit(|s: &mut Client, tx| s.create_channel_go(tx)),
                 th,
             ))
+            .children(
+                problem
+                    .clone()
+                    .map(|p| parts::error_text(p, th).key("dlg-name-error")),
+            )
             .child(row().justify_end().child({
                 let go = parts::btn("dlg-create-go", t("common.create"), Kind::Primary, th);
-                if trimmed(&d.name).is_empty() {
-                    go.disabled(true)
-                        .opacity(0.5)
-                        .hover_fill(th.accent)
-                        .cursor(Cursor::Default)
+                if trimmed(&d.name).is_empty() || problem.is_some() {
+                    faded(go, th)
                 } else {
                     go.on_press_tx(|s: &mut Client, tx| s.create_channel_go(tx))
                 }
@@ -2161,6 +2216,8 @@ impl Client {
         let Some(state) = self.server(&key).and_then(|s| s.state.as_ref()) else {
             return el();
         };
+        // A group's name is held to a person's limit (`limitOf(…, 'name')`).
+        let problem = name_problem(&d.name, self.name_limit(&key, NameOf::Person));
         let mut list = col().gap(S2);
         if state.groups.is_empty() {
             list = list.child(parts::hint(t("dialogs.groups.empty"), th));
@@ -2234,7 +2291,7 @@ impl Client {
                         &d.name,
                         "dlg-group-name",
                         t("dialogs.groups.newPlaceholder"),
-                        32,
+                        crate::names::HARD,
                         |s| match &mut s.dialog {
                             Some(Dialog::Groups(d)) => Some(&mut d.name),
                             _ => None,
@@ -2247,13 +2304,19 @@ impl Client {
                         parts::btn("dlg-group-add", t("common.create"), Kind::Primary, th)
                             .default_button()
                             .on_press(move |s: &mut Client| {
+                                // A group's name is held to a person's limit.
+                                let limit = crate::names::limit(
+                                    s.server(&k)
+                                        .and_then(|s| s.state.as_ref())
+                                        .map_or(0, |st| st.server.limits.name),
+                                    32,
+                                );
                                 let Some(Dialog::Groups(d)) = &mut s.dialog else {
                                     return;
                                 };
-                                let name = trimmed(&d.name);
-                                if name.is_empty() {
+                                let Some(name) = crate::names::sendable(&d.name.text, limit) else {
                                     return;
-                                }
+                                };
                                 let color = Some(COLOURS[d.colour % COLOURS.len()].to_owned());
                                 d.name.clear();
                                 s.act(&k, Action::GroupCreate { name, color }, Acting::Other);
@@ -2261,6 +2324,7 @@ impl Client {
                     ),
                 th,
             ))
+            .children(problem.map(|p| parts::error_text(p, th).key("dlg-name-error")))
             .child(
                 row().justify_end().child(
                     parts::btn(
@@ -2286,6 +2350,11 @@ impl Client {
         let defaults = d.channel.is_empty();
         let channel = state.channel(&d.channel);
         let kind = channel.map_or(ChannelKind::Text, |c| c.kind);
+        // What the server would refuse in a new name is said here and not
+        // sent; a name left as it is is not judged.
+        let problem = channel
+            .filter(|c| crate::names::clean(&d.name.text) != c.name)
+            .and_then(|_| name_problem(&d.name, self.name_limit(&key, NameOf::Channel)));
         let title = match channel {
             Some(c) => tp("dialogs.channel.title", &[("name", &cut(&c.name, 48))]),
             None => t("dialogs.accessDefaults"),
@@ -2310,7 +2379,7 @@ impl Client {
                         &d.name,
                         "dlg-chan-name",
                         String::new(),
-                        48,
+                        crate::names::HARD,
                         |s| match &mut s.dialog {
                             Some(Dialog::ChannelSettings(d)) => Some(&mut d.name),
                             _ => None,
@@ -2319,6 +2388,11 @@ impl Client {
                     ),
                     th,
                 ))
+                .children(
+                    problem
+                        .clone()
+                        .map(|p| parts::error_text(p, th).key("dlg-name-error")),
+                )
                 .child(parts::field(
                     t("dialogs.channel.topic"),
                     boxed(
@@ -2354,27 +2428,45 @@ impl Client {
                             )
                             .on_press_tx(move |s: &mut Client, tx| s.move_channel(&k3, &c3, 1, tx)),
                         )
-                        .child(
-                            parts::btn("dlg-chan-save", t("common.save"), Kind::Primary, th)
-                                // Return in either field saves.
-                                .default_button()
-                                .on_press(move |s: &mut Client| {
-                                    let Some(Dialog::ChannelSettings(d)) = &s.dialog else {
-                                        return;
-                                    };
-                                    let (name, topic) = (trimmed(&d.name), trimmed(&d.topic));
-                                    s.act(
-                                        &k,
-                                        Action::ChannelUpdate {
-                                            id: c.clone(),
-                                            name: Some(name).filter(|n| !n.is_empty()),
-                                            topic: Some(topic),
-                                            position: None,
-                                        },
-                                        Acting::Other,
-                                    );
-                                }),
-                        ),
+                        .child({
+                            let save =
+                                parts::btn("dlg-chan-save", t("common.save"), Kind::Primary, th)
+                                    // Return in either field saves.
+                                    .default_button();
+                            let off = problem.is_some();
+                            let save = save.on_press(move |s: &mut Client| {
+                                let Some(Dialog::ChannelSettings(d)) = &s.dialog else {
+                                    return;
+                                };
+                                let (name, topic) = (trimmed(&d.name), trimmed(&d.topic));
+                                // Refused here, not sent: a name that
+                                // changed and that a server would refuse.
+                                let limit = s.name_limit(&k, NameOf::Channel);
+                                let name = crate::names::clean(&name);
+                                let changed = s
+                                    .server(&k)
+                                    .and_then(|s| s.state.as_ref())
+                                    .and_then(|st| st.channel(&c))
+                                    .is_none_or(|c| c.name != name);
+                                if !name.is_empty()
+                                    && changed
+                                    && crate::names::problem(&name, limit).is_some()
+                                {
+                                    return;
+                                }
+                                s.act(
+                                    &k,
+                                    Action::ChannelUpdate {
+                                        id: c.clone(),
+                                        name: Some(name).filter(|n| !n.is_empty()),
+                                        topic: Some(topic),
+                                        position: None,
+                                    },
+                                    Acting::Other,
+                                );
+                            });
+                            if off { faded(save, th) } else { save }
+                        }),
                 );
         }
         body = body
@@ -2638,6 +2730,7 @@ impl Client {
             ));
         }
         // As the web's form: the name's field, and Save under it on the right.
+        let problem = name_problem(&d.name, self.name_limit(&key, NameOf::Server));
         body = body
             .child(parts::field(
                 t("common.name"),
@@ -2645,8 +2738,7 @@ impl Client {
                     &d.name,
                     "dlg-server-name",
                     String::new(),
-                    // What a server takes where it does not say (`limitOf`).
-                    48,
+                    crate::names::HARD,
                     |s| match &mut s.dialog {
                         Some(Dialog::ServerSettings(d)) => Some(&mut d.name),
                         _ => None,
@@ -2655,32 +2747,40 @@ impl Client {
                 ),
                 th,
             ))
-            .child(
-                row().justify_end().child(
-                    parts::btn("dlg-server-rename", t("common.save"), Kind::Primary, th)
-                        // Return in the name's field saves, and the dialog
-                        // closes, as on the web.
-                        .default_button()
-                        .on_press_tx(move |s: &mut Client, tx| {
-                            let Some(Dialog::ServerSettings(d)) = &s.dialog else {
-                                return;
-                            };
-                            let name = trimmed(&d.name);
-                            if !name.is_empty() {
-                                s.trace(|| format!("server name {name}"));
-                                s.act(
-                                    &k3,
-                                    Action::ServerUpdate {
-                                        name: Some(name),
-                                        invites_by: None,
-                                    },
-                                    Acting::Other,
-                                );
-                                s.close(tx);
-                            }
-                        }),
-                ),
-            );
+            .children(
+                problem
+                    .clone()
+                    .map(|p| parts::error_text(p, th).key("dlg-name-error")),
+            )
+            .child(row().justify_end().child({
+                let save = parts::btn("dlg-server-rename", t("common.save"), Kind::Primary, th)
+                    // Return in the name's field saves, and the dialog
+                    // closes, as on the web.
+                    .default_button()
+                    .on_press_tx(move |s: &mut Client, tx| {
+                        let Some(Dialog::ServerSettings(d)) = &s.dialog else {
+                            return;
+                        };
+                        let limit = s.name_limit(&k3, NameOf::Server);
+                        if let Some(name) = crate::names::sendable(&d.name.text, limit) {
+                            s.trace(|| format!("server name {name}"));
+                            s.act(
+                                &k3,
+                                Action::ServerUpdate {
+                                    name: Some(name),
+                                    invites_by: None,
+                                },
+                                Acting::Other,
+                            );
+                            s.close(tx);
+                        }
+                    });
+                if problem.is_some() {
+                    faded(save, th)
+                } else {
+                    save
+                }
+            }));
         // Tables for games: the owner and admins, where the server lets them
         // be switched (`table_switch`), as in the web client.
         let tables = self
@@ -3104,7 +3204,9 @@ impl Client {
     }
 
     /// What stands where a channel would: adding a server, connecting,
-    /// a server that wants an invite, one that cannot be reached.
+    /// a server that wants an invite, one that cannot be reached. Each of
+    /// them but the first, as the web's, lets the server be taken off the
+    /// list.
     pub(super) fn conn_state(&self, _cx: &mut Cx<Client>) -> El {
         let th = &self.th;
         let center = col().grow(1.0).center().gap(S4).padding(S6);
@@ -3120,40 +3222,94 @@ impl Client {
         };
         let key = s.key.clone();
         let name = s.name();
+        let retry = |id: &'static str, label: String, key: Key| {
+            parts::btn(id, label, Kind::Plain, th).on_press(move |s: &mut Client| {
+                s.send(Cmd::Retry {
+                    server: key.clone(),
+                    trust: false,
+                    invite: None,
+                });
+            })
+        };
+        // Whatever came of the address, the way to take it off the list is
+        // right here: not where the server is up.
+        let remove = || {
+            let (k, n) = (key.clone(), cut(&name, 48));
+            parts::btn(
+                "dlg-conn-remove",
+                t("sidebar.menu.removeFromList"),
+                Kind::Quiet,
+                th,
+            )
+            .on_press_tx(move |this: &mut Client, tx| {
+                let confirm = Confirm {
+                    title: tp("sidebar.confirm.removeTitle", &[("name", &n)]),
+                    body: t("sidebar.confirm.removeBody"),
+                    action: t("common.remove"),
+                    danger: true,
+                    then: Then::Remove(k.clone()),
+                };
+                this.open(Dialog::Confirm(confirm), tx);
+            })
+        };
         match s.status.clone() {
             ConnStatus::Online => {
                 center.child(parts::words(t("sidebar.conn.noChannels"), th.text_2))
             }
-            ConnStatus::Connecting | ConnStatus::Reconnecting => center.child(parts::words(
-                tp("sidebar.conn.connecting", &[("name", &name)]),
-                th.text_2,
-            )),
-            ConnStatus::Offline(why) => center
+            ConnStatus::Connecting | ConnStatus::Reconnecting => center
                 .child(parts::words(
-                    tp("native.conn.offline", &[("name", &name)]),
+                    tp("sidebar.conn.connecting", &[("name", &name)]),
                     th.text_2,
                 ))
-                .child(parts::hint(cut(&why, 300), th))
+                .child(remove()),
+            ConnStatus::Offline { tries } => center
                 .child(
-                    parts::btn(
-                        "dlg-conn-try-now",
-                        t("sidebar.conn.tryNow"),
-                        Kind::Plain,
-                        th,
+                    parts::words(
+                        tp(
+                            "sidebar.conn.offline",
+                            &[
+                                ("name", &name),
+                                ("tries", &tries.to_string()),
+                                ("limit", &crate::retry::LIMIT.to_string()),
+                            ],
+                        ),
+                        th.text_2,
                     )
-                    .on_press(move |s: &mut Client| {
-                        s.send(Cmd::Retry {
-                            server: key.clone(),
-                            trust: false,
-                            invite: None,
-                        });
-                    }),
-                ),
+                    .wrap()
+                    .max_w(480.0),
+                )
+                .child(retry(
+                    "dlg-conn-try-now",
+                    t("sidebar.conn.tryNow"),
+                    key.clone(),
+                ))
+                .child(remove()),
+            // Given up on: said so, and left to the person (try again, or
+            // take it off the list).
+            ConnStatus::Unreachable => center
+                .child(
+                    parts::words(tp("core.conn.unreachable", &[("name", &name)]), th.danger)
+                        .wrap()
+                        .max_w(480.0),
+                )
+                .child(retry(
+                    "dlg-conn-retry",
+                    t("sidebar.conn.tryAgain"),
+                    key.clone(),
+                ))
+                .child(remove()),
             // As the web's: the invite is asked for where the channel would be.
-            ConnStatus::NeedsInvite => {
+            ConnStatus::NeedsInvite { invalid } => {
                 let join = parts::btn("dlg-conn-join", t("sidebar.conn.join"), Kind::Primary, th);
                 center
-                    .child(parts::words(t("sidebar.conn.inviteOnly"), th.text_2))
+                    .child(parts::words(
+                        t(if invalid {
+                            "core.conn.inviteInvalid"
+                        } else {
+                            "sidebar.conn.inviteOnly"
+                        }),
+                        th.text_2,
+                    ))
                     .child(
                         col()
                             .w(320.0)
@@ -3179,24 +3335,15 @@ impl Client {
                                 join.on_press(|s: &mut Client| s.join_go())
                             }),
                     )
+                    .child(remove())
             }
             ConnStatus::Failed { why, changed } => {
-                let (k1, k2) = (key.clone(), key.clone());
-                let mut tries = row().gap(S2).child(
-                    parts::btn(
-                        "dlg-conn-retry",
-                        t("sidebar.conn.tryAgain"),
-                        Kind::Plain,
-                        th,
-                    )
-                    .on_press(move |s: &mut Client| {
-                        s.send(Cmd::Retry {
-                            server: k1.clone(),
-                            trust: false,
-                            invite: None,
-                        });
-                    }),
-                );
+                let k2 = key.clone();
+                let mut tries = row().gap(S2).child(retry(
+                    "dlg-conn-retry",
+                    t("sidebar.conn.tryAgain"),
+                    key.clone(),
+                ));
                 if changed {
                     tries = tries.child(
                         parts::btn(
@@ -3228,6 +3375,7 @@ impl Client {
                         .max_w(480.0),
                     )
                     .child(tries)
+                    .child(remove())
             }
         }
     }

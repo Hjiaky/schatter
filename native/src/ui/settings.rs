@@ -162,58 +162,6 @@ fn hue_at(degrees: f32) -> f32 {
     }
 }
 
-/// A name as it is sent (`cleanName`): control characters are spaces, runs
-/// of white space one space, none at the ends.
-pub fn clean_name(raw: &str) -> String {
-    raw.chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect::<String>()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-/// Characters that change how a name reads without being seen, which a
-/// server refuses in one (`NOT_IN_NAMES` in `client/src/lib/protocol.ts`,
-/// the server's `is_invisible`).
-const NOT_IN_NAMES: [(u32, u32); 16] = [
-    (0x00, 0x1f),
-    (0x7f, 0x9f),
-    (0xad, 0xad),
-    (0x61c, 0x61c),
-    (0x180e, 0x180e),
-    (0x200b, 0x200f),
-    (0x202a, 0x202e),
-    (0x2060, 0x2069),
-    (0xfeff, 0xfeff),
-    (0x2028, 0x2029),
-    (0x115f, 0x1160),
-    (0x2800, 0x2800),
-    (0x3164, 0x3164),
-    (0xffa0, 0xffa0),
-    (0xe0000, 0xe0fff),
-    (0xfff9, 0xfffb),
-];
-
-/// Why a server that allows `max` characters would refuse this name, in
-/// the window's words; `None` where it takes it (`nameError`).
-pub fn name_error(name: &str, max: usize) -> Option<String> {
-    let name = name.trim();
-    if name.is_empty() {
-        return Some(t("core.name.empty"));
-    }
-    if name.chars().count() > max {
-        return Some(tp("core.name.long", &[("max", &max.to_string())]));
-    }
-    name.chars()
-        .any(|c| {
-            NOT_IN_NAMES
-                .iter()
-                .any(|(from, to)| (*from..=*to).contains(&u32::from(c)))
-        })
-        .then(|| t("core.name.invisible"))
-}
-
 /// Where a level stands on the meter: -70 dB is the left end, -10 dB the
 /// right, as on the web.
 fn on_meter(db: f32) -> f32 {
@@ -257,16 +205,6 @@ fn settings(s: &mut Client) -> Option<&mut SettingsDialog> {
 }
 
 impl Client {
-    /// The longest name every server one is on takes; 32 where none says.
-    fn own_name_limit(&self) -> usize {
-        self.servers
-            .iter()
-            .filter_map(|s| s.state.as_ref().map(|st| st.server.limits.name))
-            .min()
-            .unwrap_or(32)
-            .clamp(1, 256)
-    }
-
     /// Wears an accent of one's own, or the theme's; kept once `keep`
     /// says so (a slider is let go of).
     fn wear_accent(&mut self, accent: Option<Accent>, keep: bool, tx: &mut Tx) {
@@ -282,9 +220,13 @@ impl Client {
     }
 
     fn rename(&mut self, name: String, _tx: &mut Tx) {
-        let name = clean_name(&name);
-        // What a server would refuse is not sent to any.
-        if name == self.my_name || name_error(&name, self.own_name_limit()).is_some() {
+        // A name a server would refuse is said by the dialog, and not sent;
+        // nor is the one in use.
+        let limit = self.own_name_limit();
+        let Some(name) = crate::names::sendable(&name, limit) else {
+            return;
+        };
+        if name == self.my_name {
             return;
         }
         if let Some(d) = settings(self) {
@@ -518,12 +460,12 @@ impl Client {
         let copy = id.clone();
         // Save is offered once the name differs from the one in use.
         let typed = d.name.text.trim();
-        let changed = !typed.is_empty() && typed != self.my_name;
-        // What a server would refuse is said here, before it is sent.
-        let limit = self.own_name_limit();
-        let problem = changed
-            .then(|| name_error(&clean_name(&d.name.text), limit))
-            .flatten();
+        let problem = if typed.is_empty() {
+            None
+        } else {
+            crate::names::error(typed, self.own_name_limit())
+        };
+        let changed = !typed.is_empty() && typed != self.my_name && problem.is_none();
         let name = cut(&self.my_name, 32);
         let picture = self.active.as_ref().and_then(|key| self.face(key, &id));
         let has_picture = picture.is_some();
@@ -539,9 +481,8 @@ impl Client {
                 .placeholder(t("common.name"), th.text_3)
                 .on_edit(|this: &mut Client| this.edit(|this| settings(this).map(|d| &mut d.name)))
                 .on_input_change(|this: &mut Client, _tx| {
-                    let limit = this.own_name_limit();
                     if let Some(d) = settings(this) {
-                        parts::cap(&mut d.name, limit);
+                        parts::cap(&mut d.name, crate::names::HARD);
                     }
                 })
                 .on_submit(rename),
@@ -595,7 +536,7 @@ impl Client {
             .child(
                 section()
                     .child(name_row)
-                    .children(problem.map(|why| parts::error_text(why, th).key("set-name-error")))
+                    .children(problem.map(|p| parts::error_text(p, th).key("set-name-error")))
                     .child(face)
                     .child(parts::hint(t("settings.picture.hint"), th)),
             )
@@ -2475,8 +2416,9 @@ mod tests {
 
     #[test]
     fn a_name_is_held_to_what_a_server_takes() {
-        assert_eq!(clean_name("  Mo \t\n the\u{7}  Cat "), "Mo the Cat");
-        assert_eq!(clean_name("\u{0}\u{9f}"), "");
+        use crate::names::{clean, error as name_error};
+        assert_eq!(clean("  Mo \t\n the\u{7}  Cat "), "Mo the Cat");
+        assert_eq!(clean("\u{0}\u{9f}"), "");
         assert!(name_error("", 32).is_some());
         assert!(name_error("   ", 32).is_some());
         assert_eq!(name_error("Mo", 32), None);

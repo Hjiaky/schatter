@@ -46,7 +46,6 @@ export default {
   'native.game.noteMine': 'Deine Einladung.',
   'native.game.noteHere': 'Du sitzt an diesem Tisch.',
   'native.game.noGame': 'In diesem Kanal gibt es kein Spiel zum Mitspielen.',
-  'native.conn.offline': '{name} ist nicht erreichbar. Es wird wieder versucht.',
   'native.audit.serverWord': 'nicht signiert: nur der Server sagt das',
   'native.moved.taken': 'Aus der Desktop-App übernommen: {what}. Die Desktop-App behält ihre eigenen und läuft weiter wie bisher.',
   'native.moved.identity': 'deine Identität',
@@ -63,4 +62,7 @@ export default {
   'native.sound.tooMany': 'Mehr Sounds hebt dieses Programm nicht auf.',
   'native.sound.notStored': 'Der Sound ließ sich nicht aufbewahren: {why}',
   'native.updated': 'Schatter ist jetzt Version {version}.',
+  'native.fault.identity.title': 'Deine Identität ließ sich nicht lesen',
+  'native.fault.identity.body':
+    'Schatter konnte die Datei mit deiner Identität nicht lesen und hat sie unverändert gelassen: Eine neue Identität darüber wäre eine andere Person. Repariere die Datei oder lege sie beiseite und starte Schatter dann neu. {why}',
 };

@@ -38,6 +38,46 @@
   codec rule, the palette), and in `e2e.sh` the right click on a person.
   Not tried against a real moderator's mute or a viewer that cannot show
   H.264.
+- **Connecting is the web client's.** A server that cannot be reached is
+  tried again after 1, 2, 4 … 30 seconds (a quarter more or less, the web
+  client's numbers), the state says "attempt n of 8" with a "Try now",
+  and after the eighth it is given up on, as the web client does: it says
+  so and offers "Try again". Someone who was kicked or banned is not
+  connected again by itself, and the state says why in the server's own
+  words. "Remove from list" is on every state but the online one. An
+  invite the server did not take is called invalid. What goes wrong when
+  connecting (the server's proof, its version, the address, the login)
+  uses the web client's words in the person's language. While a server is
+  not there the middle shows why, not its last channel, as on the web
+  (the chat comes back with the connection).
+- **A notice is seen wherever there is one**, also with no channel open
+  (before: only under a channel). "Voice unavailable" and why, or why a
+  call ended (a refused join, a moderator, the channel gone, a server
+  that was given up on: "Voice ended: … is no longer connected"), stay in
+  the sidebar until put away with Dismiss, instead of a notice that was
+  gone after six seconds.
+- **A server without `read`** keeps where each channel was read here
+  (`read.json`, by the server's key; as the web client keeps it in the
+  browser), so that its channels are not all unread after each start; one
+  with `read` is told where reading starts for a channel it has no
+  position for. A server taken off the list takes its marks with it.
+- **Names are checked before they are sent**, with the web client's
+  rule and words (`core.name.*`) and the server's limits (a person's,
+  a channel's, the server's own, `server_name` is read from `ready` now),
+  not a fixed 32 and 48: one's own at first and later, a channel's, a
+  server's, a group's. A name that would be refused is said under the
+  field and not sent.
+- **An identity file that cannot be read** shows a window that says so
+  (and leaves the file as it is) instead of ending without one.
+- Tried by unit tests (the schedule, the states, kicks, ban, the giving
+  up and the call that goes with it, the words of each failure, invites,
+  the marks, the names) and by steps in `tests/e2e.rs` against a real
+  server (kicked in a call; a server that is not there, with the waits cut
+  by `SCHATTER_RETRY_SCALE`; invites; an unreadable identity). The window's
+  buttons ("Try now", "Remove from list", Dismiss) were not pressed by a
+  test. Differs still: the web client tries the servers it gave up on
+  again when the browser says it is back online; this program has no such
+  word from the system and waits for "Try again".
 
 - **Moving from the desktop app.** The first start takes over what the
   desktop app left on this machine: the identity, the servers with their
@@ -388,47 +428,33 @@ Whole parts:
 
 Smaller, in the parts that are there:
 
-5. **Connecting.** A server that stays away is tried for ever, where
-   the web client stops after eight tries and says to check the
-   address. Someone kicked or banned is connected again by itself.
-   While a lost connection is tried again there is no "Try now", and
-   only a server that is connected can be taken off the list from where
-   its state is shown. A refused invite is not said to be invalid. What
-   goes wrong when connecting is said in English.
-6. **Notices show only under an open channel**, other than why voice is
-   not there, which stays in the voice panel.
-7. **A server without `read`** has every channel unread after each
-   start. **A server from before signed actions** cannot be
-   administered from here.
-8. **What the server refuses is lost:** an edit, an ephemeral message.
-   The names of a channel, a server and a group are not checked before
-   they are sent (one's own name and a sound's are), and are cut at 32
-   and 48 characters whatever the server allows.
-9. **Being active** is told for a key or a click, not for speaking, which
+5. **A server from before signed actions** cannot be administered from
+   here.
+6. **What the server refuses is lost:** an edit, an ephemeral message.
+7. **Being active** is told for a key or a click, not for speaking, which
    the web client counts too.
-10. **Games.** A lost connection or a missed message ends the game
-    (nothing catches up yet); someone who joins after the players
-    watches only from what arrives after them, and stops at the first
-    gap; no result posted; pool has no clock per turn, and
-    Schrottdrift's is the players' own. Why a game was switched off is
-    said in English.
-11. **Screens.** Only H.264 is sent: someone who cannot show it sees
-    nothing (the sharer is told). The pointer is not hidden on a screen
-    that fills the screen.
-12. **The chat.** "Jump to present" shows after a jump, not when only
+8. **Games.** A lost connection or a missed message ends the game
+   (nothing catches up yet); someone who joins after the players
+   watches only from what arrives after them, and stops at the first
+   gap; no result posted; pool has no clock per turn, and
+   Schrottdrift's is the players' own. Why a game was switched off is
+   said in English.
+9. **Screens.** Only H.264 is sent: someone who cannot show it sees
+   nothing (the sharer is told). The pointer is not hidden on a screen
+   that fills the screen.
+10. **The chat.** "Jump to present" shows after a jump, not when only
     scrolled up. A selection does not span messages. Two people of one
     name are not told apart. `@everyone` and `@here` count when typed,
     picked or not. The same file attached twice fails the message. No
     narrow layout.
-13. **The settings.** A key the desktop refuses for mute or deafen is
-    said to be refused, and kept, and the one before is lost. An identity file that cannot be
-    read ends the program without a window.
-14. **The dialogs.** Saving a channel always sends its name and topic.
+11. **The settings.** A key the desktop refuses for mute or deafen is
+    said to be refused, and kept, and the one before is lost.
+12. **The dialogs.** Saving a channel always sends its name and topic.
     An invite link is not handed out again once the dialog is closed,
     though it is still good.
-15. **The file browser** takes no dropped files and cannot turn its
+13. **The file browser** takes no dropped files and cannot turn its
     order around; a guest cannot act on other guests' files.
-16. **A channel is held 2000 messages at a time**: scrolling back past
+14. **A channel is held 2000 messages at a time**: scrolling back past
     that lets the newest go and pages them in again on the way down,
     where the web client keeps all it loaded. Both reach the first
     message.
@@ -502,9 +528,13 @@ And where they differ otherwise:
   client's tab does.
 - Deafened, a game's sounds are silent (the web client plays them all the
   same).
-- Games: pool and Schrottdrift (what is missing of them is under 10
+- Games: pool and Schrottdrift (what is missing of them is under 8
   above). The web client plays the same pool at the same tables, and
   switches them on and off.
+
+- Connecting: the web client tries the servers it gave up on again when
+  the browser says it is back online; this program has no such word from
+  the system and waits for "Try again".
 
 - Packages: none for macOS (the desktop app has none either, and the
   program was never built there); x86_64 only; nothing is signed unless

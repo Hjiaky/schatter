@@ -86,7 +86,18 @@ struct App {
 
 impl App {
     fn start(args: &[&str], dir: &std::path::Path) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_schatter-native"))
+        Self::start_scaled(args, dir, None)
+    }
+
+    /// Started with the waits between tries at a server that is not there
+    /// cut to `scale` of what they are (`SCHATTER_RETRY_SCALE`): the tries
+    /// and their number are the same, so that giving up is seen in seconds.
+    fn start_scaled(args: &[&str], dir: &std::path::Path, scale: Option<&str>) -> Self {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_schatter-native"));
+        if let Some(scale) = scale {
+            command.env("SCHATTER_RETRY_SCALE", scale);
+        }
+        let mut child = command
             .args(args)
             .arg("--trace")
             .env("SCHATTER_NATIVE_DIR", dir)
@@ -1376,6 +1387,11 @@ async fn the_program_from_the_outside() {
     xdotool(&["key", "ctrl+j"]);
     app.expect(&mut bot, "the refusal", |l| l.starts_with("TRACE error "))
         .await;
+    // Said until it is put away, not as a notice of a few seconds.
+    app.expect(&mut bot, "the refusal kept in the sidebar", |l| {
+        l.starts_with("TRACE voice-error false ")
+    })
+    .await;
     bot.run(Duration::from_secs(3)).await;
     assert!(
         !app.lines.try_iter().any(|l| l == "TRACE voice connected"),
@@ -1459,7 +1475,127 @@ async fn the_program_from_the_outside() {
     })
     .await;
 
+    // ---- how a connection ends and is said to have ended, as on the web
+    // Mo is in a call and is kicked: the call ends with a word that stays
+    // until it is put away, the state of the server says why, and nothing
+    // tries to connect again by itself.
+    bot.run(Duration::from_secs(1)).await;
+    let in_call = |bot: &mut Bot| {
+        bot.state
+            .voice
+            .get(&mo)
+            .is_some_and(|v| v.channel.as_deref() == Some(lounge.as_str()))
+    };
+    if !in_call(&mut bot) {
+        xdotool(&["key", "ctrl+j"]);
+        bot.until("Mo in a call to be kicked out of", |bot| in_call(bot))
+            .await;
+    }
+    app.forget();
+    bot.session
+        .act(&Action::Kick {
+            user: mo.clone(),
+            reason: Some("Out you go.".into()),
+        })
+        .await
+        .unwrap();
+    app.expect(&mut bot, "being told why", |l| {
+        l.starts_with("TRACE status refused ") && l.contains("Out you go.")
+    })
+    .await;
+    app.expect(&mut bot, "the call's end said", |l| {
+        l.starts_with("TRACE voice-error false ")
+    })
+    .await;
+    bot.run(Duration::from_secs(4)).await;
+    assert!(
+        app.saw(|l| l.starts_with("TRACE status connecting")
+            || l.starts_with("TRACE status reconnecting")
+            || l.starts_with("TRACE status offline")
+            || l.starts_with("TRACE online"))
+            .is_none(),
+        "someone who was kicked is connected again by itself"
+    );
+    screenshot("8-kicked");
     drop(app);
+
+    // A server that cannot be reached is tried eight times, each wait
+    // longer (cut here), and then given up on until the person asks.
+    let nobody = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let lost_dir = scratch.join("lost");
+    let mut lost = App::start_scaled(
+        &[
+            "--address",
+            &format!("http://127.0.0.1:{nobody}"),
+            "--name",
+            "Mo",
+        ],
+        &lost_dir,
+        Some("0.01"),
+    );
+    for tries in 2..=8 {
+        app_expect_alone(&mut lost, "a wait before the next try", |l| {
+            l == format!("TRACE status offline {tries}")
+        })
+        .await;
+    }
+    app_expect_alone(&mut lost, "being given up on", |l| {
+        l == "TRACE status unreachable"
+    })
+    .await;
+    screenshot("9-unreachable");
+    lost.forget();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(
+        lost.saw(|l| l.starts_with("TRACE status")).is_none(),
+        "tried again after giving up"
+    );
+    drop(lost);
+
+    // An invite the server does not take is called invalid; none given is
+    // asked for.
+    for (invite, said) in [
+        (Some("bogus-invite"), "TRACE status invite invalid"),
+        (None, "TRACE status invite needed"),
+    ] {
+        let dir = scratch.join(format!("invite-{}", invite.is_some()));
+        let url = server.url();
+        let mut args = vec!["--address", url.as_str(), "--name", "Jo"];
+        if let Some(invite) = invite {
+            args.extend(["--invite", invite]);
+        }
+        let mut asked = App::start(&args, &dir);
+        app_expect_alone(&mut asked, "the invite said to be wanted", |l| l == said).await;
+        drop(asked);
+    }
+
+    // An identity file that cannot be read is said in a window, left as it
+    // is, and the program stays until the window is closed.
+    let broken_dir = scratch.join("broken");
+    std::fs::create_dir_all(&broken_dir).unwrap();
+    std::fs::write(broken_dir.join("identity.json"), "this is not an identity").unwrap();
+    let mut broken = App::start(&["--name", "Mo"], &broken_dir);
+    app_expect_alone(&mut broken, "the unreadable identity said", |l| {
+        l.starts_with("TRACE fault ")
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(
+        broken.child.try_wait().unwrap().is_none(),
+        "the program ended without a window"
+    );
+    screenshot("10-identity-unreadable");
+    assert_eq!(
+        std::fs::read_to_string(broken_dir.join("identity.json")).unwrap(),
+        "this is not an identity",
+        "a file that cannot be read is left as it is"
+    );
+    drop(broken);
+
     server.stop().await;
     let _ = std::fs::remove_dir_all(&scratch);
 }

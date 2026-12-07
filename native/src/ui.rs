@@ -474,6 +474,63 @@ impl Server {
     }
 }
 
+/// A connection's state in a word, for the trace the tests read.
+fn status_word(status: &ConnStatus) -> String {
+    match status {
+        ConnStatus::Connecting => "connecting".into(),
+        ConnStatus::Online => "online".into(),
+        ConnStatus::Reconnecting => "reconnecting".into(),
+        ConnStatus::Offline { tries } => format!("offline {tries}"),
+        ConnStatus::Unreachable => "unreachable".into(),
+        ConnStatus::NeedsInvite { invalid: true } => "invite invalid".into(),
+        ConnStatus::NeedsInvite { invalid: false } => "invite needed".into(),
+        ConnStatus::Failed { changed: true, .. } => "changed".into(),
+        ConnStatus::Failed { why, .. } => format!("refused {why}"),
+    }
+}
+
+/// How far each channel of `state` was read, for what comes back after a
+/// gap.
+fn reads_of(state: Option<&State>) -> std::collections::HashMap<String, i64> {
+    state
+        .map(|st| {
+            st.channels
+                .iter()
+                .filter_map(|c| c.read_seq.map(|r| (c.id.clone(), r)))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// What the server has no read position for is read as far as it was, or as
+/// far as it goes (`readmarks.rs`), and kept here where the server keeps
+/// none. The positions to tell the server, as requests.
+fn settle_reads(
+    store: &Store,
+    state: &mut State,
+    before: &std::collections::HashMap<String, i64>,
+) -> Vec<Request> {
+    let has_read = state.server.has("read");
+    let voice_text = state.server.has("voice_text");
+    let id = state.server.id.clone();
+    let kept = if has_read {
+        Default::default()
+    } else {
+        store.read_marks(&id)
+    };
+    let settled = crate::readmarks::settle(&mut state.channels, before, &kept, has_read, |c| {
+        c.kind == ChannelKind::Text || (c.kind == ChannelKind::Voice && voice_text)
+    });
+    if let Some(marks) = settled.keep {
+        let _ = store.save_read_marks(&id, &marks);
+    }
+    settled
+        .tell
+        .into_iter()
+        .map(|(channel, seq)| Request::Read { channel, seq })
+        .collect()
+}
+
 /// Whether a channel is written in (`hasChat`): a text channel, and a
 /// voice channel where the server lists `voice_text`, which makes it a
 /// text channel that can also be joined.
@@ -849,6 +906,8 @@ pub struct Client {
     /// The term whose explanation is open (`rich::term`).
     term_hover: Option<rich::TermHover>,
     notice: Option<(String, Instant)>,
+    /// Why a call is not, lasting until it is put away: the reason and
+    /// whether the call could not be made at all ("Voice unavailable").
     /// The tray and the keys that work in other programs.
     desk: crate::desktop::Desk,
     /// Whether closing the window keeps the program in the tray.
@@ -1407,6 +1466,7 @@ impl Client {
         match update {
             Update::Status { server, status } => {
                 self.add_server(server.clone(), String::new());
+                self.trace(|| format!("status {}", status_word(&status)));
                 if let ConnStatus::Failed { why, .. } = &status {
                     self.trace(|| format!("failed {why}"));
                 }
@@ -1421,8 +1481,14 @@ impl Client {
                 }
                 let me = ready.me.id.clone();
                 self.cases_ready(&server, ready.cases.as_ref());
-                let mut first_seen = Vec::new();
+                let store = self.store.clone();
+                let mut reads = Vec::new();
                 if let Some(s) = self.server_mut(&server) {
+                    let before = reads_of(
+                        s.state
+                            .as_ref()
+                            .filter(|st| st.server.id == ready.server.id),
+                    );
                     s.prefs = ready.prefs.clone();
                     s.blocked = ready.blocked.clone();
                     s.dm_open = ready.dm_open;
@@ -1446,14 +1512,8 @@ impl Client {
                         }
                         _ => s.state = Some(State::new(*ready)),
                     }
-                    // A channel seen for the first time starts as read,
-                    // and the server is told where: the web client's rule.
-                    // Where the server keeps no positions it would start
-                    // so at every start, and nothing is done.
-                    if s.has("read")
-                        && let Some(state) = &mut s.state
-                    {
-                        first_seen = first_sight(&mut state.channels);
+                    if let Some(state) = &mut s.state {
+                        reads = settle_reads(&store, state, &before);
                     }
                     // Messages that were waiting for the connection.
                     for p in &mut s.pending {
@@ -1462,14 +1522,14 @@ impl Client {
                         }
                     }
                 }
-                self.inbox.set_user(&me);
-                self.me = me;
-                for (channel, seq) in first_seen {
+                for request in reads {
                     self.send(Cmd::Request {
                         server: server.clone(),
-                        request: Request::Read { channel, seq },
+                        request,
                     });
                 }
+                self.inbox.set_user(&me);
+                self.me = me;
                 if let Some(s) = self.server(&server)
                     && let Some(state) = &s.state
                 {
@@ -1502,6 +1562,8 @@ impl Client {
                 self.voice_failure = Some((cut(&text, 300), failed));
             }
             Update::Voice(voice) => {
+                // A call that starts again puts away what was said of the
+                // one before.
                 if !voice.connected {
                     self.levels.clear();
                 } else {
@@ -1794,6 +1856,7 @@ impl Client {
         let trace = self.trace;
         let dm_view = self.dm_view;
         let now = time::now_ms();
+        let store = self.store.clone();
         if self.cases_frame(&key, &frame) {
             return;
         }
@@ -1802,7 +1865,13 @@ impl Client {
             return;
         };
         let Some(state) = &mut s.state else { return };
+        // The same server again after a gap: what was read since may not
+        // have reached it.
+        let reads_before = matches!(frame, Frame::Ready(_)).then(|| reads_of(Some(&*state)));
         let changed = state.apply(&frame);
+        let reads = reads_before
+            .map(|before| settle_reads(&store, state, &before))
+            .unwrap_or_default();
         // What `ready` says that the state does not keep.
         if let Frame::Ready(ready) = &frame {
             s.prefs = ready.prefs.clone();
@@ -2339,12 +2408,23 @@ impl Client {
                     }
                     s.acting.remove(r);
                 }
-                if !known {
+                // A refused join is said until it is put away, by the
+                // voice panel, not here.
+                if !known
+                    && reference.as_deref() != Some("voice_join")
+                    && !matches!(code.as_str(), "kicked" | "banned")
+                {
                     self.say_notice(message.clone());
                 }
                 self.rebuild();
             }
             _ => {}
+        }
+        for request in reads {
+            self.send(Cmd::Request {
+                server: key.clone(),
+                request,
+            });
         }
         for (id, channel, words) in mine {
             self.inbox.note_mine(&key, &id, &channel, &words);
@@ -3662,8 +3742,9 @@ impl Client {
     fn welcome_view(&self, _cx: &mut Cx<Client>) -> El {
         let th = &self.th;
         let go = |this: &mut Client, tx: &mut Tx| {
-            let name = this.welcome.text.trim().to_owned();
-            if !name.is_empty() {
+            // A name a server would refuse is said, and not sent.
+            let limit = this.own_name_limit();
+            if let Some(name) = crate::names::sendable(&this.welcome.text, limit) {
                 this.my_name = name.clone();
                 this.send(Cmd::SetName(name));
                 this.welcome.clear();
@@ -3687,7 +3768,12 @@ impl Client {
                     .pixels_fit(&mark, rune::SurfaceFit::Fit),
             );
         }
-        let empty = self.welcome.text.trim().is_empty();
+        let problem = if self.welcome.text.trim().is_empty() {
+            None
+        } else {
+            crate::names::error(&self.welcome.text, self.own_name_limit())
+        };
+        let empty = self.welcome.text.trim().is_empty() || problem.is_some();
         row().w_full().h_full().center().fill(th.surface).child(
             form.child(
                 text("Schatter")
@@ -3704,13 +3790,14 @@ impl Client {
                         .single_line()
                         .on_edit(|s: &mut Client| &mut s.welcome)
                         .on_input_change(|s: &mut Client, _tx| {
-                            parts::cap(&mut s.welcome, 32);
+                            parts::cap(&mut s.welcome, crate::names::HARD);
                         })
                         .on_submit(move |s: &mut Client, tx| go(s, tx)),
                     th,
                 ),
                 th,
             ))
+            .children(problem.map(|p| parts::error_text(p, th).key("welcome-name-error")))
             .child({
                 let go_on = parts::btn(
                     "welcome-go",
@@ -3737,8 +3824,11 @@ impl Client {
     fn main_view(&self, cx: &mut Cx<Client>) -> El {
         // In the direct messages only a conversation is shown; in a
         // server's view only its channels.
+        // As the web's: a server that is not there shows why, not its
+        // channel as it was.
         let has_channel = self.active_server().is_some_and(|s| {
             s.state.is_some()
+                && s.status == ConnStatus::Online
                 && s.selected
                     .as_ref()
                     .is_some_and(|c| self.dm_view == s.dm_peer(c).is_some())
@@ -3752,6 +3842,10 @@ impl Client {
             .children(self.notices_view(cx));
         // With a channel open, the chat shows them under its header.
         if !has_channel {
+            // A notice is seen wherever one is, not only under a channel.
+            if let Some((text, _)) = &self.notice {
+                main = main.child(self.notice_row("notice", text.clone(), Vec::new()));
+            }
             main = main
                 .children(self.stage_view(cx))
                 .children(self.game_panel(cx));
@@ -4153,20 +4247,6 @@ impl Client {
     }
 }
 
-/// The text channels the server has no reading position for, each set as
-/// read up to its newest message: what was written before one first saw
-/// a channel is not unread. Gives what the server is to be told.
-fn first_sight(channels: &mut [schatter_core::wire::Channel]) -> Vec<(String, i64)> {
-    channels
-        .iter_mut()
-        .filter(|c| c.kind == ChannelKind::Text && c.read_seq.is_none())
-        .map(|c| {
-            c.read_seq = Some(c.last_seq);
-            (c.id.clone(), c.last_seq)
-        })
-        .collect()
-}
-
 /// What a notification says of a message: its text, or for one of files
 /// alone the file's name or how many there are.
 fn note_body(text: String, files: &[String]) -> String {
@@ -4230,6 +4310,7 @@ fn one_decimal(n: f32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
 
     #[test]
     fn a_message_is_as_long_as_the_server_says_within_reason() {
@@ -4238,6 +4319,105 @@ mod tests {
         assert_eq!(content_limit(500), 500);
         assert_eq!(content_limit(10_000), 10_000);
         assert_eq!(content_limit(usize::MAX), 64_000);
+    }
+
+    /// A server's `ready`, as the program is handed it.
+    fn ready_with(features: &[&str], last: i64, read: Option<i64>) -> schatter_core::wire::Ready {
+        serde_json::from_value(serde_json::json!({
+            "me": {"id": "a".repeat(64), "name": "Me", "role": "member"},
+            "server": {"id": "5e".repeat(32), "name": "S", "features": features},
+            "channels": [
+                {"id": "general", "name": "general", "kind": "text",
+                 "last_seq": last, "read_seq": read},
+                {"id": "lounge", "name": "lounge", "kind": "voice", "last_seq": 9},
+            ],
+        }))
+        .unwrap()
+    }
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("schatter-ui-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    // The web client keeps where reading stopped for a server that does
+    // not (`server.svelte.ts`, `onReady`): every channel is not unread
+    // after each start.
+    #[test]
+    fn a_server_without_read_is_not_all_unread_after_a_start() {
+        let dir = scratch("reads-kept");
+        let store = Store::at(&dir).unwrap();
+        let id = "5e".repeat(32);
+        // The first time: nothing of its past is unread, and kept.
+        let mut state = State::new(ready_with(&[], 40, None));
+        let asked = settle_reads(&store, &mut state, &Default::default());
+        assert!(asked.is_empty(), "a server without `read` is told nothing");
+        assert_eq!(state.channels[0].read_seq, Some(40));
+        assert_eq!(store.read_marks(&id).get("general"), Some(&40));
+        // Reading went on, and was kept; the next start, with more written
+        // meanwhile, is unread from where it stopped, not from the start.
+        let kept = BTreeMap::from([("general".to_owned(), 45), ("lounge".to_owned(), 9)]);
+        store.save_read_marks(&id, &kept).unwrap();
+        let mut state = State::new(ready_with(&[], 50, None));
+        settle_reads(&store, &mut state, &Default::default());
+        assert_eq!(state.channels[0].read_seq, Some(45));
+        assert!(
+            state.channels[0]
+                .read_seq
+                .is_some_and(|r| r < state.channels[0].last_seq)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_server_with_read_is_told_where_reading_starts_for_a_channel_it_has_none_for() {
+        let dir = scratch("reads-told");
+        let store = Store::at(&dir).unwrap();
+        let mut state = State::new(ready_with(&["read"], 40, None));
+        let asked = settle_reads(&store, &mut state, &Default::default());
+        assert_eq!(state.channels[0].read_seq, Some(40));
+        assert!(
+            asked.iter().any(|r| matches!(r,
+                Request::Read { channel, seq } if channel == "general" && *seq == 40)),
+            "{asked:?}"
+        );
+        // The server's own word stands where it has one, and nothing is
+        // told of that.
+        let mut state = State::new(ready_with(&["read"], 40, Some(7)));
+        assert!(settle_reads(&store, &mut state, &Default::default()).is_empty());
+        assert_eq!(state.channels[0].read_seq, Some(7));
+        // The same server again after a gap: what was read since stays.
+        let before = reads_of(Some(&state));
+        let mut again = State::new(ready_with(&["read"], 60, Some(7)));
+        let mut seen = before.clone();
+        seen.insert("general".into(), 30);
+        settle_reads(&store, &mut again, &seen);
+        assert_eq!(again.channels[0].read_seq, Some(30));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn each_state_of_a_connection_has_its_word_in_the_trace() {
+        use crate::net::ConnStatus::*;
+        assert_eq!(status_word(&Offline { tries: 3 }), "offline 3");
+        assert_eq!(status_word(&Unreachable), "unreachable");
+        assert_eq!(
+            status_word(&NeedsInvite { invalid: true }),
+            "invite invalid"
+        );
+        assert_eq!(
+            status_word(&NeedsInvite { invalid: false }),
+            "invite needed"
+        );
+        assert_eq!(
+            status_word(&Failed {
+                why: "No.".into(),
+                changed: false
+            }),
+            "refused No."
+        );
     }
 
     #[test]
@@ -4249,31 +4429,6 @@ mod tests {
         assert!(active_due(Some(start), start + Duration::from_secs(30)));
         // A clock that went back owes nothing, and does not panic.
         assert!(!active_due(Some(start + Duration::from_secs(5)), start));
-    }
-
-    // What was written before a channel was first seen is not unread; a
-    // channel that was read before keeps its place, and voice is left.
-    #[test]
-    fn a_channel_seen_for_the_first_time_starts_as_read() {
-        let channel = |id: &str, kind: &str, last: i64, read: Option<i64>| {
-            serde_json::from_value::<schatter_core::wire::Channel>(serde_json::json!({
-                "id": id, "name": id, "kind": kind, "last_seq": last, "read_seq": read,
-            }))
-            .unwrap()
-        };
-        let mut channels = vec![
-            channel("new", "text", 40, None),
-            channel("known", "text", 40, Some(12)),
-            channel("empty", "text", 0, None),
-            channel("talk", "voice", 7, None),
-        ];
-        let told = first_sight(&mut channels);
-        assert_eq!(told, vec![("new".to_owned(), 40), ("empty".to_owned(), 0)]);
-        assert_eq!(channels[0].read_seq, Some(40));
-        assert_eq!(channels[1].read_seq, Some(12));
-        assert_eq!(channels[3].read_seq, None);
-        // Asked again, there is nothing more to tell.
-        assert!(first_sight(&mut channels).is_empty());
     }
 
     // Mute and deafen go by the web client's rules (`voice.svelte.ts`).

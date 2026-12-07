@@ -47,7 +47,6 @@ export default {
   'native.game.noteMine': 'Your invitation.',
   'native.game.noteHere': 'You are at this table.',
   'native.game.noGame': 'No game to join in this channel.',
-  'native.conn.offline': '{name} cannot be reached. Trying again.',
   'native.audit.serverWord': 'not signed: only the server says so',
   'native.moved.taken': 'Taken over from the desktop app: {what}. The desktop app keeps its own and goes on working.',
   'native.moved.identity': 'your identity',
@@ -64,4 +63,7 @@ export default {
   'native.sound.tooMany': 'That is as many sounds as this program keeps.',
   'native.sound.notStored': 'The sound could not be kept: {why}',
   'native.updated': 'Schatter is now version {version}.',
+  'native.fault.identity.title': 'Your identity could not be read',
+  'native.fault.identity.body':
+    'Schatter could not read the file that holds your identity, and has left it as it is: a new identity made over it would be another person. Repair the file or move it away, then start Schatter again. {why}',
 };

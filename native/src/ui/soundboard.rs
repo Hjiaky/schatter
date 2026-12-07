@@ -108,7 +108,7 @@ impl Client {
             .state
             .as_ref()
             .map_or(256 * 1024, |st| st.server.limits.avatar);
-        let name_limit = self.name_limit(&server);
+        let name_limit = self.name_limit(&server, super::dialogs::NameOf::Person);
         let server_sounds: Vec<_> = s.soundboard.sounds.iter().take(64).cloned().collect();
         let own = self.store.own_sounds();
         let slots = self.own_slots();
@@ -479,14 +479,14 @@ impl Client {
                 };
                 // What the server would refuse in a new name is said here
                 // and not sent.
-                let limit = self.name_limit(&server);
+                let limit = self.name_limit(&server, super::dialogs::NameOf::Person);
                 let name = if typed.is_empty() {
                     sound.name.clone()
                 } else {
-                    crate::sounds::clean_name(&typed)
+                    crate::names::clean(&typed)
                 };
-                if let Some(problem) = crate::sounds::name_problem(&name, limit) {
-                    self.say_notice(problem.say(limit));
+                if let Some(problem) = crate::names::error(&name, limit) {
+                    self.say_notice(problem);
                     return;
                 }
                 self.send(Cmd::Request {
@@ -638,7 +638,7 @@ impl Client {
                 // shortcut: taken in here, where the window waits for it (the
                 // store takes at most 5 MB); on a thread of its own once the
                 // window has a way to hear from one.
-                let name = crate::sounds::clean_name(&name);
+                let name = crate::names::clean(&name);
                 let name = if name.is_empty() {
                     t("people.sound.defaultName")
                 } else {
@@ -660,14 +660,6 @@ impl Client {
         );
     }
 
-    /// How many characters the name of a sound may have on `server`.
-    fn name_limit(&self, server: &str) -> usize {
-        self.server(server)
-            .and_then(|s| s.state.as_ref())
-            .map_or(32, |st| st.server.limits.name)
-            .clamp(1, 200)
-    }
-
     fn add_server_sound(&mut self, server: String, max: usize, limit: usize, tx: &mut Tx) {
         let colour = COLOURS[self
             .server(&server)
@@ -682,7 +674,7 @@ impl Client {
                 let read = crate::store::read_up_to(&path, max as u64).ok().flatten();
                 // Named after its file, as far as that is a name the server
                 // takes; it can be renamed.
-                let given: String = crate::sounds::clean_name(
+                let given: String = crate::names::clean(
                     &path
                         .file_stem()
                         .map(|n| n.to_string_lossy().into_owned())
@@ -691,8 +683,8 @@ impl Client {
                 .chars()
                 .take(limit)
                 .collect();
-                let given = crate::sounds::clean_name(&given);
-                let name = if crate::sounds::name_problem(&given, limit).is_some() {
+                let given = crate::names::clean(&given);
+                let name = if crate::names::problem(&given, limit).is_some() {
                     t("people.sound.defaultName")
                 } else {
                     given

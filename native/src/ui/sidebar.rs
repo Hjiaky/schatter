@@ -173,16 +173,25 @@ impl Client {
         let Some(s) = self.server(key) else {
             return list;
         };
-        if s.status == ConnStatus::Reconnecting {
-            list = list.child(
-                col().px(S2).py(S1).child(
-                    small(
-                        tp("native.conn.offline", &[("name", &cut(&s.name(), 48))]),
-                        th.danger,
-                    )
-                    .wrap(),
-                ),
-            );
+        // As the web's state of a server that is not there: how often it
+        // was tried, or that it is.
+        let away = match &s.status {
+            ConnStatus::Offline { tries } => Some(tp(
+                "sidebar.conn.offline",
+                &[
+                    ("name", &cut(&s.name(), 48)),
+                    ("tries", &tries.to_string()),
+                    ("limit", &crate::retry::LIMIT.to_string()),
+                ],
+            )),
+            ConnStatus::Reconnecting => Some(tp(
+                "sidebar.conn.connecting",
+                &[("name", &cut(&s.name(), 48))],
+            )),
+            _ => None,
+        };
+        if let Some(away) = away {
+            list = list.child(col().px(S2).py(S1).child(small(away, th.danger).wrap()));
         }
         let Some(state) = &s.state else { return list };
         let selected = s.selected.clone();
@@ -756,10 +765,12 @@ impl Client {
             (why, true)
         } else if self.voice.connected {
             (t("sidebar.voice.connected"), true)
-        } else if self
-            .server(&server)
-            .is_some_and(|s| s.status == ConnStatus::Reconnecting)
-        {
+        } else if self.server(&server).is_some_and(|s| {
+            matches!(
+                s.status,
+                ConnStatus::Reconnecting | ConnStatus::Offline { .. }
+            )
+        }) {
             (t("sidebar.voice.reconnecting"), false)
         } else {
             (t("sidebar.voice.connecting"), false)

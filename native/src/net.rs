@@ -456,14 +456,25 @@ impl ShareOptions {
 pub enum ConnStatus {
     Connecting,
     Online,
-    /// The connection was lost; trying again.
+    /// A try again is under way, after a lost connection.
     Reconnecting,
-    /// It was never reached; tried again by itself, and why not yet.
-    Offline(String),
-    /// It takes new members only with an invite.
-    NeedsInvite,
-    /// It cannot be connected to, and why. `changed`: another key answered
-    /// at its address.
+    /// An attempt did not reach the server; the next is waited for. `tries`
+    /// is the number of the one to come, of [`crate::retry::LIMIT`].
+    Offline {
+        tries: u32,
+    },
+    /// Eight attempts in a row did not reach it: nothing more is tried
+    /// until the person asks.
+    Unreachable,
+    /// It takes new members only with an invite. `invalid`: one was given
+    /// and the server did not take it.
+    NeedsInvite {
+        invalid: bool,
+    },
+    /// It cannot be connected to, and why (in the person's words, from the
+    /// web client's keys, or the server's own). Also what a moderator did:
+    /// kicked or banned, which is not undone by trying again by itself.
+    /// `changed`: another key answered at its address.
     Failed {
         why: String,
         changed: bool,
@@ -853,7 +864,11 @@ struct Conn {
     generation: u64,
     connecting: bool,
     retry_at: Option<tokio::time::Instant>,
-    retry_wait: Duration,
+    /// Attempts in a row that did not reach the server (`retry.rs`).
+    failures: u32,
+    /// What a moderator said when this connection was ended by a kick or a
+    /// ban: it is not made again by itself.
+    removed: Option<String>,
     /// When the connection that is up came up.
     up_at: Option<tokio::time::Instant>,
     /// Sends to this server under way on tasks of their own.
@@ -884,7 +899,8 @@ impl Conn {
             generation: 0,
             connecting: false,
             retry_at: None,
-            retry_wait: Duration::from_secs(1),
+            failures: 0,
+            removed: None,
             up_at: None,
             outbox: Default::default(),
             last_sent: Default::default(),
@@ -1563,7 +1579,8 @@ impl Worker {
             .filter(|s| !s.trim().is_empty())
             .or(conn.invite.take());
         conn.claim = claim.filter(|s| !s.trim().is_empty()).or(conn.claim.take());
-        conn.retry_wait = Duration::from_secs(1);
+        conn.failures = 0;
+        conn.removed = None;
         self.connect(&address);
     }
 
@@ -1602,17 +1619,52 @@ impl Worker {
         );
     }
 
-    /// Tries a server again after a while: 1, 2, 4 … 30 seconds, a little
-    /// more or less, so that many clients a server lost do not all come
-    /// back in the same second.
+    /// An attempt did not reach the server, or a connection ended: it is
+    /// tried again after the web client's wait (1, 2, 4 … 30 seconds, a
+    /// little more or less, so that many clients a server lost do not all
+    /// come back in the same second), and given up on after eight in a
+    /// row, with a word to the person, who can try again.
     fn retry_later(&mut self, server: &str) {
         let Some(conn) = self.conns.get_mut(server) else {
             return;
         };
-        let jitter = 0.75 + (rand_unit() * 0.5);
-        let wait = conn.retry_wait.mul_f64(jitter);
-        conn.retry_at = Some(tokio::time::Instant::now() + wait);
-        conn.retry_wait = (conn.retry_wait * 2).min(Duration::from_secs(30));
+        conn.failures = (conn.failures + 1).min(crate::retry::LIMIT);
+        let tries = conn.failures + 1;
+        match crate::retry::next(conn.failures, rand_unit()) {
+            Some(wait) => {
+                conn.retry_at = Some(tokio::time::Instant::now() + wait.mul_f64(retry_scale()));
+                self.status(server, ConnStatus::Offline { tries });
+            }
+            None => {
+                conn.retry_at = None;
+                self.status(server, ConnStatus::Unreachable);
+                self.gave_up(server);
+            }
+        }
+    }
+
+    /// The connection to a server will not come back by itself: a call on
+    /// it ends, and says so (`voice.closed.gaveUp`, as the web client does
+    /// when a connection gives up while it was in a call).
+    fn gave_up(&mut self, server: &str) {
+        if !self.want_voice.as_ref().is_some_and(|(s, _)| s == server) {
+            return;
+        }
+        let name = crate::ui::cut(
+            &self
+                .conns
+                .get(server)
+                .map(|c| c.name.clone())
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| server.to_owned()),
+            64,
+        );
+        self.forget_voice();
+        self.voice_error(
+            crate::ui::i18n::tp("voice.closed.gaveUp", &[("server", &name)]),
+            false,
+        );
+        self.voice_status();
     }
 
     async fn net(&mut self, server: Key, generation: u64, net: Net) {
@@ -1653,6 +1705,7 @@ impl Worker {
         conn.claim = None;
         conn.reached = true;
         conn.connecting = false;
+        conn.removed = None;
         // The wait before the next try is not shortened yet: only once
         // this connection has stayed up a while (see `lost`).
         conn.up_at = Some(tokio::time::Instant::now());
@@ -1660,7 +1713,7 @@ impl Worker {
         conn.limits = ready.server.limits;
         conn.features = ready.server.features.clone();
         conn.has_avatar = ready.me.avatar.is_some();
-        conn.name = ready.server.name.clone();
+        conn.name = crate::store::saved_name(&ready.server.name);
         conn.handle = Some(session.handle());
         let tx = self.net_tx.clone();
         let (key, generation) = (server.clone(), conn.generation);
@@ -1704,55 +1757,37 @@ impl Worker {
             return;
         };
         conn.connecting = false;
-        let reached = conn.reached;
-        let lost = matches!(e, Error::Network(_) | Error::Timeout(_) | Error::Closed)
+        // What the web client does with what it was told at the login
+        // (`server.svelte.ts`): the network, a server that says nothing
+        // sensible and one that is too busy are waited for; the rest ends it.
+        let lost = matches!(
+            e,
+            Error::Network(_) | Error::Timeout(_) | Error::Closed | Error::Protocol(_)
+        ) && !mismatch(&e)
             || matches!(&e, Error::Refused { code, .. } if code == "rate_limited");
         if lost {
             // It was there before, or may come: it is tried again.
             self.retry_later(&server);
-            self.status(
-                &server,
-                if reached {
-                    ConnStatus::Reconnecting
-                } else {
-                    ConnStatus::Offline(e.to_string())
-                },
-            );
             return;
         }
         // A claim is tried once.
         conn.claim = None;
+        // An invite that was given and is not taken is invalid; one that was
+        // not given is asked for.
+        let invite_given = conn.invite.take().is_some();
         self.trace(|| format!("failed {e}"));
-        if self.want_voice.as_ref().is_some_and(|(s, _)| *s == server) {
-            self.forget_voice();
-            // As the web client says it: waiting would never end.
-            let name = crate::ui::cut(
-                &self
-                    .conns
-                    .get(&server)
-                    .map(|c| c.name.clone())
-                    .filter(|n| !n.is_empty())
-                    .unwrap_or_else(|| server.clone()),
-                64,
-            );
-            self.voice_error(
-                crate::ui::i18n::tp("voice.closed.gaveUp", &[("server", &name)]),
-                false,
-            );
-            self.voice_status();
-        }
+        // As the web client says it: waiting would never end.
+        self.gave_up(&server);
         let status = match &e {
-            Error::Refused { code, .. } if code == "invite_required" => ConnStatus::NeedsInvite,
+            Error::Refused { code, .. } if code == "invite_required" => ConnStatus::NeedsInvite {
+                invalid: invite_given,
+            },
             Error::ServerChanged { .. } => ConnStatus::Failed {
-                why: e.to_string(),
+                why: why_failed(&e),
                 changed: true,
             },
-            Error::Refused { message, .. } => ConnStatus::Failed {
-                why: message.clone(),
-                changed: false,
-            },
             _ => ConnStatus::Failed {
-                why: e.to_string(),
+                why: why_failed(&e),
                 changed: false,
             },
         };
@@ -1838,17 +1873,26 @@ impl Worker {
                     // again would be refused again.
                     // (It may come before the join's task has handed the
                     // call over: then that call is left when it is.)
-                    Frame::Error { reference, .. }
-                        if reference.as_deref() == Some("voice_join")
-                            && (self.call.as_ref().is_some_and(|c| c.server == server)
-                                || self.conns.get(&server).is_some_and(|c| c.joining)
-                                    && self
-                                        .want_voice
-                                        .as_ref()
-                                        .is_some_and(|(s, _)| *s == server)) =>
+                    Frame::Error {
+                        reference,
+                        message,
+                        code,
+                        ..
+                    } if reference.as_deref() == Some("voice_join")
+                        && (self.call.as_ref().is_some_and(|c| c.server == server)
+                            || self.conns.get(&server).is_some_and(|c| c.joining)
+                                && self.want_voice.as_ref().is_some_and(|(s, _)| *s == server)) =>
                     {
+                        // Said until the person puts it away, as the web
+                        // client's note (`onRefused`).
+                        let text = if message.trim().is_empty() {
+                            code.clone()
+                        } else {
+                            message.clone()
+                        };
                         self.forget_voice();
                         self.end_call().await;
+                        self.voice_error(text, false);
                         self.voice_status();
                     }
                     // Only the server the call is on refuses its screen: what
@@ -1915,6 +1959,13 @@ impl Worker {
                     } if self.eph_out.contains_key(&(server.clone(), id.clone())) => {
                         self.eph_out.remove(&(server.clone(), id.clone()));
                     }
+                    // Removed by a moderator: the connection is ended next
+                    // by the server, and not made again by itself.
+                    Frame::Error { code, message, .. } if code == "kicked" || code == "banned" => {
+                        if let Some(conn) = self.conns.get_mut(&server) {
+                            conn.removed = Some(removed_why(code, message));
+                        }
+                    }
                     Frame::Error {
                         reference: Some(id),
                         message,
@@ -1952,23 +2003,39 @@ impl Worker {
             conn.close();
             // A server that lets one in and then closes is tried again
             // ever more slowly, as one that does not let one in is: the
-            // wait starts over only after a connection that lasted.
+            // count starts over only after a connection that lasted.
             if conn
                 .up_at
                 .take()
                 .is_some_and(|at| at.elapsed() >= STAYED_UP)
             {
-                conn.retry_wait = Duration::from_secs(1);
+                conn.failures = 0;
             }
         }
+        // Removed by a moderator: the server ended the connection next, and
+        // coming back by itself would only be refused. It is said why.
+        let removed = self.conns.get_mut(&server).and_then(|c| c.removed.take());
         if self.call.as_ref().is_some_and(|c| c.server == server) {
             // What was asked for stays asked for: voice, and the share in it.
             self.rejoin_at = None;
             self.end_call().await;
         }
         self.voice_status();
+        if let Some(why) = removed {
+            if let Some(conn) = self.conns.get_mut(&server) {
+                conn.retry_at = None;
+            }
+            self.status(
+                &server,
+                ConnStatus::Failed {
+                    why,
+                    changed: false,
+                },
+            );
+            self.gave_up(&server);
+            return;
+        }
         self.retry_later(&server);
-        self.status(&server, ConnStatus::Reconnecting);
     }
 
     async fn command(&mut self, cmd: Cmd) {
@@ -2003,7 +2070,8 @@ impl Worker {
                     if invite.is_some() {
                         conn.invite = invite;
                     }
-                    conn.retry_wait = Duration::from_secs(1);
+                    conn.failures = 0;
+                    conn.removed = None;
                     conn.connecting = false;
                 }
                 self.connect(&server);
@@ -2015,9 +2083,19 @@ impl Worker {
                     self.end_call().await;
                     self.voice_status();
                 }
-                self.conns.remove(&server);
+                let id = self.conns.remove(&server).and_then(|c| c.pin.clone());
                 if let Err(e) = self.store.remove(&server) {
                     self.tell(Update::Notice(e));
+                }
+                // What was kept of how far it was read goes with it,
+                // unless another entry of the list is the same server.
+                if let Some(id) = id
+                    && !self
+                        .conns
+                        .values()
+                        .any(|c| c.pin.as_deref() == Some(id.as_str()))
+                {
+                    let _ = self.store.forget_read_marks(&id);
                 }
             }
             Cmd::SetName(name) => {
@@ -2050,7 +2128,8 @@ impl Worker {
                     if let Some(conn) = self.conns.get_mut(&server) {
                         conn.close();
                         conn.reached = false;
-                        conn.retry_wait = Duration::from_secs(1);
+                        conn.failures = 0;
+                        conn.removed = None;
                     }
                     self.connect(&server);
                 }
@@ -4859,6 +4938,64 @@ impl Default for Downloads {
     }
 }
 
+/// How much of the wait before the next attempt is waited, for tests: the
+/// number in `SCHATTER_RETRY_SCALE`, between a thousandth and 1; 1 where it
+/// is not set or not a number. The tries and their number are the same.
+fn retry_scale() -> f64 {
+    static SCALE: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *SCALE.get_or_init(|| {
+        std::env::var("SCHATTER_RETRY_SCALE")
+            .ok()
+            .and_then(|v| v.trim().parse::<f64>().ok())
+            .filter(|v| v.is_finite())
+            .map_or(1.0, |v| v.clamp(0.001, 1.0))
+    })
+}
+
+/// Whether a protocol fault at the login is one the web client ends on
+/// (`core.conn.identityMismatch`): the server changed its id, or logged us
+/// in as someone else. The other faults are a server that says nothing that
+/// can be read; the web client drops those frames and tries again.
+fn mismatch(e: &Error) -> bool {
+    matches!(e, Error::Protocol(why)
+        if why == "the server changed its id" || why == "logged in as someone else")
+}
+
+/// What a connection that cannot be made says to the person: the web
+/// client's words (`core.conn.*`), or the server's own where it gave some.
+fn why_failed(e: &Error) -> String {
+    use crate::ui::i18n::{t, tp};
+    match e {
+        Error::Address(_) => t("core.conn.badAddress"),
+        Error::ServerProof => t("core.conn.serverProof"),
+        Error::ServerChanged { .. } => t("core.conn.identityChanged"),
+        Error::Version(v) => tp(
+            "core.conn.protocolVersion",
+            &[
+                ("server", &v.to_string()),
+                ("client", &schatter_proto::PROTOCOL_VERSION.to_string()),
+            ],
+        ),
+        Error::Protocol(_) if mismatch(e) => t("core.conn.identityMismatch"),
+        Error::Refused { message, .. } if !message.trim().is_empty() => {
+            crate::ui::cut(message.trim(), 300)
+        }
+        // What the network says is waited for, never shown; the rest is
+        // not something a server did.
+        _ => t("core.conn.rejectedLogin"),
+    }
+}
+
+/// What a person who was kicked or banned is told: the server's words.
+fn removed_why(_code: &str, message: &str) -> String {
+    let message = message.trim();
+    if message.is_empty() {
+        crate::ui::i18n::t("core.conn.rejectedLogin")
+    } else {
+        crate::ui::cut(message, 300)
+    }
+}
+
 /// A number in 0..1 that differs from call to call, for spreading out
 /// retries; nothing depends on it being unpredictable.
 fn rand_unit() -> f64 {
@@ -6536,5 +6673,369 @@ mod verify_08 {
         let _ = std::fs::remove_dir_all(&dir);
         // Two at a time, cut at the signed size: a few MB at most.
         assert!(held < 256, "{held} MB held for {AT_ONCE} downloads");
+    }
+}
+
+/// What happens to a connection that cannot be made, is lost or is ended by
+/// a moderator, as the web client has it (`server.svelte.ts`): the tries,
+/// the number of them, and what is said.
+#[cfg(test)]
+mod connection_tests {
+    use super::*;
+
+    fn worker(name: &str) -> (Worker, mpsc::Receiver<Update>, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("schatter-conn-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Arc::new(Store::at(&dir).unwrap());
+        let identity = store.identity("Mo").unwrap();
+        let (updates_tx, updates) = mpsc::channel(UPDATES);
+        let worker = Worker::new(
+            identity,
+            store,
+            Stage::default(),
+            Settings::default(),
+            false,
+            updates_tx,
+        );
+        (worker, updates, dir)
+    }
+
+    const SERVER: &str = "http://127.0.0.1:9";
+
+    fn with_server(w: &mut Worker) {
+        let mut conn = Conn::new(None, None, None);
+        conn.connecting = true;
+        conn.name = "Lounge".into();
+        w.conns.insert(SERVER.into(), conn);
+    }
+
+    /// The statuses told so far, in order.
+    fn statuses(updates: &mut mpsc::Receiver<Update>) -> Vec<ConnStatus> {
+        let mut told = Vec::new();
+        while let Ok(update) = updates.try_recv() {
+            if let Update::Status { status, .. } = update {
+                told.push(status);
+            }
+        }
+        told
+    }
+
+    fn voice_notes(updates: &mut mpsc::Receiver<Update>) -> Vec<(String, bool)> {
+        let mut told = Vec::new();
+        while let Ok(update) = updates.try_recv() {
+            if let Update::VoiceError { text, failed } = update {
+                told.push((text, failed));
+            }
+        }
+        told
+    }
+
+    fn network() -> Error {
+        Error::Network("no route".into())
+    }
+
+    #[tokio::test]
+    async fn a_server_that_stays_away_is_tried_eight_times_and_then_given_up() {
+        let (mut w, mut updates, dir) = worker("eight");
+        with_server(&mut w);
+        for _ in 0..crate::retry::LIMIT {
+            w.refused(SERVER.into(), network());
+        }
+        let told = statuses(&mut updates);
+        // After each failed attempt: waiting, and the number of the next,
+        // of eight; after the eighth, nothing more is tried.
+        let mut expected: Vec<ConnStatus> = (2..=crate::retry::LIMIT)
+            .map(|tries| ConnStatus::Offline { tries })
+            .collect();
+        expected.push(ConnStatus::Unreachable);
+        assert_eq!(told, expected);
+        let conn = &w.conns[SERVER];
+        assert!(conn.retry_at.is_none(), "nothing is waited for any more");
+        // Asking again starts the count over.
+        w.command(Cmd::Retry {
+            server: SERVER.into(),
+            trust: false,
+            invite: None,
+        })
+        .await;
+        assert_eq!(w.conns[SERVER].failures, 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn the_waits_between_tries_are_the_web_clients() {
+        let (mut w, _updates, dir) = worker("waits");
+        with_server(&mut w);
+        let mut waits = Vec::new();
+        for _ in 1..crate::retry::LIMIT {
+            let before = tokio::time::Instant::now();
+            w.refused(SERVER.into(), network());
+            waits.push(w.conns[SERVER].retry_at.unwrap() - before);
+        }
+        // 1, 2, 4, 8, 16, 30, 30 seconds, a quarter more or less.
+        for (wait, base) in waits.iter().zip([1.0, 2.0, 4.0, 8.0, 16.0, 30.0, 30.0]) {
+            let s = wait.as_secs_f64();
+            assert!(
+                (base * 0.74..=base * 1.26).contains(&s) || retry_scale() < 1.0,
+                "{s} for {base}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_connection_that_lasted_starts_the_count_over_and_one_that_did_not_does_not() {
+        let (mut w, mut updates, dir) = worker("stayed");
+        with_server(&mut w);
+        w.conns.get_mut(SERVER).unwrap().failures = 5;
+        // Up for a short while only: the next wait is the sixth.
+        w.conns.get_mut(SERVER).unwrap().up_at = Some(tokio::time::Instant::now());
+        w.lost(SERVER.into(), Closed::Remote("gone".into())).await;
+        assert_eq!(
+            statuses(&mut updates).last(),
+            Some(&ConnStatus::Offline { tries: 7 })
+        );
+        // Up for long: it was a server that worked.
+        w.conns.get_mut(SERVER).unwrap().up_at =
+            tokio::time::Instant::now().checked_sub(Duration::from_secs(120));
+        w.lost(SERVER.into(), Closed::Remote("gone".into())).await;
+        assert_eq!(
+            statuses(&mut updates).last(),
+            Some(&ConnStatus::Offline { tries: 2 })
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn someone_kicked_or_banned_is_not_connected_by_itself_and_is_told_why() {
+        for code in ["kicked", "banned"] {
+            let (mut w, mut updates, dir) = worker(code);
+            with_server(&mut w);
+            w.conns.get_mut(SERVER).unwrap().connecting = false;
+            w.event(
+                SERVER.into(),
+                Event::Frame(Frame::Error {
+                    code: code.into(),
+                    message: "Be nice next time.".into(),
+                    reference: None,
+                }),
+            )
+            .await;
+            w.lost(SERVER.into(), Closed::Remote("closed".into())).await;
+            let told = statuses(&mut updates);
+            assert_eq!(
+                told.last(),
+                Some(&ConnStatus::Failed {
+                    why: "Be nice next time.".into(),
+                    changed: false
+                }),
+                "{code}"
+            );
+            let conn = &w.conns[SERVER];
+            assert!(conn.retry_at.is_none(), "{code}: no try is waited for");
+            assert_eq!(conn.failures, 0);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_kick_with_no_words_says_something() {
+        let (mut w, mut updates, dir) = worker("kick-quiet");
+        with_server(&mut w);
+        w.event(
+            SERVER.into(),
+            Event::Frame(Frame::Error {
+                code: "kicked".into(),
+                message: "  ".into(),
+                reference: None,
+            }),
+        )
+        .await;
+        w.lost(SERVER.into(), Closed::Remote("closed".into())).await;
+        let Some(ConnStatus::Failed { why, .. }) = statuses(&mut updates).pop() else {
+            panic!("not failed")
+        };
+        assert_eq!(why, crate::ui::i18n::t("core.conn.rejectedLogin"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_connection_that_gives_up_ends_the_call_in_it_and_says_so() {
+        for kicked in [false, true] {
+            let (mut w, mut updates, dir) = worker("voice-ended");
+            with_server(&mut w);
+            w.want_voice = Some((SERVER.into(), "lounge".into()));
+            if kicked {
+                w.event(
+                    SERVER.into(),
+                    Event::Frame(Frame::Error {
+                        code: "banned".into(),
+                        message: "Gone.".into(),
+                        reference: None,
+                    }),
+                )
+                .await;
+                w.lost(SERVER.into(), Closed::Remote("closed".into())).await;
+            } else {
+                // Tried again while it waits: the call is waited for.
+                w.refused(SERVER.into(), network());
+                assert!(w.want_voice.is_some());
+                for _ in 1..crate::retry::LIMIT {
+                    w.refused(SERVER.into(), network());
+                }
+            }
+            assert!(w.want_voice.is_none(), "no call is wanted any more");
+            let notes = voice_notes(&mut updates);
+            assert_eq!(
+                notes,
+                vec![(
+                    crate::ui::i18n::tp("voice.closed.gaveUp", &[("server", "Lounge")]),
+                    false
+                )],
+                "kicked: {kicked}"
+            );
+            assert!(notes[0].0.contains("Lounge"));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[tokio::test]
+    async fn what_goes_wrong_when_connecting_is_said_in_the_web_clients_words() {
+        use crate::ui::i18n::{t, tp};
+        let failed = |why: String, changed| ConnStatus::Failed { why, changed };
+        let cases: Vec<(Error, ConnStatus)> = vec![
+            (
+                Error::ServerProof,
+                failed(t("core.conn.serverProof"), false),
+            ),
+            (
+                Error::Version(9),
+                failed(
+                    tp(
+                        "core.conn.protocolVersion",
+                        &[
+                            ("server", "9"),
+                            ("client", &schatter_proto::PROTOCOL_VERSION.to_string()),
+                        ],
+                    ),
+                    false,
+                ),
+            ),
+            (
+                Error::Address("no".into()),
+                failed(t("core.conn.badAddress"), false),
+            ),
+            (
+                Error::ServerChanged {
+                    expected: "a".into(),
+                    found: "b".into(),
+                },
+                failed(t("core.conn.identityChanged"), true),
+            ),
+            (
+                Error::Protocol("the server changed its id".into()),
+                failed(t("core.conn.identityMismatch"), false),
+            ),
+            (
+                Error::Protocol("logged in as someone else".into()),
+                failed(t("core.conn.identityMismatch"), false),
+            ),
+            (
+                Error::Refused {
+                    code: "banned".into(),
+                    message: "You cannot join this server.".into(),
+                },
+                failed("You cannot join this server.".into(), false),
+            ),
+            (
+                Error::Refused {
+                    code: "nope".into(),
+                    message: String::new(),
+                },
+                failed(t("core.conn.rejectedLogin"), false),
+            ),
+        ];
+        for (error, status) in cases {
+            let (mut w, mut updates, dir) = worker("words");
+            with_server(&mut w);
+            let shown = format!("{error:?}");
+            w.refused(SERVER.into(), error);
+            assert_eq!(statuses(&mut updates), vec![status], "{shown}");
+            assert!(w.conns[SERVER].retry_at.is_none(), "{shown}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+        // A server that says nothing sensible is waited for, as on the web
+        // (where the frames that cannot be read are dropped and the attempt
+        // times out), and so is one that is too busy.
+        for error in [
+            Error::Protocol("no challenge".into()),
+            Error::Refused {
+                code: "rate_limited".into(),
+                message: "Slow down.".into(),
+            },
+            Error::Timeout("connecting"),
+            Error::Closed,
+        ] {
+            let (mut w, mut updates, dir) = worker("waited");
+            with_server(&mut w);
+            let shown = format!("{error:?}");
+            w.refused(SERVER.into(), error);
+            assert_eq!(
+                statuses(&mut updates),
+                vec![ConnStatus::Offline { tries: 2 }],
+                "{shown}"
+            );
+            assert!(w.conns[SERVER].retry_at.is_some(), "{shown}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_invite_that_was_given_and_refused_is_called_invalid() {
+        let required = || Error::Refused {
+            code: "invite_required".into(),
+            message: "This server is invite-only.".into(),
+        };
+        // None was given: it is asked for.
+        let (mut w, mut updates, dir) = worker("invite-none");
+        with_server(&mut w);
+        w.refused(SERVER.into(), required());
+        assert_eq!(
+            statuses(&mut updates),
+            vec![ConnStatus::NeedsInvite { invalid: false }]
+        );
+        // One was given and the server did not take it.
+        w.conns.get_mut(SERVER).unwrap().invite = Some("STALE".into());
+        w.refused(SERVER.into(), required());
+        assert_eq!(
+            statuses(&mut updates),
+            vec![ConnStatus::NeedsInvite { invalid: true }]
+        );
+        // And it is not given again: the next refusal is the plain one.
+        assert!(w.conns[SERVER].invite.is_none());
+        w.refused(SERVER.into(), required());
+        assert_eq!(
+            statuses(&mut updates),
+            vec![ConnStatus::NeedsInvite { invalid: false }]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn taking_a_server_off_the_list_forgets_how_far_it_was_read() {
+        let (mut w, _updates, dir) = worker("forget");
+        with_server(&mut w);
+        let id = "ab".repeat(32);
+        w.conns.get_mut(SERVER).unwrap().pin = Some(id.clone());
+        let marks = BTreeMap::from([("general".to_owned(), 7)]);
+        w.store.save_read_marks(&id, &marks).unwrap();
+        assert_eq!(w.store.read_marks(&id), marks);
+        w.command(Cmd::Remove {
+            server: SERVER.into(),
+        })
+        .await;
+        assert!(w.store.read_marks(&id).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
