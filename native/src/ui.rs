@@ -28,6 +28,7 @@ pub mod time;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use std::cell::RefCell;
@@ -2131,6 +2132,19 @@ impl Client {
     /// that were read, marks that faded.
     fn second(&mut self, _tx: &mut Tx) -> bool {
         let mut changed = false;
+        self.trace(|| {
+            let log = self
+                .rows_for
+                .as_ref()
+                .and_then(|(key, channel)| self.server(key)?.state.as_ref()?.log(channel));
+            format!(
+                "drawn {} rows={} kept={} older={}",
+                COUNTS.line(),
+                self.rows.len(),
+                log.map_or(0, |l| l.messages.len()),
+                log.is_some_and(|l| l.more_before),
+            )
+        });
         // Programs come and go while the share menu is open.
         if self.prefs.share_sound
             && matches!(&self.menu, Some(m) if matches!(m.kind, MenuKind::Share))
@@ -2512,6 +2526,50 @@ pub fn split_code(code: &str) -> (Option<String>, Option<String>) {
     ((!invite.is_empty()).then(|| invite.to_owned()), None)
 }
 
+/// How often the window was drawn, built anew and its rows were made, and
+/// how long the last two took: said once a second with `--trace`, for `measure.sh`,
+/// which tells from it what a quiet window and a busy channel cost.
+pub(crate) struct Counts {
+    frames: AtomicU64,
+    views: AtomicU64,
+    view_us: AtomicU64,
+    rebuilds: AtomicU64,
+    rebuild_us: AtomicU64,
+}
+
+pub(crate) static COUNTS: Counts = Counts {
+    frames: AtomicU64::new(0),
+    views: AtomicU64::new(0),
+    view_us: AtomicU64::new(0),
+    rebuilds: AtomicU64::new(0),
+    rebuild_us: AtomicU64::new(0),
+};
+
+impl Counts {
+    fn view(&self, took: Duration) {
+        self.views.fetch_add(1, Ordering::Relaxed);
+        self.view_us
+            .fetch_add(took.as_micros() as u64, Ordering::Relaxed);
+    }
+
+    pub(crate) fn rebuild(&self, took: Duration) {
+        self.rebuilds.fetch_add(1, Ordering::Relaxed);
+        self.rebuild_us
+            .fetch_add(took.as_micros() as u64, Ordering::Relaxed);
+    }
+
+    fn line(&self) -> String {
+        format!(
+            "frames={} views={} view_us={} rebuilds={} rebuild_us={}",
+            self.frames.load(Ordering::Relaxed),
+            self.views.load(Ordering::Relaxed),
+            self.view_us.load(Ordering::Relaxed),
+            self.rebuilds.load(Ordering::Relaxed),
+            self.rebuild_us.load(Ordering::Relaxed),
+        )
+    }
+}
+
 /// In how long the window asks to be woken for its clock, which last struck
 /// at `ticked`: `None` while the wake asked for (`due`) is still to come.
 /// `clock` and `due` are on Rune's own clock (`Tx::clock`, in seconds),
@@ -2579,6 +2637,13 @@ pub fn cut_id(id: &str) -> String {
 
 /// The whole window, drawn from its state.
 pub fn view(s: &Client, cx: &mut Cx<Client>) -> El {
+    let began = Instant::now();
+    let drawn = view_of(s, cx);
+    COUNTS.view(began.elapsed());
+    drawn
+}
+
+fn view_of(s: &Client, cx: &mut Cx<Client>) -> El {
     let clear = !cx.system_reduced_transparency();
     // Clear glass: whether what is behind the window shows, and how.
     let blur = theme::backdrop_for(&s.prefs.theme, clear);
@@ -2668,6 +2733,18 @@ impl Client {
             theme::backdrop_for(&self.prefs.theme, self.system_clear.get())
         } else {
             rune::WindowBackdrop::None
+        }
+    }
+
+    /// A frame was drawn (`main.rs`, with `--trace` only): counted, and
+    /// the first one with messages in it said, for `measure.sh`.
+    pub fn frame_drawn(&self) {
+        COUNTS.frames.fetch_add(1, Ordering::Relaxed);
+        if !self.rows.is_empty() {
+            static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if !SAID.swap(true, Ordering::Relaxed) {
+                println!("TRACE usable");
+            }
         }
     }
 

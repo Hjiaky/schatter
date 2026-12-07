@@ -449,7 +449,9 @@ impl Client {
     /// (its message), so whoever reads further up stays where they are; and
     /// where nothing changed, the rows stay the ones they were.
     pub(super) fn rebuild(&mut self) {
+        let began = Instant::now();
         let rows = self.make_rows();
+        super::COUNTS.rebuild(began.elapsed());
         self.parsed.borrow_mut().done();
         if *self.rows != rows {
             self.rows = Rc::new(rows);

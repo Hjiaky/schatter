@@ -215,6 +215,12 @@ fn main() {
             #[cfg(target_os = "linux")]
             icon::set();
         });
+    // With `--trace` the frames drawn are counted, for `measure.sh`.
+    let app = if trace {
+        app.on_frame_drawn(|rt| rt.state.frame_drawn())
+    } else {
+        app
+    };
     let handle = app.handle();
     ui::Client::listen(handle.clone(), updates);
     let at_start = start.clone();
