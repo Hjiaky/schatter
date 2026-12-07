@@ -1170,6 +1170,18 @@ async fn the_program_from_the_outside() {
         })
         .await;
     println!("  red arrived: {line}");
+    // Made at the tile's size, never larger than the screen, and only as
+    // often as the window draws (`stage.rs`): what was made is said too.
+    let made = app
+        .expect(&mut bot, "what was made of her screen", |l| {
+            l.strip_prefix(&format!("TRACE made {olivia8} "))
+                .and_then(|rest| rest.split(' ').find_map(|p| p.strip_prefix("size=")))
+                .and_then(|size| size.split_once('x'))
+                .and_then(|(w, h)| Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?)))
+                .is_some_and(|(w, h)| w > 0 && h > 0 && w <= 640 && h <= 360)
+        })
+        .await;
+    println!("  made: {made}");
     // It comes with sound: the tile has a volume, and it can be muted.
     app.expect(&mut bot, "the sound of her screen", |l| {
         l == format!("TRACE screen-sound {olivia8} true")

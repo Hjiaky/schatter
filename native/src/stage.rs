@@ -240,7 +240,8 @@ impl Stage {
         let bytes = (width as usize)
             .checked_mul(height as usize)
             .and_then(|n| n.checked_mul(4));
-        if width == 0 || height == 0 || screen.0 == 0 || screen.1 == 0 || bytes != Some(rgba.len()) {
+        if width == 0 || height == 0 || screen.0 == 0 || screen.1 == 0 || bytes != Some(rgba.len())
+        {
             return false;
         }
         // Within the picture, now that its size is known to be true.
@@ -372,14 +373,21 @@ mod tests {
 
     /// What a decoder does with a picture of `size`: asks, and puts up
     /// what it was told to make. Says the size it made, if it made one.
-    fn decoded(stage: &Stage, user: &str, size: (u32, u32), live: &AtomicBool) -> Option<(u32, u32)> {
+    fn decoded(
+        stage: &Stage,
+        user: &str,
+        size: (u32, u32),
+        live: &AtomicBool,
+    ) -> Option<(u32, u32)> {
         let mut wanted = stage.wants(user, size.0, size.1, live)?;
         wanted.buffer.clear();
         wanted
             .buffer
             .resize(wanted.width as usize * wanted.height as usize * 4, 9);
         let made = (wanted.width, wanted.height);
-        stage.put(user, size, made, wanted.buffer, live).then_some(made)
+        stage
+            .put(user, size, made, wanted.buffer, live)
+            .then_some(made)
     }
 
     #[test]
@@ -444,12 +452,18 @@ mod tests {
         assert_eq!(decoded(&stage, "a", (1920, 1080), &live), Some((640, 360)));
         assert_eq!(stage.made("a"), Some((640, 360)));
         // The window lays it out by the screen's own size.
-        assert_eq!(stage.newest("a").map(|(_, w, h)| (w, h)), Some((1920, 1080)));
+        assert_eq!(
+            stage.newest("a").map(|(_, w, h)| (w, h)),
+            Some((1920, 1080))
+        );
         // Drawn larger than it is: made at its own size, never more.
         stage.drawn_at("a", 2560.0, 1440.0);
         assert!(!stage.at_drawn_size("a"));
         stage.frame(true);
-        assert_eq!(decoded(&stage, "a", (1920, 1080), &live), Some((1920, 1080)));
+        assert_eq!(
+            decoded(&stage, "a", (1920, 1080), &live),
+            Some((1920, 1080))
+        );
         // Nonsense from a layout is no size.
         stage.drawn_at("a", f32::NAN, f32::INFINITY);
         stage.frame(true);

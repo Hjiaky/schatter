@@ -4871,9 +4871,12 @@ fn decode_on_a_thread(
                             let (r, g, b) = stage.centre(&user).unwrap_or_default();
                             let (mw, mh) = stage.made(&user).unwrap_or_default();
                             let counts = stage.counts();
+                            let id = crate::ui::cut_id(&user);
                             println!(
-                                "TRACE screen {} {w}x{h} pictures={shown} centre=#{r:02x}{g:02x}{b:02x} decoded={decoded_count} made={mw}x{mh} made_us={made_us} decode_us={decode_us} early={} unseen={}",
-                                crate::ui::cut_id(&user),
+                                "TRACE screen {id} {w}x{h} pictures={shown} centre=#{r:02x}{g:02x}{b:02x}"
+                            );
+                            println!(
+                                "TRACE made {id} decoded={decoded_count} size={mw}x{mh} made_us={made_us} decode_us={decode_us} early={} unseen={}",
                                 counts.early.load(Ordering::Relaxed),
                                 counts.unseen.load(Ordering::Relaxed),
                             );

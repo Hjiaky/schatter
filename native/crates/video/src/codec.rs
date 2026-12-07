@@ -12,9 +12,7 @@ use openh264::encoder::{
 use openh264::formats::{YUVSlices, YUVSource};
 
 use crate::nal::{self, NAL_IDR, NAL_PARTITION_A, NAL_PARTITION_C, NAL_PPS, NAL_SLICE, NAL_SPS};
-use crate::{
-    Colour, MAX_DIMENSION, MAX_FRAME_BYTES, Picture, Yuv, bgra_to_i420, i420_to_bgra_as,
-};
+use crate::{Colour, MAX_DIMENSION, MAX_FRAME_BYTES, Picture, Yuv, bgra_to_i420, i420_to_bgra_as};
 
 /// Decodes one H.264 stream (one person's screen) into pictures.
 ///

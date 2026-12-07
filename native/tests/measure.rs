@@ -31,9 +31,9 @@
 use std::collections::VecDeque;
 use std::io::{BufRead, Write};
 use std::net::SocketAddr;
-use std::sync::Arc;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
@@ -217,7 +217,11 @@ fn screen_picture(width: u32, height: u32, n: u32) -> schatter_video::Picture {
             let lit = dx * dx + dy * dy < r * r
                 || (text && x > w / 10 && x < w * 9 / 10 && (x / (line * 3) + y / line) % 5 != 0)
                 || (bar && x < (n as usize % 100) * w / 100);
-            *px = if lit { [0xbf, 0xd2, 0xd9, 255] } else { [0x36, 0x3a, 0x2b, 255] };
+            *px = if lit {
+                [0xbf, 0xd2, 0xd9, 255]
+            } else {
+                [0x36, 0x3a, 0x2b, 255]
+            };
         }
     }
     schatter_video::Picture {
@@ -232,7 +236,11 @@ fn stream(width: u32, height: u32, fps: f64, seconds: f64) -> Stream {
     let bits = (u64::from(width) * u64::from(height) * fps as u64 / 12) as u32;
     let mut encoder = schatter_video::Encoder::new(width, height, fps as f32, bits).unwrap();
     let frames = (0..(fps * seconds) as u32)
-        .map(|n| encoder.encode(&screen_picture(width, height, n), n == 0).unwrap())
+        .map(|n| {
+            encoder
+                .encode(&screen_picture(width, height, n), n == 0)
+                .unwrap()
+        })
         .filter(|f| !f.is_empty())
         .collect();
     Stream { frames, fps }
@@ -1216,8 +1224,10 @@ async fn watch_screens(
         tokio::time::sleep(Duration::from_millis(400)).await;
     }
     for _ in sharers.clone() {
-        app.expect("pictures of the screens", |l| l.starts_with("TRACE screen "))
-            .await;
+        app.expect("pictures of the screens", |l| {
+            l.starts_with("TRACE screen ")
+        })
+        .await;
     }
     if fill {
         tokio::time::sleep(Duration::from_secs(1)).await;
@@ -1238,7 +1248,14 @@ async fn watch_screens(
             let (x, y) = ((x as i32).to_string(), (y as i32).to_string());
             xdotool(&["search", "--name", WINDOW, "windowactivate", "--sync"]);
             xdotool(&[
-                "search", "--name", WINDOW, "mousemove", "--window", "%1", &x, &y,
+                "search",
+                "--name",
+                WINDOW,
+                "mousemove",
+                "--window",
+                "%1",
+                &x,
+                &y,
             ]);
             xdotool(&["click", "--repeat", "2", "--delay", "80", "1"]);
             app.expect("the screen filling the screen", |l| {
@@ -1340,86 +1357,85 @@ async fn native(
     xdotool(&["mousemove", PLACE[0], PLACE[1]]);
 
     if !watch_only() {
-    // ---- idle
-    tokio::time::sleep(Duration::from_secs(scale.dwell)).await;
-    out.put("memory after start", pss_mb(pid), "MB");
-    let before = app.count().await;
-    out.put("processor, idle", processor(pid, scale.dwell).await, "%");
-    let after = app.count().await;
-    out.put(
-        "idle: frames drawn",
-        (after.frames - before.frames) as f64 / (scale.dwell as f64 + 1.5),
-        "/s",
-    );
-    out.put(
-        "idle: window built anew",
-        (after.views - before.views) as f64 / (scale.dwell as f64 + 1.5),
-        "/s",
-    );
+        // ---- idle
+        tokio::time::sleep(Duration::from_secs(scale.dwell)).await;
+        out.put("memory after start", pss_mb(pid), "MB");
+        let before = app.count().await;
+        out.put("processor, idle", processor(pid, scale.dwell).await, "%");
+        let after = app.count().await;
+        out.put(
+            "idle: frames drawn",
+            (after.frames - before.frames) as f64 / (scale.dwell as f64 + 1.5),
+            "/s",
+        );
+        out.put(
+            "idle: window built anew",
+            (after.views - before.views) as f64 / (scale.dwell as f64 + 1.5),
+            "/s",
+        );
 
-    // ---- a long history, scrolled to its beginning
-    key("ctrl+Tab");
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    let before = app.count().await;
-    let cpu = cpu_secs(pid);
-    let began = Instant::now();
-    loop {
-        xdotool(&["click", "--repeat", "40", "--delay", "4", "4"]);
-        app.read();
-        let d = app.drawn;
-        if (d.kept > 0 && !d.older) || began.elapsed() > Duration::from_secs(180) {
-            break;
-        }
-    }
-    let took = began.elapsed().as_secs_f64();
-    let after = app.count().await;
-    out.put("history: to its beginning", took, "s");
-    out.put("history: processor on the way", cpu_secs(pid) - cpu, "s");
-    out.put("history: messages kept", after.kept as f64, "");
-    out.put(
-        "history: making the rows, each time",
-        (after.rebuild_us - before.rebuild_us) as f64
-            / (after.rebuilds - before.rebuilds).max(1) as f64
-            / 1000.0,
-        "ms",
-    );
-    out.put(
-        "history: building the window, each time",
-        (after.view_us - before.view_us) as f64
-            / (after.views - before.views).max(1) as f64
-            / 1000.0,
-        "ms",
-    );
-    tokio::time::sleep(Duration::from_secs(scale.dwell)).await;
-    out.put("memory after the history", pss_mb(pid), "MB");
-
-    // ---- a busy channel: two messages a second, as a lively one has
-    key("ctrl+Tab");
-    tokio::time::sleep(Duration::from_secs(3)).await;
-    let busy = 2 * scale.dwell as usize;
-    {
+        // ---- a long history, scrolled to its beginning
+        key("ctrl+Tab");
+        tokio::time::sleep(Duration::from_secs(2)).await;
         let before = app.count().await;
         let cpu = cpu_secs(pid);
-        let by_thread = threads(pid);
         let began = Instant::now();
-        traffic(main, &sides[0], 5_000, busy, scale.dwell).await;
+        loop {
+            xdotool(&["click", "--repeat", "40", "--delay", "4", "4"]);
+            app.read();
+            let d = app.drawn;
+            if (d.kept > 0 && !d.older) || began.elapsed() > Duration::from_secs(180) {
+                break;
+            }
+        }
         let took = began.elapsed().as_secs_f64();
-        let used = (cpu_secs(pid) - cpu) / took * 100.0;
-        println!("      ({})", busiest(&by_thread, &threads(pid), took));
         let after = app.count().await;
-        out.put("processor, busy channel", used, "%");
+        out.put("history: to its beginning", took, "s");
+        out.put("history: processor on the way", cpu_secs(pid) - cpu, "s");
+        out.put("history: messages kept", after.kept as f64, "");
         out.put(
-            "busy: frames drawn",
-            (after.frames - before.frames) as f64 / took,
-            "/s",
+            "history: making the rows, each time",
+            (after.rebuild_us - before.rebuild_us) as f64
+                / (after.rebuilds - before.rebuilds).max(1) as f64
+                / 1000.0,
+            "ms",
         );
         out.put(
-            "busy: window built anew",
-            (after.views - before.views) as f64 / took,
-            "/s",
+            "history: building the window, each time",
+            (after.view_us - before.view_us) as f64
+                / (after.views - before.views).max(1) as f64
+                / 1000.0,
+            "ms",
         );
-    }
+        tokio::time::sleep(Duration::from_secs(scale.dwell)).await;
+        out.put("memory after the history", pss_mb(pid), "MB");
 
+        // ---- a busy channel: two messages a second, as a lively one has
+        key("ctrl+Tab");
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let busy = 2 * scale.dwell as usize;
+        {
+            let before = app.count().await;
+            let cpu = cpu_secs(pid);
+            let by_thread = threads(pid);
+            let began = Instant::now();
+            traffic(main, &sides[0], 5_000, busy, scale.dwell).await;
+            let took = began.elapsed().as_secs_f64();
+            let used = (cpu_secs(pid) - cpu) / took * 100.0;
+            println!("      ({})", busiest(&by_thread, &threads(pid), took));
+            let after = app.count().await;
+            out.put("processor, busy channel", used, "%");
+            out.put(
+                "busy: frames drawn",
+                (after.frames - before.frames) as f64 / took,
+                "/s",
+            );
+            out.put(
+                "busy: window built anew",
+                (after.views - before.views) as f64 / took,
+                "/s",
+            );
+        }
     }
 
     // ---- a call

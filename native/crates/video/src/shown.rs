@@ -54,7 +54,9 @@ impl Matrix {
     /// step (it checks overflow) and can do several at a time.
     #[inline(always)]
     fn put(&self, luma: u8, d: i32, e: i32, p: &mut [u8; 4]) {
-        let c = self.scale.wrapping_mul((luma as i32).wrapping_sub(self.offset));
+        let c = self
+            .scale
+            .wrapping_mul((luma as i32).wrapping_sub(self.offset));
         let r = c.wrapping_add(self.rv.wrapping_mul(e)).wrapping_add(128);
         let g = c
             .wrapping_add(self.gu.wrapping_mul(d))
@@ -119,7 +121,12 @@ impl Yuv<'_> {
     ///
     /// `Err` when the picture is empty or larger than [`MAX_DIMENSION`], or
     /// a stride or a plane is too short for it.
-    pub fn to_rgba(&self, width: u32, height: u32, out: &mut Vec<u8>) -> Result<(u32, u32), String> {
+    pub fn to_rgba(
+        &self,
+        width: u32,
+        height: u32,
+        out: &mut Vec<u8>,
+    ) -> Result<(u32, u32), String> {
         let (w, h) = (self.width as usize, self.height as usize);
         if w == 0 || h == 0 || self.width > MAX_DIMENSION || self.height > MAX_DIMENSION {
             return Err(format!("picture of {w}x{h} is not converted"));
@@ -212,7 +219,8 @@ impl Yuv<'_> {
                 .collect()
         };
         let mut chroma_inverses: Vec<(usize, Vec<u64>)> = Vec::with_capacity(2);
-        let mean = |sum: u32, inverse: u64| ((u64::from(sum) * inverse + (1 << 23)) >> 24).min(255) as i32;
+        let mean =
+            |sum: u32, inverse: u64| ((u64::from(sum) * inverse + (1 << 23)) >> 24).min(255) as i32;
         let mut chroma_at = usize::MAX;
         for (ty, (&(y0, y1), line)) in rows.iter().zip(out.chunks_exact_mut(tw * 4)).enumerate() {
             luma.fill(0);
@@ -224,7 +232,11 @@ impl Yuv<'_> {
             if !inverses.iter().any(|(n, _)| *n == height) {
                 inverses.push((height, inverses_for(&columns, height)));
             }
-            let inverse = &inverses.iter().find(|(n, _)| *n == height).expect("made above").1;
+            let inverse = &inverses
+                .iter()
+                .find(|(n, _)| *n == height)
+                .expect("made above")
+                .1;
             // Chroma rows change at most every target row; summed once.
             let crow = ty * cth / th;
             let crow_changed = crow != chroma_at;
@@ -242,7 +254,11 @@ impl Yuv<'_> {
                 if !chroma_inverses.iter().any(|(n, _)| *n == cheight) {
                     chroma_inverses.push((cheight, inverses_for(&chroma_columns, cheight)));
                 }
-                let cinverse = &chroma_inverses.iter().find(|(n, _)| *n == cheight).expect("made above").1;
+                let cinverse = &chroma_inverses
+                    .iter()
+                    .find(|(n, _)| *n == cheight)
+                    .expect("made above")
+                    .1;
                 for (k, &(x0, x1)) in chroma_columns.iter().enumerate() {
                     u_row[k] = mean(span_sum(&u_sum, x0, x1), cinverse[k]) - 128;
                     v_row[k] = mean(span_sum(&v_sum, x0, x1), cinverse[k]) - 128;
@@ -253,7 +269,10 @@ impl Yuv<'_> {
             }
             if crow_changed {
                 for ((d, e), &cx) in d_line.iter_mut().zip(e_line.iter_mut()).zip(&cx_of) {
-                    (*d, *e) = (u_row.get(cx).copied().unwrap_or(0), v_row.get(cx).copied().unwrap_or(0));
+                    (*d, *e) = (
+                        u_row.get(cx).copied().unwrap_or(0),
+                        v_row.get(cx).copied().unwrap_or(0),
+                    );
                 }
             }
             m.row(&y_line, &d_line, &e_line, line);
@@ -293,13 +312,27 @@ mod tests {
             let y: Vec<u8> = (0..w * h).map(|n| (n * 37 % 251) as u8).collect();
             let u: Vec<u8> = (0..cw * ch).map(|n| (n * 53 % 256) as u8).collect();
             let v: Vec<u8> = (0..cw * ch).map(|n| (200 - n * 11 % 150) as u8).collect();
-            for colour in [Colour::default(), Colour { full_range: true, bt709: true }] {
+            for colour in [
+                Colour::default(),
+                Colour {
+                    full_range: true,
+                    bt709: true,
+                },
+            ] {
                 let strides = (w as usize, cw, cw);
                 let blue_first = crate::i420_to_bgra_as(&y, &u, &v, strides, w, h, colour).unwrap();
                 let mut out = vec![1, 2, 3];
-                let made = Yuv { y: &y, u: &u, v: &v, strides, width: w, height: h, colour }
-                    .to_rgba(w, h, &mut out)
-                    .unwrap();
+                let made = Yuv {
+                    y: &y,
+                    u: &u,
+                    v: &v,
+                    strides,
+                    width: w,
+                    height: h,
+                    colour,
+                }
+                .to_rgba(w, h, &mut out)
+                .unwrap();
                 assert_eq!(made, (w, h));
                 let swapped: Vec<u8> = blue_first
                     .bgra
@@ -319,19 +352,39 @@ mod tests {
         let p = picture(8, 4, |x, _| if x % 2 == 0 { 0 } else { 254 });
         let mut out = Vec::new();
         assert_eq!(yuv(&p, 8, 4).to_rgba(4, 2, &mut out).unwrap(), (4, 2));
-        assert!(out.as_chunks::<4>().0.iter().all(|px| px == &[127, 127, 127, 255]), "{out:?}");
+        assert!(
+            out.as_chunks::<4>()
+                .0
+                .iter()
+                .all(|px| px == &[127, 127, 127, 255]),
+            "{out:?}"
+        );
         // A third, and sizes that do not divide: still within the range of
         // what was averaged, and the right size.
         let p = picture(1920, 1080, |x, y| ((x + y) % 256) as u8);
-        assert_eq!(yuv(&p, 1920, 1080).to_rgba(640, 360, &mut out).unwrap(), (640, 360));
+        assert_eq!(
+            yuv(&p, 1920, 1080).to_rgba(640, 360, &mut out).unwrap(),
+            (640, 360)
+        );
         assert_eq!(out.len(), 640 * 360 * 4);
-        assert_eq!(yuv(&p, 1920, 1080).to_rgba(333, 187, &mut out).unwrap(), (333, 187));
+        assert_eq!(
+            yuv(&p, 1920, 1080).to_rgba(333, 187, &mut out).unwrap(),
+            (333, 187)
+        );
         assert_eq!(out.len(), 333 * 187 * 4);
         // Never larger than itself, and never empty.
-        assert_eq!(yuv(&p, 1920, 1080).to_rgba(4000, 0, &mut out).unwrap(), (1920, 1));
+        assert_eq!(
+            yuv(&p, 1920, 1080).to_rgba(4000, 0, &mut out).unwrap(),
+            (1920, 1)
+        );
         let odd = picture(7, 5, |_, _| 100);
         assert_eq!(yuv(&odd, 7, 5).to_rgba(3, 2, &mut out).unwrap(), (3, 2));
-        assert!(out.as_chunks::<4>().0.iter().all(|px| px == &[100, 100, 100, 255]));
+        assert!(
+            out.as_chunks::<4>()
+                .0
+                .iter()
+                .all(|px| px == &[100, 100, 100, 255])
+        );
     }
 
     #[test]
@@ -369,7 +422,10 @@ mod tests {
             for _ in 0..50 {
                 yuv(&p, w, h).to_rgba(tw, th, &mut out).unwrap();
             }
-            println!("{w}x{h} to {tw}x{th}: {:.2} ms", began.elapsed().as_secs_f64() * 1000.0 / 50.0);
+            println!(
+                "{w}x{h} to {tw}x{th}: {:.2} ms",
+                began.elapsed().as_secs_f64() * 1000.0 / 50.0
+            );
         }
     }
 }
