@@ -82,10 +82,12 @@ pub fn run(input: &[f32], settings: Settings) -> Run {
     }
 }
 
-pub fn voice(sensitivity: i8) -> Settings {
+/// A gate that opens at the level of one of the steps of 4 dB an older
+/// version kept (-5 to 10, more being more sensitive).
+pub fn voice(step: i8) -> Settings {
     Settings {
         mode: Mode::Voice,
-        sensitivity,
+        threshold_db: schatter_gate::step_db(step),
         clean: true,
         level: true,
         hold_ms: schatter_gate::HOLD_MS,

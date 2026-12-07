@@ -1,7 +1,5 @@
 // Deutsch: Wörter, die nur der native Client braucht.
 export default {
-  'native.mic.level':
-    'Sprich: Der Balken sollte sich bewegen und die Akzentfarbe annehmen. Bleib still oder tippe: Er sollte grau bleiben, denn nur eine Stimme öffnet das Mikrofon.',
   'native.theme.glass': 'Glas',
   'native.theme.glassClear': 'Klares Glas',
   'native.theme.glassClearHint':

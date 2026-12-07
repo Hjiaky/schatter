@@ -2648,7 +2648,7 @@ impl Client {
     /// click.
     pub(super) fn menu_from_chat(&mut self, user: &str, at: (f32, f32)) {
         if let Some((key, _)) = self.rows_for.clone() {
-            self.open_person_menu(&key, user, at);
+            self.open_person_menu(&key, user, at, None);
         }
     }
 

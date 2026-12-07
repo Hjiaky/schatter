@@ -114,7 +114,10 @@ pub struct CasesUi {
 struct Gift {
     server: Key,
     picked: Option<String>,
+    /// How many are typed (none where the field says nothing), and the
+    /// field.
     count: u32,
+    count_text: rune::TextEdit,
     choosing: bool,
     /// The action sent last, what it gave, and why the server refused it.
     act: Option<String>,
@@ -817,6 +820,7 @@ impl Client {
             self.cases.gift = Gift {
                 server: key.to_owned(),
                 count: 1,
+                count_text: rune::TextEdit::new("1"),
                 ..Gift::default()
             };
         }
@@ -826,7 +830,11 @@ impl Client {
     fn give(&mut self, key: &str, to: Option<String>) {
         let most = self.gift_most(key);
         let gift = self.gift_for(key);
-        let n = gift.count.clamp(1, most);
+        // As many as are typed, where that is one to the most.
+        let n = gift.count;
+        if !(1..=most).contains(&n) {
+            return;
+        }
         let Some(to) = to.or_else(|| gift.picked.clone()) else {
             return;
         };
@@ -1128,7 +1136,10 @@ impl Client {
         let most = self.gift_most(key);
         let same = self.cases.gift.server == key;
         let gift = &self.cases.gift;
-        let n = if same { gift.count.clamp(1, most) } else { 1 };
+        // The web's: what is typed, rounded, and whether it is one to the
+        // most (`sound`); the button says so.
+        let n = if same { gift.count } else { 1 };
+        let sound = (1..=most).contains(&n);
         let picked = if same { gift.picked.clone() } else { None };
         let to = user.map(str::to_owned).or(picked.clone());
         let on = self.server(key).is_some_and(|s| s.has("cases"));
@@ -1182,43 +1193,47 @@ impl Client {
                 )),
             );
         }
-        let (less, more) = (key.to_owned(), key.to_owned());
+        // A number typed, as many digits as the most has; the form is this
+        // server's as soon as it has the keys.
+        let (focus, typed) = (key.to_owned(), key.to_owned());
+        let fresh = rune::TextEdit::new("1");
+        let digits = most.to_string().len();
+        let count_label = tp("cases.gift.count", &[("most", &most.to_string())]);
         line = line.child(parts::field(
-            tp("cases.gift.count", &[("most", &most.to_string())]),
-            row()
-                .center_y()
-                .gap(S1)
-                .h(H_CONTROL)
-                .child(
-                    parts::small_btn("gift-less", "−", Kind::Plain, th).on_press(
-                        move |c: &mut Client| {
-                            let gift = c.gift_for(&less);
-                            gift.count = gift.count.saturating_sub(1).max(1);
-                        },
-                    ),
-                )
-                .child(
-                    row()
-                        .key("gift-count")
-                        .w(28.0)
-                        .justify_center()
-                        .child(parts::words(n.to_string(), th.text)),
-                )
-                .child(
-                    parts::small_btn("gift-more", "+", Kind::Plain, th).on_press(
-                        move |c: &mut Client| {
-                            let most = c.gift_most(&more);
-                            let gift = c.gift_for(&more);
-                            gift.count = gift.count.saturating_add(1).min(most);
-                        },
-                    ),
-                ),
+            count_label.clone(),
+            super::dialogs::number_box(
+                if same { &gift.count_text } else { &fresh },
+                "gift-count",
+                count_label,
+                digits,
+                |c| Some(&mut c.cases.gift.count_text),
+                th,
+            )
+            .on_focus_change(move |c: &mut Client, focused, _tx| {
+                if focused {
+                    c.gift_for(&focus);
+                }
+            })
+            .on_input_change(move |c: &mut Client, _tx| {
+                let most = c.gift_most(&typed);
+                let gift = c.gift_for(&typed);
+                parts::digits(&mut gift.count_text, most.to_string().len());
+                gift.count = parts::number_in(&gift.count_text.text, u32::MAX);
+            })
+            .on_submit({
+                let (k, u) = (key.to_owned(), user.map(str::to_owned));
+                move |c: &mut Client, _tx| c.give(&k, u.clone())
+            }),
             th,
         ));
-        let ready = to.is_some() && on;
+        let ready = to.is_some() && on && sound;
         let give = parts::btn(
             "gift-give",
-            tn("cases.gift.give", i64::from(n), &[]),
+            if sound {
+                tn("cases.gift.give", i64::from(n), &[])
+            } else {
+                t("cases.gift.giveNone")
+            },
             Kind::Primary,
             th,
         );

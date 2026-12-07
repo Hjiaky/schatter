@@ -711,8 +711,9 @@ impl Client {
                 None
             };
             let (k, u) = (key.to_owned(), user.to_owned());
+            let seat = format!("stage-user-{user}");
             col()
-                .key(format!("stage-user-{user}"))
+                .key(seat.clone())
                 .role("button")
                 .items_center()
                 .gap(S1)
@@ -733,7 +734,7 @@ impl Client {
                     }
                 })
                 .on_secondary_press(move |s: &mut Client, p, _tx| {
-                    s.open_person_menu(&k, &u, (p.x, p.y));
+                    s.open_person_menu(&k, &u, (p.x, p.y), Some(&seat));
                 })
                 .child(parts::avatar(
                     parts::Face {

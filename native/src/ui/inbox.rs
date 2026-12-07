@@ -291,6 +291,7 @@ impl Client {
             let (k, c) = (s.key.clone(), r.channel.clone());
             let face = self.face(&s.key, &r.peer);
             let (menu_k, menu_peer) = (s.key.clone(), r.peer.clone());
+            let menu_anchor = format!("dm-{}", r.peer);
             let mut line = row()
                 .key(format!("dm-{}", r.peer))
                 .hover_group()
@@ -303,7 +304,7 @@ impl Client {
                 .on_press_tx(move |s: &mut Client, tx| s.open_dm_row(k.clone(), c.clone(), tx))
                 // A right click on someone's row opens their menu, as on the web.
                 .on_secondary_press(move |s: &mut Client, p, _tx| {
-                    s.open_person_menu(&menu_k, &menu_peer, (p.x, p.y));
+                    s.open_person_menu(&menu_k, &menu_peer, (p.x, p.y), Some(&menu_anchor));
                 });
             line = if active {
                 line.fill(th.fill)
@@ -746,6 +747,7 @@ impl Client {
         let key = e.key();
         let (menu_k, menu_from) = (e.server.clone(), e.from.clone());
         let anchor = format!("inbox-entry-{i}");
+        let menu_anchor = anchor.clone();
         let mut entry = row()
             .key(anchor.clone())
             .role("button")
@@ -769,7 +771,7 @@ impl Client {
             .child(words)
             .on_press_tx(move |s: &mut Client, tx| s.open_entry(&key, tx))
             .on_secondary_press(move |s: &mut Client, p, _tx| {
-                s.open_person_menu(&menu_k, &menu_from, (p.x, p.y));
+                s.open_person_menu(&menu_k, &menu_from, (p.x, p.y), Some(&menu_anchor));
             });
         if !e.read {
             entry = entry.child(

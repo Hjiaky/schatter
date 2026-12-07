@@ -66,6 +66,10 @@ pub struct Found {
     pub active: Option<String>,
     pub settings: Option<Value>,
     pub avatar: Option<Vec<u8>>,
+    /// Conversations put away in the desktop app before the server kept
+    /// the archive (`schatter.archived.<server>`): by the server's key or
+    /// the address as `store::canonical` writes it, and the channels.
+    pub archived: Vec<(String, Vec<String>)>,
     /// One's own sounds of the soundboard (IndexedDB); an error where
     /// that database does not read.
     pub sounds: Option<Result<crate::idb::Found, String>>,
@@ -173,9 +177,74 @@ pub fn find(dir: &Path) -> Result<Found, String> {
     if let Some(Ok(Value::String(url))) = value("schatter.avatar") {
         found.avatar = picture(&url);
     }
+    found.archived = archived_lists(&entries);
     // The web client's sounds live in IndexedDB, under the origin's name.
     found.sounds = Some(crate::idb::read(dir));
     Ok(found)
+}
+
+/// The most lists of put-away conversations read, and the most
+/// conversations of each (a server may have no more channels than that).
+const MAX_ARCHIVED_LISTS: usize = 64;
+const MAX_ARCHIVED_IDS: usize = 2048;
+
+/// The conversations put away in the page, as the web client keeps them
+/// (`schatter.archived.<server's key or address>`, a JSON list of channel
+/// ids; `moveArchive` of `server.svelte.ts`): what is not a list of texts
+/// is left out, as is what is longer than a channel's id, and what is more
+/// than there is room for.
+fn archived_lists(
+    entries: &std::collections::BTreeMap<Vec<u8>, Vec<u8>>,
+) -> Vec<(String, Vec<String>)> {
+    let mut prefix = ORIGIN_PREFIX.to_vec();
+    prefix.push(1);
+    prefix.extend_from_slice(b"schatter.archived.");
+    let mut out: Vec<(String, Vec<String>)> = Vec::new();
+    for (key, raw) in entries.range(prefix.clone()..) {
+        if !key.starts_with(&prefix) {
+            break;
+        }
+        if out.len() >= MAX_ARCHIVED_LISTS * 4 {
+            break;
+        }
+        let Ok(name) = std::str::from_utf8(&key[prefix.len()..]) else {
+            continue;
+        };
+        // The server's key, or the address it was reached at.
+        let who = if is_key(name) {
+            name.to_ascii_lowercase()
+        } else if let Some(address) = address(name) {
+            address
+        } else {
+            continue;
+        };
+        let Some(Ok(Value::Array(list))) = text(raw).map(|t| serde_json::from_str::<Value>(&t))
+        else {
+            continue;
+        };
+        let ids: Vec<String> = list
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|id| !id.is_empty() && id.len() <= 128)
+            .take(MAX_ARCHIVED_IDS)
+            .map(str::to_owned)
+            .collect();
+        if ids.is_empty() {
+            continue;
+        }
+        match out.iter_mut().find(|(k, _)| *k == who) {
+            Some((_, kept)) => {
+                for id in ids {
+                    if kept.len() < MAX_ARCHIVED_IDS && !kept.contains(&id) {
+                        kept.push(id);
+                    }
+                }
+            }
+            None => out.push((who, ids)),
+        }
+    }
+    out.truncate(MAX_ARCHIVED_LISTS);
+    out
 }
 
 /// Keeps what was found here. What is kept here already stays.
@@ -228,6 +297,9 @@ pub fn take_over(store: &Store, found: &Found, from: &Path) -> Report {
             taken.push(Taken::Settings);
         }
     }
+    // The conversations put away there wait for their server's first
+    // `ready`, and are put away once (`Store::take_old_archive`).
+    let _ = store.save_old_archive(&found.archived);
     let (sounds_left, sounds_failed) = take_sounds(store, found, &mut taken);
     Report {
         from: from.to_owned(),
@@ -444,7 +516,7 @@ pub fn prefs_from(web: &Value, base: Prefs) -> Prefs {
 /// The voice settings of the web client that the voice gate has:
 /// whether the microphone is open always, noise suppression, the
 /// automatic level and how long the gate stays open. Its threshold in
-/// dBFS is not the gate's sensitivity, and is not taken.
+/// dBFS is not taken: the gate here opens on a voice as well as a level.
 pub fn gate_from(web: &Value, base: schatter_gate::Settings) -> schatter_gate::Settings {
     let mut s = base;
     match web.get("mode").and_then(Value::as_str) {
@@ -566,6 +638,68 @@ mod tests {
     }
 
     const SECRET: &str = "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f";
+
+    fn page_value(name: &str, json: &str) -> (Vec<u8>, Vec<u8>) {
+        let mut key = ORIGIN_PREFIX.to_vec();
+        key.push(1);
+        key.extend_from_slice(name.as_bytes());
+        let mut value = vec![1];
+        value.extend_from_slice(json.as_bytes());
+        (key, value)
+    }
+
+    // The lists of conversations a browser put away (`moveArchive`): by
+    // the server's key or its address, texts only, bounded.
+    #[test]
+    fn conversations_put_away_in_the_page_are_read() {
+        let id = "ab".repeat(32);
+        let long = "x".repeat(129);
+        let many: Vec<String> = (0..5000).map(|i| format!("c{i}")).collect();
+        let entries: std::collections::BTreeMap<_, _> = [
+            page_value(
+                &format!("schatter.archived.{id}"),
+                r#"["a","b",3,null,"a",""]"#,
+            ),
+            page_value(
+                "schatter.archived.https://Chat.Example.org/",
+                &serde_json::to_string(&[&long, "c"]).unwrap(),
+            ),
+            page_value(
+                "schatter.archived.https://big.example",
+                &serde_json::to_string(&many).unwrap(),
+            ),
+            page_value("schatter.archived.not an address", r#"["a"]"#),
+            page_value("schatter.archived.https://obj.example", r#"{"a":1}"#),
+            page_value("schatter.archived.https://bad.example", "not json"),
+            page_value("schatter.archived.https://empty.example", "[]"),
+            page_value("schatter.settings", r#"["no"]"#),
+        ]
+        .into_iter()
+        .collect();
+        let lists = archived_lists(&entries);
+        let by = |k: &str| lists.iter().find(|(a, _)| a == k).map(|(_, l)| l.clone());
+        assert_eq!(
+            by(&id),
+            Some(vec!["a".to_owned(), "b".to_owned(), "a".to_owned()])
+        );
+        assert_eq!(by("https://chat.example.org"), Some(vec!["c".to_owned()]));
+        assert_eq!(
+            by("https://big.example").map(|l| l.len()),
+            Some(MAX_ARCHIVED_IDS)
+        );
+        assert_eq!(lists.len(), 3, "{lists:?}");
+        // Kept here, taken once.
+        let dir = scratch("archived-kept");
+        let store = Store::at(&dir).unwrap();
+        store.save_old_archive(&lists).unwrap();
+        let got = store.take_old_archive(&id, "https://chat.example.org");
+        assert_eq!(got, ["a", "b", "c"]);
+        assert!(
+            store
+                .take_old_archive(&id, "https://chat.example.org")
+                .is_empty()
+        );
+    }
 
     #[test]
     fn what_electron_wrote_is_read() {

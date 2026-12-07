@@ -603,6 +603,44 @@ pub fn avatar(face: Face<'_>, th: &Theme) -> El {
     holder
 }
 
+/// Keeps what a field of a number holds to its digits, at most `max` of
+/// them (a number's field takes no sign, point or letter). Says whether
+/// anything was taken out.
+pub fn digits(edit: &mut rune::TextEdit, max: usize) -> bool {
+    if edit.text.chars().count() <= max && edit.text.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    let caret = edit.focus;
+    let before = edit
+        .text
+        .get(..caret)
+        .unwrap_or("")
+        .chars()
+        .filter(char::is_ascii_digit)
+        .count();
+    let kept: String = edit
+        .text
+        .chars()
+        .filter(char::is_ascii_digit)
+        .take(max)
+        .collect();
+    let at = before.min(kept.len());
+    edit.replace_text(kept);
+    edit.set_caret(at);
+    true
+}
+
+/// What the text of a field of digits stands for in `0..=max`, as the web's
+/// `Math.min(max, Math.max(0, Math.round(Number(v)) || 0))`: nothing is 0,
+/// too much is the most.
+pub fn number_in(field: &str, max: u32) -> u32 {
+    match field.trim() {
+        "" => 0,
+        t if t.bytes().all(|b| b.is_ascii_digit()) => t.parse::<u32>().unwrap_or(u32::MAX).min(max),
+        _ => 0,
+    }
+}
+
 /// Cuts what a field holds to `max` characters, as the fields did that
 /// took a length: call it where a field says it changed
 /// (`.on_input_change(..)`). Says whether it cut. Rune's fields have no

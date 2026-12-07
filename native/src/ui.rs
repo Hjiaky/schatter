@@ -440,8 +440,7 @@ impl Server {
 
     /// Whether something in a conversation was not read yet.
     pub fn dm_unread(&self, d: &schatter_core::wire::Dm) -> bool {
-        d.read_seq.is_none_or(|r| r < d.last_seq) && d.last_seq > 0
-            || self.eph_unseen.contains_key(&d.channel)
+        dm_unread_of(d, &self.eph_unseen)
     }
 
     /// The conversations in the list, or those put away, the most
@@ -572,6 +571,46 @@ fn settle_reads(
         .into_iter()
         .map(|(channel, seq)| Request::Read { channel, seq })
         .collect()
+}
+
+/// Conversations put away in a browser before the server kept the archive
+/// are put away on the server once, on a `ready` of a server that has it,
+/// as `moveArchive` of the web client does: those that are not put away
+/// already and not unread (the lists come from `migrate.rs`, and are
+/// forgotten as they are read). The requests to make.
+fn move_archive(
+    store: &Store,
+    state: &State,
+    address: &str,
+    unseen: &std::collections::HashMap<String, u32>,
+) -> Vec<Request> {
+    if !state.server.has("archive") {
+        return Vec::new();
+    }
+    store
+        .take_old_archive(&state.server.id, address)
+        .into_iter()
+        .filter_map(|id| {
+            let d = state.dms.iter().find(|d| d.channel == id)?;
+            if d.archived.is_some() || dm_unread_of(d, unseen) {
+                return None;
+            }
+            Some(Request::DmArchive {
+                channel: id,
+                on: true,
+                seq: Some(d.last_seq),
+            })
+        })
+        .collect()
+}
+
+/// Whether a conversation has something unread, or an ephemeral message
+/// not yet seen.
+fn dm_unread_of(
+    d: &schatter_core::wire::Dm,
+    unseen: &std::collections::HashMap<String, u32>,
+) -> bool {
+    d.read_seq.is_none_or(|r| r < d.last_seq) && d.last_seq > 0 || unseen.contains_key(&d.channel)
 }
 
 /// A channel that appears after `ready` (made, or opened to this person) is
@@ -970,6 +1009,10 @@ pub enum MenuKind {
     Member {
         server: Key,
         user: String,
+        /// The key of the element the menu was opened on, which its card
+        /// stands beside (`menu.anchor` on the web); `None` where there is
+        /// none, as on a mention inside a message's text.
+        anchor: Option<String>,
     },
     /// Sharing: what is shared, on a click of the button that starts
     /// one (`at: None`, above the voice panel), and what is shown, its
@@ -1799,6 +1842,7 @@ impl Client {
                     }
                     if let Some(state) = &mut s.state {
                         reads = settle_reads(&store, state, &before);
+                        reads.extend(move_archive(&store, state, &server, &s.eph_unseen));
                     }
                     // Messages that were waiting for the connection.
                     for p in &mut s.pending {
@@ -2257,7 +2301,11 @@ impl Client {
             settle_new_channel(&store, state, id);
         }
         let reads = reads_before
-            .map(|before| settle_reads(&store, state, &before))
+            .map(|before| {
+                let mut asked = settle_reads(&store, state, &before);
+                asked.extend(move_archive(&store, state, &key, &s.eph_unseen));
+                asked
+            })
             .unwrap_or_default();
         // What `ready` says that the state does not keep.
         if let Frame::Ready(ready) = &frame {
@@ -3270,7 +3318,7 @@ impl Client {
         // The presence of whoever's connection is shown in their menu,
         // every four seconds.
         if let Some(Menu {
-            kind: MenuKind::Member { server, user },
+            kind: MenuKind::Member { server, user, .. },
             ..
         }) = &self.menu
             && self.card_details
@@ -5090,6 +5138,74 @@ mod tests {
         assert_eq!(content_limit(500), 500);
         assert_eq!(content_limit(10_000), 10_000);
         assert_eq!(content_limit(usize::MAX), 64_000);
+    }
+
+    // What a browser put away before the server kept the archive is put
+    // away once on the first `ready`, as `moveArchive` does: not what is
+    // unread, not what is put away already, nothing the server does not
+    // list, and nothing on a server without the feature.
+    #[test]
+    fn conversations_put_away_in_a_browser_are_put_away_once() {
+        let dir = scratch("archive-moved");
+        let store = Store::at(&dir).unwrap();
+        let id = "5e".repeat(32);
+        let address = "https://chat.example.org";
+        let ready = |features: &[&str]| -> State {
+            let r: schatter_core::wire::Ready =
+                serde_json::from_value(serde_json::json!({
+                    "me": {"id": "a".repeat(64), "name": "Me", "role": "member"},
+                    "server": {"id": id, "name": "S", "features": features},
+                    "channels": [],
+                    "dms": [
+                        {"channel": "read", "peer": "b".repeat(64), "last_seq": 5, "read_seq": 5},
+                        {"channel": "unread", "peer": "c".repeat(64), "last_seq": 5, "read_seq": 2},
+                        {"channel": "away", "peer": "d".repeat(64), "last_seq": 5, "read_seq": 5, "archived": 5},
+                        {"channel": "fresh", "peer": "e".repeat(64), "last_seq": 5},
+                    ],
+                }))
+                .unwrap();
+            State::new(r)
+        };
+        let lists = vec![
+            (
+                id.clone(),
+                vec!["read".to_owned(), "unread".to_owned(), "away".to_owned()],
+            ),
+            (
+                address.to_owned(),
+                vec!["gone".to_owned(), "read".to_owned(), "fresh".to_owned()],
+            ),
+            ("https://other.example".to_owned(), vec!["read".to_owned()]),
+        ];
+        store.save_old_archive(&lists).unwrap();
+        let none = std::collections::HashMap::new();
+        // A server without the feature keeps them for later.
+        assert!(move_archive(&store, &ready(&[]), address, &none).is_empty());
+        let asked = move_archive(&store, &ready(&["archive"]), address, &none);
+        let got: Vec<(&str, Option<i64>)> = asked
+            .iter()
+            .map(|r| match r {
+                Request::DmArchive {
+                    channel,
+                    on: true,
+                    seq,
+                } => (channel.as_str(), *seq),
+                _ => panic!("not an archive request"),
+            })
+            .collect();
+        // Once each: read ones, whatever list they were in, with the
+        // newest message there is; not unread, not put away, not unknown.
+        assert_eq!(got, [("read", Some(5))]);
+        // Not again, and what is of another server stays.
+        assert!(move_archive(&store, &ready(&["archive"]), address, &none).is_empty());
+        assert_eq!(
+            store.take_old_archive("", "https://other.example"),
+            ["read"]
+        );
+        // An ephemeral message not yet seen is unread.
+        store.save_old_archive(&lists).unwrap();
+        let unseen = std::collections::HashMap::from([("read".to_owned(), 1u32)]);
+        assert!(move_archive(&store, &ready(&["archive"]), address, &unseen).is_empty());
     }
 
     /// A server's `ready`, as the program is handed it.

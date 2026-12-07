@@ -203,14 +203,11 @@ fn on_meter(db: f32) -> f32 {
     }
 }
 
-/// The sensitivity whose level is nearest to `part` of the meter, which
-/// runs the web's whole range, -70 dB to -10 dB.
+/// The level, in whole decibels, nearest to `part` of the meter, which
+/// runs the web's whole range, -70 dB to -10 dB, in steps of 1 dB.
 fn nearest(part: f32) -> i8 {
-    let db = -70.0 + 60.0 * part.clamp(0.0, 1.0);
-    ((-30.0 - db) / 4.0).round().clamp(
-        f32::from(schatter_gate::MIN_SENSITIVITY),
-        f32::from(schatter_gate::MAX_SENSITIVITY),
-    ) as i8
+    let part = if part.is_finite() { part } else { 0.0 };
+    (-70.0 + 60.0 * part.clamp(0.0, 1.0)).round() as i8
 }
 
 /// The steps of the hold slider above the shortest hold.
@@ -871,8 +868,6 @@ impl Client {
         } else {
             // The web's rows (`SettingsDialog.svelte`): the level that opens
             // the microphone, set on the meter, and the time it stays open.
-            // This gate's level is one of sixteen (-70 to -10 dB in steps of
-            // 4): what its sensitivity stands for.
             let live = self
                 .mic
                 .filter(|_| self.mic_testing || self.voice.connected);
@@ -938,8 +933,10 @@ impl Client {
                     .pb(1.0),
                 )
                 .child(parts::hint(
+                    // This gate tells a voice from noise: the web's words
+                    // for a browser that can.
                     if live.is_some() {
-                        t("native.mic.level")
+                        t("settings.voice.levelVoice")
                     } else {
                         t("settings.voice.levelIdle")
                     },
@@ -1116,12 +1113,12 @@ impl Client {
     /// accent while the gate is open; and on it, as a line across, the
     /// level that opens the gate, which is dragged to set it.
     fn mic_meter(&self) -> El {
-        use schatter_gate::{MAX_SENSITIVITY, MIN_SENSITIVITY};
+        use schatter_gate::{MAX_THRESHOLD_DB, MIN_THRESHOLD_DB};
         /// The line's width (`.meter input::-webkit-slider-thumb`).
         const MARK: f32 = 4.0;
-        fn set(this: &mut Client, sensitivity: i8) {
+        fn set(this: &mut Client, db: i8) {
             this.set_gate(schatter_gate::Settings {
-                sensitivity: sensitivity.clamp(MIN_SENSITIVITY, MAX_SENSITIVITY),
+                threshold_db: db.clamp(MIN_THRESHOLD_DB, MAX_THRESHOLD_DB),
                 ..this.gate
             });
         }
@@ -1160,14 +1157,14 @@ impl Client {
             )
             .on_drag(|this: &mut Client, drag: &mut Drag, _tx| {
                 if drag.phase == Phase::Down {
-                    drag.data = f32::from(this.gate.sensitivity);
+                    drag.data = f32::from(this.gate.threshold_db);
                 }
                 // Let go of beside the window: as it was.
                 if drag.phase == Phase::Up && drag.cancelled() {
                     set(
                         this,
                         drag.data
-                            .clamp(f32::from(MIN_SENSITIVITY), f32::from(MAX_SENSITIVITY))
+                            .clamp(f32::from(MIN_THRESHOLD_DB), f32::from(MAX_THRESHOLD_DB))
                             as i8,
                     );
                     return;
@@ -1179,10 +1176,10 @@ impl Client {
             })
             // To the right is a higher level: a gate that opens less readily.
             .on_step(|this: &mut Client, by, _tx| {
-                let next = i32::from(this.gate.sensitivity).saturating_sub(by);
+                let next = i32::from(this.gate.threshold_db).saturating_add(by);
                 set(
                     this,
-                    next.clamp(i32::from(MIN_SENSITIVITY), i32::from(MAX_SENSITIVITY)) as i8,
+                    next.clamp(i32::from(MIN_THRESHOLD_DB), i32::from(MAX_THRESHOLD_DB)) as i8,
                 );
             })
     }
@@ -2558,6 +2555,7 @@ mod tests {
                 server: server.clone(),
                 name: rune::TextEdit::new("Harbour"),
                 slots: [0; 3],
+                slot_text: Default::default(),
                 icon_error: None,
             },
         ));
@@ -2622,22 +2620,31 @@ mod tests {
     }
 
     #[test]
-    fn the_line_on_the_meter_is_where_its_sensitivity_is() {
-        // The ends of the meter are the web's: -70 dB and -10 dB.
-        assert_eq!(nearest(0.0), 10);
-        assert_eq!(nearest(1.0), -5);
+    fn the_line_on_the_meter_is_where_its_level_is() {
+        // The ends of the meter are the web's: -70 dB and -10 dB, and it
+        // steps 1 dB, as the web's slider: 61 levels.
+        assert_eq!(nearest(0.0), -70);
+        assert_eq!(nearest(1.0), -10);
         assert_eq!(on_meter(-10.0), 1.0);
-        for sensitivity in schatter_gate::MIN_SENSITIVITY..=schatter_gate::MAX_SENSITIVITY {
+        let mut levels = std::collections::BTreeSet::new();
+        for threshold_db in schatter_gate::MIN_THRESHOLD_DB..=schatter_gate::MAX_THRESHOLD_DB {
             let gate = schatter_gate::Settings {
-                sensitivity,
+                threshold_db,
                 ..Default::default()
             };
-            assert_eq!(nearest(on_meter(gate.floor_db())), sensitivity);
+            assert_eq!(nearest(on_meter(gate.floor_db())), threshold_db);
+            levels.insert(nearest(on_meter(gate.floor_db())));
+        }
+        assert_eq!(levels.len(), 61);
+        // Anywhere along the meter is a whole decibel in its range.
+        for i in 0..=1000 {
+            let db = nearest(i as f32 / 1000.0);
+            assert!((-70..=-10).contains(&db));
         }
         // What is no number is the left end, and no panic.
         assert_eq!(on_meter(f32::NAN), 0.0);
         assert_eq!(on_meter(f32::NEG_INFINITY), 0.0);
-        assert_eq!(nearest(f32::NAN), 0);
+        assert_eq!(nearest(f32::NAN), -70);
     }
 
     #[test]

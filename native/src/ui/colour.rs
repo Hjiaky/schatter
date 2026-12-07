@@ -307,6 +307,23 @@ mod tests {
         }
     }
 
+    // What is typed in the picker's hex field is the colour that is kept,
+    // not one a step off it from the round trip through hue, saturation
+    // and brightness (the server takes `#rrggbb` as it is written).
+    #[test]
+    fn every_colour_comes_back_as_it_was_typed() {
+        for n in (0..=0xff_ffffu32)
+            .step_by(97)
+            .chain([0xff_ffff, 0, 0x01_0101])
+        {
+            let hex = format!("#{n:06x}");
+            let mut p = Picker::new("#808080");
+            p.hex = TextEdit::new(hex.to_uppercase().replace('#', ""));
+            p.typed();
+            assert_eq!(p.colour(), hex);
+        }
+    }
+
     #[test]
     fn only_a_colour_is_taken() {
         for bad in ["", "#", "#12345", "#1234567", "#12345g", "123456", "#ффф"] {
