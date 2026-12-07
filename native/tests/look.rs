@@ -550,6 +550,124 @@ async fn the_window_with_something_in_it() {
     .await;
     tokio::time::sleep(Duration::from_millis(400)).await;
     screenshot("look-23-poke");
+
+    // Two pictures in one message, each with its thumbnail: shown small,
+    // and opened large in the viewer, which zooms and steps to the next.
+    let mut files = Vec::new();
+    for (i, (w, h, colour)) in [(600, 400, [200, 60, 40]), (300, 500, [40, 90, 200])]
+        .into_iter()
+        .enumerate()
+    {
+        let whole = png(w, h, colour);
+        let thumb = png(w / 4, h / 4, colour);
+        let hash = upload(&mut session, &url, &general, &whole).await;
+        let thumb = upload(&mut session, &url, &general, &thumb).await;
+        files.push(format!(
+            r#"{{"h":"{hash}","n":"picture-{i}.png","s":{},"m":"image/png","t":"{thumb}","w":{w},"ht":{h}}}"#,
+            whole.len()
+        ));
+    }
+    let meta = format!(r#"{{"files":[{}]}}"#, files.join(","));
+    session
+        .say(&general, "two pictures", Some(&meta))
+        .await
+        .unwrap();
+    app.expect("the pictures", |l| l.contains("Olivia signed two pictures"))
+        .await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    screenshot("look-24-pictures");
+    click(PICTURE.0, PICTURE.1);
+    app.expect("the viewer", |l| l == "TRACE viewer 0 of 2")
+        .await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    screenshot("look-25-viewer");
+    // The first fits at its own size: one step in is 125 %.
+    xdotool(&["key", "plus"]);
+    app.expect("zoomed in", |l| l == "TRACE viewer 0 125").await;
+    xdotool(&["key", "Right"]);
+    app.expect("the next picture", |l| l == "TRACE viewer 1 100")
+        .await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    screenshot("look-26-viewer-next");
+    xdotool(&["key", "Escape"]);
+
+    // What is written in the voice channel Mo is in: one click on its row
+    // opens it, with who is there around the fire above it.
+    let lounge = ready
+        .channels
+        .iter()
+        .find(|c| c.kind == ChannelKind::Voice)
+        .unwrap()
+        .id
+        .clone();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    click(LOUNGE.0, LOUNGE.1);
+    app.expect("the lounge's chat", |l| {
+        l == format!("TRACE channel {lounge}")
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    screenshot("look-27-voice-chat");
+    xdotool(&["type", "--delay", "15", "hello from the lounge"]);
+    xdotool(&["key", "Return"]);
+    wait(&mut session, "Mo's message in the lounge", |f| match f {
+        Frame::Message { m } if m.channel == lounge && m.content == "hello from the lounge" => {
+            Some(())
+        }
+        _ => None,
+    })
+    .await;
+    session.say(&lounge, "and hello back", None).await.unwrap();
+    app.expect("the answer", |l| l.contains("Olivia signed and hello back"))
+        .await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    screenshot("look-28-voice-chat-answer");
+}
+
+/// Where the first picture of the message with two stands, and the row of
+/// the voice channel, in the window as `e2e.sh` makes it.
+const PICTURE: (u32, u32) = (500, 700);
+const LOUNGE: (u32, u32) = (180, 330);
+
+/// A picture of one colour, as a PNG.
+fn png(w: u32, h: u32, [r, g, b]: [u8; 3]) -> Vec<u8> {
+    let picture = image::RgbImage::from_pixel(w, h, image::Rgb([r, g, b]));
+    let mut out = std::io::Cursor::new(Vec::new());
+    picture.write_to(&mut out, image::ImageFormat::Png).unwrap();
+    out.into_inner()
+}
+
+/// Puts `body` on the server for `channel`, and gives its hash.
+async fn upload(session: &mut Session, url: &str, channel: &str, body: &[u8]) -> String {
+    let hash: String = Sha256::digest(body)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    session
+        .request(Request::FileBegin {
+            id: schatter_core::new_id().unwrap(),
+            channel: channel.to_owned(),
+            size: body.len() as u64,
+            sha256: hash.clone(),
+        })
+        .await
+        .unwrap();
+    let ticket = wait(session, "a ticket", |f| match f {
+        Frame::FileTicket { url, .. } => Some(url.clone()),
+        _ => None,
+    })
+    .await;
+    let put = schatter_core::http::put(
+        url,
+        &format!("{ticket}?at=0"),
+        "application/octet-stream",
+        body,
+        &schatter_core::http::Limits::new(1 << 20, Duration::from_secs(20)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(put.status, 201);
+    hash
 }
 
 /// Half a second of a tone, as a WAV: a sound for the soundboard.

@@ -40,14 +40,18 @@ tried", and that list is what stands between this and 0.1.0.
   as one scrolls. Jumping to a message, and back to the present. Every
   message says whether its author signed it.
 - **Files.** Attached to a message (picked or dropped), uploaded in pieces
-  that resume. Pictures shown small and opened large, other files
-  downloaded. Each file is checked against the hash its author signed.
+  that resume. Pictures shown small, at the web client's sizes, and
+  opened large in a viewer over the window as on the web: it zooms (its
+  buttons, + − 0, the wheel, a double click), is dragged once larger than
+  the window, steps to the message's other pictures (← →), saves the
+  picture and opens it in the browser. Other files downloaded. Each file is checked against the hash its author signed.
   Where photos were taken is stripped before they go, if wanted. A file
   browser per channel sorts by name, size, date and uploader. In it files
   are uploaded into a folder, renamed, moved into a folder there is or a
   new one, deleted, and shown in the chat.
 - **Ephemeral messages.** Text and files (8 MB in all) to whoever is
-  connected now and may see the channel, in conversations too; kept by
+  connected now and may see the channel, in conversations too; pictures
+  among them shown, and opened in the viewer; kept by
   nobody, here only in memory, and gone when the time the sender chose
   runs out, when dismissed, or when the program ends. Ctrl+E or the timer
   in the line to write in. Files arrive in pieces and are checked against
@@ -69,7 +73,11 @@ tried", and that list is what stands between this and 0.1.0.
   each (groups and their access). The server's name, icon and who may
   invite.
 - **Voice.** Joining and leaving, mute, deafen, who is in which channel
-  and who speaks. A volume per person. The microphone and speakers of
+  and who speaks. A voice channel is written in too, where the server has
+  it (`voice_text`): a click on its row opens its messages (a double click
+  joins), a button beside it says what is unread there, and above its
+  messages who is in it sits around a fire, and in front of the screens
+  they watch, as on the web. A volume per person. The microphone and speakers of
   one's choice. Push to talk on a key of one's choice, while the window is
   in front, as in the web client. Tones for joining,
   leaving, muting. A test of the microphone in the settings: its level,
@@ -132,7 +140,17 @@ tried", and that list is what stands between this and 0.1.0.
 
 ## What it does not do yet
 
-Nothing the web client does is missing. Where they differ:
+Where they differ:
+
+- Sound and film attached to a message are saved, not played in the
+  window: the web client plays them in the browser.
+- An animated GIF stands still, in the chat and in the viewer, at its
+  first picture. The viewer shows a picture at most 4096 pixels a side
+  (one larger is made that small, and its size is still said as it is).
+- One's own ephemeral pictures are shown as files: they are not kept in
+  memory here, the web client shows them from what it read.
+- The viewer is zoomed with two fingers only where a trackpad sends a
+  pinch as the wheel with Ctrl; the web client also takes a touchscreen.
 
 - A channel is held 2000 messages at a time: scrolling back past that
   lets the newest go and pages them in again on the way down, where the

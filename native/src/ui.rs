@@ -25,6 +25,7 @@ pub mod sidebar;
 pub mod soundboard;
 pub mod theme;
 pub mod time;
+pub mod viewer;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
@@ -101,6 +102,9 @@ pub struct EphItem {
 pub struct EphFile {
     pub name: String,
     pub size: u64,
+    /// The type its sender gave: a picture is shown as one only where it
+    /// says so and its bytes agree.
+    pub mime: String,
     pub spoiler: bool,
     /// Bytes that arrived (ours: went out).
     pub got: u64,
@@ -347,7 +351,13 @@ impl Server {
             .filter(|d| d.read_seq.is_none_or(|r| r < d.last_seq))
             .count();
         let dms = u32::try_from(dms).unwrap_or(u32::MAX);
-        total(state.channels.iter().map(|c| c.mentions).chain([dms]))
+        // Only where there is a place to read them.
+        let channels = state
+            .channels
+            .iter()
+            .filter(|c| has_chat(state, c))
+            .map(|c| c.mentions);
+        total(channels.chain([dms]))
     }
 
     pub fn unread(&self) -> bool {
@@ -356,9 +366,7 @@ impl Server {
         };
         !self.eph_unseen.is_empty()
             || state.channels.iter().any(|c| {
-                c.kind == ChannelKind::Text
-                    && c.read_seq.is_none_or(|r| r < c.last_seq)
-                    && c.last_seq > 0
+                has_chat(state, c) && c.read_seq.is_none_or(|r| r < c.last_seq) && c.last_seq > 0
             })
     }
 
@@ -385,6 +393,26 @@ impl Server {
             .find(|d| d.channel == channel)
             .map(|d| d.peer.clone())
     }
+}
+
+/// Whether a channel is written in (`hasChat`): a text channel, and a
+/// voice channel where the server lists `voice_text`, which makes it a
+/// text channel that can also be joined.
+pub fn has_chat(state: &State, c: &schatter_core::wire::Channel) -> bool {
+    match c.kind {
+        ChannelKind::Text => true,
+        ChannelKind::Voice => state.server.has("voice_text"),
+        ChannelKind::Dm => false,
+    }
+}
+
+/// The channels written in, as the web lists them: the text channels,
+/// then the voice channels that have a chat.
+pub fn chat_channels(state: &State) -> impl Iterator<Item = &schatter_core::wire::Channel> {
+    state
+        .channels_of(ChannelKind::Text)
+        .chain(state.channels_of(ChannelKind::Voice))
+        .filter(|c| has_chat(state, c))
 }
 
 /// Counts a server gave, added up: they are whatever it says, so the sum
@@ -494,9 +522,8 @@ impl Pictures {
                     return;
                 }
                 let kind = match other {
-                    Wanted::Original { .. } => whole,
-                    Wanted::Thumb { .. } => !whole,
                     Wanted::Avatar { .. } => false,
+                    other => other.whole() == whole,
                 };
                 let Some(Pic::Ready(p)) = self.known.get(other) else {
                     continue;
@@ -556,7 +583,7 @@ pub enum Dialog {
     ChannelSettings(dialogs::ChannelSettings),
     ServerSettings(dialogs::ServerSettings),
     Files(dialogs::FileBrowser),
-    Picture(Wanted),
+    Picture(viewer::Viewer),
     Settings(settings::SettingsDialog),
     Emoji(emoji::Picker),
 }
@@ -670,6 +697,13 @@ pub struct Client {
     mention: Option<chat::Mention>,
     revealed: HashSet<String>,
     expanded: HashSet<String>,
+    /// The voice stage's room, as wide as it was last laid out; the
+    /// frame its fire is at, and when the next is due (`tx.clock()`).
+    stage_width: std::cell::Cell<f32>,
+    fire_frame: usize,
+    fire_due: f64,
+    /// Pictures of the rows came since they were last made.
+    pictures_came: bool,
     /// The messages of the rows as parsed, kept from one rebuild to the
     /// next (`chat::Parsed`).
     parsed: RefCell<chat::Parsed>,
@@ -858,6 +892,10 @@ impl Client {
             mention: None,
             revealed: HashSet::new(),
             expanded: HashSet::new(),
+            stage_width: std::cell::Cell::new(0.0),
+            fire_frame: 0,
+            fire_due: 0.0,
+            pictures_came: false,
             parsed: RefCell::default(),
             pictures: RefCell::default(),
             voice: VoiceStatus::default(),
@@ -1279,6 +1317,10 @@ impl Client {
                 self.rebuild();
             }
             Update::Picture { wanted, picture } => {
+                // A picture in the rows is drawn once they are made again,
+                // after this batch (`poll`); a whole one is drawn from
+                // where it is kept.
+                self.pictures_came |= !wanted.whole();
                 self.pictures.get_mut().arrived(&wanted, picture);
             }
             Update::PictureLater(wanted) => {
@@ -1409,8 +1451,10 @@ impl Client {
             self.rows_for = None;
             return;
         };
+        // A voice channel only where the server writes in it.
         let still_there = s.selected.as_ref().is_some_and(|id| {
-            state.channel(id).is_some() || state.dms.iter().any(|d| d.channel == *id)
+            state.channel(id).is_some_and(|c| has_chat(state, c))
+                || state.dms.iter().any(|d| d.channel == *id)
         });
         if !still_there {
             s.selected = state
@@ -1525,14 +1569,22 @@ impl Client {
                 let seen = viewing && selected.as_deref() == Some(m.channel.as_str());
                 let ping = m.author != me && pings(m, &me);
                 let dm = state.dms.iter().any(|d| d.channel == m.channel);
-                if !seen
+                // A message where nothing is written (a voice channel of a
+                // server without `voice_text`) has no place to be read in:
+                // it is neither counted nor notified.
+                let placed = dm
+                    || state
+                        .channel(&m.channel)
+                        .is_some_and(|c| has_chat(state, c));
+                if placed
+                    && !seen
                     && m.author != me
                     && (ping || dm)
                     && let Some(c) = state.channels.iter_mut().find(|c| c.id == m.channel)
                 {
                     c.mentions = c.mentions.saturating_add(1);
                 }
-                if m.author != me && !s.blocked.contains(&m.author) {
+                if placed && m.author != me && !s.blocked.contains(&m.author) {
                     let level = s.level(&m.channel);
                     let wanted = match level.as_str() {
                         "all" => true,
@@ -1641,6 +1693,7 @@ impl Client {
                         .map(|f| EphFile {
                             name: cut(&f.name, 200),
                             size: f.size,
+                            mime: cut(&f.mime, 100),
                             spoiler: f.spoiler,
                             got: 0,
                             data: None,
@@ -2103,6 +2156,9 @@ impl Client {
                 changed = true;
             }
         }
+        // Those whose time ran out, let go of for room, or gone with
+        // their server.
+        self.forget_gone_eph();
         if changed {
             self.rebuild();
         }
@@ -2138,15 +2194,82 @@ impl Client {
     pub fn picture(&self, wanted: Wanted) -> Option<Pixels> {
         let (pixels, fetch) = self.pictures.borrow_mut().want(&wanted);
         if fetch {
-            self.send(Cmd::Fetch(wanted));
+            match &wanted {
+                Wanted::Eph {
+                    server,
+                    id,
+                    author,
+                    file,
+                    ..
+                } => match self.eph_data(server, id, author, *file) {
+                    Some(data) => self.send(Cmd::Decode { wanted, data }),
+                    // Not (or no longer) here: none to be had.
+                    None => self.pictures.borrow_mut().arrived(&wanted, None),
+                },
+                _ => self.send(Cmd::Fetch(wanted)),
+            }
         }
         pixels
     }
 
-    pub fn picture_size(&self, wanted: &Wanted) -> Option<(u32, u32)> {
+    /// The bytes of file `file` of the ephemeral message `id` by `author`,
+    /// where they have all come.
+    pub fn eph_data(
+        &self,
+        server: &str,
+        id: &str,
+        author: &str,
+        file: usize,
+    ) -> Option<Arc<Vec<u8>>> {
+        self.server(server)?
+            .ephemeral
+            .iter()
+            .find(|e| e.id == id && e.author == author)?
+            .files
+            .get(file)?
+            .data
+            .clone()
+    }
+
+    /// The size a picture has in its file, if it is here.
+    pub fn picture_source(&self, wanted: &Wanted) -> Option<(u32, u32)> {
         match self.pictures.borrow().known.get(wanted) {
-            Some(Pic::Ready(p)) => Some((p.width, p.height)),
+            Some(Pic::Ready(p)) => Some(p.source),
             _ => None,
+        }
+    }
+
+    /// Lets go of the pictures of ephemeral messages that are gone, and
+    /// closes the viewer on one: nothing of them outlasts them.
+    pub(super) fn forget_gone_eph(&mut self) {
+        let here = |servers: &[Server], w: &Wanted| match w {
+            Wanted::Eph {
+                server, id, author, ..
+            } => servers.iter().any(|s| {
+                s.key == *server
+                    && s.ephemeral
+                        .iter()
+                        .any(|e| e.id == *id && e.author == *author)
+            }),
+            _ => true,
+        };
+        let servers = &self.servers;
+        let pictures = self.pictures.get_mut();
+        let viewing = matches!(&self.dialog, Some(Dialog::Picture(v)) if v.ephemeral());
+        if !viewing
+            && !pictures
+                .known
+                .keys()
+                .any(|w| matches!(w, Wanted::Eph { .. }))
+        {
+            return;
+        }
+        pictures.known.retain(|w, _| here(servers, w));
+        pictures.used.retain(|w| here(servers, w));
+        if let Some(Dialog::Picture(v)) = &self.dialog
+            && v.pictures.iter().any(|p| !here(servers, &p.whole))
+        {
+            self.dialog = None;
         }
     }
 
@@ -2681,6 +2804,25 @@ impl Client {
             changed = true;
         }
         changed |= self.play_tick(tx);
+        if std::mem::take(&mut self.pictures_came) {
+            self.rebuild();
+            changed = true;
+        }
+        // The fire of a voice stage moves while it burns, slowly while
+        // nobody speaks; it stands still with the window behind others
+        // and where the system asks for less motion. One wake at a time,
+        // as for the clock.
+        if let Some(period) = self
+            .stage_fire()
+            .and_then(screens::Fire::period)
+            .filter(|_| self.window_active && !self.system_calm.get())
+            && clock + 0.001 >= self.fire_due
+        {
+            self.fire_frame = (self.fire_frame + 1) % 3;
+            self.fire_due = clock + period.as_secs_f64();
+            tx.wake_after(period);
+            changed = true;
+        }
         changed
     }
 
@@ -2720,6 +2862,9 @@ impl Client {
         // back for a click that came before.
         if matches!(e.key, Pressed::Tab) && !m.ctrl {
             self.focused = true;
+        }
+        if self.viewer_key(e) {
+            return true;
         }
         match &e.key {
             Pressed::Escape if !m.cmd && !m.alt => return self.cancel(tx),
@@ -3076,6 +3221,7 @@ mod tests {
             pixels: Pixels::new(),
             width: side,
             height: side,
+            source: (side, side),
         })
     }
 
@@ -3221,6 +3367,7 @@ mod tests {
             files: vec![EphFile {
                 name: "key.bin".into(),
                 size: 1,
+                mime: "application/octet-stream".into(),
                 spoiler: false,
                 got: 0,
                 data: None,
