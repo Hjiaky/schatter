@@ -13,8 +13,7 @@ use schatter_core::wire::{
 use schatter_core::State;
 
 use super::i18n::{t, tn, tp};
-use super::icons::icon;
-use super::parts::{self, Kind, Named};
+use super::parts::{self, Kind, Named, small};
 use super::theme::*;
 use super::{Acting, Client, Dialog, MenuKind, cut, time};
 use crate::fetch::Progress;
@@ -125,47 +124,21 @@ pub struct Confirm {
 
 pub struct InviteDialog {
     pub server: Key,
+    /// The link shown: one made earlier for these options, or the one asked for.
     pub code: Option<String>,
     pub expires: Option<i64>,
     pub uses: Option<u32>,
-    /// A link was asked for and has not come.
-    pub creating: bool,
-    /// The link was copied: its button says so.
+    /// A link was asked for with these options, and is on its way.
+    pub asked: bool,
     pub copied: bool,
-    /// The links made while the dialog is open, by what they were made
-    /// with: choosing the same again shows the one there is.
-    pub made: Vec<(InviteOptions, String)>,
+    /// The dropdown that is open, if one is.
+    pub open: Option<&'static str>,
 }
 
-/// What a link is made with: when it runs out, how often it works.
-type InviteOptions = (Option<i64>, Option<u32>);
-
-impl InviteDialog {
-    /// The link came that was asked for.
-    pub fn got(&mut self, code: String) {
-        if !self.creating {
-            return;
-        }
-        self.creating = false;
-        if self.made.len() >= 12 {
-            self.made.remove(0);
-        }
-        self.made.push(((self.expires, self.uses), code.clone()));
-        self.code = Some(code);
-    }
-
-    /// Other options were chosen: the link made with them, or none yet.
-    fn chose(&mut self) {
-        self.creating = false;
-        self.copied = false;
-        let with = (self.expires, self.uses);
-        self.code = self
-            .made
-            .iter()
-            .rev()
-            .find(|(options, _)| *options == with)
-            .map(|(_, code)| code.clone());
-    }
+/// The notifications of a server, and the dropdown open in them.
+pub struct Notify {
+    pub server: Key,
+    pub open: Option<String>,
 }
 
 pub struct CreateChannel {
@@ -280,19 +253,18 @@ impl Moderation {
 pub struct Groups {
     pub server: Key,
     pub name: TextEdit,
-    pub colour: usize,
+    /// The colour of the next group, `#rrggbb`, and its picker while open.
+    pub colour: String,
+    pub picking: Option<super::colour::Picker>,
 }
-
-const COLOURS: [&str; 8] = [
-    "#5b8c5a", "#5a7a8c", "#8c5a7a", "#8c7a5a", "#6a5a8c", "#8c5a5a", "#5a8c84", "#7a8c5a",
-];
 
 impl Groups {
     pub fn new(server: Key) -> Self {
         Self {
             server,
             name: TextEdit::new(""),
-            colour: 0,
+            colour: "#5b8c5a".to_owned(),
+            picking: None,
         }
     }
 }
@@ -364,7 +336,12 @@ pub struct FileBrowser {
     pub channel: Option<String>,
     pub folder: String,
     pub entries: Vec<FileEntry>,
+    /// What the files are sorted by (name, size, date, uploader), and
+    /// whether up or down.
     pub sort: u8,
+    pub sort_up: bool,
+    /// The file whose menu is open, by its id.
+    pub menu: Option<String>,
     /// Folders made here that hold no file yet: they are only here, and
     /// go when left empty, as on the web.
     pub made: Vec<String>,
@@ -390,6 +367,8 @@ impl FileBrowser {
             folder: "/".into(),
             entries: Vec::new(),
             sort: 0,
+            sort_up: true,
+            menu: None,
             made: Vec::new(),
             ask: None,
             problem: None,
@@ -523,6 +502,15 @@ fn stepped(slots: u32, by: i32) -> u32 {
 }
 
 /// Where a file is, as the server names it in a move or a delete.
+/// Whether one may rename, move or delete a file (`canActOnFile`): the
+/// rule for deleting messages. One's own; those of anyone below; and among
+/// members (guests, where the server has the role between) each other's.
+/// Someone who left counts as the lowest.
+fn may_act_on_file(me: Role, own: bool, theirs: Option<Role>) -> bool {
+    let theirs = theirs.unwrap_or(Role::Member);
+    own || theirs < me || (me == Role::Member && theirs == Role::Member)
+}
+
 fn place_of(e: &FileEntry) -> String {
     let folder = folder_of(&e.folder);
     format!("{}/{}", if folder == "/" { "" } else { &folder }, e.name)
@@ -582,7 +570,7 @@ impl Client {
         });
     }
 
-    fn confirmed(&mut self, tx: &mut Tx) {
+    pub(super) fn confirmed(&mut self, tx: &mut Tx) {
         let Some(Dialog::Confirm(c)) = self.dialog.take() else {
             return;
         };
@@ -617,18 +605,49 @@ impl Client {
     }
 
     pub(super) fn open_invite(&mut self, server: Key, tx: &mut Tx) {
+        // A link that never runs out is a standing door; a week is the
+        // default. One made here for that and still good is shown again.
+        let expires = Some(7 * 86400);
+        let code = self.made_invite(&server, expires, None);
         let d = InviteDialog {
             server: server.clone(),
-            code: None,
-            expires: Some(7 * 86400),
+            code,
+            expires,
             uses: None,
-            creating: false,
+            asked: false,
             copied: false,
-            made: Vec::new(),
+            open: None,
         };
         // Nothing is made by opening it: a link is one more way in, and
         // one more line in the audit log.
         self.open(Dialog::Invite(d), tx);
+    }
+
+    /// The link a new one would be for these options, made here earlier
+    /// and good for more than half its life still (`madeInvite`). Asks
+    /// for nothing.
+    fn made_invite(&self, server: &str, expires: Option<i64>, uses: Option<u32>) -> Option<String> {
+        if uses.is_some() {
+            return None;
+        }
+        let life = expires.unwrap_or(0);
+        let (code, until) = self.server(server)?.invites.get(&life)?;
+        let left = until.saturating_sub(time::now_ms());
+        (life == 0 || left > life.saturating_mul(1000) / 2).then(|| code.clone())
+    }
+
+    /// Other options: the link for them if one was made, else none until
+    /// Create is pressed.
+    fn invite_options(&mut self) {
+        let Some(Dialog::Invite(d)) = &self.dialog else {
+            return;
+        };
+        let code = self.made_invite(&d.server.clone(), d.expires, d.uses);
+        if let Some(Dialog::Invite(d)) = &mut self.dialog {
+            d.code = code;
+            d.asked = false;
+            d.copied = false;
+        }
     }
 
     fn make_invite(&mut self) {
@@ -636,9 +655,20 @@ impl Client {
             return;
         };
         d.code = None;
-        d.creating = true;
+        d.asked = true;
         d.copied = false;
         let (server, expires, uses) = (d.server.clone(), d.expires, d.uses);
+        if let Some(s) = self.server_mut(&server) {
+            let life = expires.unwrap_or(0);
+            s.invite_asked = uses.is_none().then(|| {
+                let until = if life == 0 {
+                    i64::MAX
+                } else {
+                    time::now_ms().saturating_add(life.saturating_mul(1000))
+                };
+                (life, until)
+            });
+        }
         self.act(
             &server,
             Action::InviteCreate {
@@ -672,6 +702,98 @@ impl Client {
             .map(|st| crate::names::limit(st.server.limits.name, 32))
             .min()
             .unwrap_or(32)
+    }
+
+    /// Saves a channel's name and topic, sending only what changed: a name
+    /// left as it is, or emptied, is not changed, and one that changed and
+    /// that the server would refuse stops the save.
+    fn save_channel(&mut self) {
+        let Some(Dialog::ChannelSettings(d)) = &self.dialog else {
+            return;
+        };
+        let (key, id) = (d.server.clone(), d.channel.clone());
+        let (name, topic) = (crate::names::clean(&d.name.text), trimmed(&d.topic));
+        let limit = self.name_limit(&key, NameOf::Channel);
+        let Some(c) = self
+            .server(&key)
+            .and_then(|s| s.state.as_ref())
+            .and_then(|st| st.channel(&id))
+        else {
+            return;
+        };
+        let name = Some(name).filter(|n| !n.is_empty() && *n != c.name);
+        if name
+            .as_deref()
+            .is_some_and(|n| crate::names::problem(n, limit).is_some())
+        {
+            return;
+        }
+        let topic = Some(topic).filter(|t| *t != c.topic);
+        if name.is_none() && topic.is_none() {
+            return;
+        }
+        self.act(
+            &key,
+            Action::ChannelUpdate {
+                id,
+                name,
+                topic,
+                position: None,
+            },
+            Acting::Other,
+        );
+    }
+
+    /// Renames the server as its settings say, and closes them, as the
+    /// web's form does; a name left as it is is not sent.
+    fn rename_server_go(&mut self, tx: &mut Tx) {
+        let Some(Dialog::ServerSettings(d)) = &self.dialog else {
+            return;
+        };
+        let key = d.server.clone();
+        let limit = self.name_limit(&key, NameOf::Server);
+        // What a server would refuse is said under the field, not sent.
+        let Some(name) = crate::names::sendable(&d.name.text, limit) else {
+            return;
+        };
+        let same = self
+            .server(&key)
+            .and_then(|s| s.state.as_ref())
+            .is_some_and(|st| st.server.name == name);
+        if !same {
+            self.trace(|| format!("server name {name}"));
+            self.act(
+                &key,
+                Action::ServerUpdate {
+                    name: Some(name),
+                    invites_by: None,
+                },
+                Acting::Other,
+            );
+        }
+        self.close(tx);
+    }
+
+    /// Makes the group named in the groups' dialog, in its colour.
+    fn group_go(&mut self) {
+        let Some(Dialog::Groups(d)) = &mut self.dialog else {
+            return;
+        };
+        // A group's name is held to a person's limit.
+        let server = d.server.clone();
+        let limit = self.name_limit(&server, NameOf::Person);
+        let Some(Dialog::Groups(d)) = &mut self.dialog else {
+            return;
+        };
+        let Some(name) = crate::names::sendable(&d.name.text, limit) else {
+            return;
+        };
+        if let Some(p) = d.picking.take() {
+            d.colour = p.colour();
+        }
+        let color = super::colour::parse(&d.colour).map(|_| d.colour.clone());
+        d.name.clear();
+        self.act(&server, Action::GroupCreate { name, color }, Acting::Other);
     }
 
     pub(super) fn create_channel_go(&mut self, tx: &mut Tx) {
@@ -902,10 +1024,19 @@ impl Client {
     }
 
     pub(super) fn open_files(&mut self, d: FileBrowser, tx: &mut Tx) {
+        // The channel asked for, else the one in view, else the first
+        // whose files one may manage.
         let channel = d.channel.clone().or_else(|| {
-            let state = self.server(&d.server)?.state.as_ref()?;
-            super::chat_channels(state)
-                .find(|c| c.can("manage_messages"))
+            let s = self.server(&d.server)?;
+            let state = s.state.as_ref()?;
+            let managed = |c: &&schatter_core::wire::Channel| {
+                super::has_chat(state, c) && c.can("manage_messages")
+            };
+            s.selected
+                .as_deref()
+                .and_then(|id| state.channel(id))
+                .filter(managed)
+                .or_else(|| state.channels.iter().find(managed))
                 .map(|c| c.id.clone())
         });
         if let Some(channel) = &channel {
@@ -1045,13 +1176,40 @@ impl Client {
     /// The menu open at a place, if one is.
     pub(super) fn menu_view(&self, cx: &mut Cx<Client>) -> Option<El> {
         let menu = self.menu.as_ref()?;
+        // What is shared, above the voice panel and as wide (`.share-menu`).
+        if menu.at.is_none() && matches!(menu.kind, MenuKind::Share) {
+            let items = self.share_start(cx);
+            return Some(
+                self.menu_popover(items, cx)
+                    .min_w(0.0)
+                    .w(SIDEBAR - 2.0 * S2)
+                    .padding(S1)
+                    .anchored_fit("voice-panel", Side::Top, Align::Start, S2),
+            );
+        }
+        // Someone's menu from the button on their card: under the button,
+        // the card behind it.
+        if menu.at.is_none() && matches!(menu.kind, MenuKind::Member { .. }) {
+            let items = self.menu_items(&menu.kind, cx);
+            return Some(
+                self.menu_popover(items, cx)
+                    .w(272.0 + S2 * 2.0)
+                    .anchored_fit("card-more", Side::Bottom, Align::Start, S2),
+            );
+        }
         let (x, y) = menu.at?;
         let items = self.menu_items(&menu.kind, cx);
-        let mut popover = self.menu_popover(items, cx);
-        // Someone's card, opened from a message: as wide as under their
-        // row in the list of members, with the same room around it.
+        let popover = self.menu_popover(items, cx);
+        // Someone's menu stands at the pointer, pushed in from the
+        // window's edge where it would run past it (`placeMenu`): hung from
+        // a place that reaches from the pointer to that edge.
         if matches!(menu.kind, MenuKind::Member { .. }) {
-            popover = popover.w(MEMBERS - S2 - S2).padding(S2);
+            return Some(
+                el().key("menu-at")
+                    .pin(Some(x), Some(y), Some(0.0), None)
+                    .h(0.0)
+                    .child(popover.anchored("menu-at", Side::Bottom, Align::Start, 0.0)),
+            );
         }
         // Nothing wide at the place itself, and the menu hung from it:
         // that keeps it eight pixels inside the window.
@@ -1066,8 +1224,11 @@ impl Client {
     fn menu_items(&self, kind: &MenuKind, cx: &mut Cx<Client>) -> Vec<El> {
         match kind {
             MenuKind::Server(key) => self.server_menu(key, cx),
-            MenuKind::Member { server, user } => self.member_card(server, user, cx),
-            MenuKind::Volume(user) => self.volume_menu(user, cx),
+            MenuKind::Member { server, user } => self.person_menu(
+                server,
+                user,
+                self.menu.as_ref().is_some_and(|m| m.at.is_none()),
+            ),
             MenuKind::Games(key) => self.games_menu(key, cx),
             MenuKind::Share => self.share_menu(cx),
             MenuKind::Inbox => self.inbox_panel(cx),
@@ -1124,48 +1285,61 @@ impl Client {
         ))
     }
 
-    fn volume_menu(&self, user: &str, _cx: &mut Cx<Client>) -> Vec<El> {
+    /// What is shared, as the web asks it when a share starts: text or a
+    /// game, each of which starts it; then, behind one entry, what only
+    /// this program asks (what is shown, the pointer, the sound).
+    fn share_start(&self, cx: &mut Cx<Client>) -> Vec<El> {
         let th = &self.th;
-        let name = self
-            .voice_server_state()
-            .map(|s| cut(&s.name_of(user), 32))
-            .unwrap_or_default();
-        let volume = self.prefs.volumes.get(user).copied().unwrap_or(1.0);
-        let percent = (volume * 100.0).round() as i32;
-        let mut steps = row().center_y().gap(S2);
-        for (label, delta) in [("−", -0.05f32), ("+", 0.05)] {
-            let u = user.to_owned();
-            steps = steps.child(
-                parts::small_btn(format!("menu-vol{label}"), label, Kind::Plain, th).on_press(
-                    move |s: &mut Client| {
-                        let v = (s.prefs.volumes.get(&u).copied().unwrap_or(1.0) + delta)
-                            .clamp(0.0, 2.0);
-                        s.prefs.volumes.insert(u.clone(), (v * 20.0).round() / 20.0);
-                        s.save_prefs();
-                        s.send(Cmd::SetVolume {
-                            user: u.clone(),
-                            volume: v,
-                        });
-                    },
-                ),
+        let mut out = vec![
+            row()
+                .px(S2)
+                .pt(S2)
+                .pb(S1)
+                .child(small(t("sidebar.share.question"), th.text_3)),
+        ];
+        for (value, label) in [
+            ("detail", t("sidebar.share.detail")),
+            ("motion", t("sidebar.share.motion")),
+        ] {
+            out.push(
+                parts::menu_item(format!("share-{value}"), None, label, false, th)
+                    .px(S2)
+                    .on_press(move |this: &mut Client| {
+                        this.menu = None;
+                        if this.prefs.screen_hint != value {
+                            this.prefs.screen_hint = value.into();
+                            this.save_prefs();
+                        }
+                        this.trace(|| format!("share kind {value}"));
+                        this.toggle_share();
+                    }),
             );
         }
-        vec![
-            col()
-                .padding(S2)
-                .gap(S2)
-                .child(
-                    parts::words(
-                        tp(
-                            "sidebar.volume.label",
-                            &[("name", &name), ("percent", &percent.to_string())],
-                        ),
-                        th.text,
+        let more = self.share_more;
+        let mut extra = col()
+            .key("share-more")
+            .mt(S1)
+            .gap(S1)
+            .child(el().h(1.0).w_full().fill(th.ring))
+            .child(
+                parts::menu_item("share-more-toggle", None, t("native.share.more"), false, th)
+                    .px(S2)
+                    .child(el().grow(1.0))
+                    .child(
+                        el().rotate(if more {
+                            0.0
+                        } else {
+                            -std::f32::consts::FRAC_PI_2
+                        })
+                        .child(super::icons::icon("chevron", 14.0, th.text_3)),
                     )
-                    .wrap(),
-                )
-                .child(steps),
-        ]
+                    .on_press(|this: &mut Client| this.share_more = !this.share_more),
+            );
+        if more {
+            extra = extra.children(self.share_menu(cx).into_iter().map(|e| e.w_full()));
+        }
+        out.push(extra);
+        out
     }
 
     /// What a share shows, its pointer and its sound: what only a desktop
@@ -1367,9 +1541,9 @@ impl Client {
         let (body, width) = match dialog {
             Dialog::AddServer(d) => (self.add_server_view(d, cx), 416.),
             Dialog::Confirm(c) => (self.confirm_view(c, cx), 416.),
-            Dialog::Invite(d) => (self.invite_view(d, cx), 520.),
+            Dialog::Invite(d) => (self.invite_view(d, cx), 416.),
             Dialog::CreateChannel(d) => (self.create_channel_view(d, cx), 416.),
-            Dialog::Notifications(key) => (self.notifications_view(key, cx), 520.),
+            Dialog::Notifications(d) => (self.notifications_view(d, cx), 416.),
             Dialog::Moderate(d) => (self.moderate_view(d, cx), 520.),
             // The web's widths: `wide` 520 and the plain 416.
             Dialog::Moderation(d) => (self.moderation_view(d, cx), 520.),
@@ -1509,55 +1683,165 @@ impl Client {
             )
     }
 
+    /// A `.select` in a dialog, keyed `id`, and its options while it is
+    /// open (`open`), put in `list` to be drawn over the dialog, where
+    /// nothing cuts it. `pick` is told the value chosen; `toggle` opens it
+    /// (`Some(id)`) and closes it (`None`).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn dialog_select(
+        &self,
+        id: String,
+        open: bool,
+        options: Vec<(String, String)>,
+        chosen: &str,
+        list: &mut Option<El>,
+        pick: impl Fn(&mut Client, String) + Clone + 'static,
+        toggle: impl Fn(&mut Client, Option<String>) + Clone + 'static,
+    ) -> El {
+        let th = &self.th;
+        let label = options
+            .iter()
+            .find(|(value, _)| value == chosen)
+            .map_or_else(String::new, |(_, label)| label.clone());
+        if open {
+            let items = options
+                .into_iter()
+                .enumerate()
+                .map(|(i, (value, label))| {
+                    let picked = value == chosen;
+                    let (pick, toggle) = (pick.clone(), toggle.clone());
+                    parts::select_option(format!("{id}-{i}"), label, picked, th).on_press(
+                        move |c: &mut Client| {
+                            toggle(c, None);
+                            pick(c, value.clone());
+                        },
+                    )
+                })
+                .collect();
+            let close = toggle.clone();
+            *list = Some(
+                parts::select_list(&id, items, th)
+                    .modal(true, move |c: &mut Client| close(c, None)),
+            );
+        }
+        let me = id.clone();
+        parts::select(id, label, th).on_press(move |c: &mut Client| toggle(c, Some(me.clone())))
+    }
+
     fn invite_view(&self, d: &InviteDialog, cx: &mut Cx<Client>) -> El {
         let th = &self.th;
-        let name = self.server(&d.server).map(|s| s.name()).unwrap_or_default();
+        let s = self.server(&d.server);
+        let name = s.map(|s| s.name()).unwrap_or_default();
+        let online = s.is_some_and(|s| s.status == ConnStatus::Online);
         let link = d.code.as_ref().map(|c| format!("{}/#invite={c}", d.server));
-        let mut expires = parts::seg(th);
-        for (label, value) in [
-            (t("dialogs.invite.expiresHour"), Some(3600)),
-            (t("dialogs.invite.expiresDay"), Some(86400)),
-            (t("dialogs.invite.expiresWeek"), Some(7 * 86400)),
-            (t("dialogs.invite.expiresNever"), None),
-        ] {
-            expires = expires.child(
-                parts::seg_option(format!("dlg-exp-{value:?}"), label, d.expires == value, th)
-                    .on_press(move |s: &mut Client| {
-                        if let Some(Dialog::Invite(d)) = &mut s.dialog {
-                            d.expires = value;
-                            d.chose();
-                        }
-                    }),
-            );
-        }
-        let mut uses = parts::seg(th);
-        for (label, value) in [
-            (t("dialogs.invite.usesAny"), None),
-            (t("dialogs.invite.usesOnce"), Some(1)),
-            (t("dialogs.invite.usesTen"), Some(10)),
-        ] {
-            uses = uses.child(
-                parts::seg_option(format!("dlg-uses-{value:?}"), label, d.uses == value, th)
-                    .on_press(move |s: &mut Client| {
-                        if let Some(Dialog::Invite(d)) = &mut s.dialog {
-                            d.uses = value;
-                            d.chose();
-                        }
-                    }),
-            );
-        }
-        let copy = link.clone();
+        let creating = d.asked && d.code.is_none();
+        let mut list = None;
+        let toggle = |c: &mut Client, open: Option<String>| {
+            if let Some(Dialog::Invite(d)) = &mut c.dialog {
+                d.open = match open.as_deref() {
+                    Some("dlg-invite-expires") => Some("dlg-invite-expires"),
+                    Some("dlg-invite-uses") => Some("dlg-invite-uses"),
+                    _ => None,
+                };
+            }
+        };
+        let expires = self.dialog_select(
+            "dlg-invite-expires".into(),
+            d.open == Some("dlg-invite-expires"),
+            vec![
+                ("3600".into(), t("dialogs.invite.expiresHour")),
+                ("86400".into(), t("dialogs.invite.expiresDay")),
+                ("604800".into(), t("dialogs.invite.expiresWeek")),
+                ("0".into(), t("dialogs.invite.expiresNever")),
+            ],
+            &d.expires.unwrap_or(0).to_string(),
+            &mut list,
+            |c: &mut Client, value: String| {
+                if let Some(Dialog::Invite(d)) = &mut c.dialog {
+                    d.expires = value.parse::<i64>().ok().filter(|v| *v > 0);
+                }
+                c.invite_options();
+            },
+            toggle,
+        );
+        let uses = self.dialog_select(
+            "dlg-invite-uses".into(),
+            d.open == Some("dlg-invite-uses"),
+            vec![
+                ("0".into(), t("dialogs.invite.usesAny")),
+                ("1".into(), t("dialogs.invite.usesOnce")),
+                ("10".into(), t("dialogs.invite.usesTen")),
+            ],
+            &d.uses.unwrap_or(0).to_string(),
+            &mut list,
+            |c: &mut Client, value: String| {
+                if let Some(Dialog::Invite(d)) = &mut c.dialog {
+                    d.uses = value.parse::<u32>().ok().filter(|v| *v > 0);
+                }
+                c.invite_options();
+            },
+            toggle,
+        );
+        // One button: Copy once there is a link, Create before.
+        let button = match &link {
+            Some(link) => {
+                let link = link.clone();
+                parts::btn(
+                    "dlg-copy-invite",
+                    if d.copied {
+                        t("common.copied")
+                    } else {
+                        t("common.copy")
+                    },
+                    Kind::Primary,
+                    th,
+                )
+                .on_press_tx(move |s: &mut Client, tx| {
+                    tx.copy(link.clone());
+                    if let Some(Dialog::Invite(d)) = &mut s.dialog {
+                        d.copied = true;
+                    }
+                })
+            }
+            None if creating || !online => parts::btn(
+                "dlg-create-invite",
+                t("dialogs.invite.create"),
+                Kind::Primary,
+                th,
+            )
+            .disabled(true)
+            .opacity(0.5)
+            .hover_fill(th.accent)
+            .cursor(Cursor::Default),
+            None => parts::btn(
+                "dlg-create-invite",
+                t("dialogs.invite.create"),
+                Kind::Primary,
+                th,
+            )
+            .on_press(|s: &mut Client| s.make_invite()),
+        };
+        let shown = match &link {
+            Some(link) => text(link.clone()).font(TEXT_M.mono()).color(th.text),
+            None => text(if creating {
+                t("dialogs.invite.creating")
+            } else {
+                t("dialogs.invite.noLink")
+            })
+            .font(TEXT_M.mono())
+            .color(th.text_3),
+        };
         col()
             .gap(S4)
             .child(self.title(t("dialogs.invite.title"), cx))
-            .child(parts::words(tp("dialogs.invite.lead", &[("name", &name)]), th.text_2).wrap())
             .child(parts::field(
-                t("dialogs.invite.linkLabel"),
+                tp("dialogs.invite.lead", &[("name", &name)]),
                 row()
                     .gap(S2)
                     .child(
                         // `.input`, read only: the link, cut where the box ends.
                         row()
+                            .key("dlg-invite-link")
                             .grow(1.0)
                             .min_w(0.0)
                             .min_h(H_CONTROL)
@@ -1565,62 +1849,31 @@ impl Client {
                             .center_y()
                             .radius(RADIUS_S)
                             .fill(th.fill)
-                            .border(2.0, transparent())
                             .clip_rounded(RADIUS_S)
-                            .child(match link {
-                                Some(link) => {
-                                    text(link).font(TEXT_S.mono()).color(th.text).nowrap()
-                                }
-                                // No link yet: said as a field's placeholder.
-                                None => text(t(if d.creating {
-                                    "dialogs.invite.creating"
-                                } else {
-                                    "dialogs.invite.noLink"
-                                }))
-                                .font(TEXT_S.mono())
-                                .color(th.text_3)
-                                .nowrap(),
-                            }),
+                            .label(t("dialogs.invite.linkLabel"))
+                            .child(shown.nowrap()),
                     )
-                    .child(match copy {
-                        // The link there is is copied; without one, the
-                        // button makes it.
-                        Some(link) => parts::btn(
-                            "dlg-copy-invite",
-                            t(if d.copied {
-                                "common.copied"
-                            } else {
-                                "common.copy"
-                            }),
-                            Kind::Primary,
-                            th,
-                        )
-                        .autofocus()
-                        .on_press_tx(move |s: &mut Client, tx| {
-                            tx.copy(link.clone());
-                            if let Some(Dialog::Invite(d)) = &mut s.dialog {
-                                d.copied = true;
-                            }
-                        }),
-                        None => {
-                            let create = parts::btn(
-                                "dlg-create-invite",
-                                t("dialogs.invite.create"),
-                                Kind::Primary,
-                                th,
-                            )
-                            .autofocus();
-                            if d.creating {
-                                create.opacity(0.4).disabled(true)
-                            } else {
-                                create.on_press(|s: &mut Client| s.make_invite())
-                            }
-                        }
-                    }),
+                    .child(button),
                 th,
             ))
-            .child(parts::field(t("dialogs.invite.expiresLabel"), expires, th))
-            .child(parts::field(t("dialogs.invite.usesLabel"), uses, th))
+            // `.pair`: two fields side by side.
+            .child(
+                row()
+                    .gap(S4)
+                    .child(
+                        parts::field(t("dialogs.invite.expiresLabel"), expires, th)
+                            .w(0.0)
+                            .grow(1.0)
+                            .min_w(0.0),
+                    )
+                    .child(
+                        parts::field(t("dialogs.invite.usesLabel"), uses, th)
+                            .w(0.0)
+                            .grow(1.0)
+                            .min_w(0.0),
+                    ),
+            )
+            .children(list)
     }
 
     fn create_channel_view(&self, d: &CreateChannel, cx: &mut Cx<Client>) -> El {
@@ -1677,8 +1930,9 @@ impl Client {
             }))
     }
 
-    fn notifications_view(&self, key: &str, cx: &mut Cx<Client>) -> El {
+    fn notifications_view(&self, d: &Notify, cx: &mut Cx<Client>) -> El {
         let th = &self.th;
+        let key = d.server.as_str();
         let Some(s) = self.server(key) else {
             return el();
         };
@@ -1690,84 +1944,86 @@ impl Client {
             .unwrap_or_else(|| "mentions".into());
         let dm_open = s.dm_open;
         let has_dm = s.has("dm");
-        let channels: Vec<(String, String, Option<String>)> = s
+        // The text channels, then the voice channels that have a chat.
+        let channels: Vec<(String, String, bool, Option<String>)> = s
             .state
             .as_ref()
             .map(|st| {
                 super::chat_channels(st)
                     .take(200)
-                    .map(|c| (c.id.clone(), cut(&c.name, 48), s.prefs.get(&c.id).cloned()))
+                    .map(|c| {
+                        (
+                            c.id.clone(),
+                            cut(&c.name, 48),
+                            c.kind == ChannelKind::Voice,
+                            s.prefs.get(&c.id).cloned(),
+                        )
+                    })
                     .collect()
             })
             .unwrap_or_default();
-        let levels = [
-            ("all", t("dialogs.notify.all")),
-            ("mentions", t("dialogs.notify.mentions")),
-            ("none", t("dialogs.notify.none")),
-        ];
-        let set = |scope: String, level: Option<&'static str>, key: String| {
-            move |s: &mut Client| {
+        let levels = || {
+            vec![
+                ("all".to_owned(), t("dialogs.notify.all")),
+                ("mentions".to_owned(), t("dialogs.notify.mentions")),
+                ("none".to_owned(), t("dialogs.notify.none")),
+            ]
+        };
+        let set = |scope: String, key: String| {
+            move |s: &mut Client, level: String| {
                 s.send(Cmd::Request {
                     server: key.clone(),
                     request: Request::NotifySet {
                         scope: scope.clone(),
-                        level: level.map(str::to_owned),
+                        level: (!level.is_empty()).then(|| level.clone()),
                     },
                 });
             }
         };
-        let mut server_seg = parts::seg(th);
-        for (level, label) in &levels {
-            server_seg = server_seg.child(
-                parts::seg_option(
-                    format!("dlg-n-server-{level}"),
-                    label.clone(),
-                    server_level == *level,
-                    th,
-                )
-                .on_press(set("server".into(), Some(*level), key.to_owned())),
-            );
-        }
-        let mut list = col()
-            .key("dlg-notify-channels")
-            .gap(S2)
-            .max_h(360.0)
-            .scroll(ScrollSpec::default());
-        // Rows are told apart by their place: a list may name a channel twice.
-        for (i, (id, cname, level)) in channels.into_iter().enumerate() {
-            let mut seg = parts::seg(th).child(
-                parts::seg_option(
-                    format!("dlg-n-{i}-same"),
-                    t("dialogs.notify.sameAsServer"),
-                    level.is_none(),
-                    th,
-                )
-                .on_press(set(id.clone(), None, key.to_owned())),
-            );
-            for (l, label) in &levels {
-                seg = seg.child(
-                    parts::seg_option(
-                        format!("dlg-n-{i}-{l}"),
-                        label.clone(),
-                        level.as_deref() == Some(*l),
-                        th,
-                    )
-                    .on_press(set(id.clone(), Some(*l), key.to_owned())),
-                );
+        let toggle = |c: &mut Client, open: Option<String>| {
+            if let Some(Dialog::Notifications(d)) = &mut c.dialog {
+                d.open = open;
             }
-            list = list.child(parts::field(format!("#{cname}"), seg, th).key(format!("dlg-n-{i}")));
+        };
+        let mut list = None;
+        let server_select = self.dialog_select(
+            "dlg-n-server".into(),
+            d.open.as_deref() == Some("dlg-n-server"),
+            levels(),
+            &server_level,
+            &mut list,
+            set("server".into(), key.to_owned()),
+            toggle,
+        );
+        let mut rows = col().key("dlg-notify-channels").gap(S4);
+        // Rows are told apart by their place: a list may name a channel twice.
+        for (i, (id, cname, voice, level)) in channels.into_iter().enumerate() {
+            let select_id = format!("dlg-n-{i}");
+            let mut options = vec![(String::new(), t("dialogs.notify.sameAsServer"))];
+            options.extend(levels());
+            let select = self.dialog_select(
+                select_id.clone(),
+                d.open.as_deref() == Some(select_id.as_str()),
+                options,
+                level.as_deref().unwrap_or(""),
+                &mut list,
+                set(id, key.to_owned()),
+                toggle,
+            );
+            let label = if voice {
+                tp("dialogs.notify.voiceChannel", &[("name", &cname)])
+            } else {
+                format!("# {cname}")
+            };
+            rows = rows.child(parts::field(label, select, th).key(format!("dlg-n-row-{i}")));
         }
         let k = key.to_owned();
         let mut body = col()
             .gap(S4)
-            .child(self.title(t("dialogs.notify.title"), cx))
-            .child(parts::hint(
-                tp("dialogs.notify.lead", &[("name", &name)]),
-                th,
-            ))
+            .child(parts::words(tp("dialogs.notify.lead", &[("name", &name)]), th.text_2).wrap())
             .child(parts::field(
                 t("dialogs.notify.serverLabel"),
-                server_seg,
+                server_select,
                 th,
             ));
         if has_dm {
@@ -1784,7 +2040,22 @@ impl Client {
                 ),
             );
         }
-        body.child(list)
+        // The dialog scrolls as a whole once it is taller than it may be,
+        // as the web's does; its dropdowns stand over it.
+        col()
+            .gap(S4)
+            .shrink()
+            .min_h(0.0)
+            .child(self.title(t("dialogs.notify.title"), cx))
+            .child(
+                col()
+                    .key("dlg-notify-page")
+                    .shrink()
+                    .min_h(0.0)
+                    .scroll(ScrollSpec::default())
+                    .child(body.child(rows)),
+            )
+            .children(list)
     }
 
     fn moderate_view(&self, d: &Moderate, cx: &mut Cx<Client>) -> El {
@@ -1904,37 +2175,41 @@ impl Client {
                     // Return in the reason's field does it, as the web's form.
                     parts::btn("dlg-moderate-go", t(action), Kind::Danger, th)
                         .default_button()
-                        .on_press_tx(|s: &mut Client, tx| {
-                            let Some(Dialog::Moderate(d)) = &s.dialog else {
-                                return;
-                            };
-                            let reason = Some(trimmed(&d.reason)).filter(|r| !r.is_empty());
-                            let now_s = time::now_ms();
-                            let until = d.duration.map(|s| now_s + s * 1000);
-                            let action = match d.kind {
-                                ModerateKind::Timeout => Action::Timeout {
-                                    user: d.user.clone(),
-                                    until,
-                                    reason,
-                                },
-                                ModerateKind::Kick => Action::Kick {
-                                    user: d.user.clone(),
-                                    reason,
-                                },
-                                ModerateKind::Ban => Action::Ban {
-                                    user: d.user.clone(),
-                                    until,
-                                    reason,
-                                    purge: d.purge,
-                                    block_addr: d.block_addr,
-                                },
-                            };
-                            let server = d.server.clone();
-                            s.act(&server, action, Acting::Other);
-                            s.close(tx);
-                        }),
+                        .on_press_tx(|s: &mut Client, tx| s.moderate_go(tx)),
                 ),
         )
+    }
+
+    /// Does what the moderation dialog was opened for, with its reason.
+    fn moderate_go(&mut self, tx: &mut Tx) {
+        let s = self;
+        let Some(Dialog::Moderate(d)) = &s.dialog else {
+            return;
+        };
+        let reason = Some(trimmed(&d.reason)).filter(|r| !r.is_empty());
+        let now_s = time::now_ms();
+        let until = d.duration.map(|s| now_s + s * 1000);
+        let action = match d.kind {
+            ModerateKind::Timeout => Action::Timeout {
+                user: d.user.clone(),
+                until,
+                reason,
+            },
+            ModerateKind::Kick => Action::Kick {
+                user: d.user.clone(),
+                reason,
+            },
+            ModerateKind::Ban => Action::Ban {
+                user: d.user.clone(),
+                until,
+                reason,
+                purge: d.purge,
+                block_addr: d.block_addr,
+            },
+        };
+        let server = d.server.clone();
+        s.act(&server, action, Acting::Other);
+        s.close(tx);
     }
 
     fn moderation_view(&self, d: &Moderation, cx: &mut Cx<Client>) -> El {
@@ -2259,72 +2534,88 @@ impl Client {
                     ),
             );
         }
-        let colour = COLOURS[d.colour % COLOURS.len()];
-        let k = key.clone();
         let k2 = key.clone();
+        fn picking(c: &mut Client) -> Option<&mut super::colour::Picker> {
+            match &mut c.dialog {
+                Some(Dialog::Groups(d)) => d.picking.as_mut(),
+                _ => None,
+            }
+        }
+        fn picking_hex(c: &mut Client) -> Option<&mut TextEdit> {
+            picking(c).map(|p| &mut p.hex)
+        }
+        // The colour's picker, under its field, over the dialog; closing
+        // it keeps what was chosen.
+        let picker = d.picking.as_ref().map(|p| {
+            super::colour::picker("dlg-group-colour", p, picking, picking_hex, th).modal(
+                true,
+                |c: &mut Client| {
+                    if let Some(Dialog::Groups(d)) = &mut c.dialog
+                        && let Some(p) = d.picking.take()
+                    {
+                        d.colour = p.colour();
+                    }
+                },
+            )
+        });
         col()
             .gap(S4)
             .child(self.title(t("dialogs.groups.title"), cx))
-            .child(parts::hint(t("dialogs.groups.lead"), th))
+            .child(parts::words(t("dialogs.groups.lead"), th.text_2).wrap())
             .child(list)
-            .child(parts::field(
-                t("dialogs.groups.newLabel"),
+            // `.copy-row`: the colour, the name and Create, as one form.
+            .child(
                 row()
                     .center_y()
                     .gap(S2)
                     .child(
-                        el().key("dlg-group-colour")
-                            .cursor(Cursor::Pointer)
-                            .help(t("dialogs.groups.colour"))
-                            .child(
-                                parts::swatch(chosen(colour), false, th)
-                                    .size(24.0, 24.0)
-                                    .radius(12.0),
-                            )
+                        super::colour::field("dlg-group-colour", &d.colour, th)
+                            .named(t("dialogs.groups.colour"))
                             .on_press(|s: &mut Client| {
                                 if let Some(Dialog::Groups(d)) = &mut s.dialog {
-                                    d.colour = d.colour.wrapping_add(1);
+                                    d.picking = match d.picking.take() {
+                                        Some(p) => {
+                                            d.colour = p.colour();
+                                            None
+                                        }
+                                        None => Some(super::colour::Picker::new(&d.colour)),
+                                    };
                                 }
                             }),
                     )
-                    .child(row().grow(1.0).min_w(0.0).child(boxed(
-                        &d.name,
-                        "dlg-group-name",
-                        t("dialogs.groups.newPlaceholder"),
-                        crate::names::HARD,
-                        |s| match &mut s.dialog {
-                            Some(Dialog::Groups(d)) => Some(&mut d.name),
-                            _ => None,
-                        },
-                        th,
-                    )))
                     .child(
+                        row().grow(1.0).min_w(0.0).child(
+                            boxed(
+                                &d.name,
+                                "dlg-group-name",
+                                t("dialogs.groups.newPlaceholder"),
+                                crate::names::HARD,
+                                |s| match &mut s.dialog {
+                                    Some(Dialog::Groups(d)) => Some(&mut d.name),
+                                    _ => None,
+                                },
+                                th,
+                            )
+                            .label(t("dialogs.groups.newLabel")),
+                        ),
+                    )
+                    .child({
                         // Return in the name's field makes the group, as
                         // the web's form does.
-                        parts::btn("dlg-group-add", t("common.create"), Kind::Primary, th)
-                            .default_button()
-                            .on_press(move |s: &mut Client| {
-                                // A group's name is held to a person's limit.
-                                let limit = crate::names::limit(
-                                    s.server(&k)
-                                        .and_then(|s| s.state.as_ref())
-                                        .map_or(0, |st| st.server.limits.name),
-                                    32,
-                                );
-                                let Some(Dialog::Groups(d)) = &mut s.dialog else {
-                                    return;
-                                };
-                                let Some(name) = crate::names::sendable(&d.name.text, limit) else {
-                                    return;
-                                };
-                                let color = Some(COLOURS[d.colour % COLOURS.len()].to_owned());
-                                d.name.clear();
-                                s.act(&k, Action::GroupCreate { name, color }, Acting::Other);
-                            }),
-                    ),
-                th,
-            ))
+                        let go = parts::btn("dlg-group-add", t("common.create"), Kind::Primary, th)
+                            .default_button();
+                        if trimmed(&d.name).is_empty() || problem.is_some() {
+                            go.disabled(true)
+                                .opacity(0.5)
+                                .hover_fill(th.accent)
+                                .cursor(Cursor::Default)
+                        } else {
+                            go.on_press(move |s: &mut Client| s.group_go())
+                        }
+                    }),
+            )
             .children(problem.map(|p| parts::error_text(p, th).key("dlg-name-error")))
+            .children(picker)
             .child(
                 row().justify_end().child(
                     parts::btn(
@@ -2369,7 +2660,6 @@ impl Client {
             .scroll(ScrollSpec::default());
         body = body.child(self.title(title, cx));
         if !defaults {
-            let (k, c) = (key.clone(), d.channel.clone());
             let (k2, c2) = (key.clone(), d.channel.clone());
             let (k3, c3) = (key.clone(), d.channel.clone());
             body = body
@@ -2433,39 +2723,11 @@ impl Client {
                                 parts::btn("dlg-chan-save", t("common.save"), Kind::Primary, th)
                                     // Return in either field saves.
                                     .default_button();
-                            let off = problem.is_some();
-                            let save = save.on_press(move |s: &mut Client| {
-                                let Some(Dialog::ChannelSettings(d)) = &s.dialog else {
-                                    return;
-                                };
-                                let (name, topic) = (trimmed(&d.name), trimmed(&d.topic));
-                                // Refused here, not sent: a name that
-                                // changed and that a server would refuse.
-                                let limit = s.name_limit(&k, NameOf::Channel);
-                                let name = crate::names::clean(&name);
-                                let changed = s
-                                    .server(&k)
-                                    .and_then(|s| s.state.as_ref())
-                                    .and_then(|st| st.channel(&c))
-                                    .is_none_or(|c| c.name != name);
-                                if !name.is_empty()
-                                    && changed
-                                    && crate::names::problem(&name, limit).is_some()
-                                {
-                                    return;
-                                }
-                                s.act(
-                                    &k,
-                                    Action::ChannelUpdate {
-                                        id: c.clone(),
-                                        name: Some(name).filter(|n| !n.is_empty()),
-                                        topic: Some(topic),
-                                        position: None,
-                                    },
-                                    Acting::Other,
-                                );
-                            });
-                            if off { faded(save, th) } else { save }
+                            if problem.is_some() {
+                                faded(save, th)
+                            } else {
+                                save.on_press(|s: &mut Client| s.save_channel())
+                            }
                         }),
                 );
         }
@@ -2695,7 +2957,7 @@ impl Client {
             .server(&key)
             .and_then(|s| s.state.as_ref())
             .is_some_and(|st| st.server.icon.is_some());
-        let (k1, k2, k3) = (key.clone(), key.clone(), key.clone());
+        let (k1, k2) = (key.clone(), key.clone());
         let mut body = col()
             .gap(S4)
             .child(self.title(t("dialogs.serverSettings.title"), cx));
@@ -2756,29 +3018,11 @@ impl Client {
                 let save = parts::btn("dlg-server-rename", t("common.save"), Kind::Primary, th)
                     // Return in the name's field saves, and the dialog
                     // closes, as on the web.
-                    .default_button()
-                    .on_press_tx(move |s: &mut Client, tx| {
-                        let Some(Dialog::ServerSettings(d)) = &s.dialog else {
-                            return;
-                        };
-                        let limit = s.name_limit(&k3, NameOf::Server);
-                        if let Some(name) = crate::names::sendable(&d.name.text, limit) {
-                            s.trace(|| format!("server name {name}"));
-                            s.act(
-                                &k3,
-                                Action::ServerUpdate {
-                                    name: Some(name),
-                                    invites_by: None,
-                                },
-                                Acting::Other,
-                            );
-                            s.close(tx);
-                        }
-                    });
+                    .default_button();
                 if problem.is_some() {
                     faded(save, th)
                 } else {
-                    save
+                    save.on_press_tx(|s: &mut Client, tx| s.rename_server_go(tx))
                 }
             }));
         // Tables for games: the owner and admins, where the server lets them
@@ -2887,10 +3131,13 @@ impl Client {
             ),
             None => t("files.title"),
         };
-        let channels: Vec<(String, String)> = super::chat_channels(state)
-            .filter(|c| c.can("manage_messages"))
+        // In the server's order, as the web lists them (`managedChannels`).
+        let channels: Vec<(String, String, ChannelKind, bool)> = state
+            .channels
+            .iter()
+            .filter(|c| super::has_chat(state, c) && c.can("manage_messages"))
             .take(200)
-            .map(|c| (c.id.clone(), cut(&c.name, 48)))
+            .map(|c| (c.id.clone(), cut(&c.name, 48), c.kind, c.restricted))
             .collect();
         // Folders of this channel, as the files name them.
         // What was made here comes first, so that a server's many do not
@@ -2905,61 +3152,107 @@ impl Client {
         // Name by name: sorting whole strings would put `/a-b` between `/a`
         // and `/a/b`.
         folders.sort_by(|a, b| a.split('/').cmp(b.split('/')));
-        let can_upload = d.channel.as_deref().is_some_and(|c| {
-            state.channel(c).is_some_and(|c| c.can("attach"))
-                && self.server(&key).is_some_and(|s| s.has("files"))
-        });
+        // As in chat: no uploads where the server takes none, or where one
+        // may not attach.
+        let can_upload = s.has("files")
+            && state.server.limits.upload > 0
+            && d.channel
+                .as_deref()
+                .is_some_and(|c| state.channel(c).is_some_and(|c| c.can("attach")));
+        // `.tree`: the channels, and under the one open its folders.
         // Rows are told apart by their place: what a server lists may name
         // the same thing twice.
+        let node = |key: String, on: bool| {
+            row()
+                .key(key)
+                .role("button")
+                .center_y()
+                .gap(S2)
+                .min_h(H_ICON)
+                .px(S2)
+                .radius(RADIUS_S)
+                .cursor(Cursor::Pointer)
+                .hover_fill(th.fill)
+                .hover_group()
+                .fill(if on { th.fill } else { transparent() })
+        };
         let mut tree = col()
             .key("dlg-file-tree")
-            .w(220.0)
+            .w(200.0)
+            .min_h(0.0)
             .gap(2.0)
             .scroll(ScrollSpec::default());
-        for (i, (id, name)) in channels.into_iter().enumerate() {
+        for (i, (id, name, kind, restricted)) in channels.into_iter().enumerate() {
             let active = d.channel.as_deref() == Some(id.as_str());
             let (k, c) = (key.clone(), id.clone());
-            let mut item = parts::menu_item(format!("dlg-ft-{i}"), Some("hash"), name, false, th);
-            if active {
-                item = item.fill(th.fill_hover);
-            }
-            tree = tree.child(item.on_press(move |s: &mut Client| {
-                s.send(Cmd::Request {
-                    server: k.clone(),
-                    request: Request::FilesList { channel: c.clone() },
-                });
-                if let Some(Dialog::Files(d)) = &mut s.dialog {
-                    if d.channel.as_deref() == Some(c.as_str()) {
-                        d.go("/".into());
-                    } else {
-                        d.channel = Some(c.clone());
-                        d.folder = "/".into();
-                        d.entries.clear();
-                        d.made.clear();
-                        d.ask = None;
-                    }
-                }
-            }));
-            if active {
-                for (n, f) in folders.iter().filter(|f| f.as_str() != "/").enumerate() {
-                    let depth = f.matches('/').count();
-                    let f2 = f.clone();
-                    let mut item = parts::menu_item(
-                        format!("dlg-ff-{n}"),
-                        Some("file"),
-                        cut(f.rsplit('/').next().unwrap_or(""), 64),
-                        false,
-                        th,
+            let on = active && d.folder == "/";
+            let sign = if kind == ChannelKind::Voice {
+                "speaker"
+            } else if restricted {
+                "lock"
+            } else {
+                "hash"
+            };
+            let colour = if on { th.text } else { th.text_2 };
+            tree = tree.child(
+                node(format!("dlg-ft-{i}"), on)
+                    .child(super::icons::icon_hover(sign, 16.0, colour, th.text))
+                    .child(
+                        text(name)
+                            .font(TEXT_M)
+                            .color(colour)
+                            .group_color(th.text)
+                            .truncate()
+                            .min_w(0.0),
                     )
-                    .pl(12.0 + 12.0 * depth as f32);
-                    if d.folder == *f {
-                        item = item.fill(th.fill_hover);
-                    }
-                    tree = tree.child(item.on_press(move |s: &mut Client| {
+                    .on_press(move |s: &mut Client| {
                         if let Some(Dialog::Files(d)) = &mut s.dialog {
-                            d.go(f2.clone());
+                            d.menu = None;
+                            if d.channel.as_deref() == Some(c.as_str()) {
+                                d.go("/".into());
+                                return;
+                            }
+                            d.channel = Some(c.clone());
+                            d.folder = "/".into();
+                            d.entries.clear();
+                            d.made.clear();
+                            d.ask = None;
                         }
-                    }));
+                        s.send(Cmd::Request {
+                            server: k.clone(),
+                            request: Request::FilesList { channel: c.clone() },
+                        });
+                    }),
+            );
+            if active {
+                for (n, f) in folders.iter().enumerate() {
+                    let depth = if f == "/" { 0 } else { f.matches('/').count() };
+                    let f2 = f.clone();
+                    let on = d.folder == *f;
+                    let colour = if on { th.text } else { th.text_2 };
+                    let label = if f == "/" {
+                        "/".to_owned()
+                    } else {
+                        cut(f.rsplit('/').next().unwrap_or(""), 64)
+                    };
+                    tree = tree.child(
+                        node(format!("dlg-ff-{n}"), on)
+                            .pl((depth as f32 + 2.0) * 12.0)
+                            .child(
+                                text(label)
+                                    .font(TEXT_M)
+                                    .color(colour)
+                                    .group_color(th.text)
+                                    .truncate()
+                                    .min_w(0.0),
+                            )
+                            .on_press(move |s: &mut Client| {
+                                if let Some(Dialog::Files(d)) = &mut s.dialog {
+                                    d.menu = None;
+                                    d.go(f2.clone());
+                                }
+                            }),
+                    );
                 }
             }
         }
@@ -2969,37 +3262,61 @@ impl Client {
             .filter(|e| folder_of(&e.folder) == d.folder)
             .collect();
         match d.sort {
-            1 => entries.sort_by_key(|e| std::cmp::Reverse(e.size)),
-            2 => entries.sort_by_key(|e| std::cmp::Reverse(e.ts)),
-            3 => entries.sort_by_key(|e| state.name_of(&e.uploader).to_lowercase()),
-            _ => entries.sort_by_key(|e| e.name.to_lowercase()),
+            1 => entries.sort_by_key(|e| e.size),
+            2 => entries.sort_by_key(|e| e.ts),
+            3 => entries.sort_by_cached_key(|e| state.name_of(&e.uploader).to_lowercase()),
+            _ => entries.sort_by_cached_key(|e| e.name.to_lowercase()),
         }
-        let mut sorts = parts::seg(th);
-        for (i, label) in [
-            t("common.name"),
-            t("files.size"),
-            t("files.date"),
-            t("files.from"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            sorts = sorts.child(
-                parts::seg_option(format!("dlg-sort-{i}"), label, d.sort == i as u8, th).on_press(
-                    move |s: &mut Client| {
-                        if let Some(Dialog::Files(d)) = &mut s.dialog {
-                            d.sort = i as u8;
+        if !d.sort_up {
+            entries.reverse();
+        }
+        // `.row`: a grid of a name, 72, 96, at most 96 and 36 pixels.
+        let cells = |name: El, size: El, date: El, from: El, act: El| {
+            row()
+                .center_y()
+                .min_h(H_ROW)
+                .radius(RADIUS_S)
+                .child(row().grow(1.0).w(0.0).min_w(0.0).px(S2).child(name))
+                .child(row().w(72.0).px(S2).child(size))
+                .child(row().w(96.0).px(S2).child(date))
+                .child(row().w(96.0).min_w(0.0).px(S2).child(from))
+                .child(row().w(36.0).center().child(act))
+        };
+        let cell = |words: String| small(words, th.text_2).truncate().min_w(0.0);
+        let head = |i: u8, label: String| {
+            let arrow = if d.sort == i {
+                if d.sort_up { " ▲" } else { " ▼" }
+            } else {
+                ""
+            };
+            small(format!("{label}{arrow}"), th.text_3)
+                .nowrap()
+                .key(format!("dlg-sort-{i}"))
+                .cursor(Cursor::Pointer)
+                .on_press(move |s: &mut Client| {
+                    if let Some(Dialog::Files(d)) = &mut s.dialog {
+                        if d.sort == i {
+                            d.sort_up = !d.sort_up;
+                        } else {
+                            d.sort = i;
+                            d.sort_up = true;
                         }
-                    },
-                ),
-            );
-        }
-        let mut list = col()
+                    }
+                })
+        };
+        let mut table = col()
             .key("dlg-file-list")
             .grow(1.0)
-            .min_w(0.0)
-            .gap(S1)
-            .scroll(ScrollSpec::default());
+            .min_h(0.0)
+            .scroll(ScrollSpec::default())
+            .child(cells(
+                // `.cell.name`: as the names under it.
+                head(0, t("common.name")).font(TEXT_M).color(th.text),
+                head(1, t("files.size")),
+                head(2, t("files.date")),
+                head(3, t("files.from")),
+                el(),
+            ));
         let subfolders: Vec<&String> = folders
             .iter()
             .filter(|f| {
@@ -3021,145 +3338,93 @@ impl Client {
             .collect();
         for (i, f) in subfolders.iter().enumerate() {
             let f2 = (*f).clone();
-            list = list.child(
-                parts::menu_item(
-                    format!("dlg-fsub-{i}"),
-                    None,
-                    format!("▸ {}", cut(f.rsplit('/').next().unwrap_or(""), 64)),
-                    false,
-                    th,
+            table = table.child(
+                cells(
+                    parts::words(
+                        format!("▸ {}", cut(f.rsplit('/').next().unwrap_or(""), 64)),
+                        th.text,
+                    )
+                    .truncate()
+                    .min_w(0.0),
+                    el(),
+                    el(),
+                    el(),
+                    el(),
                 )
+                .key(format!("dlg-fsub-{i}"))
+                .cursor(Cursor::Pointer)
+                .hover_fill(th.fill)
                 .on_press(move |s: &mut Client| {
                     if let Some(Dialog::Files(d)) = &mut s.dialog {
+                        d.menu = None;
                         d.go(f2.clone());
                     }
                 }),
             );
         }
         for (i, (name, progress)) in uploads.iter().enumerate() {
-            let state = match progress {
+            let done = match progress {
                 Progress::Sending { sent, total } if *total > 0 => {
-                    format!("{} %", sent.saturating_mul(100) / total)
+                    format!("{}%", sent.saturating_mul(100) / total)
                 }
                 _ => "…".into(),
             };
-            list = list.child(
-                row()
-                    .key(format!("dlg-fup-{i}"))
-                    .gap(S3)
-                    .padding(S2)
-                    .child(icon("upload", 18.0, th.text_3))
-                    .child(
-                        parts::words(cut(name, 120), th.text)
-                            .wrap()
-                            .grow(1.0)
-                            .min_w(0.0),
-                    )
-                    .child(parts::hint(state, th)),
+            table = table.child(
+                cells(
+                    parts::words(cut(name, 120), th.text).truncate().min_w(0.0),
+                    cell(done),
+                    el(),
+                    el(),
+                    el(),
+                )
+                .key(format!("dlg-fup-{i}")),
             );
         }
-        if entries.is_empty() && subfolders.is_empty() && uploads.is_empty() {
-            list = list.child(parts::hint(
-                if d.folder != "/" {
-                    t("files.emptyFolder")
-                } else {
-                    t("files.noneHere")
-                },
-                th,
-            ));
-        }
+        let none = entries.is_empty() && subfolders.is_empty() && uploads.is_empty();
+        let mut menu = None;
         for (i, e) in entries.into_iter().take(2000).enumerate() {
-            let uploader_rank = state.members.get(&e.uploader).map(|m| m.role);
-            let may = e.uploader == me.id || uploader_rank.is_none_or(|r| r < me.role);
-            let from = place_of(e);
-            let (e_rename, e_move) = (e.clone(), e.clone());
-            let (k, hash, name, fsize) = (
-                key.clone(),
-                e.hash.clone(),
-                e.name.clone(),
-                e.size.max(0) as u64,
+            let may = may_act_on_file(
+                me.role,
+                e.uploader == me.id,
+                state.members.get(&e.uploader).map(|m| m.role),
             );
-            let (k2, file, name2) = (key.clone(), e.id.clone(), e.name.clone());
-            let (channel, msg) = (d.channel.clone().unwrap_or_default(), e.msg.clone());
-            let k3 = key.clone();
-            let mut entry = row()
-                .key(format!("dlg-file-{i}"))
-                .center_y()
-                .gap(S3)
-                .padding(S2)
-                .radius(RADIUS_S)
-                .fill(th.fill)
-                .child(icon("file", 18.0, th.text_3))
-                .child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .child(
-                            parts::words(cut(&crate::fetch::safe_name(&e.name), 120), th.text)
-                                .truncate(),
-                        )
-                        .child(parts::hint(
-                            format!(
-                                "{} · {} · {}",
-                                super::chat::size(e.size.max(0) as u64),
-                                time::full(e.ts),
-                                cut(&state.name_of(&e.uploader), 32)
-                            ),
-                            th,
-                        )),
-                )
-                .child(
-                    parts::icon_btn(format!("dlg-fdl-{i}"), "download", false, th)
-                        .named(t("files.download"))
-                        .on_press_tx(move |s: &mut Client, tx| {
-                            s.save_file(k.clone(), hash.clone(), name.clone(), fsize, tx);
-                        }),
-                )
-                .child(
-                    parts::icon_btn(format!("dlg-fshow-{i}"), "eye", false, th)
-                        .named(t("files.showInChat"))
-                        .on_press_tx(move |s: &mut Client, tx| {
-                            s.dialog = None;
-                            s.go_to(k3.clone(), tx);
-                            s.jump(&k3, &channel, &msg, tx);
-                        }),
-                );
-            if may {
-                entry = entry
-                    .child(
-                        parts::icon_btn(format!("dlg-fren-{i}"), "pencil", false, th)
-                            .named(t("files.renameTitle"))
-                            .on_press_tx(move |s: &mut Client, tx| {
-                                s.files_ask(FileAsk::Rename(e_rename.clone()), tx);
-                            }),
-                    )
-                    .child(
-                        parts::icon_btn(format!("dlg-fmove-{i}"), "file", false, th)
-                            .named(t("files.moveTo"))
-                            .on_press_tx(move |s: &mut Client, tx| {
-                                s.files_ask(FileAsk::Move(e_move.clone()), tx);
-                            }),
-                    )
-                    .child(
-                        parts::icon_btn(format!("dlg-fdel-{i}"), "trash", false, th)
-                            .named(t("common.delete"))
-                            .on_press_tx(move |s: &mut Client, tx| {
-                                let confirm = Confirm {
-                                    title: tp("files.deleteTitle", &[("name", &cut(&name2, 64))]),
-                                    body: t("files.deleteHint"),
-                                    action: t("common.delete"),
-                                    danger: true,
-                                    then: Then::DeleteFile {
-                                        server: k2.clone(),
-                                        file: file.clone(),
-                                        name: from.clone(),
-                                    },
-                                };
-                                s.open(Dialog::Confirm(confirm), tx);
-                            }),
-                    );
+            let id = e.id.clone();
+            let open = d.menu.as_deref() == Some(e.id.as_str());
+            let opener = format!("dlg-fmenu-{i}");
+            if open {
+                menu = Some(self.file_menu(&key, d, e, may, &opener));
             }
-            list = list.child(entry);
+            table = table.child(
+                cells(
+                    parts::words(cut(&crate::fetch::safe_name(&e.name), 120), th.text)
+                        .truncate()
+                        .min_w(0.0)
+                        .help(cut(&e.name, 255)),
+                    cell(super::chat::size(e.size.max(0) as u64)),
+                    cell(time::day(e.ts)).help(time::full(e.ts)),
+                    cell(cut(&state.name_of(&e.uploader), 32)),
+                    el().key(opener.clone())
+                        .role("button")
+                        .center()
+                        .size(H_ICON, H_ICON)
+                        .radius(RADIUS_S)
+                        .hover_fill(th.fill_hover)
+                        .cursor(Cursor::Pointer)
+                        .named(tp("files.actionsFor", &[("name", &cut(&e.name, 64))]))
+                        .child(small("⋯", th.text_2))
+                        .press_on_down()
+                        .on_press(move |s: &mut Client| {
+                            if let Some(Dialog::Files(d)) = &mut s.dialog {
+                                d.menu = (!open).then(|| id.clone());
+                            }
+                        }),
+                )
+                .key(format!("dlg-file-{i}"))
+                .hover_fill(th.fill),
+            );
+        }
+        if none {
+            table = table.child(parts::hint(t("files.noneHere"), th));
         }
         let path = d
             .channel
@@ -3167,15 +3432,28 @@ impl Client {
             .and_then(|c| state.channel(c))
             .map(|c| format!("#{} {}", cut(&c.name, 48), cut(&d.folder, 120)))
             .unwrap_or_default();
-        let mut top = row().center_y().gap(S2).child(sorts).child(
-            parts::words(path, th.text_3)
+        // `.bar`: where one is, Upload with its icon, New folder.
+        let mut bar = row().center_y().gap(S2).child(
+            parts::words(path, th.text_2)
                 .truncate()
                 .grow(1.0)
                 .min_w(0.0),
         );
+        if can_upload {
+            bar = bar.child(
+                parts::btn_icon(
+                    "dlg-files-upload",
+                    "upload",
+                    t("files.upload"),
+                    Kind::Plain,
+                    th,
+                )
+                .on_press_tx(|s: &mut Client, tx| s.files_upload_pick(tx)),
+            );
+        }
         if d.channel.is_some() {
-            top = top.child(
-                parts::small_btn(
+            bar = bar.child(
+                parts::btn(
                     "dlg-files-new-folder",
                     t("files.newFolder"),
                     Kind::Plain,
@@ -3184,23 +3462,133 @@ impl Client {
                 .on_press_tx(|s: &mut Client, tx| s.files_ask(FileAsk::Folder(None), tx)),
             );
         }
-        if can_upload {
-            top = top.child(
-                parts::small_btn("dlg-files-upload", t("files.upload"), Kind::Plain, th)
-                    .on_press_tx(|s: &mut Client, tx| s.files_upload_pick(tx)),
-            );
-        }
         let ask = d
             .ask
             .as_ref()
             .map(|a| self.files_ask_view(&a.0, &a.1, &folders, d, cx));
+        let mut pane = col()
+            .key("dlg-files-pane")
+            .grow(1.0)
+            .min_w(0.0)
+            .min_h(0.0)
+            .gap(S2)
+            .child(bar)
+            .children(ask);
+        if d.folder != "/" && none {
+            pane = pane.child(parts::hint(t("files.emptyFolder"), th));
+        }
+        pane = pane.child(table);
+        // Files dropped on the list go into the folder open, where one may
+        // upload.
+        if can_upload {
+            pane = pane.on_drop_files(|s: &mut Client, paths: &[std::path::PathBuf], tx| {
+                s.files_dropped(paths.to_vec(), tx);
+            });
+        }
         col()
             .gap(S4)
-            .h(600.0)
             .child(self.title(title, cx))
-            .child(top)
-            .children(ask)
-            .child(row().grow(1.0).min_h(0.0).gap(S4).child(tree).child(list))
+            .child(row().h(520.0).gap(S4).child(tree).child(pane))
+            .children(menu)
+    }
+
+    /// The menu of one file, under the button that opened it.
+    fn file_menu(&self, key: &str, d: &FileBrowser, e: &FileEntry, may: bool, opener: &str) -> El {
+        let th = &self.th;
+        let close = |s: &mut Client| {
+            if let Some(Dialog::Files(d)) = &mut s.dialog {
+                d.menu = None;
+            }
+        };
+        let (k, hash, name, size) = (
+            key.to_owned(),
+            e.hash.clone(),
+            e.name.clone(),
+            e.size.max(0) as u64,
+        );
+        let mut items = vec![
+            parts::menu_item("dlg-fdl", None, t("files.download"), false, th).on_press_tx(
+                move |s: &mut Client, tx| {
+                    close(s);
+                    s.save_file(k.clone(), hash.clone(), name.clone(), size, tx);
+                },
+            ),
+        ];
+        if may {
+            let (r, m) = (e.clone(), e.clone());
+            items.push(
+                parts::menu_item("dlg-fren", None, t("common.rename"), false, th).on_press_tx(
+                    move |s: &mut Client, tx| {
+                        close(s);
+                        s.files_ask(FileAsk::Rename(r.clone()), tx);
+                    },
+                ),
+            );
+            items.push(
+                parts::menu_item("dlg-fmove", None, t("files.moveTo"), false, th).on_press_tx(
+                    move |s: &mut Client, tx| {
+                        close(s);
+                        s.files_ask(FileAsk::Move(m.clone()), tx);
+                    },
+                ),
+            );
+        }
+        let (k, channel, msg) = (
+            key.to_owned(),
+            d.channel.clone().unwrap_or_default(),
+            e.msg.clone(),
+        );
+        items.push(
+            parts::menu_item("dlg-fshow", None, t("files.showInChat"), false, th).on_press_tx(
+                move |s: &mut Client, tx| {
+                    s.dialog = None;
+                    s.go_to(k.clone(), tx);
+                    s.jump(&k, &channel, &msg, tx);
+                },
+            ),
+        );
+        if may {
+            let (k, file, name, from) = (key.to_owned(), e.id.clone(), e.name.clone(), place_of(e));
+            items.push(
+                parts::menu_item("dlg-fdel", None, t("common.delete"), true, th).on_press_tx(
+                    move |s: &mut Client, tx| {
+                        let confirm = Confirm {
+                            title: tp("files.deleteTitle", &[("name", &cut(&name, 64))]),
+                            body: t("files.deleteHint"),
+                            action: t("common.delete"),
+                            danger: true,
+                            then: Then::DeleteFile {
+                                server: k.clone(),
+                                file: file.clone(),
+                                name: from.clone(),
+                            },
+                        };
+                        s.open(Dialog::Confirm(confirm), tx);
+                    },
+                ),
+            );
+        }
+        parts::popover(th)
+            .key("dlg-file-menu")
+            .children(items)
+            .anchored(opener.to_owned(), Side::Bottom, Align::End, S1)
+            .modal(true, close)
+    }
+
+    /// Files dropped on the file browser: into the folder open.
+    fn files_dropped(&mut self, paths: Vec<std::path::PathBuf>, tx: &mut Tx) {
+        let Some(Dialog::Files(d)) = &self.dialog else {
+            return;
+        };
+        let Some(channel) = d.channel.clone() else {
+            return;
+        };
+        let (server, folder) = (d.server.clone(), d.folder.clone());
+        // A few at a time, as the picker hands them.
+        let paths: Vec<_> = paths.into_iter().take(64).collect();
+        if !paths.is_empty() {
+            self.upload_into(server, channel, folder, paths, tx);
+        }
     }
 
     /// What stands where a channel would: adding a server, connecting,
@@ -3786,6 +4174,21 @@ fn describe(act: &str, names: &Names<'_>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn files_are_acted_on_by_the_rule_for_deleting_messages() {
+        use Role::*;
+        // One's own, always.
+        assert!(may_act_on_file(Member, true, Some(Owner)));
+        // Those of anyone below, and of someone who left.
+        assert!(may_act_on_file(Mod, false, Some(Regular)));
+        assert!(may_act_on_file(Regular, false, None));
+        assert!(!may_act_on_file(Mod, false, Some(Mod)));
+        assert!(!may_act_on_file(Regular, false, Some(Regular)));
+        // Guests among each other, as on the web.
+        assert!(may_act_on_file(Member, false, Some(Member)));
+        assert!(!may_act_on_file(Member, false, Some(Regular)));
+    }
 
     // fix-06: an audit entry nobody signed is not shown like a signed one
     #[test]

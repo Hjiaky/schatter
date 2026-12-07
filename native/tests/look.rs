@@ -423,7 +423,7 @@ async fn the_window_with_something_in_it() {
     tokio::time::sleep(Duration::from_millis(800)).await;
     screenshot("look-6-card");
     // "Poke" in it opens a line for why; Enter sends it, signed, to Olivia.
-    click(1321, 426);
+    click(1155, 336);
     tokio::time::sleep(Duration::from_millis(400)).await;
     xdotool(&["type", "--delay", "10", "Are you there?"]);
     tokio::time::sleep(Duration::from_millis(400)).await;
@@ -577,7 +577,8 @@ async fn the_window_with_something_in_it() {
         .await;
     tokio::time::sleep(Duration::from_millis(500)).await;
     screenshot("look-11-files");
-    click(1113, 274);
+    // New folder, after Upload at the end of the bar.
+    click(1181, 291);
     tokio::time::sleep(Duration::from_millis(400)).await;
     xdotool(&["type", "--delay", "10", "maps"]);
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -588,10 +589,14 @@ async fn the_window_with_something_in_it() {
     // Left empty, the folder goes; a file is moved into a new one instead.
     click(473, 328);
     tokio::time::sleep(Duration::from_millis(500)).await;
-    click(1167, 342);
+    // The file's menu, and "Move to" in it.
+    click(1218, 373);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    screenshot("look-13b-file-menu");
+    click(1130, 491);
     tokio::time::sleep(Duration::from_millis(500)).await;
     screenshot("look-14-move");
-    click(462, 408);
+    click(678, 416);
     tokio::time::sleep(Duration::from_millis(400)).await;
     xdotool(&["type", "--delay", "10", "maps"]);
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -650,11 +655,12 @@ async fn the_window_with_something_in_it() {
     click(291, 849);
     tokio::time::sleep(Duration::from_millis(800)).await;
     screenshot("look-17-board");
-    click(339, 391);
+    // Edit, at the top of the board beside the voice panel.
+    click(698, 631);
     // Under load the board takes a while to turn to changing its sounds:
     // a pad pressed before that plays.
     tokio::time::sleep(Duration::from_millis(1200)).await;
-    click(220, 647);
+    click(478, 834);
     tokio::time::sleep(Duration::from_millis(500)).await;
     screenshot("look-17b-pad");
     xdotool(&["key", "End"]);
@@ -666,19 +672,19 @@ async fn the_window_with_something_in_it() {
     .await;
     tokio::time::sleep(Duration::from_millis(500)).await;
     screenshot("look-18-sound-editor");
-    click(315, 296);
+    click(571, 523);
     app.expect("the sound in blue", |l| {
         l == "TRACE sounds Bell ring:Member:#44689c"
     })
     .await;
-    click(200, 623);
+    click(448, 761);
     app.expect("the sound for moderators", |l| {
         l == "TRACE sounds Bell ring:Mod:#44689c"
     })
     .await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     screenshot("look-19-sound-changed");
-    click(367, 696);
+    click(736, 834);
     app.expect("the sound gone", |l| l.trim_end() == "TRACE sounds")
         .await;
 

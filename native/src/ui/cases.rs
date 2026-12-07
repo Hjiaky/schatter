@@ -419,7 +419,7 @@ impl Client {
         self.cases.held.entry(key.to_owned()).or_default()
     }
 
-    fn held(&self, key: &str) -> Option<&Held> {
+    pub(super) fn held(&self, key: &str) -> Option<&Held> {
         self.cases.held.get(key)
     }
 
@@ -895,7 +895,7 @@ impl Client {
 
     /// What stands behind the card of `user` on `key`: the picture they
     /// chose, else what they wear, else the picture of their key.
-    fn card_picture(&self, key: &str, user: &str, drawn: (f32, f32)) -> El {
+    pub(super) fn card_picture(&self, key: &str, user: &str, drawn: (f32, f32)) -> El {
         let th = &self.th;
         let member = self
             .server(key)
@@ -926,20 +926,6 @@ impl Client {
     }
 
     // -------------------------------------------------------- drawing
-
-    /// The picture at the top of a member's card (`UserCard`).
-    pub(super) fn card_band(&self, key: &str, user: &str) -> Option<El> {
-        let s = self.server(key)?;
-        let state = s.state.as_ref()?;
-        state.members.get(user)?;
-        Some(
-            el().key(format!("card-band-{user}"))
-                .mb(S2)
-                .radius(RADIUS_S)
-                .clip_rounded(RADIUS_S)
-                .child(self.card_picture(key, user, (192.0, 61.0))),
-        )
-    }
 
     /// What a member's card offers of cases: one's own collection, and for
     /// the owner, cases to give.

@@ -28,12 +28,11 @@ export default {
     'Was zum Teilen gewählt war, ist nicht mehr da. Wähle neu: Rechtsklick auf „Bildschirm teilen“.',
   'native.share.windowNote':
     'Ein Fenster wird als der Teil des Bildschirms geteilt, den es bedeckt: Was darüber liegt, wird ebenfalls geteilt.',
-  'native.share.choose': 'Rechtsklick: was gezeigt wird',
+  'native.share.more': 'Bildschirm, Zeiger und Ton',
   'native.tray.keep': 'Schließen des Fensters lässt Schatter im Infobereich weiterlaufen',
   'native.share.screen': 'Der ganze Bildschirm',
   'native.share.monitor': 'Monitor {n} ({size})',
   'native.sound.ownHere': 'Deine eigenen Klänge bleiben auf diesem Gerät.',
-  'native.sound.editHint': 'Klick auf einen Klang, um ihn umzubenennen, ihm eine Farbe zu geben oder ihn zu entfernen.',
   'native.share.portal': 'Was du beim Teilen wählst (dein Desktop fragt)',
   'native.share.portalAsk': 'Wieder fragen, welcher Bildschirm',
   'native.share.portalAskNote':

@@ -52,9 +52,61 @@ purpose, and what still differs.
   the members button quiet, as on the web. Code blocks in 14 px with the
   web's 23 px lines.
 - **Members**: "Online" without the count; the role at the end of the name's
-  line, not under it; 40 px rows. The card opens under the row, as wide as
-  the column: name and short key, then "Connected for" and "Idle for" as a
-  table, the rest behind "Details", and its actions in words.
+  line, not under it; 40 px rows.
+- **A person's card** (`PersonCard.svelte`, `UserCard.svelte`): 300 px,
+  floating beside whoever it is of, to the right where there is room, else
+  to the left, never past the window: their picture on a 96 px band, the
+  disc riding its edge with a ring of the card's ground, name, short key,
+  role and the colours of their groups, what they do ("In Lounge",
+  speaking, sharing, idle) and Message and Poke, or Edit profile and the
+  collection on one's own, and the button to the menu. A poke's line and,
+  in a call with them, their volume as a slider, under it. It opens from
+  the members, a message's author and picture, a mention, a voice
+  channel's occupant, a screen on the stage and a poke.
+- **The person menu**, on a right click on someone anywhere of those, or
+  from the card's button: Show card, Copy identity key, Connection details
+  (a well of facts), Block, the roles, the groups as check boxes, cases to
+  give, and moderation; at the pointer, pushed in from the window's edge.
+- **Invite** (416 px): the link with one button, Create before there is
+  one and Copy after; "Expires" and "Can be used" as dropdowns side by side.
+  A link made here for those options and still good for more than half its
+  life is shown again (`madeInvite`).
+- **Notifications** (416 px): dropdowns for the server and each channel,
+  "# general" with its space, and the voice channels that are written in
+  ("Voice channel Lounge").
+- **Groups**: the colour of a new group in a box as a browser draws
+  `<input type="color">`, opening a picker (a field of saturation and
+  brightness, a bar of hues, the hex), beside the name and Create in one
+  row; Enter creates.
+- **Files**: the tree of channels in the server's order (a hash, a lock
+  where a channel is private, a speaker for voice) with the folders of
+  the open one under it, "/" first; the bar with where one is, Upload with
+  its icon and New folder; a table of name, size, "Today"-style date and
+  uploader, each head sorting, a second press reversing it; a menu per
+  file (Download, Rename, Move to, Show in chat, Delete); files dropped on
+  the list are uploaded into the folder open. Who may change a file is the
+  rule for deleting messages, guests among each other included.
+- **Soundboard**: a 360 px float beside the voice panel, its foot with
+  the panel's: the name, the volume as a slider, Edit (in the accent while
+  editing) and closing; "Mine" and "Server" with 44 px tiles, four to a
+  row, and a "+" tile where one may add. Escape and a press beside it put
+  it away.
+- **Games menu**: each game's players at the end of its line; the one
+  picked in a well, its name in the accent.
+- **Share menu**: a click on Share asks "What do you share?" above the
+  voice panel, as wide as it, and starts the share with the answer.
+- **Appearance**: the eight quick picks in the colour each would have in
+  the theme chosen, ringed when worn; with an accent of one's own a
+  preview, and the colour and its strength as sliders over their
+  spectrums; "Show less motion" after the faces. An accent is worn as the
+  web wears it (`theme.js`): up to a strength of 0.3, the theme's
+  lightness moved only where the colour could not be shown at it, and
+  only as far as writing stays readable.
+- **The emoji picker** keeps the message it is for lit while it is open.
+- **The line above the composer** ("Replying to …") is as high as the
+  web's: its check box no longer makes it taller.
+- **Dialogs**: Enter confirms a question, saves a channel, the server's
+  name and a moderation, and creates a group, as the web's forms do.
 - **Pictures of people**: speaking is a ring two pixels outside the
   picture; someone away is at 45 %.
 - **Icon buttons** are quiet (`--text-3`) and brighten when pointed at.
@@ -138,16 +190,19 @@ or does something the web client cannot:
   as under the pointer. A click on a row of a list (a channel, a member, a
   server) leaves the keys where they were, where a browser gives them to
   the row.
-- **Screen sharing**: what is shown (screen, monitor, window), text or a
-  game, the pointer and the screen's sound, which a browser asks or decides for itself when a
-  share starts, are chosen with a right click on the Share button of the
-  voice panel; Settings → Screen sharing is the web client's page. On
-  Linux the menu ends, while the sound is on, with the web client's "With
-  sound from": "Every program", and without it the programs that play
-  sound now, one to tick each (and those ticked earlier that are quiet,
-  "not playing now"). The web's desktop app shows that list in its share
-  menu and in Settings → Screen sharing; here it stands in the share menu
-  only, where the sound is switched on, before a share and during one. A name is cut after 32 characters.
+- **Screen sharing**: what is shown (screen, monitor, window), the
+  pointer and the screen's sound, which a browser asks or decides for
+  itself when a share starts, are under "Screen, pointer and sound" at the
+  foot of the web's share menu, and on a right click on the Share button,
+  also while a share runs; Settings → Screen sharing is the web client's
+  page. On Linux that part ends, while the sound is on, with the web
+  client's "With sound from": "Every program", and without it the
+  programs that play sound now, one to tick each (and those ticked
+  earlier that are quiet, "not playing now"). The web's desktop app shows
+  that list in its share menu and in Settings → Screen sharing; here it
+  stands in the share menu only. A name is cut after 32 characters.
+- **Show less motion** also stills what only this program moves: Liquid
+  metal, the stage's fire, a case rolling.
 - **Unread dot** in the rail: to the left of a server here, at its top right
   on the web.
 - **Where the identity file is kept**, to carry it by hand, is said when
@@ -163,9 +218,18 @@ or does something the web client cannot:
   system's; code is in the system's monospace.
 - **Things move**: Rune eases new rows of the chat in and fades what a
   hover reveals, where the old window and the web cut.
+- **A person's card** opens on a press, not when the pointer rests on
+  someone, and has no arrow pointing at them: Rune places it, and does
+  not say on which side it went. Opened from the menu ("Show card"), it
+  stands where the menu was opened, not beside the person.
+- **The colour picker** is drawn here; the web's is the browser's own
+  (Chromium's has a dropper and fields for each channel).
+- **Files**: renaming, a new folder and moving are asked in the file
+  browser, over its list; the web opens a dialog of their own.
 - **Small offsets** of a pixel or two here and there.
 - In the pictures of `compare.sh`, what cannot be the same: the names (Gus
-  on the web, Mo here), their keys, the number in "Open the microphone
+  on the web, Mo here), their keys, the language (set to English here, the
+  system's there), the number in "Open the microphone
   above" (-45 there, -54 here), and the build in Settings → About.
 - The emoji picker takes some seconds to appear the first time in a debug
   build on a software Vulkan driver (about 1900 glyphs are drawn).

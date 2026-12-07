@@ -6,8 +6,8 @@
   and the microphone is not taken, nor does a sound play; a sound that
   played stops. The Share button follows the channel's `share` right and
   says `sidebar.voice.noShare` where there is none, and waits for the
-  call. A right click on someone in a voice channel opens their card (a
-  click does, too, where there is no volume to set); a click on the
+  call. A click on someone in a voice channel opens their card (their
+  volume is in it), a right click their menu; a click on the
   channel one is in does nothing. The watch button is in the accent while
   a screen is watched, with the web's short tooltips. Voice that did not
   come stays in the panel as "Voice unavailable" with its reason until
@@ -30,10 +30,9 @@
   viewer's connection cannot show H.264, the one codec this program
   encodes, the sharer is told so once per share (`screen_codecs`) rather
   than sending a picture nobody sees; the viewer's tile says "Waiting for
-  the screen" as the web client's does. **Not done**: a card after a rest on someone's name (only the right
-  click and the click where there is no volume to set); the pointer is not
-  hidden on a screen that fills the screen; a press beside the soundboard
-  does not close it (the x, Escape and a dialog do). Tried: unit tests (the
+  the screen" as the web client's does. **Not done**: a card after a rest
+  on someone's name (a press opens it); the pointer is not hidden on a
+  screen that fills the screen. Tried: unit tests (the
   microphone and sounds while silenced, the volume, the notices' words, the
   codec rule, the palette), and in `e2e.sh` the right click on a person.
   Not tried against a real moderator's mute or a viewer that cannot show
@@ -145,6 +144,23 @@
   was not built here.
 - **The patch notes** (`CHANGELOG.md`), under Settings → About as in the
   web client, and offered once after an update.
+- **More of the web client's look** (`LOOK.md`): a person's card floats
+  beside whoever it is of (from the members, a message, a mention, a
+  voice channel's occupant, a screen and a poke), with their picture on a
+  band, role, groups, what they do and Message, Poke or Edit profile; a
+  right click on someone opens their menu (their card, key, connection,
+  blocking, roles, groups, moderation). Someone's volume is in their card
+  now, in a call with them. Invite and Notifications take dropdowns, and
+  Notifications lists the voice channels written in; the groups a colour
+  picker; the file browser the web's table, sorted either way, with a
+  menu per file, files dropped on it, the lock of a private channel and
+  the rule for deleting messages; the soundboard floats beside the voice
+  panel with a slider and "+" tiles, and Escape or a press beside it puts
+  it away. The Share button asks what is shared, as on the web, with what
+  is shown, the pointer and the sound behind one entry (and a right
+  click). "Show less motion" is taken over from the desktop app. Enter confirms a question and saves a channel, the
+  server's name and a moderation; a channel sends only what changed; an
+  invite link still good for these options is shown again.
 - **Shares encoded by the graphics card** (Linux, VA-API; Intel and AMD),
   where Settings → Screen sharing asks for it; off unless switched on.
   The processor's encoder stays near 1080p at 60 pictures a second. libva
@@ -257,7 +273,8 @@ tried", and that list is what stands between this and 0.1.0.
   are saved. Notifications for them never carry their text.
 - **People.** The members list with roles and who is online, guests
   folded at its foot where the server tells them from members, a card for
-  each (from the list, from a message's author and from a mention), direct
+  each (from the list, a message's author, a mention, a voice channel, a
+  screen and a poke) and a menu on a right click, direct
   messages (and who may start one), blocking, a picture of
   one's own. A server is told that one does something (a key, a click),
   twice a minute at most, so that others see for how long one has been
@@ -351,9 +368,10 @@ tried", and that list is what stands between this and 0.1.0.
   characters) before it is sent, in the web client's words.
 - **Screen sharing.** The whole screen, a monitor or a window, with or
   without the pointer, at the resolution, rate and bit rate of the web
-  client's settings ("text and code" or "games and video"); which of them,
-  the pointer and the sound are chosen with a right click on the Share
-  button. Under Wayland
+  client's settings ("text and code" or "games and video", asked when a
+  share starts, as on the web); what is shown, the pointer and the sound
+  are in the same menu, and on a right click on the Share button, also
+  while a share runs. Under Wayland
   the desktop's own dialog chooses, once: the desktop's token for that
   choice is kept (`screencast-token`), and the next share is asked with it,
   so that a desktop that remembers does not ask again ("Ask me which screen
@@ -464,45 +482,36 @@ Whole parts:
    **sound** plays, up to 16 MiB and 180 seconds (fetched whole, checked
    against the signed hash, one at a time; no seeking, no volume of its
    own, and one longer or larger is a file to download).
-2. **A person's card opens from the list of members, a message's author,
-   a mention and (by a right click) someone in a voice channel only**,
-   not from a poke, not on hover. It has no role, group colours or line
-   of what the person does now.
-3. **Windows itself**: the program, its capture (Windows.Graphics.Capture,
+2. **Windows itself**: the program, its capture (Windows.Graphics.Capture,
    DXGI, GDI), the screen's sound, toasts, the tray, the keys and the
    taskbar's flash are built and compile-checked for Windows, and the
    installer was tried under Wine; none of it has run on Windows, nor has
    updating itself there.
-4. **One's own sounds of the soundboard** are not taken over from the
+3. **One's own sounds of the soundboard** are not taken over from the
    desktop app (the identity, the servers, the settings and the picture
    are): they are added here again.
 
 Smaller, in the parts that are there:
 
-5. **A server from before signed actions** cannot be administered from
+4. **A server from before signed actions** cannot be administered from
    here.
-6. **Being active** is told for a key or a click, not for speaking, which
+5. **Being active** is told for a key or a click, not for speaking, which
    the web client counts too.
-7. **Games.** A lost connection or a missed message ends the game
+6. **Games.** A lost connection or a missed message ends the game
    (nothing catches up yet); someone who joins after the players
    watches only from what arrives after them, and stops at the first
    gap; no result posted; pool has no clock per turn, and
    Schrottdrift's is the players' own. Why a game was switched off is
    said in English.
-8. **Screens.** Only H.264 is sent: someone who cannot show it sees
+7. **Screens.** Only H.264 is sent: someone who cannot show it sees
    nothing (the sharer is told). The pointer is not hidden on a screen
    that fills the screen.
-9. **The settings.** A key the desktop refuses for mute or deafen is
+8. **The settings.** A key the desktop refuses for mute or deafen is
    said to be refused, and kept, and the one before is lost.
-10. **The dialogs.** Saving a channel always sends its name and topic.
-    An invite link is not handed out again once the dialog is closed,
-    though it is still good.
-11. **The file browser** takes no dropped files and cannot turn its
-    order around; a guest cannot act on other guests' files.
-12. **A channel is held 2000 messages at a time**: scrolling back past
-    that lets the newest go and pages them in again on the way down,
-    where the web client keeps all it loaded. Both reach the first
-    message.
+9. **A channel is held 2000 messages at a time**: scrolling back past
+   that lets the newest go and pages them in again on the way down,
+   where the web client keeps all it loaded. Both reach the first
+   message.
 
 ## Where it differs
 
@@ -512,9 +521,10 @@ Smaller things, where what is there differs:
   stays the server's count; the web client counts the signed reactions
   itself and shows that. Of a message with more than 1000 reactions, those
   past the first 1000 are not named.
-- **A person's card opens from a message** by a press on its author's name
-  or picture or on a mention, with the pointer. Of someone who is no
-  longer a member it does not open.
+- **A person's card opens** by a press on someone, with the pointer, not
+  when it rests on them, and has no arrow pointing at them. Of someone who
+  is no longer a member it does not open. Opened from their menu, it
+  stands where the menu was opened.
 - A picture pasted from the clipboard is written to `pasted/` in the
   program's folder to be sent from, and cleared away a day later.
 - **Access lists**: where a channel has no list of its own, the dialog
@@ -579,7 +589,7 @@ And where they differ otherwise:
   client's tab does.
 - Deafened, a game's sounds are silent (the web client plays them all the
   same).
-- Games: pool and Schrottdrift (what is missing of them is under 7
+- Games: pool and Schrottdrift (what is missing of them is under 6
   above). The web client plays the same pool at the same tables, and
   switches them on and off.
 

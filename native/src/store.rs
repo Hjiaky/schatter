@@ -1615,7 +1615,7 @@ mod tests {
         assert_eq!(read.screen_fps, 30);
         assert!(read.volumes.is_empty());
         let accent = read.accent.unwrap();
-        assert!((accent.hue - 330.0).abs() < 0.01 && accent.chroma <= 0.3);
+        assert!((accent.hue - 330.0).abs() < 0.01 && accent.chroma <= crate::ui::theme::MAX_CHROMA);
         assert_eq!(read.share_programs, None);
         // The switches for attention: each its default unless it is a switch.
         assert_eq!(read.attention, Attention::default());

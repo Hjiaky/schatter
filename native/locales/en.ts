@@ -29,12 +29,11 @@ export default {
     'What was chosen to share is not there any more. Choose again: right click on “Share your screen”.',
   'native.share.windowNote':
     'A window is shared as the part of the screen it covers: whatever lies over it is shared too.',
-  'native.share.choose': 'right click: what is shown',
+  'native.share.more': 'Screen, pointer and sound',
   'native.tray.keep': 'Closing the window keeps Schatter running in the tray',
   'native.share.screen': 'The whole screen',
   'native.share.monitor': 'Monitor {n} ({size})',
   'native.sound.ownHere': 'Your own sounds stay on this device.',
-  'native.sound.editHint': 'Click a sound to rename it, give it a colour or take it away.',
   'native.share.portal': 'What you choose when you start sharing (your desktop asks)',
   'native.share.portalAsk': 'Ask me which screen again',
   'native.share.portalAskNote':

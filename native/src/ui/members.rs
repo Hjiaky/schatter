@@ -1,17 +1,32 @@
 //! Who is on a server (`Members.svelte`): online and offline, by rank and
 //! name, and a card for each with what one may do about them.
 
-use rune::{Cursor, Cx, El, ScrollSpec, TextEdit, Tx, col, row, text, text_input};
+use rune::{Align, Cursor, Cx, El, ScrollSpec, Side, TextEdit, Tx, col, el, row, text, text_input};
 use schatter_core::State;
 use schatter_core::wire::MAX_POKE_TEXT;
 use schatter_core::wire::{Action, Member, Request, Role};
 
 use super::dialogs::{Moderate, ModerateKind};
 use super::i18n::{t, tp};
-use super::parts::{self, Face, Kind, Reach, small};
+use super::parts::{self, Face, Kind, Named, Reach, small};
 use super::theme::*;
 use super::{Acting, Client, Dialog, Menu, MenuKind, cut, time};
 use crate::net::Cmd;
+
+/// Whose card is open, and what it stands beside.
+pub struct Card {
+    pub server: String,
+    pub user: String,
+    pub anchor: CardAnchor,
+}
+
+/// What a card stands beside: an element of the window by its key (a row
+/// that stays where it is), or a place pressed, as `[x, y, w, h]` in the
+/// window (on a message, which scrolls).
+pub enum CardAnchor {
+    Key(String),
+    Rect([f32; 4]),
+}
 
 /// The most members drawn in the list; a server can have more, and the
 /// rest are not drawn rather than the window standing still.
@@ -122,7 +137,7 @@ pub fn role_label(role: Role) -> String {
 }
 
 impl Client {
-    pub(super) fn members(&self, cx: &mut Cx<Client>) -> El {
+    pub(super) fn members(&self, _cx: &mut Cx<Client>) -> El {
         let th = &self.th;
         let mut column = super::material::edge(
             col()
@@ -146,13 +161,15 @@ impl Client {
         let groups = &state.groups;
         let shared = self.shared_of(state);
         let now = time::now_ms();
-        let open = match &self.menu {
-            Some(Menu {
-                at: None,
-                kind: MenuKind::Member { user, .. },
-            }) => Some(user.clone()),
-            _ => None,
-        };
+        // Whose card stands by their row.
+        let open = self
+            .card
+            .as_ref()
+            .filter(|c| {
+                c.server == key
+                    && matches!(&c.anchor, CardAnchor::Key(k) if k.starts_with("member-"))
+            })
+            .map(|c| c.user.clone());
         let mut first = true;
         let regular = has_regular(state);
         let guests_open = self.prefs.guests_open;
@@ -205,19 +222,6 @@ impl Client {
                 let (k, u) = (key.clone(), m.id.clone());
                 let name = cut(&m.name, 32);
                 let expanded = open.as_deref() == Some(m.id.as_str());
-                let card = if expanded {
-                    let user = m.id.clone();
-                    self.menu_here(
-                        move |kind| matches!(kind, MenuKind::Member { user: u, .. } if *u == user),
-                        42.0,
-                        0.0,
-                        MEMBERS - S2 - S2,
-                        S2,
-                        cx,
-                    )
-                } else {
-                    None
-                };
                 let label = if timed_out {
                     Some(t("people.timedOut"))
                 } else if m.role > Role::Regular {
@@ -279,42 +283,50 @@ impl Client {
                     // The press that closes the card decides here too: on
                     // release it would find it closed and open it again.
                     .press_on_down()
-                    .on_press(move |s: &mut Client| {
-                        if expanded {
-                            s.menu = None;
-                            return;
+                    .on_press({
+                        let (k, u) = (k.clone(), u.clone());
+                        move |s: &mut Client| {
+                            if expanded {
+                                s.card = None;
+                                return;
+                            }
+                            let anchor = CardAnchor::Key(format!("member-{u}"));
+                            s.open_card(&k, &u, anchor);
                         }
-                        s.open_card(&k, &u, None);
+                    })
+                    .on_secondary_press(move |s: &mut Client, p, _tx| {
+                        s.open_person_menu(&k, &u, (p.x, p.y));
                     });
-                column = column.child(col().child(line).children(card));
+                column = column.child(line);
             }
         }
         column
     }
 
-    /// Opens someone's card: in its place in the list of members, or hung
-    /// from a point of the window (`at`): from their name or picture on a
-    /// message, a mention of them (`use:person` on the web), or a screen. Only of a member: of anyone else there is nothing to say
-    /// and nothing to do.
-    pub(super) fn open_card(&mut self, key: &str, user: &str, at: Option<(f32, f32)>) {
+    /// Opens someone's card (`people.toggle` on the web), beside what it
+    /// was opened on: their row in the list of members, their place in a
+    /// voice channel, or what was pressed on a message, a mention, a screen
+    /// or a poke. Only of a member: of anyone else there is nothing to say
+    /// and nothing to do. Their menu, open on someone else, goes.
+    pub(super) fn open_card(&mut self, key: &str, user: &str, anchor: CardAnchor) {
         let Some(s) = self.server(key) else {
             return;
         };
         let Some(member) = s.state.as_ref().and_then(|st| st.members.get(user)) else {
             return;
         };
-        let presence = s.has("presence");
+        let presence = s.has("presence") && member.online;
         let name = cut(&member.name, 32);
         self.trace(|| format!("card {name}"));
-        self.menu = Some(Menu {
-            at,
-            kind: MenuKind::Member {
-                server: key.to_owned(),
-                user: user.to_owned(),
-            },
+        self.menu = None;
+        self.card = Some(Card {
+            server: key.to_owned(),
+            user: user.to_owned(),
+            anchor,
         });
-        self.card_details = false;
         self.card_poke = None;
+        // When they were last active is asked for once, for a card that
+        // was asked for.
         if presence {
             self.send(Cmd::Request {
                 server: key.to_owned(),
@@ -325,9 +337,394 @@ impl Client {
         }
     }
 
-    /// A member's card: who they are, how they are connected, and what one
-    /// may do about them.
-    pub(super) fn member_card(&self, key: &str, user: &str, _cx: &mut Cx<Client>) -> Vec<El> {
+    /// Opens someone's menu (`people.openMenu`) at the point of a right
+    /// click; a card of someone else does not stay under it.
+    pub(super) fn open_person_menu(&mut self, key: &str, user: &str, at: (f32, f32)) {
+        let Some(member) = self
+            .server(key)
+            .and_then(|s| s.state.as_ref())
+            .and_then(|st| st.members.get(user))
+        else {
+            return;
+        };
+        let name = cut(&member.name, 32);
+        self.trace(|| format!("person menu {name}"));
+        if self
+            .card
+            .as_ref()
+            .is_some_and(|c| c.server != key || c.user != user)
+        {
+            self.card = None;
+        }
+        self.menu = Some(Menu {
+            at: Some(at),
+            kind: MenuKind::Member {
+                server: key.to_owned(),
+                user: user.to_owned(),
+            },
+        });
+        self.card_details = false;
+    }
+
+    /// The card that is open, if one is (`PersonCard.svelte` with
+    /// `UserCard.svelte`): their picture on a band, name, key, role and
+    /// groups, what they are doing, and what one does most with them.
+    pub(super) fn card_view(&self, _cx: &mut Cx<Client>) -> Option<El> {
+        let th = &self.th;
+        let card = self.card.as_ref()?;
+        let (key, user) = (card.server.as_str(), card.user.as_str());
+        let s = self.server(key)?;
+        let state = s.state.as_ref()?;
+        let m = state.members.get(user)?;
+        let mine = user == state.me.id;
+        let now = time::now_ms();
+        let name = cut(&m.name, 32);
+        let short = format!(
+            "{}·{}",
+            m.id.chars().take(4).collect::<String>(),
+            m.id.chars().skip(4).take(4).collect::<String>()
+        );
+        let in_voice = state.voice.get(user).and_then(|v| {
+            let channel = v.channel.as_deref()?;
+            Some((v.clone(), state.channel(channel).map(|c| cut(&c.name, 32))))
+        });
+        // In the call one is in: their volume is one's own to set.
+        let together = !mine
+            && self.voice.server.as_deref() == Some(key)
+            && in_voice
+                .as_ref()
+                .is_some_and(|(v, _)| v.channel == self.voice.channel);
+        let speaking = together && self.levels.get(user).copied().unwrap_or(0.0) > 0.02;
+        let (status, live) = match &in_voice {
+            Some((v, Some(channel))) => (
+                tp(
+                    if v.screen {
+                        "people.status.sharing"
+                    } else if speaking {
+                        "people.status.speaking"
+                    } else {
+                        "people.status.inVoice"
+                    },
+                    &[("channel", channel)],
+                ),
+                true,
+            ),
+            Some((_, None)) => (t("people.status.voice"), true),
+            None if !m.online => (t("people.status.notConnected"), false),
+            None => {
+                let idle = s
+                    .presence
+                    .get(user)
+                    .and_then(|p| p.active_at)
+                    .map_or(0, |at| now.saturating_sub(at));
+                if idle >= 60_000 {
+                    (
+                        tp("people.status.idle", &[("time", &time::span(idle))]),
+                        false,
+                    )
+                } else {
+                    (t("people.status.online"), false)
+                }
+            }
+        };
+        let role = if m.muted_until.is_some_and(|u| u > now) {
+            Some(t("people.timedOut"))
+        } else if m.role > Role::Regular {
+            Some(role_label(m.role))
+        } else {
+            None
+        };
+        let swatches: Vec<_> = m
+            .groups
+            .iter()
+            .take(8)
+            .filter_map(|g| state.groups.iter().find(|x| x.id == *g))
+            .map(|g| {
+                parts::swatch(g.color.as_deref().and_then(chosen), true, th).help(cut(&g.name, 32))
+            })
+            .collect();
+
+        // `.band`: their picture, or the one their key works out to, to
+        // the card's edges; the disc rides its lower edge.
+        let band = el()
+            .key("card-band")
+            .w_full()
+            .h(96.0)
+            .fill(th.surface_rail)
+            .child(self.card_picture(key, user, (300.0, 96.0)));
+        let who = col()
+            .min_w(0.0)
+            .grow(1.0)
+            .gap(2.0)
+            .mt(32.0 + S1)
+            .child(
+                text(if mine {
+                    tp("people.nameYou", &[("name", &name)])
+                } else {
+                    name.clone()
+                })
+                .font(weight(TEXT_L, MEDIUM).lh(26.0))
+                .color(th.text)
+                .truncate(),
+            )
+            .child(
+                row()
+                    .center_y()
+                    .gap(S2)
+                    .child(
+                        // The whole key on hover, as the web client's card has it.
+                        text(short)
+                            .key("card-key")
+                            .font(TEXT_S.mono())
+                            .color(th.text_3)
+                            .help(m.id.clone()),
+                    )
+                    .children(role.map(|r| small(r, th.text_3).nowrap()))
+                    .children(swatches),
+            );
+        let header = row()
+            .items_start()
+            .gap(S3)
+            .mt(-32.0)
+            .min_w(0.0)
+            .child(
+                // `.rides`: a ring of the card's ground where it rides the band.
+                el().radius(32.0)
+                    .fill(th.surface)
+                    .box_shadow(rune::Shadow {
+                        spread: 2.0,
+                        color: th.surface,
+                        ..rune::Shadow::default()
+                    })
+                    .child(parts::avatar(
+                        Face {
+                            user,
+                            name: &name,
+                            picture: self.face(key, user),
+                            size: 64.0,
+                            online: m.online,
+                            speaking,
+                        },
+                        th,
+                    )),
+            )
+            .child(who);
+
+        // `.actions`: the buttons share the row evenly.
+        let share = |b: El| b.w(0.0).grow(1.0).min_w(0.0).px(S2);
+        let mut actions = row().gap(S2);
+        if mine {
+            actions = actions.child(share(
+                parts::btn("card-profile", t("people.editProfile"), Kind::Plain, th).on_press_tx(
+                    |c: &mut Client, tx| {
+                        c.card = None;
+                        let dialog = super::settings::SettingsDialog::new(c);
+                        c.open(Dialog::Settings(dialog), tx);
+                    },
+                ),
+            ));
+            if s.has("cases_switch") {
+                let k = key.to_owned();
+                let waiting = if s.has("cases") {
+                    self.held(key).map_or(0, |h| h.n)
+                } else {
+                    0
+                };
+                let mut b = parts::btn("card-collection", t("people.collection"), Kind::Plain, th)
+                    .on_press_tx(move |c: &mut Client, tx| {
+                        c.card = None;
+                        c.open_collection(k.clone(), tx);
+                    });
+                if waiting > 0 {
+                    b = b.child(parts::count(waiting, th));
+                }
+                actions = actions.child(share(b));
+            }
+        } else {
+            if s.has("dm") {
+                let (k, u) = (key.to_owned(), user.to_owned());
+                actions = actions.child(share(
+                    parts::btn("card-dm", t("people.message"), Kind::Primary, th).on_press_tx(
+                        move |c: &mut Client, tx| {
+                            c.card = None;
+                            c.open_dm(&k, &u, tx);
+                        },
+                    ),
+                ));
+            }
+            if s.has("poke") && m.online {
+                let u = user.to_owned();
+                actions = actions.child(share(
+                    parts::btn("card-poke", t("people.poke"), Kind::Plain, th).on_press(
+                        move |c: &mut Client| {
+                            if c.card_poke.is_some() {
+                                c.card_poke = None;
+                                return;
+                            }
+                            let mut line = TextEdit::new("");
+                            line.focused = true;
+                            c.card_poke = Some((u.clone(), line));
+                        },
+                    ),
+                ));
+            }
+        }
+        // The rest is in the menu, under this button.
+        let more_open = matches!(
+            &self.menu,
+            Some(Menu { at: None, kind: MenuKind::Member { user: u, .. } }) if u == user
+        );
+        let (k, u) = (key.to_owned(), user.to_owned());
+        let more = el()
+            .key("card-more")
+            .role("button")
+            .focusable(true)
+            .center()
+            .size(H_CONTROL, H_CONTROL)
+            .radius(RADIUS_S)
+            .hover_fill(th.fill)
+            .hover_group()
+            .cursor(Cursor::Pointer)
+            .child(super::icons::icon_hover("more", 18.0, th.text_3, th.text))
+            .named(tp("people.more", &[("name", &name)]))
+            .press_on_down()
+            .on_press(move |c: &mut Client| {
+                if more_open {
+                    c.menu = None;
+                    return;
+                }
+                c.menu = Some(Menu {
+                    at: None,
+                    kind: MenuKind::Member {
+                        server: k.clone(),
+                        user: u.clone(),
+                    },
+                });
+                c.card_details = false;
+            });
+        actions = actions.child(more);
+
+        let mut body = col()
+            .px(S4)
+            .pb(S4)
+            .gap(S3)
+            .min_w(0.0)
+            .child(header)
+            .child(
+                parts::words(status, if live { th.live } else { th.text_2 })
+                    .key("card-status")
+                    .wrap(),
+            )
+            .child(actions);
+        // A line for why a poke, which may stay empty.
+        if let Some((_, line)) = self.card_poke.as_ref().filter(|(who, _)| who == user) {
+            body = body.child(
+                row()
+                    .gap(S2)
+                    .child(
+                        row().grow(1.0).min_w(0.0).child(parts::input(
+                            text_input(line, TEXT_M)
+                                .key("card-poke-text")
+                                .single_line()
+                                .placeholder(t("people.poke.placeholder"), th.text_3)
+                                .on_edit(rune::edit_access(|s: &mut Client| {
+                                    s.edit(|s| s.card_poke.as_mut().map(|(_, line)| line))
+                                }))
+                                .on_input_change(|s: &mut Client, _tx| {
+                                    if let Some((_, line)) = &mut s.card_poke {
+                                        parts::cap(line, MAX_POKE_TEXT);
+                                    }
+                                })
+                                .on_submit(|s: &mut Client, _tx| s.poke_go()),
+                            th,
+                        )),
+                    )
+                    .child(
+                        parts::btn("card-poke-send", t("people.poke.send"), Kind::Primary, th)
+                            .on_press(|s: &mut Client| s.poke_go()),
+                    ),
+            );
+        }
+        // Their volume, in the call one is in with them.
+        if together {
+            let volume = self.prefs.volumes.get(user).copied().unwrap_or(1.0);
+            let percent = (volume * 100.0).round() as i32;
+            let (u, u2) = (user.to_owned(), user.to_owned());
+            body = body.child(parts::field(
+                tp(
+                    "sidebar.volume.label",
+                    &[("name", &name), ("percent", &percent.to_string())],
+                ),
+                parts::slider("card-volume", volume / 2.0, th)
+                    .on_drag(move |c: &mut Client, drag: &mut rune::Drag, _tx| {
+                        c.set_volume(&u, parts::slider_part(drag.x, drag.w) * 2.0);
+                    })
+                    .on_step(move |c: &mut Client, by, _tx| {
+                        let now = c.prefs.volumes.get(&u2).copied().unwrap_or(1.0);
+                        c.set_volume(&u2, now + by as f32 * 0.05);
+                    }),
+                th,
+            ));
+        }
+        let float = parts::float(true, th)
+            .key("person-card")
+            .role("dialog")
+            .label(tp("people.card.label", &[("name", &name)]))
+            .w(300.0)
+            .clip_rounded(RADIUS)
+            .child(band)
+            .child(body)
+            .raise()
+            .on_background_press(|_: &mut Client| {})
+            // A press anywhere else puts it away, and still does what it
+            // would; one in its menu leaves it.
+            .on_any_press(|c: &mut Client, _, p: rune::PointerEvent, _: &mut Tx| {
+                let outside = p.x < 0.0 || p.y < 0.0 || p.x > p.w || p.y > p.h;
+                if outside
+                    && !matches!(
+                        &c.menu,
+                        Some(Menu {
+                            kind: MenuKind::Member { .. },
+                            ..
+                        })
+                    )
+                {
+                    c.card = None;
+                }
+            });
+        // Beside its person where there is room, to the right first; else
+        // to the left; never past the window's sides.
+        Some(match &card.anchor {
+            CardAnchor::Key(k) => float.anchored(k.clone(), Side::Right, Align::Start, 12.0),
+            CardAnchor::Rect([x, y, w, h]) => el()
+                .key("card-at")
+                .absolute(*x, *y)
+                .size(w.max(1.0), h.max(1.0))
+                .child(float.anchored("card-at", Side::Right, Align::Start, 12.0)),
+        })
+    }
+
+    /// Someone's volume, kept and passed on, in steps of five per cent.
+    fn set_volume(&mut self, user: &str, volume: f32) {
+        let v = if volume.is_finite() {
+            ((volume.clamp(0.0, 2.0)) * 20.0).round() / 20.0
+        } else {
+            1.0
+        };
+        if self.prefs.volumes.get(user) == Some(&v) {
+            return;
+        }
+        self.prefs.volumes.insert(user.to_owned(), v);
+        self.save_prefs();
+        self.send(Cmd::SetVolume {
+            user: user.to_owned(),
+            volume: v,
+        });
+    }
+
+    /// Someone's menu (the web's person menu): their card, their key, how
+    /// they are connected, and what one may do about them.
+    pub(super) fn person_menu(&self, key: &str, user: &str, from_card: bool) -> Vec<El> {
         let th = &self.th;
         let mut out = Vec::new();
         let Some(s) = self.server(key) else {
@@ -343,7 +740,6 @@ impl Client {
         let has = |f: &str| s.has(f);
         let (dm, presence_on, moderation, acl) =
             (has("dm"), has("presence"), has("mod"), has("acl"));
-        let poke = has("poke") && m.online && !mine;
         let blocked = s.blocked.iter().any(|b| b == user);
         let presence = s.presence.get(user).cloned();
         let in_voice = state.voice.get(user).cloned();
@@ -352,40 +748,53 @@ impl Client {
         let regular = has_regular(state);
         let timed_out = m.muted_until.is_some_and(|u| u > time::now_ms());
         let name = cut(&m.name, 32);
-        let short = format!(
-            "{}·{}",
-            m.id.chars().take(4).collect::<String>(),
-            m.id.chars().skip(4).take(4).collect::<String>()
-        );
-        out.extend(self.card_band(key, user));
-        // `.who`: the name, and the short form of the key.
-        out.push(
-            col()
-                .pt(S1)
-                .px(S3)
-                .pb(S2)
-                .child(
-                    parts::words(
-                        if mine {
-                            tp("people.nameYou", &[("name", &name)])
-                        } else {
-                            name.clone()
-                        },
-                        th.text,
-                    )
-                    .truncate(),
-                )
-                // The whole key on hover, as the web client's card has it.
-                .child(
-                    text(short)
-                        .key("card-key")
-                        .font(TEXT_S.mono())
-                        .color(th.text_3)
-                        .help(m.id.clone()),
+        let (k, u) = (key.to_owned(), user.to_owned());
+        let item = |id: &str, label: String, danger: bool| {
+            parts::menu_item(format!("{id}-{u}"), None, label, danger, th)
+        };
+        if !from_card && self.card.is_none() {
+            let (k, u2) = (k.clone(), u.clone());
+            out.push(item("card-show", t("people.showCard"), false).on_press(
+                move |c: &mut Client| {
+                    // Where the menu was opened.
+                    let (x, y) = c.menu.as_ref().and_then(|m| m.at).unwrap_or((0.0, 0.0));
+                    c.open_card(&k, &u2, CardAnchor::Rect([x, y, 1.0, 1.0]));
+                },
+            ));
+        }
+        {
+            let u2 = u.clone();
+            out.push(
+                item("card-copy", t("people.copyIdentity"), false).on_press_tx(
+                    move |this: &mut Client, tx| {
+                        tx.copy(u2.clone());
+                        this.say_notice(t("common.copied"));
+                        this.menu = None;
+                    },
                 ),
-        );
-        // How they are connected (`.facts`), and more behind "Details".
-        if presence_on && let Some(p) = &presence {
+            );
+        }
+        // How they are connected (`.facts`), behind "Connection details".
+        if presence_on {
+            let details = self.card_details;
+            out.push(
+                item("presence-details", t("people.connection"), false)
+                    .child(el().grow(1.0))
+                    .child(
+                        el().rotate(if details {
+                            0.0
+                        } else {
+                            -std::f32::consts::FRAC_PI_2
+                        })
+                        .child(super::icons::icon("chevron", 14.0, th.text_3)),
+                    )
+                    .on_press(|s: &mut Client| s.card_details = !s.card_details),
+            );
+        }
+        if presence_on
+            && self.card_details
+            && let Some(p) = &presence
+        {
             let now = time::now_ms();
             let mut facts: Vec<(String, String)> = vec![];
             match p.online_since {
@@ -406,133 +815,75 @@ impl Client {
                 }
                 None => facts.push((t("people.connected"), t("people.notConnected"))),
             }
-            out.push(fact_table(facts, th));
-            let details = self.card_details;
-            out.push(
-                row()
-                    .key("presence-details")
-                    .px(S3)
-                    .pb(S2)
-                    .center_y()
-                    .gap(S1)
-                    .cursor(Cursor::Pointer)
-                    .child(small(if details { "▾" } else { "▸" }, th.text_2))
-                    .child(small(t("native.people.details"), th.text_2))
-                    .on_press(|s: &mut Client| s.card_details = !s.card_details),
-            );
-            if details {
-                let mut more = vec![(t("people.memberSince"), time::date(p.joined_at))];
-                if p.online_since.is_some() {
-                    more.push((t("people.devices"), p.devices.to_string()));
-                }
-                if let Some(v) = &p.voice {
-                    let percent = |l: Option<f32>| {
-                        l.filter(|r| r.is_finite()).map_or("–".to_owned(), |l| {
-                            format!("{:.1} %", (l * 100.0).clamp(0.0, 100.0))
-                        })
-                    };
-                    more.push((
-                        t("people.inVoiceFor"),
-                        time::span(now.saturating_sub(v.since)),
-                    ));
-                    more.push((
-                        t("people.ping"),
-                        v.rtt.filter(|r| r.is_finite()).map_or("–".to_owned(), |r| {
-                            format!("{:.0} ms", r.clamp(0.0, 100_000.0))
-                        }),
-                    ));
-                    more.push((t("native.people.lossUp"), percent(v.loss_up)));
-                    more.push((t("native.people.lossDown"), percent(v.loss_down)));
-                    more.push((
-                        t("people.sending"),
-                        format!("{}/s", super::chat::size(v.rate_up)),
-                    ));
-                    more.push((
-                        t("people.receiving"),
-                        format!("{}/s", super::chat::size(v.rate_down)),
-                    ));
-                    more.push((t("native.people.sentInAll"), super::chat::size(v.bytes_up)));
-                    more.push((
-                        t("native.people.receivedInAll"),
-                        super::chat::size(v.bytes_down),
-                    ));
-                }
-                out.push(fact_table(more, th));
+            facts.push((t("people.memberSince"), time::date(p.joined_at)));
+            if p.online_since.is_some() {
+                facts.push((t("people.devices"), p.devices.to_string()));
             }
-        }
-        let (k, u) = (key.to_owned(), user.to_owned());
-        // Words only; the icon each has on the web is named beside it.
-        let item = |id: &str, _icon: &'static str, label: String, danger: bool| {
-            parts::menu_item(format!("{id}-{u}"), None, label, danger, th)
-        };
-        if dm && !mine {
-            let (k, u2) = (k.clone(), u.clone());
-            out.push(
-                item("card-dm", "send", t("people.message"), false)
-                    .on_press_tx(move |s: &mut Client, tx| s.open_dm(&k, &u2, tx)),
-            );
-        }
-        // Poke: first the word, then a line for why, which may stay empty.
-        if poke {
-            match self.card_poke.as_ref().filter(|(who, _)| who == user) {
-                None => {
-                    let u2 = u.clone();
-                    out.push(item("card-poke", "bell", t("people.poke"), false).on_press(
-                        move |s: &mut Client| {
-                            let mut line = TextEdit::new("");
-                            line.focused = true;
-                            s.card_poke = Some((u2.clone(), line));
-                        },
-                    ));
-                }
-                Some((_, line)) => out.push(
-                    row()
-                        .gap(S2)
-                        .px(S2)
-                        .py(S1)
-                        .child(
-                            row().grow(1.0).min_w(0.0).child(parts::input(
-                                text_input(line, TEXT_M)
-                                    .key("card-poke-text")
-                                    .single_line()
-                                    .placeholder(t("people.poke.placeholder"), th.text_3)
-                                    .on_edit(rune::edit_access(|s: &mut Client| {
-                                        s.edit(|s| s.card_poke.as_mut().map(|(_, line)| line))
-                                    }))
-                                    .on_input_change(|s: &mut Client, _tx| {
-                                        if let Some((_, line)) = &mut s.card_poke {
-                                            parts::cap(line, MAX_POKE_TEXT);
-                                        }
-                                    })
-                                    .on_submit(|s: &mut Client, _tx| s.poke_go()),
-                                th,
-                            )),
-                        )
-                        .child(
-                            parts::btn("card-poke-send", t("people.poke.send"), Kind::Primary, th)
-                                .on_press(|s: &mut Client| s.poke_go()),
-                        ),
-                ),
+            let mut well = col()
+                .key("presence")
+                .w_full()
+                .mt(2.0)
+                .mb(S1)
+                .px(S3)
+                .py(S2)
+                .gap(S1)
+                .radius(RADIUS_S)
+                .fill(th.surface_rail)
+                .border(1.0, th.ring);
+            if p.voice.is_some() {
+                well = well.child(small(t("people.facts.connection"), th.text_3));
             }
-        }
-        {
-            let u2 = u.clone();
-            out.push(
-                item("card-copy", "copy", t("people.copyIdentity"), false).on_press_tx(
-                    move |this: &mut Client, tx| {
-                        tx.copy(u2.clone());
-                        this.say_notice(t("common.copied"));
-                        this.menu = None;
-                    },
-                ),
-            );
+            well = well.child(fact_table(facts, th));
+            if let Some(v) = &p.voice {
+                let percent = |l: Option<f32>| {
+                    l.filter(|r| r.is_finite()).map_or("–".to_owned(), |l| {
+                        format!("{:.1} %", (l * 100.0).clamp(0.0, 100.0))
+                    })
+                };
+                let both = |up: String, down: String| format!("↑ {up}   ↓ {down}");
+                well = well
+                    .child(small(t("people.facts.voice"), th.text_3).mt(S2))
+                    .child(fact_table(
+                        vec![
+                            (
+                                t("people.inVoiceFor.short"),
+                                time::span(now.saturating_sub(v.since)),
+                            ),
+                            (
+                                t("people.ping"),
+                                v.rtt.filter(|r| r.is_finite()).map_or("–".to_owned(), |r| {
+                                    format!("{:.0} ms", r.clamp(0.0, 100_000.0))
+                                }),
+                            ),
+                            (
+                                t("people.loss.short"),
+                                both(percent(v.loss_up), percent(v.loss_down)),
+                            ),
+                            (
+                                t("people.rate.short"),
+                                both(
+                                    format!("{}/s", super::chat::size(v.rate_up)),
+                                    format!("{}/s", super::chat::size(v.rate_down)),
+                                ),
+                            ),
+                            (
+                                t("people.total.short"),
+                                both(
+                                    super::chat::size(v.bytes_up),
+                                    super::chat::size(v.bytes_down),
+                                ),
+                            ),
+                        ],
+                        th,
+                    ));
+            }
+            out.push(well);
         }
         if dm && !mine {
             let (k, u2) = (k.clone(), u.clone());
             out.push(
                 item(
                     "card-block",
-                    "x",
                     if blocked {
                         t("people.unblock")
                     } else {
@@ -552,7 +903,6 @@ impl Client {
                 }),
             );
         }
-        out.extend(self.card_cases(key, user));
         // Roles: the owner makes admins, admins make moderators.
         if !mine && me.role == Role::Owner && m.role != Role::Owner {
             let is_admin = m.role == Role::Admin;
@@ -560,7 +910,6 @@ impl Client {
             out.push(
                 item(
                     "card-admin",
-                    "crown",
                     if is_admin {
                         t("people.removeAdmin")
                     } else {
@@ -592,7 +941,6 @@ impl Client {
             out.push(
                 item(
                     "card-regular",
-                    "user",
                     if role == Role::Regular {
                         t("people.makeRegular")
                     } else {
@@ -624,7 +972,6 @@ impl Client {
             out.push(
                 item(
                     "card-mod",
-                    "shield",
                     if is_mod {
                         t("people.removeMod")
                     } else {
@@ -648,7 +995,12 @@ impl Client {
         }
         // Groups.
         if can_manage && acl && !groups.is_empty() {
-            out.push(parts::section(t("people.groups"), th));
+            out.push(
+                row()
+                    .px(S3)
+                    .pt(S2)
+                    .child(small(t("people.groups"), th.text_3)),
+            );
             for g in groups.iter().take(64) {
                 let member = m.groups.contains(&g.id);
                 let (k, u2, gid) = (k.clone(), u.clone(), g.id.clone());
@@ -670,6 +1022,10 @@ impl Client {
                 );
             }
         }
+        // Cases to give.
+        if !mine {
+            out.extend(self.card_cases(key, user));
+        }
         // Moderation, of someone below.
         if !mine && moderation && outranks {
             if let Some(v) = in_voice {
@@ -678,7 +1034,6 @@ impl Client {
                 out.push(
                     item(
                         "card-gag",
-                        "mic-off",
                         if gagged {
                             t("people.voiceUnmute")
                         } else {
@@ -699,19 +1054,17 @@ impl Client {
                     }),
                 );
                 let (k, u2) = (k.clone(), u.clone());
-                out.push(
-                    item("card-vkick", "hangup", t("people.voiceKick"), true).on_press(
-                        move |this: &mut Client| {
-                            this.act(&k, Action::VoiceKick { user: u2.clone() }, Acting::Other);
-                            this.menu = None;
-                        },
-                    ),
-                );
+                out.push(item("card-vkick", t("people.voiceKick"), false).on_press(
+                    move |this: &mut Client| {
+                        this.act(&k, Action::VoiceKick { user: u2.clone() }, Acting::Other);
+                        this.menu = None;
+                    },
+                ));
             }
             if timed_out {
                 let (k, u2) = (k.clone(), u.clone());
                 out.push(
-                    item("card-untimeout", "check", t("people.endTimeout"), false).on_press(
+                    item("card-untimeout", t("people.endTimeout"), false).on_press(
                         move |this: &mut Client| {
                             this.act(
                                 &k,
@@ -736,14 +1089,12 @@ impl Client {
                     continue;
                 }
                 let (k, u2, n) = (k.clone(), u.clone(), name.clone());
-                out.push(
-                    item(id, "shield", label, kind != ModerateKind::Timeout).on_press_tx(
-                        move |this: &mut Client, tx| {
-                            let d = Moderate::new(this, k.clone(), u2.clone(), n.clone(), kind);
-                            this.open(Dialog::Moderate(d), tx);
-                        },
-                    ),
-                );
+                out.push(item(id, label, kind != ModerateKind::Timeout).on_press_tx(
+                    move |this: &mut Client, tx| {
+                        let d = Moderate::new(this, k.clone(), u2.clone(), n.clone(), kind);
+                        this.open(Dialog::Moderate(d), tx);
+                    },
+                ));
             }
         }
         out
@@ -827,17 +1178,32 @@ impl Client {
                         .py(S3)
                         .pr(S3)
                         .pl(S4)
-                        .child(parts::avatar(
-                            Face {
-                                user: &p.from,
-                                name: &name,
-                                picture: self.face(&s.key, &p.from),
-                                size: 32.0,
-                                online: true,
-                                speaking: false,
-                            },
-                            th,
-                        ))
+                        .child({
+                            // Who poked opens their card, and their menu.
+                            let face = format!("poke-face-{}-{}", s.key, p.id);
+                            let (k, u, k2, u2) =
+                                (s.key.clone(), p.from.clone(), s.key.clone(), p.from.clone());
+                            let anchor = face.clone();
+                            el().key(face)
+                                .cursor(Cursor::Pointer)
+                                .child(parts::avatar(
+                                    Face {
+                                        user: &p.from,
+                                        name: &name,
+                                        picture: self.face(&s.key, &p.from),
+                                        size: 32.0,
+                                        online: true,
+                                        speaking: false,
+                                    },
+                                    th,
+                                ))
+                                .on_press(move |c: &mut Client| {
+                                    c.open_card(&k, &u, CardAnchor::Key(anchor.clone()));
+                                })
+                                .on_secondary_press(move |c: &mut Client, p, _tx| {
+                                    c.open_person_menu(&k2, &u2, (p.x, p.y));
+                                })
+                        })
                         .child(words)
                         .child(
                             parts::btn(

@@ -979,10 +979,19 @@ async fn the_program_from_the_outside() {
     })
     .await;
     screenshot("3-voice");
-    // A right click on someone in the channel opens their card.
+    // A right click on someone in the channel opens their menu, a click
+    // their card (with their volume).
     app.forget();
     xdotool(&["mousemove", "253", "341"]);
     xdotool(&["click", "3"]);
+    app.expect(&mut bot, "Olivia's menu", |l| {
+        l == "TRACE person menu Olivia"
+    })
+    .await;
+    std::thread::sleep(Duration::from_millis(300));
+    xdotool(&["key", "Escape"]);
+    std::thread::sleep(Duration::from_millis(300));
+    xdotool(&["click", "1"]);
     app.expect(&mut bot, "Olivia's card", |l| l == "TRACE card Olivia")
         .await;
     std::thread::sleep(Duration::from_millis(400));

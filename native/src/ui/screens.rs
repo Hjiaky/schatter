@@ -678,11 +678,17 @@ impl Client {
                 .hover_group()
                 .named(name.clone())
                 // Whoever sits here opens their card.
-                .on_press_tx(move |s: &mut Client, tx| {
-                    let at = tx
-                        .press_point()
-                        .map_or((0.0, 0.0), |p| (p.window_x, p.window_y));
-                    s.open_card(&k, &u, Some(at));
+                .on_press_tx({
+                    let (k, u) = (k.clone(), u.clone());
+                    move |s: &mut Client, tx| {
+                        let at = tx
+                            .press_point()
+                            .map_or([0.0; 4], |p| [p.window_x - p.x, p.window_y - p.y, p.w, p.h]);
+                        s.open_card(&k, &u, super::members::CardAnchor::Rect(at));
+                    }
+                })
+                .on_secondary_press(move |s: &mut Client, p, _tx| {
+                    s.open_person_menu(&k, &u, (p.x, p.y));
                 })
                 .child(parts::avatar(
                     parts::Face {
