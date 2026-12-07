@@ -23,9 +23,22 @@ pub mod capture;
 pub mod capture;
 mod codec;
 mod encode;
+#[cfg(any(target_os = "linux", windows))]
+mod foreign;
 mod frame;
-#[cfg(target_os = "linux")]
+// Media Foundation writes its own slice headers: on Windows only the
+// parameter sets are written here.
+#[cfg(any(target_os = "linux", windows))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod headers;
+#[cfg(windows)]
+mod mf;
+/// The hardware encoders Media Foundation lists, for a test on Windows.
+#[cfg(windows)]
+#[doc(hidden)]
+pub use mf::hardware_encoders as media_foundation_encoders;
+#[cfg(any(target_os = "linux", windows))]
+mod mft;
 mod nal;
 #[cfg(any(windows, test))]
 mod pixels;
@@ -38,6 +51,12 @@ pub use codec::{Decoder, Encoder};
 pub use encode::{Encode, encode_or_fall_back, encoder, hardware_encoder};
 pub use frame::{I420, fitted_size, threads_for, to_i420};
 pub use nal::is_keyframe;
+
+/// The code that drives Media Foundation's encoder, run against a stand-in
+/// made of OpenH264, for the tests of a machine without Windows.
+#[cfg(any(target_os = "linux", windows))]
+#[doc(hidden)]
+pub use mft::stand_in;
 
 /// The largest width and the largest height of a picture that is decoded,
 /// converted or encoded. (The encoder's own limit is lower, see

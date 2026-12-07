@@ -1,6 +1,6 @@
 //! One way to every encoder: the software one ([`Encoder`], OpenH264) and
-//! those of a graphics card (VA-API under Linux; the place for Media
-//! Foundation under Windows is [`hardware_encoder`]).
+//! those of a graphics card (VA-API under Linux, Media Foundation under
+//! Windows; [`hardware_encoder`] is where a system's plugs in).
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -115,8 +115,8 @@ impl Encode for Encoder {
 
 /// An encoder on the graphics card, for pictures of exactly this size
 /// (see [`Encoder::new`] for what the numbers are held to). `Err` says
-/// why there is none: no card, no driver, no libva, a size or a profile
-/// the card does not do.
+/// why there is none: no card, no driver, no libva (Linux), no hardware
+/// MFT (Windows), a size or a profile the card does not do.
 ///
 /// Making one proves little: that the card encodes shows with the first
 /// picture.
@@ -131,7 +131,11 @@ pub fn hardware_encoder(
         let encoder = crate::vaapi::Vaapi::new(width, height, fps, bitrate_bps)?;
         Ok(Box::new(encoder))
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    {
+        crate::mf::encoder(width, height, fps, bitrate_bps)
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
     {
         let _ = (width, height, fps, bitrate_bps);
         Err("no encoder for the graphics card on this system yet".into())

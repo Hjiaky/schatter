@@ -121,6 +121,19 @@ jobs:
       # the capture. What they print says which ways the runner has.
       - run: cargo test -p schatter-video --test windows_capture --locked -- --ignored --nocapture
         working-directory: native
+      # Media Foundation's encoder on the graphics card held to the contract
+      # of tests/encoders.rs; a runner has no card, and then each test says
+      # SKIPPED and passes. What it prints lists the encoders Windows has.
+      - run: cargo test -p schatter-video --test windows_encoder --locked -- --ignored --nocapture
+        working-directory: native
+      # The same code through a software encoder of Media Foundation's own
+      # (Microsoft's), where the runner has one: the only place the MFT's
+      # calls run without a card. Informational until it was seen to pass.
+      - run: cargo test -p schatter-video --test windows_encoder --locked -- --ignored --nocapture
+        working-directory: native
+        continue-on-error: true
+        env:
+          SCHATTER_MF_ANY: 1
       # The program draws its window (on the runner's WARP adapter).
       - run: cargo test --test windows_window --locked -- --ignored --nocapture
         working-directory: native
