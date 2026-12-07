@@ -554,6 +554,9 @@ impl Client {
             };
             stage = stage.child(
                 el().key("viewer-picture")
+                    // Zoomed, moved and stepped at once, as on the web: a
+                    // spring would trail the pointer.
+                    .instant_changes()
                     .pin(Some(view.x), Some(view.y), None, None)
                     .size(f.w * view.scale, f.h * view.scale)
                     .pixels_fit(pixels, SurfaceFit::Fill)

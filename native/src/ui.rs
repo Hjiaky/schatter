@@ -2554,7 +2554,9 @@ impl Client {
         // An explanation open in it goes with it.
         self.term_hover = None;
         self.end_mic_test();
-        self.dialog = None;
+        if self.dialog.take().is_some() {
+            self.trace(|| "dialog closed".to_owned());
+        }
         self.focused = false;
     }
 

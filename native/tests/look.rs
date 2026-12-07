@@ -482,7 +482,9 @@ async fn the_window_with_something_in_it() {
     tokio::time::sleep(Duration::from_millis(800)).await;
     screenshot("look-17-board");
     click(339, 371);
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    // Under load the board takes a while to turn to changing its sounds:
+    // a pad pressed before that plays.
+    tokio::time::sleep(Duration::from_millis(1200)).await;
     click(220, 642);
     tokio::time::sleep(Duration::from_millis(500)).await;
     screenshot("look-17b-pad");
@@ -597,6 +599,8 @@ async fn the_window_with_something_in_it() {
     tokio::time::sleep(Duration::from_secs(1)).await;
     screenshot("look-26-viewer-next");
     xdotool(&["key", "Escape"]);
+    app.expect("the viewer closed", |l| l == "TRACE dialog closed")
+        .await;
 
     // What is written in the voice channel Mo is in: one click on its row
     // opens it, with who is there around the fire above it.
@@ -634,7 +638,7 @@ async fn the_window_with_something_in_it() {
 /// Where the first picture of the message with two stands, and the row of
 /// the voice channel, in the window as `e2e.sh` makes it.
 const PICTURE: (u32, u32) = (500, 700);
-const LOUNGE: (u32, u32) = (180, 330);
+const LOUNGE: (u32, u32) = (230, 275);
 
 /// A picture of one colour, as a PNG.
 fn png(w: u32, h: u32, [r, g, b]: [u8; 3]) -> Vec<u8> {
