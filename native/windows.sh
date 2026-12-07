@@ -10,9 +10,10 @@
 #   rustup target add x86_64-pc-windows-gnu
 #   ./windows.sh
 #
-# What Wine 9 cannot do, and so is not here: draw the program's window
-# (not tried since it is drawn with Rune; GPUI's was a stub in Wine), and
-# the screen's sound (Wine refuses WASAPI's loopback with
+# Also: the program's window is drawn, and the installer installs and
+# uninstalls (needs nsis and wine32:i386).
+#
+# What Wine 9 cannot do, and so is not here: the screen's sound (Wine refuses WASAPI's loopback with
 # AUDCLNT_E_WRONG_ENDPOINT_TYPE; tests/loopback.rs is for a real Windows).
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -46,10 +47,65 @@ wine wineboot --init >/dev/null 2>&1 || true
 
 failed=0
 run() { echo "== $*"; "$@" || failed=1; }
-for name in schatter_audio schatter_video schatter_gate schatter-native hostile video; do
-  run wine "$(exe $name)"
+# (Two crates have tests called hostile: each one of a name is run.)
+all() { echo "$tests" | awk -v n="$1" '$1 == n { print $2 }'; }
+for name in schatter_audio schatter_video schatter_gate schatter_game schatter-native \
+  hostile pool schrottdrift video; do
+  for test in $(all $name); do
+    run wine "$test"
+  done
 done
+# The server Wine started above has no screen: a new one for the window.
+wineserver -k 2>/dev/null || true
 run xvfb-run -a -s "-screen 0 1280x720x24" wine "$(exe video)" --ignored --nocapture a_painted_window
+
+# The program itself: its window is drawn (the trace counts the frames).
+cargo build --locked --target $target --bin schatter-native 2>&1 | tail -1
+program=$PWD/target/$target/debug/schatter-native.exe
+window() {
+  local home log
+  home=$(mktemp -d) log=$(mktemp)
+  SCHATTER_HOME=$home timeout 40 xvfb-run -a -s "-screen 0 1280x800x24" \
+    wine "$program" --trace >"$log" 2>&1 || true
+  grep -q 'TRACE drawn frames=[1-9]' "$log" || { tail -5 "$log"; return 1; }
+  echo "the window was drawn"
+}
+wineserver -k 2>/dev/null || true
+run window
+
+# The installer: made, run without questions, found where Windows lists
+# programs, and taken away again by its uninstaller. Its stub is a 32-bit
+# program, so this needs wine32 (and a Wine directory made with it).
+installer() {
+  local out=$PWD/target/$target/wine/setup.exe
+  local dir='drive_c/users/'$(id -un)'/AppData/Local/Programs/Schatter Native'
+  sh packaging/windows/installer.sh makensis 0.0.1 "$program" "$out" >/dev/null || return 1
+  (
+    export WINEPREFIX=$PWD/target/$target/wine/prefix
+    rm -rf "$WINEPREFIX"
+    key='HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\SchatterNative'
+    xvfb-run -a bash -c "
+      set -ex
+      wine wineboot --init >/dev/null 2>&1
+      timeout 180 wine '$out' /S
+      test -f \"\$WINEPREFIX/$dir/schatter-native.exe\"
+      wine reg query '$key' /v DisplayVersion | grep -q 0.0.1
+      find \"\$WINEPREFIX/drive_c\" -name 'Schatter (native).lnk' | grep -q .
+      timeout 120 wine \"\$WINEPREFIX/$dir/uninstall.exe\" /S
+      sleep 5
+      test ! -e \"\$WINEPREFIX/$dir\"
+      ! wine reg query '$key' >/dev/null 2>&1
+      ! find \"\$WINEPREFIX/drive_c\" -name 'Schatter (native).lnk' | grep -q .
+      wineserver -k || true
+    " && echo "installed and taken away again"
+  )
+}
+if command -v makensis >/dev/null && [ -e /usr/lib/i386-linux-gnu/wine ]; then
+  run installer
+else
+  echo "SKIPPED: the installer (needs nsis and wine32)"
+fi
+wineserver -k 2>/dev/null || true
 
 room=$(exe room)
 export XDG_CONFIG_HOME=$(mktemp -d)

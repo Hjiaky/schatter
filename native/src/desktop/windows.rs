@@ -221,12 +221,29 @@ fn items(words: &Words, voice: Voice) -> Vec<rune::TrayItem> {
 mod tests {
     use super::*;
 
+    /// Wine has no class for Windows' XML parser (the class is not
+    /// registered there); every Windows has it. Only that one refusal
+    /// skips a test.
+    fn no_parser() -> bool {
+        const NOT_REGISTERED: i32 = 0x8004_0154_u32 as i32;
+        match XmlDocument::new() {
+            Err(e) if e.code().0 == NOT_REGISTERED => {
+                eprintln!("SKIPPED: Windows' XML parser is not here (Wine)");
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// What Windows' own XML parser makes of a toast: every text of the
     /// toast is one `<text>`, whatever was written in it, and nothing else
     /// appeared (no picture, no button, no link) for markup in a message.
     #[test]
     fn windows_reads_hostile_text_as_text() {
         runtime();
+        if no_parser() {
+            return;
+        }
         let hostile = [
             "</text><image src=\"file:///c:/secret.png\"/><text>",
             "</binding></visual><actions><action content=\"Go\" arguments=\"x\" activationType=\"protocol\"/></actions><toast>",
@@ -262,6 +279,9 @@ mod tests {
     #[test]
     fn windows_takes_the_longest_toast() {
         runtime();
+        if no_parser() {
+            return;
+        }
         let long = "<&\"'>".repeat(1000);
         assert!(made(&toast_xml(&long, &long)).is_ok());
         assert!(made(&toast_xml("", "")).is_ok());

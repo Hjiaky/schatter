@@ -144,6 +144,12 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.wasmparser]
 opt-level = 3
+# And the host itself: wasmi calls what a game imports with another
+# calling convention than Windows' own, and not optimised at all, a build
+# for Windows reads a wrong pointer there (found under Wine; a release
+# never did).
+[profile.dev.package.schatter-game]
+opt-level = 1
 
 # The pictures out of cases: unoptimised, a large one with a filter takes
 # seconds, and an opening shows empty tiles.
