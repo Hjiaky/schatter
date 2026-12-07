@@ -27,6 +27,9 @@ use schatter_video::capture::{Capturer, Target, targets};
 /// The button's colour in the default theme, as drawn (the accent, once
 /// there is a name in the field: until then it is faded, as on the web).
 const BUTTON: [u8; 3] = [0xA3, 0xB8, 0x8F];
+/// And in the light one, which the program takes where the desktop asks
+/// for light (the theme follows the system until one is chosen).
+const BUTTON_LIGHT: [u8; 3] = [0x47, 0x62, 0x31];
 
 fn sh(program: &str, args: &[&str]) {
     let status = Command::new(program).args(args).status().expect(program);
@@ -60,7 +63,10 @@ impl Button {
     /// most of: not the logo, nor the ring of the field (which has its
     /// colour while it has the keys), which are thin.
     fn find(shot: &image::RgbaImage) -> Option<Button> {
-        let lit = |x: u32, y: u32| distance(shot.get_pixel(x, y), BUTTON) <= 12;
+        let lit = |x: u32, y: u32| {
+            let pixel = shot.get_pixel(x, y);
+            distance(pixel, BUTTON) <= 12 || distance(pixel, BUTTON_LIGHT) <= 12
+        };
         // Each row: how many pixels have the colour, from where to where.
         let rows: Vec<(u32, u32, u32)> = (0..shot.height())
             .map(|y| {
