@@ -31,6 +31,7 @@
 use std::collections::VecDeque;
 use std::io::{BufRead, Write};
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
@@ -39,7 +40,7 @@ use std::time::{Duration, Instant};
 use clap::Parser;
 use schatter_audio::{FRAME, VoiceEncoder};
 use schatter_core::http::{self, Limits};
-use schatter_core::voice::{Call, VoiceEvent};
+use schatter_core::voice::{Call, VideoCodec, VoiceEvent};
 use schatter_core::wire::{Action, ChannelKind, Frame, Request};
 use schatter_core::{Event, Identity, Options, Session};
 use schatter_server::Server;
@@ -176,7 +177,65 @@ enum Do {
     },
     /// Watches whoever shares.
     Watch(String),
+    /// Joins the call and says nothing.
+    Join {
+        channel: String,
+    },
+    /// Shares a screen: this one, round and round.
+    Share(Arc<Stream>),
+    Unshare,
     Leave,
+}
+
+/// A screen as a member shares it: H.264 encoded once, before it is
+/// measured, and sent round and round at its rate. Each round begins with
+/// a whole picture, and so does the next frame when a viewer asks for one.
+struct Stream {
+    frames: Vec<Vec<u8>>,
+    fps: f64,
+}
+
+/// What a shared screen shows, as the browser's stand-in does
+/// (`measure.mjs`): a dark ground, a disc that goes round, and beside it
+/// lines of something like text and a bar that grows with each picture.
+fn screen_picture(width: u32, height: u32, n: u32) -> schatter_video::Picture {
+    let (w, h) = (width as usize, height as usize);
+    let mut bgra = vec![0u8; w * h * 4];
+    let (t, wf, hf) = (n as f32 / 40.0, w as f32, h as f32);
+    let (cx, cy, r) = (
+        wf / 2.0 + 0.2 * wf * t.cos(),
+        0.46 * hf + 0.125 * hf * t.sin(),
+        0.055 * wf,
+    );
+    let line = (h / 60).max(2);
+    for (y, row) in bgra.chunks_exact_mut(w * 4).enumerate() {
+        let yf = y as f32 + 0.5;
+        let text = y < h / 3 && (y / line) % 2 == 1;
+        let bar = y > h * 9 / 10 && y < h * 9 / 10 + line;
+        for (x, px) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let (dx, dy) = (x as f32 + 0.5 - cx, yf - cy);
+            let lit = dx * dx + dy * dy < r * r
+                || (text && x > w / 10 && x < w * 9 / 10 && (x / (line * 3) + y / line) % 5 != 0)
+                || (bar && x < (n as usize % 100) * w / 100);
+            *px = if lit { [0xbf, 0xd2, 0xd9, 255] } else { [0x36, 0x3a, 0x2b, 255] };
+        }
+    }
+    schatter_video::Picture {
+        width,
+        height,
+        bgra,
+    }
+}
+
+/// `seconds` of a screen of `width`×`height` at `fps`, encoded.
+fn stream(width: u32, height: u32, fps: f64, seconds: f64) -> Stream {
+    let bits = (u64::from(width) * u64::from(height) * fps as u64 / 12) as u32;
+    let mut encoder = schatter_video::Encoder::new(width, height, fps as f32, bits).unwrap();
+    let frames = (0..(fps * seconds) as u32)
+        .map(|n| encoder.encode(&screen_picture(width, height, n), n == 0).unwrap())
+        .filter(|f| !f.is_empty())
+        .collect();
+    Stream { frames, fps }
 }
 
 #[derive(Clone)]
@@ -223,6 +282,11 @@ async fn member(mut session: Session, mut todo: mpsc::UnboundedReceiver<Do>, ton
     let mut phase = 0f32;
     let mut spoken = 0u64;
     let mut ticks = 0u64;
+    let mut quiet = false;
+    // The screen shared, the frame it is at, and whether the slots came.
+    let mut share: Option<(Arc<Stream>, usize)> = None;
+    let mut ready = false;
+    let mut video = tokio::time::interval(Duration::from_secs(3600));
     let mut tick = tokio::time::interval(Duration::from_millis(20));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
@@ -249,6 +313,26 @@ async fn member(mut session: Session, mut todo: mpsc::UnboundedReceiver<Do>, ton
                     turn = mine;
                     call = Call::join(&session.handle(), &channel).await.ok();
                 }
+                Some(Do::Join { channel }) => {
+                    quiet = true;
+                    call = Call::join(&session.handle(), &channel).await.ok();
+                }
+                Some(Do::Share(stream)) => {
+                    if let Some(call) = &call {
+                        let _ = call.start_screen(false).await;
+                        call.want_bitrate(50_000_000);
+                    }
+                    video = tokio::time::interval(Duration::from_secs_f64(1.0 / stream.fps));
+                    video.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                    share = Some((stream, 0));
+                }
+                Some(Do::Unshare) => {
+                    if let Some(call) = &call {
+                        let _ = call.stop_screen().await;
+                    }
+                    share = None;
+                    ready = false;
+                }
                 Some(Do::Watch(user)) => {
                     if let Some(call) = &call {
                         let _ = call.watch(&user, true).await;
@@ -272,13 +356,27 @@ async fn member(mut session: Session, mut todo: mpsc::UnboundedReceiver<Do>, ton
             },
             event = next_voice(&mut call) => match event {
                 Some(VoiceEvent::Connected) => connected = true,
+                Some(VoiceEvent::ScreenReady { .. }) => ready = true,
+                Some(VoiceEvent::KeyframeWanted) => {
+                    if let Some((_, at)) = &mut share {
+                        *at = 0;
+                    }
+                }
                 Some(VoiceEvent::Closed(_)) | None => {
                     call = None;
                     connected = false;
                 }
                 Some(_) => {}
             },
-            _ = tick.tick(), if connected => {
+            _ = video.tick(), if ready && share.is_some() => {
+                if let (Some(call), Some((stream, at))) = (&call, &mut share)
+                    && let Some(frame) = stream.frames.get(*at)
+                {
+                    call.send_screen_video(VideoCodec::H264, frame);
+                    *at = (*at + 1) % stream.frames.len();
+                }
+            }
+            _ = tick.tick(), if connected && !quiet => {
                 ticks += 1;
                 // Two seconds of four speak, each in turn: who speaks
                 // changes, as it does in a call.
@@ -1028,6 +1126,143 @@ fn call_ends(main: &Filled) {
     }
 }
 
+/// Only what watching screens costs (`MEASURE_ONLY=watch`): the start,
+/// the call and the screens; the web client not at all.
+fn watch_only() -> bool {
+    std::env::var("MEASURE_ONLY").as_deref() == Ok("watch")
+}
+
+/// The newest `pictures=` of each screen the program said, and when.
+fn pictures(app: &App) -> std::collections::HashMap<String, (Instant, u64)> {
+    let mut newest = std::collections::HashMap::new();
+    for (at, line) in &app.seen {
+        let Some(rest) = line.strip_prefix("TRACE screen ") else {
+            continue;
+        };
+        let mut parts = rest.split(' ');
+        let user = parts.next().unwrap_or_default().to_owned();
+        let shown = parts
+            .find_map(|p| p.strip_prefix("pictures="))
+            .and_then(|n| n.parse::<u64>().ok());
+        if let Some(shown) = shown {
+            newest.insert(user, (*at, shown));
+        }
+    }
+    newest
+}
+
+/// Pictures shown a second, over all screens, between two looks.
+fn shown_rate(
+    before: &std::collections::HashMap<String, (Instant, u64)>,
+    after: &std::collections::HashMap<String, (Instant, u64)>,
+) -> f64 {
+    after
+        .iter()
+        .filter_map(|(user, (t1, n1))| {
+            let (t0, n0) = before.get(user)?;
+            let secs = t1.duration_since(*t0).as_secs_f64();
+            (secs > 0.5).then(|| n1.saturating_sub(*n0) as f64 / secs)
+        })
+        .sum()
+}
+
+/// Frames drawn and pictures shown while the program watches, from two
+/// looks around `dwell` seconds.
+async fn watched_for(app: &mut App, out: &mut Numbers, name: &str, dwell: u64) {
+    let before = app.count().await;
+    let shown_before = pictures(app);
+    out.put(
+        &format!("processor, watching {name}"),
+        processor(app.pid(), dwell).await,
+        "%",
+    );
+    let after = app.count().await;
+    let shown_after = pictures(app);
+    out.put(
+        &format!("{name}: frames drawn"),
+        (after.frames - before.frames) as f64 / (dwell as f64 + 1.5),
+        "/s",
+    );
+    out.put(
+        &format!("{name}: pictures shown"),
+        shown_rate(&shown_before, &shown_after),
+        "/s",
+    );
+    out.put(&format!("memory watching {name}"), pss_mb(app.pid()), "MB");
+}
+
+/// The program watches `stream` shared by `sharers` (members of the main
+/// server, in the call), all at once, laid out beside each other or
+/// filling the screen; what it costs goes in `out` under `name`.
+#[allow(clippy::too_many_arguments)]
+async fn watch_screens(
+    app: &mut App,
+    out: &mut Numbers,
+    main: &Filled,
+    dwell: u64,
+    name: &str,
+    sharers: std::ops::Range<usize>,
+    stream: &Arc<Stream>,
+    fill: bool,
+) {
+    for k in sharers.clone() {
+        let _ = main.members[k].todo.send(Do::Share(stream.clone()));
+    }
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    app.read();
+    app.seen.clear();
+    for _ in sharers.clone() {
+        key("ctrl+shift+w");
+        tokio::time::sleep(Duration::from_millis(400)).await;
+    }
+    for _ in sharers.clone() {
+        app.expect("pictures of the screens", |l| l.starts_with("TRACE screen "))
+            .await;
+    }
+    if fill {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        app.read();
+        let tile = app
+            .seen
+            .iter()
+            .rev()
+            .find_map(|(_, l)| l.strip_prefix("TRACE tile "))
+            .and_then(|rest| {
+                let mut parts = rest.split(' ').skip(1);
+                let (x, y) = parts.next()?.split_once(',')?;
+                let (w, h) = parts.next()?.split_once('x')?;
+                let n = |v: &str| v.parse::<f32>().ok();
+                Some((n(x)? + n(w)? / 2.0, n(y)? + n(h)? / 2.0))
+            });
+        if let Some((x, y)) = tile {
+            let (x, y) = ((x as i32).to_string(), (y as i32).to_string());
+            xdotool(&["search", "--name", WINDOW, "windowactivate", "--sync"]);
+            xdotool(&[
+                "search", "--name", WINDOW, "mousemove", "--window", "%1", &x, &y,
+            ]);
+            xdotool(&["click", "--repeat", "2", "--delay", "80", "1"]);
+            app.expect("the screen filling the screen", |l| {
+                l == "TRACE stage full true"
+            })
+            .await;
+        } else {
+            println!("    no tile was laid out: not filled");
+        }
+    }
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    watched_for(app, out, name, dwell).await;
+    if fill {
+        key("Escape");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    // Every screen is watched: the key stops watching them all.
+    key("ctrl+shift+w");
+    for k in sharers {
+        let _ = main.members[k].todo.send(Do::Unshare);
+    }
+    tokio::time::sleep(Duration::from_secs(2)).await;
+}
+
 async fn native(
     scale: &Scale,
     scratch: &Path,
@@ -1104,6 +1339,7 @@ async fn native(
     xdotool(&["search", "--name", WINDOW, "windowactivate", "--sync"]);
     xdotool(&["mousemove", PLACE[0], PLACE[1]]);
 
+    if !watch_only() {
     // ---- idle
     tokio::time::sleep(Duration::from_secs(scale.dwell)).await;
     out.put("memory after start", pss_mb(pid), "MB");
@@ -1184,6 +1420,8 @@ async fn native(
         );
     }
 
+    }
+
     // ---- a call
     call_begins(main);
     key("ctrl+j");
@@ -1227,12 +1465,7 @@ async fn native(
             app.expect("pictures of the screen", |l| l.starts_with("TRACE screen "))
                 .await;
             tokio::time::sleep(Duration::from_secs(3)).await;
-            out.put(
-                "processor, watching a screen",
-                processor(pid, scale.dwell).await,
-                "%",
-            );
-            out.put("memory watching a screen", pss_mb(pid), "MB");
+            watched_for(&mut app, &mut out, "a screen", scale.dwell).await;
             key("ctrl+shift+w");
             watched = true;
         }
@@ -1240,6 +1473,46 @@ async fn native(
     }
     if !watched {
         println!("    no browser to share a screen: watching was not measured");
+    }
+
+    // ---- watching more: screens shared by members (made of the core),
+    // larger, faster, several at once, filling the screen
+    {
+        let (hd, hd60, small) = tokio::task::spawn_blocking(|| {
+            (
+                Arc::new(stream(1920, 1080, 30.0, 4.0)),
+                Arc::new(stream(1920, 1080, 60.0, 2.0)),
+                Arc::new(stream(1280, 720, 30.0, 4.0)),
+            )
+        })
+        .await
+        .unwrap();
+        for k in 4..10 {
+            let _ = main.members[k].todo.send(Do::Join {
+                channel: main.voice.0.clone(),
+            });
+        }
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let dwell = scale.dwell;
+        let cases: [(&str, std::ops::Range<usize>, &Arc<Stream>, bool); 6] = [
+            ("1280 × 720, 30 a second", 4..5, &small, false),
+            ("1920 × 1080, 30 a second", 4..5, &hd, false),
+            ("1920 × 1080, 60 a second", 4..5, &hd60, false),
+            ("two screens (1280 × 720, 30)", 4..6, &small, false),
+            ("six screens (1280 × 720, 30)", 4..10, &small, false),
+            ("1920 × 1080, 30, filling the screen", 4..5, &hd, true),
+        ];
+        for (name, sharers, stream, fill) in cases {
+            watch_screens(&mut app, &mut out, main, dwell, name, sharers, stream, fill).await;
+        }
+        for k in 4..10 {
+            let _ = main.members[k].todo.send(Do::Leave);
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+    if watch_only() {
+        app.stop();
+        return out;
     }
 
     // ---- sharing its own
@@ -1563,8 +1836,8 @@ async fn what_the_program_costs() {
         native(&scale, &scratch, &main, &sides, &mut browsers).await
     };
     let web = match &mut browsers {
-        Some(b) => Some(web(&scale, &scratch, &main, &sides, b).await),
-        None => None,
+        Some(b) if !watch_only() => Some(web(&scale, &scratch, &main, &sides, b).await),
+        _ => None,
     };
     drop(browsers);
 

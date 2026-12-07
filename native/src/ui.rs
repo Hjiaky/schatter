@@ -3155,7 +3155,8 @@ impl Client {
     }
 
     /// Watches `user`'s screen beside the others, or stops; without a
-    /// user: the first screen shared in the channel, or stops watching all.
+    /// user: the next screen shared in the channel that is not watched
+    /// yet, or, when there is none (or no more room), stops watching all.
     fn toggle_watch(&mut self, user: Option<String>) {
         let Some(channel) = self.voice.channel.clone() else {
             return;
@@ -3166,17 +3167,17 @@ impl Client {
         let me = state.me.id.clone();
         let user = match user {
             Some(user) => user,
-            None if !self.watching.is_empty() => {
-                self.unwatch();
-                return;
-            }
             None => match state
                 .voices_in(&channel)
-                .find(|v| v.screen && v.user != me)
+                .find(|v| v.screen && v.user != me && !self.watching.contains(&v.user))
                 .map(|v| v.user.clone())
+                .filter(|_| self.watching.len() < MAX_WATCHED)
             {
                 Some(user) => user,
-                None => return,
+                None => {
+                    self.unwatch();
+                    return;
+                }
             },
         };
         if self.watching.contains(&user) {

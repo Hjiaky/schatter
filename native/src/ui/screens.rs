@@ -66,9 +66,24 @@ impl Client {
         let shown = if awake { 1.0 } else { 0.0 };
         let screen = match self.stage.newest(user) {
             // The largest box of the picture's shape that the tile has room for.
-            Some((pixels, w, h)) => el()
-                .aspect_fit(w.max(1) as f32 / h.max(1) as f32)
-                .pixels_fit(&pixels, SurfaceFit::Fit),
+            Some((pixels, w, h)) => {
+                let u5 = user.to_owned();
+                el().aspect_fit(w.max(1) as f32 / h.max(1) as f32)
+                    .pixels_fit(&pixels, SurfaceFit::Fit)
+                    .on_layout_tx(move |s: &mut Client, rect: [f32; 4], tx| {
+                        s.trace(|| {
+                            format!(
+                                "tile {} {:.0},{:.0} {:.0}x{:.0} scale={}",
+                                super::cut_id(&u5),
+                                rect[0],
+                                rect[1],
+                                rect[2],
+                                rect[3],
+                                tx.scale()
+                            )
+                        });
+                    })
+            }
             None => small(t("voice.tile.waiting"), th.on_media).opacity(0.7),
         };
         let focused = self.stage_focus.as_deref() == Some(user);

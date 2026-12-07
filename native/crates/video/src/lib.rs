@@ -42,6 +42,7 @@ mod mft;
 mod nal;
 #[cfg(any(windows, test))]
 mod pixels;
+mod shown;
 #[cfg(target_os = "linux")]
 mod vaapi;
 #[cfg(target_os = "linux")]
@@ -51,6 +52,7 @@ pub use codec::{Decoder, Encoder};
 pub use encode::{Encode, encode_or_fall_back, encoder, hardware_encoder};
 pub use frame::{I420, fitted_size, threads_for, to_i420};
 pub use nal::is_keyframe;
+pub use shown::Yuv;
 
 /// The code that drives Media Foundation's encoder, run against a stand-in
 /// made of OpenH264, for the tests of a machine without Windows.
