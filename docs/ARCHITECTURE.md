@@ -1834,8 +1834,10 @@ versions the server does not (`native/README.md`). It runs on Linux
   (every element within its parent, laced frames within their block, a
   codec's own data 1 MiB) and of a WAV (every chunk but the sound within
   the file), the comments and pictures in a FLAC's metadata (each within
-  its block) and the frames of an ID3v2 tag (each within the tag) are
-  held to the file (`sounds::sizes_hold`), from where
+  its block), the frames of an ID3v2 tag (each within the tag) and the
+  comments of an Ogg stream (Vorbis, Opus, FLAC), and the pictures in
+  them, each within its packet, are held to the file
+  (`sounds::sizes_hold`), from where
   symphonia would begin to read it: it looks for the first mark of a
   format it knows within a file's first MiB, whatever stands before it.
   What does not hold is "not a sound". The 16 played last are kept decoded.
