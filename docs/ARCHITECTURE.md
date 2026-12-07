@@ -1194,7 +1194,7 @@ versions the server does not (`native/README.md`). It runs on Linux
      ▼              │        ▼              │      ▼
   audio: Mixer → sound card  "decode" → stage → window   fetch: pictures, files, uploads
          sound card → gate → Opus   "share": capture → H.264 (+ "share-sound")
-  desktop.rs: "notify", "notify-clicks", tray, "keys"
+  desktop.rs: "notify", "notify-clicks", tray, "keys"   (Windows: toasts, Rune's tray; desktop/windows.rs)
 
   play.rs    a game's panel: input in, newest picture out    (the window's thread)
      │ Input, sealed messages  ▲ shapes, events (sounds: to net.rs, played as the tones)
@@ -1544,6 +1544,22 @@ versions the server does not (`native/README.md`). It runs on Linux
   work in other programs (global-hotkey, on a thread of its own) ask the
   window for things through one channel; only the person and the local
   desktop write to it, never a server.
+  **On Windows** (`desktop/windows.rs`) the same thread shows toasts
+  (`Windows.UI.Notifications`) under an identity the program gives
+  itself at its start (`de.schatter.native`, an `AppUserModelID`, with a
+  name and the mark's picture under `HKCU\Software\Classes\AppUserModelId`,
+  which the installer's uninstaller takes away), so that a toast shows
+  "Schatter" and the mark as the desktop app's do; the last 32 are kept so
+  that their click is heard, and one sends the same ask as on Linux. The
+  words of a toast are a member's or a server's and are bounded
+  (`toast.rs`: 200 and 400 characters, no control characters) and written
+  into the toast's XML as text, every `&`, `<`, `>`, quote and apostrophe
+  as an entity and every character XML does not allow left out, so that
+  no message can add a picture, a button or a link to a toast; a test
+  hands Windows' own XML parser such texts and counts what it finds. The
+  tray is Rune's (`Shell_NotifyIcon` on a window of its own and a thread
+  of its own), with the menu of the desktop app (`desktop::menu`, the
+  same for both systems) and a click that shows or hides the window.
 - **One program for one place.** Whatever is kept is kept in one
   directory, and one program runs on it, as the desktop app is one
   (`requestSingleInstanceLock`): a second start shows the window of the
@@ -1562,8 +1578,8 @@ versions the server does not (`native/README.md`). It runs on Linux
   was minimised before): a click on the tray's icon shows it or puts it
   away, the menu's first entry and a second start show it, and the first
   time in a run a notification says that the program keeps running
-  there. Without a tray (no StatusNotifier host, Windows) closing ends
-  the program, as before.
+  there. Without a tray (no StatusNotifier host, or Windows' notification
+  area refused it) closing ends the program, as before.
 - **Asking to be looked at.** While the window is not in front, someone
   coming into one's call, a direct message and a poke mark it as asking
   for attention, and someone leaving or sharing a screen if that is
@@ -1573,8 +1589,15 @@ versions the server does not (`native/README.md`). It runs on Linux
   the mark goes when the window is in front again. On X11 the mark is
   `_NET_WM_STATE_DEMANDS_ATTENTION`, asked of the window manager for
   the windows of this process (16 at most), on one thread that does
-  what was asked last. Under Wayland and on Windows nothing is marked
-  (Known gaps 31).
+  what was asked last. Under Wayland the program asks the compositor
+  for the window's attention (xdg-activation, as Rune does when a shown
+  window is asked to take the focus: `AppHandle::focus`, which does not
+  bring a window forward there) and the compositor shows it as it likes
+  and takes it back when the window is in front; a window put away in the
+  tray is not asked about. On Windows the taskbar button is flashed with
+  `FlashWindowEx` (Rune's `WindowHandle::flash`, which the program has
+  from `on_ready`): twice, left lit until the window is in front, and
+  not while Windows holds notifications back (Known gaps 31).
 - **Zoom.** Ctrl with `+` (or `=`), `-` and `0` draw what is in the
   window larger, smaller or as it is, in the desktop app's steps: half a
   level, a level being a fifth more, from -3 to 4. It is Rune's zoom of
@@ -1756,7 +1779,8 @@ It holds to the rules of the core, with these ends of its own:
   why); `schatter-audio-names` now and then for the list of devices,
   one at a time (and `schatter-audio-tone` in place of the card under
   `SCHATTER_AUDIO=tone`, for tests); `notify`, `notify-clicks` and
-  `keys`, and the tray's (ksni); `attention`, one at a time and gone
+  `keys`, and the tray's (ksni; on Windows Rune's, and Windows' own for
+  toasts); `attention`, one at a time and gone
   once the window is marked; `rune-instance`, Rune's, which hears a
   second start; `schatter-roots`, the core's, once, for the system's
   certificates; `skins` once a picture out of a case is drawn, and
@@ -2724,17 +2748,36 @@ numbers:
     it, counts from the next start. How much of the store's files is
     read before the count of 1024 is taken is the library's to say, and
     reading them on Windows and macOS was built and tried by nobody.
-    The window asks to be looked at on X11 only: Rune marks a window
-    urgent under Wayland only from inside (`request_user_attention`,
-    which it does not hand to the program), and nothing calls
-    `FlashWindowEx` on Windows, so the five switches in the settings do
-    nothing there. That an event reaches the mark is tested in parts
-    (the rules, and the mark on a window of the test's own), not from a
-    poke to a blinking entry.
+    The window asks to be looked at on X11 by the window's own mark,
+    under Wayland by asking the compositor (`AppHandle::focus`, which
+    Rune answers with `request_user_attention`: never tried against a
+    compositor that shows it, and what it shows is the compositor's to
+    say), and on Windows by `FlashWindowEx`, which has not run on Windows.
+    The five switches in the settings reach all three the same way
+    (`attention::flash`). That an event reaches the mark is tested in
+    parts (the rules, which session is Wayland's, and the mark on a
+    window of the test's own on X11), not from a poke to a blinking
+    entry.
+    **Windows' desktop has not run on Windows.** Toasts, their identity in
+    the registry, their click, the tray (icon, menu, a click), closing to
+    the tray, the keys that mute and deafen while another program is in
+    front (global-hotkey needs the window's thread to take messages, which
+    was read in its code and not seen), the flashing taskbar button and
+    the second start are written from the documents of the systems and
+    of Rune and were built for Windows (`cargo clippy --target
+    x86_64-pc-windows-gnu`) and checked there by the CI job's tests for
+    what a runner can see (`desktop/windows.rs`, `tests/windows_shell.rs`:
+    what Windows' XML parser makes of hostile text, the identity written
+    and taken away, a toast handed to the notification service, the tray's
+    icon taking its changes, one instance per directory). What needs a
+    person is the list in `native/RELEASE.md` → Not tried. A toast's click
+    reaches the program only while it runs, as the desktop app's does: a
+    toast left in the action center after a quit opens nothing. The desktop
+    app has no link handler (`schatter:`), no start with the system and no
+    overlay on the taskbar button either, so the program has none.
     Closing to the tray was tried under X11 with openbox and a stand-in
     for what shows trays; whether a window hidden under Wayland comes
-    back as it went was not, and on Windows there is no tray at all, so
-    closing the window still ends the program there.
+    back as it went was not.
     The encoder on the graphics card (VA-API, `native/crates/video/src/vaapi.rs`)
     was never run on a graphics card by its author: the machine it was
     written on has none. It is written from libva's headers and from how

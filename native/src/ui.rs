@@ -2408,7 +2408,7 @@ impl Client {
         if crate::attention::should_blink(trigger, &self.prefs.attention, self.window_active, muted)
         {
             self.asking.set(true);
-            crate::attention::flash(true);
+            crate::attention::flash(&self.app, true);
             self.trace(|| format!("attention {}", trigger.name()));
         }
     }
@@ -3323,7 +3323,7 @@ impl Client {
         self.window_active = active;
         if active {
             if self.asking.replace(false) {
-                crate::attention::flash(false);
+                crate::attention::flash(&self.app, false);
                 self.trace(|| "attention off".into());
             }
             self.mark_read();

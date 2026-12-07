@@ -5,7 +5,9 @@
 //! closed goes to the tray and comes back from it.
 //!
 //! It needs a display with a window manager and a session bus of its
-//! own, so it is not run by `cargo test` alone: `./e2e.sh`.
+//! own, so it is not run by `cargo test` alone: `./e2e.sh`. Linux only; the
+//! same on Windows is `tests/windows_shell.rs`.
+#![cfg(target_os = "linux")]
 
 use std::io::BufRead;
 use std::path::Path;

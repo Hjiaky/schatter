@@ -16,6 +16,13 @@ pub const APP_ID: &str = "schatter-native";
 
 const MARK: &[u8] = include_bytes!("../../desktop/icons/app.png");
 
+/// The mark as the PNG file the desktop app has (a file for what wants
+/// one: the picture beside a Windows toast).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn png() -> &'static [u8] {
+    MARK
+}
+
 /// The mark as a picture of `side` pixels a side, for the window to show
 /// (the web client's `/favicon.svg` above its first question).
 pub fn mark(side: u32) -> Option<rune::Pixels> {

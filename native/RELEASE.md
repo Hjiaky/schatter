@@ -206,7 +206,13 @@ tried", and that list is what stands between this and 0.1.0.
   and can be muted. H.264 in both directions.
 - **The desktop.** A tray icon (show, mute, deafen, leave, quit) that the
   window can be closed into. Keys that mute and deafen while another
-  program is in front.
+  program is in front. On Windows, built but not run there (see "Not
+  tried"): toasts that show the program's name and mark and open the
+  channel when clicked, the same tray and close-to-tray, the same keys,
+  and the taskbar button flashing for the five events one chooses; under
+  Wayland the compositor is asked for attention instead. The desktop app
+  has no start with the system, no `schatter:` link handler and no
+  overlay on the taskbar button, and this program has none either.
 - **Coming back.** A lost connection is made again by itself, and the
   voice channel is joined again. A shared screen goes on in the call that
   follows without being chosen again.
@@ -251,7 +257,6 @@ The web client does these, and this program does not:
 - **The changelog** ("What's new").
 - **Zoom** of the whole window, and the **taskbar's flash** for a
   mention.
-- **On Windows: the tray and notifications.** Both are there on Linux.
 - **Updating itself**: see below.
 - **Bringing along** what a browser or the desktop app kept, other than
   the identity (which is exported there and imported here): servers,
@@ -436,6 +441,66 @@ On Linux, with the real system services and no person:
   Windows CI job. The Windows CI job is written to do the rest on a
   real Windows: start the program and read its window back, then install
   with the installer, start the installed program and uninstall.
+- **Windows' desktop** (toasts, tray, taskbar flash, keys). Written from
+  the systems' documents and Rune's code, built for Windows
+  (`cargo clippy --locked --target x86_64-pc-windows-gnu --workspace
+  --all-targets` is clean), unit-tested on Linux where the logic does not
+  need Windows (what a toast says and that markup stays text, the menu,
+  the tray's picture and words, when the taskbar is asked for) and tried
+  on the Windows CI job where a runner can see it (Windows' own XML
+  parser on hostile text, the identity in the registry, a toast handed to
+  the notification service, the tray taking its icon, one instance per
+  directory), which has not been started. **To try on a real Windows
+  (10 or 11), by a person:**
+  1. Start the installed program: Settings → System → Notifications lists
+     "Schatter" with the mark. Have someone write in a channel while the
+     window is behind another one: a toast appears with "Schatter" and the
+     mark above it, the title and the line; its sound is the system's.
+  2. Click it: the window comes in front (also when it was minimised, and
+     when it was closed to the tray) on the channel of the message. Click
+     one when the program was quit meanwhile: nothing opens (as with the
+     desktop app).
+  3. A message with `<b>x</b> & </text><image src=x/>` in it shows as
+     those characters, in the title (a member's name can be made so) and in
+     the line, with no picture; a message of thousands of characters shows
+     a bounded one.
+  4. Turn Focus Assist on: no toast pops up, and they wait in the action
+     center; turn it off.
+  5. Tray: an icon with the mark's four discs (grey out of a call, green in
+     one, red muted or deafened, a green dot with a mention waiting)
+     appears at once, also under "hidden icons"; the tooltip says
+     "Schatter: in voice" and so on in the language chosen; a click shows
+     the window and a second click puts it away; the right click opens
+     Show, Mute, Deafen, Leave voice, a line, Quit (Mute, Deafen and Leave
+     are grey out of a call), and each does what it says.
+  6. Settings → keep in the tray: closing the window leaves the icon and
+     the program, with a toast saying so the first time; Quit in the tray
+     ends it. With the setting off, closing ends it.
+  7. Restart Explorer (`taskkill /f /im explorer.exe`, then start it): the
+     tray icon comes back (Rune re-adds it on `TaskbarCreated`).
+  8. Settings → Messages → blink: in another program's window, have a
+     direct message, a poke and someone joining the call arrive: the
+     taskbar button flashes and stays orange until the window is in front;
+     with the matching switch off, it does not; with the window in front,
+     it does not; with Focus Assist on, it does not (Rune holds it back;
+     Electron would flash).
+  9. Settings → Voice: a key for mute and one for deafen (Ctrl+Alt+M and so
+     on): they work while a game or another program is in front, and
+     Settings says which key Windows refused (one another program holds).
+     If they do nothing at all, `global-hotkey` is not getting the
+     window's messages: say so.
+  10. Start the program a second time (the Start menu, or the exe): the
+      first window comes in front, also when it is in the tray, and the
+      second ends. A start on another `SCHATTER_NATIVE_DIR` runs beside.
+  11. Two monitors and a scale of 150%: the tray's picture is sharp, the
+      toast's mark too. A second user account has its own identity (it is
+      in `HKCU`).
+  12. Uninstall: the program's entry under Settings → Notifications is
+      gone, and `HKCU\Software\Classes\AppUserModelId\de.schatter.native`.
+  Under Wayland (Sway, KDE and GNOME, a window behind another): a direct
+  message makes the compositor mark the window (GNOME says the window is
+  ready; Sway colours its entry; KDE blinks it); put away in the tray, it
+  does not come back by itself.
 - **A plug pulled.** That a call goes on with the system's default device
   when its microphone or headphones are lost, and goes back to the chosen
   ones when they return, was tried with two of ALSA's `null` devices and
