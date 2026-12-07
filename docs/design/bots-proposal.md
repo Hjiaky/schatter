@@ -1,6 +1,7 @@
 # Design: bots (proposal)
 
-Status: **proposal, nothing built.** Written 2026-12-07 against commit `53fb4a3`. Every frame,
+Status: **proposal; a mock is on the specimen page** (`client/src/specimen/Bots.svelte`, with
+made-up data and no protocol). Nothing else is built. Written 2026-12-07 against commit `53fb4a3`. Every frame,
 name and number below is a sketch to be argued with, not a description of the code. What exists
 today: `core/` is written so that a bot can stand on it (`docs/ARCHITECTURE.md` → "The Rust
 core"), a message's `meta` can carry structured data its author signs (the game invitation is
@@ -203,3 +204,29 @@ Each with what this proposal would choose.
    like anyone, so it can be allowed later without new protocol.
 5. **A bot's own picture?** Allowed, inside the square, in grey.
 6. **Step 0 before any protocol?** Yes.
+
+## 11. Three bots, tried on the mock
+
+A bot that plays music, one that shows a film to a voice channel, and one that answers were
+drawn on the specimen page with the parts above. What each needed that §2 to §6 do not have:
+
+| | Needed | What it would be |
+|---|---|---|
+| Music, film | The bot in a voice channel, heard or seen | Nothing new for clients: a bot that may `speak` or `share` there is an occupant like any other, drawn as a square. Each listener sets its volume for themselves, as for a person. The work is in the bot (`core/` has no codec). |
+| Music, film | How far along | A block `{k: "progress", at, of, since?}`: with `since` the client counts on by its own clock and the bot sends no edit per second; without it the bar stands still (paused). Drawn in `--text-2`, not the accent. |
+| Music, film | A panel that stays in sight | One panel per bot and channel that the bot may keep at the top of the channel's writing ("kept here"), replaced by its edits. Who lets a bot keep one is open. |
+| Film | Moving to a place in the film | Not there. A press carries no number, so the mock has "Back 30 s" and "On 30 s". A block to drag would need a press with a value. |
+| Answers | An answer that arrives piece by piece | Signed edits, a few a second at most, on the bot's budget; "Stop" is a press. No new frame. |
+| Answers | What was read to make an answer | A line the bot states under its answer ("Read 38 messages of #plans, since Monday"). It is the bot's word: the server knows which channels a bot can see, not what it took. |
+| Answers | Where the answer is made | A note of whoever added the bot, shown on its card as theirs ("Olivia's note"). Nobody can check it. |
+
+Decided by the principles, not open: the film is a file of this server, played by the bot as a
+screen share. A player that fetches from another site in each viewer's client would be code and
+traffic from elsewhere (principles 5, and §8).
+
+Open, with what this proposal would choose:
+
+7. **Who may press for everyone** ("Pause for everyone", "Skip")? Whoever may speak in that
+   channel; the bot decides, and the panel names who pressed.
+8. **May an answering bot read a channel by default?** No: it reads the channels it is listed
+   in, and a conversation with it. Its card and the top of its conversation say which.

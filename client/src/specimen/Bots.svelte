@@ -51,6 +51,53 @@
     ['deploy', 'target build', 'Put a build on a target'],
     ['log', 'target', 'The last lines of a target'],
   ];
+
+  // Three bots tried on the same parts: one that plays music into a voice channel, one that
+  // shows a film there, one that answers. Made up like the rest.
+  const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+
+  let playing = $state(true);
+  let at = $state(102);
+  const LENGTH = 250;
+  $effect(() => {
+    if (!playing) return;
+    const tick = setInterval(() => (at = at + 1 >= LENGTH ? 0 : at + 1), 1000);
+    return () => clearInterval(tick);
+  });
+
+  let rolling = $state(false);
+  let filmAt = $state(760);
+  const FILM = 5460;
+  $effect(() => {
+    if (!rolling) return;
+    const tick = setInterval(() => (filmAt = Math.min(FILM, filmAt + 1)), 1000);
+    return () => clearInterval(tick);
+  });
+  // A picture for the film, drawn here so that the page needs nothing from anywhere.
+  const still =
+    'data:image/svg+xml,' +
+    encodeURIComponent(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 180"><rect width="320" height="180" fill="#2c3646"/>' +
+        '<circle cx="232" cy="62" r="22" fill="#e9b872"/><path d="M0 112 70 70l52 30 60-44 62 40 76-30v114H0z" fill="#1f2733"/>' +
+        '<path d="M0 150 80 118l70 26 62-20 108 30v26H0z" fill="#161c25"/></svg>',
+    );
+
+  const ANSWER =
+    'Three things were settled on Tuesday.\nThe meeting moves to the garden, at four. Gus brings the long table. ' +
+    'If it rains, it is the lounge instead and nobody needs telling twice.\nStill open: who has the key to the shed.';
+  const WORDS = ANSWER.split(/(?<= )/);
+  let said = $state(WORDS.length);
+  let stopped = $state(false);
+  const writing = $derived(said < WORDS.length && !stopped);
+  $effect(() => {
+    if (!writing) return;
+    const tick = setInterval(() => (said += 1), 70);
+    return () => clearInterval(tick);
+  });
+  function again() {
+    stopped = false;
+    said = 0;
+  }
 </script>
 
 {#snippet tile(name: string, size = 36)}
@@ -265,6 +312,212 @@
         </li>
       </ul>
       <div class="row"><button class="btn primary"><Icon name="plus" /> Add a bot</button></div>
+    </div>
+  </div>
+</section>
+
+<section data-testid="bots-kinds">
+  <h2>A bot that plays music</h2>
+  <p class="hint">
+    It sits in the voice channel like anyone who may speak there, as a square among the discs. What plays stands in one panel that the bot
+    keeps at the top of the channel's writing. How loud it is for you is yours to set, as for a person.
+  </p>
+  <div class="window solo">
+    <div class="bar"><Icon name="speaker" size={18} /> <span>Lounge</span></div>
+    <div class="stage">
+      <ul class="seats">
+        {#each [['a1', 'Olivia', false], ['b2', 'Gus', true], ['c3', 'Mei', false]] as [id, name, speaking] (id)}
+          <li class="seat"><Avatar id={String(id)} name={String(name)} size={48} speaking={!!speaking} /><span class="name">{name}</span></li>
+        {/each}
+        <li class="seat">
+          {@render tile('Tuner', 48)}
+          <span class="name"><span>Tuner</span> <Icon name="music" size={14} /></span>
+        </li>
+      </ul>
+    </div>
+
+    <div class="kept acts">
+      <div class="gutter">{@render tile('Tuner')}</div>
+      <div class="body">
+        <div class="meta"><span class="author by-bot">Tuner</span><span class="kind">bot</span><span class="kind">kept here</span></div>
+        <div class="text">Low Tide <span class="quiet">Marsh Lanterns</span></div>
+        <div class="progress" role="progressbar" aria-label="Low Tide" aria-valuemin="0" aria-valuemax={LENGTH} aria-valuenow={at}>
+          <span class="track"><span class="fill" style:width="{(at / LENGTH) * 100}%"></span></span>
+          <span class="time">{clock(at)} / {clock(LENGTH)}</span>
+        </div>
+        <p class="status">{@render dot(playing ? 'done' : 'idle')} {playing ? 'Playing in Lounge, asked for by Mei' : 'Paused by you'}</p>
+        <dl class="well">
+          <div><dt>Next</dt><dd>Paper Boats, asked for by Gus</dd></div>
+          <div><dt>Then</dt><dd>Nine Herons, asked for by Olivia</dd></div>
+          <div><dt>After that</dt><dd>4 more, 17 minutes</dd></div>
+        </dl>
+        <div class="presses">
+          <button class="press rides" aria-pressed="false" onclick={() => (playing = !playing)} data-testid="bot-pause">{playing ? 'Pause' : 'Play on'}</button>
+          <button class="press rides" aria-pressed="false">Skip</button>
+          <button class="press rides" aria-pressed="false">Show all 6</button>
+          <button class="press rides danger" aria-pressed="false">Stop and leave</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="msg ran">
+      <div class="gutter"><Avatar id="c3" name="Mei" size={18} /></div>
+      <div class="body">Mei ran <span class="mono">play</span> low tide <time>21:14</time></div>
+    </div>
+    <div class="msg ran">
+      <div class="gutter"><Avatar id="b2" name="Gus" size={18} /></div>
+      <div class="body">Gus ran <span class="mono">play</span> paper boats <time>21:15</time></div>
+    </div>
+    <div class="msg head">
+      <div class="gutter"><Avatar id="a1" name="Olivia" /></div>
+      <div class="body">
+        <div class="meta"><span class="author">Olivia</span><time>21:16</time></div>
+        <div class="text">A bit quieter for me, I am on the phone.</div>
+      </div>
+    </div>
+    <div class="own">
+      <label class="field">
+        <span class="label">Volume of Tuner, for you: 40 %</span>
+        <input id="bots-volume" type="range" min="0" max="200" value="40" />
+      </label>
+    </div>
+  </div>
+
+  <h2>A bot that shows a film</h2>
+  <p class="hint">
+    The picture is a screen share like any other: one stream through the server, so everyone is at the same second and nobody's device loads
+    anything from elsewhere. What plays is a file from this server's files. The buttons act for everyone, and the panel says who pressed.
+  </p>
+  <div class="window solo">
+    <div class="bar"><Icon name="speaker" size={18} /> <span>Cinema</span></div>
+    <figure class="tv">
+      <img src={still} alt="" />
+      {#if !rolling}<span class="held">Paused</span>{/if}
+      <figcaption>
+        {@render tile('Projector', 18)} <span class="truncate">Projector, The Long Table</span>
+        <span class="controls">
+          <Icon name="speaker" size={16} /><input id="bots-film-volume" class="vol" type="range" min="0" max="200" value="100" aria-label="Volume of Projector, for you" />
+          <span class="icon-btn"><Icon name="expand" size={16} /></span>
+        </span>
+      </figcaption>
+    </figure>
+
+    <div class="kept acts">
+      <div class="gutter">{@render tile('Projector')}</div>
+      <div class="body">
+        <div class="meta"><span class="author by-bot">Projector</span><span class="kind">bot</span><span class="kind">kept here</span></div>
+        <div class="text">The Long Table <span class="quiet">the-long-table.mp4, from Files / Films</span></div>
+        <div class="progress" role="progressbar" aria-label="The Long Table" aria-valuemin="0" aria-valuemax={FILM} aria-valuenow={filmAt}>
+          <span class="track"><span class="fill" style:width="{(filmAt / FILM) * 100}%"></span></span>
+          <span class="time">{clock(filmAt)} / {clock(FILM)}</span>
+        </div>
+        <p class="status">{@render dot(rolling ? 'done' : 'idle')} {rolling ? 'Playing for 3 people' : 'Paused by Mei at 12:40'}</p>
+        <div class="watching">
+          <Avatar id="a1" name="Olivia" size={18} /><Avatar id="b2" name="Gus" size={18} /><Avatar id="c3" name="Mei" size={18} />
+          <span class="hint">3 watching</span>
+        </div>
+        <div class="presses">
+          <button class="press rides" aria-pressed="false" onclick={() => (rolling = !rolling)} data-testid="bot-film">{rolling ? 'Pause for everyone' : 'Play for everyone'}</button>
+          <button class="press rides" aria-pressed="false" onclick={() => (filmAt = Math.max(0, filmAt - 30))}>Back 30 s</button>
+          <button class="press rides" aria-pressed="false" onclick={() => (filmAt = Math.min(FILM, filmAt + 30))}>On 30 s</button>
+          <button class="press rides" aria-pressed="false">Choose another file</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="msg head">
+      <div class="gutter"><Avatar id="c3" name="Mei" /></div>
+      <div class="body">
+        <div class="meta"><span class="author">Mei</span><time>20:52</time></div>
+        <div class="text">Back in two minutes, tea.</div>
+      </div>
+    </div>
+    <div class="write">
+      <div class="composer"><span class="placeholder">Message Cinema</span><span class="icon-btn"><Icon name="send" size={18} /></span></div>
+    </div>
+  </div>
+
+  <h2>A bot that answers</h2>
+  <p class="hint">
+    In a conversation of your own, and in a channel when someone names it. Under every answer it says what it read to make it. Press "Try
+    again" to watch an answer arrive.
+  </p>
+  <div class="two">
+    <div class="window solo">
+      <div class="bar">{@render tile('Wren', 18)} <span>Wren</span> <span class="hint">bot</span></div>
+      <div class="about">
+        <dl class="well wide">
+          <div><dt>Reads</dt><dd>#plans, #ops, and what you write here</dd></div>
+          <div><dt>Added by</dt><dd>Olivia, 30 November</dd></div>
+          <div><dt>Olivia's note</dt><dd>Answers are made on this machine</dd></div>
+        </dl>
+      </div>
+      <div class="msg head">
+        <div class="gutter"><Avatar id="a1" name="Olivia" /></div>
+        <div class="body">
+          <div class="meta"><span class="author">Olivia</span><time>14:20</time></div>
+          <div class="text">What did we decide about the garden meeting?</div>
+        </div>
+      </div>
+      <div class="msg head acts">
+        <div class="gutter">{@render tile('Wren')}</div>
+        <div class="body">
+          <div class="meta"><span class="author by-bot">Wren</span><span class="kind">bot</span><time>14:20</time></div>
+          <div class="text answer" data-testid="bot-answer">{WORDS.slice(0, said).join('')}{#if writing}<span class="caret inline"></span>{/if}</div>
+          {#if writing}
+            <p class="status">{@render dot('busy')} Writing</p>
+          {:else if stopped}
+            <p class="status">{@render dot('idle')} Stopped by you</p>
+          {:else}
+            <p class="status read"><Icon name="eye" size={14} /> Read 12 messages of #plans, from Tuesday</p>
+          {/if}
+          <div class="presses">
+            {#if writing}
+              <button class="press rides" aria-pressed="false" onclick={() => (stopped = true)}>Stop</button>
+            {:else}
+              <button class="press rides" aria-pressed="false" onclick={again} data-testid="bot-again">Try again</button>
+              <button class="press rides" aria-pressed="false">Shorter</button>
+              <button class="press rides" aria-pressed="false">Show the 12 messages</button>
+            {/if}
+          </div>
+        </div>
+      </div>
+      <div class="write">
+        <div class="composer"><span class="placeholder">Message Wren</span><span class="icon-btn"><Icon name="send" size={18} /></span></div>
+      </div>
+    </div>
+
+    <div class="window solo">
+      <div class="bar"><Icon name="hash" size={18} /> <span>plans</span></div>
+      <div class="msg head">
+        <div class="gutter"><Avatar id="b2" name="Gus" /></div>
+        <div class="body">
+          <div class="meta"><span class="author">Gus</span><time>14:31</time></div>
+          <div class="text"><span class="mention">@Wren</span> what is still open for Saturday?</div>
+        </div>
+      </div>
+      <div class="msg head acts">
+        <div class="gutter">{@render tile('Wren')}</div>
+        <div class="body">
+          <div class="quote"><Icon name="reply" size={14} /> <Avatar id="b2" name="Gus" size={18} /> <span class="truncate">Gus: what is still open for Saturday?</span></div>
+          <div class="meta"><span class="author by-bot">Wren</span><span class="kind">bot</span><time>14:31</time></div>
+          <div class="text answer">Two things.{'\n'}Who has the key to the shed: nobody answered Mei on Tuesday.{'\n'}Whether the long table fits through the gate.</div>
+          <p class="status read"><Icon name="eye" size={14} /> Read 38 messages of #plans, since Monday</p>
+          <div class="presses">
+            <button class="press rides" aria-pressed="false">Show the 38 messages</button>
+          </div>
+        </div>
+      </div>
+      <div class="msg head">
+        <div class="gutter"><Avatar id="c3" name="Mei" /></div>
+        <div class="body">
+          <div class="meta"><span class="author">Mei</span><time>14:33</time></div>
+          <div class="text">I have the key. The gate is 90 wide.</div>
+        </div>
+      </div>
+      <div class="write">
+        <div class="composer"><span class="placeholder">Message #plans</span><span class="icon-btn"><Icon name="send" size={18} /></span></div>
+      </div>
     </div>
   </div>
 </section>
@@ -757,7 +1010,214 @@
     min-width: 0;
   }
 
+
+  /* The three bots that were tried. */
+  .window.solo {
+    display: flex;
+    flex-direction: column;
+    padding-bottom: var(--s4);
+  }
+
+  .two {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: var(--s5);
+    align-items: start;
+  }
+
+  .stage {
+    margin: 0 var(--s5) var(--s2);
+    padding: var(--s4);
+    border-radius: var(--radius-l);
+    background: var(--surface-rail);
+  }
+
+  .seats {
+    display: flex;
+    justify-content: center;
+    gap: var(--s6);
+  }
+
+  .seat {
+    display: grid;
+    justify-items: center;
+    gap: var(--s1);
+  }
+
+  .seat .name {
+    display: flex;
+    align-items: center;
+    gap: var(--s1);
+    font-size: var(--fs-s);
+    color: var(--text-2);
+  }
+
+  /* A panel its bot keeps at the top of a channel: a tone apart, as wide as the writing. */
+  .kept {
+    position: relative;
+    display: flex;
+    column-gap: var(--s4);
+    margin: var(--s2) var(--s5) calc(var(--h-small) / 2 + var(--s2));
+    padding: var(--s3) var(--s4) 0;
+    border-radius: var(--radius);
+    background: var(--surface-side);
+  }
+
+  .kept .rides {
+    --ground: var(--surface-side);
+  }
+
+  .quiet {
+    margin-left: var(--s2);
+    font-size: var(--fs-s);
+    color: var(--text-3);
+  }
+
+  .progress {
+    display: flex;
+    align-items: center;
+    gap: var(--s3);
+    max-width: 420px;
+    margin: var(--s2) 0 var(--s1);
+  }
+
+  .track {
+    flex: 1;
+    height: 4px;
+    overflow: hidden;
+    border-radius: var(--radius-full);
+    background: var(--fill-hover);
+  }
+
+  /* How far along: not the accent, which would say that it is yours. */
+  .fill {
+    display: block;
+    height: 100%;
+    border-radius: var(--radius-full);
+    background: var(--text-2);
+  }
+
+  .time {
+    flex: none;
+    font-size: var(--fs-s);
+    font-variant-numeric: tabular-nums;
+    color: var(--text-3);
+  }
+
+  .own {
+    width: 280px;
+    max-width: 100%;
+    margin: var(--s3) var(--s5) 0 calc(var(--s5) + 36px + var(--s4));
+  }
+
+  .own input {
+    accent-color: var(--accent);
+  }
+
+  .tv {
+    position: relative;
+    display: grid;
+    place-items: center;
+    margin: 0 var(--s5) var(--s2);
+    overflow: hidden;
+    border-radius: var(--radius);
+    background: var(--media);
+  }
+
+  .tv img {
+    display: block;
+    width: 100%;
+    max-height: 300px;
+    object-fit: cover;
+  }
+
+  .held {
+    position: absolute;
+    padding: var(--s1) var(--s3);
+    border-radius: var(--radius-full);
+    background: var(--media-scrim);
+    color: var(--on-media);
+    font-size: var(--fs-s);
+  }
+
+  .tv figcaption {
+    position: absolute;
+    inset: auto 0 0 0;
+    display: flex;
+    align-items: center;
+    gap: var(--s2);
+    padding: var(--s5) var(--s3) var(--s1);
+    font-size: var(--fs-s);
+    color: var(--on-media);
+    background: linear-gradient(transparent, var(--media-scrim));
+  }
+
+  .tv .controls {
+    display: flex;
+    align-items: center;
+    gap: var(--s2);
+    margin-left: auto;
+  }
+
+  .tv .icon-btn {
+    color: var(--on-media);
+  }
+
+  .vol {
+    width: 88px;
+    accent-color: var(--on-media);
+  }
+
+  .watching {
+    display: flex;
+    align-items: center;
+    gap: var(--s1);
+    min-height: var(--h-chip);
+  }
+
+  .watching .hint {
+    margin-left: var(--s2);
+  }
+
+  .about {
+    padding: 0 var(--s5);
+  }
+
+  .answer {
+    white-space: pre-line;
+  }
+
+  .caret.inline {
+    display: inline-block;
+    margin-left: 2px;
+    vertical-align: text-bottom;
+  }
+
+  /* What it read to say this: the bot's own word, in the quietest writing. */
+  .status.read {
+    color: var(--text-3);
+  }
+
+  .mention {
+    padding: 0 var(--s1);
+    border-radius: var(--radius-xs);
+    background: var(--fill);
+    color: var(--text);
+  }
+
+  .quote {
+    display: flex;
+    align-items: center;
+    gap: var(--s2);
+    font-size: var(--fs-s);
+    color: var(--text-3);
+  }
+
   @media (max-width: 760px) {
+    .two {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
     .window {
       grid-template-columns: minmax(0, 1fr);
     }
