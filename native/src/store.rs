@@ -153,6 +153,8 @@ pub struct Prefs {
     pub emoji: Vec<String>,
     /// Closing the window keeps the program in the tray.
     pub tray: bool,
+    /// What makes the window ask to be looked at while it is not in front.
+    pub attention: Attention,
     /// How large the window draws what is in it, in half levels of the
     /// desktop app's zoom: 0 as it is, [`ZOOM_MIN`] to [`ZOOM_MAX`].
     pub zoom: i8,
@@ -175,6 +177,31 @@ pub fn zoom_step(now: i8, by: i8) -> i8 {
     match by {
         0 => 0,
         by => now.saturating_add(by.signum()).clamp(ZOOM_MIN, ZOOM_MAX),
+    }
+}
+
+/// The events on which the taskbar entry blinks, as the web client's
+/// settings have them (`client/src/lib/attention.ts`): someone coming into
+/// the call, a direct message and a poke; the rest only if asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Attention {
+    pub join: bool,
+    pub dm: bool,
+    pub poke: bool,
+    pub stream: bool,
+    pub leave: bool,
+}
+
+impl Default for Attention {
+    fn default() -> Self {
+        Self {
+            join: true,
+            dm: true,
+            poke: true,
+            stream: false,
+            leave: false,
+        }
     }
 }
 
@@ -221,6 +248,7 @@ impl Default for Prefs {
             members_open: true,
             emoji: Vec::new(),
             tray: true,
+            attention: Attention::default(),
             zoom: 0,
         }
     }
@@ -980,6 +1008,30 @@ mod tests {
             "not an identity"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn what_asks_for_attention_is_kept_and_starts_as_on_the_web() {
+        let older: Prefs = serde_json::from_str("{}").unwrap();
+        assert_eq!(older.attention, Attention::default());
+        assert!(older.attention.join && older.attention.dm && older.attention.poke);
+        assert!(!older.attention.stream && !older.attention.leave);
+        // A switch that is not kept is its default.
+        let some: Prefs =
+            serde_json::from_str("{\"attention\":{\"join\":false,\"leave\":true}}").unwrap();
+        assert_eq!(
+            some.attention,
+            Attention {
+                join: false,
+                dm: true,
+                poke: true,
+                stream: false,
+                leave: true
+            }
+        );
+        let text = serde_json::to_string(&some.clone().sane()).unwrap();
+        let back: Prefs = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.attention, some.attention);
     }
 
     #[test]

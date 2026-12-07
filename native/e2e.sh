@@ -21,6 +21,7 @@ xvfb-run -a -s "-screen 0 1600x1000x24" bash -c '
   openbox >/dev/null 2>&1 &
   sleep 1
   cargo test --bin schatter-native -- --ignored a_share_follows &&
+  cargo test --bin schatter-native -- --ignored a_window_behind &&
   dbus-run-session -- cargo test --test shell -- --ignored --nocapture &&
   cargo test --test e2e -- --ignored --nocapture &&
   cargo test --test look -- --ignored --nocapture

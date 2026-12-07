@@ -1422,6 +1422,17 @@ versions the server does not (`native/README.md`). It runs on Linux
   time in a run a notification says that the program keeps running
   there. Without a tray (no StatusNotifier host, Windows) closing ends
   the program, as before.
+- **Asking to be looked at.** While the window is not in front, someone
+  coming into one's call, a direct message and a poke mark it as asking
+  for attention, and someone leaving or sharing a screen if that is
+  switched on: the five switches of the web client's settings, with its
+  rules (`attention.rs`, as `client/src/lib/attention.ts`): never while
+  in front, never for a conversation set to notify about nothing, and
+  the mark goes when the window is in front again. On X11 the mark is
+  `_NET_WM_STATE_DEMANDS_ATTENTION`, asked of the window manager for
+  the windows of this process (16 at most), on one thread that does
+  what was asked last. Under Wayland and on Windows nothing is marked
+  (Known gaps 31).
 - **Zoom.** Ctrl with `+` (or `=`), `-` and `0` draw what is in the
   window larger, smaller or as it is, in the desktop app's steps: half a
   level, a level being a fifth more, from -3 to 4. It is Rune's zoom of
@@ -1555,7 +1566,8 @@ It holds to the rules of the core, with these ends of its own:
   why); `schatter-audio-names` now and then for the list of devices,
   one at a time (and `schatter-audio-tone` in place of the card under
   `SCHATTER_AUDIO=tone`, for tests); `notify`, `notify-clicks` and
-  `keys`, and the tray's (ksni); `rune-instance`, Rune's, which hears a
+  `keys`, and the tray's (ksni); `attention`, one at a time and gone
+  once the window is marked; `rune-instance`, Rune's, which hears a
   second start; `schatter-roots`, the core's, once, for the system's
   certificates; `updates` and `asks`, which hand the
   window what the connection and the desktop say; `game` while a game is
@@ -2468,6 +2480,13 @@ numbers:
     it, counts from the next start. How much of the store's files is
     read before the count of 1024 is taken is the library's to say, and
     reading them on Windows and macOS was built and tried by nobody.
+    The window asks to be looked at on X11 only: Rune marks a window
+    urgent under Wayland only from inside (`request_user_attention`,
+    which it does not hand to the program), and nothing calls
+    `FlashWindowEx` on Windows, so the five switches in the settings do
+    nothing there. That an event reaches the mark is tested in parts
+    (the rules, and the mark on a window of the test's own), not from a
+    poke to a blinking entry.
     Closing to the tray was tried under X11 with openbox and a stand-in
     for what shows trays; whether a window hidden under Wayland comes
     back as it went was not, and on Windows there is no tray at all, so

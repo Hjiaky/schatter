@@ -722,6 +722,8 @@ pub struct Client {
     desk: crate::desktop::Desk,
     /// Whether closing the window keeps the program in the tray.
     keep_in_tray: Arc<std::sync::atomic::AtomicBool>,
+    /// Whether the window asks to be looked at just now.
+    asking: std::cell::Cell<bool>,
     /// Whether it was said in this run that closing keeps the program in
     /// the tray.
     told_tray: bool,
@@ -914,6 +916,7 @@ impl Client {
             monitoring: false,
             desk,
             keep_in_tray,
+            asking: std::cell::Cell::new(false),
             told_tray: false,
             board_edit: false,
             board_pad: None,
@@ -1533,6 +1536,9 @@ impl Client {
             }
         }
         let mut notify: Option<(String, String, String)> = None;
+        // A direct message that came, and whether its conversation is set
+        // to notify about nothing.
+        let mut dm_came: Option<bool> = None;
         // A poke that came (who, their line), and what to say of one sent.
         let mut poked: Option<(String, String)> = None;
         let mut said: Option<String> = None;
@@ -1579,6 +1585,9 @@ impl Client {
                 }
                 if m.author != me && !s.blocked.contains(&m.author) {
                     let level = s.level(&m.channel);
+                    if dm {
+                        dm_came = Some(level == "none");
+                    }
                     let wanted = match level.as_str() {
                         "all" => true,
                         "mentions" => ping || dm,
@@ -1702,7 +1711,11 @@ impl Client {
                     *s.eph_unseen.entry(e.channel.clone()).or_default() += 1;
                 }
                 let dm = state.dms.iter().any(|d| d.channel == e.channel);
-                let wanted = match s.level(&e.channel).as_str() {
+                let level = s.level(&e.channel);
+                if dm && e.author != me {
+                    dm_came = Some(level == "none");
+                }
+                let wanted = match level.as_str() {
                     "all" => true,
                     "mentions" => dm,
                     _ => false,
@@ -1939,6 +1952,9 @@ impl Client {
                 }
             }
         }
+        if let Some(muted) = dm_came {
+            self.attend(crate::attention::Trigger::Dm, muted);
+        }
         if let Some((title, body, channel)) = notify
             && self.prefs.notifications
         {
@@ -2020,7 +2036,28 @@ impl Client {
         self.drop_gone_watches();
     }
 
+    /// The window asks to be looked at, if this event is one chosen for
+    /// it and the window is not in front; until it is in front again.
+    fn attend(&self, trigger: crate::attention::Trigger, muted: bool) {
+        if crate::attention::should_blink(trigger, &self.prefs.attention, self.window_active, muted)
+        {
+            self.asking.set(true);
+            crate::attention::flash(true);
+            self.trace(|| format!("attention {}", trigger.name()));
+        }
+    }
+
     fn cue(&self, cue: Cue) {
+        use crate::attention::Trigger;
+        self.attend(
+            match cue {
+                Cue::Join => Trigger::Join,
+                Cue::Leave => Trigger::Leave,
+                Cue::Stream => Trigger::Stream,
+                Cue::Poke => Trigger::Poke,
+            },
+            false,
+        );
         if self.prefs.sounds {
             let tone = match cue {
                 Cue::Join => crate::net::Tone::Join,
@@ -2792,6 +2829,10 @@ impl Client {
     pub fn fronted(&mut self, active: bool, _tx: &mut Tx) {
         self.window_active = active;
         if active {
+            if self.asking.replace(false) {
+                crate::attention::flash(false);
+                self.trace(|| "attention off".into());
+            }
             self.mark_read();
         } else {
             // A key held for talking is not seen going up from elsewhere.
