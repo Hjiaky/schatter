@@ -53,9 +53,12 @@ tried", and that list is what stands between this and 0.1.0.
   in the line to write in. Files arrive in pieces and are checked against
   the hashes their sender signed; they are written to disk only where they
   are saved. Notifications for them never carry their text.
-- **People.** The members list with roles and who is online, a card for
+- **People.** The members list with roles and who is online, guests
+  folded at its foot where the server tells them from members, a card for
   each, direct messages (and who may start one), blocking, a picture of
-  one's own. A poke from the card asks someone for their attention, with
+  one's own. A server is told that one does something (a key, a click),
+  twice a minute at most, so that others see for how long one has been
+  idle. A poke from the card asks someone for their attention, with
   a line of why; one that arrives knocks twice, stands at the top of the
   window until dismissed and, with the window in the background, is a
   notification (where the server has pokes; at most four shown per server,
@@ -64,9 +67,12 @@ tried", and that list is what stands between this and 0.1.0.
   (all, mentions, nothing), with or without the text. A click opens the
   channel. The window's title counts mentions.
 - **Moderation and administration.** Invites (made, listed, revoked),
-  roles, time-outs, kicks and bans with reasons, the audit log. Channels
-  made, renamed, reordered and deleted, with who may see and do what in
-  each (groups and their access). The server's name, icon and who may
+  roles (making someone a member in good standing, or a guest again,
+  among them), time-outs, kicks and bans with reasons, the audit log in
+  the web client's words, read on past entries one is not shown.
+  Channels made, renamed, reordered and deleted, with who may see and do
+  what in each (groups and their access, deleting others' messages among
+  it). The server's name, icon and who may
   invite.
 - **Voice.** Joining and leaving, mute, deafen, who is in which channel
   and who speaks. A volume per person. The microphone and speakers of
@@ -144,7 +150,43 @@ tried", and that list is what stands between this and 0.1.0.
 
 ## What it does not do yet
 
-Nothing the web client does is missing. Where they differ:
+The web client does these, and this program does not:
+
+- **Cases, the collection and skins**, and the picture behind a person's
+  card: none of it is shown, opened or set here.
+- **The inbox** (the bell) and notifications of reactions to one's
+  messages.
+- **Conversations of all servers in one view**, with its archive, and
+  the "New message" dialog: here a conversation is opened from a
+  person's card, on the server it is on.
+- **Writing in a voice channel** (the feature `voice_text`).
+- **The picture viewer with zoom**, and sound and video played in the
+  chat: a picture opens large and no larger, and a sound or a film is a
+  file to download.
+- **Who reacted**: a reaction shows the server's count and no names.
+- **A person's card from a message**: it opens from the list of members,
+  not from an author's name or picture and not from a mention.
+- **The length a server allows a message**: the line stops at 4000
+  characters whatever the server says, and does not count down. A line
+  that will vanish is not said to be one before it is sent, and nothing
+  is pasted from the clipboard but text.
+- **The changelog** ("What's new").
+- **Zoom** of the whole window, and the **taskbar's flash** for a
+  mention.
+- **On Windows: the tray and notifications.** Both are there on Linux.
+- **Updating itself**: see below.
+- **Bringing along** what a browser or the desktop app kept, other than
+  the identity (which is exported there and imported here): servers,
+  settings and one's own sounds are set up again.
+
+Smaller things, where what is there differs:
+
+- **Access lists**: where a channel has no list of its own, the dialog
+  says who may by default, not what the server's own default list says.
+- An entry of the audit log nobody signed says "not signed: only the
+  server says so", where the web says "not signed".
+
+And where they differ otherwise:
 
 - A channel is held 2000 messages at a time: scrolling back past that
   lets the newest go and pages them in again on the way down, where the
