@@ -1239,10 +1239,13 @@ fn check(
             sig,
             verified,
         } => *verified = verify::deleted(server_id, channel, id, by, *ts, sig),
-        Frame::Audit { entries, .. } => {
+        Frame::Audit { entries, next, .. } => {
             for e in entries.iter_mut().take(MAX_CHECKED) {
                 e.verified = verify::audit(server_id, e);
             }
+            // Entries are counted from one: no other place is one to go
+            // on from.
+            *next = next.filter(|n| *n > 0);
         }
         _ => {}
     }
