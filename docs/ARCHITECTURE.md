@@ -1362,17 +1362,47 @@ versions the server does not (`native/README.md`). It runs on Linux
   refused; after the first frame nothing is allocated or locked. It costs
   about 0.2 ms a frame of 20 ms on one core (release build); the echo
   canceller about 0.3 ms more.
-- **Screens.** Video is H.264 only, both ways, with OpenH264: the client
-  says so when it joins, and the server tells whoever shares in another
-  codec to change (`screen_codecs`). Up to six screens are watched at
+- **Screens.** Video is H.264 (OpenH264) and VP8 (the `vp8-encoder`
+  and `vp8-decoder` crates, Rust), both ways: the client offers both
+  when it joins, so a browser's screen comes in whichever it is sent in.
+  A share starts in H.264; when the server says that a viewer cannot
+  show it (`screen_codecs`), the client keeps what every such viewer of
+  the call can show, as the web client does (`codecKey`: VP8, or H.264
+  by the first four hex digits of its profile and its packetization
+  mode, here `42e0` and `1`), and goes on in the first of H.264 and VP8
+  in it. Unlike the web client it does not start the share again: the
+  share's thread makes a new encoder, which begins with a keyframe, on
+  the same slots, and every picture is written with its own codec's
+  payload type; its time runs on, so a browser takes the new codec as
+  the next picture. With nothing left that it sends, that viewer cannot
+  be helped, the others keep their picture, and the sharer is told once
+  a share. VP8 is encoded on the processor only (the cards' encoders
+  make H.264), under the same rules of size, pictures a second, bit
+  rate, keyframes and the processor's time as H.264
+  (`crates/video/src/vp8.rs`, `src/rate.rs`). Up to six screens are watched at
   once, and a seventh is refused with a word why; each has a decoder thread of its own, counted for as long as it
   runs and gone with its track, so that screens which come and go start
   no more of them (what was still queued for a track that ended is
-  dropped, not decoded); frames it cannot keep up
+  dropped, not decoded); the thread holds an H.264 decoder and, from a
+  screen's first VP8 frame, a VP8 one, and a screen that changes its
+  codec starts that codec's decoder afresh and asks for a whole picture.
+  Frames it cannot keep up
   with are dropped before it, and a frame that does not decode asks the
   sharer for a whole picture, once a second at most. Before OpenH264 sees
   a frame, its NAL units are checked and a stream that announces a picture
-  larger than 4096 × 4096 is refused. Colours are read the way the stream
+  larger than 4096 × 4096 is refused; before the VP8 decoder sees one,
+  its header is read and a keyframe larger than that is refused, as is a
+  frame above 4 MiB, and an interframe before a keyframe is not decoded.
+  The VP8 decoder is safe Rust but for SSE2 and NEON kernels of its loop
+  filter; it is run inside `catch_unwind` all the same, so that a fault of
+  its own is a frame that does not decode. A VP8 decoder cannot tell
+  that a frame before this one is missing, nor a frame cut in its last
+  partition from a whole one (the format gives that partition no
+  length), and would draw what follows on a picture that is not there.
+  So the thread is told with each frame whether one was lost before it,
+  by the packets' numbers or because the queue before the decoder was
+  full; the VP8 decoder then takes nothing but a keyframe, which is asked
+  for, as for every loss. Colours are read the way the stream
   says (a browser sends a screen in full range and BT.709; read otherwise,
   everything is darker). Each watched screen is one picture (`stage.rs`)
   that a decoder sets anew and Rune draws again by itself; the window is
@@ -3049,8 +3079,9 @@ numbers:
     a browser plays the films people attach most (H.264 in MP4,
     QuickTime, Matroska or WebM, with AAC, MP3 or Opus), not further: VP8,
     VP9, AV1 and HEVC pictures, and AC-3, E-AC-3, Vorbis, FLAC and PCM
-    sound in a film, have no decoder here (a film of those is a file to
-    download, or plays without its sound, and says so); nor do MP4 in
+    sound in a film, are not decoded in a film (a film of those is a file
+    to download, or plays without its sound, and says so; the VP8 decoder
+    of the screens is not wired to films); nor do MP4 in
     fragments, interlaced H.264, AAC of more than two channels and the
     SBR and PS of HE-AAC (its core is played). One file plays at a time,
     where the browser plays every one asked. A film's pictures are decoded
@@ -3062,6 +3093,25 @@ numbers:
     pictures stay together was measured against the clock of the mixer
     (and the wall where there is no sound), not seen and heard on a real
     sound card and screen.
+34. Screens in VP8 in the native client (`native/crates/video/src/vp8.rs`)
+    rest on two young crates, `vp8-encoder` and `vp8-decoder` 0.1.3, of
+    one maker: their output was checked here against libavcodec and
+    libvpx (the same pictures, to the byte) and in Chromium, the decoder
+    against random damage; the WebM test vectors were not run here. The
+    encoder is one thread without SIMD, about four times OpenH264's time
+    for a picture (39 ms for 1080p on the machine it was measured on), so
+    a share of 1080p that has to go in VP8 gives up pictures or size on
+    most processors; there is no VP8 on a graphics card. Once a viewer of
+    the call needed VP8, every share of that call is in VP8, as in the
+    web client, also after that viewer left. A VP8 screen carries no
+    colours of its own and the server's library does not pass on the RTP
+    extension that would (`color-space`), so a browser's screen in VP8,
+    which Chromium makes in full range and BT.709, is shown here as every
+    browser on the server shows it, as BT.601 in limited range: darker,
+    and a little off in hue. Built packages carry this program's licence
+    alone and no notices of the libraries in it; these two crates' BSD
+    part, like OpenH264's licence, asks for its notice beside a binary.
+    It was not tried against Firefox, nor on Windows.
 
 ## Encryption
 

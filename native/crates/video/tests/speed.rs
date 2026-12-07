@@ -7,7 +7,8 @@
 use std::time::{Duration, Instant};
 
 use schatter_video::{
-    Encoder, I420, Picture, bgra_to_i420, fit, hardware_encoder, threads_for, to_i420,
+    Decoder, Encode, Encoder, I420, Picture, Vp8Decoder, Vp8Encoder, bgra_to_i420, fit,
+    hardware_encoder, threads_for, to_i420,
 };
 
 /// A desktop of sorts: lines of "text" on a ground, a part of which moves
@@ -137,6 +138,70 @@ fn the_steps_of_a_share() {
                 }
             }
             Err(why) => println!("{width}x{height}: no encoder on a graphics card ({why})"),
+        }
+    }
+}
+
+/// The two encoders of the processor side by side, at the sizes a share
+/// is sent at most often, 30 pictures a second, from the pictures a share
+/// hands them (I420, the colours made): OpenH264 and VP8, how long a
+/// picture takes and what comes out, and how long a viewer takes to
+/// decode it (into the picture drawn). Ten seconds of each.
+#[test]
+#[ignore = "prints how long H.264 and VP8 take a picture"]
+fn h264_and_vp8_at_30() {
+    const N: u32 = 300;
+    for (width, height, mbit) in [(1280, 720, 3), (1920, 1080, 6)] {
+        let frames: Vec<I420> = (0..8)
+            .map(|n| {
+                let p = desktop(width, height, n);
+                I420 {
+                    width,
+                    height,
+                    data: bgra_to_i420(&p.bgra, width, height).unwrap(),
+                }
+            })
+            .collect();
+        let encoders: [Box<dyn Encode>; 2] = [
+            Box::new(Encoder::new(width, height, 30.0, mbit * 1_000_000).unwrap()),
+            Box::new(Vp8Encoder::new(width, height, 30.0, mbit * 1_000_000).unwrap()),
+        ];
+        for mut encoder in encoders {
+            let (mut bytes, mut skipped, mut slowest) = (0usize, 0u32, Duration::ZERO);
+            let mut stream = Vec::new();
+            let began = Instant::now();
+            for n in 0..N {
+                let one = Instant::now();
+                let frame = encoder
+                    .encode_i420(&frames[n as usize % 8], n == 0)
+                    .unwrap();
+                slowest = slowest.max(one.elapsed());
+                bytes += frame.len();
+                skipped += u32::from(frame.is_empty());
+                if !frame.is_empty() {
+                    stream.push(frame);
+                }
+            }
+            let each = ms(began.elapsed(), N);
+            let vp8 = encoder.name() == "VP8";
+            let (mut h264, mut vp8_decoder) = (Decoder::new().unwrap(), Vp8Decoder::new());
+            let began = Instant::now();
+            for frame in &stream {
+                let picture = if vp8 {
+                    vp8_decoder.decode(frame)
+                } else {
+                    h264.decode(frame)
+                };
+                std::hint::black_box(picture.unwrap().unwrap());
+            }
+            let decoded = ms(began.elapsed(), stream.len() as u32);
+            println!(
+                "{width}x{height} at 30, {mbit} Mbit/s: {} {each:.1} ms a picture (slowest {:.1} ms; {:.0} pictures a second on one thread), {:.2} Mbit/s out, {skipped} skipped; decoded in {decoded:.1} ms",
+                encoder.name(),
+                slowest.as_secs_f64() * 1000.0,
+                1000.0 / each,
+                bytes as f64 * 8.0 * 30.0 / f64::from(N) / 1_000_000.0,
+            );
         }
     }
 }

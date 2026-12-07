@@ -6,7 +6,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::{Encoder, I420, Picture, bgra_to_i420};
 
-/// Encodes pictures of one size into an H.264 stream.
+/// Encodes pictures of one size into an H.264 stream ([`crate::Vp8Encoder`]:
+/// into a VP8 one, to which what follows holds where it is not H.264's).
 ///
 /// What comes out is the same whoever makes it, since a call was agreed on
 /// it (`profile-level-id=42e01f`, `packetization-mode=1`) and a receiver

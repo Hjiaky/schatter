@@ -30,19 +30,19 @@ The words in the tables:
 
 ## Summary
 
-1143 lines in all: 1078 present, 31 partial, 1 absent, 2 in work, 31 that only a browser needs. A line is one thing a person can see or do, or one frame of the protocol; some things stand in two tables (a request and the button that sends it), so the numbers say how much, not exactly how many. (Before the cards, counted the same way as now: 1067 present, 35 partial, 8 absent. Before the channel permissions, the settings and the terms were closed, as counted then: 1054 present, 45 partial, 8 absent. Before films and the ten smaller items were merged: 1027 present, 44 partial, 30 in work. This morning: 1136 lines, 726 present, 156 partial, 68 absent, 152 in work.)
+1143 lines in all: 1080 present, 29 partial, 1 absent, 2 in work, 31 that only a browser needs. A line is one thing a person can see or do, or one frame of the protocol; some things stand in two tables (a request and the button that sends it), so the numbers say how much, not exactly how many. (Before VP8, counted the same way as now: 1078 present, 31 partial, 1 absent. Before the cards: 1067 present, 35 partial, 8 absent. Before the channel permissions, the settings and the terms were closed, as counted then: 1054 present, 45 partial, 8 absent. Before films and the ten smaller items were merged: 1027 present, 44 partial, 30 in work. This morning: 1136 lines, 726 present, 156 partial, 68 absent, 152 in work.)
 
 | | present | partial | absent | in work | n/a | lines |
 |---|---|---|---|---|---|---|
 | The Electron shell | 28 | 2 | 0 | 0 | 7 | 37 |
-| The app and the protocol | 263 | 11 | 1 | 1 | 16 | 292 |
+| The app and the protocol | 264 | 10 | 1 | 1 | 16 | 292 |
 | The chat | 187 | 2 | 0 | 0 | 0 | 189 |
-| Sidebar, voice, screens, soundboard | 190 | 2 | 0 | 1 | 4 | 197 |
+| Sidebar, voice, screens, soundboard | 191 | 1 | 0 | 1 | 4 | 197 |
 | People, files, games | 224 | 4 | 0 | 0 | 0 | 228 |
 | Settings and dialogs | 186 | 10 | 0 | 0 | 4 | 200 |
-| **In all** | **1078** | **31** | **1** | **2** | **31** | **1143** |
+| **In all** | **1080** | **29** | **1** | **2** | **31** | **1143** |
 
-How it was counted: the first word of the status cell of every table row (`in work (…)` counts as in work), by a script over the tables after the merge of the cards, the channel permissions and the settings. Not counted: the rows that only head a group of the app's table, and four rows with no one status (the spoiler row, the helpers of `util.ts`, and two that neither client has). A few rows were added where the web client had something the tables lacked; the counts include them.
+How it was counted: the first word of the status cell of every table row (`in work (…)` counts as in work), by a script over the tables after the merge of the cards, the channel permissions, the settings and VP8. Not counted: the rows that only head a group of the app's table, and four rows with no one status (the spoiler row, the helpers of `util.ts`, and two that neither client has). A few rows were added where the web client had something the tables lacked; the counts include them.
 
 Nothing was found that a merge lost: where two sessions had built the same
 feature, the one that is in the tree is whole and wired (taskbar attention
@@ -149,21 +149,17 @@ fifty lines and certain; the ones that are S and not built here are still
 open because they touch what other sessions are changing, or need a look
 at Rune.
 
-1. **Screens for a viewer that cannot show H.264.** The sharer is told
-   (`native.share.noH264`) and the share is not sent again in another
-   codec: there is no VP8 encoder, and the `codecs` feature is neither
-   asked for nor used. M.
-2. **A card's place.** Rune flips a card to the left of its person and
+1. **A card's place.** Rune flips a card to the left of its person and
    no further: where neither side has room the web puts it below or
    above. S.
-3. **Dialogs, small.** The voice error under the microphone test is a
+2. **Dialogs, small.** The voice error under the microphone test is a
    passing notice; the dialogs for the server's settings, groups and
    moderation do not scroll on a small window; the panel has no accessible
    name; a file that is no identity says "damaged", not "not an identity
    file"; an identity file that cannot be read ends the program with a
    window where the web client sets it aside and makes a new one; decimal
    commas are written by hand in two places. S each.
-4. **Errors and states, small.** A jump the server refuses does not return
+3. **Errors and states, small.** A jump the server refuses does not return
    to the present; an error for a reactions fetch is said as a notice; a
    later `server` frame naming another id is logged, not a reason to end
    the connection; the first name entered does not try again the servers
@@ -171,11 +167,11 @@ at Rune.
    and the window active for reading; a message also notifies while the
    window is in front if another channel is in view; Tab kept inside a
    dialog is not verified. S each.
-5. **The desktop.** A notification does not replace the one before with
+4. **The desktop.** A notification does not replace the one before with
    the same tag (every one is new); a share's sound on Windows, the
    Windows toasts, the tray and the updater were written and never run on
    a real Windows. S and M.
-6. **Looks.** A reaction chip is not dashed while who reacted is
+5. **Looks.** A reaction chip is not dashed while who reacted is
    unchecked; "Connecting to …" has no moving mark; the viewer does not
    give the focus back to the picture; the sound of a screen has − and +
    where the web has a slider; the banner of a server is a fixed height;
@@ -183,7 +179,7 @@ at Rune.
    link in the invite dialog cannot be selected; the reason of a
    moderation is cut at 200 characters, not at the server's limit (the
    core has no such limit). S each.
-7. **Films of other formats.** A film plays when its pictures are H.264;
+6. **Films of other formats.** A film plays when its pictures are H.264;
    VP8, VP9, AV1, HEVC and MP4 in fragments are a download, a film's
    sound in AC-3, Vorbis, FLAC or PCM is left out, a sound of the chat
    plays up to 16 MiB (the web up to 64), and one file plays at a time.
@@ -205,8 +201,11 @@ speaking, why a game ended and why an invitation was refused, both in the
 window's language, the pointer hidden on a full
 screen, a refused global key not kept, trying again when the network
 returns (`online.rs`), the version in About, read marks of voice chats,
-the mention list keeping the keys in the line, and copying over several
-messages (`ui/copy.rs`).
+the mention list keeping the keys in the line, copying over several
+messages (`ui/copy.rs`), and screens in VP8 for a viewer who cannot show
+H.264 (`crates/video/src/vp8.rs`, `screen_codecs` in `net.rs`; a screen a
+browser sends in VP8 is shown, where the server had it sent again in
+H.264 before).
 
 
 ## The Electron shell (`desktop/main.js`, `preload.js`, `update.js`)
@@ -421,7 +420,7 @@ Sizes: S = under about 50 lines and certain; M; L.
 | `eph_end` | srv:2600-2620 | net.rs:1748 | ui.rs:1741-1755 (`eph_reason` ui.rs:118) | present | | |
 | `voice_state` | srv:1403-1410 | core/state.rs:363 | ui.rs:1983-2008 | present | | |
 | `voice_answer`, `voice_offer` | srv:1411-1416 | core/voice.rs:903-907 | — | present | | |
-| `screen_codecs` | srv:1417-1419; voice:971, 1538 | core/wire.rs:1343 parsed, used nowhere | net.rs:2024: when no viewer shows H.264 the sharer is told (`native.share.noH264`, once) | partial | Native sends H.264 only; it does not switch to what the viewers accept (VP8), it only says so | M |
+| `screen_codecs` | srv:1417-1419; voice:971, 1538 | core/wire.rs:1343 | net.rs:2065, 4058 (`screen_codecs`), 4746 (`SENDS`, `Codecs`, `names`: the web client's `codecKey`) | present | what every viewer who had trouble can show is kept for the call; the share goes on in VP8 by changing its encoder, without asking the server for new slots (the web client starts its share again, since a browser picks the codec from the offer); nothing left, the sharer is told once a share (`native.share.noCodec`) | |
 | `voice_closed` | srv:1420 | core/voice.rs:908; net.rs:3825-3830 | voice panel | present | | |
 | `table` | srv:1655-1669 | core/session.rs:755; net.rs:1666 | game | present | | |
 | `table_data` | srv:1672-1692 | core/session.rs:772; net.rs:1654 | game | present | | |
@@ -1114,8 +1113,8 @@ Things the task asked about that do **not exist in the Electron client either** 
 | Quality from the settings (size, pictures a second, Mbit/s within the server's limit), applied to a running share | voice.svelte.ts:491-493, 703-712, 1389-1397, 1644-1676 | ui.rs:2790-2830, 1091-1103; net.rs:4056-4107 | present | settings page: other slice |  |
 | Text (sharp) or game (smooth) | voice.svelte.ts:521, 1649, 1672 | ui.rs:2793-2830; rate.rs | present |  |  |
 | Share for games held at two thirds of its size and 30 pictures when the connection is short, let go later | lib/floor.ts:13-99; voice.svelte.ts:1612-1628, 1663-1671 | rate.rs:7-9, 33-44, 65 | present |  |  |
-| Codec: H.264 when the graphics card encodes, else VP8 | voice.svelte.ts:1459-1478 | crates/video/src/vaapi.rs, mf.rs, encode.rs; net.rs:5058-5115 | present | H.264 on the card (VA-API, Media Foundation) else on the processor; never VP8, see `screen_codecs` below. The item "the cost of watching a screen" is another session's |  |
-| Share started again in a codec a viewer can show (`screen_codecs`) | voice.svelte.ts:986-1002, 1513-1566 | net.rs:2024-2035, 4643-4651 (`shows_h264`); core/src/wire.rs:1371 | partial | a viewer that cannot show H.264 only makes the sharer see the notice `native.share.noH264`; no second encoder (VP8) to send it again | M |
+| Codec: H.264 when the graphics card encodes, else VP8 | voice.svelte.ts:1459-1478 | crates/video/src/vaapi.rs, mf.rs, encode.rs, vp8.rs; net.rs:5255-5290 | present | H.264 first, on the card (VA-API, Media Foundation) or the processor; VP8 (on the processor) when a viewer needs it, see `screen_codecs` below. The item "the cost of watching a screen" is another session's |  |
+| Share started again in a codec a viewer can show (`screen_codecs`) | voice.svelte.ts:986-1002, 1513-1566 | net.rs:4058 (`screen_codecs`), 4083 (`begin_share`: the codec of a new share), 5260 (the share's thread changes its encoder); crates/video/src/vp8.rs (`Vp8Encoder`); core/src/wire.rs:1371 | present | not started again: the same slots, a new encoder from a keyframe (see `screen_codecs` above). VP8 is encoded on the processor only, about 17 ms a picture of 720p, 39 of 1080p here (`RELEASE.md`) | |
 | Sound of the screen: system/window sound in the browser, a virtual device on Linux, stereo at 128 kbit/s | voice.svelte.ts:72, 1399-1456, 1680-1689 | share_sound.rs; net.rs:4949-4951; crates/audio/src/loopback.rs, process_loopback.rs | present | Windows too (WASAPI process loopback, 10 2004 and later) |  |
 | "Shared without sound: this system cannot keep the call out of it." | voice.svelte.ts:1420-1428 | none | n/a | Electron on Windows only | |
 | "The screen could not be shared." | voice.svelte.ts:535-536 | net.rs:4306-4310, 4528-4533 (`voice.share.failed`) | present |  |  |

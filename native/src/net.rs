@@ -578,6 +578,8 @@ struct Sent {
     fps: u32,
     /// Whether the graphics card encoded them.
     hardware: bool,
+    /// Whether they were VP8, not H.264.
+    vp8: bool,
 }
 
 impl Sent {
@@ -1040,7 +1042,10 @@ struct Track {
     source: Source,
     kind: TrackKind,
     /// Frames to a decoder of its own, for a screen's picture.
-    decoder: Option<std::sync::mpsc::SyncSender<Arc<[u8]>>>,
+    decoder: Option<std::sync::mpsc::SyncSender<Coded>>,
+    /// Whether a frame of it was lost before its decoder since the last
+    /// one the decoder was given.
+    gap: bool,
     /// Cleared when the track's pictures are no longer wanted: its
     /// decoder may still be at work on frames that were on their way.
     live: Arc<AtomicBool>,
@@ -1065,6 +1070,8 @@ struct Share {
     paused: Arc<AtomicBool>,
     /// Whether the graphics card is to encode, where its thread reads that.
     gpu: Arc<AtomicBool>,
+    /// Whether it is sent in VP8, not H.264, where its thread reads that.
+    vp8: Arc<AtomicBool>,
     /// What it looks at, and how: what a share has to be made again for.
     options: ShareOptions,
     /// The screen's sound, while it is shared with it.
@@ -1145,6 +1152,10 @@ struct InCall {
     share: Option<Share>,
     /// What the way to the server was last thought to carry.
     estimate: Option<u64>,
+    /// The codecs this client sends (`SENDS`) that every viewer who could
+    /// not show its share so far can show: all of them while nobody has
+    /// had that trouble. Kept for the length of the call, as on the web.
+    accepts: Codecs,
     /// The sound card, held only while in a call: no microphone is open
     /// when nobody could hear it. (`None` only while it is being closed.)
     devices: Option<Devices>,
@@ -1158,8 +1169,8 @@ enum Side {
     /// An encoded frame of the microphone, and where in its time it lies
     /// (samples at 48 kHz).
     Voice(Vec<u8>, u64),
-    /// An encoded picture of this screen.
-    Picture(Vec<u8>),
+    /// An encoded picture of this screen, and what it is encoded in.
+    Picture(VideoCodec, Vec<u8>),
     /// An encoded frame of the screen's sound (20 ms, stereo).
     #[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
     ScreenSound(Vec<u8>),
@@ -1296,8 +1307,9 @@ struct Worker {
     board_volume: Arc<AtomicU32>,
     /// Whether the server passes on nothing of this person in the call.
     silenced: bool,
-    /// Whether the sharer was told that a viewer cannot show H.264.
-    no_h264_told: bool,
+    /// Whether the sharer was told, in this share, that a viewer can show
+    /// nothing it could be sent in.
+    no_codec_told: bool,
     /// The file of the chat that plays (on its own thread), how many
     /// requests for one are under way (at most [`FILES_UNDER_WAY`]), the
     /// number of the one that is wanted, and its id while it is not there
@@ -1462,7 +1474,7 @@ impl Worker {
             playing: None,
             board_volume: Arc::new(AtomicU32::new(1.0f32.to_bits())),
             silenced: false,
-            no_h264_told: false,
+            no_codec_told: false,
             share_options: ShareOptions::default(),
             playback: None,
             mic_db: Arc::new(AtomicU32::new((-100f32).to_bits())),
@@ -2125,20 +2137,15 @@ impl Worker {
                         self.eph_next(&server, id);
                         return;
                     }
-                    // A viewer's connection cannot show what is sent. Only
-                    // H.264 is encoded here: what the web client does about
-                    // it (sends the share again in what all can show) has
-                    // nothing to change to, so the sharer is told.
+                    // A viewer's connection cannot show what this share is
+                    // sent in: it goes on in what every such viewer can.
                     Frame::ScreenCodecs { accepts }
-                        if !self.no_h264_told
-                            && self
-                                .call
-                                .as_ref()
-                                .is_some_and(|c| c.server == server && c.share.is_some())
-                            && !shows_h264(accepts) =>
+                        if self
+                            .call
+                            .as_ref()
+                            .is_some_and(|c| c.server == server && c.share.is_some()) =>
                     {
-                        self.no_h264_told = true;
-                        self.tell(Update::Notice(crate::ui::i18n::t("native.share.noH264")));
+                        self.screen_codecs(accepts);
                     }
                     Frame::EphEnd { id, .. } => {
                         let k = (server.clone(), id.clone());
@@ -3744,9 +3751,11 @@ impl Worker {
         let generation = conn.generation;
         let (tx, key, at) = (self.joined_tx.clone(), server.clone(), channel.clone());
         let sending = self.send_to(&server, |handle| async move {
-            // Only what this client can show: the server tells whoever
-            // shares in another codec to send this one.
-            let joined = Call::join_with_video(&handle, &at, &[VideoCodec::H264]).await;
+            // What this client can show, H.264 and VP8: the server tells
+            // whoever shares in another codec to send one of these, and
+            // says to this client's share what each viewer can show.
+            let joined =
+                Call::join_with_video(&handle, &at, &[VideoCodec::H264, VideoCodec::Vp8]).await;
             let _ = tx.send((key, generation, at, joined)).await;
         });
         if sending {
@@ -3913,6 +3922,7 @@ impl Worker {
         armed.store(true, Ordering::Relaxed);
         self.mixer.set_silent(self.deafened);
         self.call = Some(InCall {
+            accepts: Codecs::ALL,
             server,
             call,
             channel,
@@ -4152,11 +4162,43 @@ impl Worker {
 
     /// Ends the call, if there is one, and tells the server. What is
     /// wanted (`want_voice`) is the caller's to decide.
+    /// The server says that someone watching this share cannot show what it
+    /// is sent in, and lists what they can (`screen_codecs`). As the web
+    /// client does it: what every such viewer so far can show is kept, and
+    /// the share goes on in the best of it that this client sends. Here the
+    /// share's encoder changes, from a whole picture, and nothing is asked
+    /// of the server: every picture says what it is in, and its time runs
+    /// on, so those who watch see no break but the new keyframe. Nothing
+    /// new, nothing is done; nothing left that this client sends, that
+    /// viewer cannot be helped, the others keep their picture, and the
+    /// sharer is told once a share.
+    fn screen_codecs(&mut self, accepts: &[String]) {
+        let Some(call) = &mut self.call else { return };
+        let Some(share) = &call.share else { return };
+        let now = call.accepts.and(Codecs::named(accepts));
+        if now == call.accepts {
+            return;
+        }
+        let Some(codec) = now.best() else {
+            if !self.no_codec_told {
+                self.no_codec_told = true;
+                self.tell(Update::Notice(crate::ui::i18n::t("native.share.noCodec")));
+            }
+            self.trace(|| "share codec none".into());
+            return;
+        };
+        call.accepts = now;
+        let vp8 = codec == VideoCodec::Vp8;
+        if share.vp8.swap(vp8, Ordering::Relaxed) != vp8 {
+            self.trace(|| format!("share codec {}", if vp8 { "VP8" } else { "H264" }));
+        }
+    }
+
     /// Starts sending the screen into the call, whose slots for it are
     /// there: with the share kept from the call before, if it still fits
     /// what is asked, or with a new one.
     fn begin_share(&mut self) {
-        self.no_h264_told = false;
+        self.no_codec_told = false;
         let Some(call) = &mut self.call else { return };
         let mbit = self
             .conns
@@ -4175,10 +4217,14 @@ impl Worker {
         // The core looks for room for all of it; until it has found some
         // the share sends what the estimate allows.
         call.call.want_bitrate(rate.wanted());
+        // In what every viewer of this call who had trouble so far can
+        // show: H.264 unless one of them cannot.
+        let codec = call.accepts.best().unwrap_or(VideoCodec::H264);
         let kept = self.parked.take().map(|(share, _)| share);
         call.share = Some(match kept.filter(|share| share.fits(&options)) {
             Some(mut share) => {
                 share.tune(&options, rate, ceiling);
+                share.vp8.store(codec == VideoCodec::Vp8, Ordering::Relaxed);
                 share.keyframe.store(true, Ordering::Relaxed);
                 share.paused.store(false, Ordering::Relaxed);
                 if self.trace {
@@ -4191,6 +4237,7 @@ impl Worker {
                 rate,
                 ceiling,
                 options,
+                codec,
                 self.stage.clone(),
                 self.store.clone(),
             ),
@@ -4345,6 +4392,7 @@ impl Worker {
                         decoder,
                         live,
                         asked_keyframe: None,
+                        gap: false,
                         budget: AudioBudget::new(Instant::now()),
                     },
                 );
@@ -4389,9 +4437,9 @@ impl Worker {
             }
             Some(VoiceEvent::Video {
                 track,
+                codec,
                 data,
                 contiguous,
-                ..
             }) => {
                 // A decoder that cannot keep up loses pictures here. What
                 // follows a lost picture builds on something that is not
@@ -4399,8 +4447,13 @@ impl Worker {
                 let lost = match call.tracks.get_mut(&track) {
                     Some(Track {
                         decoder: Some(decoder),
+                        gap,
                         ..
-                    }) => decoder.try_send(data).is_err() || !contiguous,
+                    }) => {
+                        let after_gap = *gap || !contiguous;
+                        *gap = decoder.try_send((codec, data, after_gap)).is_err();
+                        *gap || !contiguous
+                    }
                     // A screen that found no thread free when it came: the
                     // thread of one that ended may have been at its last
                     // picture still. It is asked again with a frame, which
@@ -4664,9 +4717,9 @@ impl Worker {
                 call.call
                     .send_voice_at(&frame, schatter_audio::FRAME as u32, at)
             }
-            Side::Picture(frame) => {
+            Side::Picture(codec, frame) => {
                 if call.share.is_some() {
-                    call.call.send_screen_video(VideoCodec::H264, &frame);
+                    call.call.send_screen_video(codec, &frame);
                     self.pictures_sent += 1;
                 }
             }
@@ -4710,7 +4763,7 @@ impl Worker {
                 let stats = sent.stats(share.fps, plan, short);
                 if self.trace {
                     println!(
-                        "TRACE share {}x{} pictures={} skipped={} kbit={} plan_kbit={} plan_fps={} held={} grab_us={} fit_us={} encode_us={} processor_short={}",
+                        "TRACE share {}x{} pictures={} skipped={} kbit={} plan_kbit={} plan_fps={} held={} grab_us={} fit_us={} encode_us={} processor_short={} codec={}",
                         sent.width,
                         sent.height,
                         sent.pictures,
@@ -4723,6 +4776,7 @@ impl Worker {
                         sent.fit_us / u64::from(sent.pictures + sent.skipped).max(1),
                         sent.encode_us / u64::from(sent.pictures + sent.skipped).max(1),
                         share.rate.processor_short(),
+                        if sent.vp8 { "VP8" } else { "H264" },
                     );
                 }
                 self.tell(Update::Share(Some(stats)));
@@ -4803,15 +4857,71 @@ impl Worker {
 
 /// What the person is told about a sound device of the call. The names
 /// are the system's, cut to what a notice holds.
-/// Whether a viewer's list of what they can show (`screen_codecs`: the
-/// codec's name, then its profile and packetization mode) has H.264,
-/// the one codec this program sends.
-fn shows_h264(accepts: &[String]) -> bool {
-    accepts.iter().any(|a| {
-        a.split(' ')
-            .next()
-            .is_some_and(|name| name.eq_ignore_ascii_case("h264"))
-    })
+/// What a share is sent in, the one it is sent in by choice first: H.264
+/// as every encoder here makes it (constrained baseline, packetization
+/// mode 1), then VP8, for a viewer who cannot show that.
+const SENDS: [VideoCodec; 2] = [VideoCodec::H264, VideoCodec::Vp8];
+
+/// Some of [`SENDS`], one bit each, in its order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Codecs(u8);
+
+impl Codecs {
+    const ALL: Codecs = Codecs((1 << SENDS.len()) - 1);
+
+    /// Those of [`SENDS`] a viewer's list (`screen_codecs`) names.
+    fn named(accepts: &[String]) -> Codecs {
+        let mut bits = 0;
+        for name in accepts {
+            if let Some(at) = SENDS.iter().position(|&codec| names(name, codec)) {
+                bits |= 1 << at;
+            }
+        }
+        Codecs(bits)
+    }
+
+    fn and(self, other: Codecs) -> Codecs {
+        Codecs(self.0 & other.0)
+    }
+
+    /// The one a share is sent in: the first of [`SENDS`] in it.
+    fn best(self) -> Option<VideoCodec> {
+        SENDS
+            .iter()
+            .enumerate()
+            .find(|(at, _)| self.0 & 1 << at != 0)
+            .map(|(_, &codec)| codec)
+    }
+}
+
+/// Whether `name`, as a server lists what a viewer can show (`VP8`, or
+/// `H264` with its profile-level-id and packetization mode), is `codec` as
+/// this client sends it. Told apart as the web client tells them apart
+/// (`codecKey`): H.264 by the first four hex digits of its profile (here
+/// `42e0`, constrained baseline) and the first digit of its mode (`1`); a
+/// field that is missing or not a number is the web client's default
+/// (`4200`, `0`).
+fn names(name: &str, codec: VideoCodec) -> bool {
+    let mut fields = name.split(' ');
+    let kind = fields.next().unwrap_or("");
+    match codec {
+        VideoCodec::Vp8 => kind.eq_ignore_ascii_case("vp8"),
+        VideoCodec::H264 => {
+            let profile = fields
+                .next()
+                .and_then(|id| id.get(..4))
+                .filter(|p| p.bytes().all(|b| b.is_ascii_hexdigit()))
+                .unwrap_or("4200");
+            let mode = fields
+                .next()
+                .and_then(|m| m.bytes().next())
+                .filter(u8::is_ascii_digit)
+                .unwrap_or(b'0');
+            kind.eq_ignore_ascii_case("h264")
+                && profile.eq_ignore_ascii_case("42e0")
+                && mode == b'1'
+        }
+    }
 }
 
 /// What a call that could not be joined is told as, in the web client's
@@ -4985,6 +5095,10 @@ impl Drop for Decoding {
     }
 }
 
+/// A frame of a screen on its way to its decoder: its codec, its bytes,
+/// and whether a frame before it was lost.
+type Coded = (VideoCodec, Arc<[u8]>, bool);
+
 /// A thread that turns the frames of one screen into pictures on the stage,
 /// or none while [`MAX_DECODERS`] of them run. `running` counts threads,
 /// not tracks: a server that ends a track and names another has not ended
@@ -4997,26 +5111,59 @@ fn decode_on_a_thread(
     live: Arc<AtomicBool>,
     trace: bool,
     running: &Arc<AtomicUsize>,
-) -> Option<std::sync::mpsc::SyncSender<Arc<[u8]>>> {
+) -> Option<std::sync::mpsc::SyncSender<Coded>> {
     let counted = Decoding::begin(running)?;
-    let (tx, rx) = std::sync::mpsc::sync_channel::<Arc<[u8]>>(8);
+    let (tx, rx) = std::sync::mpsc::sync_channel::<Coded>(8);
     std::thread::Builder::new()
         .name("decode".into())
         .spawn(move || {
             // Let go of when the thread ends, and if it never started.
             let _counted = counted;
             let Ok(mut decoder) = Decoder::new() else { return };
+            // A screen a browser sends in VP8: its decoder is made with
+            // its first frame. A share that changes its codec starts again
+            // from a whole picture, which is asked for.
+            let mut vp8: Option<schatter_video::Vp8Decoder> = None;
+            let mut last = None;
             let mut shown = 0u64;
             let mut traced = Instant::now();
             // Ends when the track does: its sender is dropped, and what
             // was still on its way is not decoded.
-            while let Ok(frame) = rx.recv() {
+            while let Ok((codec, frame, after_gap)) = rx.recv() {
                 // The frames that were waiting when the track ended are
                 // nobody's any more: none of them is decoded.
                 if !live.load(Ordering::Relaxed) {
                     return;
                 }
-                match decoder.decode(&frame) {
+                // A frame before this one never came: VP8 cannot tell (it
+                // would draw the next frames on a picture that is not
+                // there), so its decoder waits for the keyframe that was
+                // asked for. H.264's notices most such gaps by itself.
+                if after_gap
+                    && codec == VideoCodec::Vp8
+                    && let Some(vp8) = &mut vp8
+                {
+                    vp8.lost();
+                }
+                if last.replace(codec).is_some_and(|was| was != codec) {
+                    // What the decoder of that codec had before is no
+                    // ground for what comes now.
+                    match codec {
+                        VideoCodec::H264 => match Decoder::new() {
+                            Ok(fresh) => decoder = fresh,
+                            Err(_) => return,
+                        },
+                        VideoCodec::Vp8 => vp8 = None,
+                    }
+                    need_keyframe();
+                }
+                let decoded = match codec {
+                    VideoCodec::H264 => decoder.decode(&frame),
+                    VideoCodec::Vp8 => vp8
+                        .get_or_insert_with(schatter_video::Vp8Decoder::new)
+                        .decode(&frame),
+                };
+                match decoded {
                     Ok(Some(picture)) => {
                         let (w, h) = (picture.width, picture.height);
                         if stage.show(&user, picture, &live) {
@@ -5078,6 +5225,7 @@ fn share_on_a_thread(
     mut rate: Rate,
     ceiling: u32,
     options: ShareOptions,
+    codec: VideoCodec,
     stage: Stage,
     store: Arc<Store>,
 ) -> Share {
@@ -5090,6 +5238,7 @@ fn share_on_a_thread(
     let size = Arc::new(AtomicU64::new(pack_size(options.max)));
     let paused = Arc::new(AtomicBool::new(false));
     let gpu = Arc::new(AtomicBool::new(options.gpu));
+    let vp8 = Arc::new(AtomicBool::new(codec == VideoCodec::Vp8));
     #[allow(unused_mut)]
     let mut share = Share {
         stop: stop.clone(),
@@ -5101,6 +5250,7 @@ fn share_on_a_thread(
         size: size.clone(),
         paused: paused.clone(),
         gpu: gpu.clone(),
+        vp8: vp8.clone(),
         options: options.clone(),
         #[cfg(any(target_os = "linux", windows))]
         sound: None,
@@ -5233,22 +5383,29 @@ fn share_on_a_thread(
                 let card_wanted = gpu.load(Ordering::Relaxed);
                 card_gave_up &= card_asked || !card_wanted;
                 card_asked = card_wanted;
-                let card = card_wanted && !card_gave_up;
-                if encoder
-                    .as_ref()
-                    .is_none_or(|e| e.size() != size || e.hardware() != card)
-                {
+                // A viewer who cannot show H.264 has it sent in VP8, which
+                // the processor encodes: the card's encoders make H.264.
+                let in_vp8 = vp8.load(Ordering::Relaxed);
+                let card = card_wanted && !card_gave_up && !in_vp8;
+                if encoder.as_ref().is_none_or(|e| {
+                    e.size() != size || e.hardware() != card || (e.name() == "VP8") != in_vp8
+                }) {
                     // The screen changed its size, the share is held or
-                    // let go, or who encodes was chosen otherwise: a new
-                    // encoder, which starts with a whole picture. Without
-                    // a card that encodes it is the software one.
-                    let made = schatter_video::encoder(
-                        size.0,
-                        size.1,
-                        plan.fps as f32,
-                        plan.bitrate,
-                        card,
-                    );
+                    // let go, who encodes was chosen otherwise, or the
+                    // codec changed: a new encoder, which starts with a
+                    // whole picture. Without a card that encodes it is
+                    // the software one.
+                    let made = if in_vp8 {
+                        schatter_video::Vp8Encoder::new(
+                            size.0,
+                            size.1,
+                            plan.fps as f32,
+                            plan.bitrate,
+                        )
+                        .map(|e| Box::new(e) as Box<dyn Encode + Send>)
+                    } else {
+                        schatter_video::encoder(size.0, size.1, plan.fps as f32, plan.bitrate, card)
+                    };
                     let made = match made {
                         Ok(encoder) => encoder,
                         Err(why) => return fail(why),
@@ -5282,6 +5439,12 @@ fn share_on_a_thread(
                     );
                     card_gave_up |= on_card && !encoder.hardware();
                     sent.hardware = encoder.hardware();
+                    let codec = if encoder.name() == "VP8" {
+                        VideoCodec::Vp8
+                    } else {
+                        VideoCodec::H264
+                    };
+                    sent.vp8 = codec == VideoCodec::Vp8;
                     sent.encode_us += micros(began.elapsed());
                     match encoded {
                         Ok(frame) if !frame.is_empty() => {
@@ -5289,7 +5452,7 @@ fn share_on_a_thread(
                             sent.bytes += frame.len() as u64;
                             // A connection that cannot take them loses
                             // pictures here, not sound.
-                            let _ = side.try_send(Side::Picture(frame));
+                            let _ = side.try_send(Side::Picture(codec, frame));
                         }
                         Ok(_) => sent.skipped += 1,
                         Err(why) => return fail(why),
@@ -5654,10 +5817,23 @@ mod tests {
                 &running,
             )
         };
-        // What is not a picture, eight times: all a thread's queue holds.
-        let fill = |decoder: &std::sync::mpsc::SyncSender<Arc<[u8]>>| {
-            for _ in 0..8 {
-                let _ = decoder.try_send(Arc::from(&[0u8, 0, 0, 1, 0x65, 1, 2, 3][..]));
+        // What is not a picture, eight times: all a thread's queue holds,
+        // in either codec, changing from frame to frame.
+        let fill = |decoder: &std::sync::mpsc::SyncSender<Coded>| {
+            for n in 0..8 {
+                let _ = decoder.try_send(if n % 2 == 0 {
+                    (
+                        VideoCodec::H264,
+                        Arc::from(&[0u8, 0, 0, 1, 0x65, 1, 2, 3][..]),
+                        false,
+                    )
+                } else {
+                    (
+                        VideoCodec::Vp8,
+                        Arc::from(&[0x10u8, 0, 0, 0x9d, 1, 0x2a, 0xff, 0x3f][..]),
+                        n == 3,
+                    )
+                });
             }
         };
 
@@ -5681,7 +5857,7 @@ mod tests {
             live.store(false, Ordering::Relaxed);
         }
         for decoder in &held {
-            let _ = decoder.try_send(Arc::from(&[0u8][..]));
+            let _ = decoder.try_send((VideoCodec::H264, Arc::from(&[0u8][..]), false));
         }
         let deadline = Instant::now() + Duration::from_secs(20);
         while running.load(Ordering::Relaxed) > 0 {
@@ -6283,15 +6459,45 @@ mod fix_08 {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A viewer who cannot show H.264 is known by their list.
+    /// What a viewer can show is read from their list as the web client
+    /// reads it, and the share goes on in what all of them can show.
     #[test]
-    fn a_viewer_who_cannot_show_h264_is_known_by_what_they_accept() {
+    fn a_share_goes_on_in_what_every_viewer_can_show() {
         let list = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert!(shows_h264(&list(&["VP8 0 0", "H264 42e01f 1"])));
-        assert!(shows_h264(&list(&["h264 640c1f 1"])));
-        assert!(!shows_h264(&list(&["VP8 0 0"])));
-        assert!(!shows_h264(&list(&[])));
-        assert!(!shows_h264(&list(&["H2645 0 0", ""])));
+        let named = |a: &[&str]| Codecs::named(&list(a));
+        let (h264, vp8) = (Codecs(1), Codecs(2));
+        // As a server names them.
+        assert_eq!(named(&["VP8", "H264 42e01f 1"]), Codecs::ALL);
+        assert_eq!(named(&["h264 42E01F 1", "vp8"]), Codecs::ALL);
+        assert_eq!(named(&["VP8"]), vp8);
+        assert_eq!(named(&["H264 42e01f 1"]), h264);
+        // Constrained baseline in packetization mode 1, and nothing else.
+        assert_eq!(
+            named(&["H264 42001f 1", "H264 640c1f 1", "H264 42e01f 0"]),
+            Codecs(0)
+        );
+        assert_eq!(named(&["H264 42e0 1x"]), h264);
+        assert_eq!(named(&["H264 42e01f x1"]), Codecs(0));
+        assert_eq!(named(&["H264"]), Codecs(0));
+        assert_eq!(
+            named(&["H2645 42e01f 1", "VP80", "", " VP8", "VP9"]),
+            Codecs(0)
+        );
+        assert_eq!(
+            named(&["H264 \u{e9}\u{e9}\u{e9} 1", "H264 42e\u{e9} 1"]),
+            Codecs(0)
+        );
+        assert_eq!(named(&[]), Codecs(0));
+        // H.264 first, VP8 when that is all that is left.
+        assert_eq!(Codecs::ALL.best(), Some(VideoCodec::H264));
+        assert_eq!(vp8.best(), Some(VideoCodec::Vp8));
+        assert_eq!(Codecs(0).best(), None);
+        // A viewer without H.264: VP8 for all. Then one who takes only
+        // H.264 (a program of before): nothing left, and the share stays
+        // in VP8 for those who see it.
+        let have = Codecs::ALL.and(named(&["VP8"]));
+        assert_eq!(have.best(), Some(VideoCodec::Vp8));
+        assert_eq!(have.and(named(&["H264 42e01f 1"])).best(), None);
     }
 
     /// Which words a call that could not be joined is told in.
@@ -6693,6 +6899,121 @@ mod fix_08 {
         }
         shared(&mut updates, 400).await.expect("no share after it");
         cmds.send(Cmd::Share(false)).unwrap();
+    }
+
+    /// A share watched by someone who cannot show H.264 (here a client
+    /// of the core that takes VP8 alone): the server says so to the
+    /// sharer, the share goes on in VP8 without new slots, and what that
+    /// viewer is sent decodes into pictures of the screen.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs a screen: e2e.sh runs it"]
+    async fn a_share_goes_to_vp8_for_a_viewer_who_cannot_show_h264() {
+        use schatter_core::wire::ChannelKind;
+        let dir = scratch("share-vp8");
+        let (addr, claim) = server(&dir.join("server")).await;
+        let key = format!("http://{addr}");
+        // Pia owns the server and invites Mo, who is this program.
+        let pia_id = crate::store::Store::at(&dir.join("pia"))
+            .unwrap()
+            .identity("Pia")
+            .unwrap();
+        let mut options = Options::new(&key);
+        options.claim = claim;
+        let (mut pia, ready) = Session::connect(&pia_id, &options).await.unwrap();
+        let voice = ready
+            .channels
+            .iter()
+            .find(|c| c.kind == ChannelKind::Voice)
+            .unwrap()
+            .id
+            .clone();
+        pia.act(&Action::InviteCreate {
+            max_uses: None,
+            expires_in: None,
+        })
+        .await
+        .unwrap();
+        let code = loop {
+            match tokio::time::timeout(Duration::from_secs(10), pia.next()).await {
+                Ok(Some(Event::Frame(Frame::Invite { code }))) => break code,
+                Ok(Some(_)) => {}
+                other => panic!("no invite: {other:?}"),
+            }
+        };
+        let (cmds, mut updates) = thread(&dir.join("me"));
+        cmds.send(Cmd::Connect {
+            address: key.clone(),
+            invite: Some(code),
+            claim: None,
+        })
+        .unwrap();
+        online(&mut updates, Duration::from_secs(20)).await;
+        cmds.send(Cmd::JoinVoice {
+            server: key.clone(),
+            channel: voice.clone(),
+        })
+        .unwrap();
+        assert!(connected(&mut updates, &key).await, "no call");
+        // What the window is told is not looked at further.
+        let drain = tokio::spawn(async move { while updates.recv().await.is_some() {} });
+        cmds.send(Cmd::ShareOptions(ShareOptions {
+            max: (640, 640),
+            fps: 15,
+            ..ShareOptions::default()
+        }))
+        .unwrap();
+        cmds.send(Cmd::Share(true)).unwrap();
+
+        let mut call = Call::join_with_video(&pia.handle(), &voice, &[VideoCodec::Vp8])
+            .await
+            .unwrap();
+        let mut decoder = schatter_video::Vp8Decoder::new();
+        let (mut watching, mut pictures, mut other) = (false, 0u32, 0u32);
+        let mut size = (0, 0);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        while pictures < 20 {
+            tokio::select! {
+                _ = tokio::time::sleep_until(deadline) => panic!(
+                    "{pictures} pictures in VP8, {other} frames in another codec; watching: {watching}"
+                ),
+                event = pia.next() => match event {
+                    Some(Event::Frame(frame)) => {
+                        if call.signal(&frame) {
+                            continue;
+                        }
+                        if let Frame::VoiceState { state } = &frame
+                            && state.screen
+                            && state.user != pia_id.id()
+                            && !watching
+                        {
+                            watching = true;
+                            call.watch(&state.user, true).await.unwrap();
+                        }
+                    }
+                    Some(_) => {}
+                    None => panic!("Pia's session ended"),
+                },
+                event = call.next() => match event {
+                    Some(VoiceEvent::Video { codec: VideoCodec::Vp8, data, .. }) => {
+                        if let Ok(Some(picture)) = decoder.decode(&data) {
+                            size = (picture.width, picture.height);
+                            pictures += 1;
+                        }
+                    }
+                    Some(VoiceEvent::Video { .. }) => other += 1,
+                    Some(VoiceEvent::Closed(why)) => panic!("Pia's call ended: {why}"),
+                    Some(_) => {}
+                    None => panic!("Pia's call ended"),
+                },
+            }
+        }
+        assert_eq!(other, 0, "frames this viewer cannot show were sent");
+        assert!(size.0 > 0 && size.0 <= 640 && size.1 <= 640, "{size:?}");
+        cmds.send(Cmd::Share(false)).unwrap();
+        drop(cmds);
+        drain.abort();
+        call.leave().await;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A share under Wayland, through the desktop's portal and its
