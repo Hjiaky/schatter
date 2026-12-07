@@ -4755,7 +4755,6 @@ dependencies = [
 [[package]]
 name = "rune"
 version = "0.0.1"
-source = "git+https://github.com/anomalyco/rune?rev=2f15e4a906489e6d6c84498fd1c01d819132466e#2f15e4a906489e6d6c84498fd1c01d819132466e"
 dependencies = [
  "accesskit",
  "accesskit_macos",
@@ -4900,7 +4899,6 @@ dependencies = [
 [[package]]
 name = "rune-image"
 version = "0.0.1"
-source = "git+https://github.com/anomalyco/rune?rev=2f15e4a906489e6d6c84498fd1c01d819132466e#2f15e4a906489e6d6c84498fd1c01d819132466e"
 dependencies = [
  "blake3",
  "image",
