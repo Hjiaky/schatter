@@ -47,7 +47,7 @@ elsewhere):
 |---|---|
 | `identity.json` | the key; the file the web client exports and imports, so the same person can be used from both (Settings → Profile exports and imports it too) |
 | `server.json` | the servers in the rail, in their order, each with the key it had on the first visit |
-| `settings.json` | the settings: theme, accent, language, sounds, notifications, devices, keys, screen sharing, volumes |
+| `settings.json` | the settings: theme, accent (`hue` 0 to 360, `chroma` 0 to 0.3), language, sounds, notifications (also for reactions: `notify_reactions`), what makes the window's title blink in the background (`attention`: `join`, `dm`, `poke`, `stream`, `leave`), less motion (`less_motion`), devices, keys, screen sharing, volumes |
 | `voice.json` | the voice gate: when the microphone is sent (`voice`, only while a voice is heard, the default; or `always`), its sensitivity (0 to 10, default 6), whether noise is taken out (`clean`), whether a quiet voice is raised (`level`), how long it stays open after the voice (`hold`, in ms: 100 to 1500 in steps of 50, default 300) |
 | `sounds.json`, `sounds/` | one's own sounds of the soundboard |
 | `avatar` | one's picture, as it is sent to servers |
@@ -76,10 +76,12 @@ only; the libraries above are the desktop's.
 | Enter | send what is written |
 | Shift+Enter | a new line |
 | Up (in an empty line) | edit one's last message |
-| Escape | close what is open; stop replying or editing |
+| Escape | close what is open (an explanation, a menu, a dialog, the soundboard); stop replying or editing |
+| Tab, Shift+Tab | the next and the previous thing that can be pressed or written in: channels, servers, members, reactions and the rest are among them |
+| Return or Space | press what has the keys; Return in a dialog's field does what its main button does |
+| ↑ ↓ Home End | move in a menu, in a select's list, between the pages of the settings (← → there too); on a slider, ← → move it |
 | Ctrl+J | join the voice channel, or leave it |
 | Ctrl+Shift+J | go to the next voice channel |
-| Tab | next field of the form |
 | Ctrl+M / Ctrl+D | mute / deafen |
 | Ctrl+G | send the microphone always, or only when I speak |
 | Ctrl+E | write an ephemeral message (to whoever is here now, kept by nobody), or stop |
@@ -95,8 +97,10 @@ only; the libraries above are the desktop's.
 | Ctrl+Q | quit |
 
 Push to talk takes a key of one's choice, and mute and deafen can have keys
-that work while another program is in front (Settings → Voice). Everything
-is also a button.
+that work while another program is in front (Settings → Voice): a letter,
+a digit or the space bar with Ctrl, Alt or Super, or F1 to F24; they act
+only while in a call, as the desktop app's do. Everything is also a
+button.
 
 **Games** are behind the Games button in the channel's header, here as in
 the web client: a row for each game (pool for two, and Schrottdrift, a

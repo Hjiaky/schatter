@@ -19,8 +19,13 @@ tried", and that list is what stands between this and 0.1.0.
 
 ## What it does
 
-- **The web client's design.** Its eight themes and an accent of one's
-  own, its spacing, type and icons. The server rail, the column of
+- **The web client's design.** Its nine themes, in the colours of its
+  style sheet (a test reads `themes.css` and holds every one to it), three
+  of this program's own, and an accent of one's own: eight quick picks,
+  any hue and a strength up to 0.3, worn as the web client wears it (the
+  theme keeps how light it is unless a strong colour cannot be shown
+  there; then it moves as far as writing stays readable). Its spacing,
+  type and icons. The server rail, the column of
   channels with voice at its foot, the chat, the members. Tone instead of
   lines, and controls that show on hover. The words are the web client's,
   read from `client/src/locales` when it is built. German or English
@@ -111,6 +116,30 @@ tried", and that list is what stands between this and 0.1.0.
   once, one large or beside each other in one or two rows. One of them, or
   all, fills the screen (its button, or a double click; Escape goes back). Each shows who watches. A screen's sound has a volume
   and can be muted. H.264 in both directions.
+- **Settings.** The web client's pages, control for control: the name
+  (what a server would refuse is said before it is sent), the picture,
+  the identity; the microphone, its gate, the test, the tones, keys that
+  work in other programs (a key that cannot be used is said to be so);
+  screen sharing, with what a share sends right now; notifications, also
+  for reactions to one's own messages, and what makes the window ask to
+  be looked at while it is in the background (someone joining or leaving
+  the call, a direct message, a poke, a share starting: its title
+  blinks, as a browser tab's); the language, themes and accent, faces,
+  less motion (faces stand still, nothing travels, liquid metal rests);
+  the version, where the source is, and the patch notes. A server's
+  settings, its audit log (every entry in a sentence, what is not
+  understood said to be that), invites (a link is made when asked for,
+  not by opening the dialog), groups and access lists (all eight, for
+  voice channels too) as on the web.
+- **The keyboard.** Tab reaches what the pointer does: channels,
+  servers, members, reactions, emoji, sounds, themes. Return and Space
+  press what has the keys; Return in a dialog's field does what its main
+  button does. The arrow keys, Home and End move in menus, in a select's
+  list and between the pages of the settings; a menu opened with the keys
+  has them. Escape closes what is open, innermost first: an explanation,
+  a menu, a dialog, the soundboard. A question (delete, leave) has its
+  answer under the keys when it is asked. The ring around what has the
+  keys is the web client's, two pixels of the accent.
 - **The desktop.** A tray icon (show, mute, deafen, leave, quit) that the
   window can be closed into. Keys that mute and deafen while another
   program is in front.
@@ -149,6 +178,19 @@ Nothing the web client does is missing. Where they differ:
 - A channel is held 2000 messages at a time: scrolling back past that
   lets the newest go and pages them in again on the way down, where the
   web client keeps all it loaded. Both reach the first message.
+- Settings: the picture behind one's card and the cases (the server's
+  switch, giving cases) are not here; the taskbar icon does not blink,
+  the window's title does (Rune cannot ask a desktop for attention);
+  the gate's level is one of eleven and its hint says what to look for,
+  where the web says what the gate hears (LOOK.md); the patch notes are
+  shown as plain text and count by the desktop app's versions; the
+  graphics card is not asked to encode. A group's colour is one of eight,
+  a server's sound slots are stepped, not typed. The audit log pages by
+  its oldest entry.
+- Keys: nothing zooms the window, and a picture opened large has no keys
+  of its own (next, previous, zoom). Closing a menu with Escape does not
+  hand the keys back to what opened it. The web client has no shortcuts
+  of its own; the ones here (README) are this program's.
 - Neither updates itself. As the desktop app does, it says when a server
   it is on hands out a newer release of it (servers list the native
   client's packages beside the desktop app's), and the link opens in the
@@ -183,7 +225,9 @@ On Linux, with the real system services and no person:
   echo and gain switches, mute from a key while another program is in
   front, screens watched (with their sound's volume) and shared, the
   server going away, and a second start. `look.rs` goes through the
-  window: formatting, replies, reactions, settings, a second server, an
+  window: formatting, replies, reactions, the settings (their pages with
+  the arrow keys, a switch with Space, an accent picked with Return and
+  moved with the arrows, all kept in `settings.json`), a second server, an
   update offered, the file browser and the soundboard. The tray is
   registered with a stand-in StatusNotifierWatcher on D-Bus, its menu read
   and clicked. A notification is clicked through a stand-in daemon.

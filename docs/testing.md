@@ -591,6 +591,19 @@ desktop:
 
 - [ ] **It starts.** `cargo run --release` in `native/`: the form appears; name, address and invite
   can be typed, pasted and corrected; Connect goes to the server, a wrong address says why.
+- [ ] **Keys alone.** Without the mouse: Tab from the line to write in reaches the channels,
+  the servers, the members and the buttons, each ringed in the accent while it has the keys;
+  Return or Space presses it. A member's card opened so has the keys, ↑ ↓ move in it, Escape
+  closes it. In the settings ↑ ↓ Home End change the page; on Appearance the themes and quick
+  picks are reached and chosen, the two sliders move with ← →. Deleting a channel asks, and
+  Return answers yes, Escape no. With an input method and a keyboard other than a US one,
+  the key chosen for push to talk is the one that then works.
+- [ ] **Attention.** With the window behind another: B joins the voice channel, writes a
+  direct message, pokes. The title in the taskbar turns to "● New activity" every other
+  second and stops once the window is in front. With "Also notify me when someone reacts"
+  on, B's reaction to a message of A's is a notification; a click opens the channel.
+- [ ] **Less motion.** Settings → Appearance, "Show less motion": faces stop talking, a
+  dialog appears without travelling, liquid metal stands still. Off again: they move.
 - [ ] **Sound.** With B in the browser in the same voice channel: each hears the other without
   echo, crackling or a delay that grows. Mute: B hears nothing and sees it. Deafen: nothing is
   heard. Ten minutes: the delay is what it was at the start.

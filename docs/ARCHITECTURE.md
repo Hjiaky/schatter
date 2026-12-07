@@ -1380,6 +1380,21 @@ versions the server does not (`native/README.md`). It runs on Linux
   work in other programs (global-hotkey, on a thread of its own) ask the
   window for things through one channel; only the person and the local
   desktop write to it, never a server.
+- **Asking to be looked at** (`ui/attention.rs`, the web client's
+  `attention.ts`). Someone joining or leaving the call, a share starting,
+  a direct message or a poke, each if switched on, make the window's title
+  alternate with "New activity" once a second while the window is not in
+  front; coming to the front ends it. However many such events a server
+  sends, this is one flag and one title a second. A reaction to one's own
+  message is a notification where that was asked for: its emoji and the
+  names in it are cut, the text is that of the message as this client
+  holds it, and it waits in the same queue of four.
+- **The settings a file brings** are held to their ranges whatever it
+  says (`store::Prefs::sane`); a switch for attention that is not a
+  switch is its default, and an accent is a hue on the circle and a
+  strength from 0 to 0.3, worn by the rule of the web client's `theme.js`
+  (`theme::own_accent`: a search of at most 240 steps, whatever the
+  numbers).
 - **The screen is the person's.** Slots for a screen share that the server
   offers without having been asked are handed back, and nothing is
   captured. One share runs at a time, and one the server ends is started

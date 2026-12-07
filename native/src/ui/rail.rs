@@ -6,7 +6,7 @@ use rune::{Cursor, Cx, El, ScrollSpec, SurfaceFit, col, el, text};
 use super::dialogs::AddServer;
 use super::i18n::t;
 use super::icons::icon_hover;
-use super::parts::{self, initials};
+use super::parts::{self, Reach, initials};
 use super::theme::*;
 use super::{Client, Dialog, Menu, MenuKind};
 use crate::fetch::Wanted;
@@ -75,6 +75,7 @@ impl Client {
             });
             let mut server = el()
                 .key(format!("server-{key}"))
+                .reachable()
                 .cursor(Cursor::Pointer)
                 .help(name)
                 .child(tile);

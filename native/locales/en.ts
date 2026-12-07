@@ -45,4 +45,8 @@ export default {
   'native.game.noteHere': 'You are at this table.',
   'native.game.noGame': 'No game to join in this channel.',
   'native.audit.serverWord': 'not signed: only the server says so',
+  'native.messages.blinkHint':
+    'Only while this window is in the background; it stops when you return to it. The window\'s title blinks, where the taskbar shows it.',
+  'native.about.changesHint':
+    'The patch notes of Schatter, newest first. Their numbers are the desktop app\'s; this program counts for itself.',
 };

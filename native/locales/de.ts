@@ -44,4 +44,8 @@ export default {
   'native.game.noteHere': 'Du sitzt an diesem Tisch.',
   'native.game.noGame': 'In diesem Kanal gibt es kein Spiel zum Mitspielen.',
   'native.audit.serverWord': 'nicht signiert: nur der Server sagt das',
+  'native.messages.blinkHint':
+    'Nur solange dieses Fenster im Hintergrund ist; es hört auf, sobald du zurückkommst. Der Titel des Fensters blinkt, wo die Taskleiste ihn zeigt.',
+  'native.about.changesHint':
+    'Die Patchnotizen von Schatter, die neuesten zuerst. Ihre Nummern sind die der Desktop-App; dieses Programm zählt für sich.',
 };

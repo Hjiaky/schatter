@@ -63,6 +63,8 @@ fn btn_sized(
         .key(key)
         .role("button")
         .focusable(true)
+        // Return presses the button that has the keys, as on the web.
+        .press_on_return()
         .center()
         .gap(S2)
         .radius(RADIUS_S)
@@ -99,6 +101,7 @@ pub fn icon_btn_c(key: impl Into<String>, name: &str, colour: Color, th: &Theme)
     el().key(key)
         .role("button")
         .focusable(true)
+        .press_on_return()
         .center()
         .size(H_ICON, H_ICON)
         .radius(RADIUS_S)
@@ -106,6 +109,23 @@ pub fn icon_btn_c(key: impl Into<String>, name: &str, colour: Color, th: &Theme)
         .hover_group()
         .cursor(Cursor::Pointer)
         .child(icon_hover(name, 18.0, colour, th.text))
+}
+
+/// What is pressed with the pointer and is no button of [`btn`]'s kind (a
+/// row of a list, a tile, a chip) can be reached with Tab and pressed
+/// with Return or Space, as the web client's, which are all `<button>`s.
+/// A click on it leaves the keys where they were.
+pub trait Reach {
+    fn reachable(self) -> Self;
+}
+
+impl Reach for El {
+    fn reachable(self) -> Self {
+        self.role("button")
+            .focusable(true)
+            .keyboard_focus_only()
+            .press_on_return()
+    }
 }
 
 /// An element's name for a screen reader and its tooltip, in one: an icon
@@ -210,8 +230,14 @@ pub fn toolbar(th: &Theme) -> El {
 }
 
 /// `.popover`: a menu.
+/// Up and Down move among what it holds, Home and End go to its ends, and
+/// Tab goes past it.
 pub fn popover(th: &Theme) -> El {
-    float(false, th).role("menu").min_w(208.0).padding(S2)
+    float(false, th)
+        .role("menu")
+        .focus_group()
+        .min_w(208.0)
+        .padding(S2)
 }
 
 /// `.menu-item`.
@@ -228,6 +254,10 @@ pub fn menu_item(
         .key(key)
         .role("menuitem")
         .focusable(true)
+        .press_on_return()
+        // The entry that has the keys is told by its ground, as the one
+        // the pointer is on.
+        .focus_fill(th.fill_hover)
         .center_y()
         .gap(S3)
         .w_full()
@@ -283,7 +313,7 @@ pub fn swatch(colour: Option<Color>, small: bool, th: &Theme) -> El {
 pub fn chip(key: impl Into<String>, pressed: bool, th: &Theme) -> El {
     row()
         .key(key)
-        .role("button")
+        .reachable()
         .center_y()
         .gap(S1)
         .h(H_CHIP)
@@ -311,6 +341,7 @@ pub fn seg_option(
         .role("radio")
         .checked(chosen)
         .focusable(true)
+        .press_on_return()
         .grow(1.0)
         .h(H_ICON)
         .px(S3)
@@ -512,7 +543,7 @@ pub fn avatar(face: Face<'_>, th: &Theme) -> El {
             let type_size = (size * 0.38).max(10.0).round() * scale;
             base.fill(person(face.user)).center().child(
                 text(if th.faces {
-                    face_of(face.user, face.speaking)
+                    face_of(face.user, face.speaking && !th.still)
                 } else {
                     initials(face.name)
                 })

@@ -109,10 +109,16 @@ pub struct Prefs {
     pub cue_volume: f32,
     /// A face where someone has no picture; else their initials.
     pub faces: bool,
+    /// Nothing moves that need not: the faces stand still, nothing fades.
+    pub less_motion: bool,
     pub banner_folded: bool,
     pub sound_volume: f32,
     pub notifications: bool,
     pub notify_preview: bool,
+    /// Also a notification when someone reacts to a message of one's own.
+    pub notify_reactions: bool,
+    /// What makes the window ask to be looked at while it is not in front.
+    pub attention: Attention,
     pub join_muted: bool,
     /// What the speakers play is taken out of the microphone.
     pub echo_cancellation: bool,
@@ -155,6 +161,48 @@ pub struct Prefs {
     pub tray: bool,
 }
 
+/// What may make the window ask for attention (`attention.ts`): `join`,
+/// `leave` and `stream` are about the voice channel one is in, `dm` is a
+/// direct message, `poke` a poke. A switch the file does not have, or has
+/// as something else than a switch, is its default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Attention {
+    pub join: bool,
+    pub dm: bool,
+    pub poke: bool,
+    pub stream: bool,
+    pub leave: bool,
+}
+
+impl Default for Attention {
+    fn default() -> Self {
+        Self {
+            join: true,
+            dm: true,
+            poke: true,
+            stream: false,
+            leave: false,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Attention {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        // Whatever was stored: never a reason to lose the other settings.
+        let stored = serde_json::Value::deserialize(from)?;
+        let d = Self::default();
+        let switch =
+            |name: &str, or: bool| stored.get(name).and_then(|v| v.as_bool()).unwrap_or(or);
+        Ok(Self {
+            join: switch("join", d.join),
+            dm: switch("dm", d.dm),
+            poke: switch("poke", d.poke),
+            stream: switch("stream", d.stream),
+            leave: switch("leave", d.leave),
+        })
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Accent {
     pub hue: f32,
@@ -170,10 +218,13 @@ impl Default for Prefs {
             sounds: true,
             cue_volume: 0.6,
             faces: true,
+            less_motion: false,
             banner_folded: false,
             sound_volume: 0.6,
             notifications: false,
             notify_preview: true,
+            notify_reactions: false,
+            attention: Attention::default(),
             join_muted: false,
             echo_cancellation: true,
             noticed: BTreeMap::new(),
@@ -1118,8 +1169,33 @@ mod tests {
         assert_eq!(read.screen_fps, 30);
         assert!(read.volumes.is_empty());
         let accent = read.accent.unwrap();
-        assert!((accent.hue - 330.0).abs() < 0.01 && accent.chroma <= 0.15);
+        assert!((accent.hue - 330.0).abs() < 0.01 && accent.chroma <= 0.3);
         assert_eq!(read.share_programs, None);
+        // The switches for attention: each its default unless it is a switch.
+        assert_eq!(read.attention, Attention::default());
+        for (stored, join, leave) in [
+            (
+                r#"{"attention":{"join":false,"leave":true,"dm":"yes","poke":null,"x":1}}"#,
+                false,
+                true,
+            ),
+            (r#"{"attention":[true]}"#, true, false),
+            (
+                r#"{"attention":7,"less_motion":true,"notify_reactions":true}"#,
+                true,
+                false,
+            ),
+        ] {
+            std::fs::write(dir.join("settings.json"), stored).unwrap();
+            let read = store.prefs();
+            assert_eq!(
+                (read.attention.join, read.attention.leave),
+                (join, leave),
+                "{stored}"
+            );
+            assert!(read.attention.dm && read.attention.poke && !read.attention.stream);
+        }
+        assert!(store.prefs().less_motion && store.prefs().notify_reactions);
         // The programs a share is to carry the sound of: 32 names at
         // most, the newest, each once, none longer than a name can be.
         let mut names: Vec<String> = (0..500).map(|n| format!("program {n}")).collect();
