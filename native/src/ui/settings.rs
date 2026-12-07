@@ -1511,10 +1511,10 @@ impl Client {
     }
 
     /// Who encodes a share: the web client's "GPU encoding", where there
-    /// is an encoder for a graphics card (Linux). A share that runs
-    /// follows it at once.
+    /// is an encoder for a graphics card (VA-API on Linux, Media
+    /// Foundation on Windows). A share that runs follows it at once.
     fn gpu_setting(&self) -> Vec<El> {
-        if !cfg!(target_os = "linux") {
+        if !cfg!(any(target_os = "linux", windows)) {
             return Vec::new();
         }
         let th = &self.th;

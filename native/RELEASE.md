@@ -27,6 +27,16 @@
   fails a picture. **Not tried on a graphics card**: it was written and
   tested on a machine without one, against libva's headers and a stand-in
   for libva. `README.md` says what to run on a machine that has one.
+- **On Windows too**, through Media Foundation: the hardware encoder of
+  H.264 the driver registers (Intel, AMD, Nvidia), asked for in the same
+  setting, which Windows now shows. Its parameter sets are written again
+  in this client's words and what it gives back is checked before it is
+  sent; a driver that fails, misbehaves or stops answering ends in
+  software, on a thread of its own so that the share goes on. **Not run
+  on Windows at all**: built for Windows on Linux and run under Wine,
+  which has no such encoder, and the rest tested on Linux against a
+  stand-in. `docs/ARCHITECTURE.md` → Known gaps says what to try on a
+  machine with each of the three cards.
 
 # 0.1.0
 

@@ -6,6 +6,12 @@
 //! Constrained baseline, frames only, one reference picture, no B-frames,
 //! picture order as the pictures are coded (type 2), CAVLC. Nothing here
 //! reads anything from outside; the sizes are checked by who calls.
+//!
+//! An encoder that writes its own headers (Media Foundation's) has its
+//! sequence parameter set written again here ([`Stream::sps_for`]), with
+//! what its slices need kept and the rest said as this crate says it.
+
+use crate::nal::Coding;
 
 /// `nal_unit_type`s, with the `nal_ref_idc` they are written with.
 const HEADER_SPS: u8 = 0x67;
@@ -155,10 +161,49 @@ impl Stream {
             .map_or(52, |(level, ..)| *level)
     }
 
+    /// How the pictures of this crate's own stream are coded.
+    pub fn coding(&self) -> Coding {
+        Coding {
+            id: 0,
+            frame_num_bits: LOG2_MAX_FRAME_NUM_MINUS4 + 4,
+            order_bits: None,
+            references: 1,
+            gaps: false,
+            macroblocks: self.macroblocks(),
+            direct_8x8: true,
+        }
+    }
+
+    /// How many frames the decoder of a stream at [`Stream::level`] keeps
+    /// (table A-1, `MaxDpbMbs`), sixteen at most.
+    pub fn dpb_frames(&self) -> u32 {
+        let (across, down) = self.macroblocks();
+        let frame = (u64::from(across) * u64::from(down)).max(1);
+        let dpb: u64 = match self.level() {
+            31 => 18_000,
+            32 => 20_480,
+            40 => 32_768,
+            42 => 34_816,
+            50 => 110_400,
+            _ => 184_320,
+        };
+        (dpb / frame).min(16) as u32
+    }
+
     /// The sequence parameter set, as a NAL unit behind a start code.
     /// The colours are said to be BT.601, limited range, and that no
     /// picture waits for another before it is shown.
     pub fn sps(&self) -> Vec<u8> {
+        self.sps_for(&self.coding())
+    }
+
+    /// The sequence parameter set of [`Stream::sps`] for pictures coded as
+    /// `coding` says (its id, the lengths of the numbers its slices carry,
+    /// its references): what a stream another encoder made is given in
+    /// place of its own. Profile, level, size, cropping and colours are
+    /// this stream's whatever `coding` says; its macroblocks have to be
+    /// this stream's, which who calls checks.
+    pub fn sps_for(&self, coding: &Coding) -> Vec<u8> {
         let (across, down) = self.macroblocks();
         let (crop_right, crop_bottom) = self.crop();
         let mut w = Writer::new();
@@ -167,15 +212,21 @@ impl Stream {
         // profile decoder reads too, which is what "constrained" means.
         w.bits(0xc0, 8);
         w.bits(u32::from(self.level()), 8);
-        w.ue(0); // seq_parameter_set_id
-        w.ue(LOG2_MAX_FRAME_NUM_MINUS4);
-        w.ue(PIC_ORDER_CNT_TYPE);
-        w.ue(1); // max_num_ref_frames
-        w.bit(false); // gaps_in_frame_num_value_allowed_flag
+        w.ue(coding.id); // seq_parameter_set_id
+        w.ue(coding.frame_num_bits.saturating_sub(4)); // log2_max_frame_num_minus4
+        match coding.order_bits {
+            Some(bits) => {
+                w.ue(0); // pic_order_cnt_type
+                w.ue(bits.saturating_sub(4)); // log2_max_pic_order_cnt_lsb_minus4
+            }
+            None => w.ue(PIC_ORDER_CNT_TYPE),
+        }
+        w.ue(coding.references); // max_num_ref_frames
+        w.bit(coding.gaps); // gaps_in_frame_num_value_allowed_flag
         w.ue(across.saturating_sub(1)); // pic_width_in_mbs_minus1
         w.ue(down.saturating_sub(1)); // pic_height_in_map_units_minus1
         w.bit(true); // frame_mbs_only_flag
-        w.bit(true); // direct_8x8_inference_flag
+        w.bit(coding.direct_8x8); // direct_8x8_inference_flag
         let cropped = crop_right > 0 || crop_bottom > 0;
         w.bit(cropped); // frame_cropping_flag
         if cropped {
@@ -206,7 +257,7 @@ impl Stream {
         w.ue(LOG2_MAX_MV_LENGTH); // log2_max_mv_length_horizontal
         w.ue(LOG2_MAX_MV_LENGTH); // log2_max_mv_length_vertical
         w.ue(0); // max_num_reorder_frames
-        w.ue(1); // max_dec_frame_buffering
+        w.ue(coding.references.max(1)); // max_dec_frame_buffering
         w.trailing();
         unit(HEADER_SPS, &w.bytes)
     }

@@ -16,8 +16,8 @@
 //! and the slice headers are written in [`crate::headers`] and handed to
 //! the driver where it takes them. What the driver gives back is not
 //! trusted to be that stream. It is taken apart, held against what was
-//! asked for, and anything else is an `Err`, after which a share goes on
-//! in software.
+//! asked for ([`crate::foreign::checked`]), and anything else is an
+//! `Err`, after which a share goes on in software.
 //!
 //! Bounds: three surfaces of the picture's size (one to fill, two that
 //! take turns as the reference), one buffer for the encoded picture, at
@@ -33,9 +33,9 @@ use std::sync::OnceLock;
 use libloading::Library;
 
 use crate::codec::{MAX_BITRATE, MIN_BITRATE, checked_size};
+use crate::foreign::checked;
 use crate::headers::{self, Stream};
-use crate::nal::{self, NAL_IDR, NAL_PARTITION_A, NAL_PARTITION_C, NAL_PPS, NAL_SLICE, NAL_SPS};
-use crate::{Colour, Encode, I420, MAX_FRAME_BYTES};
+use crate::{Encode, I420, MAX_FRAME_BYTES};
 
 type Display = *mut c_void;
 type Status = c_int;
@@ -1517,95 +1517,6 @@ impl Layout {
     }
 }
 
-/// What a driver made of a picture, as the stream this crate sends: only
-/// slices and parameter sets (whatever else the driver put in, such as
-/// filler to hold a rate, is left out), the parameter sets in front of a
-/// keyframe, a keyframe exactly when one was asked for, no more than
-/// [`MAX_FRAME_BYTES`]. Empty for a picture the driver left out.
-///
-/// `Err` for anything else, and for a parameter set that is not the one
-/// written here and does not say the same where it matters: constrained
-/// baseline, the size, and the colours.
-fn checked(raw: &[u8], keyframe: bool, stream: &Stream) -> Result<Vec<u8>, String> {
-    if raw.len() > MAX_FRAME_BYTES {
-        return Err(format!(
-            "the encoded picture is too large ({} bytes)",
-            raw.len()
-        ));
-    }
-    let mut out = Vec::with_capacity(raw.len() + 16);
-    let (mut sps, mut pps, mut key, mut other) = (false, false, false, false);
-    for unit in nal::units(raw) {
-        let header = unit.first().copied().unwrap_or(0x80);
-        if header & 0x80 != 0 {
-            return Err("the card made a damaged NAL unit".into());
-        }
-        match header & 0x1f {
-            NAL_SPS => {
-                same_stream(unit, stream)?;
-                sps = true;
-            }
-            NAL_PPS => pps = true,
-            NAL_IDR => {
-                if !(sps && pps) {
-                    return Err("the card made a keyframe without its parameter sets".into());
-                }
-                key = true;
-            }
-            NAL_SLICE => other = true,
-            NAL_PARTITION_A..=NAL_PARTITION_C => {
-                return Err("the card made data partitions".into());
-            }
-            _ => continue,
-        }
-        out.extend_from_slice(&[0, 0, 0, 1]);
-        out.extend_from_slice(unit);
-    }
-    if !key && !other {
-        return Ok(Vec::new());
-    }
-    if key && other {
-        return Err("the card mixed a keyframe with other slices".into());
-    }
-    if key != keyframe {
-        return Err(if keyframe {
-            "the card made no keyframe when asked for one".into()
-        } else {
-            "the card made a keyframe that was not asked for".into()
-        });
-    }
-    if out.len() > MAX_FRAME_BYTES {
-        return Err(format!(
-            "the encoded picture is too large ({} bytes)",
-            out.len()
-        ));
-    }
-    Ok(out)
-}
-
-/// Whether a sequence parameter set a driver wrote is the one written
-/// here, or says the same of profile, size and colours.
-fn same_stream(unit: &[u8], stream: &Stream) -> Result<(), String> {
-    if stream.sps().get(4..) == Some(unit) {
-        return Ok(());
-    }
-    let (across, down) = stream.macroblocks();
-    let baseline = unit.get(1) == Some(&66) && unit.get(2).is_some_and(|flags| flags & 0x40 != 0);
-    let size = nal::sps_size(unit).ok() == Some((across * 16, down * 16));
-    let colour = nal::sps_colour(unit)
-        == Colour {
-            full_range: false,
-            bt709: false,
-        };
-    if baseline && size && colour {
-        return Ok(());
-    }
-    Err(format!(
-        "the card writes its own parameter set, which is not ours (constrained baseline: \
-         {baseline}, size: {size}, colours: {colour})"
-    ))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1782,120 +1693,5 @@ mod tests {
             data: vec![0; 768],
         };
         assert!(layout.write(&mut [0u8; 384], &large).is_err());
-    }
-
-    const STREAM: Stream = Stream {
-        width: 1280,
-        height: 720,
-    };
-
-    fn sets() -> Vec<u8> {
-        [STREAM.sps(), STREAM.pps()].concat()
-    }
-
-    #[test]
-    fn what_a_driver_made_is_brought_to_the_stream() {
-        let slice = [0, 0, 1, 0x41, 0x9a, 0x02, 0x33];
-        let idr = [0, 0, 0, 1, 0x65, 0x88, 0x80, 0x40];
-        // A picture that follows another, with filler behind it and a
-        // delimiter in front: only the slice is kept.
-        let raw = [
-            &[0, 0, 0, 1, 0x09, 0x30][..],
-            &slice[..],
-            &[0, 0, 0, 1, 0x0c, 0xff, 0xff, 0x80][..],
-        ]
-        .concat();
-        assert_eq!(
-            checked(&raw, false, &STREAM).unwrap(),
-            [0, 0, 0, 1, 0x41, 0x9a, 0x02, 0x33]
-        );
-        // A keyframe behind its parameter sets, and a note in between.
-        let raw = [&sets()[..], &[0, 0, 1, 0x06, 0x05, 0x80][..], &idr[..]].concat();
-        assert_eq!(
-            checked(&raw, true, &STREAM).unwrap(),
-            [&sets()[..], &idr[..]].concat()
-        );
-        // Nothing, or nothing but a delimiter: the picture was left out.
-        assert_eq!(checked(&[], false, &STREAM).unwrap(), Vec::<u8>::new());
-        assert!(
-            checked(&[0, 0, 0, 1, 0x09, 0x30], true, &STREAM)
-                .unwrap()
-                .is_empty()
-        );
-    }
-
-    #[test]
-    fn what_is_not_the_stream_is_an_error() {
-        let slice = [0, 0, 0, 1, 0x41, 0x9a, 0x02, 0x33];
-        let idr = [0, 0, 0, 1, 0x65, 0x88, 0x80, 0x40];
-        // A keyframe without its parameter sets, or with one of them.
-        assert!(checked(&idr, true, &STREAM).is_err());
-        assert!(checked(&[&STREAM.sps()[..], &idr[..]].concat(), true, &STREAM).is_err());
-        assert!(checked(&[&STREAM.pps()[..], &idr[..]].concat(), true, &STREAM).is_err());
-        // The parameter sets behind the picture.
-        assert!(checked(&[&idr[..], &sets()].concat(), true, &STREAM).is_err());
-        // A keyframe that was not asked for, none that was.
-        assert!(checked(&[&sets()[..], &idr[..]].concat(), false, &STREAM).is_err());
-        assert!(checked(&slice, true, &STREAM).is_err());
-        // Both in one.
-        assert!(checked(&[&sets()[..], &idr[..], &slice[..]].concat(), true, &STREAM).is_err());
-        // Data partitions, a forbidden bit.
-        assert!(checked(&[0, 0, 1, 0x42, 0x80], false, &STREAM).is_err());
-        assert!(checked(&[0, 0, 1, 0xc1, 0x80], false, &STREAM).is_err());
-        // Too much.
-        let mut large = slice.to_vec();
-        large.resize(MAX_FRAME_BYTES + 1, 0x55);
-        assert!(checked(&large, false, &STREAM).is_err());
-        large.truncate(MAX_FRAME_BYTES);
-        assert_eq!(
-            checked(&large, false, &STREAM).unwrap().len(),
-            MAX_FRAME_BYTES
-        );
-    }
-
-    #[test]
-    fn a_drivers_own_parameter_set_has_to_say_the_same() {
-        let idr = [0, 0, 0, 1, 0x65, 0x88, 0x80, 0x40];
-        let with = |sps: &[u8]| [sps, &STREAM.pps()[..], &idr[..]].concat();
-        // Another size.
-        let other = Stream {
-            width: 1920,
-            height: 1080,
-        };
-        assert!(checked(&with(&other.sps()), true, &STREAM).is_err());
-        // Main profile.
-        let mut main = STREAM.sps();
-        main[5] = 77;
-        assert!(checked(&with(&main), true, &STREAM).is_err());
-        // Baseline that is not constrained.
-        let mut plain = STREAM.sps();
-        plain[6] = 0x80;
-        assert!(checked(&with(&plain), true, &STREAM).is_err());
-        // Another level changes nothing that matters.
-        let mut level = STREAM.sps();
-        level[7] = 51;
-        assert!(checked(&with(&level), true, &STREAM).is_ok());
-        // The software encoder's own set for this size says the same,
-        // in its own words.
-        let mut encoder = crate::Encoder::new(1280, 720, 30.0, 2_000_000).unwrap();
-        let frame = I420 {
-            width: 1280,
-            height: 720,
-            data: vec![128; 1280 * 720 * 3 / 2],
-        };
-        let key = encoder.encode_i420(&frame, true).unwrap();
-        let theirs = nal::units(&key)
-            .find(|unit| nal::unit_type(unit) == NAL_SPS)
-            .unwrap();
-        assert_ne!(Some(theirs), STREAM.sps().get(4..));
-        match same_stream(theirs, &STREAM) {
-            Ok(()) => {}
-            // OpenH264 does not set the flag that says "constrained".
-            Err(why) => assert!(why.contains("constrained baseline: false"), "{why}"),
-        }
-        // A set that says nothing of its colours is read as BT.709 at
-        // this size, which the pictures are not: cut off before the VUI
-        // it cannot be read at all.
-        assert!(same_stream(&theirs[..theirs.len() / 2], &STREAM).is_err());
     }
 }

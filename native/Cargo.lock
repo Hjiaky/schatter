@@ -5375,6 +5375,7 @@ dependencies = [
  "pollster 0.2.5",
  "serde_json",
  "windows 0.62.2",
+ "windows-core 0.62.2",
  "windows-sys 0.59.0",
  "x11rb",
  "zbus",
