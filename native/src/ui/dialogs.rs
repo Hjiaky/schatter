@@ -942,18 +942,20 @@ impl Client {
         let menu = self.menu.as_ref()?;
         let (x, y) = menu.at?;
         let items = self.menu_items(&menu.kind, cx);
+        let mut popover = self.menu_popover(items, cx);
+        // Someone's card, opened from a message: as wide as under their
+        // row in the list of members, with the same room around it.
+        if matches!(menu.kind, MenuKind::Member { .. }) {
+            popover = popover.w(MEMBERS - S2 - S2).padding(S2);
+        }
         // Nothing wide at the place itself, and the menu hung from it:
         // that keeps it eight pixels inside the window.
-        Some(
-            el().key("menu-at")
-                .absolute(x, y)
-                .child(self.menu_popover(items, cx).anchored(
-                    "menu-at",
-                    Side::Bottom,
-                    Align::Start,
-                    0.0,
-                )),
-        )
+        Some(el().key("menu-at").absolute(x, y).child(popover.anchored(
+            "menu-at",
+            Side::Bottom,
+            Align::Start,
+            0.0,
+        )))
     }
 
     fn menu_items(&self, kind: &MenuKind, cx: &mut Cx<Client>) -> Vec<El> {

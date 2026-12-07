@@ -98,7 +98,9 @@ pub struct MsgRow {
     pub edited: Option<String>,
     pub pending: bool,
     pub failed: Option<String>,
-    pub reactions: Vec<(String, u32, bool)>,
+    /// Each emoji with how many gave it (the server's count), whether
+    /// this person did, and who did, in words (`reacted_by`).
+    pub reactions: Vec<(String, u32, bool, String)>,
     pub quote: Option<Quote>,
     pub files: Vec<FileView>,
     pub ping: bool,
@@ -255,6 +257,79 @@ fn shortened(content: String, expanded: bool) -> (String, bool) {
     } else {
         (content, long)
     }
+}
+
+/// For the tooltip of a reaction (`reactedBy` of `Chat.svelte`): who gave
+/// it, the first [`super::reacted::NAMES`] by name and the rest counted,
+/// or that the count is still the server's word. `by` is who signed such
+/// a reaction, where the message was asked about.
+fn reacted_by(by: Option<&[String]>, name_of: &dyn Fn(&str) -> String) -> String {
+    use super::reacted::NAMES;
+    let by = by.unwrap_or_default();
+    if by.is_empty() {
+        return t("chat.reactionUnchecked");
+    }
+    let names = by
+        .iter()
+        .take(NAMES)
+        .map(|user| name_of(user))
+        .collect::<Vec<_>>()
+        .join(", ");
+    match by.len().saturating_sub(NAMES) {
+        0 => names,
+        more => tn(
+            "chat.reactionMore",
+            i64::try_from(more).unwrap_or(i64::MAX),
+            &[("names", &names)],
+        ),
+    }
+}
+
+/// From how many characters short of the longest a message may be the
+/// line says how many are left (`Chat.svelte`).
+const NEAR_LIMIT: usize = 400;
+
+/// How many characters are left to write, once that is worth saying.
+fn chars_left(written: usize, limit: usize) -> Option<usize> {
+    (written.saturating_add(NEAR_LIMIT) > limit).then(|| limit.saturating_sub(written))
+}
+
+/// Files taken from one paste, what a pasted picture is called (as a
+/// browser calls it), how long one is kept to be sent from, and how many
+/// kept ones are looked at when the old ones are cleared away.
+const MAX_PASTED: usize = 20;
+const PASTED_NAME: &str = "image.png";
+const PASTED_FOR: Duration = Duration::from_secs(24 * 60 * 60);
+const PASTED_LOOKED_AT: usize = 256;
+
+/// Writes a picture pasted from the clipboard where it can be sent from
+/// like any file: `dir/<id>/image.png`. Those pasted more than a day ago
+/// went with their message or never will, and are cleared away.
+fn keep_pasted(
+    dir: &std::path::Path,
+    png: &[u8],
+    now: std::time::SystemTime,
+) -> std::io::Result<std::path::PathBuf> {
+    std::fs::create_dir_all(dir)?;
+    for entry in std::fs::read_dir(dir)?.flatten().take(PASTED_LOOKED_AT) {
+        let old = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .is_ok_and(|at| now.duration_since(at).is_ok_and(|age| age > PASTED_FOR));
+        if old {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+    let id: String = schatter_core::new_id()
+        .map_err(|_| std::io::Error::other("no name for the picture"))?
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .collect();
+    let own = dir.join(id);
+    std::fs::create_dir(&own)?;
+    let path = own.join(PASTED_NAME);
+    std::fs::write(&path, png)?;
+    Ok(path)
 }
 
 /// Whether a message at `at` is too long after the one at `before` to stand
@@ -679,7 +754,18 @@ impl Client {
                     .reactions
                     .iter()
                     .take(schatter_core::state::MAX_REACTIONS)
-                    .map(|r| (cut(&r.e, 16), r.n, r.me))
+                    .map(|r| {
+                        let by = s.reacted.of(&m.id, &r.e);
+                        // Whoever is named and is no member any more is
+                        // asked for by name, like an author.
+                        for user in by.unwrap_or_default().iter().take(super::reacted::NAMES) {
+                            if !state.members.contains_key(user) && !s.asked_names.contains(user) {
+                                unknown.push(user.clone());
+                            }
+                        }
+                        let who = reacted_by(by, &|id| cut(&state.name_of(id), 32));
+                        (cut(&r.e, 16), r.n, r.me, who)
+                    })
                     .collect(),
                 quote,
                 files,
@@ -856,7 +942,7 @@ impl Client {
         if text.is_empty() && done.is_empty() {
             return false;
         }
-        if text.chars().count() > 4000 {
+        if text.chars().count() > self.server(&key).map_or(0, |s| s.content_limit()) {
             self.say_notice(t("chat.message.tooLong"));
             return false;
         }
@@ -1378,6 +1464,72 @@ impl Client {
         }
     }
 
+    /// Whether files may go with what is written in the channel on screen:
+    /// the server takes them, the channel lets this person attach, and the
+    /// line is not one that edits.
+    fn may_attach(&self) -> bool {
+        let Some((key, channel)) = &self.rows_for else {
+            return false;
+        };
+        let Some(s) = self.server(key) else {
+            return false;
+        };
+        let Some(state) = &s.state else {
+            return false;
+        };
+        let dm = s.dm_peer(channel).is_some();
+        let c = state.channel(channel);
+        let can_send = !s.timed_out() && (dm || c.is_some_and(|c| c.can("send")));
+        if self.eph {
+            state.server.limits.eph_files > 0
+                && (dm || c.is_some_and(|c| c.can("attach")))
+                && can_send
+        } else {
+            !dm && self.editing.is_none()
+                && state.server.limits.upload > 0
+                && c.is_some_and(|c| c.can("attach"))
+                && can_send
+        }
+    }
+
+    /// Something was pasted into the line. Files on the clipboard, or a
+    /// picture alone, are attached, as on the web (`onPaste`); anything
+    /// else is the field's to take as text.
+    fn pasted(&mut self, content: &rune::ClipboardContent, tx: &mut Tx) -> bool {
+        if !self.may_attach() {
+            return false;
+        }
+        let files = content.files();
+        if !files.is_empty() {
+            self.trace(|| format!("pasted files {}", files.len()));
+            self.attach(files.iter().take(MAX_PASTED).cloned().collect(), tx);
+            return true;
+        }
+        // Where words came with a picture, the words are what is pasted.
+        let Some(image) = content.image().filter(|_| content.text().is_empty()) else {
+            return false;
+        };
+        let png = image.png();
+        self.trace(|| format!("pasted picture {}", png.len()));
+        let most = self
+            .active_server()
+            .and_then(|s| s.state.as_ref())
+            .map_or(0, |st| st.server.limits.upload);
+        if !self.eph && png.len() as u64 > most {
+            self.say_notice(tp(
+                "chat.file.tooLarge",
+                &[("name", PASTED_NAME), ("size", &size(most))],
+            ));
+            return true;
+        }
+        let dir = self.store.dir().join("pasted");
+        match keep_pasted(&dir, png, std::time::SystemTime::now()) {
+            Ok(path) => self.attach(vec![path], tx),
+            Err(e) => self.say_notice(cut(&e.to_string(), 200)),
+        }
+        true
+    }
+
     fn pick_files(&mut self, tx: &mut Tx) {
         tx.open_files(
             rune::FileDialogOptions::default(),
@@ -1411,17 +1563,7 @@ impl Client {
             _ => (String::new(), String::new()),
         };
         let can_send = !s.timed_out() && (dm_peer.is_some() || c.is_some_and(|c| c.can("send")));
-        let can_attach = if self.eph {
-            state.server.limits.eph_files > 0
-                && (dm_peer.is_some() || c.is_some_and(|c| c.can("attach")))
-                && can_send
-        } else {
-            dm_peer.is_none()
-                && self.editing.is_none()
-                && state.server.limits.upload > 0
-                && c.is_some_and(|c| c.can("attach"))
-                && can_send
-        };
+        let can_attach = self.may_attach();
         let timed_out = state.me.muted_until.filter(|_| s.timed_out());
         let voice = c.is_some_and(|c| c.kind == ChannelKind::Voice);
         // A voice channel is called by its name alone, as on the web.
@@ -1609,8 +1751,61 @@ impl Client {
         {
             self.load_newer(*after);
         }
+        self.seen_rows = seen;
+        self.watch_reactions();
         // Asking changes nothing that is drawn.
         false
+    }
+
+    /// The card of whoever a message is from or mentions (`use:person` on
+    /// the web), in the channel on screen: under the mention pressed, or
+    /// where the name or the picture was pressed.
+    pub(super) fn card_from_chat(&mut self, user: &str, tx: &Tx) {
+        let Some((key, _)) = self.rows_for.clone() else {
+            return;
+        };
+        let at = tx
+            .link_rect()
+            .map(|[x, y, _, h]| (x, y + h))
+            .or_else(|| tx.press_point().map(|p| (p.window_x, p.window_y)));
+        if let Some(at) = at {
+            self.open_card(&key, user, Some(at));
+        }
+    }
+
+    /// Who reacted to the messages on screen is asked for, one message
+    /// after the other, the newest first (that is where a reader of a chat
+    /// looks): each is a request, and the server gives every member a
+    /// budget. What is not on screen is not asked for.
+    pub(super) fn watch_reactions(&mut self) {
+        let Some((key, _)) = self.rows_for.clone() else {
+            return;
+        };
+        let end = self.seen_rows.end.min(self.rows.len());
+        let start = self.seen_rows.start.min(end);
+        let ids: Vec<String> = self.rows[start..end]
+            .iter()
+            .rev()
+            .filter_map(|row| match row {
+                Row::Msg(m) if !m.reactions.is_empty() && !m.pending => Some(m.id.clone()),
+                _ => None,
+            })
+            .take(super::reacted::WANTED)
+            .collect();
+        let Some(s) = self.server_mut(&key) else {
+            return;
+        };
+        if s.status != crate::net::ConnStatus::Online || !s.has("react") {
+            s.reacted.want(Vec::new());
+            return;
+        }
+        s.reacted.want(ids);
+        if let Some(id) = s.reacted.next(Instant::now()) {
+            self.send(Cmd::Request {
+                server: key,
+                request: Request::ReactionsGet { id },
+            });
+        }
     }
 
     fn load_older(&mut self, before: i64) {
@@ -1693,7 +1888,14 @@ impl Client {
             return footer.child(parts::hint(t("chat.readOnly"), th));
         }
         // "Message #general", as the web client says it.
-        let placeholder = tp("chat.composer.placeholder", &[("label", label)]);
+        let placeholder = tp(
+            if self.eph {
+                "chat.eph.placeholder"
+            } else {
+                "chat.composer.placeholder"
+            },
+            &[("label", label)],
+        );
         // What one looks at is old: the way back.
         if self.server(key).is_some_and(|s| s.newer_missing(channel)) {
             let (k, c) = (key.to_owned(), channel.to_owned());
@@ -1943,9 +2145,13 @@ impl Client {
                 .placeholder(placeholder.trim(), th.text_3)
                 .on_edit(|s: &mut Client| &mut s.composer)
                 .on_input_change(|s: &mut Client, tx| {
-                    parts::cap(&mut s.composer, 4000);
+                    // As long as the server takes a message, and no longer.
+                    let limit = s.active_server().map_or(0, |sv| sv.content_limit());
+                    parts::cap(&mut s.composer, limit);
                     s.composer_changed(tx);
                 })
+                // Files and a picture on the clipboard are attached.
+                .on_input_paste(|s: &mut Client, content, tx| s.pasted(content, tx))
                 .on_submit(|s: &mut Client, tx| {
                     if !s.mention_pick(tx) {
                         s.send_line(tx);
@@ -2023,6 +2229,17 @@ impl Client {
                 .center_y()
                 .child(field),
         );
+        // Close to as long as a message may be: how many characters are left.
+        let limit = self.server(key).map_or(0, |s| s.content_limit());
+        if let Some(left) = chars_left(self.composer.text.chars().count(), limit) {
+            bar = bar.child(
+                row().min_h(H_ICON).center_y().child(
+                    parts::small(left.to_string(), th.text_3)
+                        .key("chat-left")
+                        .nowrap(),
+                ),
+            );
+        }
         if !self.composer.text.is_empty() || has_files {
             bar = bar.child(
                 parts::icon_btn_c("chat-send", "send", th.accent, th)
@@ -2321,7 +2538,7 @@ impl Client {
         if text.is_empty() && self.eph_picks.is_empty() {
             return false;
         }
-        if text.chars().count() > 4000 {
+        if text.chars().count() > self.server(key).map_or(0, |s| s.content_limit()) {
             self.say_notice(t("chat.message.tooLong"));
             return false;
         }
@@ -2766,17 +2983,25 @@ fn message(m: Rc<MsgRow>, th: &Theme) -> El {
     // The gutter: the picture, or the time when pointed at.
     let gutter = row().w(36.0).justify_center().pt(2.0);
     let gutter = if m.head {
-        gutter.child(parts::avatar(
-            Face {
-                user: &m.author,
-                name: &m.name,
-                picture: m.face.clone(),
-                size: 36.0,
-                online: true,
-                speaking: false,
-            },
-            th,
-        ))
+        // The picture is a second way to the author's card, for the
+        // pointer; the name is the first.
+        let author = m.author.clone();
+        gutter.child(
+            el().key(format!("chat-face-{}", m.id))
+                .cursor(Cursor::Pointer)
+                .child(parts::avatar(
+                    Face {
+                        user: &m.author,
+                        name: &m.name,
+                        picture: m.face.clone(),
+                        size: 36.0,
+                        online: true,
+                        speaking: false,
+                    },
+                    th,
+                ))
+                .on_background_press_tx(move |s: &mut Client, tx| s.card_from_chat(&author, tx)),
+        )
     } else {
         gutter.child(
             text(m.time.clone())
@@ -2811,12 +3036,18 @@ fn message(m: Rc<MsgRow>, th: &Theme) -> El {
             row()
                 .items_end()
                 .gap(S2)
-                .child(
+                .child({
+                    let author = m.author.clone();
                     text(m.name.clone())
+                        .key(format!("chat-author-{}", m.id))
                         .font(weight(TEXT_M, MEDIUM))
                         .color(th.text)
-                        .nowrap(),
-                )
+                        .nowrap()
+                        .cursor(Cursor::Pointer)
+                        .on_background_press_tx(move |s: &mut Client, tx| {
+                            s.card_from_chat(&author, tx)
+                        })
+                })
                 .child(
                     parts::small(m.time.clone(), th.text_3)
                         .key(format!("chat-time-{}", m.id))
@@ -2863,12 +3094,14 @@ fn message(m: Rc<MsgRow>, th: &Theme) -> El {
     // Reactions, at the foot of the message.
     if !m.reactions.is_empty() {
         let mut chips = row().flex_wrap().gap(S1).pt(S1);
-        for (emoji, n, mine) in &m.reactions {
+        for (emoji, n, mine, who) in &m.reactions {
             let (id, e, mine) = (m.id.clone(), emoji.clone(), *mine);
             let can = m.can_react;
             chips = chips.child(
                 parts::chip(format!("chat-r-{}-{emoji}", m.id), mine, th)
-                    .help(tn("chat.reactionCount", i64::from(*n), &[("emoji", emoji)]))
+                    // Named by its count; who gave it shows when pointed at.
+                    .label(tn("chat.reactionCount", i64::from(*n), &[("emoji", emoji)]))
+                    .help(who.clone())
                     .child(parts::words(emoji.clone(), th.text).nowrap())
                     .child(parts::small(
                         n.to_string(),
@@ -3094,6 +3327,60 @@ mod tests {
     use std::collections::HashSet;
 
     use super::*;
+
+    #[test]
+    fn who_reacted_is_named_up_to_a_dozen_and_counted_beyond() {
+        let name = |id: &str| id.to_uppercase();
+        let unchecked = t("chat.reactionUnchecked");
+        // Not asked about yet, or nobody signed: the count is the server's word.
+        assert_eq!(reacted_by(None, &name), unchecked);
+        assert_eq!(reacted_by(Some(&[]), &name), unchecked);
+        let by: Vec<String> = (0..15).map(|i| format!("u{i}")).collect();
+        assert_eq!(reacted_by(Some(&by[..2]), &name), "U0, U1");
+        assert_eq!(
+            reacted_by(Some(&by[..13]), &name),
+            "U0, U1, U2, U3, U4, U5, U6, U7, U8, U9, U10, U11 and 1 more"
+        );
+        assert_eq!(
+            reacted_by(Some(&by), &name),
+            "U0, U1, U2, U3, U4, U5, U6, U7, U8, U9, U10, U11 and 3 more"
+        );
+    }
+
+    #[test]
+    fn the_line_says_how_much_is_left_only_near_the_end() {
+        assert_eq!(chars_left(0, 4000), None);
+        assert_eq!(chars_left(3600, 4000), None);
+        assert_eq!(chars_left(3601, 4000), Some(399));
+        assert_eq!(chars_left(4000, 4000), Some(0));
+        // Past the end (a limit that got smaller): nothing left, no panic.
+        assert_eq!(chars_left(5000, 4000), Some(0));
+        // A server that takes short messages only says so from the start.
+        assert_eq!(chars_left(0, 300), Some(300));
+        assert_eq!(chars_left(usize::MAX, 4000), Some(0));
+    }
+
+    #[test]
+    fn a_pasted_picture_is_kept_to_be_sent_and_cleared_after_a_day() {
+        let dir = std::env::temp_dir().join(format!(
+            "schatter-pasted-{}",
+            schatter_core::new_id().unwrap()
+        ));
+        let now = std::time::SystemTime::now();
+        let first = keep_pasted(&dir, b"one", now).unwrap();
+        let second = keep_pasted(&dir, b"two", now).unwrap();
+        assert_ne!(first, second);
+        assert_eq!(first.file_name().unwrap(), "image.png");
+        assert!(first.starts_with(&dir));
+        assert_eq!(std::fs::read(&first).unwrap(), b"one");
+        assert_eq!(std::fs::read(&second).unwrap(), b"two");
+        // Two days on, the next paste clears them away, and is kept itself.
+        let later = now + 2 * PASTED_FOR;
+        let third = keep_pasted(&dir, b"three", later).unwrap();
+        assert!(!first.exists() && !second.exists());
+        assert_eq!(std::fs::read(&third).unwrap(), b"three");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     // fix-09: R15-3, R15-7, what a rebuild parses, and long ephemeral
     // messages.

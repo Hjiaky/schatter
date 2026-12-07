@@ -61,12 +61,17 @@ tried", and that list is what stands between this and 0.1.0.
   again only when asked to.
 - **Text.** Formatting as on the web (bold, italics, code, code blocks,
   quotes, spoilers, links). Replies, mentions with a list to pick from
-  (`@everyone`, `@here` where allowed), reactions with an emoji picker,
-  editing (Up in an empty line), deleting, several lines (Shift+Enter).
+  (`@everyone`, `@here` where allowed), reactions with an emoji picker
+  and, when one is pointed at, who gave it (asked of the server for the
+  messages on screen; only those who signed are named), editing (Up in an
+  empty line), deleting, several lines (Shift+Enter). A message may be as
+  long as the server says, and the line counts down its last 400
+  characters. Where a line will vanish is said by its placeholder.
   Unread marks, days, local times, a draft per channel, and older messages
   as one scrolls. Jumping to a message, and back to the present. Every
   message says whether its author signed it.
-- **Files.** Attached to a message (picked or dropped), uploaded in pieces
+- **Files.** Attached to a message (picked, dropped, or pasted: files, or
+  a picture alone, from the clipboard), uploaded in pieces
   that resume. Pictures shown small, at the web client's sizes, and
   opened large in a viewer over the window as on the web: it zooms (its
   buttons, + − 0, the wheel, a double click), is dragged once larger than
@@ -86,7 +91,8 @@ tried", and that list is what stands between this and 0.1.0.
   are saved. Notifications for them never carry their text.
 - **People.** The members list with roles and who is online, guests
   folded at its foot where the server tells them from members, a card for
-  each, direct messages (and who may start one), blocking, a picture of
+  each (from the list, from a message's author and from a mention), direct
+  messages (and who may start one), blocking, a picture of
   one's own. A server is told that one does something (a key, a click),
   twice a minute at most, so that others see for how long one has been
   idle. A poke from the card asks someone for their attention, with
@@ -203,13 +209,6 @@ The web client does these, and this program does not:
   person's card, on the server it is on.
 - **Sound and film played in the chat**: a sound or a film attached to
   a message is a file to download.
-- **Who reacted**: a reaction shows the server's count and no names.
-- **A person's card from a message**: it opens from the list of members,
-  not from an author's name or picture and not from a mention.
-- **The length a server allows a message**: the line stops at 4000
-  characters whatever the server says, and does not count down. A line
-  that will vanish is not said to be one before it is sent, and nothing
-  is pasted from the clipboard but text.
 - **The changelog** ("What's new").
 - **Zoom** of the whole window, and the **taskbar's flash** for a
   mention.
@@ -221,6 +220,15 @@ The web client does these, and this program does not:
 
 Smaller things, where what is there differs:
 
+- **Who reacted** is said in a chip's tooltip, and the number on the chip
+  stays the server's count; the web client counts the signed reactions
+  itself and shows that. Of a message with more than 1000 reactions, those
+  past the first 1000 are not named.
+- **A person's card opens from a message** by a press on its author's name
+  or picture or on a mention, with the pointer. Of someone who is no
+  longer a member it does not open.
+- A picture pasted from the clipboard is written to `pasted/` in the
+  program's folder to be sent from, and cleared away a day later.
 - **Access lists**: where a channel has no list of its own, the dialog
   says who may by default, not what the server's own default list says.
 - An entry of the audit log nobody signed says "not signed: only the

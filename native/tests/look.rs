@@ -223,10 +223,44 @@ async fn the_window_with_something_in_it() {
         )
         .await
         .unwrap();
-    app.expect("the mention", |l| l.contains("glad you are here"))
-        .await;
+    // Who reacted is asked of the server for the messages on screen, and
+    // the answer, which the core checked, is kept (it may come before the
+    // mention does, or after).
+    let asked = std::cell::Cell::new(false);
+    app.expect("the mention", |l| {
+        if l.starts_with("TRACE reacted ") {
+            asked.set(true);
+        }
+        l.contains("glad you are here")
+    })
+    .await;
     tokio::time::sleep(Duration::from_secs(2)).await;
+    if !asked.get() {
+        app.expect("who reacted", |l| l.starts_with("TRACE reacted "))
+            .await;
+    }
     screenshot("look-1-chat");
+
+    // Pointed at, a reaction names who gave it.
+    xdotool(&["mousemove", "566", "685"]);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    screenshot("look-1b-who-reacted");
+    // A click on a message's author, and on a mention, opens that person's
+    // card, as in the list of members.
+    click(516, 580);
+    app.expect("Olivia's card", |l| l == "TRACE card Olivia")
+        .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    screenshot("look-1c-card-of-author");
+    xdotool(&["key", "Escape"]);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    click(515, 839);
+    app.expect("Mo's card", |l| l == "TRACE card Mo").await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    screenshot("look-1d-card-of-mention");
+    xdotool(&["key", "Escape"]);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    click(800, 887);
 
     // Typed, with formatting.
     xdotool(&["type", "--delay", "15", "thanks, **this** looks *good*"]);

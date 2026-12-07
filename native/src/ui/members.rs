@@ -284,9 +284,20 @@ impl Client {
         column
     }
 
-    /// Opens the card of `user` of the server `key`: in its place in the
-    /// list of members, or hung from a point of the window (`at`).
+    /// Opens someone's card: in its place in the list of members, or hung
+    /// from a point of the window (`at`): from their name or picture on a
+    /// message, a mention of them (`use:person` on the web), or a screen. Only of a member: of anyone else there is nothing to say
+    /// and nothing to do.
     pub(super) fn open_card(&mut self, key: &str, user: &str, at: Option<(f32, f32)>) {
+        let Some(s) = self.server(key) else {
+            return;
+        };
+        let Some(member) = s.state.as_ref().and_then(|st| st.members.get(user)) else {
+            return;
+        };
+        let presence = s.has("presence");
+        let name = cut(&member.name, 32);
+        self.trace(|| format!("card {name}"));
         self.menu = Some(Menu {
             at,
             kind: MenuKind::Member {
@@ -296,7 +307,7 @@ impl Client {
         });
         self.card_details = false;
         self.card_poke = None;
-        if self.server(key).is_some_and(|sv| sv.has("presence")) {
+        if presence {
             self.send(Cmd::Request {
                 server: key.to_owned(),
                 request: Request::PresenceGet {
