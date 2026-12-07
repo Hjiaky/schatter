@@ -1032,7 +1032,11 @@ It holds the server to what the server holds clients to:
    signatures are checked for one frame (an honest page holds 100):
    messages beyond that are passed on unverified, audit entries as
    unsigned, and reactions are left out. A conversation under an id that
-   is not its own is not passed on. An ephemeral message is passed on once
+   is not its own is not passed on. Where a page of the audit log says to
+   go on from (`next`) is passed on only as a place a log has, a number
+   above zero; whether it leads further back is for the program that asks
+   to hold it to (the native client asks only ever further back than it
+   asked last). An ephemeral message is passed on once
    by a session (by author and id, 4096 at a time at most); across
    sessions a program remembers with `ephemeral::Seen`, as the native
    client does.
@@ -2089,11 +2093,7 @@ numbers:
     be passed by one upload when two finish at once, and does not count
     pictures of members (256 kB each). A member's share of it is counted
     for each member, so two members holding the same file each pay for
-    it. In the native client a moderator who is shown little of a long
-    audit log cannot page past 5000 entries hidden from them in a row: the
-    core does not read the `next` the server sends (`wire::Frame::Audit`
-    has only `entries` and `more`), and the client goes on from the last
-    entry it was shown. Whoever presents a claim link in the very instant `--reset-owner`
+    it. Whoever presents a claim link in the very instant `--reset-owner`
     replaces it is refused as the owner, but was written down as a member
     first and stays one without an invite; they held a link that would
     have made them the owner.

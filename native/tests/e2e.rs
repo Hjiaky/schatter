@@ -676,6 +676,14 @@ async fn the_program_from_the_outside() {
         l == "TRACE message general Mo signed hello from the window"
     })
     .await;
+    // Typing is doing something: the one server connected, which keeps
+    // presence, was told so, once.
+    app.expect(&mut bot, "being active", |l| l == "TRACE active 1")
+        .await;
+    assert!(
+        app.saw(|l| l.starts_with("TRACE active")).is_none(),
+        "told of being active more than once in half a minute"
+    );
     screenshot("2-text");
 
     // ---- pool for two at this window: two games on the game thread, in

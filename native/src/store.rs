@@ -149,6 +149,8 @@ pub struct Prefs {
     pub share_programs: Option<Vec<String>>,
     pub strip_location: bool,
     pub members_open: bool,
+    /// The guests at the foot of the members are listed, not only counted.
+    pub guests_open: bool,
     /// Emoji used last, newest first.
     pub emoji: Vec<String>,
     /// Closing the window keeps the program in the tray.
@@ -196,6 +198,7 @@ impl Default for Prefs {
             share_programs: None,
             strip_location: true,
             members_open: true,
+            guests_open: false,
             emoji: Vec::new(),
             tray: true,
         }

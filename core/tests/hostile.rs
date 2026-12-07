@@ -1738,6 +1738,66 @@ async fn saying(key: Identity, frames: Vec<Value>) -> Options {
 
 const MSG: &str = "msg0000000000000001";
 
+#[tokio::test]
+async fn where_an_audit_log_goes_on_is_a_place_in_it_or_nothing() {
+    let key = me();
+    let page = |next: Value| json!({"t": "audit", "more": true, "entries": [], "next": next});
+    let options = saying(
+        key,
+        vec![
+            page(json!(7)),
+            // A server from before `next` says nothing of it.
+            json!({"t": "audit", "more": true, "entries": []}),
+            page(Value::Null),
+            // Places no log has.
+            page(json!(0)),
+            page(json!(-5)),
+            page(json!(i64::MIN)),
+            // The last a log could have.
+            page(json!(i64::MAX)),
+            // Not a whole number at all: the frame is not read, and the
+            // session goes on.
+            page(json!("7")),
+            page(json!(7.5)),
+            page(json!(1e300)),
+            page(json!([7])),
+            page(json!(u64::MAX)),
+            page(json!(3)),
+        ],
+    )
+    .await;
+    let (mut session, _) = connect(&options).await.unwrap();
+    let mut heard = Vec::new();
+    for _ in 0..13 {
+        heard.push(match next(&mut session).await {
+            Event::Frame(Frame::Audit { next, more, .. }) => {
+                assert!(more);
+                Ok(next)
+            }
+            Event::Unreadable(_) => Err(()),
+            other => panic!("{other:?}"),
+        });
+    }
+    assert_eq!(
+        heard,
+        [
+            Ok(Some(7)),
+            Ok(None),
+            Ok(None),
+            Ok(None),
+            Ok(None),
+            Ok(None),
+            Ok(Some(i64::MAX)),
+            Err(()),
+            Err(()),
+            Err(()),
+            Err(()),
+            Err(()),
+            Ok(Some(3)),
+        ]
+    );
+}
+
 /// A message `author` signed in channel `c` on server `server`.
 fn signed_message(server: &Identity, author: &Identity, ts: i64, content: &str) -> Value {
     signed_message_as(server, author, MSG, ts, content)

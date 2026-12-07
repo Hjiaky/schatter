@@ -772,6 +772,9 @@ pub struct Client {
     game_pick: &'static str,
     game_seats: HashMap<&'static str, u32>,
     game_held: Vec<i32>,
+    /// When the servers were last told that the person here does
+    /// something ([`Client::note_active`]).
+    active_told: Option<Instant>,
 }
 
 impl Client {
@@ -903,6 +906,7 @@ impl Client {
             game_pick: crate::play::GAMES[0].id,
             game_seats: HashMap::new(),
             game_held: Vec::new(),
+            active_told: None,
             screen_muted: Default::default(),
             notes: std::collections::VecDeque::new(),
             next_note: 0,
@@ -2512,6 +2516,15 @@ pub fn split_code(code: &str) -> (Option<String>, Option<String>) {
     ((!invite.is_empty()).then(|| invite.to_owned()), None)
 }
 
+/// Between two tellings that the person is active.
+const ACTIVE_EVERY: Duration = Duration::from_secs(30);
+
+/// Whether the servers are owed word that the person does something:
+/// they were never told, or not for [`ACTIVE_EVERY`].
+fn active_due(told: Option<Instant>, now: Instant) -> bool {
+    told.is_none_or(|at| now.saturating_duration_since(at) >= ACTIVE_EVERY)
+}
+
 /// In how long the window asks to be woken for its clock, which last struck
 /// at `ticked`: `None` while the wake asked for (`due`) is still to come.
 /// `clock` and `due` are on Rune's own clock (`Tx::clock`, in seconds),
@@ -2600,6 +2613,7 @@ pub fn view(s: &Client, cx: &mut Cx<Client>) -> El {
         .on_key_up(|s: &mut Client, e: &KeyEvent, tx| s.key_up(e, tx))
         .on_any_press(|s: &mut Client, _button, p, _tx| {
             s.trace(|| format!("click {} {}", p.window_x, p.window_y));
+            s.note_active();
             // Where the click takes the keys from the line to write in
             // and gives them to nothing, they go back to it.
             s.focused = false;
@@ -2796,8 +2810,31 @@ impl Client {
         }
     }
 
+    /// The person did something: a key, a click. Told to every connected
+    /// server that keeps presence, at most twice a minute, as the web
+    /// client does (`noteActive`); without it everyone here looks idle.
+    fn note_active(&mut self) {
+        let now = Instant::now();
+        if !active_due(self.active_told, now) {
+            return;
+        }
+        self.active_told = Some(now);
+        let mut told = 0;
+        for s in &self.servers {
+            if s.status == ConnStatus::Online && s.has("presence") {
+                self.send(Cmd::Request {
+                    server: s.key.clone(),
+                    request: Request::Active,
+                });
+                told += 1;
+            }
+        }
+        self.trace(|| format!("active {told}"));
+    }
+
     /// A key went down in the window. Says whether it was the window's.
     pub fn key(&mut self, e: &KeyEvent, tx: &mut Tx) -> bool {
+        self.note_active();
         // The settings are waiting for a key to be chosen.
         if self.captured(e, tx) {
             return true;
@@ -3104,6 +3141,17 @@ fn one_decimal(n: f32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_servers_are_told_of_activity_at_most_twice_a_minute() {
+        let start = Instant::now();
+        assert!(active_due(None, start));
+        assert!(!active_due(Some(start), start));
+        assert!(!active_due(Some(start), start + Duration::from_secs(29)));
+        assert!(active_due(Some(start), start + Duration::from_secs(30)));
+        // A clock that went back owes nothing, and does not panic.
+        assert!(!active_due(Some(start + Duration::from_secs(5)), start));
+    }
 
     // fix-09: R15-10, a name from a server is cut before it is shown.
     #[test]
