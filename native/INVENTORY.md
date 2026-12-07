@@ -20,29 +20,29 @@ The words in the tables:
 - **partial**: it does part of it; the line says what is missing.
 - **absent**: it does not.
 - **in work**: another change under way builds it; the line says what the
-  tree holds now. One is left: the cost of watching a screen. (Films in
-  messages and the ten smaller items that were in work when this was
-  counted, from the soundboard sounds of the desktop app to copying over
-  several messages, are built and merged, and their lines say present.)
+  tree holds now. None is left: films in messages, the ten smaller
+  items that were in work when this was counted (from the soundboard
+  sounds of the desktop app to copying over several messages) and the
+  cost of watching a screen are built and merged.
 - **n/a**: something only a browser in a window needs.
 - **S**, **M**, **L**: how large the missing part is. S is under about
   fifty lines and certain.
 
 ## Summary
 
-1143 lines in all: 1080 present, 29 partial, 1 absent, 2 in work, 31 that only a browser needs. A line is one thing a person can see or do, or one frame of the protocol; some things stand in two tables (a request and the button that sends it), so the numbers say how much, not exactly how many. (Before VP8, counted the same way as now: 1078 present, 31 partial, 1 absent. Before the cards: 1067 present, 35 partial, 8 absent. Before the channel permissions, the settings and the terms were closed, as counted then: 1054 present, 45 partial, 8 absent. Before films and the ten smaller items were merged: 1027 present, 44 partial, 30 in work. This morning: 1136 lines, 726 present, 156 partial, 68 absent, 152 in work.)
+1143 lines in all: 1081 present, 30 partial, 1 absent, none in work, 31 that only a browser needs. A line is one thing a person can see or do, or one frame of the protocol; some things stand in two tables (a request and the button that sends it), so the numbers say how much, not exactly how many. (Before the cost of watching screens was cut down: 1080 present, 29 partial, 2 in work. Before VP8, counted the same way as now: 1078 present, 31 partial, 1 absent. Before the cards: 1067 present, 35 partial, 8 absent. Before the channel permissions, the settings and the terms were closed, as counted then: 1054 present, 45 partial, 8 absent. Before films and the ten smaller items were merged: 1027 present, 44 partial, 30 in work. This morning: 1136 lines, 726 present, 156 partial, 68 absent, 152 in work.)
 
 | | present | partial | absent | in work | n/a | lines |
 |---|---|---|---|---|---|---|
 | The Electron shell | 28 | 2 | 0 | 0 | 7 | 37 |
-| The app and the protocol | 264 | 10 | 1 | 1 | 16 | 292 |
+| The app and the protocol | 265 | 10 | 1 | 0 | 16 | 292 |
 | The chat | 187 | 2 | 0 | 0 | 0 | 189 |
-| Sidebar, voice, screens, soundboard | 191 | 1 | 0 | 1 | 4 | 197 |
+| Sidebar, voice, screens, soundboard | 191 | 2 | 0 | 0 | 4 | 197 |
 | People, files, games | 224 | 4 | 0 | 0 | 0 | 228 |
 | Settings and dialogs | 186 | 10 | 0 | 0 | 4 | 200 |
-| **In all** | **1080** | **29** | **1** | **2** | **31** | **1143** |
+| **In all** | **1081** | **30** | **1** | **0** | **31** | **1143** |
 
-How it was counted: the first word of the status cell of every table row (`in work (…)` counts as in work), by a script over the tables after the merge of the cards, the channel permissions, the settings and VP8. Not counted: the rows that only head a group of the app's table, and four rows with no one status (the spoiler row, the helpers of `util.ts`, and two that neither client has). A few rows were added where the web client had something the tables lacked; the counts include them.
+How it was counted: the first word of the status cell of every table row (`in work (…)` counts as in work), by a script over the tables after the merge of the cards, the channel permissions, the settings, VP8 and the cost of watching screens. Not counted: the rows that only head a group of the app's table, and four rows with no one status (the spoiler row, the helpers of `util.ts`, and two that neither client has). A few rows were added where the web client had something the tables lacked; the counts include them.
 
 Nothing was found that a merge lost: where two sessions had built the same
 feature, the one that is in the tree is whole and wired (taskbar attention
@@ -187,12 +187,9 @@ at Rune.
 
 ### In work, and what the tree holds now
 
-Built by another session; listed with where the tree is. Not redone here.
-
-1. **The cost of watching a screen.** The request works; the limit of six
-   watched screens is in `ui.rs`, the saving is not built.
-
-Built and merged since this was counted, and present in the tables now:
+Nothing is in work now. Built and merged since this was counted, and
+present in the tables now: the cost of watching a screen (a picture made
+at the size it is drawn; the limit of six watched screens stays),
 films in messages (`film/`, `ui/film.rs`: H.264 in MP4, QuickTime,
 Matroska and WebM, sound in AAC, MP3 and Opus; other codecs are a
 download), the soundboard sounds of the desktop app (`idb.rs`), old
@@ -316,7 +313,7 @@ Sizes: S = under about 50 lines and certain; M; L.
 | `voice_state` | voice:1694 | core/voice.rs:964, net.rs:3274 | ui.rs:2380-2388 | present | | |
 | `screen_start` | voice:534, 619, 1001 | core/voice.rs:970, net.rs:2104, 3526, 3599 | `Cmd::Share` ui.rs:2059 | present | | |
 | `screen_stop` | voice:575 | core/voice.rs:974, net.rs:2114, 3525, 3737 | ui.rs:2059 | present | | |
-| `screen_watch` | voice:637 | core/voice.rs:981, net.rs:2284 | `Cmd::Watch` ui.rs:1671, 3142, 3185 | in work (cost of watching a screen) | The request is sent and works; what watching a screen costs (decoding, drawing) is being reduced |  |
+| `screen_watch` | voice:637 | core/voice.rs:981, net.rs:2284 | `Cmd::Watch` ui.rs:1671, 3142, 3185 | present | the request works; what a watched screen costs is cut down (`stage.rs` `wants`/`put`, `schatter_video::Yuv::to_rgba`) |  |
 | `table_join` | srv:1638, invite to / join a game | core/session.rs:609; `Cmd::Invite`, `Cmd::JoinTable` | ui/game.rs:235, 262 | present |  |  |
 | `table_leave` | srv:1643 | core/session.rs:618; `Cmd::LeaveTable` | ui/game.rs:129, 145 | present |  |  |
 | `table_send` | srv:1651 | core/session.rs:628 | automatic (the game) | present | | |
@@ -914,7 +911,7 @@ Things the task asked about that do **not exist in the Electron client either** 
 | Moderator: mute in voice / disconnect from voice | PersonCard.svelte:669-672 | ui/members.rs:1032-1061 (menu and card of the occupant) | present |  |  |
 | Watch / stop watching a screen (button on the occupant, only in the same call) | Sidebar.svelte:505-524; voice.svelte.ts:623-638 | ui/sidebar.rs:583-608; ui.rs:3159 | present |  |  |
 | "Sharing a screen" mark where one cannot watch (not in the call, or oneself) | Sidebar.svelte:525-529 | ui/sidebar.rs:609-619 | present |  |  |
-| At most N screens watched | no limit (64 streams, voice.svelte.ts:1926) | ui.rs:721, 3184-3193 (6, notice `native.watch.most`) | in work | the limit of 6 is a stop-gap for what watching a screen costs (decode threads, pictures); the item "the cost of watching a screen" is built by another session and decides the limit |  |
+| At most N screens watched | no limit (64 streams, voice.svelte.ts:1926) | ui.rs:721, 3184-3193 (6, notice `native.watch.most`) | partial | the limit of 6 stays, where the web has none; watching costs less now (a picture made at the size it is drawn, none made the window has not caught up with: six screens 120 % of a core, from 209 %; `native/RELEASE.md` → measured) | M |
 
 ### Sidebar.svelte: voice panel
 

@@ -10,6 +10,7 @@
 #   MEASURE_QUICK=1 ./measure.sh    a tenth of everything, to try the script
 #   MEASURE_WEB=0 ./measure.sh      the program alone
 #   MEASURE_APP=FILE ./measure.sh   another build of the program
+#   MEASURE_ONLY=watch ./measure.sh the program watching screens, no more
 #   MEASURE_JSON=out.json ./measure.sh
 set -euo pipefail
 cd "$(dirname "$0")"

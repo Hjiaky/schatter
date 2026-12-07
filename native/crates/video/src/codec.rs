@@ -12,7 +12,7 @@ use openh264::encoder::{
 use openh264::formats::{YUVSlices, YUVSource};
 
 use crate::nal::{self, NAL_IDR, NAL_PARTITION_A, NAL_PARTITION_C, NAL_PPS, NAL_SLICE, NAL_SPS};
-use crate::{Colour, MAX_DIMENSION, MAX_FRAME_BYTES, Picture, bgra_to_i420, i420_to_bgra_as};
+use crate::{Colour, MAX_DIMENSION, MAX_FRAME_BYTES, Picture, Yuv, bgra_to_i420, i420_to_bgra_as};
 
 /// Decodes one H.264 stream (one person's screen) into pictures.
 ///
@@ -63,14 +63,42 @@ impl Decoder {
     /// A frame that never arrived cannot be noticed here in every case; the
     /// caller, who numbers the frames, should treat a gap like an `Err`.
     pub fn decode(&mut self, annexb: &[u8]) -> Result<Option<Picture>, String> {
-        let result = self.decode_checked(annexb);
+        self.decode_with(annexb, |yuv| {
+            i420_to_bgra_as(
+                yuv.y,
+                yuv.u,
+                yuv.v,
+                yuv.strides,
+                yuv.width,
+                yuv.height,
+                yuv.colour,
+            )
+        })?
+        .transpose()
+        .inspect_err(|_| self.need_keyframe = true)
+    }
+
+    /// [`Decoder::decode`], with the picture handed to `show` as the
+    /// decoder holds it ([`Yuv`]), so that it is converted once, at the
+    /// size it is wanted at, or not at all. `show` is called for every
+    /// picture that `decode` would give.
+    pub fn decode_with<R>(
+        &mut self,
+        annexb: &[u8],
+        show: impl FnOnce(Yuv<'_>) -> R,
+    ) -> Result<Option<R>, String> {
+        let result = self.decode_checked(annexb, show);
         if result.is_err() {
             self.need_keyframe = true;
         }
         result
     }
 
-    fn decode_checked(&mut self, annexb: &[u8]) -> Result<Option<Picture>, String> {
+    fn decode_checked<R>(
+        &mut self,
+        annexb: &[u8],
+        show: impl FnOnce(Yuv<'_>) -> R,
+    ) -> Result<Option<R>, String> {
         if annexb.is_empty() {
             return Ok(None);
         }
@@ -135,20 +163,20 @@ impl Decoder {
         if width == 0 || height == 0 || width > max || height > max {
             return Err(format!("picture of {width}x{height} is not accepted"));
         }
-        let picture = i420_to_bgra_as(
-            yuv.y(),
-            yuv.u(),
-            yuv.v(),
-            yuv.strides(),
-            width as u32,
-            height as u32,
-            self.colour,
-        )?;
+        let shown = show(Yuv {
+            y: yuv.y(),
+            u: yuv.u(),
+            v: yuv.v(),
+            strides: yuv.strides(),
+            width: width as u32,
+            height: height as u32,
+            colour: self.colour,
+        });
         if idr {
             self.started = true;
             self.need_keyframe = false;
         }
-        Ok(Some(picture))
+        Ok(Some(shown))
     }
 }
 

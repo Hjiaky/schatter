@@ -5127,6 +5127,9 @@ fn decode_on_a_thread(
             let mut last = None;
             let mut shown = 0u64;
             let mut traced = Instant::now();
+            // For the trace: pictures decoded, and the time decoding and
+            // making them took (made_us is within decode_us).
+            let (mut decoded_count, mut made_us, mut decode_us) = (0u64, 0u64, 0u64);
             // Ends when the track does: its sender is dropped, and what
             // was still on its way is not decoded.
             while let Ok((codec, frame, after_gap)) = rx.recv() {
@@ -5157,24 +5160,47 @@ fn decode_on_a_thread(
                     }
                     need_keyframe();
                 }
+                // Every frame is decoded, since the next builds on it; a
+                // picture is made of it only as the stage wants one. Both
+                // codecs hand their picture over the same way.
+                let began = Instant::now();
+                let show = |yuv: schatter_video::Yuv<'_>| {
+                    let size = (yuv.width, yuv.height);
+                    let Some(mut wanted) = stage.wants(&user, size.0, size.1, &live) else {
+                        return (size, false);
+                    };
+                    let began = Instant::now();
+                    let made = yuv.to_rgba(wanted.width, wanted.height, &mut wanted.buffer);
+                    made_us += micros(began.elapsed());
+                    let put = made.is_ok_and(|made| stage.put(&user, size, made, wanted.buffer, &live));
+                    (size, put)
+                };
                 let decoded = match codec {
-                    VideoCodec::H264 => decoder.decode(&frame),
+                    VideoCodec::H264 => decoder.decode_with(&frame, show),
                     VideoCodec::Vp8 => vp8
                         .get_or_insert_with(schatter_video::Vp8Decoder::new)
-                        .decode(&frame),
+                        .decode_with(&frame, show),
                 };
+                decode_us += micros(began.elapsed());
                 match decoded {
-                    Ok(Some(picture)) => {
-                        let (w, h) = (picture.width, picture.height);
-                        if stage.show(&user, picture, &live) {
+                    Ok(Some(((w, h), put))) => {
+                        decoded_count += 1;
+                        if put {
                             shown += 1;
                         }
                         if trace && traced.elapsed() >= Duration::from_secs(1) {
                             traced = Instant::now();
-                            let (b, g, r) = stage.centre(&user).unwrap_or_default();
+                            let (r, g, b) = stage.centre(&user).unwrap_or_default();
+                            let (mw, mh) = stage.made(&user).unwrap_or_default();
+                            let counts = stage.counts();
+                            let id = crate::ui::cut_id(&user);
                             println!(
-                                "TRACE screen {} {w}x{h} pictures={shown} centre=#{r:02x}{g:02x}{b:02x}",
-                                crate::ui::cut_id(&user)
+                                "TRACE screen {id} {w}x{h} pictures={shown} centre=#{r:02x}{g:02x}{b:02x}"
+                            );
+                            println!(
+                                "TRACE made {id} decoded={decoded_count} size={mw}x{mh} made_us={made_us} decode_us={decode_us} early={} unseen={}",
+                                counts.early.load(Ordering::Relaxed),
+                                counts.unseen.load(Ordering::Relaxed),
                             );
                         }
                     }

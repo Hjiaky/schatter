@@ -13,7 +13,7 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use crate::codec::{MAX_BITRATE, MIN_BITRATE, checked_size};
-use crate::{Colour, Encode, I420, MAX_DIMENSION, MAX_FRAME_BYTES, Picture, i420_to_bgra_as};
+use crate::{Colour, Encode, I420, MAX_DIMENSION, MAX_FRAME_BYTES, Picture, Yuv, i420_to_bgra_as};
 
 /// Encodes pictures of one size into a VP8 stream, on the processor, on
 /// the thread that calls it.
@@ -172,7 +172,34 @@ impl Vp8Decoder {
     /// interframe after it is one too until the next keyframe; the caller
     /// asks the sender for one. Never panics, whatever the bytes.
     pub fn decode(&mut self, frame: &[u8]) -> Result<Option<Picture>, String> {
-        let result = self.decode_checked(frame);
+        self.decode_with(frame, |yuv| {
+            i420_to_bgra_as(
+                yuv.y,
+                yuv.u,
+                yuv.v,
+                yuv.strides,
+                yuv.width,
+                yuv.height,
+                yuv.colour,
+            )
+        })?
+        .transpose()
+        .inspect_err(|_| {
+            self.need_keyframe = true;
+            self.inner.reset();
+        })
+    }
+
+    /// [`Vp8Decoder::decode`], with the picture handed to `show` as the
+    /// decoder holds it ([`Yuv`]), as [`crate::Decoder::decode_with`] does
+    /// for H.264: converted once, at the size it is wanted at, or not at
+    /// all. `show` is called for every picture that `decode` would give.
+    pub fn decode_with<R>(
+        &mut self,
+        frame: &[u8],
+        show: impl FnOnce(Yuv<'_>) -> R,
+    ) -> Result<Option<R>, String> {
+        let result = self.decode_checked(frame, show);
         if result.is_err() {
             self.need_keyframe = true;
             self.inner.reset();
@@ -189,7 +216,11 @@ impl Vp8Decoder {
         self.inner.reset();
     }
 
-    fn decode_checked(&mut self, frame: &[u8]) -> Result<Option<Picture>, String> {
+    fn decode_checked<R>(
+        &mut self,
+        frame: &[u8],
+        show: impl FnOnce(Yuv<'_>) -> R,
+    ) -> Result<Option<R>, String> {
         if frame.is_empty() {
             return Ok(None);
         }
@@ -210,16 +241,15 @@ impl Vp8Decoder {
             };
         }
         let decoded = catch_unwind(AssertUnwindSafe(|| match self.inner.decode(frame) {
-            Ok(Some(picture)) => i420_to_bgra_as(
-                picture.y,
-                picture.u,
-                picture.v,
-                (picture.y_stride, picture.uv_stride, picture.uv_stride),
-                picture.width,
-                picture.height,
-                Colour::default(),
-            )
-            .map(Some),
+            Ok(Some(picture)) => Ok(Some(show(Yuv {
+                y: picture.y,
+                u: picture.u,
+                v: picture.v,
+                strides: (picture.y_stride, picture.uv_stride, picture.uv_stride),
+                width: picture.width,
+                height: picture.height,
+                colour: Colour::default(),
+            }))),
             Ok(None) => Ok(None),
             Err(e) => Err(format!("cannot decode frame: {e}")),
         }))

@@ -1406,7 +1406,21 @@ versions the server does not (`native/README.md`). It runs on Linux
   says (a browser sends a screen in full range and BT.709; read otherwise,
   everything is darker). Each watched screen is one picture (`stage.rs`)
   that a decoder sets anew and Rune draws again by itself; the window is
-  woken only when a screen comes, goes or changes its size. Sharing captures the screen, a monitor or
+  woken only when a screen comes, goes or changes its size. Every frame is
+  decoded (the next builds on it), but a picture is made of it only when
+  it will be seen, and only as large as it is drawn: straight from the
+  decoder's planes to the window's RGBA in one pass (averaged where it is
+  smaller), at the window's pixels the tile takes (which the tile says
+  when it is laid out, never more than the screen's own size), into the
+  buffer Rune gave back for the one before. Rune then draws it pixel for
+  pixel, from the nearest texel. A picture is made only once the window
+  has drawn a frame since the last one was set; those that come faster
+  than the window shows them are dropped before any of that, and the one
+  after its next frame is the newest. A screen in no view the window
+  built (another channel's chat), or a window that says its frames are
+  kept from the screen (covered, minimised), gets a picture once a second
+  at most. So a decoder holds its decoder's pictures and two buffers of
+  the drawn size at most, and nothing is queued for the window. Sharing captures the screen, a monitor or
   a window (X11; on Windows, see below; under Wayland what the desktop's
   portal hands over through PipeWire), at the size, rate and bit rate the
   settings give, the web client's table, as far as the connection carries

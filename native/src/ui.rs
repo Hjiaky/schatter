@@ -3287,7 +3287,8 @@ impl Client {
     }
 
     /// Watches `user`'s screen beside the others, or stops; without a
-    /// user: the first screen shared in the channel, or stops watching all.
+    /// user: the next screen shared in the channel that is not watched
+    /// yet, or, when there is none (or no more room), stops watching all.
     fn toggle_watch(&mut self, user: Option<String>) {
         let Some(channel) = self.voice.channel.clone() else {
             return;
@@ -3296,19 +3297,19 @@ impl Client {
             return;
         };
         let me = state.me.id.clone();
+        let next = state
+            .voices_in(&channel)
+            .find(|v| v.screen && v.user != me && !self.watching.contains(&v.user))
+            .map(|v| v.user.clone())
+            .filter(|_| self.watching.len() < MAX_WATCHED);
         let user = match user {
             Some(user) => user,
-            None if !self.watching.is_empty() => {
-                self.unwatch();
-                return;
-            }
-            None => match state
-                .voices_in(&channel)
-                .find(|v| v.screen && v.user != me)
-                .map(|v| v.user.clone())
-            {
+            None => match next {
                 Some(user) => user,
-                None => return,
+                None => {
+                    self.unwatch();
+                    return;
+                }
             },
         };
         if self.watching.contains(&user) {
@@ -3727,6 +3728,8 @@ pub fn view(s: &Client, cx: &mut Cx<Client>) -> El {
 }
 
 fn view_of(s: &Client, cx: &mut Cx<Client>) -> El {
+    // The screens in this view say so as they are put in it.
+    s.stage.begin_view();
     let clear = !cx.system_reduced_transparency();
     // Clear glass: whether what is behind the window shows, and how.
     let blur = theme::backdrop_for(&s.prefs.theme, clear);

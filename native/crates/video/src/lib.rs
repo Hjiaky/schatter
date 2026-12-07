@@ -45,6 +45,7 @@ mod mft;
 mod nal;
 #[cfg(any(windows, test))]
 mod pixels;
+mod shown;
 #[cfg(target_os = "linux")]
 mod vaapi;
 mod vp8;
@@ -56,6 +57,7 @@ pub use encode::{Encode, encode_or_fall_back, encoder, hardware_encoder};
 pub use film::{FilmDecoder, FilmPicture, MAX_FILM_PIXELS};
 pub use frame::{I420, fitted_size, threads_for, to_i420};
 pub use nal::is_keyframe;
+pub use shown::Yuv;
 pub use vp8::{Vp8Decoder, Vp8Encoder};
 
 /// The code that drives Media Foundation's encoder, run against a stand-in
