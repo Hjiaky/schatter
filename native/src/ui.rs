@@ -652,6 +652,38 @@ enum Pic {
 struct Pictures {
     known: HashMap<Wanted, Pic>,
     used: VecDeque<Wanted>,
+    /// While the rows are made, newest first ([`Client::newest_first`]):
+    /// where in `used` the pictures they asked for begin. Each one asked
+    /// for after is put before them, as drawn longer ago, so that where
+    /// there is no room for all, the oldest rows' go first and those on
+    /// screen stay.
+    pass: Option<usize>,
+    /// While rows are made again that stand before rows kept as they are
+    /// ([`NewestFirst::as_they_are`]): their pictures are given as they
+    /// are, nothing is asked for and the order stays.
+    as_they_are: bool,
+}
+
+/// The rows are made, newest first, until this goes.
+pub(crate) struct NewestFirst<'a>(&'a RefCell<Pictures>);
+
+impl NewestFirst<'_> {
+    /// The rows made from here on are older than rows that were kept, not
+    /// made again (`kept_rows`): of the oldest message, made again only for
+    /// what stands before it. Asking for their pictures now would take
+    /// them for the newest and push out those of the rows kept; they are
+    /// asked for when all the rows are made.
+    pub(crate) fn as_they_are(&self) {
+        self.0.borrow_mut().as_they_are = true;
+    }
+}
+
+impl Drop for NewestFirst<'_> {
+    fn drop(&mut self) {
+        let mut pictures = self.0.borrow_mut();
+        pictures.pass = None;
+        pictures.as_they_are = false;
+    }
 }
 
 /// What a picture takes while it is kept: four bytes a pixel.
@@ -663,32 +695,118 @@ impl Pictures {
     /// The picture `wanted`, if it is here, and whether it has to be
     /// fetched. It is the one drawn last from now on.
     fn want(&mut self, wanted: &Wanted) -> (Option<Pixels>, bool) {
+        if self.as_they_are {
+            return match self.known.get(wanted) {
+                Some(Pic::Ready(p)) => (Some(p.pixels.clone()), false),
+                _ => (None, false),
+            };
+        }
         if let Some(at) = self.used.iter().position(|w| w == wanted) {
             self.used.remove(at);
+            if let Some(pass) = &mut self.pass
+                && at < *pass
+            {
+                *pass -= 1;
+            }
         }
-        self.used.push_back(wanted.clone());
+        match self.pass {
+            Some(pass) => self.used.insert(pass.min(self.used.len()), wanted.clone()),
+            None => self.used.push_back(wanted.clone()),
+        }
         match self.known.get(wanted) {
             Some(Pic::Ready(p)) => (Some(p.pixels.clone()), false),
-            Some(Pic::NoRoom) if self.bytes() <= MAX_PICTURE_BYTES / 2 => {
+            Some(Pic::NoRoom) if self.bytes() <= MAX_PICTURE_BYTES / 2 && self.may_ask(wanted) => {
                 self.known.insert(wanted.clone(), Pic::Loading);
                 (None, true)
             }
-            Some(Pic::Missing(at)) if at.elapsed() >= MISSING_FOR => {
+            Some(Pic::Missing(at)) if at.elapsed() >= MISSING_FOR && self.may_ask(wanted) => {
                 self.known.insert(wanted.clone(), Pic::Loading);
                 (None, true)
             }
             Some(Pic::Loading | Pic::Missing(_) | Pic::NoRoom) => (None, false),
+            // Not asked for while its server's queue is full: it would only
+            // come back unfetched. Asked for at a later drawing.
+            None if !self.may_ask(wanted) => {
+                self.forget_order(wanted);
+                (None, false)
+            }
             None => {
                 while self.known.len() >= MAX_PICTURES {
-                    let Some(oldest) = self.used.pop_front() else {
+                    // While the rows are made, room is made of what they
+                    // did not ask for, and not of faces, which are drawn
+                    // beside them (the members, the rail) and would push
+                    // out the rows' pictures when they are drawn next.
+                    // Where there is none, the newer rows' stay and this
+                    // older one is not asked for: making room for it would
+                    // make the next rows ask again for what went, in a
+                    // circle.
+                    let at = match self.pass {
+                        Some(pass) => self.used.iter().take(pass).position(|w| {
+                            !matches!(w, Wanted::Avatar { .. } | Wanted::Card { .. })
+                        }),
+                        None => (!self.used.is_empty()).then_some(0),
+                    };
+                    let Some(at) = at else {
+                        if self.pass.is_some() {
+                            self.forget_order(wanted);
+                            return (None, false);
+                        }
                         break;
                     };
+                    let Some(oldest) = self.used.remove(at) else {
+                        break;
+                    };
+                    if let Some(pass) = &mut self.pass {
+                        *pass = pass.saturating_sub(1);
+                    }
                     self.known.remove(&oldest);
                 }
                 self.known.insert(wanted.clone(), Pic::Loading);
                 (None, true)
             }
         }
+    }
+
+    /// `wanted` was not asked for: it has no place in the order the
+    /// pictures were drawn in, which is that of those kept.
+    fn forget_order(&mut self, wanted: &Wanted) {
+        if let Some(at) = self.used.iter().position(|w| w == wanted) {
+            self.used.remove(at);
+            if let Some(pass) = &mut self.pass
+                && at < *pass
+            {
+                *pass -= 1;
+            }
+        }
+    }
+
+    /// Whether `wanted` may be asked for now: no more of a server's
+    /// pictures are on their way than the fetcher's queue for it takes
+    /// ([`fetch::SERVER_QUEUED`]). Those of an ephemeral message are not
+    /// fetched, only decoded.
+    fn may_ask(&self, wanted: &Wanted) -> bool {
+        if matches!(wanted, Wanted::Eph { .. }) {
+            return true;
+        }
+        let server = wanted.server();
+        self.known
+            .iter()
+            .filter(|(w, pic)| {
+                matches!(pic, Pic::Loading)
+                    && !matches!(w, Wanted::Eph { .. })
+                    && w.server() == server
+            })
+            .count()
+            < fetch::SERVER_QUEUED
+    }
+
+    /// The window draws at a greater density than the thumbnails were made
+    /// for: those it has go, and are asked for again when they are drawn.
+    fn sharper(&mut self) {
+        self.known
+            .retain(|w, pic| !(w.follows_density() && matches!(pic, Pic::Ready(_))));
+        let known = &self.known;
+        self.used.retain(|w| known.contains_key(w));
     }
 
     /// How large the pictures kept are together.
@@ -709,7 +827,7 @@ impl Pictures {
     /// ago first: first the whole pictures someone looked at, which are
     /// fetched anew when they are opened again (a person's doing, one at a
     /// time); then thumbnails, which are remembered as gone
-    /// ([`Pic::NoRoom`]). Faces stay: they are small (160 pixels a side)
+    /// ([`Pic::NoRoom`]), the one that came among them in its turn. Faces stay: they are small (160 pixels a side)
     /// and the count ends them.
     fn arrived(&mut self, wanted: &Wanted, picture: Option<fetch::Picture>) {
         // Only one still wanted: what made room meanwhile is in no order
@@ -740,7 +858,10 @@ impl Pictures {
                 let Some(Pic::Ready(p)) = self.known.get(other) else {
                     continue;
                 };
-                if !kind || other == wanted {
+                // A whole picture that came was just opened. A thumbnail
+                // that came goes in its turn like the others: one of an
+                // older row does not push out those of the newer rows.
+                if !kind || (other == wanted && wanted.whole()) {
                     continue;
                 }
                 over = over.saturating_sub(picture_bytes(p));
@@ -3166,6 +3287,16 @@ impl Client {
 
     // ------------------------------------------------------- pictures
 
+    /// While what this gives is held, the pictures asked for count as
+    /// drawn longer ago than those asked for before: the rows are made
+    /// newest first.
+    pub(crate) fn newest_first(&self) -> NewestFirst<'_> {
+        let mut pictures = self.pictures.borrow_mut();
+        pictures.pass = Some(pictures.used.len());
+        drop(pictures);
+        NewestFirst(&self.pictures)
+    }
+
     /// The picture `wanted`, asked for if it was not.
     /// When there is no room for it (pictures drawn just now fill it),
     /// it is not asked for, and is asked for at a later drawing.
@@ -4005,6 +4136,16 @@ impl Client {
     /// drawn.
     pub fn poll(&mut self, tx: &mut Tx) -> bool {
         let mut changed = false;
+        // Thumbnails are made for the density the window draws at (a
+        // monitor of another scale, the zoom): where it grew, they are
+        // made again, sharp.
+        if fetch::set_density(tx.scale()) {
+            self.pictures.get_mut().sharper();
+            if !self.rows.is_empty() {
+                self.rebuild();
+                changed = true;
+            }
+        }
         // Nothing left to fill the screen with: back into the window.
         if self.stage_full && self.watching.is_empty() {
             self.fill_screen(None, false, tx);
@@ -5257,6 +5398,153 @@ mod tests {
             height: side,
             source: (side, side),
         })
+    }
+
+    /// The rows are made newest first: where not all their thumbnails
+    /// fit, those of the newest rows, which are on screen, are kept and
+    /// the oldest rows' go; past the count, the rows ask for no more than
+    /// there is room for, and the next rows ask for none again.
+    #[test]
+    fn the_newest_rows_keep_their_pictures_and_none_go_in_a_circle() {
+        let thumb = |n: usize| Wanted::Thumb {
+            server: "s".into(),
+            hash: format!("{n:064x}"),
+        };
+        // Rows made newest first, as `make_rows` makes them; then what was
+        // asked for arrives.
+        let rows = |pictures: &mut Pictures, count: usize, size: u32| {
+            pictures.pass = Some(pictures.used.len());
+            let asked: Vec<usize> = (0..count)
+                .rev()
+                .filter(|n| pictures.want(&thumb(*n)).1)
+                .collect();
+            pictures.pass = None;
+            assert_eq!(pictures.used.len(), pictures.known.len());
+            for n in &asked {
+                pictures.arrived(&thumb(*n), large(size));
+            }
+            asked.len()
+        };
+        // 300 thumbnails of 960 pixels: a third of them fit in the bytes.
+        let mut pictures = Pictures::default();
+        assert_eq!(
+            rows(&mut pictures, 300, 960),
+            64,
+            "as many as the queue takes"
+        );
+        while rows(&mut pictures, 300, 960) > 0 {}
+        assert!(
+            pictures.want(&thumb(299)).0.is_some(),
+            "the newest are kept"
+        );
+        assert!(pictures.want(&thumb(250)).0.is_some());
+        assert!(pictures.want(&thumb(0)).0.is_none(), "the oldest went");
+        assert!(pictures.bytes() <= MAX_PICTURE_BYTES);
+        // Messages come and the rows are made again: nothing is fetched.
+        for _ in 0..5 {
+            assert_eq!(rows(&mut pictures, 300, 960), 0);
+        }
+
+        // 480 small ones: 400 are kept, the newest, and the next rows ask
+        // for none again.
+        let mut pictures = Pictures::default();
+        let mut asked = 0;
+        loop {
+            let now = rows(&mut pictures, 480, 16);
+            if now == 0 {
+                break;
+            }
+            asked += now;
+        }
+        assert_eq!(asked, MAX_PICTURES, "each once");
+        assert_eq!(pictures.known.len(), MAX_PICTURES);
+        assert!(pictures.want(&thumb(479)).0.is_some());
+        assert!(pictures.want(&thumb(80)).0.is_some());
+        for _ in 0..5 {
+            assert_eq!(rows(&mut pictures, 480, 16), 0, "not in a circle");
+        }
+
+        // Faces drawn beside the rows (the members, the rail) are not
+        // pushed out by them, and do not push them out in turn.
+        let face = |n: usize| Wanted::Avatar {
+            server: "s".into(),
+            hash: format!("{:064x}", 10_000 + n),
+        };
+        let mut pictures = Pictures::default();
+        for n in 0..20 {
+            assert!(pictures.want(&face(n)).1);
+            pictures.arrived(&face(n), large(16));
+        }
+        let mut asked = 0;
+        for _ in 0..20 {
+            asked += rows(&mut pictures, 480, 16);
+            for n in 0..20 {
+                assert!(pictures.want(&face(n)).0.is_some(), "the face {n} stays");
+            }
+        }
+        assert_eq!(asked, MAX_PICTURES - 20, "each once");
+    }
+
+    /// Rows made again only to stand before rows kept (the oldest message,
+    /// after new ones came) show their pictures as they are: nothing is
+    /// asked for or pushed out for them.
+    #[test]
+    fn rows_made_before_kept_rows_take_their_pictures_as_they_are() {
+        let thumb = |n: usize| Wanted::Thumb {
+            server: "s".into(),
+            hash: format!("{n:064x}"),
+        };
+        let pictures = RefCell::new(Pictures::default());
+        for n in 0..MAX_PICTURES {
+            let mut p = pictures.borrow_mut();
+            assert!(p.want(&thumb(n)).1);
+            p.arrived(&thumb(n), large(16));
+        }
+        let order: Vec<Wanted> = pictures.borrow().used.iter().cloned().collect();
+        {
+            pictures.borrow_mut().pass = Some(MAX_PICTURES);
+            let rows = NewestFirst(&pictures);
+            rows.as_they_are();
+            let mut p = pictures.borrow_mut();
+            let (none, ask) = p.want(&thumb(MAX_PICTURES));
+            assert!(none.is_none() && !ask);
+            assert!(p.want(&thumb(0)).0.is_some());
+        }
+        let p = pictures.borrow();
+        assert!(!p.as_they_are && p.pass.is_none());
+        assert_eq!(p.used.iter().cloned().collect::<Vec<_>>(), order);
+        assert_eq!(p.known.len(), MAX_PICTURES);
+    }
+
+    /// No more of a server's pictures are asked for than its queue takes;
+    /// another server's are, and the rest at a later drawing.
+    #[test]
+    fn no_more_is_asked_for_than_a_servers_queue_takes() {
+        let thumb = |server: &str, n: usize| Wanted::Thumb {
+            server: server.into(),
+            hash: format!("{n:064x}"),
+        };
+        let mut pictures = Pictures::default();
+        let asked = (0..200)
+            .filter(|n| pictures.want(&thumb("a", *n)).1)
+            .count();
+        assert_eq!(asked, fetch::SERVER_QUEUED);
+        // What was not asked for is not in the order of those kept, where
+        // making room would take it for one.
+        assert_eq!(pictures.used.len(), pictures.known.len());
+        assert!(pictures.want(&thumb("b", 0)).1);
+        pictures.arrived(&thumb("a", 0), large(16));
+        assert!(pictures.want(&thumb("a", 100)).1);
+        assert!(!pictures.want(&thumb("a", 101)).1);
+        // An ephemeral message's are decoded, not fetched: not held up.
+        let eph = Wanted::Eph {
+            server: "a".into(),
+            id: "e".into(),
+            author: "x".into(),
+            file: 0,
+            whole: false,
+        };
+        assert!(pictures.want(&eph).1);
     }
 
     #[test]

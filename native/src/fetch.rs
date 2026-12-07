@@ -13,7 +13,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use rune::Pixels;
@@ -27,6 +27,12 @@ pub const QUEUED: usize = 256;
 /// Of these, one server's at most.
 pub const SERVER_AT_ONCE: usize = 2;
 pub const SERVER_QUEUED: usize = 64;
+/// A request a server answers with "too many" (429) is asked again after
+/// [`SLOWED_FOR`], so many times at most: a server's budget for downloads
+/// (`server/src/budget.rs`) lets a few hundred go at once, then twenty a
+/// second.
+const SLOWED: u32 = 8;
+const SLOWED_FOR: Duration = Duration::from_secs(1);
 /// Servers whose share is kept: as many as the rail holds, and the
 /// shares of those with nothing under way are let go of beyond that.
 const SERVERS: usize = crate::store::MAX_LIST;
@@ -70,17 +76,28 @@ impl Wanted {
         }
     }
 
-    /// The largest side it is drawn at, in pixels on a screen of twice the
-    /// density: more would only fill the graphics card.
-    fn side(&self) -> u32 {
+    /// The box it is made to fit, in pixels: the largest it is drawn at.
+    /// More would only fill the memory and the graphics card. A thumbnail
+    /// is drawn in a box of at most 400 × 300 points, so it is made for
+    /// the window's density as it is now ([`density`]); faces and cards
+    /// for a screen of twice the density.
+    fn fit(&self) -> (u32, u32) {
         match self {
-            Wanted::Avatar { .. } => 160,
+            Wanted::Avatar { .. } => (160, 160),
             // A card is 300 wide.
-            Wanted::Card { .. } => 640,
-            // Drawn in a box of at most 400 × 300.
-            Wanted::Thumb { .. } | Wanted::Eph { whole: false, .. } => 800,
-            Wanted::Original { .. } | Wanted::Eph { whole: true, .. } => 4096,
+            Wanted::Card { .. } => (640, 640),
+            Wanted::Thumb { .. } | Wanted::Eph { whole: false, .. } => thumb_fit(density()),
+            Wanted::Original { .. } | Wanted::Eph { whole: true, .. } => (4096, 4096),
         }
+    }
+
+    /// Whether it is made for the window's density (see [`Wanted::fit`]):
+    /// made again when that grows.
+    pub fn follows_density(&self) -> bool {
+        matches!(
+            self,
+            Wanted::Thumb { .. } | Wanted::Eph { whole: false, .. }
+        )
     }
 
     /// Whether a GIF of this kind moves: those shown in the viewer and
@@ -141,6 +158,36 @@ impl Wanted {
             _ => None,
         }
     }
+}
+
+/// Device pixels to a point of the window (its scale times the zoom the
+/// person chose), in hundredths: what thumbnails are made for. Twice the
+/// density until the window says.
+static DENSITY: AtomicU32 = AtomicU32::new(200);
+
+/// The density thumbnails are made for, held to 1 to 4: a scale a desktop
+/// gives that is not one is not taken.
+pub fn density() -> f32 {
+    DENSITY.load(Ordering::Relaxed) as f32 / 100.0
+}
+
+/// The window draws at `scale` device pixels to a point now. Says whether
+/// that is more than thumbnails were made for until now: those are then
+/// to be made again, or they would be drawn blurred.
+pub fn set_density(scale: f32) -> bool {
+    let scale = if scale.is_finite() { scale } else { 1.0 };
+    let hundredths = (scale.clamp(1.0, 4.0) * 100.0).round() as u32;
+    DENSITY.swap(hundredths, Ordering::Relaxed) < hundredths
+}
+
+/// The box a thumbnail is made to fit at `density`: 400 × 300 points.
+pub fn thumb_fit(density: f32) -> (u32, u32) {
+    let d = if density.is_finite() {
+        density.clamp(1.0, 4.0)
+    } else {
+        1.0
+    };
+    ((400.0 * d).ceil() as u32, (300.0 * d).ceil() as u32)
 }
 
 /// The frames of an animated GIF that are kept, and no more than this:
@@ -270,11 +317,25 @@ impl Fetcher {
             let picture = async {
                 // The server's own turn first: while one server's requests
                 // wait for it, they hold none of the turns of the others.
-                let _its_turn = share.gate.acquire().await.ok()?;
-                let _turn = gate.acquire().await.ok()?;
+                let its_turn = share.gate.acquire().await.ok()?;
                 let path = wanted.path(&file_key)?;
                 let limits = Limits::new(wanted.max_bytes(), Duration::from_secs(60));
-                let response = http::get(&address, &path, &limits).await.ok()?;
+                let mut slowed = 0;
+                let (response, _turn) = loop {
+                    let turn = gate.acquire().await.ok()?;
+                    let response = http::get(&address, &path, &limits).await.ok()?;
+                    // Too many: what the server lets this member download
+                    // is spent for now, and it says to come back in a
+                    // second. This server's requests wait that long, the
+                    // others' do not; a picture is not "not read" for it.
+                    if response.status == 429 && slowed < SLOWED {
+                        slowed += 1;
+                        drop(turn);
+                        tokio::time::sleep(SLOWED_FOR).await;
+                        continue;
+                    }
+                    break (response, turn);
+                };
                 if !response.ok() {
                     return None;
                 }
@@ -284,8 +345,13 @@ impl Fetcher {
                     log::warn!("a file did not have the hash its message gave");
                     return None;
                 }
-                let (side, moves) = (wanted.side(), wanted.moves());
-                tokio::task::spawn_blocking(move || decode_for(&response.body, side, moves))
+                // The server's turn is for talking to it: the next of its
+                // requests goes while this one is decoded. The decoding
+                // keeps the turn of all, which bounds what is decoded at
+                // once.
+                drop(its_turn);
+                let (fit, moves) = (wanted.fit(), wanted.moves());
+                tokio::task::spawn_blocking(move || decode_for(&response.body, fit, moves))
                     .await
                     .ok()
                     .flatten()
@@ -317,8 +383,8 @@ impl Fetcher {
         tokio::spawn(async move {
             let picture = async {
                 let _turn = gate.acquire().await.ok()?;
-                let (side, moves) = (wanted.side(), wanted.moves());
-                tokio::task::spawn_blocking(move || decode_for(&bytes, side, moves))
+                let (fit, moves) = (wanted.fit(), wanted.moves());
+                tokio::task::spawn_blocking(move || decode_for(&bytes, fit, moves))
                     .await
                     .ok()
                     .flatten()
@@ -391,16 +457,16 @@ fn picture_reader(bytes: &[u8]) -> Option<image::ImageReader<std::io::Cursor<&[u
 /// for what is no picture, or one too large to decode.
 #[cfg(test)]
 pub fn decode(bytes: &[u8], side: u32) -> Option<Picture> {
-    decode_for(bytes, side, false)
+    decode_for(bytes, (side, side), false)
 }
 
-/// [`decode`]; a GIF that has more than one picture, where `moves`, comes
-/// with them (see [`ANIM_FRAMES`]).
-pub fn decode_for(bytes: &[u8], side: u32, moves: bool) -> Option<Picture> {
-    let mut still = decode_still(bytes, side)?;
+/// [`decode`], made to fit a box of `fit` pixels; a GIF that has more
+/// than one picture, where `moves`, comes with them (see [`ANIM_FRAMES`]).
+pub fn decode_for(bytes: &[u8], fit: (u32, u32), moves: bool) -> Option<Picture> {
+    let mut still = decode_still(bytes, fit)?;
     if moves
         && picture_format(bytes) == Some(image::ImageFormat::Gif)
-        && let Some(frames) = animation(bytes, side.min(ANIM_SIDE))
+        && let Some(frames) = animation(bytes, (fit.0.min(ANIM_SIDE), fit.1.min(ANIM_SIDE)))
     {
         // The first picture of it is what stands until the next is set.
         still
@@ -412,18 +478,20 @@ pub fn decode_for(bytes: &[u8], side: u32, moves: bool) -> Option<Picture> {
     Some(still)
 }
 
-/// The frames of a GIF made no larger than `side`, if it moves and its
+/// The frames of a GIF made to fit `fit`, if it moves and its
 /// canvas is no larger than [`ANIM_CANVAS`]: as many as fit in
 /// [`ANIM_FRAMES`] and [`ANIM_BYTES`]. A frame that does not decode ends it
 /// there.
-fn animation(bytes: &[u8], side: u32) -> Option<Frames> {
+fn animation(bytes: &[u8], fit: (u32, u32)) -> Option<Frames> {
     use image::{AnimationDecoder, ImageDecoder};
     let decoder = image::codecs::gif::GifDecoder::new(std::io::Cursor::new(bytes)).ok()?;
     let (width, height) = decoder.dimensions();
     if width == 0 || height == 0 || width > ANIM_CANVAS || height > ANIM_CANVAS {
         return None;
     }
-    let scale = (f64::from(side) / f64::from(width.max(height))).min(1.0);
+    let scale = (f64::from(fit.0) / f64::from(width))
+        .min(f64::from(fit.1) / f64::from(height))
+        .min(1.0);
     let w = ((f64::from(width) * scale).round() as u32).max(1);
     let h = ((f64::from(height) * scale).round() as u32).max(1);
     let each = w as usize * h as usize * 4;
@@ -478,11 +546,11 @@ fn bounded(
     reader
 }
 
-fn decode_still(bytes: &[u8], side: u32) -> Option<Picture> {
+fn decode_still(bytes: &[u8], fit: (u32, u32)) -> Option<Picture> {
     let image = bounded(picture_reader(bytes)?).decode().ok()?;
     let source = (image.width(), image.height());
-    let image = if image.width() > side || image.height() > side {
-        image.thumbnail(side, side)
+    let image = if image.width() > fit.0 || image.height() > fit.1 {
+        image.thumbnail(fit.0.max(1), fit.1.max(1))
     } else {
         image
     };
@@ -1032,7 +1100,7 @@ mod tests {
     fn a_gif_that_moves_comes_with_its_frames_and_a_still_one_does_not() {
         let moving = gif(3, 8, 6, 50);
         // Shown in the viewer: three pictures, each as long as it says.
-        let picture = decode_for(&moving, 4096, true).unwrap();
+        let picture = decode_for(&moving, (4096, 4096), true).unwrap();
         let frames = picture.frames.as_ref().expect("it moves");
         assert_eq!(frames.rgba.len(), 3);
         assert_eq!((frames.width, frames.height), (8, 6));
@@ -1040,16 +1108,21 @@ mod tests {
         assert_eq!(frames.rgba[0].len(), 8 * 6 * 4);
         assert_eq!(frames.bytes(), 3 * 8 * 6 * 4);
         // As a thumbnail it stands still, at its first picture.
-        assert!(decode_for(&moving, 4096, false).unwrap().frames.is_none());
+        assert!(
+            decode_for(&moving, (4096, 4096), false)
+                .unwrap()
+                .frames
+                .is_none()
+        );
         // One picture is no animation.
         assert!(
-            decode_for(&gif(1, 8, 6, 50), 4096, true)
+            decode_for(&gif(1, 8, 6, 50), (4096, 4096), true)
                 .unwrap()
                 .frames
                 .is_none()
         );
         // A frame asked to be there for no time is kept as a browser keeps it.
-        let quick = decode_for(&gif(2, 4, 4, 0), 4096, true).unwrap();
+        let quick = decode_for(&gif(2, 4, 4, 0), (4096, 4096), true).unwrap();
         assert_eq!(quick.frames.unwrap().delays, [100, 100]);
     }
 
@@ -1057,25 +1130,30 @@ mod tests {
     fn a_gif_is_kept_to_so_many_frames_and_so_much_room() {
         // More pictures than are kept: the first of them are, and it goes
         // round from there.
-        let many = decode_for(&gif(ANIM_FRAMES + 30, 4, 4, 20), 4096, true).unwrap();
+        let many = decode_for(&gif(ANIM_FRAMES + 30, 4, 4, 20), (4096, 4096), true).unwrap();
         assert_eq!(many.frames.unwrap().rgba.len(), ANIM_FRAMES);
         // A canvas larger than is animated stands still.
         let wide = gif(2, ANIM_CANVAS + 1, 2, 20);
-        assert!(decode_for(&wide, 4096, true).unwrap().frames.is_none());
+        assert!(
+            decode_for(&wide, (4096, 4096), true)
+                .unwrap()
+                .frames
+                .is_none()
+        );
         // Made as small as it is drawn.
-        let large = decode_for(&gif(2, 2000, 1000, 20), 4096, true).unwrap();
+        let large = decode_for(&gif(2, 2000, 1000, 20), (4096, 4096), true).unwrap();
         let frames = large.frames.unwrap();
         assert!(frames.width.max(frames.height) <= ANIM_SIDE);
         assert!(frames.bytes() <= ANIM_BYTES as u64);
         // Whatever follows a GIF's header is no panic.
         let mut cut = gif(3, 8, 6, 50);
         cut.truncate(60);
-        let _ = decode_for(&cut, 4096, true);
+        let _ = decode_for(&cut, (4096, 4096), true);
         let mut damaged = gif(3, 8, 6, 50);
         for b in damaged.iter_mut().skip(40) {
             *b = !*b;
         }
-        let _ = decode_for(&damaged, 4096, true);
+        let _ = decode_for(&damaged, (4096, 4096), true);
     }
 
     #[test]
@@ -1338,15 +1416,84 @@ mod tests {
         }
     }
 
-    /// R15-1: a thumbnail is kept at the size it is drawn at, twice over.
+    /// A server that says "too many" (its budget for downloads is spent)
+    /// is asked again a second later, a few times, and its picture comes;
+    /// one that always says so is given up on.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_server_that_says_too_many_is_asked_again_a_little_later() {
+        let picture = png(8);
+        let answer = move |n: usize| {
+            if n < 2 {
+                return Some(
+                    b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .to_vec(),
+                );
+            }
+            let mut reply = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                picture.len()
+            )
+            .into_bytes();
+            reply.extend_from_slice(&picture);
+            Some(reply)
+        };
+        let (server, asked) = fake(answer);
+        let (never, refused) = fake(|_| {
+            Some(
+                b"HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .to_vec(),
+            )
+        });
+        let fetcher = Fetcher::default();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        for address in [&server, &never] {
+            let wanted = Wanted::Avatar {
+                server: address.clone(),
+                hash: "a".repeat(64),
+            };
+            let tx = tx.clone();
+            assert!(
+                fetcher.picture(address.clone(), String::new(), wanted, move |w, p| {
+                    let _ = tx.send((w.server().to_owned(), p.is_some()));
+                })
+            );
+        }
+        let first = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await;
+        assert_eq!(
+            first,
+            Ok(Some((server.clone(), true))),
+            "it came, a little later"
+        );
+        assert_eq!(asked.load(Ordering::SeqCst), 3);
+        let second = tokio::time::timeout(Duration::from_secs(15), rx.recv()).await;
+        assert_eq!(second, Ok(Some((never.clone(), false))));
+        assert_eq!(refused.load(Ordering::SeqCst), SLOWED as usize + 1);
+    }
+
+    /// R15-1: a thumbnail is kept at the size it is drawn at: in a box of
+    /// 400 × 300 points, at the window's density.
     #[test]
     fn fix08_a_thumbnail_is_decoded_no_larger_than_it_is_drawn() {
-        let wanted = Wanted::Thumb {
-            server: "s".into(),
-            hash: "a".repeat(64),
+        let at = |density: f32| {
+            let picture = decode_for(&png(960), thumb_fit(density), false).unwrap();
+            (picture.width, picture.height)
         };
-        let picture = decode(&png(960), wanted.side()).unwrap();
-        assert!(picture.width <= 800 && picture.height <= 800);
+        assert_eq!(at(1.0), (300, 300));
+        assert_eq!(at(1.5), (450, 450));
+        assert_eq!(at(2.0), (600, 600));
+        // A scale no desktop gives, or none at all, is held to 1 to 4.
+        assert_eq!(at(0.25), (300, 300));
+        assert_eq!(at(f32::NAN), (300, 300));
+        assert_eq!(at(9.0), (960, 960));
+        assert_eq!(thumb_fit(2.0), (800, 600));
+        // A larger density than the thumbnails were made for asks for them
+        // again; a smaller one does not.
+        assert!(set_density(2.0) || density() == 2.0);
+        assert!(!set_density(1.0));
+        assert!(set_density(1.5));
+        assert!(!set_density(f32::NAN));
+        assert_eq!(density(), 1.0);
+        set_density(2.0);
     }
 
     #[test]

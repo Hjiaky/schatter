@@ -1514,7 +1514,7 @@ impl Worker {
         tokio::spawn(async move {
             let picture = match data {
                 Some(data) => tokio::task::spawn_blocking(move || {
-                    fetch::decode_for(&data, if card { 640 } else { 160 }, false)
+                    fetch::decode_for(&data, if card { (640, 640) } else { (160, 160) }, false)
                 })
                 .await
                 .ok()

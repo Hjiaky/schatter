@@ -172,6 +172,26 @@ opt-level = 3
 [profile.dev.package.schatter-game]
 opt-level = 1
 
+# Pictures from servers (`src/fetch.rs`): unoptimised, a thumbnail of
+# 960 pixels takes 50 ms to decode and 200 ms to make smaller, and a
+# channel of pictures comes in at six a second.
+[profile.dev.package.image]
+opt-level = 3
+[profile.dev.package.png]
+opt-level = 3
+[profile.dev.package.fdeflate]
+opt-level = 3
+[profile.dev.package.zune-jpeg]
+opt-level = 3
+[profile.dev.package.zune-core]
+opt-level = 3
+[profile.dev.package.image-webp]
+opt-level = 3
+[profile.dev.package.gif]
+opt-level = 3
+[profile.dev.package.weezl]
+opt-level = 3
+
 # The pictures out of cases: unoptimised, a large one with a filter takes
 # seconds, and an opening shows empty tiles.
 [profile.dev.package.resvg]
