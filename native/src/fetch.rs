@@ -418,7 +418,11 @@ pub fn decode_for(bytes: &[u8], side: u32, moves: bool) -> Option<Picture> {
 /// there.
 fn animation(bytes: &[u8], side: u32) -> Option<Frames> {
     use image::{AnimationDecoder, ImageDecoder};
-    let decoder = image::codecs::gif::GifDecoder::new(std::io::Cursor::new(bytes)).ok()?;
+    let mut decoder = image::codecs::gif::GifDecoder::new(std::io::Cursor::new(bytes)).ok()?;
+    // The decoder starts without bounds, and each frame of a GIF names its
+    // own size, which it is allocated at before it is laid on the canvas:
+    // a frame larger than the canvas may be is refused, as a picture is.
+    decoder.set_limits(limits(ANIM_CANVAS)).ok()?;
     let (width, height) = decoder.dimensions();
     if width == 0 || height == 0 || width > ANIM_CANVAS || height > ANIM_CANVAS {
         return None;
@@ -470,12 +474,17 @@ pub fn decode_chosen(bytes: &[u8]) -> Option<(image::ImageFormat, image::Dynamic
 fn bounded(
     mut reader: image::ImageReader<std::io::Cursor<&[u8]>>,
 ) -> image::ImageReader<std::io::Cursor<&[u8]>> {
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(8192);
-    limits.max_image_height = Some(8192);
-    limits.max_alloc = Some(256 << 20);
-    reader.limits(limits);
+    reader.limits(limits(8192));
     reader
+}
+
+/// At most `side` pixels a side, and 256 MB while decoding.
+fn limits(side: u32) -> image::Limits {
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(side);
+    limits.max_image_height = Some(side);
+    limits.max_alloc = Some(256 << 20);
+    limits
 }
 
 fn decode_still(bytes: &[u8], side: u32) -> Option<Picture> {
@@ -916,6 +925,25 @@ pub async fn send_pieces(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A GIF of 12 by 9 whose second frame says it is 35 000 by 26 000
+    /// pixels (found by `attack.rs`): made whole, it asked for 8 GB and
+    /// the program was ended. It is the still picture alone now.
+    #[test]
+    fn a_frame_larger_than_its_gif_is_not_made() {
+        let gif = unhex(
+            "4749463839610c00090080000000000000000021f90408030000002c0000fa000c00090080005ac80000000209848fa9cbed0fa33c050021f90408030000002c387e186902e2848b1a041850e0e0285225b5ea59cd847f4c588a30c901a4",
+        );
+        let picture = decode_for(&gif, 4096, true);
+        assert!(picture.is_none_or(|p| p.frames.is_none()));
+    }
+
+    fn unhex(s: &str) -> Vec<u8> {
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+            .collect()
+    }
 
     /// A GIF of `n` frames of `w` by `h`, each `ms` long, each a colour.
     fn gif(n: usize, w: u32, h: u32, ms: u32) -> Vec<u8> {

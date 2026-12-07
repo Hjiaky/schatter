@@ -989,7 +989,9 @@ bot or a command line: no window, no microphone, no codec.
   makes it, or the handshake ends. A `server` frame that names another id
   is reported as forged, as a `ready` that does is, and ends the
   connection: a server that says so after it proved a key is not the one
-  that was let in (`a_server_that_names_another_id_later_is_hung_up_on`). An edit does not name
+  that was let in (`a_server_that_names_another_id_later_is_hung_up_on`); so is a
+  `challenge` after the login that names another id, and one that names
+  this server is unreadable (`a_challenge_after_the_login_is_not_believed`). An edit does not name
   its author; whoever keeps the messages checks it with the same functions
   (`State` does). The list of who reacted to a message (`reactions`) does
   not name its channel: the session remembers the channel of the last
@@ -1056,7 +1058,10 @@ It holds the server to what the server holds clients to:
    ephemeral files and the rest, `Frame::bounded`) are unreadable if one of
    their ids or texts is larger than that, or a list of them has more than
    4096 entries (a server lists a thousand invites or bans, two thousand
-   files), or an upload address is longer than 2 kB. What a server says in an error is quoted in a
+   files), or an upload address is longer than 2 kB. A page of the audit
+   log is held the same way (4096 entries, each id, actor and signature an
+   id's length, each action 64 kB; a server sends 100 entries of at most
+   4 kB), and so are an invite made and an action done (`acted`). What a server says in an error is quoted in a
    few hundred bytes (its code in 64, its message in 300), and what it
    refers to only if that is an id or a word of at most 64 letters,
    digits, `_` and `-`.
@@ -1079,7 +1084,8 @@ It holds the server to what the server holds clients to:
    signatures are checked for one frame (an honest page holds 100):
    messages beyond that are passed on unverified, audit entries as
    unsigned, and reactions are left out. A conversation under an id that
-   is not its own is not passed on, and a mark of its archive later than
+   is not its own, or whose id or other person is longer than an id (the
+   id is a hash, which a server can make of megabytes), is not passed on, and a mark of its archive later than
    its newest message is taken as the newest (a server keeps it so; a
    later one would keep the conversation away whatever came into it).
    Where a page of the audit log says to
@@ -1667,7 +1673,9 @@ versions the server does not (`native/README.md`). It runs on Linux
   **A GIF that moves** is kept as its frames only where it is shown in
   the viewer or as a picture of an ephemeral message (a thumbnail, a
   face and a card stand still): at most 200 frames and 96 MB of them,
-  from a canvas of at most 2048 pixels a side, each frame made no larger
+  from a canvas of at most 2048 pixels a side, each frame (which a GIF
+  sizes for itself, and the library makes at that size before it lays it
+  on the canvas) no larger than the canvas may be and made no larger
   than 1024 a side, a frame asked to stay less than 20 ms staying 100;
   what has more is cut where it stops fitting and goes round from there,
   a larger canvas stands still at its first picture. They are decoded in
@@ -1761,7 +1769,17 @@ versions the server does not (`native/README.md`). It runs on Linux
   A panic is all it catches: an allocation that fails aborts. So what a
   file says a decoder allocates by is checked first (at most 2^18 frames
   a packet), and a file is read for at most 2^18 packets and 2^26
-  decoded samples. The 16 played last are kept decoded.
+  decoded samples. Symphonia's readers allocate by what a container
+  says, too, before they read it; so before one sees a file, the sizes
+  and counts of an MP4 or QuickTime file (every box within the one around
+  it, every table's count within its box, every sample's size within
+  the file), of a Matroska or WebM file
+  (every element within its parent, laced frames within their block, a
+  codec's own data 1 MiB) and of a WAV (every chunk but the sound within
+  the file) are held to the file (`sounds::sizes_hold`), from where
+  symphonia would begin to read it: it looks for the first mark of a
+  format it knows within a file's first MiB, whatever stands before it.
+  What does not hold is "not a sound". The 16 played last are kept decoded.
 - **The desktop** (`desktop.rs`). Notifications go over D-Bus from a
   thread of their own, at most 4 waiting; another thread listens for a
   click and knows the last 32. A tray (StatusNotifierItem) and keys that
@@ -1958,8 +1976,11 @@ versions the server does not (`native/README.md`). It runs on Linux
   which names the tables and from which log on the logs count; every
   record and block is checked against its CRC-32C, Snappy blocks unpack
   to no more than they say, every length is checked against what holds
-  it, and the newest write of each key wins. At most 64 MB a file,
-  128 MB in all, 256 files, 10 000 keys under the origin, 16 MB a value;
+  it, and the newest write of each key wins. A table's blocks lie in the
+  order its index names them, each once, and unpack to four times what
+  may be read at most, all tables together; the keys of a block, each
+  made from the one before, to no more than the block may be. At most 64 MB a file,
+  128 MB in all, read and kept, 256 files, 10 000 keys under the origin, 16 MB a value;
   a pipe or a device is not opened. A log cut short at its end (a crash
   of the desktop app's) is read as far as it is whole; anything else that
   does not read is an error, said in the window with the way by hand:
@@ -3131,6 +3152,29 @@ numbers:
     alone and no notices of the libraries in it; these two crates' BSD
     part, like OpenH264's licence, asks for its notice beside a binary.
     It was not tried against Firefox, nor on Windows.
+35. What reads anyone's bytes in the native client was attacked in
+    December 2026 (`native/src/attack.rs`: good samples damaged at random
+    for a fixed time, with a watchdog and a count of memory, minutes a
+    target; `fuzz-native/`: libFuzzer on the film containers and the
+    LevelDB and IndexedDB readers, ten minutes each), which found and
+    mended a GIF whose frame was 8 GB, sounds whose MP4 tables asked for
+    32 GB or whose one sample for 2 GB, and LevelDB tables that unpacked a block without end or made
+    keys of hundreds of megabytes. Left open: symphonia's Ogg, FLAC, AIFF,
+    ID3 and Vorbis-comment readers allocate by lengths of 32 bits (ID3:
+    28) a file states (4 GiB of zeros at most), which the check before
+    them does not hold to the file; on Linux such an allocation is made and not touched,
+    elsewhere it may fail and end the program. The C libraries (OpenH264,
+    libopus) were attacked through the program's own checks, not under a
+    sanitizer, and what they allocate is not counted. The `image` crate's
+    decoders are trusted within their limits. The player's own thread
+    (seeking, pausing, the clock) was tested with films that read, not
+    attacked; what it decodes was. In the core, `purged` and `deleted` are
+    applied to the state, not only passed on, so they are not in
+    `Frame::bounded`: the user, channel, id and signature they carry are
+    passed on at whatever size a server sends, up to the 16 MB of a frame.
+    The state compares them and keeps none of it, and a `deleted` whose
+    fields are no ids counts as unsigned; a program that shows them as
+    they came shows what the server wrote.
 
 ## Encryption
 

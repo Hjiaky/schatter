@@ -91,8 +91,18 @@ struct Reader<'a> {
     limits: Limits,
     prefix: &'a [u8],
     read: u64,
+    /// Bytes of the tables' blocks taken apart, unpacked: held to
+    /// [`UNPACKED`] times what may be read.
+    unpacked: u64,
+    /// Bytes of the keys and values kept: held to what may be read.
+    kept: u64,
     keys: BTreeMap<Vec<u8>, Newest>,
 }
+
+/// How many times what may be read the blocks of the tables may unpack
+/// to, all told. Snappy makes up to some twenty times its size of a
+/// block; text, as `localStorage` keeps, packs to about half.
+const UNPACKED: u64 = 4;
 
 /// The live entries of the database in `dir` whose keys start with
 /// `prefix`, with their values.
@@ -102,6 +112,8 @@ pub fn read(dir: &Path, prefix: &[u8], limits: Limits) -> Result<BTreeMap<Vec<u8
         limits,
         prefix,
         read: 0,
+        unpacked: 0,
+        kept: 0,
         keys: BTreeMap::new(),
     };
     let current = match reader.file("CURRENT") {
@@ -240,8 +252,14 @@ impl Reader<'_> {
         if value.is_some_and(|v| v.len() > self.limits.value) {
             return Err(Error::TooLarge("a value"));
         }
+        let size = value.map_or(0, <[u8]>::len) as u64;
         if let Some(had) = self.keys.get_mut(key) {
             if seq > had.seq {
+                let before = had.value.as_ref().map_or(0, Vec::len) as u64;
+                self.kept = self.kept.saturating_sub(before).saturating_add(size);
+                if self.kept > self.limits.total {
+                    return Err(Error::TooLarge("what is kept"));
+                }
                 *had = Newest {
                     seq,
                     value: value.map(<[u8]>::to_vec),
@@ -251,6 +269,10 @@ impl Reader<'_> {
         }
         if self.keys.len() >= self.limits.keys {
             return Err(Error::TooLarge("the number of keys"));
+        }
+        self.kept = self.kept.saturating_add(key.len() as u64 + size);
+        if self.kept > self.limits.total {
+            return Err(Error::TooLarge("what is kept"));
         }
         self.keys.insert(
             key.to_vec(),
@@ -304,10 +326,22 @@ impl Reader<'_> {
         let _meta = f.handle()?;
         let index = f.handle()?;
         let index = block(&data, index, self.limits.block)?;
-        for (_, handle) in entries(&index)? {
+        // A table's blocks lie one after the other, each named once by
+        // the index: one block named again and again would be unpacked
+        // again and again.
+        let mut after = 0u64;
+        for (_, handle) in entries(&index, self.limits.block)? {
             let handle = Bytes(&handle).handle()?;
+            if handle.0 < after {
+                return damaged("a table whose blocks are out of order");
+            }
+            after = handle.0.saturating_add(handle.1).saturating_add(5);
             let contents = block(&data, handle, self.limits.block)?;
-            for (key, value) in entries(&contents)? {
+            self.unpacked = self.unpacked.saturating_add(contents.len() as u64);
+            if self.unpacked > self.limits.total.saturating_mul(UNPACKED) {
+                return Err(Error::TooLarge("the tables, unpacked"));
+            }
+            for (key, value) in entries(&contents, self.limits.block)? {
                 // The user's key, then seven bytes of sequence and one of kind.
                 let Some(at) = key.len().checked_sub(8) else {
                     return damaged("a key without its sequence");
@@ -419,7 +453,7 @@ fn block(table: &[u8], (offset, size): (u64, u64), max: usize) -> Result<Vec<u8>
 /// The entries of a block: keys stored as what they share with the one
 /// before and what follows, then the restart points, which are not needed
 /// to read it from the start.
-fn entries(block: &[u8]) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
+fn entries(block: &[u8], max: usize) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
     let Some(count_at) = block.len().checked_sub(4) else {
         return damaged("a block without its end");
     };
@@ -432,6 +466,10 @@ fn entries(block: &[u8]) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
     let mut r = Bytes(&block[..count_at - restarts_len]);
     let mut out: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
     let mut key: Vec<u8> = Vec::new();
+    // Each entry's key is made whole from the one before it, so a block
+    // of a few bytes an entry can name keys that grow by one byte each:
+    // what they make whole is held to `max` as the block is.
+    let mut made = 0usize;
     while !r.0.is_empty() {
         let shared = r.varint32()? as usize;
         let own = r.varint32()? as usize;
@@ -442,6 +480,10 @@ fn entries(block: &[u8]) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
         key.truncate(shared);
         key.extend_from_slice(r.take(own)?);
         let value = r.take(value_len)?.to_vec();
+        made = made.saturating_add(key.len() + value.len());
+        if made > max {
+            return Err(Error::TooLarge("a block's entries"));
+        }
         out.push((key.clone(), value));
     }
     Ok(out)
@@ -613,6 +655,211 @@ fn crc32c_update(mut crc: u32, data: &[u8]) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn mask(crc: u32) -> u32 {
+        crc.rotate_right(15).wrapping_add(0xa282_ead8)
+    }
+
+    fn varint(mut n: u64, out: &mut Vec<u8>) {
+        while n >= 0x80 {
+            out.push(n as u8 | 0x80);
+            n >>= 7;
+        }
+        out.push(n as u8);
+    }
+
+    /// A block as a table holds it: its contents, how they are packed
+    /// (0: not, 1: Snappy) and its checksum.
+    fn sealed(contents: &[u8], kind: u8) -> Vec<u8> {
+        let mut out = contents.to_vec();
+        out.push(kind);
+        out.extend(mask(crc32c(crc32c(0, contents), &[kind])).to_le_bytes());
+        out
+    }
+
+    /// The entries of a block, each key whole, with no restarts.
+    fn block_of(entries: &[(&[u8], &[u8])]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for (k, v) in entries {
+            varint(0, &mut out);
+            varint(k.len() as u64, &mut out);
+            varint(v.len() as u64, &mut out);
+            out.extend_from_slice(k);
+            out.extend_from_slice(v);
+        }
+        out.extend(0u32.to_le_bytes());
+        out
+    }
+
+    /// A key of a table: the user's key, its sequence and kind (a value).
+    fn table_key(key: &[u8], seq: u64) -> Vec<u8> {
+        let mut out = key.to_vec();
+        out.extend(((seq << 8) | 1).to_le_bytes());
+        out
+    }
+
+    fn handle(offset: usize, size: usize) -> Vec<u8> {
+        let mut out = Vec::new();
+        varint(offset as u64, &mut out);
+        varint(size as u64, &mut out);
+        out
+    }
+
+    /// A table of `data` (blocks already sealed) and an index of
+    /// `handles`.
+    fn table(data: &[u8], handles: &[Vec<u8>]) -> Vec<u8> {
+        let mut out = data.to_vec();
+        let named: Vec<(Vec<u8>, &[u8])> = handles
+            .iter()
+            .enumerate()
+            .map(|(i, h)| (format!("{i:08}").into_bytes(), h.as_slice()))
+            .collect();
+        let named: Vec<(&[u8], &[u8])> = named.iter().map(|(k, h)| (k.as_slice(), *h)).collect();
+        let index = block_of(&named);
+        let index_at = out.len();
+        out.extend(sealed(&index, 0));
+        let mut footer = handle(0, 0);
+        footer.extend(handle(index_at, index.len()));
+        footer.resize(40, 0);
+        footer.extend(0xdb47_7524_8b80_fb57u64.to_le_bytes());
+        out.extend(footer);
+        out
+    }
+
+    /// A folder with `table` as its one table, `000005.ldb`.
+    fn database(name: &str, table: &[u8]) -> std::path::PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("schatter-leveldb-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut edit = Vec::new();
+        varint(1, &mut edit);
+        let comparator = b"leveldb.BytewiseComparator";
+        varint(comparator.len() as u64, &mut edit);
+        edit.extend_from_slice(comparator);
+        varint(2, &mut edit);
+        varint(6, &mut edit);
+        varint(7, &mut edit);
+        varint(0, &mut edit);
+        varint(5, &mut edit);
+        varint(table.len() as u64, &mut edit);
+        varint(1, &mut edit);
+        edit.push(b'a');
+        varint(1, &mut edit);
+        edit.push(b'z');
+        let mut manifest = mask(crc32c(crc32c(0, &[1]), &edit)).to_le_bytes().to_vec();
+        manifest.extend((edit.len() as u16).to_le_bytes());
+        manifest.push(1);
+        manifest.extend(&edit);
+        std::fs::write(dir.join("MANIFEST-000001"), manifest).unwrap();
+        std::fs::write(dir.join("CURRENT"), "MANIFEST-000001\n").unwrap();
+        std::fs::write(dir.join("000005.ldb"), table).unwrap();
+        dir
+    }
+
+    /// Snappy for `head`, then `zeros` zeros: copies of 64 bytes, three
+    /// bytes each.
+    fn packed_zeros(head: &[u8], zeros: usize) -> Vec<u8> {
+        let mut literal = head.to_vec();
+        literal.push(0);
+        let mut out = Vec::new();
+        varint((head.len() + 1 + zeros) as u64, &mut out);
+        assert!(literal.len() <= 60);
+        out.push(((literal.len() - 1) << 2) as u8);
+        out.extend(&literal);
+        let mut left = zeros;
+        while left > 0 {
+            let n = left.min(64);
+            out.extend([(((n - 1) << 2) | 2) as u8, 1, 0]);
+            left -= n;
+        }
+        out
+    }
+
+    /// One entry whose value is `size` zeros, packed small.
+    fn packed_entry(size: usize) -> Vec<u8> {
+        let mut head = Vec::new();
+        varint(0, &mut head);
+        varint(9, &mut head);
+        varint(size as u64, &mut head);
+        head.extend(table_key(b"k", 1));
+        // The value and the count of restarts: zeros all.
+        sealed(&packed_zeros(&head, size + 4 - 1), 1)
+    }
+
+    #[test]
+    fn a_table_read_as_it_was_written() {
+        let data = sealed(&block_of(&[(&table_key(b"k", 1), b"v")]), 0);
+        let dir = database("plain", &table(&data, &[handle(0, data.len() - 5)]));
+        let read = read(&dir, &[], Limits::default()).unwrap();
+        assert_eq!(read.get(&b"k"[..]).map(Vec::as_slice), Some(&b"v"[..]));
+        let packed = packed_entry(1000);
+        let dir = database("packed", &table(&packed, &[handle(0, packed.len() - 5)]));
+        let read = super::read(&dir, &[], Limits::default()).unwrap();
+        assert_eq!(read.get(&b"k"[..]).map(Vec::len), Some(1000));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Each key of a block is made from the one before it: forty thousand
+    /// entries of six bytes, each a byte longer than the last, were 800 MB
+    /// of keys made from a block of 240 KB.
+    #[test]
+    fn keys_made_from_keys_are_held_to_the_block() {
+        let mut block = Vec::new();
+        for shared in 0..40_000 {
+            varint(shared, &mut block);
+            varint(1, &mut block);
+            varint(0, &mut block);
+            block.push(b'x');
+        }
+        block.extend(0u32.to_le_bytes());
+        assert!(block.len() < 300_000);
+        assert_eq!(
+            entries(&block, 32 << 20).err(),
+            Some(Error::TooLarge("a block's entries"))
+        );
+        let data = sealed(&block, 0);
+        let dir = database("grown", &table(&data, &[handle(0, data.len() - 5)]));
+        assert_eq!(
+            read(&dir, &[], Limits::default()).err(),
+            Some(Error::TooLarge("a block's entries"))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An index that names one block of 200 KB, which unpacks to 4 MB,
+    /// ten thousand times: 40 GB to unpack.
+    #[test]
+    fn a_block_is_not_unpacked_twice() {
+        let packed = packed_entry(4 << 20);
+        assert!(packed.len() < 256 << 10);
+        let one = handle(0, packed.len() - 5);
+        let dir = database("again", &table(&packed, &vec![one; 10_000]));
+        let started = std::time::Instant::now();
+        assert_eq!(
+            read(&dir, &[], Limits::default()).err(),
+            Some(Error::Damaged("a table whose blocks are out of order"))
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What is kept is held to what may be read, also where Snappy made
+    /// it from much less.
+    #[test]
+    fn what_is_kept_is_held_to_what_may_be_read() {
+        let packed = packed_entry(3 << 20);
+        let dir = database("kept", &table(&packed, &[handle(0, packed.len() - 5)]));
+        let limits = Limits {
+            total: 1 << 20,
+            ..Limits::default()
+        };
+        assert_eq!(
+            read(&dir, &[], limits).err(),
+            Some(Error::TooLarge("what is kept"))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn crc32c_is_castagnolis() {

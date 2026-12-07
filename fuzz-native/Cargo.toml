@@ -1,0 +1,49 @@
+[package]
+name = "schatter-fuzz-native"
+version = "0.0.0"
+publish = false
+edition = "2024"
+description = "Fuzz targets for what the native client reads from a file: films' containers and the desktop app's LevelDB"
+
+[package.metadata]
+cargo-fuzz = true
+
+# Not a member of any workspace: it needs a nightly compiler and libFuzzer,
+# which the checks in CLAUDE.md do not, and native/ is a program, not a
+# library, so its readers are taken in by path (src/lib.rs).
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+
+[profile.release]
+debug = 1
+overflow-checks = true
+
+[[bin]]
+name = "film_mp4"
+path = "fuzz_targets/film_mp4.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "film_mkv"
+path = "fuzz_targets/film_mkv.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "leveldb_dir"
+path = "fuzz_targets/leveldb_dir.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "idb_dir"
+path = "fuzz_targets/idb_dir.rs"
+test = false
+doc = false
+bench = false
