@@ -349,6 +349,7 @@ impl Client {
             m.id.chars().take(4).collect::<String>(),
             m.id.chars().skip(4).take(4).collect::<String>()
         );
+        out.extend(self.card_band(key, user));
         // `.who`: the name, and the short form of the key.
         out.push(
             col()
@@ -535,6 +536,7 @@ impl Client {
                 }),
             );
         }
+        out.extend(self.card_cases(key, user));
         // Roles: the owner makes admins, admins make moderators.
         if !mine && me.role == Role::Owner && m.role != Role::Owner {
             let is_admin = m.role == Role::Admin;
@@ -766,6 +768,10 @@ impl Client {
         let several = self.servers.len() > 1;
         let mut list = col().gap(S2).w(420.0);
         let mut any = false;
+        for news in self.case_news() {
+            any = true;
+            list = list.child(news);
+        }
         // Each server keeps a few; no more than eight are drawn in all.
         for (s, p) in self
             .servers

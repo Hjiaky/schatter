@@ -7,6 +7,7 @@
 //! passes on, and draws from those. What a server sends is shown, never
 //! obeyed, and cut to lengths a window can show.
 
+pub mod cases;
 pub mod chat;
 pub mod dialogs;
 pub mod emoji;
@@ -596,6 +597,8 @@ impl Pictures {
                 }
                 let kind = match other {
                     Wanted::Avatar { .. } => false,
+                    // A card's picture is not whole: it goes with the
+                    // thumbnails.
                     other => other.whole() == whole,
                 };
                 let Some(Pic::Ready(p)) = self.known.get(other) else {
@@ -661,6 +664,8 @@ pub enum Dialog {
     Emoji(emoji::Picker),
     /// A new conversation: the search for whom with.
     NewDm(TextEdit),
+    Collection(cases::Collection),
+    GiftCases(cases::GiftCases),
 }
 
 impl Dialog {
@@ -682,6 +687,8 @@ impl Dialog {
             Dialog::Settings(_) => "settings",
             Dialog::Emoji(_) => "emoji",
             Dialog::NewDm(_) => "new-dm",
+            Dialog::Collection(_) => "collection",
+            Dialog::GiftCases(_) => "gift-cases",
         }
     }
 }
@@ -915,6 +922,8 @@ pub struct Client {
     /// When the servers were last told that the person here does
     /// something ([`Client::note_active`]).
     active_told: Option<Instant>,
+    /// Cases, items and skins (`cases`).
+    cases: cases::CasesUi,
 }
 
 impl Client {
@@ -1073,6 +1082,7 @@ impl Client {
             game_seats: HashMap::new(),
             game_held: Vec::new(),
             active_told: None,
+            cases: cases::CasesUi::default(),
             screen_muted: Default::default(),
             notes: std::collections::VecDeque::new(),
             next_note: 0,
@@ -1366,6 +1376,7 @@ impl Client {
                     self.active = Some(server.clone());
                 }
                 let me = ready.me.id.clone();
+                self.cases_ready(&server, ready.cases.as_ref());
                 if let Some(s) = self.server_mut(&server) {
                     s.prefs = ready.prefs.clone();
                     s.blocked = ready.blocked.clone();
@@ -1700,6 +1711,9 @@ impl Client {
         let trace = self.trace;
         let dm_view = self.dm_view;
         let now = time::now_ms();
+        if self.cases_frame(&key, &frame) {
+            return;
+        }
         self.dialog_frame(&key, &frame);
         let Some(s) = self.server_mut(&key) else {
             return;
@@ -2605,7 +2619,7 @@ impl Client {
                 request: Request::PresenceGet { user: user.clone() },
             });
         }
-        changed
+        changed | self.cases_second()
     }
 
     // ------------------------------------------------------- pictures
@@ -2885,6 +2899,7 @@ impl Client {
 
     pub fn open(&mut self, dialog: Dialog, _tx: &mut Tx) {
         self.trace(|| format!("dialog {}", dialog.name()));
+        self.cases_closing();
         self.end_mic_test();
         self.menu = None;
         self.dialog = Some(dialog);
@@ -2906,6 +2921,7 @@ impl Client {
         // An explanation open in it goes with it.
         self.term_hover = None;
         self.end_mic_test();
+        self.cases_closing();
         if self.dialog.take().is_some() {
             self.trace(|| "dialog closed".to_owned());
         }
@@ -3298,6 +3314,7 @@ impl Client {
             tx.wake_after(period);
             changed = true;
         }
+        changed |= self.cases_poll(tx);
         changed
     }
 

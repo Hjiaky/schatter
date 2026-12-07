@@ -207,6 +207,9 @@ pub enum Cmd {
         tone: Tone,
         volume: f32,
     },
+    /// The sound of a case being opened (`crate::unbox`), played here
+    /// after what plays here already; `None` stops what plays here.
+    Unbox(Option<Vec<f32>>),
     /// A sound of the soundboard, from the server's files or from one's
     /// own, at a volume of 0 to 1.
     PlaySound {
@@ -2235,6 +2238,11 @@ impl Worker {
                 self.mixer.play_local(&tone.samples(volume));
                 self.open_playback().await;
             }
+            Cmd::Unbox(Some(sound)) => {
+                self.mixer.play_local(&sound);
+                self.open_playback().await;
+            }
+            Cmd::Unbox(None) => self.mixer.stop_local(),
             Cmd::PlaySound { sound, volume } => self.play_sound(sound, volume),
             Cmd::Invite {
                 server,

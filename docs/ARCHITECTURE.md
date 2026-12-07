@@ -1513,6 +1513,24 @@ versions the server does not (`native/README.md`). It runs on Linux
   says it stopped, with at most every piece twice and 8 more sends; a
   photo loses where it was taken (JPEG APP1/APP13 but its orientation,
   PNG text) if the setting says so.
+- **Cases** (`cases.rs`, `skin.rs`, `unbox.rs`, `ui/cases.rs`) are the web
+  client's: the same words, odds, finishes and pictures, worked out from
+  the same three numbers bit for bit (`skin.ts` checked against the web's
+  own results in the tests). What a server says of cases is taken whole
+  or not at all, as `applyCases` does, on top of the core's `Shelf`: a
+  `case_opened` only while one is asked for, a refusal only by the error
+  that names `case_open`, ten seconds of patience. A picture is the web's
+  SVG drawn by resvg (liquid metal painted directly) on a `skins` thread
+  of its own: 32 waiting and 128 kept (600 × 192 pixels at most each,
+  under 60 MB), the one drawn longest ago going first; what finds the
+  queue full is asked for at a later drawing. Nothing in a picture comes
+  from a server but a tier, a seed and a heat, each within its range, so
+  none can be larger, slower or other than these. Only the rows of the
+  shelf in view are built. The sound of an opening is made on an `unbox`
+  thread, one at a time (an opening while one sounds is silent), and
+  played as this side's own sound; another opening or the dialog closing
+  silences it. The picture a member chose for their card is fetched as a
+  face is, 640 pixels a side.
 - **Sounds of the soundboard** (`sounds.rs`) are anyone's files: at most
   5 MB read and 30 s kept, decoded (symphonia; Opus by libopus) to mono at
   48 kHz inside a guard that turns a decoder's panic into "not a sound".
@@ -1741,7 +1759,9 @@ It holds to the rules of the core, with these ends of its own:
   `keys`, and the tray's (ksni); `attention`, one at a time and gone
   once the window is marked; `rune-instance`, Rune's, which hears a
   second start; `schatter-roots`, the core's, once, for the system's
-  certificates; `updates` and `asks`, which hand the
+  certificates; `skins` once a picture out of a case is drawn, and
+  `unbox` while the sound of an opening is made and played, one at a
+  time; `updates` and `asks`, which hand the
   window what the connection and the desktop say; `game` while a game is
   open; `update` while an update is loaded or put in place (one at a
   time: the window starts no second while one is loading or loaded); and tokio's blocking pool, for decoding pictures and sounds,
@@ -1769,9 +1789,10 @@ It holds to the rules of the core, with these ends of its own:
   the window and asks from the desktop are not bounded, and only the
   person makes them.
 - **Pictures and media:** 8 screens on the stage, 400 pictures and 256 MB
-  of them in the window (an ephemeral message's among them), 100 people
-  on a voice channel's stage (6 in front of a screen, 8 columns of six
-  around the fire; the rest counted), 48 layers of metal and lenses in a frame, 64 voices in the mixer, 10 s of sound of its own and 16 of a
+  of them in the window (an ephemeral message's among them), 128
+  pictures out of cases and 32 waiting to be made, 100 people on a voice
+  channel's stage (6 in front of a screen, 8 columns of six around the
+  fire; the rest counted), 48 layers of metal and lenses in a frame, 64 voices in the mixer, 10 s of sound of its own and 16 of a
   game's sounds playing at once, 300 ms of
   what was played for the echo canceller, 1 s of a screen's sound waiting
   to be framed on Windows, and there 64 packets of at most 2 s taken from

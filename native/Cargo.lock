@@ -5298,6 +5298,7 @@ dependencies = [
  "ksni",
  "log",
  "opus",
+ "resvg",
  "rune",
  "rune-fx",
  "schatter-audio",

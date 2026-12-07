@@ -12,6 +12,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod attention;
+mod cases;
 mod changelog;
 mod desktop;
 mod effects;
@@ -31,10 +32,12 @@ mod share_sound {
     //! The screen's sound on Windows: WASAPI's loopback, in the audio crate.
     pub use schatter_audio::ShareSound;
 }
+mod skin;
 mod sounds;
 mod stage;
 mod store;
 mod ui;
+mod unbox;
 mod update;
 // fix-08: the reproductions of verification 04 (R12-1, R12-2, R12-4),
 // now guards (docs/review/verify-04-native-store.md).

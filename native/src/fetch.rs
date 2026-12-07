@@ -36,6 +36,9 @@ const SERVERS: usize = crate::store::MAX_LIST;
 pub enum Wanted {
     /// A member's picture or a server's icon (`/api/avatar/{hash}`).
     Avatar { server: String, hash: String },
+    /// The picture a member chose for the top of their card, from the
+    /// same place: wide, so kept larger than a face.
+    Card { server: String, hash: String },
     /// The thumbnail of a file in a message: its hash is signed.
     Thumb { server: String, hash: String },
     /// A picture in a message, whole, for looking at.
@@ -60,6 +63,7 @@ impl Wanted {
     pub fn server(&self) -> &str {
         match self {
             Wanted::Avatar { server, .. }
+            | Wanted::Card { server, .. }
             | Wanted::Thumb { server, .. }
             | Wanted::Original { server, .. }
             | Wanted::Eph { server, .. } => server,
@@ -71,6 +75,8 @@ impl Wanted {
     fn side(&self) -> u32 {
         match self {
             Wanted::Avatar { .. } => 160,
+            // A card is 300 wide.
+            Wanted::Card { .. } => 640,
             // Drawn in a box of at most 400 × 300.
             Wanted::Thumb { .. } | Wanted::Eph { whole: false, .. } => 800,
             Wanted::Original { .. } | Wanted::Eph { whole: true, .. } => 4096,
@@ -88,7 +94,7 @@ impl Wanted {
 
     fn max_bytes(&self) -> usize {
         match self {
-            Wanted::Avatar { .. } => 2 << 20,
+            Wanted::Avatar { .. } | Wanted::Card { .. } => 2 << 20,
             Wanted::Thumb { .. } => 4 << 20,
             Wanted::Original { .. } => 64 << 20,
             // Held already, and no larger than an ephemeral message's files.
@@ -104,7 +110,7 @@ impl Wanted {
         match self {
             // An ephemeral file was checked against its sender's hash as
             // it arrived, and is never fetched.
-            Wanted::Avatar { .. } | Wanted::Eph { .. } => None,
+            Wanted::Avatar { .. } | Wanted::Card { .. } | Wanted::Eph { .. } => None,
             Wanted::Thumb { hash, .. } | Wanted::Original { hash, .. } => Some(hash),
         }
     }
@@ -112,7 +118,9 @@ impl Wanted {
     fn path(&self, file_key: &str) -> Option<String> {
         let hex = |h: &str| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit());
         match self {
-            Wanted::Avatar { hash, .. } if hex(hash) => Some(format!("/api/avatar/{hash}")),
+            Wanted::Avatar { hash, .. } | Wanted::Card { hash, .. } if hex(hash) => {
+                Some(format!("/api/avatar/{hash}"))
+            }
             Wanted::Thumb { hash, .. } if hex(hash) && !file_key.is_empty() => {
                 Some(format!("/f/{hash}/thumb?k={}", http::encode(file_key)))
             }
