@@ -8,11 +8,23 @@ use rune::{
 };
 
 use super::i18n::{LOCALES, t, tp};
-use super::parts::{self, Kind};
+use super::parts::{self, Kind, Named};
 use super::theme::*;
 use super::{Client, Dialog, cut};
 use crate::net::{Cmd, Key};
 use crate::store::Accent;
+
+/// The web's quick picks for an accent of one's own (`ACCENT_PICKS`).
+const ACCENT_PICKS: [(&str, f32, f32); 8] = [
+    ("red", 27.0, 0.2),
+    ("orange", 55.0, 0.17),
+    ("yellow", 95.0, 0.17),
+    ("green", 140.0, 0.16),
+    ("teal", 190.0, 0.12),
+    ("blue", 255.0, 0.16),
+    ("violet", 300.0, 0.17),
+    ("pink", 350.0, 0.17),
+];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
@@ -1582,47 +1594,62 @@ impl Client {
             );
         }
         let own = p.accent;
-        let mut hues = row().flex_wrap().gap(S1);
-        if own.is_some() {
-            for step in 0..24 {
-                let hue = step as f32 * 15.0;
-                let chosen = own.is_some_and(|a| (a.hue - hue).abs() < 1.0);
-                let mut dot = el()
-                    .key(format!("set-hue-{step}"))
-                    .size(22.0, 22.0)
-                    .radius(11.0)
-                    .fill(oklch(0.7, 0.1, hue).colour())
-                    .cursor(Cursor::Pointer)
-                    .on_press_tx(move |this: &mut Client, tx| {
-                        let chroma = this.prefs.accent.map_or(0.1, |a| a.chroma);
-                        this.prefs.accent = Some(Accent { hue, chroma });
-                        this.save_prefs();
-                        this.apply_look(tx);
-                    });
-                if chosen {
-                    dot = dot.border(2.0, th.text);
-                }
-                hues = hues.child(dot);
+        // Each colour as it would be worn in the theme chosen: a theme may
+        // move the lightness of a strong one.
+        let worn = |hue: f32, chroma: f32| {
+            Theme::new(
+                &Look {
+                    theme: p.theme.clone(),
+                    accent: Some((hue, chroma)),
+                },
+                system_dark,
+            )
+            .accent
+        };
+        fn set_accent(this: &mut Client, accent: Accent, tx: &mut Tx) {
+            let accent = Accent {
+                hue: if accent.hue.is_finite() {
+                    accent.hue.clamp(0.0, 359.0)
+                } else {
+                    0.0
+                },
+                chroma: if accent.chroma.is_finite() {
+                    accent.chroma.clamp(0.0, MAX_CHROMA)
+                } else {
+                    0.0
+                },
+            };
+            if this.prefs.accent == Some(accent) {
+                return;
             }
+            this.prefs.accent = Some(accent);
+            this.save_prefs();
+            this.apply_look(tx);
         }
-        let mut strengths = parts::seg(th);
-        if let Some(a) = own {
-            for c in [0.03f32, 0.06, 0.09, 0.12, 0.15] {
-                strengths = strengths.child(
-                    parts::seg_option(
-                        format!("set-chroma-{c}"),
-                        format!("{:.0} %", c / MAX_CHROMA * 100.0),
-                        (a.chroma - c).abs() < 0.005,
-                        th,
+        // `.picks`: quick picks, ringed when they are the accent worn.
+        let mut picks = row().flex_wrap().gap(S2).label(t("settings.look.picks"));
+        for (name, hue, chroma) in ACCENT_PICKS {
+            let pressed = own.is_some_and(|a| a.hue == hue && a.chroma == chroma);
+            picks = picks.child(
+                el().key(format!("set-pick-{name}"))
+                    .role("button")
+                    .checked(pressed)
+                    .size(H_SMALL, H_SMALL)
+                    .padding(4.0)
+                    .radius(H_SMALL / 2.0)
+                    .border(2.0, if pressed { th.text } else { transparent() })
+                    .cursor(Cursor::Pointer)
+                    .named(t(&format!("settings.look.pick.{name}")))
+                    .child(
+                        el().w_full()
+                            .h_full()
+                            .radius(H_SMALL / 2.0)
+                            .fill(worn(hue, chroma)),
                     )
                     .on_press_tx(move |this: &mut Client, tx| {
-                        let hue = this.prefs.accent.map_or(130.0, |a| a.hue);
-                        this.prefs.accent = Some(Accent { hue, chroma: c });
-                        this.save_prefs();
-                        this.apply_look(tx);
+                        set_accent(this, Accent { hue, chroma }, tx);
                     }),
-                );
-            }
+            );
         }
         let mut page = col()
             .gap(S3)
@@ -1649,23 +1676,96 @@ impl Client {
                     th,
                 )
                 .on_press_tx(|this: &mut Client, tx| {
+                    // One's own starts where the theme's is, so switching
+                    // it on changes nothing yet.
                     this.prefs.accent = match this.prefs.accent {
                         Some(_) => None,
-                        None => Some(Accent {
-                            hue: 130.0,
-                            chroma: 0.06,
-                        }),
+                        None => Some(this.th.accent_now()),
                     };
                     this.save_prefs();
                     this.apply_look(tx);
                 }),
+            )
+            .child(picks);
+        if let Some(a) = own {
+            // `.spectrum` over a slider: the hues at this strength, the
+            // strengths of this hue.
+            let spectrum = |colours: Vec<rune::Color>| {
+                row()
+                    .h(8.0)
+                    .radius(4.0)
+                    .clip_rounded(4.0)
+                    .children(colours.into_iter().map(|c| el().grow(1.0).h_full().fill(c)))
+            };
+            let hues: Vec<_> = (0..13).map(|i| worn(i as f32 * 30.0, a.chroma)).collect();
+            let parts_of: Vec<_> = [0.0, 0.25, 0.5, 0.75, 1.0]
+                .into_iter()
+                .map(|part| worn(a.hue, part * MAX_CHROMA))
+                .collect();
+            let hue = parts::field_with(
+                parts::small(t("settings.look.colour"), th.text_3),
+                col().gap(S2).child(spectrum(hues)).child(
+                    parts::slider("set-hue", a.hue / 359.0, th)
+                        .label(t("settings.look.colour"))
+                        .on_drag(|this: &mut Client, drag: &mut Drag, tx| {
+                            let chroma = this.prefs.accent.map_or(0.0, |a| a.chroma);
+                            let hue = (parts::slider_part(drag.x, drag.w) * 359.0).round();
+                            set_accent(this, Accent { hue, chroma }, tx);
+                        })
+                        .on_step(|this: &mut Client, by, tx| {
+                            if let Some(a) = this.prefs.accent {
+                                let hue = (a.hue + by as f32).rem_euclid(360.0).min(359.0);
+                                set_accent(this, Accent { hue, ..a }, tx);
+                            }
+                        }),
+                ),
             );
-        if own.is_some() {
+            let strength = parts::field_with(
+                parts::small(t("settings.look.strength"), th.text_3),
+                col().gap(S2).child(spectrum(parts_of)).child(
+                    parts::slider("set-chroma", a.chroma / MAX_CHROMA, th)
+                        .label(t("settings.look.strength"))
+                        .on_drag(|this: &mut Client, drag: &mut Drag, tx| {
+                            let hue = this.prefs.accent.map_or(0.0, |a| a.hue);
+                            // In the web's steps of 0.005.
+                            let chroma = (parts::slider_part(drag.x, drag.w) * MAX_CHROMA / 0.005)
+                                .round()
+                                * 0.005;
+                            set_accent(this, Accent { hue, chroma }, tx);
+                        })
+                        .on_step(|this: &mut Client, by, tx| {
+                            if let Some(a) = this.prefs.accent {
+                                let chroma = a.chroma + by as f32 * 0.005;
+                                set_accent(this, Accent { chroma, ..a }, tx);
+                            }
+                        }),
+                ),
+            );
             page = page
-                .child(parts::field(t("settings.look.colour"), hues, th))
-                .child(parts::field(t("settings.look.strength"), strengths, th));
+                // `.preview`: the accent as a ground with writing on it, and
+                // as writing.
+                .child(
+                    row()
+                        .center_y()
+                        .gap(S3)
+                        .child(
+                            el().py(S1)
+                                .px(S3)
+                                .radius(RADIUS_S)
+                                .fill(th.accent)
+                                .child(parts::words(t("settings.look.preview"), th.on_accent)),
+                        )
+                        .child(parts::words(t("settings.look.preview"), th.accent)),
+                )
+                .child(
+                    row()
+                        .gap(S4)
+                        .child(hue.w(0.0).grow(1.0))
+                        .child(strength.w(0.0).grow(1.0)),
+                )
+                .child(parts::hint(t("settings.look.accentHint"), th));
         }
-        page.child(
+        page = page.child(
             parts::check("set-faces", t("settings.look.faces"), p.faces, th).on_press(
                 |this: &mut Client| {
                     this.prefs.faces = !this.prefs.faces;
@@ -1673,6 +1773,19 @@ impl Client {
                     this.restyle();
                 },
             ),
+        );
+        page.child(
+            parts::check(
+                "set-less-motion",
+                t("settings.look.lessMotion"),
+                p.less_motion,
+                th,
+            )
+            .on_press(|this: &mut Client| {
+                this.prefs.less_motion = !this.prefs.less_motion;
+                this.save_prefs();
+                this.trace(|| format!("less motion {}", this.prefs.less_motion));
+            }),
         )
     }
 

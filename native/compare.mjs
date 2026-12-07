@@ -402,13 +402,15 @@ const at = {
   serverSettings: [160, 326],
   channel: [140, 114],
   channelSettings: [258, 114],
-  add: [32, 76],
-  server: [32, 28],
+  add: [32, 133],
+  server: [32, 85],
   term: [560, 470],
   share: [239, 707],
   soundboard: [191, 707],
   games: [977, 28],
   lounge: [140, 270],
+  // A voice channel opens on its own page here too, with its button to join.
+  join: [686, 304],
   ...JSON.parse(process.env.NATIVE_AT ?? '{}'),
 };
 const settingsTab = (i) => [380, 132 + 32 * i];
@@ -601,11 +603,13 @@ const scenes = [
     await escape();
     await nclick(...at.lounge);
     await sleep(1500);
+    await nclick(...at.join);
+    await sleep(1500);
     await nmove(...at.rest);
   }, 'join'],
   ['share-menu', async () => {
     await gus.getByTestId('screen-share').click();
-  }, async () => nclick(...at.share, 3)],
+  }, async () => nclick(...at.share)],
   ['soundboard', async () => {
     await escape();
     await gus.getByTestId('open-soundboard').click();
@@ -620,6 +624,7 @@ const scenes = [
     await gus.getByTestId('games-menu').click();
   }, async () => {
     await escape();
+    await nclick(...at.channel);
     await nclick(...at.games);
   }],
   dialog('files', ['server-menu', 'open-files'], async () => {

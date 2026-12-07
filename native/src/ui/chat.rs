@@ -1746,7 +1746,14 @@ impl Client {
                 .pb(S2)
                 .justify_center()
                 .child(quiet(label.clone())),
-            Some(Row::Msg(m)) => message(m.clone(), th),
+            // The message the emoji picker is open for stays lit, as if
+            // it were pointed at.
+            Some(Row::Msg(m)) => match &self.dialog {
+                Some(super::Dialog::Emoji(p)) if p.message == m.id && !m.ping && !m.marked => {
+                    message(m.clone(), th).fill(th.surface_side)
+                }
+                _ => message(m.clone(), th),
+            },
             Some(Row::Eph(e)) => eph_message(e.clone(), th),
             Some(Row::Newer { .. }) => row()
                 .w_full()
@@ -1779,18 +1786,26 @@ impl Client {
     }
 
     /// The card of whoever a message is from or mentions (`use:person` on
-    /// the web), in the channel on screen: under the mention pressed, or
-    /// where the name or the picture was pressed.
+    /// the web), in the channel on screen: beside the mention, the name or
+    /// the picture that was pressed.
     pub(super) fn card_from_chat(&mut self, user: &str, tx: &Tx) {
         let Some((key, _)) = self.rows_for.clone() else {
             return;
         };
-        let at = tx
-            .link_rect()
-            .map(|[x, y, _, h]| (x, y + h))
-            .or_else(|| tx.press_point().map(|p| (p.window_x, p.window_y)));
+        let at = tx.link_rect().or_else(|| {
+            tx.press_point()
+                .map(|p| [p.window_x - p.x, p.window_y - p.y, p.w, p.h])
+        });
         if let Some(at) = at {
-            self.open_card(&key, user, Some(at));
+            self.open_card(&key, user, super::members::CardAnchor::Rect(at));
+        }
+    }
+
+    /// The menu of whoever a message is from or mentions, at a right
+    /// click.
+    pub(super) fn menu_from_chat(&mut self, user: &str, at: (f32, f32)) {
+        if let Some((key, _)) = self.rows_for.clone() {
+            self.open_person_menu(&key, user, at);
         }
     }
 
@@ -2019,6 +2034,9 @@ impl Client {
                             notify,
                             th,
                         )
+                        // As tall as the line it stands in (`.mode`).
+                        .min_h(0.0)
+                        .gap(S2)
                         .on_press(|s: &mut Client| {
                             if let Some((_, n)) = &mut s.replying {
                                 *n = !*n;
@@ -3044,7 +3062,13 @@ fn message(m: Rc<MsgRow>, th: &Theme) -> El {
                     },
                     th,
                 ))
-                .on_background_press_tx(move |s: &mut Client, tx| s.card_from_chat(&author, tx)),
+                .on_background_press_tx({
+                    let author = author.clone();
+                    move |s: &mut Client, tx| s.card_from_chat(&author, tx)
+                })
+                .on_secondary_press(move |s: &mut Client, p, _tx| {
+                    s.menu_from_chat(&author, (p.x, p.y))
+                }),
         )
     } else {
         gutter.child(
@@ -3088,8 +3112,12 @@ fn message(m: Rc<MsgRow>, th: &Theme) -> El {
                         .color(th.text)
                         .nowrap()
                         .cursor(Cursor::Pointer)
-                        .on_background_press_tx(move |s: &mut Client, tx| {
-                            s.card_from_chat(&author, tx)
+                        .on_background_press_tx({
+                            let author = author.clone();
+                            move |s: &mut Client, tx| s.card_from_chat(&author, tx)
+                        })
+                        .on_secondary_press(move |s: &mut Client, p, _tx| {
+                            s.menu_from_chat(&author, (p.x, p.y))
                         })
                 })
                 .child(

@@ -3,7 +3,8 @@
 //! chose; how loud; a way to add, change and take away.
 
 use rune::{
-    Cursor, Cx, El, FileDialogOptions, ScrollSpec, TextEdit, Tx, col, el, row, text, text_input,
+    Align, Cursor, Cx, El, FileDialogOptions, ScrollSpec, Side, TextEdit, Tx, col, el, row, text,
+    text_input,
 };
 use schatter_core::wire::{Request, Role};
 
@@ -63,6 +64,12 @@ impl Client {
         let edit = self.board_edit;
         let volume = self.prefs.sound_volume;
 
+        // `.pads`: as many 72 pixels or more wide as the panel holds,
+        // eight apart.
+        const WIDTH: f32 = 360.0;
+        let inner = WIDTH - 2.0 * S4;
+        let columns = ((inner + S2) / (72.0 + S2)).floor().max(1.0);
+        let pad_w = (inner - (columns - 1.0) * S2) / columns;
         let pad = |id: String, name: &str, colour: Option<&str>, usable: bool, open: bool| {
             // Without a colour of its own: the last of the colours, as on
             // the web.
@@ -72,49 +79,48 @@ impl Client {
                 .unwrap_or(th.fill_hover);
             let mut pad = row()
                 .key(id)
-                .h(36.0)
-                .min_w(72.0)
-                .px(S3)
+                .role("button")
+                .w(pad_w)
+                .h(44.0)
+                .px(S2)
                 .center()
                 .radius(RADIUS_S)
                 .fill(colour)
-                .clip_rounded(RADIUS_S)
                 .cursor(Cursor::Pointer)
-                .child(text(cut(name, 20)).font(TEXT_S).color(th.on_media).nowrap())
+                .child(
+                    text(cut(name, 32))
+                        .font(weight(TEXT_S, MEDIUM))
+                        .color(th.on_media)
+                        .truncate()
+                        .min_w(0.0),
+                )
                 .help(cut(name, 32));
             if !usable {
-                pad = pad.opacity(0.4);
+                pad = pad.opacity(0.45);
             }
-            // The one being changed: a line around it, which takes room.
+            // The one being changed: a line around it, two pixels off.
             if open {
-                pad = pad.border(2.0, th.text).border_layout();
+                pad = pad.outline(2.0, 2.0, th.text);
             }
             pad
         };
-
-        let mut volumes = row().center_y().gap(S2);
-        for (label, delta) in [("−", -0.1f32), ("+", 0.1)] {
-            volumes = volumes.child(
-                parts::small_btn(format!("board-sv{label}"), label, Kind::Plain, th).on_press(
-                    move |this: &mut Client| {
-                        let v = (this.prefs.sound_volume + delta).clamp(0.1, 1.0);
-                        this.prefs.sound_volume = (v * 10.0).round() / 10.0;
-                        this.save_prefs();
-                    },
-                ),
-            );
-            if delta < 0.0 {
-                volumes = volumes.child(
-                    row()
-                        .min_w(48.0)
-                        .justify_center()
-                        .child(parts::words(format!("{:.0} %", volume * 100.0), th.text)),
-                );
-            }
-        }
+        let add = |id: &str, label: String| {
+            row()
+                .key(id.to_owned())
+                .role("button")
+                .w(pad_w)
+                .h(44.0)
+                .center()
+                .radius(RADIUS_S)
+                .fill(th.fill)
+                .hover_fill(th.fill_hover)
+                .cursor(Cursor::Pointer)
+                .named(label)
+                .child(super::icons::icon("plus", 18.0, th.text_2))
+        };
 
         // One's own: kept here, as many played as the role has places.
-        let mut mine = row().flex_wrap().gap(S1);
+        let mut mine = row().flex_wrap().gap(S2);
         for (i, sound) in own.iter().enumerate() {
             let usable = i < slots;
             let s2 = sound.clone();
@@ -127,7 +133,7 @@ impl Client {
                 format!("board-own-{}", sound.id),
                 &sound.name,
                 Some(&sound.color),
-                usable,
+                edit || usable,
                 open,
             );
             mine = mine.child(if edit {
@@ -146,10 +152,14 @@ impl Client {
                 })
             });
         }
-        let mut theirs = row().flex_wrap().gap(S1);
-        if server_sounds.is_empty() {
-            theirs = theirs.child(parts::hint(t("people.sound.noneForRole"), th));
+        if own.len() < slots {
+            mine = mine.child(
+                add("board-own-add", t("people.sound.addMine"))
+                    .on_press_tx(|this: &mut Client, tx| this.add_own_sound(tx)),
+            );
         }
+        let k = server.clone();
+        let mut theirs = row().flex_wrap().gap(S2);
         for sound in &server_sounds {
             let (k, id, file, name) = (
                 server.clone(),
@@ -167,7 +177,7 @@ impl Client {
                 format!("board-srv-{}", sound.id),
                 &sound.name,
                 sound.color.as_deref(),
-                true,
+                !edit || admin,
                 open,
             );
             theirs = theirs.child(if edit && admin {
@@ -186,10 +196,20 @@ impl Client {
                 })
             });
         }
-        let editor = match &self.board_pad {
+        if admin {
+            theirs = theirs.child(
+                add("board-srv-add", t("people.sound.addServer")).on_press_tx(
+                    move |this: &mut Client, tx| this.add_server_sound(k.clone(), max_server, tx),
+                ),
+            );
+        }
+        let own_editor = match &self.board_pad {
             Some((Pad::Own(id), field)) if edit => own.iter().find(|s| s.id == *id).map(|s| {
                 self.pad_editor(Pad::Own(id.clone()), field, Some(s.color.clone()), None, cx)
             }),
+            _ => None,
+        };
+        let server_editor = match &self.board_pad {
             Some((Pad::Server(id), field)) if edit && admin => {
                 server_sounds.iter().find(|s| s.id == *id).map(|s| {
                     self.pad_editor(
@@ -203,102 +223,131 @@ impl Client {
             }
             _ => None,
         };
-        let k = server.clone();
-        let mut board = parts::float(true, th)
-            .key("soundboard")
-            .mx(S2)
-            .mb(S2)
-            .padding(S3)
-            .gap(S3)
-            .max_h(720.0)
-            .scroll(ScrollSpec::default())
+        let heading = |label: String| text(label).font(TEXT_M).color(th.text);
+        // `.top`: the name, the volume, Edit and closing.
+        let top = row()
+            .center_y()
+            .gap(S2)
+            .child(heading(t("people.soundboard")))
             .child(
                 row()
+                    .grow(1.0)
+                    .min_w(0.0)
                     .center_y()
                     .gap(S2)
+                    .child(super::icons::icon("speaker", 16.0, th.text_2))
                     .child(
-                        text(t("people.soundboard"))
-                            .font(weight(TEXT_M, MEDIUM))
-                            .color(th.text)
+                        parts::slider("board-volume", volume, th)
+                            .label(t("people.soundboardVolume"))
                             .grow(1.0)
-                            .shrink(),
-                    )
-                    .child(
-                        parts::small_btn(
-                            "board-edit",
-                            if edit {
-                                t("common.done")
-                            } else {
-                                t("common.edit")
-                            },
-                            Kind::Quiet,
-                            th,
-                        )
-                        .on_press(|this: &mut Client| {
-                            this.board_edit = !this.board_edit;
-                            this.board_pad = None;
-                        }),
-                    )
-                    .child(
-                        parts::icon_btn("board-close", "x", false, th)
-                            .size(28.0, 28.0)
-                            .named(t("people.closeSoundboard"))
-                            .on_press(|this: &mut Client| this.board_open = false),
+                            .w(0.0)
+                            .min_w(0.0)
+                            .on_drag(|this: &mut Client, drag: &mut rune::Drag, _tx| {
+                                let v = parts::slider_part(drag.x, drag.w);
+                                this.set_sound_volume(v);
+                            })
+                            .on_step(|this: &mut Client, by, _tx| {
+                                this.set_sound_volume(this.prefs.sound_volume + by as f32 * 0.05);
+                            }),
                     ),
             )
-            // The sound being changed, where it is seen.
-            .children(editor)
-            .child(parts::field(t("people.soundboardVolume"), volumes, th))
-            .child(parts::section(
-                format!(
-                    "{} · {}",
-                    t("people.mySounds"),
-                    tp(
-                        "people.sound.count",
-                        &[
-                            ("shown", &own.len().min(slots).to_string()),
-                            ("total", &slots.to_string())
-                        ]
-                    )
-                ),
-                th,
-            ))
-            .child(if slots == 0 {
-                parts::hint(t("people.sound.noOwn"), th)
-            } else {
-                mine
-            });
-        if slots > 0 {
-            board = board
-                .child(
-                    parts::small_btn("board-own-add", t("people.sound.addMine"), Kind::Plain, th)
-                        .on_press_tx(|this: &mut Client, tx| this.add_own_sound(tx)),
-                )
-                .child(parts::hint(t("native.sound.ownHere"), th));
-        }
-        board = board
-            .child(parts::section(t("people.serverSounds"), th))
-            .child(theirs);
-        if admin {
-            board = board.child(
-                parts::small_btn(
-                    "board-srv-add",
-                    t("people.sound.addServer"),
-                    Kind::Plain,
+            .child(
+                parts::btn(
+                    "board-edit",
+                    if edit {
+                        t("common.done")
+                    } else {
+                        t("common.edit")
+                    },
+                    if edit { Kind::Primary } else { Kind::Plain },
                     th,
                 )
-                .on_press_tx(move |this: &mut Client, tx| {
-                    this.add_server_sound(k.clone(), max_server, tx)
+                .on_press(|this: &mut Client| {
+                    this.board_edit = !this.board_edit;
+                    this.board_pad = None;
                 }),
+            )
+            .child(
+                parts::icon_btn("board-close", "x", false, th)
+                    .named(t("people.closeSoundboard"))
+                    .on_press(|this: &mut Client| this.board_open = false),
             );
+        let mine_section = col()
+            .gap(S2)
+            .child(
+                row()
+                    .gap(S1)
+                    .center_y()
+                    .child(heading(t("people.mine")))
+                    .child(parts::hint(
+                        tp(
+                            "people.sound.count",
+                            &[
+                                ("shown", &own.len().min(slots).to_string()),
+                                ("total", &slots.to_string()),
+                            ],
+                        ),
+                        th,
+                    )),
+            )
+            .child(mine)
+            .child(parts::hint(
+                if slots == 0 && own.is_empty() {
+                    t("people.sound.noOwn")
+                } else {
+                    t("native.sound.ownHere")
+                },
+                th,
+            ))
+            .children(own_editor);
+        let mut server_section = col()
+            .gap(S2)
+            .child(heading(t("people.server")))
+            .child(theirs);
+        if server_sounds.is_empty() && !admin {
+            server_section = server_section.child(parts::hint(t("people.sound.noneForRole"), th));
         }
-        if edit {
-            board = board.child(parts::hint(t("native.sound.editHint"), th));
-        }
-        Some(board)
+        let board = parts::float(false, th)
+            .key("soundboard")
+            .w(WIDTH)
+            .max_h(560.0)
+            .pt(S3)
+            .px(S4)
+            .pb(S4)
+            .gap(S3)
+            .fill(th.surface)
+            .scroll(ScrollSpec::default())
+            .child(top)
+            .child(
+                col()
+                    .gap(S4)
+                    .child(mine_section)
+                    .child(server_section.children(server_editor)),
+            )
+            .raise()
+            .on_background_press(|_: &mut Client| {})
+            // A press anywhere else puts it away.
+            .on_any_press(|this: &mut Client, _, p: rune::PointerEvent, _: &mut Tx| {
+                if p.x < 0.0 || p.y < 0.0 || p.x > p.w || p.y > p.h {
+                    this.board_open = false;
+                }
+            });
+        // Beside the voice panel, its foot with the panel's.
+        Some(board.anchored("voice-panel", Side::Right, Align::End, S3))
     }
 
-    /// Opens the editor of a sound, or closes it when it is open.
+    fn set_sound_volume(&mut self, v: f32) {
+        let v = if v.is_finite() {
+            (v.clamp(0.0, 1.0) * 20.0).round() / 20.0
+        } else {
+            1.0
+        };
+        if self.prefs.sound_volume != v {
+            self.prefs.sound_volume = v;
+            self.save_prefs();
+        }
+    }
+
     fn open_pad(&mut self, pad: Pad, name: &str, tx: &mut Tx) {
         if self.board_pad.as_ref().is_some_and(|(p, _)| *p == pad) {
             self.board_pad = None;

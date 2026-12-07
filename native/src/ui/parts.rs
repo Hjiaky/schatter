@@ -39,11 +39,27 @@ pub fn small(label: impl Into<String>, colour: Color) -> El {
 
 /// `.btn`: a button with words.
 pub fn btn(key: impl Into<String>, label: impl Into<String>, kind: Kind, th: &Theme) -> El {
-    btn_sized(key, label, kind, TEXT_M, th).h(H_CONTROL).px(S4)
+    btn_sized(key, None, label, kind, TEXT_M, th)
+        .h(H_CONTROL)
+        .px(S4)
+}
+
+/// A `.btn` with an icon of 16 pixels before its words.
+pub fn btn_icon(
+    key: impl Into<String>,
+    name: &str,
+    label: impl Into<String>,
+    kind: Kind,
+    th: &Theme,
+) -> El {
+    btn_sized(key, Some(name), label, kind, TEXT_M, th)
+        .h(H_CONTROL)
+        .px(S4)
 }
 
 fn btn_sized(
     key: impl Into<String>,
+    icon_name: Option<&str>,
     label: impl Into<String>,
     kind: Kind,
     style: TextStyle,
@@ -75,6 +91,7 @@ fn btn_sized(
                 .then(|| material::metal(material::Metal::Rim(1.5), RADIUS_S, th))
                 .flatten(),
         )
+        .children(icon_name.map(|name| icon_hover(name, 16.0, fg, hover_fg)))
         .child(
             text(label)
                 .font(style)
@@ -86,7 +103,9 @@ fn btn_sized(
 
 /// A smaller `.btn`, for rows of controls.
 pub fn small_btn(key: impl Into<String>, label: impl Into<String>, kind: Kind, th: &Theme) -> El {
-    btn_sized(key, label, kind, TEXT_S, th).h(H_SMALL).px(S3)
+    btn_sized(key, None, label, kind, TEXT_S, th)
+        .h(H_SMALL)
+        .px(S3)
 }
 
 /// `.icon-btn`: an icon that is a button; `on` marks it red (muted).
@@ -481,11 +500,6 @@ pub fn slider_part(x: f32, width: f32) -> f32 {
     } else {
         0.0
     }
-}
-
-/// The quiet line above a group of things in a list.
-pub fn section(label: impl Into<String>, th: &Theme) -> El {
-    row().px(S2).pt(S4).pb(S1).child(small(label, th.text_3))
 }
 
 /// A person's picture, or their initials on a colour of their own.

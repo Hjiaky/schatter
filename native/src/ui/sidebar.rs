@@ -26,14 +26,12 @@ impl Client {
             return column
                 .child(self.dm_header(cx))
                 .child(self.dm_list(cx))
-                .children(self.soundboard(cx))
                 .children(self.voice_panel(cx))
                 .child(self.me_bar(cx));
         }
         let Some(key) = self.active.clone() else {
             return column
                 .child(el().grow(1.0))
-                .children(self.soundboard(cx))
                 .children(self.voice_panel(cx))
                 .child(self.me_bar(cx));
         };
@@ -41,7 +39,6 @@ impl Client {
             .child(self.server_header(&key, cx))
             .children(self.banner(&key, cx))
             .child(self.channel_list(&key, cx))
-            .children(self.soundboard(cx))
             .children(self.voice_panel(cx))
             .child(self.me_bar(cx))
     }
@@ -475,7 +472,7 @@ impl Client {
         channel: &str,
         here: bool,
         me: &str,
-        cx: &mut Cx<Client>,
+        _cx: &mut Cx<Client>,
     ) -> Vec<El> {
         let th = &self.th;
         let Some(state) = self.server(key).and_then(|s| s.state.as_ref()) else {
@@ -571,24 +568,32 @@ impl Client {
                     );
                 }
             }
-            if here && !mine {
-                let u = user.clone();
-                let mine_open = |k: &MenuKind| matches!(k, MenuKind::Volume(v) if *v == user);
-                let popover = self.menu_here(mine_open, 34.0, 0.0, SIDEBAR - S2 - S2 - S5, S3, cx);
-                // Whether it is open is taken as drawn: by the time the press
-                // is heard, the menu has closed itself on that same press.
-                let open = popover.is_some();
+            // Whoever sits here opens their card beside the row (their
+            // volume is in it, in one's own call), and their menu.
+            {
+                let open = self.card.as_ref().is_some_and(|c| {
+                    c.server == key
+                        && matches!(&c.anchor, super::members::CardAnchor::Key(k) if *k == format!("occupant-{user}"))
+                });
+                let (k, u, k2, u2) = (key.to_owned(), user.clone(), key.to_owned(), user.clone());
                 row = row
                     .cursor(Cursor::Pointer)
                     .hover_fill(th.surface)
                     .press_on_down()
                     .on_press(move |s: &mut Client| {
-                        s.menu = (!open).then(|| Menu {
-                            at: None,
-                            kind: MenuKind::Volume(u.clone()),
-                        });
+                        if open {
+                            s.card = None;
+                        } else {
+                            let anchor = super::members::CardAnchor::Key(format!("occupant-{u}"));
+                            s.open_card(&k, &u, anchor);
+                        }
                     })
-                    .children(popover);
+                    .on_secondary_press(move |s: &mut Client, p, _tx| {
+                        s.open_person_menu(&k2, &u2, (p.x, p.y));
+                    });
+                if open {
+                    row = row.fill(th.surface);
+                }
             }
             out.push(row);
         }
@@ -682,11 +687,15 @@ impl Client {
                 .on_press(|s: &mut Client| s.toggle_deafen()),
             );
         if board {
-            buttons = buttons.child(
-                parts::icon_btn("soundboard", "music", self.board_open, th)
+            buttons = buttons.child({
+                // Taken as drawn: a press here first closes the board,
+                // as a press anywhere beside it does.
+                let open = self.board_open;
+                parts::icon_btn("soundboard", "music", open, th)
                     .named(t("sidebar.voice.soundboard"))
-                    .on_press(|s: &mut Client| s.board_open = !s.board_open),
-            );
+                    .press_on_down()
+                    .on_press(move |s: &mut Client| s.board_open = !open)
+            });
         }
         buttons = buttons
             .child(
@@ -699,13 +708,10 @@ impl Client {
                 .named(if sharing {
                     t("sidebar.voice.stopShare")
                 } else {
-                    format!(
-                        "{} ({})",
-                        t("sidebar.voice.share"),
-                        t("native.share.choose")
-                    )
+                    t("sidebar.voice.share")
                 })
-                // What a browser asks when a share starts is chosen here.
+                // What a browser asks when a share starts is chosen here,
+                // also while one runs.
                 .on_secondary_press(|s: &mut Client, p, _tx| {
                     s.menu = Some(Menu {
                         at: Some((p.x, p.y)),
@@ -713,8 +719,31 @@ impl Client {
                     });
                     s.hear_programs();
                 })
-                // As the key for it does (`ui.rs`).
-                .on_press(|s: &mut Client| s.toggle_share()),
+                // A share ends at once; one starts from the menu, which
+                // asks what is shared, as on the web. Taken as drawn: the
+                // press first closes a menu that is open.
+                .press_on_down()
+                .on_press({
+                    let open = matches!(
+                        &self.menu,
+                        Some(Menu {
+                            at: None,
+                            kind: MenuKind::Share
+                        })
+                    );
+                    move |s: &mut Client| {
+                        if sharing {
+                            s.toggle_share();
+                        } else if !open {
+                            s.menu = Some(Menu {
+                                at: None,
+                                kind: MenuKind::Share,
+                            });
+                            s.share_more = false;
+                            s.hear_programs();
+                        }
+                    }
+                }),
             )
             .child(
                 parts::icon_btn("leave", "hangup", false, th)
@@ -722,6 +751,7 @@ impl Client {
                     .on_press(|s: &mut Client| s.send(Cmd::LeaveVoice)),
             );
         let mut panel = col()
+            .key("voice-panel")
             .mx(S2)
             .pt(S3)
             .px(S2)
@@ -860,7 +890,13 @@ impl Client {
                     false,
                 )
                 .on_press_tx(move |this: &mut Client, tx| {
-                    this.open(Dialog::Notifications(k.clone()), tx)
+                    this.open(
+                        Dialog::Notifications(super::dialogs::Notify {
+                            server: k.clone(),
+                            open: None,
+                        }),
+                        tx,
+                    )
                 }),
             );
         }

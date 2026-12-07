@@ -9,6 +9,7 @@
 
 pub mod cases;
 pub mod chat;
+pub mod colour;
 pub mod dialogs;
 pub mod emoji;
 pub mod game;
@@ -216,6 +217,13 @@ pub struct Server {
     /// The channel of the server's own last looked at, to come back to
     /// from the direct messages.
     pub last_text: Option<String>,
+    /// Invite links made here that never run out of uses, by how long
+    /// they were made to last (seconds, 0 for ever): the link and until
+    /// when it lasts (ms). One still good for more than half its life is
+    /// handed out again rather than a new one made (`madeInvite`).
+    pub invites: HashMap<i64, (String, i64)>,
+    /// The link asked for: how long it is to last, and until when.
+    pub invite_asked: Option<(i64, i64)>,
 }
 
 /// A poke that reached this client: who wants attention, and their line.
@@ -294,6 +302,8 @@ impl Server {
             reacted: reacted::Reacted::default(),
             dm_mentions: HashMap::new(),
             last_text: None,
+            invites: HashMap::new(),
+            invite_asked: None,
         }
     }
 
@@ -652,7 +662,7 @@ pub enum Dialog {
     Confirm(dialogs::Confirm),
     Invite(dialogs::InviteDialog),
     CreateChannel(dialogs::CreateChannel),
-    Notifications(Key),
+    Notifications(dialogs::Notify),
     Moderate(dialogs::Moderate),
     Moderation(dialogs::Moderation),
     Groups(dialogs::Groups),
@@ -711,8 +721,9 @@ pub enum MenuKind {
         server: Key,
         user: String,
     },
-    Volume(String),
-    /// What a share shows: a right click on the button that starts one.
+    /// Sharing: what is shared, on a click of the button that starts
+    /// one (`at: None`, above the voice panel), and what is shown, its
+    /// pointer and its sound, also on a right click (at the pointer).
     Share,
     /// The notifications, under the bell in the channel's header.
     Inbox,
@@ -830,8 +841,13 @@ pub struct Client {
 
     dialog: Option<Dialog>,
     menu: Option<Menu>,
-    /// A member's card shows the details of their connection.
+    /// Whose card is open (`PersonCard.svelte`), and what it stands by.
+    card: Option<members::Card>,
+    /// The person menu shows the details of their connection.
     card_details: bool,
+    /// The share menu shows what only this program asks (what is shown,
+    /// the pointer, the sound).
+    share_more: bool,
     /// The line of the poke being written in the card of this member.
     card_poke: Option<(String, TextEdit)>,
     /// When a poke last rang.
@@ -1057,7 +1073,9 @@ impl Client {
             stage_full: false,
             dialog: None,
             menu: None,
+            card: None,
             card_details: false,
+            share_more: false,
             card_poke: None,
             poke_rang: None,
             term_hover: None,
@@ -1281,6 +1299,7 @@ impl Client {
         let _ = self.store.set_active(&key);
         self.active = Some(key);
         self.menu = None;
+        self.card = None;
         self.focused = false;
         // A code typed for one server is not sent to another.
         self.join.clear();
@@ -2146,10 +2165,16 @@ impl Client {
                 }
             }
             Frame::Invite { code } => {
+                let code = cut(code, 200);
+                if let Some((life, until)) = s.invite_asked.take() {
+                    // At most a few lengths of life are offered, so this
+                    // stays as small as that.
+                    s.invites.insert(life, (code.clone(), until));
+                }
                 if let Some(Dialog::Invite(d)) = &mut self.dialog
                     && d.server == key
                 {
-                    d.code = Some(cut(code, 200));
+                    d.code = Some(code);
                 }
             }
             Frame::Edited { id, content, .. } if trace => {
@@ -2606,11 +2631,13 @@ impl Client {
             self.notice = None;
             changed = true;
         }
-        // The presence of whoever's card is open, every four seconds.
+        // The presence of whoever's connection is shown in their menu,
+        // every four seconds.
         if let Some(Menu {
             kind: MenuKind::Member { server, user },
             ..
         }) = &self.menu
+            && self.card_details
             && time::now_ms() / 1000 % 4 == 0
             && self.server(server).is_some_and(|s| s.has("presence"))
         {
@@ -2902,6 +2929,8 @@ impl Client {
         self.cases_closing();
         self.end_mic_test();
         self.menu = None;
+        // Nothing of a person stays open over a dialog.
+        self.card = None;
         self.dialog = Some(dialog);
     }
 
@@ -3110,7 +3139,14 @@ pub fn view(s: &Client, cx: &mut Cx<Client>) -> El {
     let through =
         (blur.is_active() && s.surface_clear.get() && (blurred || !blur_ok)).then_some(blurred);
     s.follow_system(cx.system_dark(), clear, through, blur_ok);
-    s.system_calm.set(cx.system_reduced_motion());
+    // Less motion where the system asks for it, or the settings do: then
+    // nothing of Rune's travels, and nothing of this program's moves by
+    // itself (metal, fire, a case rolling).
+    if s.prefs.less_motion {
+        cx.reduced_motion(true);
+    }
+    s.system_calm
+        .set(cx.system_reduced_motion() || s.prefs.less_motion);
     cx.focus_ring(2.0, 2.0, s.th.accent);
     cx.zoom(crate::store::zoom_factor(s.prefs.zoom));
     let th = &s.th;
@@ -3143,7 +3179,9 @@ pub fn view(s: &Client, cx: &mut Cx<Client>) -> El {
     if show_members {
         root = root.child(s.members(cx));
     }
-    root.children(s.menu_view(cx))
+    root.children(s.soundboard(cx))
+        .children(s.card_view(cx))
+        .children(s.menu_view(cx))
         .children(s.dialog_view(cx))
         .children(s.pokes_view())
         .children(s.term_view(cx))
@@ -3255,7 +3293,7 @@ impl Client {
         // there, as in the web client). Only once, or Tab could never
         // leave the line.
         // The line of a poke goes with the card it was written in.
-        if !matches!(&self.menu, Some(m) if matches!(m.kind, MenuKind::Member { .. })) {
+        if self.card.is_none() {
             self.card_poke = None;
         }
         let writing_elsewhere = self.welcome.focused
@@ -3412,6 +3450,17 @@ impl Client {
         }
         match &e.key {
             Pressed::Escape if !m.cmd && !m.alt => return self.cancel(tx),
+            // A question asked confirms with Enter, as its button has the
+            // focus on the web.
+            Pressed::Enter
+                if !m.cmd
+                    && !m.alt
+                    && !m.shift
+                    && matches!(self.dialog, Some(Dialog::Confirm(_))) =>
+            {
+                self.confirmed(tx);
+                return true;
+            }
             // In the list of people to mention, Tab takes the one marked;
             // anywhere else it goes to the next field, which is Rune's.
             Pressed::Tab if !m.cmd && !m.alt && !m.shift && self.mention.is_some() => {
@@ -3954,7 +4003,13 @@ impl Client {
     /// Escape: closes what is open, or stops a reply or an edit. Says
     /// whether there was anything to close.
     fn cancel(&mut self, tx: &mut Tx) -> bool {
-        if self.mention.take().is_some() || self.menu.take().is_some() {
+        // The menu first, then the card, and nothing behind them.
+        if self.mention.take().is_some() || self.menu.take().is_some() || self.card.take().is_some()
+        {
+            return true;
+        }
+        if self.board_open && self.dialog.is_none() {
+            self.board_open = false;
             return true;
         }
         if self.stage_full {

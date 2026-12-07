@@ -109,6 +109,8 @@ pub struct Prefs {
     pub cue_volume: f32,
     /// A face where someone has no picture; else their initials.
     pub faces: bool,
+    /// Less motion, whatever the system says: nothing travels or flows.
+    pub less_motion: bool,
     pub banner_folded: bool,
     /// The direct messages, and those put away, folded in their list.
     pub dms_folded: bool,
@@ -233,6 +235,7 @@ impl Default for Prefs {
             sounds: true,
             cue_volume: 0.6,
             faces: true,
+            less_motion: false,
             banner_folded: false,
             dms_folded: false,
             archive_folded: false,
@@ -1388,7 +1391,7 @@ mod tests {
         assert_eq!(read.screen_fps, 30);
         assert!(read.volumes.is_empty());
         let accent = read.accent.unwrap();
-        assert!((accent.hue - 330.0).abs() < 0.01 && accent.chroma <= 0.15);
+        assert!((accent.hue - 330.0).abs() < 0.01 && accent.chroma <= crate::ui::theme::MAX_CHROMA);
         assert_eq!(read.share_programs, None);
         // The programs a share is to carry the sound of: 32 names at
         // most, the newest, each once, none longer than a name can be.

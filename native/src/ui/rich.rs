@@ -256,6 +256,11 @@ fn paragraph(id: String, nodes: &[Inline], m: &MsgRow, prefix: &str, th: &Theme)
             Some(Pressed::Card(user)) => s.card_from_chat(user, tx),
             None => {}
         });
+        out = out.on_link_secondary(|s: &mut Client, id: &str, p, _tx| {
+            if let Some(Pressed::Card(user)) = pressed(id) {
+                s.menu_from_chat(user, (p.x, p.y));
+            }
+        });
     }
     out
 }

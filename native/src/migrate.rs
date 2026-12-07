@@ -323,6 +323,7 @@ pub fn prefs_from(web: &Value, base: Prefs) -> Prefs {
     for (key, slot) in [
         ("sounds", &mut p.sounds),
         ("faces", &mut p.faces),
+        ("lessMotion", &mut p.less_motion),
         ("bannerFolded", &mut p.banner_folded),
         ("notifications", &mut p.notifications),
         ("notifyPreview", &mut p.notify_preview),

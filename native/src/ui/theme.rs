@@ -48,8 +48,9 @@ pub const MEMBERS: f32 = 224.0;
 /// The stage above the messages: watched screens, or a game.
 pub const STAGE: f32 = 480.0;
 
-/// The strongest accent a person may choose for themselves.
-pub const MAX_CHROMA: f32 = 0.15;
+/// The strongest accent a person may choose for themselves: about the most
+/// any hue reaches on a screen, as on the web (`theme.js`).
+pub const MAX_CHROMA: f32 = 0.3;
 
 /// Type as Rune takes it: the three sizes, at the weight of running text.
 /// A text says its own style; nothing is inherited from what is around it.
@@ -390,6 +391,8 @@ pub struct Theme {
     pub text_2: Color,
     pub text_3: Color,
     pub accent: Color,
+    /// The accent's chroma and hue, for one's own to start from.
+    pub accent_hc: (f32, f32),
     pub accent_strong: Color,
     /// 16 % of the accent, over whatever lies below.
     pub accent_soft: Color,
@@ -442,23 +445,21 @@ impl Theme {
     /// [`Theme::new`]; `clear`: whether one surface may show another
     /// through it. Where it may not (the system asks for less
     /// transparency), Glass is its colours and nothing else.
+    /// The accent worn now, as one's own would start: where the theme's is.
+    pub fn accent_now(&self) -> crate::store::Accent {
+        crate::store::Accent {
+            hue: self.accent_hc.1.round(),
+            chroma: self.accent_hc.0,
+        }
+    }
+
     pub fn with(look: &Look, system_dark: bool, clear: bool) -> Self {
         let id = resolve(&look.theme, system_dark);
         let p = palette(id);
-        let (l, mut c, mut h) = p.accent;
-        if let Some((hue, chroma)) = look.accent {
-            // The theme keeps the lightness, and with it the contrast.
-            h = if hue.is_finite() {
-                hue.rem_euclid(360.0)
-            } else {
-                h
-            };
-            c = if chroma.is_finite() {
-                chroma.clamp(0.0, MAX_CHROMA)
-            } else {
-                c
-            };
-        }
+        let (l, c, h) = match look.accent {
+            Some((hue, chroma)) => own_accent(&p, hue, chroma),
+            None => p.accent,
+        };
         let accent = oklch(l, c, h);
         let accent_strong = oklch(l + p.accent_lift, c, h);
         let fill = Srgb::rgb(p.fill);
@@ -485,6 +486,7 @@ impl Theme {
             text_2: rgb(p.text_2),
             text_3: rgb(p.text_3),
             accent: accent.colour(),
+            accent_hc: (c, h),
             accent_strong: accent_strong.colour(),
             accent_soft: Srgb { a: 0.16, ..accent }.colour(),
             on_accent: rgb(p.on_accent),
@@ -673,6 +675,105 @@ pub fn mix(a: Srgb, b: Srgb, t: f32) -> Srgb {
         b: a.b * t + b.b * (1.0 - t),
         a: 1.0,
     }
+}
+
+/// What an accent of one's own looks like in a theme, as on the web
+/// (`theme.js`, `accent`): hue and strength are the person's; the lightness
+/// is the theme's, unless the strength asked for cannot be shown at it, and
+/// then it moves towards where that hue is strongest, but only as far as
+/// writing on the accent, and the accent as writing on every ground, stay
+/// readable. What the screen cannot show is taken off the strength.
+fn own_accent(p: &Palette, hue: f32, chroma: f32) -> (f32, f32, f32) {
+    // Writing needs 4.5:1; a little more, so rounding cannot take it below.
+    const LEAST: f64 = 4.56;
+    fn lab(l: f64, c: f64, h: f64) -> [f64; 3] {
+        let (a, b) = (c * h.to_radians().cos(), c * h.to_radians().sin());
+        let big_l = (l + 0.396_337_777_4 * a + 0.215_803_757_3 * b).powi(3);
+        let m = (l - 0.105_561_345_8 * a - 0.063_854_172_8 * b).powi(3);
+        let s = (l - 0.089_484_177_5 * a - 1.291_485_548 * b).powi(3);
+        [
+            4.076_741_662_1 * big_l - 3.307_711_591_3 * m + 0.230_969_929_2 * s,
+            -1.268_438_004_6 * big_l + 2.609_757_401_1 * m - 0.341_319_396_5 * s,
+            -0.004_196_086_3 * big_l - 0.703_418_614_7 * m + 1.707_614_701 * s,
+        ]
+    }
+    let in_range = |x: [f64; 3]| x.iter().all(|v| (0.0..=1.0).contains(v));
+    let luminance = |x: [f64; 3]| 0.2126 * x[0] + 0.7152 * x[1] + 0.0722 * x[2];
+    let of_hex = |n: u32| {
+        let v = |shift: u32| {
+            let v = f64::from((n >> shift) & 0xff) / 255.0;
+            if v <= 0.040_45 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        luminance([v(16), v(8), v(0)])
+    };
+    let contrast = |a: f64, b: f64| (a.max(b) + 0.05) / (a.min(b) + 0.05);
+    // The strongest chroma a hue can be shown with at a lightness.
+    let reach = |l: f64, h: f64| {
+        if l <= 0.0 || l >= 1.0 {
+            return 0.0;
+        }
+        let (mut lo, mut hi) = (0.0, 0.4);
+        for _ in 0..12 {
+            let mid = (lo + hi) / 2.0;
+            if in_range(lab(l, mid, h)) {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        (lo * 10_000.0).floor() / 10_000.0
+    };
+    let base = f64::from(p.accent.0);
+    let lift = f64::from(p.accent_lift);
+    let h = if hue.is_finite() {
+        f64::from(hue).rem_euclid(360.0)
+    } else {
+        0.0
+    };
+    let want = if chroma.is_finite() {
+        f64::from(chroma).clamp(0.0, f64::from(MAX_CHROMA))
+    } else {
+        0.0
+    };
+    let on = of_hex(p.on_accent);
+    let grounds = [p.surface_rail, p.surface_side, p.surface, p.fill].map(of_hex);
+    let fit = |l: f64| want.min(reach(l, h)).min(reach(l + lift, h));
+    let readable = |l: f64, c: f64| {
+        let y = luminance(lab(l, c, h));
+        contrast(on, y) >= LEAST
+            && contrast(on, luminance(lab(l + lift, c, h))) >= LEAST
+            && grounds.iter().all(|g| contrast(*g, y) >= LEAST)
+    };
+    let start = fit(base);
+    let mut best = (base, if readable(base, start) { start } else { 0.0 });
+    // Down, then up, in steps of 0.005: on while the hue gets stronger and
+    // writing stays readable.
+    for dir in [-1.0, 1.0] {
+        let mut last = start;
+        for k in 1..=120 {
+            if last >= want - 0.0005 {
+                break;
+            }
+            let l = ((base + dir * f64::from(k) * 0.005) * 1000.0).round() / 1000.0;
+            if !(0.2..=0.97).contains(&l) {
+                break;
+            }
+            let c = fit(l);
+            if c < last || !readable(l, c) {
+                break;
+            }
+            last = c;
+            let nearer = (l - base).abs() < (best.0 - base).abs();
+            if c > best.1 + 0.0005 || (nearer && c >= best.1 - 0.0005) {
+                best = (l, c);
+            }
+        }
+    }
+    (best.0 as f32, best.1 as f32, h as f32)
 }
 
 /// A colour in OKLCH (lightness 0..1, chroma, hue in degrees) as sRGB. A
@@ -922,19 +1023,35 @@ mod tests {
     }
 
     #[test]
-    fn an_own_accent_keeps_the_lightness() {
-        let look = Look {
-            accent: Some((20.0, 9.0)),
-            ..Look::default()
-        };
-        let own = Theme::new(&look, true);
-        let theirs = Theme::new(&Look::default(), true);
-        assert!((own.accent.luminance() - theirs.accent.luminance()).abs() < 0.12);
+    fn an_own_accent_stays_readable_at_every_hue_and_strength() {
+        // As `scripts/theme.check.mjs` holds the web's: writing on the
+        // accent, and the accent as writing on every ground, at 4.5:1.
+        let lum = |c: Color| 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+        let contrast = |a: f32, b: f32| (a.max(b) + 0.05) / (a.min(b) + 0.05);
+        for (id, _) in THEMES.iter().take(9) {
+            for hue in (0..360).step_by(30) {
+                for chroma in [0.0, 0.08, 0.16, 0.24, MAX_CHROMA, 9.0] {
+                    let th = Theme::new(
+                        &Look {
+                            theme: (*id).into(),
+                            accent: Some((hue as f32, chroma)),
+                        },
+                        true,
+                    );
+                    let a = lum(th.accent);
+                    assert!(contrast(lum(th.on_accent), a) >= 4.4, "{id} {hue} {chroma}");
+                    for ground in [th.surface_rail, th.surface_side, th.surface, th.fill] {
+                        assert!(contrast(lum(ground), a) >= 4.4, "{id} {hue} {chroma}");
+                    }
+                }
+            }
+        }
+        // Whatever is stored, a colour comes of it.
         let look = Look {
             accent: Some((f32::NAN, f32::NAN)),
             ..Look::default()
         };
-        let _ = Theme::new(&look, true);
+        assert!(Theme::new(&look, true).accent.r.is_finite());
     }
 
     #[test]
