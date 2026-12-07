@@ -465,6 +465,23 @@ pub fn attack(
     ran
 }
 
+/// The most bytes alive at once while `work` runs on this thread, and what
+/// it gave: for a test that asks what one input costs.
+#[cfg(test)]
+pub fn peak_of<R>(work: impl FnOnce() -> R) -> (R, usize) {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    LIVE.store(0, Ordering::Relaxed);
+    PEAK.store(0, Ordering::Relaxed);
+    WATCHED.with(|w| w.set(true));
+    let out = catch_unwind(AssertUnwindSafe(work));
+    WATCHED.with(|w| w.set(false));
+    let peak = PEAK.load(Ordering::Relaxed);
+    match out {
+        Ok(out) => (out, peak),
+        Err(e) => std::panic::resume_unwind(e),
+    }
+}
+
 /// A folder of the tests, copied to a scratch place of its own.
 pub fn scratch_copy(from: &std::path::Path, name: &str) -> PathBuf {
     let to = std::env::temp_dir().join(format!("schatter-attack-{name}-{}", std::process::id()));

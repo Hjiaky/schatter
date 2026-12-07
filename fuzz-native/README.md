@@ -25,7 +25,7 @@ pictures are attacked by `native/src/attack.rs` instead (ordinary tests,
 rustup toolchain install nightly
 cargo install cargo-fuzz --locked
 cd fuzz-native
-cargo run --locked --example seeds        # the films and folders of native/tests
+cargo run --locked --example seeds        # the films, findings and folders of native/tests
 cargo +nightly fuzz build --fuzz-dir . -O
 cargo +nightly fuzz run --fuzz-dir . -O film_mp4 -- -max_total_time=600 \
     -rss_limit_mb=2048 -malloc_limit_mb=1024 -timeout=10 -max_len=262144
@@ -33,3 +33,8 @@ cargo +nightly fuzz run --fuzz-dir . -O film_mp4 -- -max_total_time=600 \
 
 Without nightly, `cargo check --locked --all-targets` (stable) checks that
 the targets compile against the readers as they are now.
+
+What the targets found is kept as a file in `native/tests/findings/`, with a
+test of the reader it broke (`native/src/film/tests.rs`); `examples/seeds.rs`
+takes those in as seeds with the films. The first ten-minute runs found one:
+an MP4 whose edit list put the first samples of raw sound below time zero.

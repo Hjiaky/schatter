@@ -196,7 +196,9 @@ fn decode_inner(data: &[u8], max_samples: usize) -> Result<Vec<f32>, String> {
 /// for gigabytes: a comment or a picture in FLAC's metadata (whose blocks
 /// are of 24 bits), held to its block, and a frame of an ID3v2 tag (before
 /// an MP3, mostly; up to 4 GiB in version 2.3), held to its tag, as much
-/// of either as the file has. Ogg and AIFF are not looked at.
+/// of either as the file has; and in Ogg the comments of a stream (and the
+/// pictures in them), held to the packets that hold them. AIFF is not built in
+/// (see below), and is not looked at.
 fn sizes_hold(data: &[u8]) -> bool {
     // Symphonia looks for the first mark of a format it knows within the
     // first MiB, wherever it stands, and reads from there: what comes
@@ -228,8 +230,15 @@ fn sizes_hold(data: &[u8]) -> bool {
         if rest.starts_with(b"fLaC") {
             return flac_blocks_hold(&rest[4..]);
         }
-        // Another format's reader, whose sizes are of 32 bits at most.
-        if rest.starts_with(b"OggS") || rest.starts_with(b"FORM") {
+        if rest.starts_with(b"OggS") {
+            return ogg_holds(rest);
+        }
+        // AIFF: symphonia is built here with its WAV reader and not its
+        // AIFF reader (`Cargo.toml` names no `aiff` feature), so nothing
+        // reads it. Were it built, it makes no buffer of what a chunk says
+        // (it seeks past the chunks it does not read) but one of its
+        // sound's packet, of 1152 frames at most. See the tests.
+        if rest.starts_with(b"FORM") {
             return true;
         }
         at += 1;
@@ -312,47 +321,92 @@ fn syncsafe(b: &[u8]) -> usize {
     b.iter().fold(0, |n, &b| (n << 7) | usize::from(b & 0x7f))
 }
 
+/// `n` bytes off the front of `b`, if it has them.
+fn take<'a>(b: &mut &'a [u8], n: usize) -> Option<&'a [u8]> {
+    let (head, rest) = b.split_at_checked(n)?;
+    *b = rest;
+    Some(head)
+}
+
+/// A number of any length in bytes, big-endian.
+fn be(b: &[u8]) -> usize {
+    b.iter().fold(0, |n, &b| (n << 8) | usize::from(b))
+}
+
+/// What a block of Vorbis comments (in FLAC's metadata, or in the second
+/// packet of an Ogg Vorbis or Opus stream, once past its mark) reads, if
+/// it fits: `None` where it ends early (an end for symphonia too),
+/// `Some(false)` where a length is beyond it.
+fn comments(mut b: &[u8]) -> Option<bool> {
+    let vendor = u32::from_le_bytes(take(&mut b, 4)?.try_into().ok()?) as usize;
+    take(&mut b, vendor)?;
+    let count = u32::from_le_bytes(take(&mut b, 4)?.try_into().ok()?);
+    for _ in 0..count {
+        let len = u32::from_le_bytes(take(&mut b, 4)?.try_into().ok()?) as usize;
+        if len > b.len() {
+            return Some(false);
+        }
+        let comment = take(&mut b, len)?;
+        // A picture is a comment too, a FLAC picture block in base64, and
+        // symphonia makes what its lengths say as it reads them, as in FLAC.
+        let text = String::from_utf8_lossy(comment);
+        if let Some((key, value)) = text.split_once('=')
+            && key.to_lowercase() == "metadata_block_picture"
+            && let Some(block) = unbase64(value)
+            && picture(&block) == Some(false)
+        {
+            return Some(false);
+        }
+    }
+    Some(true)
+}
+
+/// RFC 4648's base64 as symphonia reads it, padding or none: `None` at a
+/// byte that is no symbol.
+fn unbase64(text: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(text.len() / 4 * 3 + 3);
+    let (mut bits, mut have) = (0u32, 0u32);
+    for &c in text.trim_end_matches('=').as_bytes() {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        bits = (bits << 6) | u32::from(v);
+        have += 6;
+        if have >= 8 {
+            have -= 8;
+            out.push((bits >> have) as u8);
+            bits &= (1 << have) - 1;
+        }
+    }
+    Some(out)
+}
+
+/// The same of a FLAC picture block: its type, the lengths of its media
+/// type, its description and its bytes.
+fn picture(mut b: &[u8]) -> Option<bool> {
+    take(&mut b, 4)?;
+    for skip in [0, 0, 16] {
+        take(&mut b, skip)?;
+        let len = be(take(&mut b, 4)?);
+        if len > b.len() {
+            return Some(false);
+        }
+        take(&mut b, len)?;
+    }
+    Some(true)
+}
+
 /// Whether what FLAC's metadata blocks say they hold fits in each block:
 /// symphonia makes a comment (Vorbis' comments) and a picture's type,
 /// description and bytes as large as they say, in 32 bits, before it reads
 /// them. A block is held to what the file has of it; one that is cut
 /// short ends symphonia's reading where it ends.
 fn flac_blocks_hold(mut blocks: &[u8]) -> bool {
-    fn take<'a>(b: &mut &'a [u8], n: usize) -> Option<&'a [u8]> {
-        let (head, rest) = b.split_at_checked(n)?;
-        *b = rest;
-        Some(head)
-    }
-    fn be(b: &[u8]) -> usize {
-        b.iter().fold(0, |n, &b| (n << 8) | usize::from(b))
-    }
-    // What the block reads, if it fits: `None` where it ends early (an end
-    // for symphonia too), `Some(false)` where a length is beyond it.
-    fn comments(mut b: &[u8]) -> Option<bool> {
-        let vendor = u32::from_le_bytes(take(&mut b, 4)?.try_into().ok()?) as usize;
-        take(&mut b, vendor)?;
-        let count = u32::from_le_bytes(take(&mut b, 4)?.try_into().ok()?);
-        for _ in 0..count {
-            let len = u32::from_le_bytes(take(&mut b, 4)?.try_into().ok()?) as usize;
-            if len > b.len() {
-                return Some(false);
-            }
-            take(&mut b, len)?;
-        }
-        Some(true)
-    }
-    fn picture(mut b: &[u8]) -> Option<bool> {
-        take(&mut b, 4)?;
-        for skip in [0, 0, 16] {
-            take(&mut b, skip)?;
-            let len = be(take(&mut b, 4)?);
-            if len > b.len() {
-                return Some(false);
-            }
-            take(&mut b, len)?;
-        }
-        Some(true)
-    }
     while let Some(head) = take(&mut blocks, 4) {
         let len = be(&head[1..]).min(blocks.len());
         let block = take(&mut blocks, len).unwrap_or_default();
@@ -369,6 +423,91 @@ fn flac_blocks_hold(mut blocks: &[u8]) -> bool {
         }
     }
     true
+}
+
+/// Whether the comments in the packets of an Ogg file, and the pictures in
+/// them, fit in the packets that hold them: symphonia makes each as large
+/// as it says (32 bits) before it reads it, in a Vorbis stream's second
+/// packet, an Opus stream's `OpusTags` and the metadata blocks of an Ogg
+/// FLAC stream. The pages are walked as symphonia walks them (where it
+/// cannot read one, it looks on for the next mark), the packets of each
+/// stream put together from them, and only those that can be comments kept.
+fn ogg_holds(data: &[u8]) -> bool {
+    #[derive(Default)]
+    struct Stream {
+        packet: Vec<u8>,
+        /// This packet is none of those that matter, and not kept.
+        skip: bool,
+        /// A FLAC stream: its packets after the first are metadata blocks.
+        flac: bool,
+    }
+    /// Whether the packet so far may be one that matters.
+    fn wanted(p: &[u8], flac: bool) -> bool {
+        let prefix = |mark: &[u8]| p[..p.len().min(mark.len())] == mark[..p.len().min(mark.len())];
+        prefix(b"\x03vorbis")
+            || prefix(b"OpusTags")
+            || prefix(b"\x7fFLAC")
+            || (flac && p.first().is_some_and(|b| matches!(b & 0x7f, 4 | 6)))
+    }
+    /// Whether what the packet says holds, if it is one that says.
+    fn holds(p: &[u8], flac: bool) -> bool {
+        let found = if let Some(rest) = p.strip_prefix(b"\x03vorbis") {
+            comments(rest)
+        } else if let Some(rest) = p.strip_prefix(b"OpusTags") {
+            comments(rest)
+        } else if flac && p.len() >= 4 {
+            match p[0] & 0x7f {
+                4 => comments(&p[4..]),
+                6 => picture(&p[4..]),
+                _ => Some(true),
+            }
+        } else {
+            Some(true)
+        };
+        found != Some(false)
+    }
+    let mut streams: std::collections::HashMap<u32, Stream> = std::collections::HashMap::new();
+    let mut at = 0;
+    while let Some(i) = data[at..].windows(4).position(|w| w == b"OggS") {
+        let page = &data[at + i..];
+        let Some(table) = page
+            .get(26)
+            .and_then(|&n| page.get(27..27 + usize::from(n)))
+        else {
+            break;
+        };
+        let serial = u32::from_le_bytes([page[14], page[15], page[16], page[17]]);
+        let mut body = page.get(27 + table.len()..).unwrap_or_default();
+        let stream = streams.entry(serial).or_default();
+        let mut taken = 27 + table.len();
+        for &lace in table {
+            let n = usize::from(lace).min(body.len());
+            let part = take(&mut body, n).unwrap_or_default();
+            taken += part.len();
+            if !stream.skip {
+                stream.packet.extend_from_slice(part);
+                if !wanted(&stream.packet, stream.flac) {
+                    stream.skip = true;
+                    stream.packet = Vec::new();
+                }
+            }
+            if lace < 255 {
+                // A packet ends.
+                if !stream.skip {
+                    if !holds(&stream.packet, stream.flac) {
+                        return false;
+                    }
+                    stream.flac |= stream.packet.starts_with(b"\x7fFLAC");
+                }
+                stream.packet.clear();
+                stream.skip = false;
+            }
+        }
+        at += i + taken.max(4);
+    }
+    // Packets that end with the file: symphonia has read them as far as
+    // they go.
+    streams.values().all(|s| s.skip || holds(&s.packet, s.flac))
 }
 
 /// `bytes` with each 0xFF 0x00 made a 0xFF (ID3v2's unsynchronisation).
@@ -1099,5 +1238,327 @@ mod tests {
         // White space inside is allowed; a joiner is not (it is in the web's table).
         assert_eq!(name_problem("a  b", 32), None);
         assert_eq!(name_problem("a\u{200d}c", 32), Some(NameProblem::Invisible));
+    }
+
+    /// Ogg's checksum of a page (CRC-32, polynomial 0x04c11db7, no
+    /// reflection) with its own four bytes zero.
+    fn ogg_crc(page: &[u8]) -> u32 {
+        let mut crc = 0u32;
+        for &byte in page {
+            crc ^= u32::from(byte) << 24;
+            for _ in 0..8 {
+                crc = if crc & 0x8000_0000 != 0 {
+                    (crc << 1) ^ 0x04c1_1db7
+                } else {
+                    crc << 1
+                };
+            }
+        }
+        crc
+    }
+
+    /// A page of `serial` with `packets` whole in it, made right.
+    fn ogg_page(serial: u32, first: bool, packets: &[Vec<u8>]) -> Vec<u8> {
+        let mut table = Vec::new();
+        for p in packets {
+            table.extend(std::iter::repeat_n(255u8, p.len() / 255));
+            table.push((p.len() % 255) as u8);
+        }
+        let mut page = b"OggS\0".to_vec();
+        page.push(if first { 2 } else { 0 });
+        page.extend(0u64.to_le_bytes());
+        page.extend(serial.to_le_bytes());
+        page.extend(0u32.to_le_bytes());
+        page.extend(0u32.to_le_bytes());
+        page.push(table.len() as u8);
+        page.extend(table);
+        for p in packets {
+            page.extend(p);
+        }
+        let crc = ogg_crc(&page);
+        page[22..26].copy_from_slice(&crc.to_le_bytes());
+        page
+    }
+
+    /// `file`, an Ogg file, with the first packet for which `which` says
+    /// yes made into what `make` makes of it, its page made right again.
+    fn ogg_with(
+        file: &[u8],
+        which: impl Fn(&[u8]) -> bool,
+        make: impl Fn(&[u8]) -> Vec<u8>,
+    ) -> Vec<u8> {
+        let mut at = 0;
+        while at < file.len() {
+            let n = usize::from(file[at + 26]);
+            let table = &file[at + 27..at + 27 + n];
+            let end = at + 27 + n + table.iter().map(|&b| usize::from(b)).sum::<usize>();
+            let mut packets: Vec<Vec<u8>> = Vec::new();
+            let mut cut = at + 27 + n;
+            let mut len = 0;
+            for &lace in table {
+                len += usize::from(lace);
+                if lace < 255 {
+                    packets.push(file[cut..cut + len].to_vec());
+                    cut += len;
+                    len = 0;
+                }
+            }
+            if let Some(i) = packets.iter().position(|p| which(p)) {
+                packets[i] = make(&packets[i]);
+                let serial = u32::from_le_bytes(file[at + 14..at + 18].try_into().unwrap());
+                let mut page = ogg_page(serial, file[at + 5] & 2 != 0, &packets);
+                page[5] = file[at + 5];
+                page[6..14].copy_from_slice(&file[at + 6..at + 14]);
+                page[18..22].copy_from_slice(&file[at + 18..at + 22]);
+                page[22..26].copy_from_slice(&[0; 4]);
+                let crc = ogg_crc(&page);
+                page[22..26].copy_from_slice(&crc.to_le_bytes());
+                return [&file[..at], &page, &file[end..]].concat();
+            }
+            at = end;
+        }
+        panic!("no such packet");
+    }
+
+    /// A block of comments: a vendor, and these, each with the length it
+    /// states (which may be more than it has).
+    fn comment_block(comments: &[(u32, &[u8])]) -> Vec<u8> {
+        let mut out = 4u32.to_le_bytes().to_vec();
+        out.extend(b"test");
+        out.extend((comments.len() as u32).to_le_bytes());
+        for (len, text) in comments {
+            out.extend(len.to_le_bytes());
+            out.extend(*text);
+        }
+        out
+    }
+
+    /// `METADATA_BLOCK_PICTURE=` and a FLAC picture block in base64: its
+    /// type, a media type that says it is `media` long, and nothing more.
+    fn picture_comment(media: u32) -> Vec<u8> {
+        let mut block = 3u32.to_be_bytes().to_vec();
+        block.extend(media.to_be_bytes());
+        block.extend([0; 2]);
+        let table = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut text = b"METADATA_BLOCK_PICTURE=".to_vec();
+        for chunk in block.chunks(3) {
+            let n =
+                chunk.iter().fold(0u32, |n, &b| (n << 8) | u32::from(b)) << (8 * (3 - chunk.len()));
+            for i in 0..=chunk.len() {
+                text.push(table[(n >> (18 - 6 * i) & 63) as usize]);
+            }
+        }
+        text
+    }
+
+    /// Ogg's Vorbis, Opus and FLAC streams say how long a comment is in 32
+    /// bits, and symphonia makes a buffer of that size before it reads the
+    /// comment, as for FLAC's own: held to the packet, with the pictures
+    /// in the comments held to theirs. (Each page carries a checksum, so
+    /// the files are made right, not damaged.)
+    #[test]
+    fn an_ogg_comment_or_a_picture_in_one_larger_than_its_packet_is_refused() {
+        let vorbis = include_bytes!("../tests/films/tone.ogg");
+        let opus = include_bytes!("../tests/films/tone.opus");
+        let flac = include_bytes!("../tests/films/tone-flac.oga");
+        let is_vorbis = |p: &[u8]| p.starts_with(b"\x03vorbis");
+        let is_opus = |p: &[u8]| p.starts_with(b"OpusTags");
+        let is_flac = |p: &[u8]| p.first().is_some_and(|b| b & 0x7f == 4);
+        let flac_block = |block: Vec<u8>| {
+            move |p: &[u8]| {
+                let mut out = vec![p[0], 0, (block.len() >> 8) as u8, block.len() as u8];
+                out.extend(&block);
+                out
+            }
+        };
+        let honest = comment_block(&[(9, b"TITLE=test")]);
+        // The files as made right again read, and say what they said.
+        for (file, which, mark) in [
+            (
+                &vorbis[..],
+                &is_vorbis as &dyn Fn(&[u8]) -> bool,
+                &b"\x03vorbis"[..],
+            ),
+            (&opus[..], &is_opus, b"OpusTags"),
+        ] {
+            let same = ogg_with(file, which, |p| p.to_vec());
+            assert_eq!(&same[..], file);
+            let mut tag = mark.to_vec();
+            tag.extend(&honest);
+            let good = ogg_with(file, which, |_| tag.clone());
+            assert!(sizes_hold(&good));
+            assert!(decode(&good).is_ok_and(|s| !s.is_empty()), "{mark:?}");
+            // A comment that says more than the packet has.
+            for lie in [0x7fff_fff0u32, u32::MAX, 5000] {
+                let mut bad = mark.to_vec();
+                bad.extend(comment_block(&[(lie, b"TITLE=test")]));
+                let bad = ogg_with(file, which, |_| bad.clone());
+                assert!(!sizes_hold(&bad), "{mark:?} {lie}");
+                assert_eq!(decode(&bad).unwrap_err(), "not a sound", "{mark:?} {lie}");
+            }
+            // A picture in a comment, whose block says more than it has,
+            // in each of its three lengths' places: only the first here.
+            let text = picture_comment(u32::MAX);
+            let mut bad = mark.to_vec();
+            bad.extend(comment_block(&[(text.len() as u32, &text)]));
+            let bad = ogg_with(file, which, |_| bad.clone());
+            assert!(!sizes_hold(&bad), "{mark:?} picture");
+            assert_eq!(decode(&bad).unwrap_err(), "not a sound");
+            // The same with a key in other letters (and one whose lower
+            // case is another letter's: the Kelvin sign is a K).
+            for key in [
+                &b"metadata_block_picture"[..],
+                "METADATA_BLOC\u{212a}_PICTURE".as_bytes(),
+            ] {
+                let mut text = text.clone();
+                text.splice(..22, key.iter().copied());
+                let mut bad = mark.to_vec();
+                bad.extend(comment_block(&[(text.len() as u32, &text)]));
+                assert!(!sizes_hold(&ogg_with(file, which, |_| bad.clone())));
+            }
+            // A picture that is no base64, or short, is not one.
+            let mut other = mark.to_vec();
+            other.extend(comment_block(&[
+                (27, b"METADATA_BLOCK_PICTURE=!!!!"),
+                (23, b"METADATA_BLOCK_PICTURE="),
+            ]));
+            assert!(sizes_hold(&ogg_with(file, which, |_| other.clone())));
+        }
+        // FLAC in Ogg: the metadata blocks after its first packet.
+        assert!(sizes_hold(flac));
+        assert!(decode(flac).is_ok_and(|s| !s.is_empty()));
+        let same = ogg_with(flac, is_flac, |p| p.to_vec());
+        assert_eq!(&same[..], &flac[..]);
+        let lie = flac_block(comment_block(&[(u32::MAX, b"TITLE=test")]));
+        let bad = ogg_with(flac, is_flac, &lie);
+        assert!(!sizes_hold(&bad));
+        assert_eq!(decode(&bad).unwrap_err(), "not a sound");
+        let text = picture_comment(u32::MAX);
+        let bad = ogg_with(
+            flac,
+            is_flac,
+            flac_block(comment_block(&[(text.len() as u32, &text)])),
+        );
+        assert!(!sizes_hold(&bad));
+        // Its picture block: the media type's length, the description's.
+        let mut block = vec![0, 0, 0, 3];
+        block.extend(u32::MAX.to_be_bytes());
+        let bad = ogg_with(flac, is_flac, |p| {
+            let mut out = vec![(p[0] & 0x80) | 6, 0, 0, block.len() as u8];
+            out.extend(&block);
+            out
+        });
+        assert!(!sizes_hold(&bad));
+    }
+
+    /// A packet of comments over two pages is held to both of them, and
+    /// what is no comment, or in a stream of another kind, is left alone.
+    #[test]
+    fn an_ogg_comment_over_several_pages_is_held_to_all_of_them() {
+        // A page (its checksum is not looked at by what is tested here)
+        // of `serial` holding `body` in segments of `lacing`.
+        let page = |serial: u32, lacing: &[u8], body: &[u8]| {
+            let mut out = b"OggS\0\0".to_vec();
+            out.extend([0; 8]);
+            out.extend(serial.to_le_bytes());
+            out.extend([0; 8]);
+            out.push(lacing.len() as u8);
+            out.extend(lacing);
+            out.extend(body);
+            out
+        };
+        // The packet: 7 + 4 + 4 + 4 + 4 bytes of head and one comment of 300.
+        let mut packet = b"\x03vorbis".to_vec();
+        packet.extend(comment_block(&[(300, &[b'x'; 300])]));
+        assert_eq!(packet.len(), 323);
+        // Over two pages: 255 and 68 bytes, the first segment goes on.
+        let split = |packet: &[u8], serial: u32| {
+            let mut file = page(serial, &[255], &packet[..255]);
+            let rest = &packet[255..];
+            file.extend(page(serial, &[rest.len() as u8], rest));
+            file
+        };
+        assert!(ogg_holds(&split(&packet, 7)));
+        // The comment says 300 and the packet has 285 - 23.
+        assert!(!ogg_holds(&split(&packet[..285], 7)));
+        // Another stream's pages between them do not mix the two.
+        let mut mixed = page(7, &[255], &packet[..255]);
+        mixed.extend(page(1, &[3], b"abc"));
+        mixed.extend(page(7, &[68], &packet[255..]));
+        assert!(ogg_holds(&mixed));
+        // Bytes that are no page, and pages cut anywhere, are no panic.
+        let file = split(&packet, 7);
+        for n in 0..file.len() {
+            let _ = ogg_holds(&file[..n]);
+        }
+        assert!(ogg_holds(b"OggS"));
+        assert!(ogg_holds(&[b"OggS".as_slice(), &[0; 30]].concat()));
+        assert!(ogg_holds(
+            &[
+                b"OggS".as_slice(),
+                &[
+                    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255
+                ]
+            ]
+            .concat()
+        ));
+        // Something that is none of the three is left to say what it likes.
+        let mut other = b"\x05vorbis".to_vec();
+        other.extend(comment_block(&[(u32::MAX, b"x")]));
+        assert!(ogg_holds(&page(7, &[other.len() as u8], &other)));
+    }
+
+    /// The known gap named AIFF's reader as one that allocates by lengths
+    /// a file states. It is not in this program: symphonia is built here
+    /// without its `aiff` feature, so a file in AIFF is no sound, whatever
+    /// it states, and costs no more than a file of that size. Measured, so
+    /// that a build with the feature (whose reader makes a buffer for its
+    /// sound's packet, of 1152 frames) is looked at again.
+    #[test]
+    fn an_aiff_is_no_sound_here_and_states_sizes_for_nothing() {
+        let aiff = |chunks_before: &[u8], ssnd_len: u32, form: &[u8; 4], channels: i16| {
+            let mut comm = channels.to_be_bytes().to_vec();
+            comm.extend(1_000_000u32.to_be_bytes());
+            comm.extend(16i16.to_be_bytes());
+            comm.extend([0x40, 0x0e, 0xac, 0x44, 0, 0, 0, 0, 0, 0]);
+            if form == b"AIFC" {
+                comm.extend(b"NONE\x04none");
+            }
+            let mut body = form.to_vec();
+            body.extend(chunks_before);
+            body.extend(b"COMM");
+            body.extend((comm.len() as u32).to_be_bytes());
+            body.extend(comm);
+            body.extend(b"SSND");
+            body.extend(ssnd_len.to_be_bytes());
+            body.extend([0; 8]);
+            for i in 0..4000i32 {
+                body.extend(((i * 7 % 2000 - 1000) as i16).to_be_bytes());
+            }
+            let mut out = b"FORM".to_vec();
+            out.extend((body.len() as u32).to_be_bytes());
+            out.extend(body);
+            out
+        };
+        let mut text = b"ANNO".to_vec();
+        text.extend(u32::MAX.to_be_bytes());
+        let mut name = b"NAME".to_vec();
+        name.extend(0x7fff_fff0u32.to_be_bytes());
+        for form in [b"AIFF", b"AIFC"] {
+            for (file, what) in [
+                (aiff(&[], 8 + 8000, form, 1), "as it should be"),
+                (aiff(&[], u32::MAX, form, 2), "a sound of 4 GiB"),
+                (
+                    aiff(&[], 0x7fff_fff0, form, 32),
+                    "a sound of 2 GiB, 32 channels",
+                ),
+                (aiff(&text, 8 + 8000, form, 1), "an annotation of 4 GiB"),
+                (aiff(&name, 8 + 8000, form, 1), "a name of 2 GiB"),
+            ] {
+                let (out, peak) = crate::attack::peak_of(|| decode(&file));
+                assert_eq!(out.unwrap_err(), "not a sound", "{form:?} {what}");
+                assert!(peak < 4 << 20, "{form:?} {what}: {peak} bytes at once");
+            }
+        }
     }
 }

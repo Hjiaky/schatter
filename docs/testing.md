@@ -102,13 +102,15 @@ outside the workspace, so `cargo test --workspace` does not build them. After a 
 (cd fuzz && cargo check --locked --all-targets)
 (cd fuzz-core && cargo check --locked --all-targets)
 (cd fuzz-markup/rust && cargo check --locked --all-targets --features fuzz)
+(cd fuzz-native && cargo check --locked --all-targets)
 (cd attack && cargo check --locked)
 ```
 
 Running the fuzz targets needs nightly and cargo-fuzz (`rustup toolchain install nightly`,
 `cargo install cargo-fuzz --locked`); `attack/run.sh` builds on stable and takes about 75
 minutes for every scenario. Each directory's README says how. libFuzzer leaves a finding under
-`artifacts/<target>/`; `fuzz-core/found/` and `fuzz-markup/inputs/` hold the review's, minimised.
+`artifacts/<target>/`; `fuzz-core/found/`, `fuzz-markup/inputs/` and `native/tests/findings/`
+(which `fuzz-native`'s seeds take in) hold what they found, minimised.
 `cargo test --release --test repro` in `fuzz-markup/rust` reproduces what the review found in
 the native markup, so it fails once that is fixed; it is not a check.
 

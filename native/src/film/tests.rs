@@ -817,3 +817,27 @@ fn a_long_sound_plays_at_once_and_is_never_held_decoded() {
         std::thread::sleep(Duration::from_millis(5));
     }
 }
+
+/// Found by `fuzz-native` (`film_mp4`): a sound of raw samples whose edit
+/// list begins the track before the film did put its first samples at a
+/// time before zero, which the index promises none is at.
+#[test]
+fn an_edit_that_starts_a_sound_before_the_film_shows_no_sample_before_zero() {
+    let data = include_bytes!("../../tests/findings/mp4-edit-before-start.mp4");
+    let index = read(data).unwrap();
+    let samples = index
+        .video
+        .iter()
+        .flat_map(|v| &v.samples)
+        .chain(index.audio.iter().flat_map(|a| &a.samples))
+        .count();
+    assert!(samples > 50);
+    for s in index
+        .video
+        .iter()
+        .flat_map(|v| &v.samples)
+        .chain(index.audio.iter().flat_map(|a| &a.samples))
+    {
+        assert!((0..=super::index::MAX_DURATION_US).contains(&s.at), "{s:?}");
+    }
+}
