@@ -66,4 +66,9 @@ export default {
   'native.fault.identity.title': 'Your identity could not be read',
   'native.fault.identity.body':
     'Schatter could not read the file that holds your identity, and has left it as it is: a new identity made over it would be another person. Repair the file or move it away, then start Schatter again. {why}',
+  'native.file.stop': 'Stop {name}',
+  'native.file.failedLarge': 'This file is too large to play here. Download it instead.',
+  'native.file.failedLong': 'This sound is too long to play here. Download it instead.',
+  'native.file.failedSound': 'This file cannot be played here. Download it instead.',
+  'native.file.failedFetch': 'The file could not be fetched, or it is not the one that was sent.',
 };

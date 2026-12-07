@@ -582,7 +582,7 @@ struct Pictures {
 
 /// What a picture takes while it is kept: four bytes a pixel.
 fn picture_bytes(p: &fetch::Picture) -> u64 {
-    u64::from(p.width) * u64::from(p.height) * 4
+    u64::from(p.width) * u64::from(p.height) * 4 + p.frames.as_ref().map_or(0, |f| f.bytes())
 }
 
 impl Pictures {
@@ -844,6 +844,8 @@ pub struct Client {
     eph_ttl: u32,
     eph_picks: Vec<(crate::net::EphPick, u64)>,
     mention: Option<chat::Mention>,
+    /// What the chat keeps besides its rows (`chat::More`).
+    more: chat::More,
     revealed: HashSet<String>,
     expanded: HashSet<String>,
     /// The voice stage's room, as wide as it was last laid out; the
@@ -1120,6 +1122,7 @@ impl Client {
             next_local: 1,
             eph: false,
             eph_ttl: 600,
+            more: Default::default(),
             eph_picks: Vec::new(),
             mention: None,
             revealed: HashSet::new(),
@@ -1688,6 +1691,16 @@ impl Client {
                 }
             }
             Update::Upload { local, progress } => {
+                // One upload backs one attachment: the same bytes twice
+                // would fail the whole message, so the second is dropped
+                // (`chat.file.duplicate`) as the web client does.
+                if let Progress::Done(f) = &progress
+                    && self.chat_duplicate(local, &f.h)
+                {
+                    self.attachments.retain(|a| a.local != local);
+                    self.say_notice(t("chat.file.duplicate"));
+                    return true;
+                }
                 if let Some(a) = self.attachments.iter_mut().find(|a| a.local == local) {
                     a.progress = progress;
                 }
@@ -1761,6 +1774,22 @@ impl Client {
                 }
                 self.rebuild();
             }
+            Update::FilePlay { id, how } => self.file_play(id, how),
+            Update::EphOwn { server, id, files } => {
+                self.eph_own(&server, &id, files);
+            }
+            Update::EphRefused { server, id, why } => {
+                self.eph_refused(&server, &id, why);
+            }
+            Update::EditRefused {
+                server,
+                channel,
+                id,
+                text,
+                why,
+            } => {
+                self.edit_refused(&server, &channel, &id, &text, why, tx);
+            }
             Update::EphFailed { server, id, why } => {
                 if let Some(e) = self.server_mut(&server).and_then(|s| s.eph_mut(&id)) {
                     e.sending = false;
@@ -1784,10 +1813,7 @@ impl Client {
                 }
                 self.rebuild();
             }
-            Update::Saved { name, error } => match error {
-                None => self.say_notice(tp("native.saved", &[("name", &cut(&name, 100))])),
-                Some(e) => self.say_notice(format!("{}: {e}", cut(&name, 100))),
-            },
+            Update::Saved { name, error } => self.saved(&name, error),
         }
         true
     }
@@ -3365,10 +3391,65 @@ pub fn view(s: &Client, cx: &mut Cx<Client>) -> El {
     if let Some(stage) = s.stage_full.then(|| s.stage_view(cx)).flatten() {
         return root.child(stage);
     }
+    // How wide the window is, before anything is drawn that depends on it.
+    let width = cx.window_layout("schatter").map_or(f32::MAX, |r| r[2]);
+    s.more.width.set(width);
     let main = s.main_view(cx);
-    let mut root = root.child(s.rail(cx)).child(s.sidebar(cx)).child(main);
-    if show_members {
+    // As narrow as the web client folds its layout at: the members lie
+    // over the window up to 1040 points, and the rail with the sidebar
+    // too up to 760 (`App.svelte`).
+    let narrow_nav = width <= chat::NARROW_NAV;
+    let narrow_members = width <= chat::NARROW_MEMBERS;
+    let layout = u8::from(narrow_members) + u8::from(narrow_nav);
+    if s.more.layout.replace(layout) != layout {
+        s.trace(|| {
+            format!(
+                "layout {}",
+                ["wide", "narrow-members", "narrow-nav"][usize::from(layout)]
+            )
+        });
+    }
+    let can_members = !s.dm_view
+        && s.active_server()
+            .is_some_and(|s| s.state.is_some() && s.status == ConnStatus::Online);
+    let mut root = root;
+    if !narrow_nav {
+        root = root.child(s.rail(cx)).child(s.sidebar(cx));
+    }
+    root = root.child(main);
+    if show_members && !narrow_members {
         root = root.child(s.members(cx));
+    }
+    // A panel over the window, with a veil over the rest that closes it.
+    let panel = match s.more.drawer {
+        chat::Drawer::Nav if narrow_nav => Some(
+            row()
+                .key("drawer-nav")
+                .pin(Some(0.0), Some(0.0), None, Some(0.0))
+                .child(s.rail(cx))
+                .child(s.sidebar(cx)),
+        ),
+        chat::Drawer::Members if narrow_members && can_members => Some(
+            row()
+                .key("drawer-members")
+                .pin(None, Some(0.0), Some(0.0), Some(0.0))
+                .child(s.members(cx)),
+        ),
+        _ => None,
+    };
+    if let Some(panel) = panel {
+        root = root
+            .child(
+                rune::el()
+                    .key("drawer-veil")
+                    .role("button")
+                    .label(t("sidebar.app.closePanel"))
+                    .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                    .fill(s.th.veil)
+                    .cursor(rune::Cursor::Pointer)
+                    .on_press(|s: &mut Client| s.set_drawer(chat::Drawer::None)),
+            )
+            .child(panel);
     }
     root.children(s.menu_view(cx))
         .children(s.dialog_view(cx))
@@ -3549,6 +3630,7 @@ impl Client {
             changed = true;
         }
         changed |= self.play_tick(tx);
+        changed |= self.animate(tx, clock);
         if std::mem::take(&mut self.pictures_came) {
             self.rebuild();
             changed = true;
@@ -3691,9 +3773,7 @@ impl Client {
                         && self.active_server().is_some_and(|s| s.has("eph"))
                         && self.rows_for.is_some();
                     if can || self.eph {
-                        self.eph = !self.eph;
-                        self.eph_picks.clear();
-                        self.replying = None;
+                        self.toggle_eph();
                         self.trace(|| format!("ephemeral {}", self.eph));
                     }
                 }
@@ -4229,6 +4309,11 @@ impl Client {
         if self.mention.take().is_some() || self.menu.take().is_some() {
             return true;
         }
+        // A panel that lies over the window in a narrow one.
+        if self.more.drawer != chat::Drawer::None && self.dialog.is_none() {
+            self.set_drawer(chat::Drawer::None);
+            return true;
+        }
         if self.stage_full {
             self.fill_screen(None, false, tx);
             return true;
@@ -4570,6 +4655,7 @@ mod tests {
         // As large as it says for the count; the pixels are not needed.
         Some(fetch::Picture {
             pixels: Pixels::new(),
+            frames: None,
             width: side,
             height: side,
             source: (side, side),

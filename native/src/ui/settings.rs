@@ -452,11 +452,7 @@ impl Client {
         let id = self.me.clone();
         // `shortId`, as the web client writes a key: its first eight
         // signs in two fours.
-        let short = format!(
-            "{}·{}",
-            id.chars().take(4).collect::<String>(),
-            id.chars().skip(4).take(4).collect::<String>()
-        );
+        let short = super::chat::short_id(&id);
         let copy = id.clone();
         // Save is offered once the name differs from the one in use.
         let typed = d.name.text.trim();

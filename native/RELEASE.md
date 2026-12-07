@@ -78,6 +78,53 @@
   test. Differs still: the web client tries the servers it gave up on
   again when the browser says it is back online; this program has no such
   word from the system and waits for "Try again".
+- **The chat, as the web client has it, in the details.**
+  - Two people of one name are told apart: the start of the key
+    (`abcd·efgh`) stands beside the name in the messages, in an ephemeral
+    message and in the list of members, where another person here bears
+    the same name (case and the space between words do not count; the
+    forms Unicode's NFKC folds, such as full-width letters, are not folded
+    here, as there is no table for them).
+  - "Jump to present" shows whenever the list is scrolled 64 points or
+    more from its end, as well as after a jump that left newer messages
+    unloaded, and also where one may only read.
+  - A selection runs from one message into another and copies as the web
+    client copies: one line a message, "Name (time): text", where more
+    than one message or a whole one is taken; a part of one message is
+    copied as it is. A quote copies without its `> `, a message of files
+    alone without its "📎 name" (the web client's copy has both).
+  - `@everyone` and `@here` reach everyone only when picked from the list,
+    and the list offers them as the web client decides (the channel's own
+    `mention_everyone` where the server has access lists, else whoever
+    moderates). The list follows the caret (a click, the arrows, Home,
+    End); it does not close when the line loses the keys, as a press on
+    one of its entries takes them.
+  - An edit the server refuses comes back into the line with what was
+    typed, and so does an ephemeral message that was refused before it
+    went anywhere (with its files), never into an ordinary message.
+  - The same file attached twice is dropped, with the web client's
+    sentence, and does not fail the message; an empty file, and one
+    larger than the server takes, are refused with a sentence and no chip.
+    Turning ephemeral writing on or off stops and drops what was being
+    uploaded. "Shown for" is a list to choose from. The composer has the
+    thin dashed line while writing ephemerally.
+  - A narrow window folds as the web client's does: up to 1040 points the
+    members are a panel over the window, up to 760 the rail and the
+    sidebar too, with a veil that closes it, Escape, a button in the
+    header (`chat.nav.open`) and the choice of a channel closing it.
+  - A sound attached to a message plays in the chat (see "What it does not do yet"); a file
+    says "filed as {name}" where the server holds it under another name,
+    "Checking…" while it is fetched to be saved, and why it could not be
+    saved under its tile.
+  - An animated GIF moves in the viewer and as a picture of an ephemeral
+    message, bounded in frames and in memory (see "where they differ").
+    One's own ephemeral pictures are shown from what was read to be sent.
+  - Smaller: the topic can be selected and copied, the list is announced as
+    a log, the day separators say the weekday, "2 h" and "3 d 4 h" are
+    written as the web client writes them, the initials of a name are
+    those of its first and last word, a quote of a message whose
+    signature fails says so, a long line of code scrolls sideways, a
+    spoiler is named "press to show".
 
 - **Moving from the desktop app.** The first start takes over what the
   desktop app left on this machine: the identity, the servers with their
@@ -411,8 +458,12 @@ is the newer. What is missing, what a person would miss most first:
 
 Whole parts:
 
-1. **Sound and film in the messages.** Audio and video attached to a
-   message are files to download; they are not played in the chat.
+1. **Film in the messages.** A film attached to a message is a file to
+   download: the one video decoder here is H.264 from a call, and a
+   film's container (MP4, WebM, and VP8/VP9 in it) has no reader. A
+   **sound** plays, up to 16 MiB and 180 seconds (fetched whole, checked
+   against the signed hash, one at a time; no seeking, no volume of its
+   own, and one longer or larger is a file to download).
 2. **A person's card opens from the list of members, a message's author,
    a mention and (by a right click) someone in a voice channel only**,
    not from a poke, not on hover. It has no role, group colours or line
@@ -430,31 +481,25 @@ Smaller, in the parts that are there:
 
 5. **A server from before signed actions** cannot be administered from
    here.
-6. **What the server refuses is lost:** an edit, an ephemeral message.
-7. **Being active** is told for a key or a click, not for speaking, which
+6. **Being active** is told for a key or a click, not for speaking, which
    the web client counts too.
-8. **Games.** A lost connection or a missed message ends the game
+7. **Games.** A lost connection or a missed message ends the game
    (nothing catches up yet); someone who joins after the players
    watches only from what arrives after them, and stops at the first
    gap; no result posted; pool has no clock per turn, and
    Schrottdrift's is the players' own. Why a game was switched off is
    said in English.
-9. **Screens.** Only H.264 is sent: someone who cannot show it sees
+8. **Screens.** Only H.264 is sent: someone who cannot show it sees
    nothing (the sharer is told). The pointer is not hidden on a screen
    that fills the screen.
-10. **The chat.** "Jump to present" shows after a jump, not when only
-    scrolled up. A selection does not span messages. Two people of one
-    name are not told apart. `@everyone` and `@here` count when typed,
-    picked or not. The same file attached twice fails the message. No
-    narrow layout.
-11. **The settings.** A key the desktop refuses for mute or deafen is
-    said to be refused, and kept, and the one before is lost.
-12. **The dialogs.** Saving a channel always sends its name and topic.
+9. **The settings.** A key the desktop refuses for mute or deafen is
+   said to be refused, and kept, and the one before is lost.
+10. **The dialogs.** Saving a channel always sends its name and topic.
     An invite link is not handed out again once the dialog is closed,
     though it is still good.
-13. **The file browser** takes no dropped files and cannot turn its
+11. **The file browser** takes no dropped files and cannot turn its
     order around; a guest cannot act on other guests' files.
-14. **A channel is held 2000 messages at a time**: scrolling back past
+12. **A channel is held 2000 messages at a time**: scrolling back past
     that lets the newest go and pages them in again on the way down,
     where the web client keeps all it loaded. Both reach the first
     message.
@@ -479,11 +524,17 @@ Smaller things, where what is there differs:
 
 And where they differ otherwise:
 
-- An animated GIF stands still, in the chat and in the viewer, at its
-  first picture. The viewer shows a picture at most 4096 pixels a side
-  (one larger is made that small, and its size is still said as it is).
-- One's own ephemeral pictures are shown as files: they are not kept in
-  memory here, the web client shows them from what it read.
+- An animated GIF moves in the viewer and as a picture of an ephemeral
+  message, as in the web client; in the chat a picture's thumbnail stands
+  still there too, since the thumbnail is a still. At most 200 frames and
+  96 MB of them are kept, from a canvas of at most 2048 pixels a side
+  and each frame at most 1024 a side; a GIF with more is cut where it
+  stops fitting, and goes round from there; a larger canvas stands still.
+  A GIF's own count of loops is not kept: it goes round for ever. At most
+  nine move at once, and none while the window is behind others or the
+  system asks for less motion. The viewer shows a picture at most 4096
+  pixels a side (one larger is made that small, and its size is still said
+  as it is).
 - The viewer is zoomed with two fingers only where a trackpad sends a
   pinch as the wheel with Ctrl; the web client also takes a touchscreen.
 - The bell's list and the list of direct messages show no member's card
@@ -528,7 +579,7 @@ And where they differ otherwise:
   client's tab does.
 - Deafened, a game's sounds are silent (the web client plays them all the
   same).
-- Games: pool and Schrottdrift (what is missing of them is under 8
+- Games: pool and Schrottdrift (what is missing of them is under 7
   above). The web client plays the same pool at the same tables, and
   switches them on and off.
 
@@ -760,6 +811,10 @@ On Linux, with the real system services and no person:
   `--ignored`), not with a real headset: what a real driver says when its
   device is gone, and how long the system takes to list it again, was not
   seen.
+- **The chat's sound and GIFs on a real sound card and screen.** A sound
+  was played through the null device and a GIF's frames were checked as
+  numbers; that they sound and look right on a real card and display was
+  not seen. A sound longer than a few seconds was not listened to.
 - **A real room and a real voice.** The echo canceller and the voice gate
   ran on sound played by programs, not on a person with speakers and a
   microphone. The gate was measured on made-up speech and noise and on

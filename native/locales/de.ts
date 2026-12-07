@@ -65,4 +65,9 @@ export default {
   'native.fault.identity.title': 'Deine Identität ließ sich nicht lesen',
   'native.fault.identity.body':
     'Schatter konnte die Datei mit deiner Identität nicht lesen und hat sie unverändert gelassen: Eine neue Identität darüber wäre eine andere Person. Repariere die Datei oder lege sie beiseite und starte Schatter dann neu. {why}',
+  'native.file.stop': '{name} anhalten',
+  'native.file.failedLarge': 'Diese Datei ist zu groß, um hier abgespielt zu werden. Lade sie stattdessen herunter.',
+  'native.file.failedLong': 'Dieser Ton ist zu lang, um hier abgespielt zu werden. Lade ihn stattdessen herunter.',
+  'native.file.failedSound': 'Diese Datei lässt sich hier nicht abspielen. Lade sie stattdessen herunter.',
+  'native.file.failedFetch': 'Die Datei konnte nicht geladen werden, oder sie ist nicht die, die gesendet wurde.',
 };

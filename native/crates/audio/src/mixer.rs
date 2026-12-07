@@ -333,6 +333,12 @@ impl Mixer {
         lock(&self.inner.local).clear();
     }
 
+    /// How much sound of this side's own waits to be played, in samples of
+    /// the mono sound it was given as.
+    pub fn local_queued(&self) -> usize {
+        lock(&self.inner.local).len() / 2
+    }
+
     /// Whether sound of this side's own is still to be played.
     pub fn local_left(&self) -> bool {
         !lock(&self.inner.local).is_empty() || !lock(&self.inner.clips).is_empty()

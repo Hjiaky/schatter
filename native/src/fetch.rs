@@ -83,6 +83,13 @@ impl Wanted {
         }
     }
 
+    /// Whether a GIF of this kind moves: those shown in the viewer and
+    /// those of ephemeral messages. Thumbnails, faces and cards stand
+    /// still.
+    fn moves(&self) -> bool {
+        matches!(self, Wanted::Original { .. } | Wanted::Eph { .. })
+    }
+
     /// Whether it is a whole picture, for the viewer: the first to go
     /// when the pictures kept take too much room.
     pub fn whole(&self) -> bool {
@@ -136,10 +143,38 @@ impl Wanted {
     }
 }
 
+/// The frames of an animated GIF that are kept, and no more than this:
+/// 200 of them, 96 MB all together, none larger than 2048 pixels a side
+/// before it is made the size it is drawn at (at most 1024). What has
+/// more than that is cut where it stops fitting and goes round from there.
+pub const ANIM_FRAMES: usize = 200;
+pub const ANIM_BYTES: usize = 96 << 20;
+pub const ANIM_CANVAS: u32 = 2048;
+pub const ANIM_SIDE: u32 = 1024;
+
+/// The pictures of an animation, one after the other, each with how long it
+/// stays (milliseconds).
+pub struct Frames {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<Vec<u8>>,
+    pub delays: Vec<u32>,
+}
+
+impl Frames {
+    /// What the frames take.
+    pub fn bytes(&self) -> u64 {
+        self.rgba.iter().map(|f| f.len() as u64).sum()
+    }
+}
+
 /// A picture ready to draw.
 #[derive(Clone)]
 pub struct Picture {
     pub pixels: Pixels,
+    /// The frames of a GIF that moves; `pixels` shows the first until the
+    /// window sets the next.
+    pub frames: Option<Arc<Frames>>,
     pub width: u32,
     pub height: u32,
     /// The size it has in its file, before it was made smaller to be
@@ -249,8 +284,8 @@ impl Fetcher {
                     log::warn!("a file did not have the hash its message gave");
                     return None;
                 }
-                let side = wanted.side();
-                tokio::task::spawn_blocking(move || decode(&response.body, side))
+                let (side, moves) = (wanted.side(), wanted.moves());
+                tokio::task::spawn_blocking(move || decode_for(&response.body, side, moves))
                     .await
                     .ok()
                     .flatten()
@@ -282,8 +317,8 @@ impl Fetcher {
         tokio::spawn(async move {
             let picture = async {
                 let _turn = gate.acquire().await.ok()?;
-                let side = wanted.side();
-                tokio::task::spawn_blocking(move || decode(&bytes, side))
+                let (side, moves) = (wanted.side(), wanted.moves());
+                tokio::task::spawn_blocking(move || decode_for(&bytes, side, moves))
                     .await
                     .ok()
                     .flatten()
@@ -354,7 +389,75 @@ fn picture_reader(bytes: &[u8]) -> Option<image::ImageReader<std::io::Cursor<&[u
 
 /// A picture made of a file's bytes, no larger than `side` a side; `None`
 /// for what is no picture, or one too large to decode.
+#[cfg(test)]
 pub fn decode(bytes: &[u8], side: u32) -> Option<Picture> {
+    decode_for(bytes, side, false)
+}
+
+/// [`decode`]; a GIF that has more than one picture, where `moves`, comes
+/// with them (see [`ANIM_FRAMES`]).
+pub fn decode_for(bytes: &[u8], side: u32, moves: bool) -> Option<Picture> {
+    let mut still = decode_still(bytes, side)?;
+    if moves
+        && picture_format(bytes) == Some(image::ImageFormat::Gif)
+        && let Some(frames) = animation(bytes, side.min(ANIM_SIDE))
+    {
+        // The first picture of it is what stands until the next is set.
+        still
+            .pixels
+            .set(frames.width, frames.height, frames.rgba[0].clone());
+        (still.width, still.height) = (frames.width, frames.height);
+        still.frames = Some(Arc::new(frames));
+    }
+    Some(still)
+}
+
+/// The frames of a GIF made no larger than `side`, if it moves and its
+/// canvas is no larger than [`ANIM_CANVAS`]: as many as fit in
+/// [`ANIM_FRAMES`] and [`ANIM_BYTES`]. A frame that does not decode ends it
+/// there.
+fn animation(bytes: &[u8], side: u32) -> Option<Frames> {
+    use image::{AnimationDecoder, ImageDecoder};
+    let decoder = image::codecs::gif::GifDecoder::new(std::io::Cursor::new(bytes)).ok()?;
+    let (width, height) = decoder.dimensions();
+    if width == 0 || height == 0 || width > ANIM_CANVAS || height > ANIM_CANVAS {
+        return None;
+    }
+    let scale = (f64::from(side) / f64::from(width.max(height))).min(1.0);
+    let w = ((f64::from(width) * scale).round() as u32).max(1);
+    let h = ((f64::from(height) * scale).round() as u32).max(1);
+    let each = w as usize * h as usize * 4;
+    let mut rgba: Vec<Vec<u8>> = Vec::new();
+    let mut delays = Vec::new();
+    let mut total = 0usize;
+    for frame in decoder.into_frames().take(ANIM_FRAMES) {
+        let Ok(frame) = frame else { break };
+        if total.saturating_add(each) > ANIM_BYTES {
+            break;
+        }
+        let (numer, denom) = frame.delay().numer_denom_ms();
+        let ms = numer / denom.max(1);
+        let buffer = frame.into_buffer();
+        let buffer = if (w, h) == buffer.dimensions() {
+            buffer
+        } else {
+            image::imageops::thumbnail(&buffer, w, h)
+        };
+        total += each;
+        // As a browser keeps time: a frame asked for less than 20 ms is
+        // kept for 100.
+        delays.push(if ms < 20 { 100 } else { ms.min(60_000) });
+        rgba.push(buffer.into_raw());
+    }
+    (rgba.len() > 1).then_some(Frames {
+        width: w,
+        height: h,
+        rgba,
+        delays,
+    })
+}
+
+fn decode_still(bytes: &[u8], side: u32) -> Option<Picture> {
     let mut reader = picture_reader(bytes)?;
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(8192);
@@ -377,6 +480,7 @@ pub fn decode(bytes: &[u8], side: u32) -> Option<Picture> {
     pixels.set(width, height, rgba.into_raw());
     Some(Picture {
         pixels,
+        frames: None,
         width,
         height,
         source,
@@ -797,6 +901,75 @@ pub async fn send_pieces(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A GIF of `n` frames of `w` by `h`, each `ms` long, each a colour.
+    fn gif(n: usize, w: u32, h: u32, ms: u32) -> Vec<u8> {
+        let mut out = Vec::new();
+        {
+            let mut encoder = image::codecs::gif::GifEncoder::new(&mut out);
+            for i in 0..n {
+                let colour = image::Rgba([(i * 40 % 256) as u8, 90, 200, 255]);
+                let frame = image::Frame::from_parts(
+                    image::RgbaImage::from_pixel(w, h, colour),
+                    0,
+                    0,
+                    image::Delay::from_numer_denom_ms(ms, 1),
+                );
+                encoder.encode_frame(frame).unwrap();
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_gif_that_moves_comes_with_its_frames_and_a_still_one_does_not() {
+        let moving = gif(3, 8, 6, 50);
+        // Shown in the viewer: three pictures, each as long as it says.
+        let picture = decode_for(&moving, 4096, true).unwrap();
+        let frames = picture.frames.as_ref().expect("it moves");
+        assert_eq!(frames.rgba.len(), 3);
+        assert_eq!((frames.width, frames.height), (8, 6));
+        assert_eq!(frames.delays, [50, 50, 50]);
+        assert_eq!(frames.rgba[0].len(), 8 * 6 * 4);
+        assert_eq!(frames.bytes(), 3 * 8 * 6 * 4);
+        // As a thumbnail it stands still, at its first picture.
+        assert!(decode_for(&moving, 4096, false).unwrap().frames.is_none());
+        // One picture is no animation.
+        assert!(
+            decode_for(&gif(1, 8, 6, 50), 4096, true)
+                .unwrap()
+                .frames
+                .is_none()
+        );
+        // A frame asked to be there for no time is kept as a browser keeps it.
+        let quick = decode_for(&gif(2, 4, 4, 0), 4096, true).unwrap();
+        assert_eq!(quick.frames.unwrap().delays, [100, 100]);
+    }
+
+    #[test]
+    fn a_gif_is_kept_to_so_many_frames_and_so_much_room() {
+        // More pictures than are kept: the first of them are, and it goes
+        // round from there.
+        let many = decode_for(&gif(ANIM_FRAMES + 30, 4, 4, 20), 4096, true).unwrap();
+        assert_eq!(many.frames.unwrap().rgba.len(), ANIM_FRAMES);
+        // A canvas larger than is animated stands still.
+        let wide = gif(2, ANIM_CANVAS + 1, 2, 20);
+        assert!(decode_for(&wide, 4096, true).unwrap().frames.is_none());
+        // Made as small as it is drawn.
+        let large = decode_for(&gif(2, 2000, 1000, 20), 4096, true).unwrap();
+        let frames = large.frames.unwrap();
+        assert!(frames.width.max(frames.height) <= ANIM_SIDE);
+        assert!(frames.bytes() <= ANIM_BYTES as u64);
+        // Whatever follows a GIF's header is no panic.
+        let mut cut = gif(3, 8, 6, 50);
+        cut.truncate(60);
+        let _ = decode_for(&cut, 4096, true);
+        let mut damaged = gif(3, 8, 6, 50);
+        for b in damaged.iter_mut().skip(40) {
+            *b = !*b;
+        }
+        let _ = decode_for(&damaged, 4096, true);
+    }
 
     #[test]
     fn paths_are_built_with_care() {

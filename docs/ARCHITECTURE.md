@@ -1272,7 +1272,11 @@ versions the server does not (`native/README.md`). It runs on Linux
   window is woken by itself once a second, while a game is open, and while
   the fire of a voice channel's stage burns (every 180 or 520 ms, only
   with the window in front and where the system does not ask for less
-  motion).
+  motion), and while a GIF that moves is in view (each frame's time, 20 ms
+  at least, the same conditions). The window folds as the web client's
+  does, by its width: up to 1040 points the list of members is a panel
+  over the window, up to 760 the rail and the sidebar are as well, with a
+  veil over the rest, and a button in the channel's header opens it.
 - **Sound.** The microphone is opened when a call is joined (or the
   microphone is tested) and closed when it is left. It is encoded where it
   is captured and dropped there when the connection cannot take it: late
@@ -1556,6 +1560,30 @@ versions the server does not (`native/README.md`). It runs on Linux
   download is read up to the size its message names (2 GB at most), two
   at a time and 16 in all, held in memory until it is checked against
   its hash, then written beside its place and renamed into it.
+  **A GIF that moves** is kept as its frames only where it is shown in
+  the viewer or as a picture of an ephemeral message (a thumbnail, a
+  face and a card stand still): at most 200 frames and 96 MB of them,
+  from a canvas of at most 2048 pixels a side, each frame made no larger
+  than 1024 a side, a frame asked to stay less than 20 ms staying 100;
+  what has more is cut where it stops fitting and goes round from there,
+  a larger canvas stands still at its first picture. They are decoded in
+  the turn of any picture, kept with it (and counted in the 256 MB), and
+  the window sets the next frame into the picture's one `Pixels` from its
+  own wake (`Client::animate`, asked for once, like the clock's): for the
+  picture in the viewer and at most eight of the list, only while the
+  window is in front and the system does not ask for less motion. The
+  window has no thread or queue for them.
+  **A sound in the chat** (a file whose type says audio, up to 16 MiB)
+  is fetched whole and held to its signed hash (one request at a time
+  and at most two under way, those given up on included), decoded by the
+  one decoder of the soundboard (`sounds::decode_chat`: the same guards,
+  up to 180 seconds, refused and not cut beyond that) and handed to the
+  mixer's own queue of ten seconds in pieces of four, by the net thread's
+  clock of one second (`file_feed`), so that it adds no thread and no
+  queue. One plays at a time and another replaces it; it shares that
+  queue with tones and the sound of a case, and plays into no call. A
+  film is a file to download: its H.264 is decoded only from a call's
+  RTP, and a film's container (MP4, WebM) has no reader here.
   Uploads go two at a time and 64 at most, in pieces against a ticket
   the server hands out within 15 seconds; a ticket is taken once for each
   part, only from the server the upload goes to and only for its own

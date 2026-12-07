@@ -4,7 +4,8 @@
 //! attachments.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap};
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -74,6 +75,11 @@ pub struct FileView {
     pub picture: Option<Pixels>,
     /// Its thumbnail was asked for and did not come.
     pub failed: bool,
+    /// The name the server holds it under, where that is not the one its
+    /// author signed (`filedAs`).
+    pub filed: Option<String>,
+    /// A sound that is being played: how it stands.
+    pub played: Option<Played>,
 }
 
 #[derive(Clone)]
@@ -86,6 +92,9 @@ pub struct MsgRow {
     pub id: String,
     pub author: String,
     pub name: String,
+    /// The start of the author's key, where another person here bears the
+    /// same name (`nameTag`): the names alone would not say who is who.
+    pub tag: Option<String>,
     pub face: Option<Pixels>,
     /// Which picture `face` is: another one is another row.
     pub face_hash: Option<String>,
@@ -164,6 +173,139 @@ pub struct Mention {
     pub index: usize,
 }
 
+/// How two names are told to be one (`nameKey` of the web client): case
+/// and the space between words do not count. The web client also folds
+/// the forms Unicode's NFKC does (full-width letters, ligatures); there is
+/// no table for them in this program.
+pub fn name_key(name: &str) -> String {
+    name.to_lowercase()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The keys, of those that are known by name, whose name another of them
+/// bears as well (`sharedNames`): members and people who left, a member
+/// by their present name. A name is not bound to a key, so where two
+/// are one, each is shown with the start of its key.
+pub fn shared_names<'a>(people: impl IntoIterator<Item = (&'a str, &'a str)>) -> HashSet<String> {
+    let mut by_name: HashMap<String, Vec<&str>> = HashMap::new();
+    // One name for a key: the last given.
+    let mut named: HashMap<&str, &str> = HashMap::new();
+    for (id, name) in people {
+        named.insert(id, name);
+    }
+    for (id, name) in named {
+        by_name.entry(name_key(name)).or_default().push(id);
+    }
+    by_name
+        .into_values()
+        .filter(|ids| ids.len() > 1)
+        .flatten()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The start of a key as it stands beside a name: `abcd·efgh`.
+pub fn short_id(id: &str) -> String {
+    let mut chars = id.chars();
+    let head: String = chars.by_ref().take(4).collect();
+    let tail: String = chars.take(4).collect();
+    format!("{head}·{tail}")
+}
+
+/// What the chat keeps besides its rows: where the list is scrolled, whom
+/// of `@everyone` and `@here` was picked from the list, and which of the
+/// panels that fold away in a narrow window is open.
+#[derive(Default)]
+pub struct More {
+    /// The list is scrolled 64 points or more away from its end.
+    pub away: bool,
+    /// Where the list's room ends, in window points.
+    pub foot: f32,
+    /// `@everyone` / `@here` were picked from the list for what is being
+    /// written (`Pick.group`): typing the word does not count.
+    pub picked_all: bool,
+    pub picked_here: bool,
+    /// Which panel lies over the window (`app.drawer`).
+    pub drawer: Drawer,
+    /// How wide the window was when it was last drawn, in points of the
+    /// web's pixels; 0 before that.
+    pub width: Cell<f32>,
+    /// Which layout the window was last drawn in: 0 wide, 1 and 2 as
+    /// much of it folded away as the width says.
+    pub layout: Cell<u8>,
+    /// The names that are shared, as of the members and former names
+    /// whose hash is the first.
+    pub shared: RefCell<(u64, Rc<HashSet<String>>)>,
+    /// What an ephemeral message that was sent held, until it is known
+    /// to have gone: text, files and the channel, by its id.
+    pub eph_sent: Vec<EphSent>,
+    /// A file of a message that is being played, and how it stands.
+    pub played: HashMap<String, Played>,
+    /// The list of how long an ephemeral message is shown for is open.
+    pub ttl_open: bool,
+    /// Files being saved: the name they were asked to be saved under and
+    /// the file of the list they are (`message:hash`).
+    pub saving: Vec<(String, String)>,
+    /// The GIFs that move: for each the frame it is at and when the next
+    /// is due (Rune's clock), and when the wake asked for them is due.
+    pub anim: HashMap<crate::fetch::Wanted, (usize, f64)>,
+    pub anim_due: f64,
+    /// That a GIF that moves was said so, once, to the trace.
+    pub anim_said: bool,
+}
+
+/// What an ephemeral message held when it was sent: its id, channel, text
+/// and files with their sizes.
+pub type EphSent = (String, String, String, Vec<(crate::net::EphPick, u64)>);
+
+/// A panel that lies over the window where it is narrow.
+#[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Drawer {
+    #[default]
+    None,
+    /// The rail and the sidebar.
+    Nav,
+    /// The members.
+    Members,
+}
+
+/// What became of a request to play a file in the chat.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Played {
+    /// Fetched and checked, then decoded.
+    Checking,
+    /// Playing (until it ends or is stopped).
+    Playing,
+    /// Could not be played: why.
+    Failed(String),
+}
+
+impl Client {
+    /// Opens or closes the panel that lies over a narrow window.
+    pub(super) fn set_drawer(&mut self, drawer: Drawer) {
+        if self.more.drawer != drawer {
+            self.trace(|| {
+                format!(
+                    "drawer {}",
+                    match drawer {
+                        Drawer::None => "none",
+                        Drawer::Nav => "nav",
+                        Drawer::Members => "members",
+                    }
+                )
+            });
+            self.more.drawer = drawer;
+        }
+    }
+}
+
+/// The widths below which the web client's layout folds: the members
+/// become a panel over the window, and then the navigation does too.
+pub const NARROW_MEMBERS: f32 = 1040.0;
+pub const NARROW_NAV: f32 = 760.0;
+
 /// The author, time and day of the message before, to group by.
 type Group<'a> = (&'a str, i64, Option<(i32, u32)>);
 
@@ -199,6 +341,12 @@ const ASKED_MOST: usize = 5000;
 /// waited for this long at most.
 const MARK: Duration = Duration::from_millis(2500);
 const MARK_WAIT: Duration = Duration::from_secs(30);
+/// How far from the end of the list a reader is scrolled away from the
+/// newest message (`Chat.svelte`: 64 pixels).
+const AWAY: f32 = 64.0;
+/// The GIFs that move at once in the list of messages, besides the one
+/// in the viewer.
+const ANIMATED: usize = 8;
 /// A message longer than this is folded until it is asked for.
 const LONG_CHARS: usize = 1200;
 const LONG_LINES: usize = 16;
@@ -369,6 +517,34 @@ fn rows_version(rows: &[Row]) -> u64 {
 }
 
 impl Client {
+    /// The keys whose name another person here bears, kept until a name
+    /// changes.
+    pub(super) fn shared_of(&self, state: &schatter_core::State) -> Rc<HashSet<String>> {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        for m in state.members.values() {
+            (&m.id, &m.name).hash(&mut h);
+        }
+        for (id, name) in state.former_names() {
+            (id, name).hash(&mut h);
+        }
+        let stamp = h.finish();
+        let mut kept = self.more.shared.borrow_mut();
+        if kept.0 != stamp {
+            let people = state.former_names().chain(
+                state
+                    .members
+                    .values()
+                    .map(|m| (m.id.as_str(), m.name.as_str())),
+            );
+            *kept = (stamp, Rc::new(shared_names(people)));
+            if !kept.1.is_empty() {
+                self.trace(|| format!("namesakes {}", kept.1.len()));
+            }
+        }
+        kept.1.clone()
+    }
+
     /// Opens a channel or conversation of the server looked at.
     pub(super) fn open_channel(&mut self, channel: String, tx: &mut Tx) {
         // Only a channel written in: a voice channel where the server
@@ -384,6 +560,8 @@ impl Client {
             return;
         }
         self.menu = None;
+        // A channel chosen from the panel of a narrow window closes it.
+        self.set_drawer(Drawer::None);
         // A conversation shows in the direct messages, a channel in its
         // server's view.
         self.dm_view = self
@@ -450,12 +628,125 @@ impl Client {
             self.rows = Rc::new(Vec::new());
             // The list of another channel begins at its foot.
             tx.scroll_to_bottom_instant(LIST);
+            self.more.away = false;
+            self.more.picked_all = false;
+            self.more.picked_here = false;
             self.replying = None;
             self.editing = None;
             self.mention = None;
             self.rows_for = Some((key, channel));
         }
         self.rebuild();
+    }
+
+    /// A file was asked to be saved (`Download`): it is "Checking…" on its
+    /// tile until it is there.
+    pub(super) fn saving(&mut self, name: String, at: String) {
+        if self.more.saving.len() >= 16 {
+            self.more.saving.remove(0);
+        }
+        self.more.played.remove(&at);
+        self.more.saving.push((name, at));
+        self.rebuild();
+    }
+
+    /// A save ended: its tile says so if it failed, in words, under it.
+    pub(super) fn saved(&mut self, name: &str, error: Option<String>) {
+        let at = self
+            .more
+            .saving
+            .iter()
+            .position(|(n, _)| n == name)
+            .map(|i| self.more.saving.remove(i).1);
+        match (error, at) {
+            (None, _) => {
+                self.say_notice(tp("native.saved", &[("name", &cut(name, 100))]));
+            }
+            (Some(e), Some(at)) => {
+                let words = if e.starts_with("the server answered")
+                    || e.starts_with("the file is not")
+                    || e.starts_with("too many")
+                {
+                    t("native.file.failedFetch")
+                } else {
+                    cut(&e, 200)
+                };
+                if self.more.played.len() >= 32 {
+                    self.more.played.clear();
+                }
+                self.more.played.insert(at, Played::Failed(words));
+            }
+            (Some(e), None) => self.say_notice(format!("{}: {e}", cut(name, 100))),
+        }
+        self.rebuild();
+    }
+
+    /// How a sound file of a message stands, as the net says: it is
+    /// fetched, plays, ends or does not play.
+    pub(super) fn file_play(&mut self, id: String, how: crate::net::Playing) {
+        use crate::net::Playing;
+        self.trace(|| {
+            format!(
+                "play {}",
+                match &how {
+                    Playing::Checking => "checking".to_owned(),
+                    Playing::Sounding => "playing".to_owned(),
+                    Playing::Done => "done".to_owned(),
+                    Playing::Failed(why) => format!("failed {why}"),
+                }
+            )
+        });
+        match how {
+            Playing::Done => {
+                self.more.played.remove(&id);
+            }
+            // Only ever what was asked for, and one at a time: the map
+            // holds a handful.
+            Playing::Checking => {
+                self.more
+                    .played
+                    .retain(|_, p| matches!(p, Played::Failed(_)));
+                self.more.played.insert(id, Played::Checking);
+            }
+            Playing::Sounding => {
+                self.more.played.insert(id, Played::Playing);
+            }
+            Playing::Failed(why) => {
+                if self.more.played.len() >= 32 {
+                    self.more.played.clear();
+                }
+                let words = match why.as_str() {
+                    "too large" => t("native.file.failedLarge"),
+                    "too long" => t("native.file.failedLong"),
+                    "not a sound" | "no sound in it" => t("native.file.failedSound"),
+                    w if w.starts_with("a kind of sound") => t("native.file.failedSound"),
+                    _ => t("native.file.failedFetch"),
+                };
+                self.more.played.insert(id, Played::Failed(words));
+            }
+        }
+        self.rebuild();
+    }
+
+    /// The timer button, or the end of the mode: the other kind of message
+    /// is written. What waited for the one kind is let go of, and what was
+    /// being uploaded stops (`toggleEph`).
+    pub(super) fn toggle_eph(&mut self) {
+        self.eph = !self.eph;
+        self.eph_picks.clear();
+        self.replying = None;
+        self.more.ttl_open = false;
+        let gone: Vec<u64> = self
+            .attachments
+            .iter()
+            .filter(|a| a.dir.is_none())
+            .map(|a| a.local)
+            .collect();
+        for local in gone {
+            self.attachments.retain(|a| a.local != local);
+            self.send(Cmd::CancelUpload(local));
+        }
+        self.composer.focused = true;
     }
 
     /// Writing ephemerally ends other than by its own switch: what was
@@ -607,6 +898,7 @@ impl Client {
         let manage = c.is_some_and(|c| c.can("manage_messages"));
         let has_mod = s.has("mod");
         let blocked = s.blocked.clone();
+        let shared = self.shared_of(state);
         let marked = s.marked.as_ref().map(|(id, _)| id.clone());
         let newer = log
             .more_after
@@ -709,6 +1001,8 @@ impl Client {
                     .map(|&o| Some(o.clone()))
                     .or_else(|| s.previews.get(re).cloned());
                 let text = match found {
+                    // What was not signed by whom it names is not quoted.
+                    Some(Some(o)) if !o.verified => t("chat.preview.unsigned"),
                     Some(Some(o)) => {
                         let blocks = self
                             .parsed
@@ -764,6 +1058,7 @@ impl Client {
                 id: m.id.clone(),
                 author: m.author.clone(),
                 name: cut(&state.name_of(&m.author), 64),
+                tag: shared.contains(&m.author).then(|| short_id(&m.author)),
                 face: None,
                 face_hash,
                 head,
@@ -870,6 +1165,16 @@ impl Client {
                     owned.face = self.face(&key, &owned.author);
                 }
                 for f in &mut owned.files {
+                    let at = format!("{}:{}", owned.id, f.hash);
+                    f.played = self.more.played.get(&at).cloned().or_else(|| {
+                        // Being fetched to be saved: the same word as for a
+                        // sound being fetched to be played.
+                        self.more
+                            .saving
+                            .iter()
+                            .any(|(_, k)| *k == at)
+                            .then_some(Played::Checking)
+                    });
                     if let Some(thumb) = &f.thumb
                         && !f.removed
                     {
@@ -1013,10 +1318,10 @@ impl Client {
             if !at.is_empty() {
                 meta.insert("at".into(), json!(at));
             }
-            if text.contains("@everyone") {
+            if self.more.picked_all && text.contains("@everyone") {
                 meta.insert("all".into(), json!(true));
             }
-            if text.contains("@here") {
+            if self.more.picked_here && text.contains("@here") {
                 meta.insert("here".into(), json!(true));
             }
         }
@@ -1069,6 +1374,8 @@ impl Client {
             .retain(|a| !(a.server == key && a.channel == channel && a.dir.is_none()));
         self.replying = None;
         self.mention = None;
+        self.more.picked_all = false;
+        self.more.picked_here = false;
         self.rebuild();
         true
     }
@@ -1105,6 +1412,10 @@ impl Client {
         // be told to be inside a character.
         let before = text.get(..self.composer.focus).unwrap_or(&text);
         self.mention = None;
+        // Only for a caret, not for a selection of text.
+        if self.composer.anchor != self.composer.focus {
+            return;
+        }
         let Some(s) = self.active_server() else {
             return;
         };
@@ -1142,12 +1453,16 @@ impl Client {
             .take(8)
             .map(|(_, _, n, id)| (id, n))
             .collect();
-        let everyone = s
-            .selected
-            .as_ref()
-            .and_then(|c| state.channel(c))
-            .is_some_and(|c| c.can("mention_everyone"))
-            || (!s.has("acl") && s.can_moderate());
+        // As the web client decides it: where the server has access lists
+        // the channel's own `mention_everyone`, else whoever moderates.
+        let everyone = if s.has("acl") {
+            s.selected
+                .as_ref()
+                .and_then(|c| state.channel(c))
+                .is_some_and(|c| c.can("mention_everyone"))
+        } else {
+            s.can_moderate()
+        };
         if everyone {
             for word in ["everyone", "here"] {
                 if word.starts_with(&q) {
@@ -1175,6 +1490,12 @@ impl Client {
         // The one picked, by key: namesakes are not one person.
         if id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()) {
             self.keep_pick(name.clone(), id);
+        } else if id == "@everyone" {
+            // Only a word picked from the list reaches everyone; the same
+            // word typed is only a word (`Pick.group`).
+            self.more.picked_all = true;
+        } else if id == "@here" {
+            self.more.picked_here = true;
         }
         let text = self.composer.text.clone();
         let at = mention.at.min(text.len());
@@ -1214,23 +1535,15 @@ impl Client {
         }
     }
 
-    pub(super) fn start_editing(&mut self, id: String, tx: &mut Tx) {
-        let Some((key, channel)) = self.rows_for.clone() else {
-            return;
+    /// `<@key>` back to `@Name`, as it was written; each name is kept to
+    /// go back to whom it was.
+    fn names_for_edit(&mut self, key: &Key, content: &str) -> String {
+        let Some(state) = self.server(key).and_then(|s| s.state.as_ref()) else {
+            return content.to_owned();
         };
-        let Some(state) = self.server(&key).and_then(|s| s.state.as_ref()) else {
-            return;
-        };
-        let Some(m) = state
-            .log(&channel)
-            .and_then(|l| l.messages.iter().find(|m| m.id == id))
-        else {
-            return;
-        };
-        // `<@key>` back to `@Name`, as it was written.
-        let mut text = m.content.clone();
+        let mut text = content.to_owned();
         let mut picks = Vec::new();
-        for mentioned in markup::mentions(&m.content).into_iter().take(MAX_PICKS) {
+        for mentioned in markup::mentions(content).into_iter().take(MAX_PICKS) {
             let name = cut(&state.name_of(&mentioned), 32);
             text = text.replace(&format!("<@{mentioned}>"), &format!("@{name}"));
             picks.push((name, mentioned));
@@ -1239,12 +1552,189 @@ impl Client {
         for (name, id) in picks {
             self.keep_pick(name, id);
         }
+        text
+    }
+
+    pub(super) fn start_editing(&mut self, id: String, tx: &mut Tx) {
+        let Some((key, channel)) = self.rows_for.clone() else {
+            return;
+        };
+        let Some(content) = self
+            .server(&key)
+            .and_then(|s| s.state.as_ref())
+            .and_then(|st| st.log(&channel))
+            .and_then(|l| l.messages.iter().find(|m| m.id == id))
+            .map(|m| m.content.clone())
+        else {
+            return;
+        };
+        let text = self.names_for_edit(&key, &content);
         self.stash_draft(tx);
         self.editing = Some(id);
         self.replying = None;
         self.eph_off(tx);
         self.composer.replace_text(text);
         self.composer.focused = true;
+    }
+
+    /// The server refused an edit: the line comes back with what was
+    /// typed, to be saved again or given up, and the server's word is said
+    /// (`editRefused`). Only where it was written.
+    pub(super) fn edit_refused(
+        &mut self,
+        server: &Key,
+        channel: &str,
+        id: &str,
+        text: &str,
+        why: String,
+        tx: &mut Tx,
+    ) {
+        self.say_notice(why);
+        if self.rows_for.as_ref() != Some(&(server.clone(), channel.to_owned())) {
+            return;
+        }
+        self.start_editing(id.to_owned(), tx);
+        // The message is not here any more: nothing to put it back to.
+        if self.editing.as_deref() != Some(id) {
+            return;
+        }
+        let shown = self.names_for_edit(server, text);
+        self.composer.replace_text(shown);
+    }
+
+    /// Sets the next picture of the GIFs that move and are in view: the
+    /// one in the viewer and those of ephemeral messages in the list, at
+    /// most [`ANIMATED`] of them. They stand still (at the first picture)
+    /// while the window is behind others and where the system asks for
+    /// less motion. Says whether a picture was set.
+    pub(super) fn animate(&mut self, tx: &mut Tx, clock: f64) -> bool {
+        use crate::fetch::Wanted;
+        if !self.window_active || self.system_calm.get() {
+            return false;
+        }
+        let mut shown: Vec<Wanted> = Vec::new();
+        if let Some(super::Dialog::Picture(v)) = &self.dialog
+            && let Some(p) = v.shown()
+        {
+            shown.push(p.whole.clone());
+        }
+        if let Some((server, _)) = &self.rows_for {
+            for row in self.rows.iter() {
+                if let Row::Eph(e) = row {
+                    for (file, f) in e.files.iter().enumerate() {
+                        if f.picture.is_some() {
+                            shown.push(Wanted::Eph {
+                                server: server.clone(),
+                                id: e.m.id.clone(),
+                                author: e.m.author.clone(),
+                                file,
+                                whole: false,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        shown.truncate(ANIMATED);
+        let mut next: Option<f64> = None;
+        let mut moved = false;
+        let mut said = self.more.anim_said;
+        let mut println_trace: Option<usize> = None;
+        self.more.anim.retain(|w, _| shown.contains(w));
+        let pictures = self.pictures.borrow();
+        for w in shown {
+            let Some(super::Pic::Ready(p)) = pictures.known.get(&w) else {
+                continue;
+            };
+            let Some(frames) = &p.frames else { continue };
+            let (frame, due) = self
+                .more
+                .anim
+                .entry(w)
+                .or_insert((0, clock + f64::from(frames.delays[0]) / 1000.0));
+            if clock + 0.001 >= *due {
+                if *frame == 0 && !said {
+                    said = true;
+                    println_trace = Some(frames.rgba.len());
+                }
+                *frame = (*frame + 1) % frames.rgba.len();
+                p.pixels
+                    .set(frames.width, frames.height, frames.rgba[*frame].clone());
+                *due = clock + f64::from(frames.delays[*frame]) / 1000.0;
+                moved = true;
+            }
+            next = Some(next.map_or(*due, |n: f64| n.min(*due)));
+        }
+        drop(pictures);
+        self.more.anim_said = said;
+        if let Some(n) = println_trace {
+            self.trace(|| format!("gif moves {n} frames"));
+        }
+        // Woken once for the next picture, asked for when none is due
+        // already (Rune keeps every wake asked for).
+        if let Some(due) = next
+            && (clock + 0.001 >= self.more.anim_due || due + 0.001 < self.more.anim_due)
+        {
+            tx.wake_after(Duration::from_secs_f64((due - clock).max(0.0)));
+            self.more.anim_due = due;
+        }
+        moved
+    }
+
+    /// The files of an ephemeral message of ours, as they were read to be
+    /// sent: kept like those that arrive (and held to the same room), so
+    /// that a picture of ours is shown from them.
+    pub(super) fn eph_own(&mut self, server: &Key, id: &str, files: Vec<std::sync::Arc<Vec<u8>>>) {
+        let held: usize = self
+            .servers
+            .iter()
+            .flat_map(|s| &s.ephemeral)
+            .flat_map(|e| &e.files)
+            .filter_map(|f| f.data.as_ref().map(|d| d.len()))
+            .sum();
+        let mut room = super::EPH_BYTES.saturating_sub(held);
+        if let Some(e) = self
+            .server_mut(server)
+            .and_then(|s| s.eph_mut(id))
+            .filter(|e| e.mine)
+        {
+            for (file, data) in e.files.iter_mut().zip(files) {
+                if data.len() > room {
+                    break;
+                }
+                room -= data.len();
+                file.mime = crate::fetch::mime_of(&data, &file.name);
+                file.data = Some(data);
+            }
+        }
+        self.rebuild();
+    }
+
+    /// An ephemeral message was refused before it went anywhere: it is not
+    /// shown as sent, and what was typed comes back, but only where it was
+    /// typed and as ephemeral still, never into an ordinary message.
+    pub(super) fn eph_refused(&mut self, server: &Key, id: &str, why: String) {
+        self.say_notice(why);
+        let sent = self
+            .more
+            .eph_sent
+            .iter()
+            .position(|(i, ..)| i == id)
+            .map(|at| self.more.eph_sent.remove(at));
+        if let Some(s) = self.server_mut(server) {
+            s.ephemeral.retain(|e| !(e.mine && e.id == id));
+        }
+        if let Some((_, channel, text, picks)) = sent
+            && self.eph
+            && self.rows_for.as_ref() == Some(&(server.clone(), channel))
+            && self.composer.text.is_empty()
+            && self.eph_picks.is_empty()
+        {
+            let shown = self.names_for_edit(server, &text);
+            self.composer.replace_text(shown);
+            self.eph_picks = picks;
+        }
+        self.rebuild();
     }
 
     pub(super) fn stop_editing(&mut self, tx: &mut Tx) {
@@ -1331,6 +1821,25 @@ impl Client {
         self.select(channel.to_owned(), tx);
     }
 
+    /// Whether another file waiting for the same message has `hash`
+    /// already: the same bytes make one attachment.
+    pub(super) fn chat_duplicate(&self, local: u64, hash: &str) -> bool {
+        let Some(me) = self
+            .attachments
+            .iter()
+            .find(|a| a.local == local && a.dir.is_none())
+        else {
+            return false;
+        };
+        self.attachments.iter().any(|a| {
+            a.local != local
+                && a.dir.is_none()
+                && a.server == me.server
+                && a.channel == me.channel
+                && matches!(&a.progress, Progress::Done(f) if f.h == hash)
+        })
+    }
+
     /// Files chosen to go with the next message: sent at once, put into
     /// the message when it is.
     pub(super) fn attach(&mut self, paths: Vec<std::path::PathBuf>, tx: &mut Tx) {
@@ -1345,6 +1854,10 @@ impl Client {
             .server(&key)
             .and_then(|s| s.state.as_ref())
             .map_or(10, |st| st.server.limits.files_per_msg);
+        let most = self
+            .server(&key)
+            .and_then(|s| s.state.as_ref())
+            .map_or(u64::MAX, |st| st.server.limits.upload);
         for path in paths {
             let here = self
                 .attachments
@@ -1355,14 +1868,29 @@ impl Client {
                 self.say_notice(tn("chat.filesMost", limit as i64, &[]));
                 break;
             }
-            let local = self.next_local;
-            self.next_local += 1;
             let name = crate::fetch::safe_name(
                 &path
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default(),
             );
+            // Refused here, with a sentence and no chip, as the web client
+            // does: an empty file, and one the server would not take.
+            if let Ok(meta) = std::fs::metadata(&path) {
+                if meta.is_file() && meta.len() == 0 {
+                    self.say_notice(tp("chat.file.empty", &[("name", &cut(&name, 80))]));
+                    continue;
+                }
+                if meta.len() > most {
+                    self.say_notice(tp(
+                        "chat.file.tooLarge",
+                        &[("name", &cut(&name, 80)), ("size", &size(most))],
+                    ));
+                    continue;
+                }
+            }
+            let local = self.next_local;
+            self.next_local += 1;
             self.attachments.push(Attachment {
                 local,
                 server: key.clone(),
@@ -1605,6 +2133,12 @@ impl Client {
             .gap(S2)
             .pl(S5)
             .pr(S4)
+            // Where the rail and the sidebar fold away, the way to them.
+            .children((self.more.width.get() <= NARROW_NAV).then(|| {
+                parts::icon_btn("chat-nav-toggle", "menu", false, th)
+                    .named(t("chat.nav.open"))
+                    .on_press(|s: &mut Client| s.set_drawer(Drawer::Nav))
+            }))
             // `h1`: "#general" (or "@name"), the sign quiet and close.
             .child(
                 row()
@@ -1628,6 +2162,9 @@ impl Client {
             )
             .child(
                 parts::small(topic, th.text_3)
+                    // Selectable, to be copied (`.selectable` on the web).
+                    .selectable(true)
+                    .selection_color(th.accent_soft)
                     .truncate()
                     .grow(1.0)
                     .min_w(0.0)
@@ -1639,9 +2176,21 @@ impl Client {
             .children(dm_peer.is_none().then(|| {
                 parts::icon_btn("chat-members-toggle", "users", false, th)
                     .named(t("chat.members.toggle"))
+                    .help(t("chat.members"))
                     .on_press(|s: &mut Client| {
-                        s.prefs.members_open = !s.prefs.members_open;
-                        s.save_prefs();
+                        // Where the window is narrow the members are a
+                        // panel over it; else they fold away, and stay so.
+                        if s.more.width.get() <= NARROW_MEMBERS {
+                            let to = if s.more.drawer == Drawer::Members {
+                                Drawer::None
+                            } else {
+                                Drawer::Members
+                            };
+                            s.set_drawer(to);
+                        } else {
+                            s.prefs.members_open = !s.prefs.members_open;
+                            s.save_prefs();
+                        }
                     })
             }));
         // The messages stand at the foot of their room and stay there while
@@ -1649,15 +2198,28 @@ impl Client {
         // of them there is empty room, which the first child takes.
         let messages = col()
             .key(LIST)
+            // The list is announced as a log, named by where it is.
+            .role("log")
+            .label(tp("chat.log", &[("label", &label)]))
             .grow(1.0)
             .min_h(0.0)
             .w_full()
             .scroll(ScrollSpec::stick_bottom())
+            // Where the room ends: the end of the rows is measured from it
+            // (`away`). Only the view's own business, no view is made.
+            .on_layout_tx(|s: &mut Client, [_, y, _, h], tx| {
+                s.more.foot = y + h;
+                tx.live_only();
+            })
             .child(el().grow(1.0))
             .child(
                 col()
                     .key("chat-rows")
                     .w_full()
+                    // One selection for all the messages: a drag runs from
+                    // one into another, and a copy reads as the web's does
+                    // (`rich::blocks`).
+                    .selection_group(true)
                     .growth(GrowthSpec::default())
                     .virtual_rows(
                         self.rows.len(),
@@ -1668,7 +2230,20 @@ impl Client {
                     // The keys are asked for again only when the rows changed.
                     .virtual_rows_version(rows_version(&self.rows))
                     .on_visible_rows(|s: &mut Client, seen| s.rows_seen(seen)),
-            );
+            )
+            // The end of the rows: 64 points or more below the room's end
+            // is a reader who scrolled away from the newest message.
+            .child(el().key("chat-foot").w_full().h(1.0).on_layout_tx(
+                |s: &mut Client, [_, y, _, _], tx| {
+                    let away = y - s.more.foot >= AWAY;
+                    if away == s.more.away {
+                        tx.live_only();
+                    } else {
+                        s.more.away = away;
+                        s.trace(|| format!("away {away}"));
+                    }
+                },
+            ));
         // Who is in a voice channel, around its fire (`VoiceStage`), then
         // watched screens and a game, under the header and above the
         // messages, as on the web (`ScreenStage`).
@@ -1903,8 +2478,10 @@ impl Client {
     ) -> El {
         let th = &self.th;
         let mut footer = col().px(S5).pt(S2).pb(S5);
-        // What one looks at is old: the way back.
-        if self.server(key).is_some_and(|s| s.newer_missing(channel)) {
+        // What one looks at is old, or scrolled away from the newest: the
+        // way back. Said where one may only read as well.
+        let newer = self.server(key).is_some_and(|s| s.newer_missing(channel));
+        if newer || self.more.away {
             let (k, c) = (key.to_owned(), channel.to_owned());
             footer = footer.child(
                 row()
@@ -1923,7 +2500,16 @@ impl Client {
                             }
                         },
                     ))
-                    .on_press_tx(move |s: &mut Client, tx| s.jump_present(&k, &c, tx)),
+                    .on_press_tx(move |s: &mut Client, tx| {
+                        if newer {
+                            s.jump_present(&k, &c, tx);
+                        } else {
+                            // All of it is loaded: the list goes to its end.
+                            s.more.away = false;
+                            s.trace(|| "away false".into());
+                            tx.scroll_to_bottom(LIST);
+                        }
+                    }),
             );
         }
         if let Some((notice, _)) = &self.notice {
@@ -1970,18 +2556,17 @@ impl Client {
                     }),
                     Some(
                         row()
-                            .key("chat-eph-ttl")
-                            .gap(S1)
-                            .cursor(Cursor::Pointer)
+                            .center_y()
+                            .gap(S2)
                             .child(parts::small(t("chat.eph.ttl"), th.text_2).nowrap())
-                            .child(underlined(shown, th.text).nowrap())
-                            .on_press(|s: &mut Client| {
-                                let at = EPH_TTLS
-                                    .iter()
-                                    .position(|(ttl, _)| *ttl == s.eph_ttl)
-                                    .unwrap_or(0);
-                                s.eph_ttl = EPH_TTLS[(at + 1) % EPH_TTLS.len()].0;
-                            }),
+                            .child(
+                                parts::select("chat-eph-ttl", shown, th)
+                                    .w(150.0)
+                                    .min_h(28.0)
+                                    .on_press(|s: &mut Client| {
+                                        s.more.ttl_open = !s.more.ttl_open;
+                                    }),
+                            ),
                     ),
                     th,
                 )
@@ -1989,10 +2574,7 @@ impl Client {
                     parts::icon_btn("chat-stop-eph", "x", false, th)
                         .size(24.0, 24.0)
                         .named(t("common.cancel"))
-                        .on_press(|s: &mut Client| {
-                            s.eph = false;
-                            s.eph_picks.clear();
-                        }),
+                        .on_press(|s: &mut Client| s.toggle_eph()),
                 ),
             )
         } else if self.editing.is_some() {
@@ -2040,6 +2622,30 @@ impl Client {
             None
         };
         footer = footer.children(mode);
+        // The choices of how long an ephemeral message is shown for.
+        if self.eph && self.more.ttl_open {
+            let options = EPH_TTLS
+                .iter()
+                .map(|(seconds, key)| {
+                    let seconds = *seconds;
+                    parts::select_option(
+                        format!("chat-eph-ttl-{seconds}"),
+                        t(key),
+                        seconds == self.eph_ttl,
+                        th,
+                    )
+                    .on_press(move |s: &mut Client| {
+                        s.eph_ttl = seconds;
+                        s.more.ttl_open = false;
+                        s.composer.focused = true;
+                    })
+                })
+                .collect();
+            footer = footer.child(
+                parts::select_list("chat-eph-ttl", options, th)
+                    .modal(true, |s: &mut Client| s.more.ttl_open = false),
+            );
+        }
         // A file waiting to go: its name, how it stands, whether it is
         // covered, and the way to take it back.
         let chip = |name: &str, state: String, failed: bool, cover: El, remove: El| {
@@ -2178,6 +2784,9 @@ impl Client {
                     parts::cap(&mut s.composer, limit);
                     s.composer_changed(tx);
                 })
+                // The list follows the caret: a click, the arrows, Home and
+                // End ask again whom it is for.
+                .on_input_selection(|s: &mut Client, tx| s.composer_changed(tx))
                 // Files and a picture on the clipboard are attached.
                 .on_input_paste(|s: &mut Client, content, tx| s.pasted(content, tx))
                 .on_submit(|s: &mut Client, tx| {
@@ -2215,7 +2824,15 @@ impl Client {
             .min_h(48.0)
             .radius(RADIUS)
             .fill(th.fill)
-            .border(
+            .border_layout()
+            .on_press(|s: &mut Client| s.composer.focused = true);
+        // Writing that will not stay looks unlike writing that will: a
+        // thin dashed line (`.composer.eph`), whether the line has the keys
+        // or not; else the ring the keys make.
+        bar = if self.eph {
+            bar.border(1.0, th.text_3).border_dash(4.0, 3.0)
+        } else {
+            bar.border(
                 2.0,
                 if self.composer.focused {
                     th.accent_soft
@@ -2223,8 +2840,7 @@ impl Client {
                     transparent()
                 },
             )
-            .border_layout()
-            .on_press(|s: &mut Client| s.composer.focused = true);
+        };
         if can_attach {
             bar = bar.child(
                 parts::icon_btn("chat-attach", "clip", false, th)
@@ -2241,11 +2857,7 @@ impl Client {
                     th,
                 )
                 .named(t("chat.eph.toggle"))
-                .on_press(|s: &mut Client| {
-                    s.eph = !s.eph;
-                    s.eph_picks.clear();
-                    s.replying = None;
-                }),
+                .on_press(|s: &mut Client| s.toggle_eph()),
             );
         }
         // One line stands in the middle of a button's height beside it.
@@ -2294,6 +2906,7 @@ impl MsgRow {
             id: m.id.clone(),
             author: m.author.clone(),
             name: m.name.clone(),
+            tag: m.tag.clone(),
             face: m.face.clone(),
             face_hash: m.face_hash.clone(),
             head: m.head,
@@ -2331,6 +2944,7 @@ impl MsgRow {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         self.id.hash(&mut h);
         self.name.hash(&mut h);
+        self.tag.hash(&mut h);
         self.face.is_some().hash(&mut h);
         self.face_hash.hash(&mut h);
         self.head.hash(&mut h);
@@ -2347,6 +2961,8 @@ impl MsgRow {
             f.removed.hash(&mut h);
             f.picture.is_some().hash(&mut h);
             f.failed.hash(&mut h);
+            f.filed.hash(&mut h);
+            format!("{:?}", f.played).hash(&mut h);
         }
         self.ping.hash(&mut h);
         self.marked.hash(&mut h);
@@ -2417,10 +3033,15 @@ impl Client {
             id: e.id.clone(),
             author: e.author.clone(),
             name: cut(&state.name_of(&e.author), 64),
+            tag: self
+                .shared_of(state)
+                .contains(&e.author)
+                .then(|| short_id(&e.author)),
             face: None,
             face_hash: state.members.get(&e.author).and_then(|m| m.avatar.clone()),
             head: true,
-            time: String::new(),
+            // Only for a copy: "Name (time): text".
+            time: time::clock(e.at),
             full: String::new(),
             blocks: self.parsed.borrow_mut().get(&format!("e:{}", e.id), &shown),
             verified: true,
@@ -2575,6 +3196,13 @@ impl Client {
         };
         let ttl = self.eph_ttl;
         let picks: Vec<(crate::net::EphPick, u64)> = std::mem::take(&mut self.eph_picks);
+        // Until it is known to have gone: should it be refused, it comes
+        // back into the line.
+        self.more.eph_sent.truncate(7);
+        self.more.eph_sent.insert(
+            0,
+            (id.clone(), channel.to_owned(), text.clone(), picks.clone()),
+        );
         let me = self.me.clone();
         let Some(s) = self.server_mut(key) else {
             return false;
@@ -2712,6 +3340,7 @@ fn eph_message(e: Rc<EphRow>, th: &Theme) -> El {
                 .color(th.text)
                 .nowrap(),
         )
+        .children(e.m.tag.clone().map(|tag| name_tag(tag, th)))
         .child(
             row()
                 .key(format!("chat-eph-tag-{id}"))
@@ -2815,6 +3444,10 @@ fn eph_message(e: Rc<EphRow>, th: &Theme) -> El {
             }
             let state = match (&f.error, &f.data) {
                 (Some(why), _) => cut(why, 80),
+                // Ours, on its way: how much of it is.
+                (None, _) if e.m.mine && e.sending => {
+                    format!("{} %", f.got.saturating_mul(100) / f.size.max(1))
+                }
                 (None, Some(_)) => size(f.size),
                 (None, None) if e.m.mine && !e.sending => size(f.size),
                 (None, None) => format!("{} %", f.got.saturating_mul(100) / f.size.max(1)),
@@ -2924,22 +3557,38 @@ fn meta_files(meta: &Value, m: &Message) -> Vec<FileView> {
         .take(20)
         .filter_map(|f| serde_json::from_value::<MetaFile>(f.clone()).ok())
         .filter(|f| f.h.len() == 64 && f.h.bytes().all(|b| b.is_ascii_hexdigit()))
-        .map(|f| FileView {
-            removed: !m.files.iter().any(|r| r.h == f.h) && m.seq != i64::MAX,
-            hash: f.h,
-            // As it would be saved: a name that reads one way and is
-            // written another is not shown as it came.
-            name: cut(&crate::fetch::safe_name(&f.n), 120),
-            size: f.s,
-            mime: cut(&f.m, 100),
-            thumb: f
-                .t
-                .filter(|t| t.len() == 64 && t.bytes().all(|b| b.is_ascii_hexdigit())),
-            width: f.w,
-            height: f.ht,
-            spoiler: f.sp,
-            picture: None,
-            failed: false,
+        .map(|f| {
+            // Another name than the signed one, for a file that was
+            // renamed in the file browser: shown only where it can be
+            // written as it is (`filedAs`).
+            let filed = m
+                .files
+                .iter()
+                .find(|r| r.h == f.h)
+                .map(|r| r.n.as_str())
+                .filter(|n| {
+                    *n != f.n && !n.is_empty() && n.len() <= 255 && crate::fetch::safe_name(n) == *n
+                })
+                .map(|n| cut(n, 120));
+            FileView {
+                removed: !m.files.iter().any(|r| r.h == f.h) && m.seq != i64::MAX,
+                hash: f.h,
+                // As it would be saved: a name that reads one way and is
+                // written another is not shown as it came.
+                name: cut(&crate::fetch::safe_name(&f.n), 120),
+                size: f.s,
+                mime: cut(&f.m, 100),
+                thumb: f
+                    .t
+                    .filter(|t| t.len() == 64 && t.bytes().all(|b| b.is_ascii_hexdigit())),
+                width: f.w,
+                height: f.ht,
+                spoiler: f.sp,
+                picture: None,
+                failed: false,
+                filed,
+                played: None,
+            }
         })
         .collect()
 }
@@ -2958,6 +3607,16 @@ fn files_label(n: usize, first: &str) -> String {
             }
         )
     }
+}
+
+/// The start of a key beside a name that another person here bears too.
+pub(super) fn name_tag(tag: String, th: &Theme) -> El {
+    text(tag)
+        .font(TEXT_S.mono())
+        .color(th.text_3)
+        .nowrap()
+        .pb(1.0)
+        .help(t("people.sameName"))
 }
 
 fn mode_bar(label: String, extra: Option<El>, th: &Theme) -> El {
@@ -3100,6 +3759,7 @@ fn message(m: Rc<MsgRow>, th: &Theme) -> El {
                             s.card_from_chat(&author, tx)
                         })
                 })
+                .children(m.tag.clone().map(|tag| name_tag(tag, th)))
                 .child(
                     parts::small(m.time.clone(), th.text_3)
                         .key(format!("chat-time-{}", m.id))
@@ -3560,6 +4220,56 @@ mod tests {
         for name in &names {
             assert_eq!(*name, crate::fetch::safe_name(name));
         }
+    }
+
+    #[test]
+    fn people_of_one_name_are_told_apart() {
+        let (a, b, c, d) = ("a1", "b2", "c3", "d4");
+        // Case and the space between words do not make another name; a
+        // person who left counts as the name they had.
+        let shared = shared_names([(a, "Mo"), (b, "  mo "), (c, "Ines"), (d, "Anna  Maria")]);
+        assert!(shared.contains(a) && shared.contains(b));
+        assert!(!shared.contains(c) && !shared.contains(d));
+        let shared = shared_names([(c, "Anna Maria"), (d, "anna maria"), (a, "Mo")]);
+        assert_eq!(shared.len(), 2);
+        // The same key twice is one person, not two of one name.
+        assert!(shared_names([(a, "Mo"), (a, "Mo")]).is_empty());
+        // The last name given to a key is its name.
+        assert!(shared_names([(a, "Mo"), (a, "Zed"), (b, "Mo")]).is_empty());
+        assert_eq!(name_key("  Äb  Cd "), "äb cd");
+    }
+
+    #[test]
+    fn a_key_is_shown_by_its_start() {
+        assert_eq!(short_id("0123456789abcdef"), "0123·4567");
+        // Never a panic, whatever a server calls a key.
+        assert_eq!(short_id("ab"), "ab·");
+        assert_eq!(short_id(""), "·");
+        assert_eq!(short_id("üüüüüüüüüü"), "üüüü·üüüü");
+    }
+
+    #[test]
+    fn a_file_is_filed_under_another_name_only_where_that_can_be_written() {
+        let message = |served: &str| -> Message {
+            serde_json::from_value(serde_json::json!({
+                "seq": 1, "id": "m", "channel": "c", "author": "a", "content": "",
+                "ts": 0, "at": 0, "sig": "",
+                "files": [{ "id": "f", "h": "a".repeat(64), "n": served }],
+            }))
+            .unwrap()
+        };
+        let meta = serde_json::json!({ "files": [
+            { "h": "a".repeat(64), "n": "map.png", "s": 1, "m": "image/png" },
+        ] });
+        let filed = |served: &str| meta_files(&meta, &message(served))[0].filed.clone();
+        // The same name: nothing to say.
+        assert_eq!(filed("map.png"), None);
+        // Renamed in the file browser.
+        assert_eq!(filed("harbour.png").as_deref(), Some("harbour.png"));
+        // A name that would not be written as it is: not shown.
+        assert_eq!(filed("../harbour.png"), None);
+        assert_eq!(filed("harbour\u{202E}gpj.exe"), None);
+        assert_eq!(filed(""), None);
     }
 
     #[test]

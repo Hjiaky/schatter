@@ -37,16 +37,41 @@ const MAX_DECODED: u64 = 1 << 26;
 /// bytes as a packet again and again.
 const MAX_PACKETS: usize = 1 << 18;
 
+/// The largest file played in the chat, and the most of it that is
+/// played: more than a sound of the soundboard, less than the web client's
+/// player takes. A longer one is not played, never played in part.
+pub const CHAT_BYTES: usize = 16 << 20;
+pub const CHAT_SECONDS: usize = 180;
+
 /// The sound in `data` as mono samples at 48 kHz, or why not.
 pub fn decode(data: &[u8]) -> Result<Vec<f32>, String> {
     if data.len() > MAX_BYTES {
         return Err("too large".into());
     }
     // catch_unwind: a decoder of somebody else's making meets anyone's file.
-    std::panic::catch_unwind(|| decode_inner(data)).unwrap_or_else(|_| Err("not a sound".into()))
+    std::panic::catch_unwind(|| decode_inner(data, MAX_SAMPLES))
+        .unwrap_or_else(|_| Err("not a sound".into()))
 }
 
-fn decode_inner(data: &[u8]) -> Result<Vec<f32>, String> {
+/// The sound of a file of the chat, as [`decode`] makes it, for as long as
+/// [`CHAT_SECONDS`]: what is longer is refused, not cut. The same decoder,
+/// with the same guards.
+pub fn decode_chat(data: &[u8]) -> Result<Vec<f32>, String> {
+    if data.len() > CHAT_BYTES {
+        return Err("too large".into());
+    }
+    let most = RATE as usize * CHAT_SECONDS;
+    let samples = std::panic::catch_unwind(|| decode_inner(data, most))
+        .unwrap_or_else(|_| Err("not a sound".into()))?;
+    // A file cut at the end of its room is one that is longer (the cut may
+    // fall a few samples short once the rate is made 48 kHz).
+    if samples.len() >= most - most / 1000 {
+        return Err("too long".into());
+    }
+    Ok(samples)
+}
+
+fn decode_inner(data: &[u8], max_samples: usize) -> Result<Vec<f32>, String> {
     let source = MediaSourceStream::new(Box::new(Cursor::new(data.to_vec())), Default::default());
     let probed = symphonia::default::get_probe()
         .format(
@@ -72,7 +97,7 @@ fn decode_inner(data: &[u8]) -> Result<Vec<f32>, String> {
         .unwrap_or(RATE)
         .clamp(8_000, 192_000);
     let mut mono: Vec<f32> = Vec::new();
-    let room = |rate: u32| (MAX_SAMPLES as u64 * u64::from(rate) / u64::from(RATE)) as usize;
+    let room = |rate: u32| (max_samples as u64 * u64::from(rate) / u64::from(RATE)) as usize;
     if track.codec_params.codec == CODEC_TYPE_OPUS {
         // Opus is always 48 kHz once decoded.
         let opus_channels = if channels >= 2 {
@@ -84,7 +109,7 @@ fn decode_inner(data: &[u8]) -> Result<Vec<f32>, String> {
         let mut decoder = opus::Decoder::new(RATE, opus_channels).map_err(|e| e.to_string())?;
         let mut pcm = vec![0f32; 5760 * n];
         for _ in 0..MAX_PACKETS {
-            if mono.len() >= MAX_SAMPLES {
+            if mono.len() >= max_samples {
                 break;
             }
             let Ok(packet) = format.next_packet() else {
@@ -100,7 +125,7 @@ fn decode_inner(data: &[u8]) -> Result<Vec<f32>, String> {
                 mono.push(frame.iter().sum::<f32>() / n as f32);
             }
         }
-        mono.truncate(MAX_SAMPLES);
+        mono.truncate(max_samples);
         return Ok(mono);
     }
     // What the file says is checked before a decoder is made of it: the
@@ -161,12 +186,12 @@ fn decode_inner(data: &[u8]) -> Result<Vec<f32>, String> {
         }
     }
     mono.truncate(limit);
-    Ok(resample(&mono, rate))
+    Ok(resample(&mono, rate, max_samples))
 }
 
 /// From `rate` to 48 kHz, by straight lines between samples: enough for a
 /// sound of the soundboard.
-fn resample(input: &[f32], rate: u32) -> Vec<f32> {
+fn resample(input: &[f32], rate: u32, max_samples: usize) -> Vec<f32> {
     if rate == RATE || input.is_empty() {
         return input
             .iter()
@@ -181,7 +206,7 @@ fn resample(input: &[f32], rate: u32) -> Vec<f32> {
     }
     let out_len = (input.len() as u64 * u64::from(RATE) / u64::from(rate)) as usize;
     let step = f64::from(rate) / f64::from(RATE);
-    (0..out_len.min(MAX_SAMPLES))
+    (0..out_len.min(max_samples))
         .map(|i| {
             let at = i as f64 * step;
             let a = at as usize;
@@ -226,6 +251,46 @@ mod tests {
         out.extend_from_slice(&(pcm.len() as u32).to_le_bytes());
         out.extend_from_slice(&pcm);
         out
+    }
+
+    /// A WAV of silence, mono, 16 bits.
+    fn silence(seconds: u32, rate: u32) -> Vec<u8> {
+        let pcm = vec![0u8; (seconds * rate * 2) as usize];
+        let mut out = b"RIFF".to_vec();
+        out.extend_from_slice(&(36 + pcm.len() as u32).to_le_bytes());
+        out.extend_from_slice(b"WAVEfmt ");
+        out.extend_from_slice(&16u32.to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&rate.to_le_bytes());
+        out.extend_from_slice(&(rate * 2).to_le_bytes());
+        out.extend_from_slice(&2u16.to_le_bytes());
+        out.extend_from_slice(&16u16.to_le_bytes());
+        out.extend_from_slice(b"data");
+        out.extend_from_slice(&(pcm.len() as u32).to_le_bytes());
+        out.extend_from_slice(&pcm);
+        out
+    }
+
+    #[test]
+    fn a_sound_of_the_chat_is_played_up_to_three_minutes_and_never_in_part() {
+        // A minute is played, whole: more than the soundboard keeps.
+        let minute = decode_chat(&silence(60, 8_000)).unwrap();
+        assert!(minute.len() > MAX_SAMPLES);
+        assert_eq!(minute.len(), 60 * 48_000);
+        // The soundboard still keeps 30 seconds, and cuts there.
+        assert_eq!(decode(&silence(60, 8_000)).unwrap().len(), MAX_SAMPLES);
+        // Beyond three minutes it is refused, not cut.
+        assert_eq!(
+            decode_chat(&silence(190, 8_000)).unwrap_err(),
+            "too long".to_string()
+        );
+        // And what is no sound is none, with no panic.
+        assert!(decode_chat(b"RIFFnot really").is_err());
+        assert_eq!(
+            decode_chat(&vec![0u8; CHAT_BYTES + 1]).unwrap_err(),
+            "too large"
+        );
     }
 
     #[test]

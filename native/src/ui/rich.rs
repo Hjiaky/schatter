@@ -9,7 +9,7 @@ use rune::{
     row, text,
 };
 
-use super::chat::{MsgRow, size};
+use super::chat::{MsgRow, Played, size};
 use super::i18n::{t, tp};
 use super::icons::icon;
 use super::markup::{Block, Inline};
@@ -160,7 +160,14 @@ fn flatten(
 /// A paragraph or a quote as one piece of text with spans, where links
 /// open and spoilers show when clicked. What is pressed is named by a
 /// letter and what it is about: `o` and an address, `r` and a spoiler.
-fn paragraph(id: String, nodes: &[Inline], m: &MsgRow, prefix: &str, th: &Theme) -> El {
+fn paragraph(
+    id: String,
+    nodes: &[Inline],
+    m: &MsgRow,
+    prefix: &str,
+    lead: Option<String>,
+    th: &Theme,
+) -> El {
     let mut runs = Runs {
         text: String::new(),
         pieces: Vec::new(),
@@ -245,10 +252,18 @@ fn paragraph(id: String, nodes: &[Inline], m: &MsgRow, prefix: &str, th: &Theme)
         // What is covered is not handed out by copying either.
         out = out.uncopied(range);
     }
+    if let Some(lead) = lead {
+        // "Name (time): " where a selection takes the message with others
+        // or all of it (`formatCopy`).
+        out = out.copy_prefix(lead);
+    }
     for (range, id, href) in links {
+        let covered = id.starts_with('r');
         let link = Link::new(range, id);
         out = out.link(match href {
             Some(url) => link.href(url),
+            // A spoiler is named for what a press does (`chat.spoiler.press`).
+            None if covered => link.role("button").label(t("chat.spoiler.press")),
             None => link.role("button"),
         });
     }
@@ -413,13 +428,19 @@ fn marked(text: &str) -> (String, Range<usize>) {
 }
 
 /// The text of a message.
+///
+/// The texts of every message of the list are one selection (the list is
+/// the group), so a selection spans messages; copied so, each message
+/// reads "Name (time): text" on a line of its own, as the web client's
+/// `formatCopy` has it. A part of one message is copied as it is.
 pub fn blocks(m: &MsgRow, th: &Theme) -> El {
-    let mut out = col().w_full().selection_group(true);
+    let mut out = col().w_full();
+    let mut lead = Some(format!("{} ({}): ", m.name, m.time));
     for (i, block) in m.blocks.iter().enumerate() {
         let id = format!("p-{}-{i}", m.id);
         match block {
             Block::Paragraph(nodes) => {
-                out = out.child(paragraph(id, nodes, m, &i.to_string(), th));
+                out = out.child(paragraph(id, nodes, m, &i.to_string(), lead.take(), th));
             }
             Block::Quote(nodes) => {
                 // The line at its left took room of its own: three pixels.
@@ -428,11 +449,12 @@ pub fn blocks(m: &MsgRow, th: &Theme) -> El {
                         .my(2.0)
                         .pl(S3 + 3.0)
                         .border_sides([0.0, 0.0, 0.0, 3.0], th.fill)
-                        .child(paragraph(id, nodes, m, &i.to_string(), th)),
+                        .child(paragraph(id, nodes, m, &i.to_string(), lead.take(), th)),
                 );
             }
             Block::Pre(code) => {
                 let copy = code.clone();
+                let lead = lead.take();
                 out = out.child(
                     col()
                         .hover_group()
@@ -442,12 +464,20 @@ pub fn blocks(m: &MsgRow, th: &Theme) -> El {
                         .fill(th.fill)
                         .child(
                             // `0.92em` of the text, with its line height.
-                            text(code.clone())
-                                .font(text_of(14.0).mono().lh(23.0))
-                                .color(th.text)
-                                .wrap()
-                                .selectable(true)
-                                .selection_color(th.accent_soft),
+                            {
+                                // Lines are not broken: a long one scrolls
+                                // sideways (`overflow-x: auto`).
+                                let code = text(code.clone())
+                                    .font(text_of(14.0).mono().lh(23.0))
+                                    .color(th.text)
+                                    .nowrap()
+                                    .selectable(true)
+                                    .selection_color(th.accent_soft);
+                                col().w_full().scroll_x().child(match lead {
+                                    Some(lead) => code.copy_prefix(lead),
+                                    None => code,
+                                })
+                            },
                         )
                         .child(
                             el().key(format!("copy-{}-{i}", m.id))
@@ -606,15 +636,39 @@ pub fn files(m: &MsgRow, th: &Theme) -> El {
             }));
         } else {
             let (hash, name, fsize) = (f.hash.clone(), f.name.clone(), f.size);
+            // A sound is played here, up to what is played (`sounds.rs`);
+            // a film is a file, as there is nothing here to show one.
+            let playable = f.mime.starts_with("audio/")
+                && f.size <= crate::sounds::CHAT_BYTES as u64
+                && !covered;
+            let mut about = col().shrink().min_w(0.0).child(
+                text(if covered {
+                    t("chat.spoiler")
+                } else {
+                    f.name.clone()
+                })
+                .font(TEXT_M.lh(LINE_M))
+                .color(th.text)
+                .min_w(0.0)
+                .truncate(),
+            );
+            if let Some(filed) = f.filed.as_ref().filter(|_| !covered) {
+                about = about.child(
+                    parts::small(tp("chat.file.filedAs", &[("name", filed)]), th.text_3)
+                        .truncate()
+                        .key(format!("file-filed-{}-{i}", m.id)),
+                );
+            }
             // A covered file says its name once it is pressed, as a
             // covered picture shows itself.
-            let tile = if covered {
+            let base = if covered {
+                let reveal = key.clone();
                 row()
                     .key(format!("file-{}-{i}", m.id))
                     .cursor(Cursor::Pointer)
                     .help(t("chat.spoiler.reveal"))
                     .on_press(move |s: &mut Client| {
-                        if s.revealed.insert(key.clone()) {
+                        if s.revealed.insert(reveal.clone()) {
                             s.rebuild();
                         }
                     })
@@ -622,45 +676,95 @@ pub fn files(m: &MsgRow, th: &Theme) -> El {
                 row()
             };
             // The web's `.tile`: on the surface, the size beside the name.
+            let mut tile = base
+                .center_y()
+                .gap(S2)
+                .px(S3)
+                .py(S2)
+                .max_w(360.0)
+                .radius(RADIUS_S)
+                .fill(th.surface)
+                .child(icon(
+                    if f.mime.starts_with("audio/") {
+                        "music"
+                    } else {
+                        "file"
+                    },
+                    24.0,
+                    th.text_3,
+                ))
+                .child(about)
+                .child(parts::small(size(f.size), th.text_3));
+            // Fetched, to be played or to be saved: said on the tile.
+            if f.played == Some(Played::Checking) {
+                tile = tile.child(
+                    parts::small(t("chat.file.checking"), th.text_3)
+                        .nowrap()
+                        .key(format!("file-checking-{}-{i}", m.id)),
+                );
+            }
+            if playable {
+                let file = crate::net::PlayFile {
+                    id: key.clone(),
+                    server: String::new(),
+                    hash: f.hash.clone(),
+                    name: f.name.clone(),
+                    size: f.size,
+                };
+                match &f.played {
+                    Some(Played::Checking) => {}
+                    Some(Played::Playing) => {
+                        tile = tile.child(
+                            parts::icon_btn(format!("stop-{}-{i}", m.id), "x", false, th)
+                                .named(tp("native.file.stop", &[("name", &f.name)]))
+                                .on_press(|s: &mut Client| s.send(crate::net::Cmd::PlayFile(None))),
+                        );
+                    }
+                    _ => {
+                        tile = tile.child(
+                            parts::icon_btn(format!("play-{}-{i}", m.id), "play", false, th)
+                                .named(tp("chat.file.play", &[("name", &f.name)]))
+                                .on_press_tx(move |s: &mut Client, _| {
+                                    if let Some((server, _)) = s.rows_for.clone() {
+                                        s.send(crate::net::Cmd::PlayFile(Some(
+                                            crate::net::PlayFile {
+                                                server,
+                                                ..file.clone()
+                                            },
+                                        )));
+                                    }
+                                }),
+                        );
+                    }
+                }
+            }
+            let at = key.clone();
+            tile = tile.child(
+                parts::icon_btn(format!("dl-{}-{i}", m.id), "download", false, th)
+                    .named(tp("chat.file.download", &[("name", &f.name)]))
+                    .on_press_tx(move |s: &mut Client, tx| {
+                        if let Some((server, _)) = s.rows_for.clone() {
+                            s.save_file_of(
+                                server,
+                                hash.clone(),
+                                name.clone(),
+                                fsize,
+                                at.clone(),
+                                tx,
+                            );
+                        }
+                    }),
+            );
+            let failed = match &f.played {
+                Some(Played::Failed(why)) => Some(why.clone()),
+                _ => None,
+            };
             out = out.child(
-                tile.center_y()
-                    .gap(S2)
-                    .px(S3)
-                    .py(S2)
+                col()
                     .max_w(360.0)
-                    .radius(RADIUS_S)
-                    .fill(th.surface)
-                    .child(icon(
-                        if f.mime.starts_with("audio/") {
-                            "music"
-                        } else {
-                            "file"
-                        },
-                        24.0,
-                        th.text_3,
-                    ))
-                    .child(
-                        text(if covered {
-                            t("chat.spoiler")
-                        } else {
-                            f.name.clone()
-                        })
-                        .font(TEXT_M.lh(LINE_M))
-                        .color(th.text)
-                        .shrink()
-                        .min_w(0.0)
-                        .truncate(),
-                    )
-                    .child(parts::small(size(f.size), th.text_3))
-                    .child(
-                        parts::icon_btn(format!("dl-{}-{i}", m.id), "download", false, th)
-                            .named(tp("chat.file.download", &[("name", &f.name)]))
-                            .on_press_tx(move |s: &mut Client, tx| {
-                                if let Some((server, _)) = s.rows_for.clone() {
-                                    s.save_file(server, hash.clone(), name.clone(), fsize, tx);
-                                }
-                            }),
-                    ),
+                    .gap(S1)
+                    .child(tile)
+                    .children(failed.map(|why| parts::small(why, th.danger).wrap())),
             );
         }
     }
@@ -677,6 +781,21 @@ impl Client {
         size: u64,
         tx: &mut Tx,
     ) {
+        self.save_file_of(server, hash, name, size, String::new(), tx);
+    }
+
+    /// [`Client::save_file`] for the file of a message in the list (`at`:
+    /// `message:hash`), whose tile says it is being fetched, and if it
+    /// could not be saved.
+    pub(super) fn save_file_of(
+        &mut self,
+        server: crate::net::Key,
+        hash: String,
+        name: String,
+        size: u64,
+        at: String,
+        tx: &mut Tx,
+    ) {
         let dir = std::env::var_os("HOME")
             .map(std::path::PathBuf::from)
             .map(|h| h.join("Downloads"))
@@ -689,6 +808,9 @@ impl Client {
         };
         tx.save_file(options, move |s: &mut Client, picked, _| {
             if let Ok(Some(to)) = picked {
+                if !at.is_empty() {
+                    s.saving(name.clone(), at);
+                }
                 s.send(crate::net::Cmd::Download {
                     server,
                     hash,

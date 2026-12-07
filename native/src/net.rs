@@ -210,6 +210,10 @@ pub enum Cmd {
     /// The sound of a case being opened (`crate::unbox`), played here
     /// after what plays here already; `None` stops what plays here.
     Unbox(Option<Vec<f32>>),
+    /// Plays a sound file of a message of the chat (`id` names it for the
+    /// window): fetched, held to the hash its author signed, decoded and
+    /// played here, one at a time; `None` stops the one that plays.
+    PlayFile(Option<PlayFile>),
     /// A sound of the soundboard, from the server's files or from one's
     /// own, at a volume of 0 to 1.
     PlaySound {
@@ -244,6 +248,44 @@ pub enum Cmd {
     /// One of the sounds a game may ask for, heard here only.
     GameSound(Sound),
 }
+
+/// A file of a message to be played in the chat.
+#[derive(Debug, Clone)]
+pub struct PlayFile {
+    pub id: String,
+    pub server: Key,
+    pub hash: String,
+    pub name: String,
+    pub size: u64,
+}
+
+/// How a file of the chat that is played stands.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Playing {
+    /// Being fetched and checked, then decoded.
+    Checking,
+    Sounding,
+    /// Over, or stopped.
+    Done,
+    Failed(String),
+}
+
+/// A file of the chat that is played: its sound, and how much of it has
+/// been handed to the mixer.
+struct FilePlay {
+    id: String,
+    samples: Arc<Vec<f32>>,
+    at: usize,
+}
+
+/// How much of a file of the chat the mixer is given at a time, and how
+/// little may be left in its queue before the next is: the queue holds
+/// ten seconds, so a file is fed to it as it plays.
+const FILE_CHUNK: usize = 48_000 * 4;
+/// Requests for a file of the chat that run at once, those that were
+/// given up on included: they end by themselves, each within a minute.
+const FILES_UNDER_WAY: usize = 2;
+const FILE_LOW: usize = 48_000 * 3;
 
 /// A file picked for an ephemeral message.
 #[derive(Debug, Clone, PartialEq)]
@@ -730,9 +772,38 @@ pub enum Update {
         id: String,
         why: String,
     },
+    /// What one of ours holds, as it was read to be sent: the window shows
+    /// it from that, as the web client shows what it sent.
+    EphOwn {
+        server: Key,
+        id: String,
+        files: Vec<Arc<Vec<u8>>>,
+    },
+    /// One of ours was refused before it went anywhere (a file that does
+    /// not read, no connection): what was written is the window's to give
+    /// back.
+    EphRefused {
+        server: Key,
+        id: String,
+        why: String,
+    },
+    /// The server refused an edit: the text that was sent is the window's
+    /// to give back for another try.
+    EditRefused {
+        server: Key,
+        channel: String,
+        id: String,
+        text: String,
+        why: String,
+    },
     /// The connection to `server` ended: what was on its way is not coming.
     EphLost {
         server: Key,
+    },
+    /// How a file of the chat that was asked to be played stands.
+    FilePlay {
+        id: String,
+        how: Playing,
     },
     /// A download ended; `None`: it is where it was asked to be.
     Saved {
@@ -805,7 +876,7 @@ const EPH_TRANSFERS: usize = 32;
 
 /// One of our ephemeral messages, its files going out.
 struct EphOut {
-    files: Vec<Vec<u8>>,
+    files: Vec<Arc<Vec<u8>>>,
     /// Where the next piece starts.
     file: usize,
     at: usize,
@@ -1064,6 +1135,9 @@ struct InCall {
 
 /// What the threads beside this one have to say.
 enum Side {
+    /// A file of the chat was fetched, checked and decoded (or not): the
+    /// generation of the request it answers.
+    FileDecoded(u64, String, Result<Arc<Vec<f32>>, String>),
     /// An encoded frame of the microphone, and where in its time it lies
     /// (samples at 48 kHz).
     Voice(Vec<u8>, u64),
@@ -1201,6 +1275,13 @@ struct Worker {
     silenced: bool,
     /// Whether the sharer was told that a viewer cannot show H.264.
     no_h264_told: bool,
+    /// The file of the chat that plays, how many requests for one are
+    /// under way (at most [`FILES_UNDER_WAY`]), the number of the one that
+    /// is wanted, and its id while it is not there yet.
+    file_play: Option<FilePlay>,
+    file_tasks: Arc<AtomicUsize>,
+    file_gen: u64,
+    file_asked: Option<String>,
     share_options: ShareOptions,
     /// Playback for tones outside a call, and since when it is quiet.
     playback: Option<(Devices, Option<Instant>)>,
@@ -1330,6 +1411,10 @@ impl Worker {
             mic_on: Arc::new(AtomicBool::new(false)),
             board: Default::default(),
             decoded: Vec::new(),
+            file_play: None,
+            file_tasks: Arc::new(AtomicUsize::new(0)),
+            file_gen: 0,
+            file_asked: None,
             board_was_playing: false,
             playing: None,
             board_volume: Arc::new(AtomicU32::new(1.0f32.to_bits())),
@@ -1513,6 +1598,7 @@ impl Worker {
                 }
                 _ = tick.tick() => {
                     self.uploads_due();
+                    self.file_feed();
                     self.playback_due();
                 }
             }
@@ -2184,11 +2270,23 @@ impl Worker {
                 meta,
             } => {
                 let updates = self.updates.clone();
-                self.send_to(&server, |handle| async move {
+                let to = server.clone();
+                let sending = self.send_to(&server, |handle| async move {
                     if let Err(e) = handle.edit(&channel, &id, &text, meta.as_deref()).await {
-                        let _ = updates.send(Update::Notice(e.to_string())).await;
+                        let _ = updates
+                            .send(Update::EditRefused {
+                                server: to,
+                                channel,
+                                id,
+                                text,
+                                why: e.to_string(),
+                            })
+                            .await;
                     }
                 });
+                if !sending {
+                    self.tell(Update::Notice("Not connected.".into()));
+                }
             }
             Cmd::React {
                 server,
@@ -2265,7 +2363,7 @@ impl Worker {
                     .ephemeral(&server, &channel, &id, &text, files, ttl)
                     .await
                 {
-                    self.tell(Update::EphFailed { server, id, why });
+                    self.tell(Update::EphRefused { server, id, why });
                 }
             }
             Cmd::EphCancel { server, id } => {
@@ -2448,6 +2546,8 @@ impl Worker {
                 self.open_playback().await;
             }
             Cmd::Unbox(None) => self.mixer.stop_local(),
+            Cmd::PlayFile(Some(file)) => self.play_file(file),
+            Cmd::PlayFile(None) => self.stop_file(),
             Cmd::PlaySound { sound, volume } => self.play_sound(sound, volume),
             Cmd::SoundVolume(volume) => self.sound_volume(volume),
             Cmd::Silenced(silenced) => {
@@ -2845,6 +2945,112 @@ impl Worker {
 
     // ---------------------------------------------------------- files
 
+    /// What plays from a file of the chat ends, and is said to.
+    fn stop_file(&mut self) {
+        // What is on its way is no longer wanted.
+        self.file_gen = self.file_gen.wrapping_add(1);
+        if let Some(play) = self.file_play.take() {
+            self.mixer.stop_local();
+            self.tell(Update::FilePlay {
+                id: play.id,
+                how: Playing::Done,
+            });
+        }
+        if let Some(id) = self.file_asked.take() {
+            self.tell(Update::FilePlay {
+                id,
+                how: Playing::Done,
+            });
+        }
+    }
+
+    /// Plays a sound file of a message: fetched whole, up to
+    /// [`sounds::CHAT_BYTES`], held to the hash its author signed, and
+    /// decoded by the soundboard's decoder; one plays at a time, and
+    /// another replaces it. Never the server's word for what it is.
+    fn play_file(&mut self, file: PlayFile) {
+        self.stop_file();
+        let failed = |this: &mut Self, why: &str| {
+            this.tell(Update::FilePlay {
+                id: file.id.clone(),
+                how: Playing::Failed(why.into()),
+            });
+        };
+        let Some(conn) = self.conns.get(&file.server) else {
+            return failed(self, "not connected");
+        };
+        let ok_hash = file.hash.len() == 64 && file.hash.bytes().all(|b| b.is_ascii_hexdigit());
+        if !ok_hash || conn.file_key.is_empty() {
+            return failed(self, "not connected");
+        }
+        if file.size > crate::sounds::CHAT_BYTES as u64 {
+            return failed(self, "too large");
+        }
+        if self.file_tasks.load(Ordering::Relaxed) >= FILES_UNDER_WAY {
+            return failed(self, "not now");
+        }
+        let path = format!(
+            "/f/{}/{}?k={}",
+            file.hash,
+            schatter_core::http::encode(&fetch::safe_name(&file.name)),
+            schatter_core::http::encode(&conn.file_key)
+        );
+        self.file_gen = self.file_gen.wrapping_add(1);
+        let gen_ = self.file_gen;
+        self.file_asked = Some(file.id.clone());
+        self.tell(Update::FilePlay {
+            id: file.id.clone(),
+            how: Playing::Checking,
+        });
+        let (side, tasks) = (self.side_tx.clone(), self.file_tasks.clone());
+        tasks.fetch_add(1, Ordering::Relaxed);
+        tokio::spawn(async move {
+            let limits = schatter_core::http::Limits::new(
+                crate::sounds::CHAT_BYTES,
+                Duration::from_secs(60),
+            );
+            let got = schatter_core::http::get(&file.server, &path, &limits).await;
+            let result = match got {
+                Ok(r) if r.ok() && fetch::sha256_hex(&r.body) == file.hash.to_ascii_lowercase() => {
+                    match tokio::task::spawn_blocking(move || crate::sounds::decode_chat(&r.body))
+                        .await
+                    {
+                        Ok(decoded) => decoded.map(Arc::new),
+                        Err(_) => Err("not a sound".to_string()),
+                    }
+                }
+                Ok(r) if r.ok() => Err("the file is not the one that was sent".to_string()),
+                Ok(r) => Err(format!("the server answered {}", r.status)),
+                Err(e) => Err(e.to_string()),
+            };
+            tasks.fetch_sub(1, Ordering::Relaxed);
+            let _ = side.send(Side::FileDecoded(gen_, file.id, result)).await;
+        });
+    }
+
+    /// Hands the mixer the next of the file that plays, as it is wanted
+    /// (its queue holds ten seconds), and says when it is over.
+    fn file_feed(&mut self) {
+        let Some(play) = &mut self.file_play else {
+            return;
+        };
+        if self.mixer.local_queued() >= FILE_LOW {
+            return;
+        }
+        if play.at < play.samples.len() {
+            let end = (play.at + FILE_CHUNK).min(play.samples.len());
+            self.mixer.play_local(&play.samples[play.at..end]);
+            play.at = end;
+        } else if !self.mixer.local_left() {
+            let id = play.id.clone();
+            self.file_play = None;
+            self.tell(Update::FilePlay {
+                id,
+                how: Playing::Done,
+            });
+        }
+    }
+
     fn upload(&mut self, upload: Upload) {
         let local = upload.local;
         let Some(conn) = self.conns.get(&upload.server) else {
@@ -3145,6 +3351,12 @@ impl Worker {
             return Err("The server is not taking anything.".into());
         }
         if !datas.is_empty() {
+            let datas: Vec<Arc<Vec<u8>>> = datas.into_iter().map(Arc::new).collect();
+            self.tell(Update::EphOwn {
+                server: server.clone(),
+                id: id.to_owned(),
+                files: datas.clone(),
+            });
             self.eph_out.insert(
                 (server.clone(), id.to_owned()),
                 EphOut {
@@ -4237,6 +4449,34 @@ impl Worker {
                 }
                 return;
             }
+            Side::FileDecoded(gen_, id, result) => {
+                // Not the one wanted any more: it was replaced or stopped.
+                if gen_ != self.file_gen {
+                    return;
+                }
+                self.file_asked = None;
+                match result {
+                    Ok(samples) => {
+                        self.mixer.stop_local();
+                        self.file_play = Some(FilePlay {
+                            id: id.clone(),
+                            samples,
+                            at: 0,
+                        });
+                        self.file_feed();
+                        self.open_playback().await;
+                        self.tell(Update::FilePlay {
+                            id,
+                            how: Playing::Sounding,
+                        });
+                    }
+                    Err(why) => self.tell(Update::FilePlay {
+                        id,
+                        how: Playing::Failed(why),
+                    }),
+                }
+                return;
+            }
             Side::EphFailed(server, id, why) => {
                 self.eph_out.remove(&(server.clone(), id.clone()));
                 self.tell(Update::EphFailed { server, id, why });
@@ -4324,7 +4564,11 @@ impl Worker {
                 }
                 self.tell(Update::Share(Some(stats)));
             }
-            Side::Prepared(..) | Side::PartDone(..) | Side::Sound(..) | Side::EphFailed(..) => {}
+            Side::Prepared(..)
+            | Side::PartDone(..)
+            | Side::Sound(..)
+            | Side::FileDecoded(..)
+            | Side::EphFailed(..) => {}
         }
     }
 

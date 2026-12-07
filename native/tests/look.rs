@@ -1043,3 +1043,161 @@ fn click(x: u32, y: u32) {
     std::thread::sleep(Duration::from_millis(150));
     xdotool(&["click", "1"]);
 }
+
+/// Where the chat's buttons are, in the window as it opens (and, for the
+/// last two, after it is made narrower from the right and below).
+const PLAY: (u32, u32) = (685, 826);
+const PRESENT: (u32, u32) = (960, 843);
+const MEMBERS_BUTTON: (u32, u32) = (970, 106);
+const NAV_BUTTON: (u32, u32) = (134, 106);
+
+/// The chat in its details: two people of one name, the way back to the
+/// present, the layout of a narrow window, a
+/// word that is not a mention, a sound played in the chat. Where the
+/// clicks are is fixed, in the window as `e2e.sh` makes it.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a display with a window manager and xdotool: run ./e2e.sh"]
+async fn the_chat_in_detail() {
+    let _alone = ONE_WINDOW.lock().await;
+    let scratch = std::env::temp_dir().join(format!("schatter-chat-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::create_dir_all(&scratch).unwrap();
+    let (url, claim) = server(scratch.join("server"), "Quay").await;
+
+    let olivia = Identity::generate("Olivia").unwrap();
+    let mut options = Options::new(&url);
+    options.claim = claim;
+    let (mut session, ready) = Session::connect(&olivia, &options).await.unwrap();
+    let general = ready
+        .channels
+        .iter()
+        .find(|c| c.kind == ChannelKind::Text)
+        .unwrap()
+        .id
+        .clone();
+    session
+        .act(&Action::InviteCreate {
+            max_uses: None,
+            expires_in: None,
+        })
+        .await
+        .unwrap();
+    let invite = wait(&mut session, "an invite", |f| match f {
+        Frame::Invite { code } => Some(code.clone()),
+        _ => None,
+    })
+    .await;
+
+    // Two people of one name, and enough said for the list to scroll.
+    let mut twins = Vec::new();
+    for _ in 0..2 {
+        let ines = Identity::generate("Ines").unwrap();
+        let mut options = Options::new(&url);
+        options.invite = Some(invite.clone());
+        let (s, _) = Session::connect(&ines, &options).await.unwrap();
+        s.say(&general, "I am Ines", None).await.unwrap();
+        twins.push(s);
+    }
+    // A member may say eight things at once and two in a second after.
+    for i in 0..24 {
+        session
+            .say(&general, &format!("line {i}"), None)
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(600)).await;
+    }
+    // A sound, half a second of a tone, put there by Olivia.
+    let tone = wav();
+    let hash = upload(&mut session, &url, &general, &tone).await;
+    let meta = serde_json::json!({ "files": [{
+        "h": hash, "n": "tone.wav", "s": tone.len(), "m": "audio/wav",
+    }] })
+    .to_string();
+    session.say(&general, "", Some(&meta)).await.unwrap();
+
+    let app_dir = scratch.join("app");
+    let mut app = App::start(
+        &["--address", &url, "--invite", &invite, "--name", "Mo"],
+        &app_dir,
+    );
+    app.expect("online", |l| l.starts_with("TRACE online Quay"))
+        .await;
+    app.expect("ready", |l| l.starts_with("TRACE ready")).await;
+    app.expect("the twins", |l| l == "TRACE namesakes 2").await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    screenshot("chat-1-twins");
+
+    // A sound is played from its tile; it ends by itself.
+    click(PLAY.0, PLAY.1);
+    app.expect("the sound checked", |l| l == "TRACE play checking")
+        .await;
+    app.expect("the sound playing", |l| l == "TRACE play playing")
+        .await;
+    screenshot("chat-2-playing");
+    app.expect("the sound over", |l| l == "TRACE play done")
+        .await;
+
+    // Scrolled up, the way back to the present is offered; it leads there.
+    xdotool(&["mousemove", "800", "400"]);
+    xdotool(&["click", "--repeat", "12", "--delay", "30", "4"]);
+    app.expect("scrolled away", |l| l == "TRACE away true")
+        .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    screenshot("chat-3-away");
+    click(PRESENT.0, PRESENT.1);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    screenshot("chat-3b-after");
+    app.expect("back at the end", |l| l == "TRACE away false")
+        .await;
+
+    // `@everyone` typed is only a word: nobody is pinged by it.
+    click(800, 887);
+    xdotool(&["type", "--delay", "15", "hello @everyone"]);
+    xdotool(&["key", "Return"]);
+    let said = wait(&mut session, "Mo's message", |f| match f {
+        Frame::Message { m } if m.content == "hello @everyone" => Some(m.clone()),
+        _ => None,
+    })
+    .await;
+    assert!(
+        said.meta.as_deref().is_none_or(|m| !m.contains("\"all\"")),
+        "a typed word reaches everyone: {:?}",
+        said.meta
+    );
+
+    // A narrow window folds the panels away; a button opens them, over it.
+    let resize = |w: &str, h: &str| {
+        xdotool(&["search", "--name", "^Schatter$", "windowsize", w, h]);
+    };
+    resize("900", "800");
+    app.expect("narrow members", |l| l == "TRACE layout narrow-members")
+        .await;
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    screenshot("chat-5-narrow-members");
+    click(MEMBERS_BUTTON.0, MEMBERS_BUTTON.1);
+    app.expect("the members over the window", |l| {
+        l == "TRACE drawer members"
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    screenshot("chat-6-members-over");
+    xdotool(&["key", "Escape"]);
+    app.expect("closed", |l| l == "TRACE drawer none").await;
+    resize("700", "800");
+    app.expect("narrow", |l| l == "TRACE layout narrow-nav")
+        .await;
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    screenshot("chat-7-narrow");
+    click(NAV_BUTTON.0, NAV_BUTTON.1);
+    app.expect("the navigation over the window", |l| {
+        l == "TRACE drawer nav"
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    screenshot("chat-8-nav-over");
+    xdotool(&["key", "Escape"]);
+    app.expect("closed again", |l| l == "TRACE drawer none")
+        .await;
+    resize("1600", "1000");
+    app.expect("wide again", |l| l == "TRACE layout wide").await;
+}
