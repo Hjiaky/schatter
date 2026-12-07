@@ -96,6 +96,28 @@
   by `SCHATTER_RETRY_SCALE`; invites; an unreadable identity). The window's
   buttons ("Try now", "Remove from list", Dismiss) were not pressed by a
   test.
+- **Channel permissions, the settings and the terms, as on the web.** A
+  channel's permissions say "Server default: …" where the channel has no
+  list of its own and the server's defaults have one (the dialog asks for
+  the defaults' list as well, as the web client's does), and moving a
+  channel up or down is one `channel_update`, one entry in the audit log.
+  The voice gate's level goes the web's whole range, -70 to -10 dB (sixteen
+  steps of 4 dB). Shift, Ctrl, Alt or Super alone, either side, can be the
+  key to talk, as the web's `e.code` allows (the desktop app's choice is
+  taken over); so can Caps Lock where the system can be asked what it
+  does: on X11 and on Windows, while the window is in front. A Wayland
+  desktop tells a program nothing of that key, so there it cannot be the
+  key, and Settings says so. The Screen page lists the programs whose sound
+  a share carries, as the share menu does. Under 640 points the settings
+  put their pages above what they hold, three to a row. A term's
+  explanation opens by Tab and by a press (Return and Space too), stays
+  until a press elsewhere, Escape or the keys moving on, stands above the
+  term where there is no room below it, and the term is underlined in
+  dashes (every other letter: Rune underlines in one line only). A game
+  invitation that is refused says so in the window's language. **Not
+  tried**: Caps Lock on a real X11 desktop or on Windows, and a modifier
+  alone on Wayland and Windows (the unit tests and `look.rs` cover the
+  rest).
 - **The chat, as the web client has it, in the details.**
   - Two people of one name are told apart: the start of the key
     (`abcd·efgh`) stands beside the name in the messages, in an ephemeral
@@ -499,8 +521,9 @@ tried", and that list is what stands between this and 0.1.0.
 `client/src` and every function of `desktop/*.js`, and says for each
 thing whether this program does it, with the place in both. It was
 made true again for the tree after the merges of the day, films and
-the smaller items included: 1141 lines, 1054 of them present, 45
-partial, 8 absent, 2 in work and 32 that only a browser needs. This
+the smaller items included, and since then channel permissions, settings
+and terms: 1141 lines, 1065 of them present, 35 partial, 7 absent, 2 in
+work and 32 that only a browser needs. This
 list is its "What is missing" and "In work", shortened; where the two
 differ, the inventory has the detail. What is missing, what a person
 would miss most first:
@@ -529,17 +552,12 @@ Smaller, in the parts that are there:
 
 5. **The cost of watching a screen** is not yet cut down (in work).
 6. **People.** A card opens on a press, not on a rest of the pointer, has
-   no arrow to the person, and cannot be had of someone who left; the
-   gate's threshold reaches −30 dB, not −10; a modifier alone cannot be
-   the key to talk.
-7. **The chat.** A term's explanation opens on hover only.
-8. **A channel's permissions** show no "Server default: …", and moving a
-   channel is two actions.
-9. **A channel is held 2000 messages at a time**: scrolling back past
+   no arrow to the person, and cannot be had of someone who left.
+7. **A channel is held 2000 messages at a time**: scrolling back past
    that lets the newest go and pages them in again on the way down,
    where the web client keeps all it loaded. Both reach the first
    message.
-10. **Small things** (a dialog's accessible name, scrolling in the tall
+8. **Small things** (a dialog's accessible name, scrolling in the tall
     ones, the voice error in the dialog, a refused jump, the focus
     returned to a picture, a dashed chip for an unchecked reaction and
     some more) are one line each in the inventory.
@@ -558,8 +576,6 @@ Smaller things, where what is there differs:
   stands where the menu was opened.
 - A picture pasted from the clipboard is written to `pasted/` in the
   program's folder to be sent from, and cleared away a day later.
-- **Access lists**: where a channel has no list of its own, the dialog
-  says who may by default, not what the server's own default list says.
 - An entry of the audit log nobody signed says "not signed: only the
   server says so", where the web says "not signed".
 
@@ -614,7 +630,8 @@ And where they differ otherwise:
   direction override cannot turn the words after it around.
 
 - Settings: the picture behind one's card is not chosen here (the web
-  client's profile does it); the gate's level is one of eleven and its
+  client's profile does it); the gate's level is one of sixteen (-70 to
+  -10 dB in steps of 4 dB, where the web's slider steps 1 dB) and its
   hint says what to look for, where the web says what the gate hears
   (LOOK.md); the patch notes count by the desktop app's versions. A
   group's colour is one of eight, a server's sound slots are stepped, not

@@ -30,6 +30,11 @@ export default {
   'native.share.windowNote':
     'A window is shared as the part of the screen it covers: whatever lies over it is shared too.',
   'native.share.more': 'Screen, pointer and sound',
+  'native.keyName.leftSuper': 'Left Super',
+  'native.keyName.rightSuper': 'Right Super',
+  'native.settings.pttNoCaps':
+    'Shift, Ctrl, Alt and Super on their own can be the key. Caps Lock cannot be, on this desktop: a Wayland desktop tells a program of no key but the ones it types with, and nothing of what Caps Lock does; on X11 and Windows it can be.',
+  'native.game.notATable': 'Not joined: that is not a table.',
   'native.tray.keep': 'Closing the window keeps Schatter running in the tray',
   'native.share.screen': 'The whole screen',
   'native.share.monitor': 'Monitor {n} ({size})',

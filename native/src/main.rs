@@ -12,6 +12,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod attention;
+mod capslock;
 mod cases;
 mod changelog;
 mod desktop;
@@ -253,7 +254,8 @@ fn main() {
     // theme: every other one gets the window it always had.
     // Blurring it is asked of the desktop later, once it has said that it
     // can (`ui::view`).
-    let mut app = rune::App::new(spec);
+    // Shift, Ctrl, Alt and Super on their own can be the key to talk.
+    let mut app = rune::App::new(spec).modifier_keys();
     if ui::theme::backdrop_for(&store.prefs().theme, true).is_active() && icon::see_through() {
         app = app.window_options(rune::WindowOptions {
             transparent: true,

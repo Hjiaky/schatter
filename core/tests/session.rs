@@ -530,6 +530,18 @@ async fn every_frame_both_ways() {
         .await
         .unwrap();
     wait(&mut owner, |f| matches!(f, Frame::Acl { .. }).then_some(())).await;
+    // The server's defaults are the lists of no channel at all: how a
+    // channel's dialog says "Server default: …".
+    owner
+        .request(Request::AclGet {
+            channel: String::new(),
+        })
+        .await
+        .unwrap();
+    wait(&mut owner, |f| {
+        matches!(f, Frame::Acl { channel, .. } if channel.is_empty()).then_some(())
+    })
+    .await;
 
     owner
         .request(Request::FilesList {

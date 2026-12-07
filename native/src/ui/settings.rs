@@ -69,8 +69,10 @@ pub enum PictureFor {
 }
 
 /// A key as the settings name it (`prefs.ptt_key`): in small letters, as
-/// they were always kept ("f8", "space", "a", "`"). `None` for what is no
-/// key to hold: a modifier alone, a media key.
+/// they were always kept ("f8", "space", "a", "`"). A modifier alone is a
+/// key as the web client's `KeyboardEvent.code` has it ("controlleft",
+/// "shiftright"); Caps Lock is named by `capslock`, which no key event
+/// brings. `None` for what is no key to hold: Fn, a media key.
 pub fn key_name(key: &rune::Key) -> Option<String> {
     use rune::Key as K;
     let of_char = |c: char| match c {
@@ -101,6 +103,21 @@ pub fn key_name(key: &rune::Key) -> Option<String> {
         K::Insert => "insert".into(),
         K::Escape => "escape".into(),
         K::Tab => "tab".into(),
+        K::Modifier { modifier, .. } => {
+            use rune::Modifier as M;
+            match modifier {
+                M::ShiftLeft => "shiftleft",
+                M::ShiftRight => "shiftright",
+                M::ControlLeft => "controlleft",
+                M::ControlRight => "controlright",
+                M::AltLeft => "altleft",
+                M::AltRight => "altright",
+                M::SuperLeft => "superleft",
+                M::SuperRight => "superright",
+                _ => return None,
+            }
+            .into()
+        }
         _ => return None,
     })
 }
@@ -125,6 +142,14 @@ pub fn key_label(name: &str) -> String {
     match name {
         "space" => t("settings.keyName.space"),
         "capslock" => t("settings.keyName.capsLock"),
+        "controlleft" => t("settings.keyName.leftCtrl"),
+        "controlright" => t("settings.keyName.rightCtrl"),
+        "shiftleft" => t("settings.keyName.leftShift"),
+        "shiftright" => t("settings.keyName.rightShift"),
+        "altleft" => t("settings.keyName.leftAlt"),
+        "altright" => t("settings.keyName.rightAlt"),
+        "superleft" => t("native.keyName.leftSuper"),
+        "superright" => t("native.keyName.rightSuper"),
         _ => {
             let mut chars = name.chars();
             match (chars.next(), chars.next()) {
@@ -178,12 +203,14 @@ fn on_meter(db: f32) -> f32 {
     }
 }
 
-/// The sensitivity whose level is nearest to `part` of the meter.
-fn nearest(part: f32) -> u8 {
+/// The sensitivity whose level is nearest to `part` of the meter, which
+/// runs the web's whole range, -70 dB to -10 dB.
+fn nearest(part: f32) -> i8 {
     let db = -70.0 + 60.0 * part.clamp(0.0, 1.0);
-    ((-30.0 - db) / 4.0)
-        .round()
-        .clamp(0.0, f32::from(schatter_gate::MAX_SENSITIVITY)) as u8
+    ((-30.0 - db) / 4.0).round().clamp(
+        f32::from(schatter_gate::MIN_SENSITIVITY),
+        f32::from(schatter_gate::MAX_SENSITIVITY),
+    ) as i8
 }
 
 /// The steps of the hold slider above the shortest hold.
@@ -201,6 +228,10 @@ fn held(ms: u16) -> f32 {
     f32::from(ms.saturating_sub(schatter_gate::MIN_HOLD_MS))
         / f32::from(schatter_gate::HOLD_STEP_MS)
 }
+
+/// The width of the window, in points, up to which the settings fold their
+/// pages above what they hold (`max-width: 640px` on the web).
+const NARROW: f32 = 640.0;
 
 /// The settings dialog that is open, for a handler.
 fn settings(s: &mut Client) -> Option<&mut SettingsDialog> {
@@ -362,6 +393,9 @@ impl Client {
         // surface.
         // The arrow keys, Home and End move between them, and the one
         // that has the keys is the one shown.
+        // Under 640 points the pages stand above what they hold, three to a
+        // row, as the web's `.layout` folds (`@media (max-width: 640px)`).
+        let narrow = self.more.width.get() <= NARROW;
         let mut tabs = col()
             .key("set-tabs")
             .role("tablist")
@@ -369,23 +403,26 @@ impl Client {
             .focus_group()
             .padding(S1)
             .radius(RADIUS_S)
-            .fill(th.fill)
-            .w(168.0);
-        for (tab, key) in [
+            .fill(th.fill);
+        tabs = if narrow { tabs.w_full() } else { tabs.w(168.0) };
+        let mut line = row();
+        for (at, (tab, key)) in [
             (Tab::Profile, "settings.tab.profile"),
             (Tab::Voice, "settings.tab.voice"),
             (Tab::Screen, "settings.tab.screen"),
             (Tab::Messages, "settings.tab.messages"),
             (Tab::Look, "settings.tab.look"),
             (Tab::About, "settings.tab.about"),
-        ] {
-            tabs = tabs.child(
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let option =
                 // As high as an option is, where there is no room to share.
-                parts::seg_option(format!("set-stab-{key}"), t(key), d.tab == tab, th)
+                parts::seg_option_in(format!("set-stab-{key}"), t(key), d.tab == tab, narrow, th)
                     .role("tab")
                     .focus_selected(d.tab == tab)
                     .min_h(H_ICON)
-                    .justify_start()
                     .on_press(move |this: &mut Client| {
                         this.trace(|| format!("settings tab {key}"));
                         this.last_settings_tab = tab;
@@ -401,8 +438,15 @@ impl Client {
                         if tab != Tab::Voice && this.mic_testing {
                             this.end_mic_test();
                         }
-                    }),
-            );
+                    });
+            if narrow {
+                line = line.child(option);
+                if at % 3 == 2 {
+                    tabs = tabs.child(std::mem::replace(&mut line, row()));
+                }
+            } else {
+                tabs = tabs.child(option.justify_start());
+            }
         }
         // The options of the select that is open: over the page, not in it.
         let mut list = None;
@@ -423,33 +467,37 @@ impl Client {
             .min_h(0.0)
             .child(self.title(t("settings.title"), cx))
             .child(
-                row()
-                    .items_stretch()
-                    .gap(S5)
-                    .min_h(600.0)
-                    .shrink()
-                    .child(tabs.self_start())
-                    .child(
-                        col()
-                            .key("set-page")
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .min_h(0.0)
-                            .gap(S5)
-                            // Room for what is drawn around a control (the ring
-                            // of the chosen theme, of the focus), which the
-                            // scrolling would cut off; the page stays where it
-                            // was.
-                            .padding(S1)
-                            .mt(-S1)
-                            .ml(-S1)
-                            .mr(-S1)
-                            // And down into the dialog's own margin, where
-                            // the web's page is still seen while it scrolls.
-                            .mb(-S3)
-                            .scroll(ScrollSpec::default())
-                            .child(page),
-                    ),
+                if narrow {
+                    col().gap(S4).shrink().min_h(0.0).child(tabs)
+                } else {
+                    row()
+                        .items_stretch()
+                        .gap(S5)
+                        .min_h(600.0)
+                        .shrink()
+                        .child(tabs.self_start())
+                }
+                .child(
+                    col()
+                        .key("set-page")
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .min_h(0.0)
+                        .gap(S5)
+                        // Room for what is drawn around a control (the ring
+                        // of the chosen theme, of the focus), which the
+                        // scrolling would cut off; the page stays where it
+                        // was.
+                        .padding(S1)
+                        .mt(-S1)
+                        .ml(-S1)
+                        .mr(-S1)
+                        // And down into the dialog's own margin, where
+                        // the web's page is still seen while it scrolls.
+                        .mb(-S3)
+                        .scroll(ScrollSpec::default())
+                        .child(page),
+                ),
             )
             .children(list)
     }
@@ -793,16 +841,27 @@ impl Client {
                             })
                             // The button has the keys once it is pressed: the
                             // one it waits for is not to press it again.
-                            .on_key(|this: &mut Client, e, tx| this.captured(e, tx)),
+                            .on_key(|this: &mut Client, e, tx| this.captured(e, tx))
+                            // Caps Lock comes as no key, only as this.
+                            .on_physical_input(
+                                |this: &mut Client, e: &rune::PhysicalInput, _tx| {
+                                    this.caps_chosen(e)
+                                },
+                            ),
                     ),
             );
+            // Where the system cannot say what Caps Lock does (a Wayland
+            // desktop), it is said so.
+            if !crate::capslock::available() {
+                hear = hear.child(parts::hint(t("native.settings.pttNoCaps"), th));
+            }
         } else if gate.mode == Mode::Always {
             hear = hear.child(parts::hint(t("settings.voice.openHint"), th));
         } else {
             // The web's rows (`SettingsDialog.svelte`): the level that opens
             // the microphone, set on the meter, and the time it stays open.
-            // This gate's level is one of eleven: what its sensitivity
-            // stands for.
+            // This gate's level is one of sixteen (-70 to -10 dB in steps of
+            // 4): what its sensitivity stands for.
             let live = self
                 .mic
                 .filter(|_| self.mic_testing || self.voice.connected);
@@ -1051,12 +1110,12 @@ impl Client {
     /// accent while the gate is open; and on it, as a line across, the
     /// level that opens the gate, which is dragged to set it.
     fn mic_meter(&self) -> El {
-        use schatter_gate::MAX_SENSITIVITY;
+        use schatter_gate::{MAX_SENSITIVITY, MIN_SENSITIVITY};
         /// The line's width (`.meter input::-webkit-slider-thumb`).
         const MARK: f32 = 4.0;
-        fn set(this: &mut Client, sensitivity: u8) {
+        fn set(this: &mut Client, sensitivity: i8) {
             this.set_gate(schatter_gate::Settings {
-                sensitivity: sensitivity.min(MAX_SENSITIVITY),
+                sensitivity: sensitivity.clamp(MIN_SENSITIVITY, MAX_SENSITIVITY),
                 ..this.gate
             });
         }
@@ -1099,7 +1158,12 @@ impl Client {
                 }
                 // Let go of beside the window: as it was.
                 if drag.phase == Phase::Up && drag.cancelled() {
-                    set(this, drag.data.clamp(0.0, f32::from(MAX_SENSITIVITY)) as u8);
+                    set(
+                        this,
+                        drag.data
+                            .clamp(f32::from(MIN_SENSITIVITY), f32::from(MAX_SENSITIVITY))
+                            as i8,
+                    );
                     return;
                 }
                 let part = (drag.x - MARK / 2.0) / (drag.w - MARK);
@@ -1110,7 +1174,10 @@ impl Client {
             // To the right is a higher level: a gate that opens less readily.
             .on_step(|this: &mut Client, by, _tx| {
                 let next = i32::from(this.gate.sensitivity).saturating_sub(by);
-                set(this, next.clamp(0, i32::from(MAX_SENSITIVITY)) as u8);
+                set(
+                    this,
+                    next.clamp(i32::from(MIN_SENSITIVITY), i32::from(MAX_SENSITIVITY)) as i8,
+                );
             })
     }
 
@@ -1248,13 +1315,46 @@ impl Client {
         )
     }
 
+    /// Caps Lock pressed while the settings wait for the key to talk. It
+    /// comes as a physical key only (`capslock.rs`), and is taken where the
+    /// system can be asked what it does; elsewhere the choice is ended
+    /// without one, and the settings say why.
+    pub(super) fn caps_chosen(&mut self, e: &rune::PhysicalInput) -> bool {
+        let rune::PhysicalInput::Key {
+            key: rune::PhysicalKeyCode::CapsLock,
+            pressed: true,
+            repeat: false,
+            ..
+        } = e
+        else {
+            return false;
+        };
+        let Some(d) = settings(self) else {
+            return false;
+        };
+        if !d.capturing {
+            return false;
+        }
+        d.capturing = false;
+        if crate::capslock::available() {
+            self.prefs.ptt_key = crate::capslock::NAME.into();
+            self.save_prefs();
+        }
+        true
+    }
+
     /// A key pressed while the settings wait for one.
     pub(super) fn captured(&mut self, e: &KeyEvent, tx: &mut Tx) -> bool {
         let Some(d) = settings(self) else {
             return false;
         };
         if d.capturing {
-            // A modifier alone is no key to hold: wait on.
+            // A modifier let go of is the end of one that was chosen, or of
+            // one held to begin with: wait on.
+            if matches!(e.key, rune::Key::Modifier { pressed: false, .. }) {
+                return true;
+            }
+            // What is no key to hold (Fn, a media key): wait on.
             let Some(name) = key_base_name(e, tx) else {
                 return true;
             };
@@ -1465,6 +1565,14 @@ impl Client {
                 tp("settings.screen.upTo", &[("mbit", &up_to)]),
                 th,
             ))
+            // Whose sound a share carries, where programs can be told apart
+            // (`<ShareSound />` on the web's page).
+            .children(self.programs_list("set-screen-sound").map(|list| {
+                parts::field_with(
+                    parts::small(t("voice.sound.label"), th.text_3).help(t("voice.sound.tip")),
+                    list,
+                )
+            }))
             .children(self.gpu_setting())
             // What a share that runs sends right now.
             .children(self.share_stats.as_ref().map(|stats| {
@@ -2399,9 +2507,11 @@ mod tests {
 
     #[test]
     fn the_line_on_the_meter_is_where_its_sensitivity_is() {
+        // The ends of the meter are the web's: -70 dB and -10 dB.
         assert_eq!(nearest(0.0), 10);
-        assert_eq!(nearest(1.0), 0);
-        for sensitivity in 0..=10 {
+        assert_eq!(nearest(1.0), -5);
+        assert_eq!(on_meter(-10.0), 1.0);
+        for sensitivity in schatter_gate::MIN_SENSITIVITY..=schatter_gate::MAX_SENSITIVITY {
             let gate = schatter_gate::Settings {
                 sensitivity,
                 ..Default::default()

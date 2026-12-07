@@ -82,7 +82,7 @@ pub fn run(input: &[f32], settings: Settings) -> Run {
     }
 }
 
-pub fn voice(sensitivity: u8) -> Settings {
+pub fn voice(sensitivity: i8) -> Settings {
     Settings {
         mode: Mode::Voice,
         sensitivity,

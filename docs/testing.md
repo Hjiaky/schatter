@@ -604,6 +604,17 @@ desktop:
   picks are reached and chosen, the two sliders move with ← →. Deleting a channel asks, and
   Return answers yes, Escape no. With an input method and a keyboard other than a US one,
   the key chosen for push to talk is the one that then works.
+- [ ] **Keys to talk.** Settings → Voice → push to talk, the key button: a modifier on its own
+  (Left Ctrl, Right Shift, Alt, Super) is taken as the key and named so; while it is held the
+  microphone is sent, and not otherwise. Caps Lock: on X11 and on Windows it is taken, and
+  works while the window is in front, also if Caps Lock is on; under Wayland pressing it ends
+  the choice without taking it, and the settings say that this desktop tells a program nothing
+  of that key. The gate's line on the meter goes to the right end, -10 dB.
+- [ ] **A term's explanation.** On Settings → Appearance, Tab to "An accent colour of my
+  own": the explanation opens under it, and closes when Tab moves on. Return opens it again and
+  it stays until Escape (which leaves the settings open), a click elsewhere or Tab. Near the
+  foot of the window it stands above the term. Below 640 points of width the settings' pages
+  stand above the page, three to a row.
 - [ ] **Attention.** With the window behind another: B joins the voice channel, writes a
   direct message, pokes. The title in the taskbar turns to "● New activity" every other
   second and stops once the window is in front. With "Also notify me when someone reacts"

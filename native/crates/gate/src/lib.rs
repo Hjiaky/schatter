@@ -64,10 +64,14 @@ pub const HOLD_MS: u16 = 300;
 pub const MIN_HOLD_MS: u16 = 100;
 pub const MAX_HOLD_MS: u16 = 1500;
 pub const HOLD_STEP_MS: u16 = 50;
-/// The highest sensitivity; the lowest is 0.
-pub const MAX_SENSITIVITY: u8 = 10;
+/// The highest sensitivity (the quietest level that opens the gate, -70 dB)
+/// and the lowest (the loudest, -10 dB): the web client's whole range of
+/// the threshold, in steps of 4 dB. A sensitivity below 0 moves the level
+/// only; how sure of a voice the gate must be stays as it is at 0.
+pub const MAX_SENSITIVITY: i8 = 10;
+pub const MIN_SENSITIVITY: i8 = -5;
 /// The sensitivity a gate has unless the person chose another.
-pub const DEFAULT_SENSITIVITY: u8 = 6;
+pub const DEFAULT_SENSITIVITY: i8 = 6;
 
 /// RNNoise works on 10 ms at a time.
 const TICK: usize = nnnoiseless::DenoiseState::FRAME_SIZE;
@@ -126,9 +130,9 @@ pub enum Mode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Settings {
     pub mode: Mode,
-    /// 0 to [`MAX_SENSITIVITY`]: how quiet and how unsure a voice may be
-    /// and still open the gate. More is more sensitive.
-    pub sensitivity: u8,
+    /// [`MIN_SENSITIVITY`] to [`MAX_SENSITIVITY`]: how quiet and how unsure
+    /// a voice may be and still open the gate. More is more sensitive.
+    pub sensitivity: i8,
     /// Noise suppression. Off, the sound is sent as it was captured,
     /// filtered only below 100 Hz.
     pub clean: bool,
@@ -161,7 +165,7 @@ impl Settings {
         };
         mode | (u32::from(self.clean) << 1)
             | (u32::from(self.level) << 2)
-            | (u32::from(self.sensitivity) << 8)
+            | (u32::from(self.sensitivity as u8) << 8)
             | (u32::from(self.hold_steps()) << 16)
     }
 
@@ -179,9 +183,10 @@ impl Settings {
     }
 
     /// The level a sound has to have to open the gate, in dBFS: what the
-    /// sensitivity stands for, -30 at 0 down to -70 at the highest.
+    /// sensitivity stands for, -10 at the lowest, -30 at 0, down to -70 at
+    /// the highest.
     pub fn floor_db(self) -> f32 {
-        -30.0 - 4.0 * f32::from(self.sensitivity.min(MAX_SENSITIVITY))
+        -30.0 - 4.0 * f32::from(self.sensitivity.clamp(MIN_SENSITIVITY, MAX_SENSITIVITY))
     }
 
     /// The settings packed in `value`. Any number makes valid settings.
@@ -194,7 +199,8 @@ impl Settings {
             },
             clean: value & 2 != 0,
             level: value & 4 != 0,
-            sensitivity: ((value >> 8) & 0xff).min(u32::from(MAX_SENSITIVITY)) as u8,
+            sensitivity: (((value >> 8) & 0xff) as u8 as i8)
+                .clamp(MIN_SENSITIVITY, MAX_SENSITIVITY),
             hold_ms: {
                 let steps = u32::from((MAX_HOLD_MS - MIN_HOLD_MS) / HOLD_STEP_MS);
                 let steps = ((value >> 16) & 0xff).min(steps) as u16;
@@ -205,7 +211,8 @@ impl Settings {
 
     /// What a closed gate needs to open, and an open one to stay open.
     fn thresholds(self) -> Thresholds {
-        let s = self.sensitivity.min(MAX_SENSITIVITY) as f32;
+        // Below 0 only the level moves.
+        let s = f32::from(self.sensitivity.clamp(0, MAX_SENSITIVITY));
         let voice = 0.85 - 0.06 * s;
         let stands = 8.5 - 0.5 * s;
         Thresholds {
@@ -653,7 +660,7 @@ mod tests {
         assert_eq!(Settings::default().hold_ms, 300);
         assert_eq!(Settings::default().hold_ticks(), 30);
         for hold_ms in (MIN_HOLD_MS..=MAX_HOLD_MS).step_by(usize::from(HOLD_STEP_MS)) {
-            for sensitivity in 0..=MAX_SENSITIVITY {
+            for sensitivity in MIN_SENSITIVITY..=MAX_SENSITIVITY {
                 let chosen = Settings {
                     hold_ms,
                     sensitivity,
@@ -681,10 +688,21 @@ mod tests {
             let s = Settings::unpack(value);
             assert!((MIN_HOLD_MS..=MAX_HOLD_MS).contains(&s.hold_ms), "{value}");
             assert_eq!((s.hold_ms - MIN_HOLD_MS) % HOLD_STEP_MS, 0, "{value}");
-            assert!(s.sensitivity <= MAX_SENSITIVITY, "{value}");
+            assert!(
+                (MIN_SENSITIVITY..=MAX_SENSITIVITY).contains(&s.sensitivity),
+                "{value}"
+            );
             assert_eq!(Settings::unpack(s.pack()), s, "{value}");
         }
         assert_eq!(Settings::default().floor_db(), -54.0);
+        // The web client's whole range, -70 to -10 dB.
+        let at = |sensitivity| Settings {
+            sensitivity,
+            ..Settings::default()
+        };
+        assert_eq!(at(MIN_SENSITIVITY).floor_db(), -10.0);
+        assert_eq!(at(0).floor_db(), -30.0);
+        assert_eq!(at(MAX_SENSITIVITY).floor_db(), -70.0);
     }
 
     /// Ticks an open gate stays open with no voice left.

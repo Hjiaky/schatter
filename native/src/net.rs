@@ -2629,16 +2629,14 @@ impl Worker {
                 // join fails only with its connection, and the table with
                 // it (see `lost`).
                 if !schatter_proto::valid_id(&table) {
-                    self.tell(Update::Notice("Not joined: not a table".into()));
+                    self.tell(Update::Notice(crate::ui::i18n::t("native.game.notATable")));
                     return;
                 }
                 let updates = self.updates.clone();
                 let (id, at) = (table.clone(), channel);
                 let sending = self.send_to(&server, |handle| async move {
                     if let Err(e) = handle.table_join(&id, &at).await {
-                        let _ = updates
-                            .send(Update::Notice(format!("Not joined: {e}")))
-                            .await;
+                        let _ = updates.send(Update::Notice(table_refusal(&e))).await;
                     }
                 });
                 if !sending {
@@ -2759,7 +2757,7 @@ impl Worker {
                 Err(e) => Err(e),
             };
             if let Err(e) = said {
-                let _ = updates.send(Update::Notice(format!("No game: {e}"))).await;
+                let _ = updates.send(Update::Notice(table_refusal(&e))).await;
             }
         });
         if !sending {
@@ -4709,6 +4707,17 @@ fn join_notice(e: &Error) -> String {
     }
 }
 
+/// What is said of a table that could not be joined or made, in the
+/// window's language and in the web client's words: it went nowhere
+/// because the connection is gone (`core.conn.notConnected`), or the
+/// server refused, in its own words.
+fn table_refusal(e: &schatter_core::Error) -> String {
+    match e {
+        schatter_core::Error::Refused { message, .. } => message.clone(),
+        _ => crate::ui::i18n::t("core.conn.notConnected"),
+    }
+}
+
 fn device_notice(told: &Told) -> String {
     use crate::ui::i18n::{t, tp};
     let short = |name: &str| crate::ui::cut(name, 60);
@@ -5309,6 +5318,24 @@ mod tests {
     use clap::Parser;
     use schatter_server::config::Config;
     use std::time::Duration;
+
+    #[test]
+    fn a_table_that_was_not_joined_is_told_in_the_windows_words() {
+        use crate::ui::i18n::t;
+        let gone = table_refusal(&Error::Closed);
+        assert_eq!(gone, t("core.conn.notConnected"));
+        assert!(!gone.starts_with("Not joined"));
+        assert_eq!(
+            table_refusal(&Error::Invalid("a table id")),
+            t("core.conn.notConnected")
+        );
+        // The server's own words are its own.
+        let refused = Error::Refused {
+            code: "table_full".into(),
+            message: "That table is full.".into(),
+        };
+        assert_eq!(table_refusal(&refused), "That table is full.");
+    }
 
     #[test]
     fn a_server_cannot_make_a_download_endless() {

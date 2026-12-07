@@ -308,35 +308,96 @@ fn pressed(id: &str) -> Option<Pressed<'_>> {
     }
 }
 
-/// The term whose explanation is open (`Term.svelte`): where its box goes
-/// (a point of the window), and whether the pointer is on the words or on
-/// the box (either keeps it open, as on the web). With the pointer on
-/// neither it is closed, and may still be kept.
+/// The term whose explanation is open (`Term.svelte`). It opens when the
+/// pointer is on the words or on the box (either keeps it open, as on the
+/// web), when the words have the keys by Tab, and when they are pressed
+/// (by the pointer or with Return or Space): then it stays until a press
+/// elsewhere, Escape, or the keys moving on.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TermHover {
     pub id: String,
     pub explanation: String,
-    pub at: (f32, f32),
+    /// Where the words are, as the window's points `[left, top, width,
+    /// height]`: the line the pointer or the press was on. Where the
+    /// keyboard opened it, the words' own box, found as it is drawn.
+    pub rect: Option<[f32; 4]>,
     pub on_term: bool,
     pub on_box: bool,
+    /// The words have the keys, and by Tab or the arrow keys.
+    pub focus: bool,
+    /// Pressed open.
+    pub pinned: bool,
+}
+
+impl TermHover {
+    /// Whether the explanation is shown.
+    pub fn shown(&self) -> bool {
+        self.on_term || self.on_box || self.focus || self.pinned
+    }
+}
+
+/// The margin the box keeps from the window's edges (`edge` in `Term.svelte`).
+const TIP_EDGE: f32 = 8.0;
+/// The widest the box is (`.tip`).
+const TIP_WIDE: f32 = 288.0;
+
+/// Where the box goes, as `Term.svelte`'s `place` does it: its left edge at
+/// the words', but never past the window's sides; below the words, or above
+/// them where there is no room below. `term` is the words' `[left, top,
+/// width, height]`, `tip` the box's size and `window` the window's, in
+/// points. The box's top left.
+pub fn tip_place(term: [f32; 4], tip: [f32; 2], window: [f32; 2]) -> (f32, f32) {
+    let [left, top, _, height] = term;
+    let [width, tall] = tip;
+    let at_left = left.min(window[0] - width - TIP_EDGE).max(TIP_EDGE);
+    let below = top + height;
+    let at_top = if below + tall + TIP_EDGE > window[1] {
+        (top - tall).max(TIP_EDGE)
+    } else {
+        below
+    };
+    (at_left, at_top)
+}
+
+/// What the box measures before it has been drawn once: wrapped at
+/// [`TIP_WIDE`], a line to every 40 characters or so.
+fn tip_guess(explanation: &str) -> [f32; 2] {
+    let chars = explanation.chars().count() as f32;
+    let lines = (chars / 40.0).ceil().max(1.0);
+    [TIP_WIDE.min(chars * 7.0 + 24.0), lines * 19.0 + 16.0]
 }
 
 impl Client {
     /// The open term's explanation (`.float.tip`): on the fill, held by its
-    /// ring and shadow, below the words and over everything, a dialog too
-    /// (so drawn from the window, not from inside the dialog).
-    pub(super) fn term_view(&self, _cx: &mut Cx<Client>) -> Option<El> {
-        let h = self.term_hover.as_ref().filter(|h| h.on_term || h.on_box)?;
+    /// ring and shadow, below the words (above where there is no room) and
+    /// over everything, a dialog too (so drawn from the window, not from
+    /// inside the dialog).
+    pub(super) fn term_view(&self, cx: &mut Cx<Client>) -> Option<El> {
+        let h = self.term_hover.as_ref().filter(|h| h.shown())?;
         let th = &self.th;
         let id = h.id.clone();
+        // Where the words are drawn now: what the keyboard opened has no
+        // pointer to say, and follows the page when it scrolls.
+        let rect = h
+            .rect
+            .or_else(|| cx.window_layout(&format!("{}-term", h.id)))?;
+        let window = cx
+            .window_layout("schatter")
+            .map_or([f32::MAX, f32::MAX], |r| [r[2], r[3]]);
+        let tip_key = format!("{}-tip", h.id);
+        // The box as it was last drawn, or a guess for its first frame.
+        let size = cx
+            .layout_size(&tip_key)
+            .filter(|s| s[0] > 0.0 && s[1] > 0.0)
+            .unwrap_or_else(|| tip_guess(&h.explanation));
         let tip = parts::float(false, th)
-            .key(format!("{}-tip", h.id))
+            .key(tip_key)
             .on_hover_change(move |s: &mut Client, over, _| {
                 if let Some(h) = s.term_hover.as_mut().filter(|h| h.id == id) {
                     h.on_box = over;
                 }
             })
-            .max_w(288.0)
+            .max_w(TIP_WIDE)
             .px(S3)
             .py(S2)
             .child(
@@ -347,7 +408,7 @@ impl Client {
             );
         // Kept inside the window, a margin from its edges: what stands
         // before the box gives way where the box would not fit.
-        let (x, y) = h.at;
+        let (x, y) = tip_place(rect, size, window);
         Some(
             col()
                 .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
@@ -370,44 +431,99 @@ impl Client {
     ) -> El {
         term(id, text, explanation, font_size, &self.th)
     }
+
+    /// A press that landed outside every term and explanation closes the
+    /// one that is open, as the web's `pointerdown` on the window does.
+    pub(super) fn term_press_outside(&mut self) {
+        if self
+            .term_hover
+            .as_ref()
+            .is_some_and(|h| !h.on_term && !h.on_box)
+        {
+            self.term_hover = None;
+        }
+    }
 }
 
-/// Words that need explaining (`Term.svelte`): a line under them, and
-/// while they are pointed at their explanation in a box below them, which
+/// The explanation of `id` as it stands now, to be changed and put back;
+/// one that is not that term's is a new one, with nothing yet open.
+fn state_of<'a>(s: &'a mut Client, id: &'static str, explanation: &str) -> &'a mut TermHover {
+    if s.term_hover.as_ref().is_none_or(|h| h.id != id) {
+        s.term_hover = Some(TermHover {
+            id: id.to_owned(),
+            explanation: explanation.to_owned(),
+            rect: None,
+            on_term: false,
+            on_box: false,
+            focus: false,
+            pinned: false,
+        });
+    }
+    s.term_hover.as_mut().expect("set just above")
+}
+
+/// Words that need explaining (`Term.svelte`): a dashed line under them,
+/// and while they are pointed at, pressed or have the keys their
+/// explanation in a box below them (above, where there is no room), which
 /// the pointer may move onto. `text` marks them as the web's words do,
 /// between `<name>` and `</name>`; without a mark, all of it is the term.
 fn term(id: &'static str, text: &str, explanation: String, font_size: f32, th: &Theme) -> El {
     let (plain, range) = marked(text);
-    // shortcut: the line is whole, not dotted (a span has no dotted line);
-    // draw the dots when Rune can say where a range of a text lies.
-    let line = Span::new(range.start, range.end).underline(th.text_3);
-    rich(plain, vec![line])
+    // Rune underlines in one line only: every other letter of the term,
+    // which makes the dashes.
+    let line: Vec<Span> = plain[range.clone()]
+        .char_indices()
+        .enumerate()
+        .filter(|(n, _)| n % 2 == 0)
+        .map(|(_, (at, c))| {
+            Span::new(range.start + at, range.start + at + c.len_utf8()).underline(th.text_3)
+        })
+        .collect();
+    let (hover, focus, press) = (explanation.clone(), explanation.clone(), explanation);
+    rich(plain, line)
         .key(format!("{id}-term"))
         .font(text_of(font_size).lh((font_size * 1.618).round()))
         .color(th.text)
         .link(Link::new(range, id).role("note"))
         .link_cursor(Cursor::Default)
         .on_link_hover(move |s: &mut Client, over, rect, _| {
-            let Some([left, top, _, height]) = rect.filter(|_| over.is_some()) else {
-                // Left: closed unless the pointer went onto the box, which
-                // is heard of before or after this.
+            let Some(rect) = rect.filter(|_| over.is_some()) else {
+                // Left: closed unless the pointer went onto the box, or it
+                // was pressed or has the keys; the box is heard of before
+                // or after this.
                 if let Some(h) = s.term_hover.as_mut().filter(|h| h.id == id) {
                     h.on_term = false;
                 }
                 return;
             };
-            let on_box = s
-                .term_hover
-                .as_ref()
-                .is_some_and(|h| h.id == id && h.on_box);
             // Where the words start, one line down: the box's top left.
-            s.term_hover = Some(TermHover {
-                id: id.to_owned(),
-                explanation: explanation.clone(),
-                at: (left, top + height),
-                on_term: true,
-                on_box,
-            });
+            let h = state_of(s, id, &hover);
+            h.on_term = true;
+            h.rect = Some(rect);
+        })
+        // Pressed by the pointer, or with Return or Space on the words.
+        .on_link(move |s: &mut Client, _, tx| {
+            let rect = tx.link_rect();
+            let h = state_of(s, id, &press);
+            h.pinned = true;
+            h.rect = rect.or(h.rect);
+            s.trace(|| format!("term {id} pressed"));
+        })
+        // Tab to the words opens it; the keys moving on closes it, as the
+        // web's `onblur` does.
+        .on_focus_change(move |s: &mut Client, focused, tx| {
+            if focused && tx.focus_visible() {
+                let h = state_of(s, id, &focus);
+                h.focus = true;
+                s.trace(|| format!("term {id} focused"));
+            } else if !focused && let Some(h) = s.term_hover.as_mut().filter(|h| h.id == id) {
+                h.focus = false;
+                h.pinned = false;
+                if !h.shown() {
+                    s.term_hover = None;
+                }
+                s.trace(|| format!("term {id} let go"));
+            }
         })
 }
 
@@ -873,7 +989,65 @@ impl Client {
 
 #[cfg(test)]
 mod term_tests {
-    use super::{Pressed, marked, pressed};
+    use super::{Pressed, TermHover, marked, pressed, tip_guess, tip_place};
+
+    #[test]
+    fn the_box_goes_below_the_words_and_above_them_where_there_is_no_room() {
+        // [left, top, width, height] of the words; the box; the window.
+        let words = [100.0, 200.0, 80.0, 20.0];
+        let tip = [288.0, 60.0];
+        assert_eq!(tip_place(words, tip, [800.0, 600.0]), (100.0, 220.0));
+        // No room below: above, its foot at the words' top.
+        assert_eq!(tip_place(words, tip, [800.0, 270.0]), (100.0, 140.0));
+        // Room neither way: the top margin holds it.
+        assert_eq!(
+            tip_place([100.0, 20.0, 80.0, 20.0], [288.0, 100.0], [800.0, 100.0]).1,
+            8.0
+        );
+        // Never past the window's sides.
+        assert_eq!(
+            tip_place([700.0, 200.0, 80.0, 20.0], tip, [800.0, 600.0]).0,
+            504.0
+        );
+        assert_eq!(
+            tip_place([-30.0, 200.0, 80.0, 20.0], tip, [800.0, 600.0]).0,
+            8.0
+        );
+        // A window narrower than the box: its left margin.
+        assert_eq!(tip_place(words, tip, [200.0, 600.0]).0, 8.0);
+        // What is not a number does not panic.
+        let _ = tip_place([f32::NAN; 4], [f32::NAN; 2], [f32::MAX; 2]);
+        assert!(tip_guess("a").iter().all(|n| *n > 0.0));
+        assert!(tip_guess(&"long ".repeat(200))[1] > tip_guess("short")[1]);
+    }
+
+    #[test]
+    fn an_explanation_is_shown_while_pointed_at_pressed_or_focused() {
+        let mut h = TermHover {
+            id: "t".into(),
+            explanation: "e".into(),
+            rect: None,
+            on_term: false,
+            on_box: false,
+            focus: false,
+            pinned: false,
+        };
+        assert!(!h.shown());
+        for open in 0..4 {
+            let mut h = h.clone();
+            match open {
+                0 => h.on_term = true,
+                1 => h.on_box = true,
+                2 => h.focus = true,
+                _ => h.pinned = true,
+            }
+            assert!(h.shown(), "{open}");
+        }
+        h.on_term = true;
+        h.pinned = true;
+        h.on_term = false;
+        assert!(h.shown(), "pressed open stays when the pointer leaves");
+    }
 
     #[test]
     fn a_press_on_a_mention_opens_the_card_of_whom_it_names() {

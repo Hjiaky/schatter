@@ -277,6 +277,10 @@ pub struct ChannelSettings {
     pub name: TextEdit,
     pub topic: TextEdit,
     pub lists: Option<std::collections::BTreeMap<String, Vec<String>>>,
+    /// The server's defaults (the lists of `""`), which a channel without
+    /// a list of its own falls back on; only asked for by a channel's own
+    /// dialog.
+    pub defaults: Option<std::collections::BTreeMap<String, Vec<String>>>,
     /// The permission whose list is being changed, and what is chosen.
     pub editing: Option<(String, Vec<String>)>,
 }
@@ -295,12 +299,23 @@ impl ChannelSettings {
                 channel: channel.clone(),
             },
         });
+        // As the web client's dialog does: a channel's summary names what
+        // the server's defaults say where it has no list of its own.
+        if !channel.is_empty() {
+            client.send(Cmd::Request {
+                server: server.clone(),
+                request: Request::AclGet {
+                    channel: String::new(),
+                },
+            });
+        }
         Self {
             server,
             channel,
             name,
             topic,
             lists: None,
+            defaults: None,
             editing: None,
         }
     }
@@ -1125,15 +1140,29 @@ impl Client {
                 });
             }
             (Dialog::ChannelSettings(d), Frame::Acl { channel, lists })
-                if d.server == key && d.channel == *channel =>
+                if d.server == key && (d.channel == *channel || channel.is_empty()) =>
             {
-                d.lists = Some(
-                    lists
-                        .iter()
-                        .take(32)
-                        .map(|(k, v)| (k.clone(), v.iter().take(500).cloned().collect()))
-                        .collect(),
+                let kept: Vec<_> = lists
+                    .iter()
+                    .take(32)
+                    .map(|(k, v)| (k.clone(), v.iter().take(500).cloned().collect()))
+                    .collect();
+                // The defaults' own dialog (`d.channel` empty) is the same
+                // frame as its lists.
+                let (which, n) = (
+                    if d.channel == *channel {
+                        "lists"
+                    } else {
+                        "defaults"
+                    },
+                    kept.len(),
                 );
+                if d.channel == *channel {
+                    d.lists = Some(kept);
+                } else {
+                    d.defaults = Some(kept);
+                }
+                self.trace(|| format!("acl {which} {n}"));
             }
             (Dialog::ChannelSettings(d), Frame::Acted { .. }) if d.server == key => {
                 let _ = self.net.send(Cmd::Request {
@@ -1465,54 +1494,7 @@ impl Client {
         }
         // Whose sound: only where the programs can be told apart (Linux
         // with PipeWire), and under what is there without it.
-        let from = self
-            .share_playing
-            .as_ref()
-            .filter(|_| p.share_sound)
-            .map(|playing| {
-                let pick = p.share_programs.as_ref();
-                let mut from = col().gap(S1).child(
-                    parts::check(
-                        "set-sound-every",
-                        t("voice.sound.every"),
-                        pick.is_none(),
-                        th,
-                    )
-                    .on_press(|this: &mut Client| {
-                        this.prefs.share_programs = match this.prefs.share_programs {
-                            None => Some(Vec::new()),
-                            Some(_) => None,
-                        };
-                        this.save_prefs();
-                        this.trace(|| format!("share hears {:?}", this.prefs.share_programs));
-                    }),
-                );
-                let Some(pick) = pick else { return from };
-                // A program picked earlier stays in the list while it is
-                // quiet, so that it can be let go.
-                let quiet = pick
-                    .iter()
-                    .filter(|name| !playing.iter().any(|(n, _)| n == *name))
-                    .map(|name| (name.clone(), t("voice.sound.notPlaying")));
-                let rows: Vec<(String, String)> = playing.iter().cloned().chain(quiet).collect();
-                if rows.is_empty() {
-                    from = from.child(parts::hint(t("voice.sound.empty"), th));
-                }
-                for (name, title) in rows {
-                    let on = pick.contains(&name);
-                    let label = if title.is_empty() {
-                        name.clone()
-                    } else {
-                        format!("{name} · {title}")
-                    };
-                    // A long name is cut short, not let out of the menu.
-                    from = from.child(
-                        parts::check(format!("set-sound-{name}"), cut(&label, 32), on, th)
-                            .on_press(move |this: &mut Client| this.pick_program(&name, !on)),
-                    );
-                }
-                from
-            });
+        let from = self.programs_list("set-sound").filter(|_| p.share_sound);
         vec![
             col()
                 .w(288.0)
@@ -1554,6 +1536,61 @@ impl Client {
                     )
                 })),
         ]
+    }
+
+    /// Which programs a share carries the sound of (`ShareSound.svelte`):
+    /// "Every program", or those ticked, with the ones that play now
+    /// listed first. Only where the programs can be told apart (Linux with
+    /// PipeWire, `hear_programs`). In the share menu and on the Screen page,
+    /// each under keys of its own.
+    pub(super) fn programs_list(&self, key: &str) -> Option<El> {
+        let th = &self.th;
+        let p = &self.prefs;
+        let playing = self.share_playing.as_ref()?;
+        let pick = p.share_programs.as_ref();
+        let mut from = col().gap(S1).child(
+            parts::check(
+                format!("{key}-every"),
+                t("voice.sound.every"),
+                pick.is_none(),
+                th,
+            )
+            .on_press(|this: &mut Client| {
+                this.prefs.share_programs = match this.prefs.share_programs {
+                    None => Some(Vec::new()),
+                    Some(_) => None,
+                };
+                this.save_prefs();
+                this.trace(|| format!("share hears {:?}", this.prefs.share_programs));
+            }),
+        );
+        let Some(pick) = pick else {
+            return Some(from);
+        };
+        // A program picked earlier stays in the list while it is quiet, so
+        // that it can be let go.
+        let quiet = pick
+            .iter()
+            .filter(|name| !playing.iter().any(|(n, _)| n == *name))
+            .map(|name| (name.clone(), t("voice.sound.notPlaying")));
+        let rows: Vec<(String, String)> = playing.iter().cloned().chain(quiet).collect();
+        if rows.is_empty() {
+            from = from.child(parts::hint(t("voice.sound.empty"), th));
+        }
+        for (name, title) in rows {
+            let on = pick.contains(&name);
+            let label = if title.is_empty() {
+                name.clone()
+            } else {
+                format!("{name} · {title}")
+            };
+            // A long name is cut short, not let out of the menu.
+            from = from.child(
+                parts::check(format!("{key}-{name}"), cut(&label, 32), on, th)
+                    .on_press(move |this: &mut Client| this.pick_program(&name, !on)),
+            );
+        }
+        Some(from)
     }
 
     /// The dialog open over everything, if one is.
@@ -2772,23 +2809,17 @@ impl Client {
         let lists = d.lists.as_ref().unwrap_or(&no_lists);
         for (perm, label) in perms {
             let list = lists.get(perm);
-            let summary = match list {
-                Some(subjects) => subjects
+            let summary = acl_summary(
+                list.map(Vec::as_slice),
+                (!defaults)
+                    .then(|| d.defaults.as_ref().and_then(|m| m.get(perm)))
+                    .flatten()
+                    .map(Vec::as_slice),
+                PERMS
                     .iter()
-                    .map(|s| subject_name(s))
-                    .collect::<Vec<_>>()
-                    .join(", "),
-                None => {
-                    let everyone = PERMS
-                        .iter()
-                        .any(|(p, .., everyone)| *p == perm && *everyone);
-                    if everyone {
-                        t("dialogs.acl.everyone")
-                    } else {
-                        t("dialogs.acl.modsAndUp")
-                    }
-                }
-            };
+                    .any(|(p, .., everyone)| *p == perm && *everyone),
+                &subject_name,
+            );
             let editing = d
                 .editing
                 .as_ref()
@@ -2955,44 +2986,20 @@ impl Client {
             .channels_of(c.kind)
             .map(|c| (c.id.clone(), c.position))
             .collect();
-        let Some(at) = same.iter().position(|(id, _)| id == channel) else {
-            return;
-        };
-        let Some(other) = same
-            .get((at as i64 + by).clamp(0, same.len() as i64 - 1) as usize)
-            .cloned()
-        else {
-            return;
-        };
-        if other.0 == channel {
-            return;
+        // One action, as the web client sends it: one audit entry.
+        if let Some(position) = moved_position(&same, channel, by) {
+            self.trace(|| format!("channel {channel} moved to {position}"));
+            self.act(
+                key,
+                Action::ChannelUpdate {
+                    id: channel.to_owned(),
+                    name: None,
+                    topic: None,
+                    position: Some(position),
+                },
+                Acting::Other,
+            );
         }
-        let mine = same[at].1;
-        let (mut a, mut b) = (other.1, mine);
-        if a == b {
-            a = mine.saturating_add(by);
-            b = mine;
-        }
-        self.act(
-            key,
-            Action::ChannelUpdate {
-                id: channel.to_owned(),
-                name: None,
-                topic: None,
-                position: Some(a),
-            },
-            Acting::Other,
-        );
-        self.act(
-            key,
-            Action::ChannelUpdate {
-                id: other.0,
-                name: None,
-                topic: None,
-                position: Some(b),
-            },
-            Acting::Other,
-        );
     }
 
     fn server_settings_view(&self, d: &ServerSettings, cx: &mut Cx<Client>) -> El {
@@ -3892,6 +3899,43 @@ fn perms_for(kind: Option<ChannelKind>, voice_text: bool) -> Vec<(&'static str, 
         .collect()
 }
 
+/// What a permission's summary says, as the web client's does: the names of
+/// the list the channel has, else those of the server's defaults ("Server
+/// default: …"), else who may where nothing says otherwise.
+fn acl_summary(
+    list: Option<&[String]>,
+    defaults: Option<&[String]>,
+    everyone: bool,
+    name: &dyn Fn(&str) -> String,
+) -> String {
+    let names = |l: &[String]| l.iter().map(|s| name(s)).collect::<Vec<_>>().join(", ");
+    if let Some(l) = list.filter(|l| !l.is_empty()) {
+        return names(l);
+    }
+    if let Some(l) = defaults.filter(|l| !l.is_empty()) {
+        return tp("dialogs.acl.serverDefault", &[("names", &names(l))]);
+    }
+    if everyone {
+        t("dialogs.acl.everyone")
+    } else {
+        t("dialogs.acl.modsAndUp")
+    }
+}
+
+/// The position that moves a channel by one among those of its kind (`same`,
+/// in order, with their positions): the neighbour's own going up, one past it
+/// going down, as the web client's `moveChannel` computes it. `None` at an end
+/// or for a channel that is not there.
+fn moved_position(same: &[(String, i64)], channel: &str, by: i64) -> Option<i64> {
+    let at = same.iter().position(|(id, _)| id == channel)?;
+    let other = same.get(usize::try_from(at as i64 + by).ok()?)?;
+    Some(if by < 0 {
+        other.1
+    } else {
+        other.1.saturating_add(1)
+    })
+}
+
 /// Whom a list names (`subjectName` on the web): a member, a group, or
 /// a role and everyone above it. What is none of these is shown cut.
 fn subject_name(state: &State, subject: &str) -> String {
@@ -4221,6 +4265,44 @@ fn describe(act: &str, names: &Names<'_>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_summary_falls_back_on_the_servers_defaults() {
+        let name = |s: &str| s.to_uppercase();
+        let own = ["g:a".to_owned()];
+        let default = ["r:mod".to_owned(), "g:b".to_owned()];
+        let said = |l: Option<&[String]>, d: Option<&[String]>, e| acl_summary(l, d, e, &name);
+        assert_eq!(said(Some(&own), Some(&default), true), "G:A");
+        assert_eq!(
+            said(None, Some(&default), true),
+            tp("dialogs.acl.serverDefault", &[("names", "R:MOD, G:B")])
+        );
+        // An empty list says nothing, as on the web.
+        assert_eq!(
+            said(Some(&[]), Some(&default), true),
+            said(None, Some(&default), true)
+        );
+        assert_eq!(said(None, Some(&[]), true), t("dialogs.acl.everyone"));
+        assert_eq!(said(None, None, false), t("dialogs.acl.modsAndUp"));
+    }
+
+    #[test]
+    fn a_channel_moves_by_one_position_in_one_action() {
+        let same: Vec<(String, i64)> = [("a", 0), ("b", 1), ("c", 5)]
+            .iter()
+            .map(|(i, p)| ((*i).to_owned(), *p))
+            .collect();
+        // Up: the neighbour's own place; down: one past it.
+        assert_eq!(moved_position(&same, "b", -1), Some(0));
+        assert_eq!(moved_position(&same, "a", 1), Some(2));
+        assert_eq!(moved_position(&same, "b", 1), Some(6));
+        // No neighbour, or no such channel.
+        assert_eq!(moved_position(&same, "a", -1), None);
+        assert_eq!(moved_position(&same, "c", 1), None);
+        assert_eq!(moved_position(&same, "x", 1), None);
+        let edge = [("a".to_owned(), i64::MAX)];
+        assert_eq!(moved_position(&edge, "a", 1), None);
+    }
 
     #[test]
     fn files_are_acted_on_by_the_rule_for_deleting_messages() {

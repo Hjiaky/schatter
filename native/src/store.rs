@@ -423,7 +423,8 @@ impl Prefs {
 struct Voice {
     /// `voice` (when I speak) or `always`.
     send: String,
-    sensitivity: u8,
+    /// -5 to 10; a number outside is held to it.
+    sensitivity: i32,
     clean: bool,
     /// Missing in what an older version kept: on, as it was then.
     #[serde(default = "yes")]
@@ -1054,7 +1055,10 @@ impl Store {
             } else {
                 Mode::Voice
             },
-            sensitivity: voice.sensitivity,
+            sensitivity: voice.sensitivity.clamp(
+                i32::from(schatter_gate::MIN_SENSITIVITY),
+                i32::from(schatter_gate::MAX_SENSITIVITY),
+            ) as i8,
             clean: voice.clean,
             level: voice.level,
             hold_ms: voice
@@ -1074,7 +1078,7 @@ impl Store {
                 Mode::Voice => "voice",
             }
             .into(),
-            sensitivity: settings.sensitivity,
+            sensitivity: i32::from(settings.sensitivity),
             clean: settings.clean,
             level: settings.level,
             hold: u32::from(settings.hold_ms),
@@ -1543,17 +1547,29 @@ mod tests {
         };
         store.save_gate(chosen).unwrap();
         assert_eq!(Store::at(&dir).unwrap().gate(), chosen);
+        // The loudest level, -10 dB, is kept too.
+        let loudest = Settings {
+            sensitivity: schatter_gate::MIN_SENSITIVITY,
+            ..chosen
+        };
+        store.save_gate(loudest).unwrap();
+        assert_eq!(Store::at(&dir).unwrap().gate(), loudest);
         // Whatever is in the file, the settings are valid ones.
         for text in [
             "{",
             "[]",
             r#"{"send":"always","sensitivity":250,"clean":true}"#,
+            r#"{"send":"always","sensitivity":-250,"clean":true}"#,
             r#"{"send":"loud","sensitivity":3,"clean":false}"#,
             r#"{"send":1}"#,
         ] {
             std::fs::write(dir.join("voice.json"), text).unwrap();
             let read = store.gate();
-            assert!(read.sensitivity <= schatter_gate::MAX_SENSITIVITY, "{text}");
+            assert!(
+                (schatter_gate::MIN_SENSITIVITY..=schatter_gate::MAX_SENSITIVITY)
+                    .contains(&read.sensitivity),
+                "{text}"
+            );
             assert_eq!(read.hold_ms, schatter_gate::HOLD_MS, "{text}");
         }
         // The hold is held to its range, whatever the file says.

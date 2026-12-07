@@ -29,6 +29,11 @@ export default {
   'native.share.windowNote':
     'Ein Fenster wird als der Teil des Bildschirms geteilt, den es bedeckt: Was darüber liegt, wird ebenfalls geteilt.',
   'native.share.more': 'Bildschirm, Zeiger und Ton',
+  'native.keyName.leftSuper': 'Super links',
+  'native.keyName.rightSuper': 'Super rechts',
+  'native.settings.pttNoCaps':
+    'Umschalt, Strg, Alt und Super allein können die Taste sein. Die Feststelltaste kann es auf diesem Desktop nicht sein: Ein Wayland-Desktop sagt einem Programm nichts von Tasten außer denen, mit denen getippt wird, und nichts davon, was die Feststelltaste tut; unter X11 und Windows geht es.',
+  'native.game.notATable': 'Nicht beigetreten: Das ist kein Tisch.',
   'native.tray.keep': 'Schließen des Fensters lässt Schatter im Infobereich weiterlaufen',
   'native.share.screen': 'Der ganze Bildschirm',
   'native.share.monitor': 'Monitor {n} ({size})',
