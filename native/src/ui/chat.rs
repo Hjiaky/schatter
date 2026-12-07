@@ -194,9 +194,9 @@ const ASKED_MOST: usize = 5000;
 /// A message jumped to stays marked this long once its row is there, and is
 /// waited for this long at most.
 const MARK: Duration = Duration::from_millis(2500);
+const MARK_WAIT: Duration = Duration::from_secs(30);
 /// How long after a read mark was told the next one waits.
 const READ_EVERY: Duration = Duration::from_secs(1);
-const MARK_WAIT: Duration = Duration::from_secs(30);
 /// A message longer than this is folded until it is asked for.
 const LONG_CHARS: usize = 1200;
 const LONG_LINES: usize = 16;

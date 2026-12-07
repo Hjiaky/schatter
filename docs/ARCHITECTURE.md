@@ -1349,10 +1349,23 @@ versions the server does not (`native/README.md`). It runs on Linux
   A message for a channel that is not on screen builds it again only if a
   mark changed with it (a channel became unread, a mention is counted,
   the conversations change their order), so a busy channel elsewhere
-  costs no frames. With `--trace` the program says once a second how many
-  frames it drew, how often it built the window and made the rows, and
-  how long the last two took (`TRACE drawn`); `native/measure.sh` reads
-  that, and measures memory and processor from the outside.
+  costs no frames. An error from the server makes the rows anew only if
+  it is about a message of one's own. How far a channel is read is told
+  to the server once a second at most, the newest mark when the second
+  is over: told for every message of a busy channel, the server refuses
+  most of them (eight a second is what it takes of history and marks
+  together), and each refusal came back as an error. With `--trace` the
+  program says once a second how many frames it drew, how often it built
+  the window and made the rows, and how long the last two took (`TRACE
+  drawn`); `native/measure.sh` reads that, and measures memory and
+  processor from the outside.
+- **Memory that was freed** goes back to the system (Linux with glibc):
+  a few seconds after the start, after a share or a call ended and after
+  a channel was left, the window's thread asks the allocator to give its
+  free pages back (`malloc_trim`, the one call into C the program makes
+  itself; a few milliseconds). Unasked, glibc keeps what a thread freed
+  for that thread: 35 MB after the start, 90 MB after two shares and more
+  with every further one while others are in the call.
 - **Pokes** are shown and sent as in the web client, only where the
   server lists them: 4 shown for a server, none from someone blocked, and
   one id rung for once while the program runs (of the last 200 that

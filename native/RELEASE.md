@@ -220,6 +220,121 @@ On Linux, with the real system services and no person:
   - The sound devices through WASAPI, in the PipeWire room, have the echo
     taken out.
 
+## What it costs
+
+`measure.sh` (December 2026): the release build and, beside it, the web
+client in Chromium 1243 with a window, as a stand-in for the desktop app,
+against the same three servers on localhost: one with a hundred members
+who are connected, a channel of 3000 messages (40 with pictures), a busy
+channel and a call of four who take turns speaking; two smaller ones. Four
+cores of a Xeon at 2.3 GHz, 15 GB, no graphics card. Memory is PSS over
+all of a client's processes; the processor is in per cent of one core.
+
+Read them with three things in mind. Neither client had a graphics card:
+Rune paints on the processor here (its `rune-cpu-paint` thread) and so
+does Chromium, and that is most of what either costs while it draws. The
+web client is on one server (a page is one server), the program on all
+three. And Chromium is not the desktop app: Electron's own process comes
+on top of these.
+
+| | native | web client |
+|---|---|---|
+| start to a window with messages in it (the middle of five) | 47 ms | 471 ms |
+| memory after start | 159 MB | 443 MB |
+| processor, idle | 0.2 % | 1.1 % |
+| frames drawn while idle | 0 a second | |
+| a history of 3000 messages scrolled to its beginning | 8.5 s, 4.4 s of processor | 24.4 s, 30.5 s of processor |
+| memory after it (2000 messages kept by either) | 166 MB | 695 MB |
+| processor, a busy channel (two messages a second) | 5.7 % | 9.8 % |
+| processor, in a call of five | 6.8 % | 33.0 % |
+| memory in the call | 173 MB | 675 MB |
+| processor, watching a screen (1280 × 720, 30 a second) | 127 % | 48 % |
+| processor, sharing a screen | 58 % | 79 % |
+| memory while sharing | 226 MB | 755 MB |
+| memory after the call | 165 MB | 694 MB |
+| memory after four more calls, each with a share | 172 MB | |
+| an hour's traffic in three minutes (3000 messages to the channel on screen, 1000 to others, replies, reactions, edits, deletions): processor | 37 %, 39 %, 38 % (its thirds) | 130 %, 139 %, 116 % |
+| memory before it, and after each third | 173, 183, 183, 184 MB | 698, 873, 980, 1528 MB |
+
+The program holds 2000 messages of a channel and no more, so the second
+and third third of the hour show whether anything else grows: 0.6 and
+0.8 MB. `measure.sh` fails if the last third adds 15 MB, or two calls
+after the first three do. The web client had not drawn all of the hour
+when it ended (1802 messages in the page), and in earlier runs, where
+its call came after the hour, it did not answer for four minutes.
+
+Of the 159 MB after start, 45 are LLVM and 20 Mesa's drivers, which
+Vulkan on the processor brings and a graphics card's driver does not, and
+34 the program's own file.
+
+### What the numbers showed, and what was done
+
+Before and after are the build before these changes and the one above,
+both measured by the same script.
+
+- **Every message made every row.** A message that arrived made the rows
+  of the whole channel anew, 2000 of them once it was full: 11.1 ms each
+  time in the last third of the hour, 80 % of a core. Now the message
+  makes its own row and the others stay, also when the oldest goes for
+  it; every other change still makes all of them, with less for each (no
+  copy of the log, a face looked up once for each author, a number for
+  the text in place of the blocks written out): 2.2 ms each time on
+  average, 38 %. A page of history makes them all: 6.5 ms on average
+  before, 4.8 after.
+- **A read mark for every message, and an error for most.** The program
+  told the server how far the channel was read at every message. The
+  server takes eight such requests a second, refused the rest, and each
+  refusal came back as an error that made every row anew, twice, and was
+  shown as a notice. With the change above alone, 56 % of the times the
+  rows were made it was still all of them. The mark is now told once a
+  second at most, and an error makes rows only if it is about a message
+  of one's own: 19 to 24 %, which is the reactions, edits and deletions.
+- **A call drew five times a second.** The levels of the voices arrive
+  that often and are never twice the same, and each built the window
+  again: 4.9 frames a second in a call where the speaker changes every
+  second, 10.0 % of a core. Only who speaks is drawn: 1.0 frame a second,
+  6.8 %, of which 4 are the sound and 2 the connection.
+- **Messages elsewhere drew.** A message for a channel that is not on
+  screen, or for another server, built the window again. Now only if a
+  mark beside a channel or a server changed with it: in the busy channel
+  at two messages a second, with a third as many going elsewhere, 3.1
+  times a second instead of 4.1.
+- **Memory that was freed stayed.** After a call with a share the program
+  held 243 MB where it had held 197 before it, and 320 MB after four
+  more: not a leak of its own (calls alone leave nothing, and alone in a
+  call six shares stop at 253 MB), but the allocator keeping what the
+  share's thread had freed. The program now asks it to give that back a
+  few seconds after a share, a call, the start and a channel that was
+  left: 165 MB after the call, 172 MB after four more, and 166 MB with
+  the long history open where it was 197. After the start the script
+  shows no gain (153 and 159 MB, within what two runs differ by); alone
+  on one small server the same call gives back 21 MB of 150.
+- **A picture that arrived waited to be shown** until something else
+  made the rows anew. It is shown when it arrives.
+
+### What remains slow or large
+
+- **Watching a screen without a graphics card: 127 % of a core**, where
+  Chromium needs 48 %. 65 are Rune painting, 42 the window's thread
+  (which hands Rune each picture; the window is not built again while a
+  screen plays), 14 the decoder. This is Rune drawing 30 pictures a
+  second on the processor; nothing in this program's own code is in it,
+  and with a graphics card it was not measured (see "Not tried").
+- **Sharing: 58 %**, 40 of them the share's thread (capture and
+  encoder), which was measured here and not changed.
+- **The hour in three minutes: 38 %.** 17 messages a second is no channel
+  anyone reads; each still draws its frames (some 40 a second), and a
+  reaction, an edit or a deletion makes all rows anew (about 9 ms at
+  2000).
+- **Scrolling a long history takes 8.5 s for 3000 messages**, and the
+  processor is not what it waits for: the server hands out 50 messages a
+  request and eight requests a second after the first twenty.
+- **159 MB after start**, of which 65 are the processor standing in for a
+  graphics card.
+- **Not looked at:** what Rune keeps of glyphs (the memory of the hour
+  says it does not grow with messages in Latin script and a few emoji;
+  other scripts were not tried), and anything on Windows.
+
 ## Not tried
 
 - **On a real desktop, by a person:** a GPU (everything was drawn by

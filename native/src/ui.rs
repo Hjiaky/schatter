@@ -2624,8 +2624,9 @@ pub fn split_code(code: &str) -> (Option<String>, Option<String>) {
 }
 
 /// How often the window was drawn, built anew and its rows were made, and
-/// how long the last two took: said once a second with `--trace`, for `measure.sh`,
-/// which tells from it what a quiet window and a busy channel cost.
+/// how long the last two took: said once a second with `--trace`, for
+/// `measure.sh`, which tells from it what a quiet window and a busy
+/// channel cost.
 pub(crate) struct Counts {
     frames: AtomicU64,
     views: AtomicU64,

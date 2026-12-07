@@ -1484,7 +1484,10 @@ async fn web_steps(
     tokio::time::sleep(Duration::from_secs(scale.dwell)).await;
     out.put("memory after the call", pss_mb(pid), "MB");
 
-    // ---- an hour's worth of traffic in three minutes, in thirds
+    // ---- an hour's worth of traffic in three minutes, in thirds; the
+    // page went to the voice channel for its call, and is brought back
+    b.ask("web-channel busy").await?;
+    tokio::time::sleep(Duration::from_secs(3)).await;
     out.put("memory before the hour", pss_mb(pid), "MB");
     for third in 0..3 {
         let cpu = cpu_secs(pid);
