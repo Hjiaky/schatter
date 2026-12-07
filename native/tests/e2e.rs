@@ -1626,6 +1626,11 @@ async fn pool_at_a_table(app: &mut App, bot: &mut Bot, olivia: &Identity, mo: &s
     app.expect(bot, "tables on again", |l| l == "TRACE tables on")
         .await;
     xdotool(&["key", "ctrl+shift+o"]);
+    // He sits at his table alone, and the program says who it waits for.
+    app.expect(bot, "Mo waiting at his table", |l| {
+        l == "TRACE waiting pool 1 of 2"
+    })
+    .await;
     let invitation = bot
         .wait("Mo's invitation", |f| match f {
             Frame::Message { m } if m.author == mo && m.meta.is_some() => Some(m.clone()),

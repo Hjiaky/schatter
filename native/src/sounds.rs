@@ -37,6 +37,84 @@ const MAX_DECODED: u64 = 1 << 26;
 /// bytes as a packet again and again.
 const MAX_PACKETS: usize = 1 << 18;
 
+/// A name as it is sent: control characters made spaces, runs of white
+/// space one space, and no space at either end (`cleanName`).
+pub fn clean_name(raw: &str) -> String {
+    let spaced: String = raw
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    spaced.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Why a server that allows `max` characters refuses a name (`nameProblem`
+/// in the web client's `protocol.ts`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NameProblem {
+    Empty,
+    Long,
+    Invisible,
+}
+
+impl NameProblem {
+    /// What to tell whoever chose it, in the web client's words.
+    pub fn say(self, max: usize) -> String {
+        use crate::ui::i18n::{t, tp};
+        match self {
+            NameProblem::Empty => t("core.name.empty"),
+            NameProblem::Long => tp("core.name.long", &[("max", &max.to_string())]),
+            NameProblem::Invisible => t("core.name.invisible"),
+        }
+    }
+}
+
+/// White space at the ends of a name does not count.
+fn name_space(c: u32) -> bool {
+    matches!(c, 0x09..=0x0d | 0x20 | 0x85 | 0xa0 | 0x1680 | 0x2000..=0x200a | 0x2028..=0x2029 | 0x202f | 0x205f | 0x3000)
+}
+
+/// What no name may hold: controls, direction marks, zero-width and filler
+/// characters, tags and the like.
+fn not_in_names(c: u32) -> bool {
+    matches!(
+        c,
+        0x00..=0x1f
+            | 0x7f..=0x9f
+            | 0xad
+            | 0x61c
+            | 0x180e
+            | 0x200b..=0x200f
+            | 0x202a..=0x202e
+            | 0x2060..=0x2069
+            | 0xfeff
+            | 0x2028..=0x2029
+            | 0x115f..=0x1160
+            | 0x2800
+            | 0x3164
+            | 0xffa0
+            | 0xe0000..=0xe0fff
+            | 0xfff9..=0xfffb
+    )
+}
+
+/// Why a server that allows `max` characters refuses this name, or `None`
+/// where it takes it.
+pub fn name_problem(name: &str, max: usize) -> Option<NameProblem> {
+    let chars: Vec<u32> = name.chars().map(u32::from).collect();
+    let from = chars.iter().take_while(|c| name_space(**c)).count();
+    let to = chars.len() - chars.iter().rev().take_while(|c| name_space(**c)).count();
+    if to <= from {
+        return Some(NameProblem::Empty);
+    }
+    if to - from > max {
+        return Some(NameProblem::Long);
+    }
+    chars[from..to]
+        .iter()
+        .any(|c| not_in_names(*c))
+        .then_some(NameProblem::Invisible)
+}
+
 /// The sound in `data` as mono samples at 48 kHz, or why not.
 pub fn decode(data: &[u8]) -> Result<Vec<f32>, String> {
     if data.len() > MAX_BYTES {
@@ -315,5 +393,37 @@ mod tests {
         assert!(decode(&file).is_ok_and(|s| s.is_empty()));
         let took = started.elapsed();
         assert!(took < std::time::Duration::from_secs(2), "{took:?}");
+    }
+
+    #[test]
+    fn a_name_is_made_clean_and_held_to_what_a_server_takes() {
+        assert_eq!(clean_name("  a\tb \u{0}  c\n"), "a b c");
+        assert_eq!(clean_name(" \u{7} "), "");
+        assert_eq!(name_problem("klack", 32), None);
+        assert_eq!(name_problem("", 32), Some(NameProblem::Empty));
+        assert_eq!(
+            name_problem(" \u{a0}\u{3000}", 32),
+            Some(NameProblem::Empty)
+        );
+        assert_eq!(name_problem(&"x".repeat(33), 32), Some(NameProblem::Long));
+        assert_eq!(name_problem(&"x".repeat(32), 32), None);
+        // An emoji is one character, as the server counts.
+        assert_eq!(name_problem(&"🎺".repeat(32), 32), None);
+        for hidden in [
+            "a\u{200b}b",
+            "a\u{202e}b",
+            "a\u{3164}b",
+            "a\u{feff}",
+            "a\u{e0041}",
+        ] {
+            assert_eq!(
+                name_problem(hidden, 32),
+                Some(NameProblem::Invisible),
+                "{hidden:?}"
+            );
+        }
+        // White space inside is allowed; a joiner is not (it is in the web's table).
+        assert_eq!(name_problem("a  b", 32), None);
+        assert_eq!(name_problem("a\u{200d}c", 32), Some(NameProblem::Invisible));
     }
 }

@@ -481,9 +481,9 @@ async fn the_window_with_something_in_it() {
     click(291, 849);
     tokio::time::sleep(Duration::from_millis(800)).await;
     screenshot("look-17-board");
-    click(339, 371);
+    click(339, 391);
     tokio::time::sleep(Duration::from_millis(300)).await;
-    click(220, 642);
+    click(220, 647);
     tokio::time::sleep(Duration::from_millis(500)).await;
     screenshot("look-17b-pad");
     xdotool(&["key", "End"]);

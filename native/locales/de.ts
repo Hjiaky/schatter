@@ -46,5 +46,7 @@ export default {
   'native.game.noteMine': 'Deine Einladung.',
   'native.game.noteHere': 'Du sitzt an diesem Tisch.',
   'native.game.noGame': 'In diesem Kanal gibt es kein Spiel zum Mitspielen.',
+  'native.settings.blinkHint':
+    'Nur solange dieses Fenster im Hintergrund ist; es hört auf, wenn du zurückkehrst. Der Titel des Fensters blinkt, was auch eine Taskleiste zeigt.',
   'native.audit.serverWord': 'nicht signiert: nur der Server sagt das',
 };

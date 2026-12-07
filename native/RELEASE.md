@@ -86,7 +86,12 @@ tried", and that list is what stands between this and 0.1.0.
   and one sound and notification every two seconds).
 - **Notifications.** On the desktop, per server and channel as on the web
   (all, mentions, nothing), with or without the text. A click opens the
-  channel. The window's title counts mentions.
+  channel. The window's title counts mentions. While the window is in the
+  background its title blinks (`● New activity`) for what the settings
+  list under "Blink the taskbar icon": someone joining one's voice channel,
+  a direct message (not one that is set to notify about nothing), a poke,
+  someone sharing a screen or leaving. The first three are on, as on the
+  web, and it stops when the window is in front again.
 - **Moderation and administration.** Invites (made, listed, revoked),
   roles (making someone a member in good standing, or a guest again,
   among them), time-outs, kicks and bans with reasons, the audit log in
@@ -101,8 +106,13 @@ tried", and that list is what stands between this and 0.1.0.
   device that is unplugged in a call is made up for by the system's
   default one, said once, and gone back to when it is there again. Push
   to talk on a key of one's choice, while the window is
-  in front, as in the web client. Tones for joining,
-  leaving, muting. A test of the microphone in the settings: its level,
+  in front, as in the web client. The web client's eight tones, with its
+  pitches, lengths and levels: someone joining, leaving or starting to
+  share, a poke (twice), and one's own microphone and headphones going off
+  (falling) and on (rising), each answering the key or button that did it.
+  The tones overlap as they do on the web, and are heard also when
+  deafened (the one that says so would not be otherwise); the sounds on
+  and the volume of the tones are the settings' as on the web. A test of the microphone in the settings: its level,
   whether the gate lets it through, and hearing oneself. A call that the
   server closes says why.
 - **Echo cancellation**, as a browser does it: WebRTC's AEC3 (the `aec3`
@@ -118,7 +128,18 @@ tried", and that list is what stands between this and 0.1.0.
   are kept.
 - **The soundboard.** The server's sounds and one's own (kept on this
   device), played into the call and here. Sounds are added, renamed,
-  coloured, given a role that may play them, and taken away.
+  coloured, given a role that may play them, and taken away. As on the
+  web: a sound plays with a line around its pad until it ends, the same
+  pad again stops it and another replaces it (a sound that was still
+  loading when another was pressed does not come in late); nothing plays,
+  and the board says why, while one is not in the call or is silenced (muted
+  by a moderator, or listening only), and a sound that plays when one is
+  silenced ends. The volume is a slider from 0 to 100 %. One's own sounds
+  are as many as the role keeps (the add button goes when they are all
+  used, the ones past that are dimmed and say why). A file that is no sound
+  and one that is too large are told apart, and a name for a server's sound
+  is cleaned and held to what the server takes (empty, longest, hidden
+  characters) before it is sent, in the web client's words.
 - **Screen sharing.** The whole screen, a monitor or a window, with or
   without the pointer, at the resolution, rate and bit rate of the web
   client's settings ("text and code" or "games and video"); which of them,
@@ -163,7 +184,9 @@ tried", and that list is what stands between this and 0.1.0.
   switched tables on (from the same button, or the server's settings):
   invite the channel on screen (Ctrl+Shift+O), and whoever has this program
   joins from the invitation (the button under it, the Games button, or
-  Ctrl+Shift+G). Only shots travel; both programs
+  Ctrl+Shift+G). Sitting at a table before the others have come, the
+  Games button is in the accent and its menu says "At your table: 1 of 2
+  are here" with a way to leave; the invitation says one is at the table. Only shots travel; both programs
   compute the same table and compare its hash after every shot. The game
   is a WebAssembly module run in a box that cannot reach files, the
   network or the identity; the program signs what it sends. Where tables
@@ -238,6 +261,14 @@ And where they differ otherwise:
   it is on hands out a newer release of it (servers list the native
   client's packages beside the desktop app's), and the link opens in the
   browser.
+- The taskbar icon does not blink: Rune gives a program no way to ask the
+  desktop for it, so the window's title blinks instead (it is the tab's
+  way on the web, and a taskbar shows the title).
+- A sound of the soundboard that plays keeps the volume it began with; the
+  slider's new value is taken by the next one (the web client changes it
+  at once).
+- Deafened, a game's sounds are silent (the web client plays them all the
+  same).
 - Games: pool and Schrottdrift; a
   lost connection or a missed message ends the game (nothing catches up
   yet); someone who joins after the players watches only from what
