@@ -285,6 +285,22 @@ pub enum Played {
     Failed(String),
 }
 
+/// Why a file chosen to be sent is refused before it is tried, in words:
+/// it is empty, or larger than the server takes (the web client's two
+/// sentences).
+fn file_refusal(path: &std::path::Path, name: &str, most: u64) -> Option<String> {
+    let meta = std::fs::metadata(path).ok()?;
+    if meta.is_file() && meta.len() == 0 {
+        return Some(tp("chat.file.empty", &[("name", &cut(name, 80))]));
+    }
+    (meta.len() > most).then(|| {
+        tp(
+            "chat.file.tooLarge",
+            &[("name", &cut(name, 80)), ("size", &size(most))],
+        )
+    })
+}
+
 impl Client {
     /// Opens or closes the panel that lies over a narrow window.
     pub(super) fn set_drawer(&mut self, drawer: Drawer) {
@@ -2065,18 +2081,9 @@ impl Client {
             );
             // Refused here, with a sentence and no chip, as the web client
             // does: an empty file, and one the server would not take.
-            if let Ok(meta) = std::fs::metadata(&path) {
-                if meta.is_file() && meta.len() == 0 {
-                    self.say_notice(tp("chat.file.empty", &[("name", &cut(&name, 80))]));
-                    continue;
-                }
-                if meta.len() > most {
-                    self.say_notice(tp(
-                        "chat.file.tooLarge",
-                        &[("name", &cut(&name, 80)), ("size", &size(most))],
-                    ));
-                    continue;
-                }
+            if let Some(why) = file_refusal(&path, &name, most) {
+                self.say_notice(why);
+                continue;
             }
             let local = self.next_local;
             self.next_local += 1;
@@ -2111,19 +2118,29 @@ impl Client {
     ) {
         // As many as wait in a composer, at most, at a time.
         const MOST: usize = 50;
+        let upload = self
+            .server(&server)
+            .and_then(|s| s.state.as_ref())
+            .map_or(u64::MAX, |st| st.server.limits.upload);
         for path in paths {
             if self.attachments.iter().filter(|a| a.dir.is_some()).count() >= MOST {
                 self.say_notice(tn("chat.filesMost", MOST as i64, &[]));
                 break;
             }
-            let local = self.next_local;
-            self.next_local += 1;
             let name = crate::fetch::safe_name(
                 &path
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default(),
             );
+            // An empty file, and one the server would not take, are said so
+            // here as in the composer, not tried and failed.
+            if let Some(why) = file_refusal(&path, &name, upload) {
+                self.say_notice(why);
+                continue;
+            }
+            let local = self.next_local;
+            self.next_local += 1;
             self.attachments.push(Attachment {
                 local,
                 server: server.clone(),
@@ -3530,26 +3547,47 @@ impl Client {
 
 fn eph_message(e: Rc<EphRow>, th: &Theme) -> El {
     let id = e.m.id.clone();
-    let gutter = row().w(36.0).justify_center().pt(2.0).child(parts::avatar(
-        Face {
-            user: &e.m.author,
-            name: &e.m.name,
-            picture: e.m.face.clone(),
-            size: 36.0,
-            online: true,
-            speaking: false,
-        },
-        th,
-    ));
+    // The person's card on a press of face or name, their menu on a right
+    // click, as under a message.
+    let (by_card, by_menu) = (e.m.author.clone(), e.m.author.clone());
+    let gutter = row().w(36.0).justify_center().pt(2.0).child(
+        el().key(format!("chat-eph-face-{id}"))
+            .cursor(Cursor::Pointer)
+            .child(parts::avatar(
+                Face {
+                    user: &e.m.author,
+                    name: &e.m.name,
+                    picture: e.m.face.clone(),
+                    size: 36.0,
+                    online: true,
+                    speaking: false,
+                },
+                th,
+            ))
+            .on_background_press_tx({
+                let author = by_card.clone();
+                move |s: &mut Client, tx| s.card_from_chat(&author, tx)
+            })
+            .on_secondary_press({
+                let author = by_menu.clone();
+                move |s: &mut Client, p, _tx| s.menu_from_chat(&author, (p.x, p.y))
+            }),
+    );
     let mut head = row()
         .center_y()
         .gap(S2)
         .min_h(28.0)
         .child(
             text(e.m.name.clone())
+                .key(format!("chat-eph-author-{id}"))
                 .font(weight(TEXT_M, MEDIUM))
                 .color(th.text)
-                .nowrap(),
+                .nowrap()
+                .cursor(Cursor::Pointer)
+                .on_background_press_tx(move |s: &mut Client, tx| s.card_from_chat(&by_card, tx))
+                .on_secondary_press(move |s: &mut Client, p, _tx| {
+                    s.menu_from_chat(&by_menu, (p.x, p.y))
+                }),
         )
         .children(e.m.tag.clone().map(|tag| name_tag(tag, th)))
         .child(
@@ -4263,6 +4301,23 @@ mod tests {
     use std::collections::HashSet;
 
     use super::*;
+
+    #[test]
+    fn a_file_that_is_empty_or_too_large_is_refused_before_it_is_tried() {
+        let dir = std::env::temp_dir().join(format!("schatter-refuse-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (empty, some) = (dir.join("empty.txt"), dir.join("some.txt"));
+        std::fs::write(&empty, b"").unwrap();
+        std::fs::write(&some, b"twelve bytes").unwrap();
+        assert!(file_refusal(&empty, "empty.txt", 100).is_some());
+        assert!(file_refusal(&some, "some.txt", 100).is_none());
+        assert!(file_refusal(&some, "some.txt", 5).is_some());
+        // A folder is no empty file; one that is not there is left to the upload.
+        assert!(file_refusal(&dir, "dir", 1_000_000).is_none());
+        assert!(file_refusal(&dir.join("gone"), "gone", 5).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn who_reacted_is_named_up_to_a_dozen_and_counted_beyond() {

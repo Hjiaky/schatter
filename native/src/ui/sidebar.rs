@@ -529,6 +529,10 @@ impl Client {
             let watching = self.watching.contains(&user);
             let mut row = row()
                 .key(format!("occupant-{user}"))
+                // Tab gets to the person, Return opens their card, as with
+                // the web client's `<button>`.
+                .reachable()
+                .label(name.clone())
                 .center_y()
                 .gap(S2)
                 .h(H_ICON)

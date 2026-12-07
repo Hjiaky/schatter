@@ -131,6 +131,8 @@ pub struct InviteDialog {
     /// A link was asked for with these options, and is on its way.
     pub asked: bool,
     pub copied: bool,
+    /// Why the server refused the link that was asked for, as it said it.
+    pub error: Option<String>,
     /// The dropdown that is open, if one is.
     pub open: Option<&'static str>,
 }
@@ -428,6 +430,29 @@ fn join_folder(folder: &str, name: &str) -> String {
     }
 }
 
+/// `%XX` read as the bytes it stands for, as the web client's
+/// `decodeURIComponent` does for the code of a link. What is not a
+/// well-formed escape, or does not make UTF-8, is taken as written.
+fn percent_decoded(text: &str) -> String {
+    let b = text.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = |c: u8| (c as char).to_digit(16);
+        if b[i] == b'%'
+            && i + 2 < b.len()
+            && let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2]))
+        {
+            out.push((h * 16 + l) as u8);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).unwrap_or_else(|_| text.to_owned())
+}
+
 /// What is typed where a server is added, as the web client reads it
 /// (`parseServerAddress`): a bare host, an address, or a link that carries
 /// an invite or a claim after `#`. The server's key, the invite, the claim.
@@ -456,12 +481,10 @@ pub(super) fn parse_address(input: &str) -> Option<(Key, Option<String>, Option<
     let key = crate::store::canonical(&address).ok()?;
     let (mut invite, mut claim) = (None, None);
     let hash = hash.strip_prefix('/').unwrap_or(hash);
-    // shortcut: a code is taken as written, not percent-decoded as the
-    // web does; decode here if codes ever hold more than letters and digits.
     for part in hash.split('&').take(8) {
         match part.split_once('=') {
-            Some(("invite", v)) if !v.is_empty() => invite = Some(v.to_owned()),
-            Some(("claim", v)) if !v.is_empty() => claim = Some(v.to_owned()),
+            Some(("invite", v)) if !v.is_empty() => invite = Some(percent_decoded(v)),
+            Some(("claim", v)) if !v.is_empty() => claim = Some(percent_decoded(v)),
             _ => {}
         }
     }
@@ -616,6 +639,7 @@ impl Client {
             uses: None,
             asked: false,
             copied: false,
+            error: None,
             open: None,
         };
         // Nothing is made by opening it: a link is one more way in, and
@@ -647,6 +671,7 @@ impl Client {
             d.code = code;
             d.asked = false;
             d.copied = false;
+            d.error = None;
         }
     }
 
@@ -657,6 +682,7 @@ impl Client {
         d.code = None;
         d.asked = true;
         d.copied = false;
+        d.error = None;
         let (server, expires, uses) = (d.server.clone(), d.expires, d.uses);
         if let Some(s) = self.server_mut(&server) {
             let life = expires.unwrap_or(0);
@@ -1873,6 +1899,11 @@ impl Client {
                             .min_w(0.0),
                     ),
             )
+            .children(
+                d.error
+                    .as_ref()
+                    .map(|e| parts::error_text(cut(e, 200), th).key("dlg-invite-error")),
+            )
             .children(list)
     }
 
@@ -2826,6 +2857,9 @@ impl Client {
                 }
                 let (k, c, p) = (key.clone(), d.channel.clone(), perm.to_owned());
                 let (k2, c2, p2) = (k.clone(), c.clone(), p.clone());
+                // "Only these" with nobody chosen would shut everyone out:
+                // it waits for someone, as the web client's button does.
+                let nobody = d.editing.as_ref().is_none_or(|(_, c)| c.is_empty());
                 entry = entry.child(picker).child(
                     row()
                         .gap(S2)
@@ -2860,12 +2894,19 @@ impl Client {
                             }),
                         )
                         .child(
-                            parts::small_btn(
-                                "dlg-acl-only",
-                                t("dialogs.acl.onlyThese"),
-                                Kind::Primary,
-                                th,
-                            )
+                            {
+                                let only = parts::small_btn(
+                                    "dlg-acl-only",
+                                    t("dialogs.acl.onlyThese"),
+                                    Kind::Primary,
+                                    th,
+                                );
+                                if nobody {
+                                    only.disabled(true).opacity(0.5).cursor(Cursor::Default)
+                                } else {
+                                    only
+                                }
+                            }
                             .on_press(move |s: &mut Client| {
                                 let chosen = match &s.dialog {
                                     Some(Dialog::ChannelSettings(d)) => d
@@ -2875,6 +2916,9 @@ impl Client {
                                         .unwrap_or_default(),
                                     _ => return,
                                 };
+                                if chosen.is_empty() {
+                                    return;
+                                }
                                 s.act(
                                     &k2,
                                     Action::AclSet {
@@ -4727,6 +4771,19 @@ mod tests {
             parse_address("http://127.0.0.1:4000#claim=tok"),
             Some(("http://127.0.0.1:4000".into(), None, Some("tok".into())))
         );
+        // A code is percent-decoded as the web client decodes it; a broken
+        // escape is left as written.
+        assert_eq!(
+            parse_address("chat.example.org#invite=a%2Fb%20c&claim=100%"),
+            Some((
+                "https://chat.example.org".into(),
+                Some("a/b c".into()),
+                Some("100%".into())
+            ))
+        );
+        assert_eq!(percent_decoded("%zz%4"), "%zz%4");
+        assert_eq!(percent_decoded("%C3%A9"), "é");
+        assert_eq!(percent_decoded("%FF"), "%FF");
         // No code where none is given, and no address where none is.
         assert_eq!(
             parse_address("chat.example.org#invite="),

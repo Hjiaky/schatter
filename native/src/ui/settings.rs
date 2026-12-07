@@ -47,7 +47,9 @@ pub struct SettingsDialog {
 impl SettingsDialog {
     pub fn new(client: &Client) -> Self {
         Self {
-            tab: Tab::Profile,
+            // The page left last, as the web client opens it again (for as
+            // long as the program runs); the first time, Profile.
+            tab: client.last_settings_tab,
             name: TextEdit::new(client.my_name.clone()),
             capturing: false,
             capturing_global: None,
@@ -386,6 +388,7 @@ impl Client {
                     .justify_start()
                     .on_press(move |this: &mut Client| {
                         this.trace(|| format!("settings tab {key}"));
+                        this.last_settings_tab = tab;
                         if let Some(d) = settings(this) {
                             d.tab = tab;
                             d.unusable = None;
@@ -571,7 +574,14 @@ impl Client {
                                         )
                                         .color(th.text_3),
                                     )
-                                    .child(text(short).font(TEXT_S.mono()).color(th.text_2)),
+                                    .child(
+                                        text(short)
+                                            .key("set-id-short")
+                                            .font(TEXT_S.mono())
+                                            .color(th.text_2)
+                                            // The whole key, where the short one stands.
+                                            .help(copy.clone()),
+                                    ),
                             )
                             .child(
                                 parts::btn("set-id-copy", t("common.copy"), Kind::Quiet, th)
@@ -1015,6 +1025,7 @@ impl Client {
                 th,
             ));
         }
+        tones = tones.child(parts::hint(t("settings.tones.hint"), th));
         // What only this program has comes after what the web client shows.
         col()
             .gap(S5)

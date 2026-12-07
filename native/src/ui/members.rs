@@ -217,7 +217,7 @@ impl Client {
                     .iter()
                     .take(4)
                     .filter_map(|g| groups.iter().find(|x| x.id == *g))
-                    .map(|g| g.color.as_deref().and_then(chosen))
+                    .map(|g| (g.color.as_deref().and_then(chosen), cut(&g.name, 32)))
                     .collect();
                 let (k, u) = (key.clone(), m.id.clone());
                 let name = cut(&m.name, 32);
@@ -278,7 +278,12 @@ impl Client {
                             .contains(&m.id)
                             .then(|| super::chat::name_tag(super::chat::short_id(&m.id), th)),
                     )
-                    .children(swatches.into_iter().map(|c| parts::swatch(c, true, th)))
+                    .children(
+                        swatches
+                            .into_iter()
+                            // The group's name where its colour is.
+                            .map(|(c, group)| parts::swatch(c, true, th).help(group)),
+                    )
                     .children(label.map(|l| small(l, th.text_3).nowrap()))
                     // The press that closes the card decides here too: on
                     // release it would find it closed and open it again.

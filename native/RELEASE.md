@@ -77,9 +77,7 @@
   server (kicked in a call; a server that is not there, with the waits cut
   by `SCHATTER_RETRY_SCALE`; invites; an unreadable identity). The window's
   buttons ("Try now", "Remove from list", Dismiss) were not pressed by a
-  test. Differs still: the web client tries the servers it gave up on
-  again when the browser says it is back online; this program has no such
-  word from the system and waits for "Try again".
+  test.
 - **The chat, as the web client has it, in the details.**
   - Two people of one name are told apart: the start of the key
     (`abcd·efgh`) stands beside the name in the messages, in an ephemeral
@@ -482,33 +480,48 @@ tried", and that list is what stands between this and 0.1.0.
 `INVENTORY.md` goes through the Electron client, every component of
 `client/src` and every function of `desktop/*.js`, and says for each
 thing whether this program does it, with the place in both. It was
-written before the work on markup and emoji, tones and the soundboard,
-the settings and keys, packages, guests and the audit log, and Windows'
-capture was merged; where it says otherwise than this list, this list
-is the newer. What is missing, what a person would miss most first:
+made true again for the tree after the merges of the day: 1141 lines,
+1027 of them present, 44 partial, 8 absent, 30 in work and 32 that only
+a browser needs. This list is its "What is missing" and "In work",
+shortened; where the two differ, the inventory has the detail. What is
+missing, what a person would miss most first:
 
 Whole parts:
 
-1. **Film in the messages.** A film attached to a message is a file to
-   download: the one video decoder here is H.264 from a call, and a
-   film's container (MP4, WebM, and VP8/VP9 in it) has no reader. A
+1. **Film in the messages** (in work). A film attached to a message is a
+   file to download: the one video decoder here is H.264 from a call, and
+   a film's container (MP4, WebM, and VP8/VP9 in it) has no reader. A
    **sound** plays, up to 16 MiB and 180 seconds (fetched whole, checked
    against the signed hash, one at a time; no seeking, no volume of its
    own, and one longer or larger is a file to download).
 2. **Windows itself**: the program, its capture (Windows.Graphics.Capture,
-   DXGI, GDI), the screen's sound, toasts, the tray, the keys and the
-   taskbar's flash are built and compile-checked for Windows, and the
-   installer was tried under Wine; none of it has run on Windows, nor has
-   updating itself there.
+   DXGI, GDI), the screen's sound, toasts, the tray, the keys, the
+   taskbar's flash and the updater are built and compile-checked for
+   Windows, and the installer was tried under Wine; none of it has run on
+   Windows.
+3. **A picture behind one's own card** cannot be chosen, changed or
+   removed here (others' cards are drawn with theirs).
+4. **Screens for someone who cannot show H.264.** Only H.264 is sent; the
+   sharer is told, and there is no second encoder (VP8) to send it again.
 
 Smaller, in the parts that are there:
 
-3. **Screens.** Only H.264 is sent: someone who cannot show it sees
-   nothing (the sharer is told).
-4. **A channel is held 2000 messages at a time**: scrolling back past
+5. **The cost of watching a screen** is not yet cut down (in work).
+6. **People.** A card opens on a press, not on a rest of the pointer, has
+   no arrow to the person, and cannot be had of someone who left; the
+   gate's threshold reaches −30 dB, not −10; a modifier alone cannot be
+   the key to talk.
+7. **The chat.** A term's explanation opens on hover only.
+8. **A channel's permissions** show no "Server default: …", and moving a
+   channel is two actions.
+9. **A channel is held 2000 messages at a time**: scrolling back past
    that lets the newest go and pages them in again on the way down,
    where the web client keeps all it loaded. Both reach the first
    message.
+10. **Small things** (a dialog's accessible name, scrolling in the tall
+    ones, the voice error in the dialog, a refused jump, the focus
+    returned to a picture, a dashed chip for an unchecked reaction and
+    some more) are one line each in the inventory.
 
 ## Where it differs
 

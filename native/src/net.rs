@@ -2244,6 +2244,14 @@ impl Worker {
                     self.tell(Update::Notice(e));
                     return;
                 }
+                // Another key is another person: the picture of the old one
+                // is not put under it (the web client lets it go too).
+                if identity.id() != self.identity.id() {
+                    if let Err(e) = self.store.save_avatar(None) {
+                        self.tell(Update::Notice(e));
+                    }
+                    self.avatar = None;
+                }
                 self.identity = identity;
                 self.forget_voice();
                 self.end_call().await;

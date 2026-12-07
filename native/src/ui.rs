@@ -319,7 +319,9 @@ impl Server {
     }
 
     pub fn has(&self, feature: &str) -> bool {
-        self.state.as_ref().is_some_and(|s| s.server.has(feature))
+        self.state
+            .as_ref()
+            .is_some_and(|s| has_feature(&s.server, feature))
     }
 
     /// Takes a poke that came, and gives its line if it is to be shown:
@@ -584,6 +586,15 @@ fn settle_new_channel(store: &Store, state: &mut State, id: &str) {
             &crate::readmarks::positions(&state.channels),
         );
     }
+}
+
+/// Whether the server offers a capability beyond protocol v1. Replies,
+/// mentions and files travel in a message's signed `meta`, which is what
+/// `msg2` stands for: a server that lists one of them without it could not
+/// take what they send, so there they are not offered (as the web client's
+/// `has` does).
+pub fn has_feature(server: &schatter_core::wire::ServerInfo, feature: &str) -> bool {
+    server.has(feature) && (server.has("msg2") || !matches!(feature, "reply" | "mention" | "files"))
 }
 
 /// Whether a channel is written in (`hasChat`): a text channel, and a
@@ -1036,6 +1047,8 @@ pub struct Client {
     /// call or a test takes it; whether a test runs; whether it is heard.
     mic: Option<(f32, bool)>,
     mic_testing: bool,
+    /// The page of the settings left last: where they open again.
+    pub last_settings_tab: settings::Tab,
     monitoring: bool,
     /// Notifications shown, by the number they were given, for when one
     /// is clicked: the newest few.
@@ -1265,6 +1278,7 @@ impl Client {
             next_note: 0,
             mic: None,
             mic_testing: false,
+            last_settings_tab: settings::Tab::Profile,
             monitoring: false,
             desk,
             keep_in_tray,
@@ -1557,6 +1571,11 @@ impl Client {
                 self.trace(|| format!("status {}", status_word(&status)));
                 if let ConnStatus::Failed { why, .. } = &status {
                     self.trace(|| format!("failed {why}"));
+                }
+                // A person's card or menu is of what a server said; when it
+                // drops, they are not kept open over a list that is gone.
+                if !matches!(status, ConnStatus::Online) {
+                    self.close_person_of(&server);
                 }
                 if let Some(s) = self.server_mut(&server) {
                     s.status = status;
@@ -2143,6 +2162,11 @@ impl Client {
                     && !seen
                     && m.author != me
                     && (ping || dm)
+                    // As the web client counts: not what someone blocked wrote,
+                    // and only what its author signed (a count that a forger
+                    // or a blocked person could raise would be theirs to ring).
+                    && m.verified
+                    && !s.blocked.contains(&m.author)
                     && let Some(c) = state.channels.iter_mut().find(|c| c.id == m.channel)
                 {
                     c.mentions = c.mentions.saturating_add(1);
@@ -2535,7 +2559,20 @@ impl Client {
                 if let Some(Dialog::Invite(d)) = &mut self.dialog
                     && d.server == key
                 {
+                    // Said in the dialog, where the link would have been, as
+                    // the server said it.
+                    if d.asked && !message.is_empty() {
+                        d.error = Some(cut(message, 200));
+                    }
                     d.asked = false;
+                }
+                // Too many requests, said of no request in particular: the
+                // page asked for is not waited for the five seconds.
+                if reference.is_none()
+                    && code == "rate_limited"
+                    && let Some(s) = self.server_mut(&key)
+                {
+                    s.paging = None;
                 }
                 // A poke the server refused: said as such.
                 if let Some(r) = reference.as_deref()
@@ -2883,12 +2920,31 @@ impl Client {
         self.trace(|| format!("share hears {:?}", self.prefs.share_programs));
     }
 
+    /// Lets go of the card and the person's menu that belong to a server.
+    fn close_person_of(&mut self, server: &str) {
+        if self.card.as_ref().is_some_and(|c| c.server == server) {
+            self.card = None;
+        }
+        if self
+            .menu
+            .as_ref()
+            .is_some_and(|m| matches!(&m.kind, MenuKind::Member { server: k, .. } if k == server))
+        {
+            self.menu = None;
+        }
+    }
+
     fn remove_server(&mut self, key: &str, tx: &mut Tx) {
         self.send(Cmd::Remove {
             server: key.to_owned(),
         });
         self.servers.retain(|s| s.key != key);
+        self.close_person_of(key);
         self.inbox.forget_server(key);
+        // The version noticed for it is not kept for a server that is gone.
+        if self.prefs.noticed.remove(key).is_some() {
+            self.save_prefs();
+        }
         if self.last_dm.as_ref().is_some_and(|(k, _)| k == key) {
             self.last_dm = None;
         }
@@ -4721,6 +4777,21 @@ fn one_decimal(n: f32) -> String {
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    // The web client's `has`: a server that lists replies, mentions or files
+    // without `msg2` could not take what they send, so there they are not
+    // offered; its other features do not wait for `msg2`.
+    #[test]
+    fn replies_mentions_and_files_need_msg2() {
+        let server = |features: &[&str]| ready_with(features, 0, None).server;
+        for f in ["reply", "mention", "files"] {
+            assert!(!has_feature(&server(&[f]), f), "{f} alone");
+            assert!(has_feature(&server(&[f, "msg2"]), f), "{f} with msg2");
+            assert!(!has_feature(&server(&["msg2"]), f), "{f} not listed");
+        }
+        assert!(has_feature(&server(&["read"]), "read"));
+        assert!(!has_feature(&server(&["read"]), "archive"));
+    }
 
     #[test]
     fn a_message_is_as_long_as_the_server_says_within_reason() {
