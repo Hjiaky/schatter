@@ -964,6 +964,16 @@ bot or a command line: no window, no microphone, no codec.
   4096 messages it passed on verified and checks each entry against it,
   leaving out whoever did not sign; the list for a message it has not
   seen is dropped as unreadable.
+- **Address.** Without HTTPS a server is connected to, and asked for a
+  file, only on this computer or a network of one's own, as the desktop
+  app does it (`privateHost` in `client/src/lib/address.ts`,
+  `private_host` here): anywhere else whoever is on the way could read
+  and change what is said, and the address is refused before a name is
+  looked up. An address typed without a scheme is HTTPS unless it is one
+  of those. A browser brings `2130706433` and `127.1` into the form
+  `127.0.0.1` first; the core does not, and takes a name that ends in a
+  number as one's own only when it is four plain decimal numbers. The
+  native client shows the offer of a newer version by the same rule.
 - **Voice.** The WebRTC connection (str0m, the library the server uses),
   as a state machine without a socket, and a task that runs it on one:
   microphone up, voices and watched screens down, as encoded frames.
@@ -1122,8 +1132,20 @@ everything that makes or plays media.
 Those are the program's around it (see [The native client](#the-native-client)). A core that trusts the server's key in place of its
 certificate needs the login bound to the TLS connection first; until then
 it checks certificates as a browser does (see Known gaps), against the
-usual authorities and whatever roots the caller adds, and speaks TLS 1.3
-only, as every Schatter server does.
+usual authorities, the ones this computer trusts and whatever roots the
+caller adds, and speaks TLS 1.3 only, as every Schatter server does. The
+usual authorities come with the program (`webpki-roots`), so a computer
+with an empty store connects all the same. The computer's own (a
+company's, or one a person installed) are read from the system's store
+with `rustls-native-certs`: once, on a thread of their own, at most 1024
+certificates of at most 16 kB each. The first connections wait up to
+three seconds for that and go on without if it takes longer; a store
+that cannot be read, or an entry that is no certificate, is passed over
+and fails no connection. How much of the store's files is read before
+that count is taken is the library's to say: on Linux it reads the file
+and the directory the system (or `SSL_CERT_FILE` and `SSL_CERT_DIR`)
+names, whole. A root taken out of the store while the program runs is
+trusted until it ends.
 
 ## The native client
 
@@ -1417,6 +1439,42 @@ versions the server does not (`native/README.md`). It runs on Linux
   work in other programs (global-hotkey, on a thread of its own) ask the
   window for things through one channel; only the person and the local
   desktop write to it, never a server.
+- **One program for one place.** Whatever is kept is kept in one
+  directory, and one program runs on it, as the desktop app is one
+  (`requestSingleInstanceLock`): a second start shows the window of the
+  first, restored if it was put away, and ends before it has read or
+  written a file there. This is Rune's `single_instance`, under a name
+  made of the directory (`store::instance_id`: the first 8 bytes of the
+  SHA-256 of its path as the system resolves it), so programs on
+  different directories run side by side. On Linux the first holds a
+  socket in `$XDG_RUNTIME_DIR` (`rune-instance-<name>.sock`, with a lock
+  beside it), which only the user can reach; on Windows a named pipe of
+  the user's session. A second start hands nothing over: `--address`,
+  `--invite` and `--claim` given to it are dropped (Known gaps 31). A program that was killed
+  leaves its socket and lock behind; the next start takes them over.
+- **Closed to the tray.** Where there is a tray and the setting says
+  so, closing the window hides it, as the desktop app hides its own (it
+  was minimised before): a click on the tray's icon shows it or puts it
+  away, the menu's first entry and a second start show it, and the first
+  time in a run a notification says that the program keeps running
+  there. Without a tray (no StatusNotifier host, Windows) closing ends
+  the program, as before.
+- **Asking to be looked at.** While the window is not in front, someone
+  coming into one's call, a direct message and a poke mark it as asking
+  for attention, and someone leaving or sharing a screen if that is
+  switched on: the five switches of the web client's settings, with its
+  rules (`attention.rs`, as `client/src/lib/attention.ts`): never while
+  in front, never for a conversation set to notify about nothing, and
+  the mark goes when the window is in front again. On X11 the mark is
+  `_NET_WM_STATE_DEMANDS_ATTENTION`, asked of the window manager for
+  the windows of this process (16 at most), on one thread that does
+  what was asked last. Under Wayland and on Windows nothing is marked
+  (Known gaps 31).
+- **Zoom.** Ctrl with `+` (or `=`), `-` and `0` draw what is in the
+  window larger, smaller or as it is, in the desktop app's steps: half a
+  level, a level being a fifth more, from -3 to 4. It is Rune's zoom of
+  the view (`Cx::zoom`), kept in `settings.json` and held to those ends
+  whatever the file says.
 - **The screen is the person's.** Slots for a screen share that the server
   offers without having been asked are handed back, and nothing is
   captured. One share runs at a time, and one the server ends is started
@@ -1561,7 +1619,10 @@ It holds to the rules of the core, with these ends of its own:
   why); `schatter-audio-names` now and then for the list of devices,
   one at a time (and `schatter-audio-tone` in place of the card under
   `SCHATTER_AUDIO=tone`, for tests); `notify`, `notify-clicks` and
-  `keys`, and the tray's (ksni); `updates` and `asks`, which hand the
+  `keys`, and the tray's (ksni); `attention`, one at a time and gone
+  once the window is marked; `rune-instance`, Rune's, which hears a
+  second start; `schatter-roots`, the core's, once, for the system's
+  certificates; `updates` and `asks`, which hand the
   window what the connection and the desktop say; `game` while a game is
   open; and tokio's blocking pool, for decoding pictures and sounds,
   opening and closing the sound card, reading, hashing and making the
@@ -2488,6 +2549,31 @@ numbers:
     (`rate.rs`), not on a slow machine. OpenH264 is one thread, and that
     is 1080p at sixty a second on a fast processor and no more.
     What a watched screen receives is not shown, only what a share sends.
+
+    Where the native client stands in for the desktop app's shell: a
+    second start shows the first window and hands it nothing, so
+    `--address`, `--invite` and `--claim` given to a second start are
+    dropped without a word (Rune hands over links only, and an address
+    is taken for none on purpose). A program that is killed leaves its
+    socket and its lock in the runtime directory, two small files for
+    each data directory ever used, which the tests add to. That one
+    program runs for one place was tried on Linux under X11 only; on
+    Windows and under Wayland it is Rune's word. The system's
+    certificates are read once: one added to the store, or taken out of
+    it, counts from the next start. How much of the store's files is
+    read before the count of 1024 is taken is the library's to say, and
+    reading them on Windows and macOS was built and tried by nobody.
+    The window asks to be looked at on X11 only: Rune marks a window
+    urgent under Wayland only from inside (`request_user_attention`,
+    which it does not hand to the program), and nothing calls
+    `FlashWindowEx` on Windows, so the five switches in the settings do
+    nothing there. That an event reaches the mark is tested in parts
+    (the rules, and the mark on a window of the test's own), not from a
+    poke to a blinking entry.
+    Closing to the tray was tried under X11 with openbox and a stand-in
+    for what shows trays; whether a window hidden under Wayland comes
+    back as it went was not, and on Windows there is no tray at all, so
+    closing the window still ends the program there.
 
 ## Encryption
 

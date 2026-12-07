@@ -11,6 +11,7 @@
 // A window and no console on Windows; a debug build keeps the console.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod attention;
 mod desktop;
 mod effects;
 mod fetch;
@@ -135,10 +136,28 @@ fn main() {
             std::process::exit(2);
         }
     };
-    let prepared = store::Store::open().and_then(|store| {
-        let identity = store.identity(args.name.as_deref().unwrap_or(""))?;
-        Ok((Arc::new(store), identity))
-    });
+    let store = match store::Store::open() {
+        Ok(store) => store,
+        Err(why) => {
+            eprintln!("{why}");
+            std::process::exit(1);
+        }
+    };
+    // One program for what is kept in one place, as the desktop app is
+    // one: a second start shows the window of the first and ends, before
+    // it has read or written a file there. No argument is a link to hand
+    // over (the scheme named is nobody's), so `--address http://…` is not
+    // taken for one, and every later start only shows the window.
+    rune::url_schemes(["schatter"]);
+    if !rune::single_instance(&store::instance_id(store.dir())) {
+        if args.trace {
+            println!("TRACE second");
+        }
+        return;
+    }
+    let prepared = store
+        .identity(args.name.as_deref().unwrap_or(""))
+        .map(|identity| (Arc::new(store), identity));
     let (store, identity) = match prepared {
         Ok(prepared) => prepared,
         Err(why) => {
@@ -211,6 +230,8 @@ fn main() {
         .args(Vec::new())
         .on_focus(|s: &mut ui::Client, active, tx| s.fronted(active, tx))
         .on_close_request(|s: &mut ui::Client, tx| s.close_asked(tx))
+        // Started once more: Rune shows the window and brings it forward.
+        .on_reopen(|s: &mut ui::Client, _, _| s.reopened())
         .on_ready(|_| {
             #[cfg(target_os = "linux")]
             icon::set();

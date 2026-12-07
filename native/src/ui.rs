@@ -722,6 +722,11 @@ pub struct Client {
     desk: crate::desktop::Desk,
     /// Whether closing the window keeps the program in the tray.
     keep_in_tray: Arc<std::sync::atomic::AtomicBool>,
+    /// Whether the window asks to be looked at just now.
+    asking: std::cell::Cell<bool>,
+    /// Whether it was said in this run that closing keeps the program in
+    /// the tray.
+    told_tray: bool,
     /// The mentions the window's title counts.
     title_count: u32,
     /// Whether the soundboard is open, and in edit mode.
@@ -915,6 +920,8 @@ impl Client {
             monitoring: false,
             desk,
             keep_in_tray,
+            asking: std::cell::Cell::new(false),
+            told_tray: false,
             board_edit: false,
             board_pad: None,
             welcome: TextEdit::new(start.name.clone()),
@@ -1002,6 +1009,15 @@ impl Client {
         use crate::desktop::Ask;
         match ask {
             Ask::Show => self.app.open(),
+            Ask::Toggle => {
+                let shown = self.app.is_visible();
+                if shown {
+                    self.app.hide();
+                } else {
+                    self.app.open();
+                }
+                self.trace(|| format!("tray {}", if shown { "hides" } else { "shows" }));
+            }
             Ask::Open(tag) => {
                 self.app.open();
                 if let Some((_, server, channel)) =
@@ -1524,6 +1540,9 @@ impl Client {
             }
         }
         let mut notify: Option<(String, String, String)> = None;
+        // A direct message that came, and whether its conversation is set
+        // to notify about nothing.
+        let mut dm_came: Option<bool> = None;
         // A poke that came (who, their line), and what to say of one sent.
         let mut poked: Option<(String, String)> = None;
         let mut said: Option<String> = None;
@@ -1570,6 +1589,9 @@ impl Client {
                 }
                 if m.author != me && !s.blocked.contains(&m.author) {
                     let level = s.level(&m.channel);
+                    if dm {
+                        dm_came = Some(level == "none");
+                    }
                     let wanted = match level.as_str() {
                         "all" => true,
                         "mentions" => ping || dm,
@@ -1693,7 +1715,11 @@ impl Client {
                     *s.eph_unseen.entry(e.channel.clone()).or_default() += 1;
                 }
                 let dm = state.dms.iter().any(|d| d.channel == e.channel);
-                let wanted = match s.level(&e.channel).as_str() {
+                let level = s.level(&e.channel);
+                if dm && e.author != me {
+                    dm_came = Some(level == "none");
+                }
+                let wanted = match level.as_str() {
                     "all" => true,
                     "mentions" => dm,
                     _ => false,
@@ -1930,6 +1956,9 @@ impl Client {
                 }
             }
         }
+        if let Some(muted) = dm_came {
+            self.attend(crate::attention::Trigger::Dm, muted);
+        }
         if let Some((title, body, channel)) = notify
             && self.prefs.notifications
         {
@@ -2011,7 +2040,28 @@ impl Client {
         self.drop_gone_watches();
     }
 
+    /// The window asks to be looked at, if this event is one chosen for
+    /// it and the window is not in front; until it is in front again.
+    fn attend(&self, trigger: crate::attention::Trigger, muted: bool) {
+        if crate::attention::should_blink(trigger, &self.prefs.attention, self.window_active, muted)
+        {
+            self.asking.set(true);
+            crate::attention::flash(true);
+            self.trace(|| format!("attention {}", trigger.name()));
+        }
+    }
+
     fn cue(&self, cue: Cue) {
+        use crate::attention::Trigger;
+        self.attend(
+            match cue {
+                Cue::Join => Trigger::Join,
+                Cue::Leave => Trigger::Leave,
+                Cue::Stream => Trigger::Stream,
+                Cue::Poke => Trigger::Poke,
+            },
+            false,
+        );
         if self.prefs.sounds {
             let tone = match cue {
                 Cue::Join => crate::net::Tone::Join,
@@ -2604,6 +2654,7 @@ pub fn view(s: &Client, cx: &mut Cx<Client>) -> El {
     s.follow_system(cx.system_dark(), clear, through, blur_ok);
     s.system_calm.set(cx.system_reduced_motion());
     cx.focus_ring(2.0, 2.0, s.th.accent);
+    cx.zoom(crate::store::zoom_factor(s.prefs.zoom));
     let th = &s.th;
     let root = material::root(row().key("schatter").w_full().h_full(), th)
         .children(material::ground(th, 1.0))
@@ -2792,6 +2843,10 @@ impl Client {
     pub fn fronted(&mut self, active: bool, _tx: &mut Tx) {
         self.window_active = active;
         if active {
+            if self.asking.replace(false) {
+                crate::attention::flash(false);
+                self.trace(|| "attention off".into());
+            }
             self.mark_read();
         } else {
             // A key held for talking is not seen going up from elsewhere.
@@ -2799,11 +2854,36 @@ impl Client {
         }
     }
 
+    /// What is in the window is drawn half a level larger or smaller, or
+    /// (`by` 0) as it is; kept for the next start.
+    fn zoom_by(&mut self, by: i8) {
+        let zoom = crate::store::zoom_step(self.prefs.zoom, by);
+        if zoom != self.prefs.zoom {
+            self.prefs.zoom = zoom;
+            self.save_prefs();
+        }
+        self.trace(|| format!("zoom {zoom}"));
+    }
+
+    /// The program was started once more, and this one is shown in its
+    /// place. What shows the window is Rune's to do: false.
+    pub fn reopened(&mut self) -> bool {
+        self.trace(|| "reopened".into());
+        false
+    }
+
     /// The window is asked to close: to the tray, where there is one and
-    /// the setting says so.
-    pub fn close_asked(&mut self, tx: &mut Tx) -> CloseResponse {
+    /// the setting says so. It is hidden, as the desktop app hides its
+    /// own, and the first time in a run it is said where the program went.
+    pub fn close_asked(&mut self, _tx: &mut Tx) -> CloseResponse {
         if self.keep_in_tray.load(std::sync::atomic::Ordering::Relaxed) {
-            tx.minimize();
+            self.app.hide();
+            if !self.told_tray {
+                self.told_tray = true;
+                // Its number is no message's: a click on it shows the window.
+                crate::desktop::notify("Schatter", &t("core.desktop.tray"), u32::MAX);
+            }
+            self.trace(|| "closed to the tray".into());
             CloseResponse::Defer
         } else {
             CloseResponse::Close
@@ -2892,6 +2972,11 @@ impl Client {
                 ('g', true) => self.join_newest_game(),
                 ('k', true) => self.toggle_game_sound(),
                 ('q', false) => tx.quit(),
+                // As the desktop app zooms; `+` is typed with Shift on
+                // some keyboards and without on others.
+                ('+' | '=', _) => self.zoom_by(1),
+                ('-', false) => self.zoom_by(-1),
+                ('0', false) => self.zoom_by(0),
                 _ => return false,
             },
             _ => return false,

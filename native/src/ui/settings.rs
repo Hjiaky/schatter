@@ -1375,6 +1375,42 @@ impl Client {
             .child(
                 col()
                     .gap(S3)
+                    .child(heading("settings.messages.blink"))
+                    .child(toggle(
+                        "set-blink-join",
+                        t("settings.messages.blinkJoin"),
+                        p.attention.join,
+                        |p| p.attention.join = !p.attention.join,
+                    ))
+                    .child(toggle(
+                        "set-blink-dm",
+                        t("settings.messages.blinkDm"),
+                        p.attention.dm,
+                        |p| p.attention.dm = !p.attention.dm,
+                    ))
+                    .child(toggle(
+                        "set-blink-poke",
+                        t("settings.messages.blinkPoke"),
+                        p.attention.poke,
+                        |p| p.attention.poke = !p.attention.poke,
+                    ))
+                    .child(toggle(
+                        "set-blink-stream",
+                        t("settings.messages.blinkStream"),
+                        p.attention.stream,
+                        |p| p.attention.stream = !p.attention.stream,
+                    ))
+                    .child(toggle(
+                        "set-blink-leave",
+                        t("settings.messages.blinkLeave"),
+                        p.attention.leave,
+                        |p| p.attention.leave = !p.attention.leave,
+                    ))
+                    .child(parts::hint(t("settings.messages.blinkHint"), th)),
+            )
+            .child(
+                col()
+                    .gap(S3)
                     .child(heading("settings.messages.photos"))
                     .child(toggle(
                         "set-strip",

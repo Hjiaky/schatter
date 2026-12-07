@@ -18,7 +18,7 @@ emoji list.
 
 | | |
 |---|---|
-| `src/` | the program: `ui.rs` and `ui/` the window (one file per part of the web client: rail, sidebar, chat, members, screens, dialogs, settings, soundboard, emoji), `net.rs` the thread with the connections, the call and the media, `fetch.rs` pictures, files and uploads, `sounds.rs` the soundboard's sounds, `store.rs` what is kept between runs, `stage.rs` the pictures of watched screens, `desktop.rs` notifications, tray and keys outside the window, `play.rs` a game's panel and invitations (`ui/game.rs` where they are shown), `share_sound.rs` the sound of a shared screen (Linux), `effects.rs` what the Liquid metal and Clear glass themes draw beyond Rune (`ui/material.rs` marks where), `offer.rs` a newer version a server offers (shown as a link, never downloaded here), `icon.rs` the program's icon and its desktop entry, `main.rs` the arguments and the window |
+| `src/` | the program: `ui.rs` and `ui/` the window (one file per part of the web client: rail, sidebar, chat, members, screens, dialogs, settings, soundboard, emoji), `net.rs` the thread with the connections, the call and the media, `fetch.rs` pictures, files and uploads, `sounds.rs` the soundboard's sounds, `store.rs` what is kept between runs, `stage.rs` the pictures of watched screens, `desktop.rs` notifications, tray and keys outside the window, `play.rs` a game's panel and invitations (`ui/game.rs` where they are shown), `share_sound.rs` the sound of a shared screen (Linux), `effects.rs` what the Liquid metal and Clear glass themes draw beyond Rune (`ui/material.rs` marks where), `offer.rs` a newer version a server offers (shown as a link, never downloaded here), `icon.rs` the program's icon and its desktop entry, `attention.rs` when the window asks to be looked at (the taskbar entry blinks, X11), `main.rs` the arguments and the window |
 | `crates/audio` | Opus, a mixer with a queue per voice and sound of its own (one after another, or a game's, over each other), echo cancellation (WebRTC's AEC3), the sound card (or none), the choice of device, taken in place, and what is done when one is lost (`recover.rs`) |
 | `crates/video` | H.264 in and out (OpenH264), a decoder guarded against hostile streams, screen capture: X11 (screen, monitor, window, pointer), Wayland (the desktop's portal and PipeWire), Windows (Windows.Graphics.Capture, else DXGI desktop duplication, else GDI) |
 | `crates/gate` | what of the microphone is sent: a high-pass, noise suppression (RNNoise, compiled in), a voice gate and a level control; and the made-up sounds it is measured with |
@@ -98,6 +98,8 @@ only; the libraries above are the desktop's.
 | Ctrl+Shift+G | join the newest game someone invited to in this channel (or the Games button, or the button under the invitation) |
 | Ctrl+Shift+K | a game's sounds on or off (or the Games button, or the button above the game) |
 | Ctrl+PageDown | next server |
+| Ctrl++ (or Ctrl+=) / Ctrl+- | draw what is in the window larger / smaller, in the desktop app's steps (half a level, from -3 to 4); kept |
+| Ctrl+0 | draw it as it is |
 | Ctrl+, | settings |
 | Ctrl+Q | quit |
 
@@ -197,7 +199,12 @@ played), muting, watching a screen that turns from red to blue, sharing
 its own screen (which the other decodes and finds the program's window
 in), the server going away and coming back (it reconnects and is in voice
 again by itself), and a second start that goes to the same server as the
-same person. On the way it tests the microphone in the settings, mutes and
+same person. `shell` (`tests/shell.rs`) runs before it: the keys that zoom,
+a second start on the same directory, which ends and shows the window of
+the first (also one that was minimised), a start on another directory,
+which runs beside it, and a start after the first was killed; and a window
+closed to the tray, which the tray's icon shows and hides and a second
+start shows. On the way it tests the microphone in the settings, mutes and
 turns down the sound of a watched screen, and checks the words a closed
 call is explained in. Then `look` (`tests/look.rs`) fills two servers and
 goes through the window: formatted messages, a reply, a mention, editing,
