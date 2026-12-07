@@ -241,71 +241,74 @@ tried", and that list is what stands between this and 0.1.0.
 
 `INVENTORY.md` goes through the Electron client, every component of
 `client/src` and every function of `desktop/*.js`, and says for each
-thing whether this program does it, with the place in both. Of some 1100
-things it does about two thirds; the rest is here, what a person would
-miss most first. "In work" is what another change under way builds; the
-line says what there is today.
+thing whether this program does it, with the place in both. It was
+written before the work on markup and emoji, tones and the soundboard,
+the settings and keys, packages, guests and the audit log, and Windows'
+capture was merged; where it says otherwise than this list, this list
+is the newer. What is missing, what a person would miss most first:
 
 Whole parts:
 
-1. **The inbox and direct messages** (in work). No bell and no list of
-   what was missed; no "New message", no archive. A conversation is
-   started from a member's card and found in the sidebar.
+1. **The inbox and direct messages.** No bell and no list of what was
+   missed; no "New message", no archive. A conversation is started from
+   a member's card and found in the sidebar.
 2. **Pictures and media in the messages, the picture viewer, the text of
-   a voice channel** (in work). Pictures show small and open large,
-   without zoom, stepping or download in the viewer; audio and video are
-   files to download; a voice channel has no text and no stage.
-3. **Notifications on Windows.** There are none.
+   a voice channel.** Pictures show small and open large, without zoom,
+   stepping or download in the viewer; audio and video are files to
+   download; a voice channel has no text and no stage (its access lists
+   are there where the server has `voice_text`).
+3. **Notifications and the tray on Windows.** There are none.
 4. **A person's card opens from the list of members only**, not from a
    message, a mention, a voice channel or a poke, not by right click or
    on hover. It has no picture, role, group colours or line of what the
    person does now.
-5. **One instance, the tray on Windows, zoom, the plain-http rule, the
-   system's certificates** (in work). A second start is a second program
-   on the same files. The tray is Linux only; closing into it minimises
-   the window and says nothing the first time. Ctrl + and Ctrl - do
-   nothing. An `http://` address is connected to as typed.
-6. **Updating itself, the changelog, taking over from the Electron app**
-   (in work). A newer version that a server offers is a link that opens
-   in the browser. Nothing is read from the Electron app's profile.
-7. **Roles and guests, who reacted, the composer's limit, the audit
-   log** (in work). No guests group, no making or unmaking a member, and
-   taking a role away makes a guest where the server has members. Who
-   reacted is a number. The line to write in stops at 4000 characters
-   without a count. The audit log shows two kinds of entry as their keys
-   and an unknown one as the server wrote it.
-8. **Cases, the collection and skins** (in work). Nothing of them.
+5. **One instance, zoom, the plain-http rule, the system's
+   certificates.** A second start is a second program on the same files.
+   Ctrl + and Ctrl - do nothing. An `http://` address is connected to as
+   typed. Servers are trusted by the roots built in (`webpki-roots`), not
+   by the system's.
+6. **Updating itself, taking over from the Electron app.** A newer
+   version that a server offers is a link that opens in the browser (the
+   packages and their manifest are made so that an update can be checked
+   against what the server lists: README, "Packages"). Nothing is read
+   from the Electron app's profile but the identity, exported there and
+   imported here.
+7. **Who reacted, the composer's limit.** Who reacted is a number. The
+   line to write in stops at 4000 characters, whatever the server allows,
+   without a count.
+8. **Cases, the collection and skins**, and the picture behind a
+   person's card. Nothing of them.
 9. **Pasting a picture or file** into the line to write in.
-10. **The taskbar icon does not blink** when someone joins, writes
-    directly, pokes, shares or leaves, and the settings have no switches
-    for it.
-11. **Encoding on the graphics card** (VA-API, in work), and **Windows**
-    as a whole: built, never run there (capture and packaging in work).
+10. **Encoding on the graphics card** (VA-API), and **Windows itself**:
+    the program, its capture (Windows.Graphics.Capture, DXGI, GDI) and
+    the screen's sound are built and compile-checked for Windows, and the
+    installer was tried under Wine; none of it has run on Windows.
 
 Smaller, in the parts that are there:
 
-12. **Connecting.** A server that stays away is tried for ever, where
+11. **Connecting.** A server that stays away is tried for ever, where
     the web client stops after eight tries and says to check the
     address. Someone kicked or banned is connected again by itself.
     While a lost connection is tried again there is no "Try now", and
     only a server that is connected can be taken off the list from where
     its state is shown. A refused invite is not said to be invalid. What
     goes wrong when connecting is said in English.
-13. **Notices show only under an open channel.** Without one, why a call
+12. **Notices show only under an open channel.** Without one, why a call
     ended is not seen; there is no lasting "Voice unavailable".
-14. **A server without `read`** has every channel unread after each
+13. **A server without `read`** has every channel unread after each
     start. **A server from before signed actions** cannot be
     administered from here.
-15. **What the server refuses is lost:** an edit, an ephemeral message.
-    Names (one's own, a channel's, a server's, a group's) are not
-    checked before they are sent, and are cut at 32 and 48 characters
-    whatever the server allows.
-16. **Games.** While one waits at a table nothing shows who is there,
-    and there is no "Leave the table"; a lost connection or a missed
-    message ends the game (nothing catches up yet); someone who joins
-    after the players watches only from what arrives after them, and
-    stops at the first gap; no result posted; pool has no clock per
-    turn, and Schrottdrift's is the players' own. Why a game ended is
+14. **What the server refuses is lost:** an edit, an ephemeral message.
+    The names of a channel, a server and a group are not checked before
+    they are sent (one's own name and a sound's are), and are cut at 32
+    and 48 characters whatever the server allows.
+15. **Being active** is told for a key or a click, not for speaking, which
+    the web client counts too.
+16. **Games.** A lost connection or a missed message ends the game
+    (nothing catches up yet); someone who joins after the players
+    watches only from what arrives after them, and stops at the first
+    gap; no result posted; pool has no clock per turn, and
+    Schrottdrift's is the players' own. Why a game was switched off is
     said in English.
 17. **Screens.** What the watchers can show is not followed: someone
     who cannot show H.264 sees nothing. The Share button does not look
@@ -317,22 +320,15 @@ Smaller, in the parts that are there:
     name are not told apart. `@everyone` and `@here` count when typed,
     picked or not. The same file attached twice fails the message. No
     narrow layout.
-19. **The settings.** No notifying of reactions, no "Show less motion".
-    An accent of one's own is at most half as strong as the web
-    client's, picked from 24 hues and five strengths. The voice gate's
-    threshold has eleven steps. A key the system refuses for mute or
-    deafen is kept and the one before lost. An identity file that cannot
-    be read ends the program without a window.
-20. **The dialogs.** A channel's settings lack "manage messages", and
-    the access defaults lack speak and share; saving a channel always
-    sends its name and topic. Enter does not confirm, save the server's
-    settings or make a group. An invite link is not handed out again
-    while it is good.
+19. **The settings.** A key the desktop refuses for mute or deafen is said to be refused, and
+    kept, and the one before is lost. An identity file that cannot be
+    read ends the program without a window.
+20. **The dialogs.** Saving a channel always sends its name and topic.
+    An invite link is not handed out again once the dialog is closed,
+    though it is still good.
 21. **The file browser** takes no dropped files and cannot turn its
     order around; a guest cannot act on other guests' files.
-22. **The soundboard** is not lit while a sound plays, says nothing when
-    it cannot play, and goes no quieter than 10 %.
-23. **A channel is held 2000 messages at a time**: scrolling back past
+22. **A channel is held 2000 messages at a time**: scrolling back past
     that lets the newest go and pages them in again on the way down,
     where the web client keeps all it loaded. Both reach the first
     message.
@@ -363,9 +359,6 @@ And where they differ otherwise:
   web client does not do. A name that a server made up and that holds a
   direction override cannot turn the words after it around.
 
-- A channel is held 2000 messages at a time: scrolling back past that
-  lets the newest go and pages them in again on the way down, where the
-  web client keeps all it loaded. Both reach the first message.
 - Settings: the picture behind one's card and the cases (the server's
   switch, giving cases) are not here; the gate's level is one of eleven and its hint says what to look for,
   where the web says what the gate hears (LOOK.md); the patch notes are
@@ -388,12 +381,9 @@ And where they differ otherwise:
   at once).
 - Deafened, a game's sounds are silent (the web client plays them all the
   same).
-- Games: pool and Schrottdrift; a
-  lost connection or a missed message ends the game (nothing catches up
-  yet); someone who joins after the players watches only from what
-  arrives after them, and stops at the first gap; no result posted; pool
-  has no clock per turn, and Schrottdrift's is the players' own. The web client plays the same pool at the same tables,
-  and switches them on and off.
+- Games: pool and Schrottdrift (what is missing of them is under 16
+  above). The web client plays the same pool at the same tables, and
+  switches them on and off.
 
 - Packages: none for macOS (the desktop app has none either, and the
   program was never built there); x86_64 only; nothing is signed unless
