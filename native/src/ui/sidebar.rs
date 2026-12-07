@@ -22,6 +22,14 @@ impl Client {
             super::material::Edge::Right,
             th,
         );
+        if self.dm_view {
+            return column
+                .child(self.dm_header(cx))
+                .child(self.dm_list(cx))
+                .children(self.soundboard(cx))
+                .children(self.voice_panel(cx))
+                .child(self.me_bar(cx));
+        }
         let Some(key) = self.active.clone() else {
             return column
                 .child(el().grow(1.0))
@@ -166,20 +174,6 @@ impl Client {
         let files = s.has("files");
         let me = state.me.id.clone();
 
-        // Conversations between two, newest first.
-        let mut dms: Vec<_> = state.dms.iter().take(200).cloned().collect();
-        dms.sort_by_key(|d| std::cmp::Reverse(d.last_seq));
-        let dm_rows: Vec<(String, String, bool)> = dms
-            .iter()
-            .map(|d| {
-                (
-                    d.channel.clone(),
-                    d.peer.clone(),
-                    d.read_seq.is_none_or(|r| r < d.last_seq)
-                        || s.eph_unseen.contains_key(&d.channel),
-                )
-            })
-            .collect();
         let text: Vec<_> = state
             .channels_of(ChannelKind::Text)
             .take(600)
@@ -216,43 +210,6 @@ impl Client {
                 )
             })
             .collect();
-        let names: Vec<(String, String)> = dm_rows
-            .iter()
-            .map(|(_, peer, _)| (peer.clone(), cut(&state.name_of(peer), 64)))
-            .collect();
-
-        let no_dms = dm_rows.is_empty();
-        if !dm_rows.is_empty() {
-            list = list.child(section_with_add(
-                t("sidebar.section.directMessages"),
-                None,
-                false,
-                th,
-            ));
-            for ((channel, peer, unread), (_, name)) in dm_rows.into_iter().zip(names) {
-                let active = selected.as_deref() == Some(channel.as_str());
-                let face = self.face(key, &peer);
-                let mut row = self
-                    .channel_row(&channel, active, cx)
-                    .child(parts::avatar(
-                        Face {
-                            user: &peer,
-                            name: &name,
-                            picture: face,
-                            size: 20.0,
-                            online: true,
-                            speaking: false,
-                        },
-                        th,
-                    ))
-                    .child(row_name(name, active || unread, th));
-                if unread && !active {
-                    row = row.child(parts::count(1, th));
-                }
-                list = list.child(row);
-            }
-        }
-
         let add_key = key.to_owned();
         list = list.child(section_with_add(
             t("sidebar.section.text"),
@@ -266,7 +223,7 @@ impl Client {
                         s.open(Dialog::CreateChannel(d), tx);
                     })
             }),
-            !no_dms,
+            false,
             th,
         ));
         for (id, name, restricted, mentions, unread, managed) in text {

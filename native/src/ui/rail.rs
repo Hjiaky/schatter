@@ -13,6 +13,68 @@ use crate::fetch::Wanted;
 use crate::net::ConnStatus;
 
 impl Client {
+    /// The direct messages of every server, above the servers: the count
+    /// of messages to us waiting there, or a dot for what is unread.
+    fn dms_tile(&self) -> El {
+        let th = &self.th;
+        let active = self.dm_view;
+        let metal = th.material == Material::Metal;
+        let radius = if active { RADIUS_L } else { 22.0 };
+        let mentions = super::total(self.servers.iter().map(super::Server::dm_mentions));
+        let unread = self.servers.iter().any(|s| {
+            s.state
+                .as_ref()
+                .is_some_and(|st| st.dms.iter().any(|d| !d.archived() && s.dm_unread(d)))
+        });
+        let tile = el()
+            .size(H_CONTROL, H_CONTROL)
+            .radius(radius)
+            .clip_rounded(radius)
+            .center()
+            .hover_group()
+            .fill(if active && !metal { th.accent } else { th.fill })
+            .child(icon_hover(
+                "chat",
+                20.0,
+                match (active, metal) {
+                    (true, false) => th.on_accent,
+                    (true, true) => th.text,
+                    _ => th.text_2,
+                },
+                if active && !metal {
+                    th.on_accent
+                } else {
+                    th.text
+                },
+            ));
+        let mut tile = el()
+            .key("rail-dms")
+            .role("button")
+            .cursor(Cursor::Pointer)
+            .label(t("sidebar.section.directMessages"))
+            .help(t("sidebar.section.directMessages"))
+            .child(tile);
+        if active {
+            tile = tile.children(super::material::metal(
+                super::material::Metal::Rim(2.5),
+                radius,
+                th,
+            ));
+        }
+        if mentions > 0 {
+            tile = tile.child(
+                el().pin(None, None, Some(-4.0), Some(-4.0))
+                    .padding(2.0)
+                    .radius(H_COUNT / 2.0 + 2.0)
+                    .border(2.0, th.surface_rail)
+                    .child(parts::count(mentions, th)),
+            );
+        } else if unread && !active {
+            tile = tile.child(el().absolute(-10.0, 17.0).child(parts::dot(th)));
+        }
+        tile.on_press_tx(|s: &mut Client, tx| s.open_dms(tx))
+    }
+
     pub(super) fn rail(&self, _cx: &mut Cx<Client>) -> El {
         let th = &self.th;
         let mut column = super::material::edge(
@@ -28,13 +90,16 @@ impl Client {
         .gap(S2)
         .py(S2)
         .scroll(ScrollSpec::default());
+        column = column
+            .child(self.dms_tile())
+            .child(el().w(32.0).h(2.0).radius(1.0).fill(th.fill));
         for s in &self.servers {
             let key = s.key.clone();
             let name = s.name();
             let ready = s.status == ConnStatus::Online;
-            let mentions = s.mentions();
+            let mentions = s.channel_mentions();
             let unread = s.unread();
-            let active = self.active.as_deref() == Some(key.as_str());
+            let active = !self.dm_view && self.active.as_deref() == Some(key.as_str());
             let icon_hash = s.state.as_ref().and_then(|st| st.server.icon.clone());
             let picture = icon_hash.and_then(|hash| {
                 self.picture(Wanted::Avatar {
@@ -95,12 +160,12 @@ impl Client {
                         .child(parts::count(mentions, th)),
                 );
             }
-            if mentions == 0 && unread && !active {
+            if mentions == 0 && unread && (self.dm_view || !active) {
                 server = server.child(el().absolute(-10.0, 17.0).child(parts::dot(th)));
             }
             column = column.child(
                 server
-                    .on_press_tx(move |s: &mut Client, tx| s.go_to(go.clone(), tx))
+                    .on_press_tx(move |s: &mut Client, tx| s.open_server(go.clone(), tx))
                     .on_secondary_press(move |s: &mut Client, p, _tx| {
                         s.menu = Some(Menu {
                             at: Some((p.x, p.y)),

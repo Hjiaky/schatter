@@ -110,9 +110,14 @@ pub struct Prefs {
     /// A face where someone has no picture; else their initials.
     pub faces: bool,
     pub banner_folded: bool,
+    /// The direct messages, and those put away, folded in their list.
+    pub dms_folded: bool,
+    pub archive_folded: bool,
     pub sound_volume: f32,
     pub notifications: bool,
     pub notify_preview: bool,
+    /// A notification also for a reaction to one's message.
+    pub notify_reactions: bool,
     pub join_muted: bool,
     /// What the speakers play is taken out of the microphone.
     pub echo_cancellation: bool,
@@ -229,9 +234,12 @@ impl Default for Prefs {
             cue_volume: 0.6,
             faces: true,
             banner_folded: false,
+            dms_folded: false,
+            archive_folded: false,
             sound_volume: 0.6,
             notifications: false,
             notify_preview: true,
+            notify_reactions: false,
             join_muted: false,
             echo_cancellation: true,
             noticed: BTreeMap::new(),
@@ -426,6 +434,9 @@ pub const MAX_SAVED_NAME: usize = 64;
 const MAX_SAVED_FIELD: usize = 512;
 /// Largest picture of oneself kept.
 const MAX_PICTURE: u64 = 1024 * 1024;
+/// `inbox.json`: a hundred entries and the few words of some thousands of
+/// one's own messages (`inbox.rs`) are well under this.
+const MAX_INBOX: u64 = 8 * 1024 * 1024;
 
 /// The name under which only one of this program runs: one for each place
 /// things are kept in, so that two with different places run side by
@@ -722,6 +733,27 @@ impl Store {
     pub fn save_prefs(&self, prefs: &Prefs) -> Result<(), String> {
         let text = serde_json::to_string_pretty(prefs).map_err(|e| e.to_string())?;
         write(&self.dir.join("settings.json"), &text)
+    }
+
+    /// The notifications behind the bell, for `user` (`inbox.rs`); none
+    /// if the file is not there, not readable or another identity's.
+    pub fn inbox(&self, user: &str) -> crate::inbox::Inbox {
+        let now = crate::ui::time::now_ms();
+        read_up_to(&self.dir.join("inbox.json"), MAX_INBOX)
+            .ok()
+            .flatten()
+            .and_then(|data| String::from_utf8(data).ok())
+            .map_or_else(
+                || crate::inbox::Inbox::new(user),
+                |text| crate::inbox::Inbox::read(&text, user, now),
+            )
+    }
+
+    pub fn save_inbox(&self, text: &str) -> Result<(), String> {
+        if text.len() as u64 > MAX_INBOX {
+            return Err("inbox.json: too large".into());
+        }
+        write(&self.dir.join("inbox.json"), text)
     }
 
     /// This person's own sounds, in the order they were added.

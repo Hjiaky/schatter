@@ -1196,6 +1196,7 @@ fn check(
         Frame::Dm { dm } if dm.channel != proto::dm_channel_id(server_id, me, &dm.peer) => {
             return Event::Unreadable("a conversation under an id that is not its own".into());
         }
+        Frame::Dm { dm } => dm.mend(),
         Frame::Message { m } => {
             m.verified = verify::message(server_id, m);
             channels.note(m);

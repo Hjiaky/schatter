@@ -1517,6 +1517,65 @@ async fn a_conversation_under_another_id_is_not_one() {
     }
 }
 
+/// A conversation put away stays away only until something newer comes
+/// into it. A mark of the archive past the newest message, which no
+/// server keeps, would hold it there whatever came; it is taken as the
+/// newest, in `ready` and as it comes later.
+#[tokio::test]
+async fn an_archive_mark_is_no_later_than_the_newest_message() {
+    let peer = Identity::generate("Peer").unwrap();
+    let options = server(move |mut ws| async move {
+        let key = me();
+        let hello = hear(&mut ws).await;
+        let nonce = "ab".repeat(32);
+        let proof = schatter_proto::server_proof_payload(hello["nonce"].as_str().unwrap(), &nonce);
+        say(
+            &mut ws,
+            json!({"t": "challenge", "v": 1, "server": info(key.id()), "nonce": nonce,
+                   "sig": key.sign(&proof)}),
+        )
+        .await;
+        let auth = hear(&mut ws).await;
+        let user = auth["user"].as_str().unwrap().to_owned();
+        let real = schatter_proto::dm_channel_id(key.id(), &user, peer.id());
+        let mut first = ready(key.id(), &user);
+        first["dms"] = json!([
+            {"channel": real, "peer": peer.id(), "last_seq": 3, "archived": i64::MAX},
+        ]);
+        say(&mut ws, first).await;
+        say(
+            &mut ws,
+            json!({"t": "dm", "dm": {"channel": real, "peer": peer.id(), "last_seq": 5,
+                   "archived": 9_000_000_000_i64}}),
+        )
+        .await;
+        // Not a number: not a conversation.
+        say(
+            &mut ws,
+            json!({"t": "dm", "dm": {"channel": real, "peer": peer.id(), "last_seq": 5,
+                   "archived": "always"}}),
+        )
+        .await;
+        park(ws).await;
+    })
+    .await;
+    let (mut session, ready) = connect(&options).await.unwrap();
+    let mut dm = ready.dms[0].clone();
+    assert_eq!(dm.archived, Some(3));
+    assert!(dm.archived());
+    // A message comes in: it is back.
+    dm.last_seq = 4;
+    assert!(!dm.archived());
+    match next(&mut session).await {
+        Event::Frame(Frame::Dm { dm }) => {
+            assert_eq!(dm.archived, Some(5));
+            assert!(dm.archived());
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(matches!(next(&mut session).await, Event::Unreadable(_)));
+}
+
 /// A server keeps what it passes on for as long as it likes. An ephemeral
 /// message it hands out again, once read and put away, is not shown again.
 #[tokio::test]

@@ -906,6 +906,7 @@ mod tests {
                     peer: "p".into(),
                     last_seq: 0,
                     read_seq: None,
+                    archived: None,
                 },
             });
         }

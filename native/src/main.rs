@@ -17,6 +17,7 @@ mod desktop;
 mod effects;
 mod fetch;
 mod icon;
+mod inbox;
 mod leveldb;
 mod migrate;
 mod net;

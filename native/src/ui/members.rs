@@ -828,6 +828,8 @@ impl Client {
                                 if let Some(s) = c.server_mut(&k) {
                                     s.pokes.retain(|p| p.id != id);
                                 }
+                                // Seen, here as behind the bell.
+                                c.inbox.mark_read(&crate::inbox::poke_key(&k, &id));
                             }),
                         ),
                 ),

@@ -13,6 +13,7 @@ pub mod emoji;
 pub mod game;
 pub mod i18n;
 pub mod icons;
+pub mod inbox;
 pub mod markup;
 pub mod material;
 pub mod members;
@@ -207,6 +208,13 @@ pub struct Server {
     /// Who reacted to the messages on screen, as far as it was asked for
     /// and came signed (`reacted`).
     pub reacted: reacted::Reacted,
+    /// Messages to us in each conversation since it was last read: the
+    /// server keeps no count of them (`dm` carries none), so they are
+    /// counted as they come. Only conversations the state knows.
+    pub dm_mentions: HashMap<String, u32>,
+    /// The channel of the server's own last looked at, to come back to
+    /// from the direct messages.
+    pub last_text: Option<String>,
 }
 
 /// A poke that reached this client: who wants attention, and their line.
@@ -283,6 +291,8 @@ impl Server {
             pokes_seen: HashSet::new(),
             pokes_sent: std::collections::VecDeque::new(),
             reacted: reacted::Reacted::default(),
+            dm_mentions: HashMap::new(),
+            last_text: None,
         }
     }
 
@@ -378,20 +388,49 @@ impl Server {
 
     /// Mentions waiting, over every channel and conversation.
     pub fn mentions(&self) -> u32 {
+        total([self.channel_mentions(), self.dm_mentions()].into_iter())
+    }
+
+    /// Mentions waiting in the server's own channels; direct messages
+    /// have their own place in the rail. Only where there is a place to
+    /// read them.
+    pub fn channel_mentions(&self) -> u32 {
         let Some(state) = &self.state else { return 0 };
-        let dms = state
+        total(
+            state
+                .channels
+                .iter()
+                .filter(|c| has_chat(state, c))
+                .map(|c| c.mentions),
+        )
+    }
+
+    /// Messages to us waiting in conversations, put away or not.
+    pub fn dm_mentions(&self) -> u32 {
+        total(self.dm_mentions.values().copied())
+    }
+
+    /// Whether something in a conversation was not read yet.
+    pub fn dm_unread(&self, d: &schatter_core::wire::Dm) -> bool {
+        d.read_seq.is_none_or(|r| r < d.last_seq) && d.last_seq > 0
+            || self.eph_unseen.contains_key(&d.channel)
+    }
+
+    /// The conversations in the list, or those put away, the most
+    /// recently active first; at most 200 of each.
+    pub fn dms(&self, archived: bool) -> Vec<schatter_core::wire::Dm> {
+        let Some(state) = &self.state else {
+            return Vec::new();
+        };
+        let mut dms: Vec<_> = state
             .dms
             .iter()
-            .filter(|d| d.read_seq.is_none_or(|r| r < d.last_seq))
-            .count();
-        let dms = u32::try_from(dms).unwrap_or(u32::MAX);
-        // Only where there is a place to read them.
-        let channels = state
-            .channels
-            .iter()
-            .filter(|c| has_chat(state, c))
-            .map(|c| c.mentions);
-        total(channels.chain([dms]))
+            .filter(|d| d.archived() == archived)
+            .take(200)
+            .cloned()
+            .collect();
+        dms.sort_by_key(|d| std::cmp::Reverse(d.last_seq));
+        dms
     }
 
     pub fn unread(&self) -> bool {
@@ -620,6 +659,8 @@ pub enum Dialog {
     Picture(viewer::Viewer),
     Settings(settings::SettingsDialog),
     Emoji(emoji::Picker),
+    /// A new conversation: the search for whom with.
+    NewDm(TextEdit),
 }
 
 impl Dialog {
@@ -640,6 +681,7 @@ impl Dialog {
             Dialog::Picture(_) => "picture",
             Dialog::Settings(_) => "settings",
             Dialog::Emoji(_) => "emoji",
+            Dialog::NewDm(_) => "new-dm",
         }
     }
 }
@@ -665,6 +707,8 @@ pub enum MenuKind {
     Volume(String),
     /// What a share shows: a right click on the button that starts one.
     Share,
+    /// The notifications, under the bell in the channel's header.
+    Inbox,
 }
 
 /// A file chosen to go with the next message.
@@ -862,6 +906,12 @@ pub struct Client {
     game_pick: &'static str,
     game_seats: HashMap<&'static str, u32>,
     game_held: Vec<i32>,
+    /// The notifications behind the bell, of every server.
+    inbox: crate::inbox::Inbox,
+    /// The direct messages are looked at, not a server's channels.
+    dm_view: bool,
+    /// The conversation last open in the direct messages, to come back to.
+    last_dm: Option<(Key, String)>,
     /// When the servers were last told that the person here does
     /// something ([`Client::note_active`]).
     active_told: Option<Instant>,
@@ -938,6 +988,7 @@ impl Client {
             .active()
             .filter(|a| servers.iter().any(|s| s.key == *a))
             .or_else(|| servers.first().map(|s| s.key.clone()));
+        let inbox = store.inbox(&me);
 
         let mut this = Self {
             net,
@@ -1039,6 +1090,9 @@ impl Client {
             join: TextEdit::new(""),
             ticked: Instant::now(),
             wake_due: 0.0,
+            inbox,
+            dm_view: false,
+            last_dm: None,
         };
         if this.prefs.push_to_talk {
             this.send(Cmd::PushToTalk {
@@ -1343,6 +1397,7 @@ impl Client {
                         }
                     }
                 }
+                self.inbox.set_user(&me);
                 self.me = me;
                 if let Some(s) = self.server(&server)
                     && let Some(state) = &s.state
@@ -1643,6 +1698,8 @@ impl Client {
         let viewing = active && tx.window_visible();
         let me = self.me.clone();
         let trace = self.trace;
+        let dm_view = self.dm_view;
+        let now = time::now_ms();
         self.dialog_frame(&key, &frame);
         let Some(s) = self.server_mut(&key) else {
             return;
@@ -1674,6 +1731,27 @@ impl Client {
                 println!("TRACE sounds {}", sounds.join(" "));
             }
         }
+        // Messages of one's own, signed as they stand: a reaction to one is
+        // known as such later, also once its channel is not loaded.
+        let mine: Vec<(String, String, String)> = match &frame {
+            Frame::Message { m } => std::slice::from_ref(m),
+            Frame::History { messages, .. } => messages.as_slice(),
+            _ => &[],
+        }
+        .iter()
+        .filter(|m| m.author == me && m.verified)
+        .take(crate::inbox::MAX_MINE)
+        .map(|m| (m.id.clone(), m.channel.clone(), inbox::words_of(state, m)))
+        .collect();
+        // What goes on the list behind the bell, and what comes off it.
+        let mut listed: Option<crate::inbox::Entry> = None;
+        let mut read_in: Option<String> = None;
+        let mut gone: Option<String> = None;
+        // A reaction of someone else's, and whether its message is in the
+        // log: `Some(Some(words))` and ours, `Some(None)` and not ours.
+        let mut reacted: Option<inbox::Reacted> = None;
+        // A conversation that was asked for, to open.
+        let mut asked_dm: Option<String> = None;
         let mut notify: Option<(String, String, String)> = None;
         // A direct message that came, and whether its conversation is set
         // to notify about nothing.
@@ -1692,6 +1770,17 @@ impl Client {
                         .state
                         .as_ref()
                         .map_or_else(String::new, |st| st.name_of(from));
+                    listed = Some(crate::inbox::Entry {
+                        kind: crate::inbox::Kind::Poke,
+                        server: key.clone(),
+                        channel: String::new(),
+                        msg: cut(id, 64),
+                        from: from.clone(),
+                        emoji: String::new(),
+                        text: line.clone(),
+                        at: now,
+                        read: false,
+                    });
                     poked = Some((cut(&name, 32), line));
                 }
             }
@@ -1712,12 +1801,13 @@ impl Client {
                 if let Some(dm) = state.dms.iter_mut().find(|d| d.channel == m.channel) {
                     dm.last_seq = dm.last_seq.max(m.seq);
                 }
-                let seen = viewing && selected.as_deref() == Some(m.channel.as_str());
                 let ping = m.author != me && pings(m, &me);
                 let dm = state.dms.iter().any(|d| d.channel == m.channel);
+                let seen =
+                    viewing && selected.as_deref() == Some(m.channel.as_str()) && dm_view == dm;
                 // A message where nothing is written (a voice channel of a
                 // server without `voice_text`) has no place to be read in:
-                // it is neither counted nor notified.
+                // it is neither counted, listed nor notified.
                 let placed = dm
                     || state
                         .channel(&m.channel)
@@ -1729,6 +1819,38 @@ impl Client {
                     && let Some(c) = state.channels.iter_mut().find(|c| c.id == m.channel)
                 {
                     c.mentions = c.mentions.saturating_add(1);
+                }
+                if !seen && m.author != me && dm {
+                    let n = s.dm_mentions.entry(m.channel.clone()).or_default();
+                    *n = n.saturating_add(1);
+                }
+                // A message that mentions us, or a direct message, goes on
+                // the list behind the bell: only as its author signed it, as
+                // the list shows it under their name.
+                if placed
+                    && !seen
+                    && m.author != me
+                    && (ping || dm)
+                    && m.verified
+                    && !s.blocked.contains(&m.author)
+                    && s.level(&m.channel) != "none"
+                    && let Some(state) = &s.state
+                {
+                    listed = Some(crate::inbox::Entry {
+                        kind: if dm {
+                            crate::inbox::Kind::Dm
+                        } else {
+                            crate::inbox::Kind::Mention
+                        },
+                        server: key.clone(),
+                        channel: m.channel.clone(),
+                        msg: m.id.clone(),
+                        from: m.author.clone(),
+                        emoji: String::new(),
+                        text: inbox::words_of(state, m),
+                        at: now,
+                        read: false,
+                    });
                 }
                 if placed && m.author != me && !s.blocked.contains(&m.author) {
                     let level = s.level(&m.channel);
@@ -1792,6 +1914,18 @@ impl Client {
                 if let Some(dm) = state.dms.iter_mut().find(|d| d.channel == *channel) {
                     dm.read_seq = Some(*seq);
                 }
+                // Read up to its newest message, here or on another device.
+                let newest = state.channel(channel).map(|c| c.last_seq).or_else(|| {
+                    state
+                        .dms
+                        .iter()
+                        .find(|d| d.channel == *channel)
+                        .map(|d| d.last_seq)
+                });
+                if newest.is_some_and(|last| *seq >= last) {
+                    s.dm_mentions.remove(channel);
+                    read_in = Some(channel.clone());
+                }
             }
             // Signed by its author and of now, or the core would not have
             // passed it on.
@@ -1825,6 +1959,7 @@ impl Client {
                         peer: e.author.clone(),
                         last_seq: 0,
                         read_seq: Some(0),
+                        archived: None,
                     });
                 }
                 if s.ephemeral.len() >= EPH_ITEMS {
@@ -1952,6 +2087,7 @@ impl Client {
                 if trace {
                     println!("TRACE deleted {id}");
                 }
+                gone = Some(id.clone());
                 if s.previews.contains_key(id) {
                     s.previews.insert(id.clone(), None);
                 }
@@ -1972,7 +2108,14 @@ impl Client {
             Frame::Dm { dm } => {
                 // A conversation that was asked for opens.
                 if s.acting.remove(&format!("dm:{}", dm.peer)).is_some() {
-                    s.selected = Some(dm.channel.clone());
+                    asked_dm = Some(dm.channel.clone());
+                }
+                if trace {
+                    println!(
+                        "TRACE dm {} archived={}",
+                        state.name_of(&dm.peer),
+                        dm.archived()
+                    );
                 }
             }
             Frame::Presence { presence } => {
@@ -2001,6 +2144,7 @@ impl Client {
             // Signed by who gave it or took it back: the core passes on
             // no other.
             Frame::Reaction {
+                channel,
                 id,
                 emoji,
                 on,
@@ -2010,6 +2154,22 @@ impl Client {
                 s.reacted.live(id, user, emoji, *on);
                 if trace {
                     println!("TRACE reaction {id} {emoji} {on} {}", state.name_of(user));
+                }
+                // Someone else's, to a message of ours (signed, or the core
+                // would not have passed it on).
+                if *user != me && !s.blocked.contains(user) {
+                    let logged = state
+                        .log(channel)
+                        .and_then(|l| l.messages.iter().find(|x| x.id == *id))
+                        .map(|x| (x.author == me && x.verified).then(|| inbox::words_of(state, x)));
+                    reacted = Some(inbox::Reacted {
+                        channel: channel.clone(),
+                        id: id.clone(),
+                        user: user.clone(),
+                        emoji: emoji.clone(),
+                        on: *on,
+                        logged,
+                    });
                 }
             }
             // Who reacted to a message that was asked about, each signed.
@@ -2078,6 +2238,29 @@ impl Client {
             }
             _ => {}
         }
+        for (id, channel, words) in mine {
+            self.inbox.note_mine(&key, &id, &channel, &words);
+        }
+        if let Some(entry) = listed {
+            self.listed(entry);
+        }
+        if let Some(channel) = read_in {
+            self.inbox.channel_read(&key, &channel);
+        }
+        if let Some(id) = gone {
+            self.inbox.gone(&key, &id);
+        }
+        if let Some(r) = reacted {
+            let seen = viewing
+                && selected.as_deref() == Some(r.channel.as_str())
+                && self.in_view(&key, &r.channel);
+            self.reacted(&key, r, seen);
+        }
+        if let Some(channel) = asked_dm
+            && active
+        {
+            self.open_channel(channel, tx);
+        }
         if let Some(text) = said {
             self.say_notice(text);
         }
@@ -2124,7 +2307,11 @@ impl Client {
                 t("core.notify.newMessage")
             };
             let focused = self.window_active;
-            if !focused || !viewing || selected.as_deref() != Some(channel.as_str()) {
+            if !focused
+                || !viewing
+                || selected.as_deref() != Some(channel.as_str())
+                || !self.in_view(&key, &channel)
+            {
                 let tag = self.next_note;
                 self.next_note = self.next_note.wrapping_add(1);
                 if self.notes.len() >= 32 {
@@ -2336,6 +2523,10 @@ impl Client {
             server: key.to_owned(),
         });
         self.servers.retain(|s| s.key != key);
+        self.inbox.forget_server(key);
+        if self.last_dm.as_ref().is_some_and(|(k, _)| k == key) {
+            self.last_dm = None;
+        }
         if self.active.as_deref() == Some(key) {
             self.active = self.servers.first().map(|s| s.key.clone());
             self.after_ready(tx);
@@ -2346,6 +2537,7 @@ impl Client {
     /// Once a second: messages that were not confirmed in time, notices
     /// that were read, marks that faded.
     fn second(&mut self, _tx: &mut Tx) -> bool {
+        self.save_inbox();
         let mut changed = false;
         // Programs come and go while the share menu is open.
         if self.prefs.share_sound
@@ -2923,6 +3115,7 @@ pub fn view(s: &Client, cx: &mut Cx<Client>) -> El {
         return root.child(s.welcome_view(cx));
     }
     let show_members = s.prefs.members_open
+        && !s.dm_view
         && s.active_server()
             .is_some_and(|s| s.state.is_some() && s.status == ConnStatus::Online);
     // Screens that fill the screen stand alone in the window.
@@ -3351,9 +3544,14 @@ impl Client {
 
     /// The middle: the channel, or what stands where it would be.
     fn main_view(&self, cx: &mut Cx<Client>) -> El {
-        let has_channel = self
-            .active_server()
-            .is_some_and(|s| s.state.is_some() && s.selected.is_some());
+        // In the direct messages only a conversation is shown; in a
+        // server's view only its channels.
+        let has_channel = self.active_server().is_some_and(|s| {
+            s.state.is_some()
+                && s.selected
+                    .as_ref()
+                    .is_some_and(|c| self.dm_view == s.dm_peer(c).is_some())
+        });
         let mut main = col()
             .grow(1.0)
             .min_w(0.0)
@@ -3369,6 +3567,8 @@ impl Client {
         }
         main.child(if has_channel {
             self.chat(cx)
+        } else if self.dm_view {
+            self.dm_pick(cx)
         } else {
             self.conn_state(cx)
         })

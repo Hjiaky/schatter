@@ -77,6 +77,9 @@ fn frames() -> Vec<String> {
         format!(
             r##"{{"t":"dm","dm":{{"channel":"d","peer":"{user}","last_seq":1,"read_seq":1}}}}"##
         ),
+        format!(
+            r##"{{"t":"dm","dm":{{"channel":"d","peer":"{user}","last_seq":1,"read_seq":1,"archived":1}}}}"##
+        ),
         format!(r##"{{"t":"dm_settings","blocked":["{user}"],"dm_open":false}}"##),
         format!(
             r##"{{"t":"poke","from":"{user}","id":"pok0000000000000001","ts":5,"text":"over here","sig":"{sig}"}}"##
