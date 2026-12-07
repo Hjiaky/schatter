@@ -68,4 +68,7 @@ node e2e/voice-local.mjs   # what the browser's voice keeps running; same needs
 # after a change under server/, core/ or proto/: the fuzz and attack crates, each its own workspace, still build
 (cd fuzz && cargo check --locked --all-targets) && (cd fuzz-core && cargo check --locked --all-targets)
 (cd fuzz-markup/rust && cargo check --locked --all-targets --features fuzz) && (cd attack && cargo check --locked)
+
+# after a change under native/src/film/, native/src/leveldb.rs or native/src/idb.rs: their fuzz crate still builds
+(cd fuzz-native && cargo check --locked --all-targets)
 ```

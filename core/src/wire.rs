@@ -1156,8 +1156,9 @@ impl Ready {
         // under another id a server could show what someone signed in a
         // channel as said to one alone.
         let (server, me) = (&self.server.id, &self.me.id);
-        self.dms
-            .retain(|dm| dm.channel == schatter_proto::dm_channel_id(server, me, &dm.peer));
+        self.dms.retain(|dm| {
+            dm.sound() && dm.channel == schatter_proto::dm_channel_id(server, me, &dm.peer)
+        });
         for dm in &mut self.dms {
             dm.mend();
         }
@@ -1488,8 +1489,9 @@ impl Frame {
     /// state, is within the bounds of what a server sends: every id and
     /// text, and every list of it. The other kinds are held to theirs by
     /// [`Frame::fits`], one by one. A server lists no more than a thousand
-    /// invites or bans, two thousand files or a thousand blocked, so what
-    /// has more than [`MAX_LISTING`] is not what any sends.
+    /// invites or bans, two thousand files, a thousand blocked or a
+    /// hundred entries of its log, so what has more than [`MAX_LISTING`]
+    /// is not what any sends.
     pub fn bounded(&self) -> bool {
         match self {
             Frame::FileTicket { id, url } => id_fits(id) && url.len() <= MAX_URL,
@@ -1547,6 +1549,19 @@ impl Frame {
             }
             Frame::Presence { presence } => id_fits(&presence.user),
             Frame::ScreenCodecs { accepts } => list_fits(accepts, MAX_LIST, MAX_NAME),
+            Frame::Invite { code } => id_fits(code),
+            Frame::Acted { id } => id_fits(id),
+            // A page of the audit log is a hundred entries at most, and
+            // what each says was held to 4 kB when it was done.
+            Frame::Audit { entries, .. } => {
+                entries.len() <= MAX_LISTING
+                    && entries.iter().all(|e| {
+                        id_fits(&e.id)
+                            && id_fits(&e.actor)
+                            && e.sig.as_deref().is_none_or(id_fits)
+                            && e.act.len() <= MAX_META
+                    })
+            }
             _ => true,
         }
     }
@@ -1707,6 +1722,13 @@ impl Channel {
 }
 
 impl Dm {
+    /// Whether this is no larger than a conversation can be: its id and
+    /// the other person's are ids. Its id is a hash of theirs, so a server
+    /// that makes it so can name anything as the other person.
+    pub fn sound(&self) -> bool {
+        ids([&self.channel, &self.peer])
+    }
+
     pub fn fits(&self) -> bool {
         id_fits(&self.channel) && id_fits(&self.peer)
     }

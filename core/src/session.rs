@@ -1152,6 +1152,18 @@ fn check(
                 user: brief(&server.id, 64),
             };
         }
+        // A challenge belongs to the handshake. One after it that names
+        // another id is the same as such a `server`; one that names this
+        // server is not what any server sends.
+        Frame::Challenge { server, .. } if server.id != server_id => {
+            return Event::Forged {
+                what: "server",
+                user: brief(&server.id, 64),
+            };
+        }
+        Frame::Challenge { .. } => {
+            return Event::Unreadable("a challenge after the login".into());
+        }
         // What a server says in an error is quoted, in a few words.
         Frame::Error {
             code,
@@ -1255,6 +1267,11 @@ fn check(
         // A conversation is known by the id its two people give it; under
         // any other a server could file one person's public words as said
         // in private, or the other way round.
+        // Its id is a hash of the other person's, so it says nothing of
+        // how large they are.
+        Frame::Dm { dm } if !dm.sound() => {
+            return Event::Unreadable("a conversation larger than one can be".into());
+        }
         Frame::Dm { dm } if dm.channel != proto::dm_channel_id(server_id, me, &dm.peer) => {
             return Event::Unreadable("a conversation under an id that is not its own".into());
         }
