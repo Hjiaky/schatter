@@ -244,6 +244,9 @@ pub struct More {
     pub played: HashMap<String, Played>,
     /// The list of how long an ephemeral message is shown for is open.
     pub ttl_open: bool,
+    /// Files being saved: the name they were asked to be saved under and
+    /// the file of the list they are (`message:hash`).
+    pub saving: Vec<(String, String)>,
     /// The GIFs that move: for each the frame it is at and when the next
     /// is due (Rune's clock), and when the wake asked for them is due.
     pub anim: HashMap<crate::fetch::Wanted, (usize, f64)>,
@@ -600,6 +603,48 @@ impl Client {
             self.editing = None;
             self.mention = None;
             self.rows_for = Some((key, channel));
+        }
+        self.rebuild();
+    }
+
+    /// A file was asked to be saved (`Download`): it is "Checking…" on its
+    /// tile until it is there.
+    pub(super) fn saving(&mut self, name: String, at: String) {
+        if self.more.saving.len() >= 16 {
+            self.more.saving.remove(0);
+        }
+        self.more.played.remove(&at);
+        self.more.saving.push((name, at));
+        self.rebuild();
+    }
+
+    /// A save ended: its tile says so if it failed, in words, under it.
+    pub(super) fn saved(&mut self, name: &str, error: Option<String>) {
+        let at = self
+            .more
+            .saving
+            .iter()
+            .position(|(n, _)| n == name)
+            .map(|i| self.more.saving.remove(i).1);
+        match (error, at) {
+            (None, _) => {
+                self.say_notice(tp("native.saved", &[("name", &cut(name, 100))]));
+            }
+            (Some(e), Some(at)) => {
+                let words = if e.starts_with("the server answered")
+                    || e.starts_with("the file is not")
+                    || e.starts_with("too many")
+                {
+                    t("native.file.failedFetch")
+                } else {
+                    cut(&e, 200)
+                };
+                if self.more.played.len() >= 32 {
+                    self.more.played.clear();
+                }
+                self.more.played.insert(at, Played::Failed(words));
+            }
+            (Some(e), None) => self.say_notice(format!("{}: {e}", cut(name, 100))),
         }
         self.rebuild();
     }
@@ -1068,7 +1113,16 @@ impl Client {
                     owned.face = self.face(&key, &owned.author);
                 }
                 for f in &mut owned.files {
-                    f.played = self.more.played.get(&format!("{}:{}", owned.id, f.hash)).cloned();
+                    let at = format!("{}:{}", owned.id, f.hash);
+                    f.played = self.more.played.get(&at).cloned().or_else(|| {
+                        // Being fetched to be saved: the same word as for a
+                        // sound being fetched to be played.
+                        self.more
+                            .saving
+                            .iter()
+                            .any(|(_, k)| *k == at)
+                            .then_some(Played::Checking)
+                    });
                     if let Some(thumb) = &f.thumb
                         && !f.removed
                     {

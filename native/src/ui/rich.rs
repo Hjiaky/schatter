@@ -667,6 +667,14 @@ pub fn files(m: &MsgRow, th: &Theme) -> El {
                 ))
                 .child(about)
                 .child(parts::small(size(f.size), th.text_3));
+            // Fetched, to be played or to be saved: said on the tile.
+            if f.played == Some(Played::Checking) {
+                tile = tile.child(
+                    parts::small(t("chat.file.checking"), th.text_3)
+                        .nowrap()
+                        .key(format!("file-checking-{}-{i}", m.id)),
+                );
+            }
             if playable {
                 let file = crate::net::PlayFile {
                     id: key.clone(),
@@ -676,13 +684,7 @@ pub fn files(m: &MsgRow, th: &Theme) -> El {
                     size: f.size,
                 };
                 match &f.played {
-                    Some(Played::Checking) => {
-                        tile = tile.child(
-                            parts::small(t("chat.file.checking"), th.text_3)
-                                .nowrap()
-                                .key(format!("file-checking-{}-{i}", m.id)),
-                        );
-                    }
+                    Some(Played::Checking) => {}
                     Some(Played::Playing) => {
                         tile = tile.child(
                             parts::icon_btn(format!("stop-{}-{i}", m.id), "x", false, th)
@@ -708,12 +710,13 @@ pub fn files(m: &MsgRow, th: &Theme) -> El {
                     }
                 }
             }
+            let at = key.clone();
             tile = tile.child(
                 parts::icon_btn(format!("dl-{}-{i}", m.id), "download", false, th)
                     .named(tp("chat.file.download", &[("name", &f.name)]))
                     .on_press_tx(move |s: &mut Client, tx| {
                         if let Some((server, _)) = s.rows_for.clone() {
-                            s.save_file(server, hash.clone(), name.clone(), fsize, tx);
+                            s.save_file_of(server, hash.clone(), name.clone(), fsize, at.clone(), tx);
                         }
                     }),
             );
@@ -743,6 +746,21 @@ impl Client {
         size: u64,
         tx: &mut Tx,
     ) {
+        self.save_file_of(server, hash, name, size, String::new(), tx);
+    }
+
+    /// [`Client::save_file`] for the file of a message in the list (`at`:
+    /// `message:hash`), whose tile says it is being fetched, and if it
+    /// could not be saved.
+    pub(super) fn save_file_of(
+        &mut self,
+        server: crate::net::Key,
+        hash: String,
+        name: String,
+        size: u64,
+        at: String,
+        tx: &mut Tx,
+    ) {
         let dir = std::env::var_os("HOME")
             .map(std::path::PathBuf::from)
             .map(|h| h.join("Downloads"))
@@ -755,6 +773,9 @@ impl Client {
         };
         tx.save_file(options, move |s: &mut Client, picked, _| {
             if let Ok(Some(to)) = picked {
+                if !at.is_empty() {
+                    s.saving(name.clone(), at);
+                }
                 s.send(crate::net::Cmd::Download {
                     server,
                     hash,

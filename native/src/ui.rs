@@ -1668,10 +1668,7 @@ impl Client {
                 }
                 self.rebuild();
             }
-            Update::Saved { name, error } => match error {
-                None => self.say_notice(tp("native.saved", &[("name", &cut(&name, 100))])),
-                Some(e) => self.say_notice(format!("{}: {e}", cut(&name, 100))),
-            },
+            Update::Saved { name, error } => self.saved(&name, error),
         }
         true
     }
