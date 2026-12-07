@@ -964,6 +964,16 @@ bot or a command line: no window, no microphone, no codec.
   4096 messages it passed on verified and checks each entry against it,
   leaving out whoever did not sign; the list for a message it has not
   seen is dropped as unreadable.
+- **Address.** Without HTTPS a server is connected to, and asked for a
+  file, only on this computer or a network of one's own, as the desktop
+  app does it (`privateHost` in `client/src/lib/address.ts`,
+  `private_host` here): anywhere else whoever is on the way could read
+  and change what is said, and the address is refused before a name is
+  looked up. An address typed without a scheme is HTTPS unless it is one
+  of those. A browser brings `2130706433` and `127.1` into the form
+  `127.0.0.1` first; the core does not, and takes a name that ends in a
+  number as one's own only when it is four plain decimal numbers. The
+  native client shows the offer of a newer version by the same rule.
 - **Voice.** The WebRTC connection (str0m, the library the server uses),
   as a state machine without a socket, and a task that runs it on one:
   microphone up, voices and watched screens down, as encoded frames.

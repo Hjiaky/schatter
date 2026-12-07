@@ -74,6 +74,10 @@ pub fn offer(native: Option<&serde_json::Value>, address: &str) -> Option<Offer>
         return None;
     }
     let size = package.get("size")?.as_u64()?;
+    // Without HTTPS anyone on the way writes the offer: it is shown only
+    // where the server is one the core would connect to, which without
+    // HTTPS is this computer or a network of one's own.
+    schatter_core::Address::parse(address).ok()?;
     let base = address.trim_end_matches('/');
     let rest = base
         .strip_prefix("https://")
@@ -155,5 +159,23 @@ mod tests {
         assert!(offer(Some(&bad), "https://chat.example.org").is_none());
         assert!(offer(Some(&json!("nonsense")), "https://chat.example.org").is_none());
         assert!(offer(None, "https://chat.example.org").is_none());
+    }
+
+    #[test]
+    fn an_offer_without_https_is_shown_only_from_a_network_of_ones_own() {
+        let info = info("/desktop/x.AppImage");
+        for own in ["http://127.0.0.1:4747", "http://nas.local", "http://[::1]"] {
+            let o = offer(Some(&info), own).expect(own);
+            assert_eq!(o.href, format!("{own}/desktop/x.AppImage"));
+        }
+        for other in [
+            "http://chat.example.org",
+            "http://8.8.8.8:4747",
+            "http://127.0.0.1.example.org",
+            "ftp://chat.example.org",
+            "",
+        ] {
+            assert!(offer(Some(&info), other).is_none(), "{other}");
+        }
     }
 }

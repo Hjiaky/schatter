@@ -387,11 +387,12 @@ pub(super) fn parse_address(input: &str) -> Option<(Key, Option<String>, Option<
     let address = if schemed {
         address.to_owned()
     } else {
-        let host = address.to_ascii_lowercase();
-        let local = ["localhost", "127.", "10.", "192.168.", "[::1]"]
-            .iter()
-            .any(|p| host.starts_with(p));
-        format!("{}://{address}", if local { "http" } else { "https" })
+        // HTTPS, except where there is often no certificate to be had:
+        // the core tells which, from the whole name.
+        match schatter_core::Address::parse(address) {
+            Ok(a) => format!("{}://{address}", if a.tls { "https" } else { "http" }),
+            Err(_) => format!("https://{address}"),
+        }
     };
     let key = crate::store::canonical(&address).ok()?;
     let (mut invite, mut claim) = (None, None);
@@ -457,7 +458,12 @@ impl Client {
         let Some((key, invite, claim)) = parse_address(&d.address.text) else {
             // Nothing typed: the button is not to be pressed, and Enter does nothing.
             if !trimmed(&d.address).is_empty() {
-                d.error = Some(t("core.add.notAddress"));
+                let address = d.address.text.split('#').next().unwrap_or("");
+                d.error = Some(t(if schatter_core::Address::plain_http_refused(address) {
+                    "core.add.httpsOnlyApp"
+                } else {
+                    "core.add.notAddress"
+                }));
             }
             return;
         };
@@ -3258,9 +3264,17 @@ mod tests {
             key("192.168.1.4:9000").as_deref(),
             Some("http://192.168.1.4:9000")
         );
+        // Without HTTPS only this computer or a network of one's own.
+        assert_eq!(key("http://chat.example.org:81"), None);
+        assert_eq!(key("http://10.example.org"), None);
         assert_eq!(
-            key("http://chat.example.org:81").as_deref(),
-            Some("http://chat.example.org:81")
+            key("10.example.org").as_deref(),
+            Some("https://10.example.org")
+        );
+        assert_eq!(key("nas.local:81").as_deref(), Some("http://nas.local:81"));
+        assert_eq!(
+            key("http://172.20.0.4:81").as_deref(),
+            Some("http://172.20.0.4:81")
         );
         assert_eq!(
             parse_address("https://chat.example.org/#invite=abc123"),

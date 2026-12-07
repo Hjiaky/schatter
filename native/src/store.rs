@@ -971,13 +971,8 @@ mod tests {
                 "{spelling}"
             );
         }
-        // Another port or scheme is another server.
-        assert_eq!(
-            store
-                .pin(&canonical("http://chat.example.org").unwrap())
-                .unwrap(),
-            None
-        );
+        // Another port is another server, and without HTTPS it is none.
+        assert!(canonical("http://chat.example.org").is_err());
         assert_eq!(
             store
                 .pin(&canonical("https://chat.example.org:4747").unwrap())

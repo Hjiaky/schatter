@@ -1406,8 +1406,20 @@ impl Worker {
 
     /// Puts a server into the rail of this run and connects to it.
     fn add(&mut self, address: &str, invite: Option<String>, claim: Option<String>) {
-        let Ok(address) = crate::store::canonical(address) else {
-            return;
+        let address = match crate::store::canonical(address) {
+            Ok(address) => address,
+            Err(why) => {
+                // One kept before the rule that refuses it, or handed over
+                // at the start: it is said why, not left as if on its way.
+                self.status(
+                    address,
+                    ConnStatus::Failed {
+                        why,
+                        changed: false,
+                    },
+                );
+                return;
+            }
         };
         if !self.conns.contains_key(&address) && self.conns.len() >= MAX_LIST {
             self.tell(Update::Notice(
