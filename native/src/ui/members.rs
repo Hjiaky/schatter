@@ -8,7 +8,7 @@ use schatter_core::wire::{Action, Member, Request, Role};
 
 use super::dialogs::{Moderate, ModerateKind};
 use super::i18n::{t, tp};
-use super::parts::{self, Face, Kind, small};
+use super::parts::{self, Face, Kind, Reach, small};
 use super::theme::*;
 use super::{Acting, Client, Dialog, Menu, MenuKind, cut, time};
 use crate::net::Cmd;
@@ -234,6 +234,7 @@ impl Client {
                 };
                 let mut line = row()
                     .key(format!("member-{}", m.id))
+                    .reachable()
                     .center_y()
                     .gap(S3)
                     .h(H_CONTROL)

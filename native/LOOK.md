@@ -122,6 +122,22 @@ or does something the web client cannot:
   programs (the web shows those too, in its desktop app), and whether
   closing the window keeps the program in the tray. The quick gate controls that sat in the voice panel
   went: they ran over its edge, and Settings → Voice and Ctrl+G do the same.
+- **Appearance**: the web's quick picks, preview and two sliders (colour
+  0 to 359, strength 0 to 0.3 in steps of 0.005) for an accent of one's
+  own, each painted as the theme worn would wear it. The sliders are this
+  program's (a track and a round thumb), under the same strips of colour.
+  Glass, Clear glass and Liquid metal take an accent by the same rule,
+  measured against their solid colours.
+- **Messages**: "Blink the taskbar icon" keeps the web's heading and
+  switches; its hint says that here the window's title blinks.
+- **About**: the web's lines and the patch notes, folded but for the
+  newest; none is marked "This version", since their numbers are the
+  desktop app's. The notes are plain text: bold and code are not set off.
+- **What has the keys** is ringed as on the web (2 px of the accent, 2 px
+  off). An entry of a menu and an emoji are told by their ground instead,
+  as under the pointer. A click on a row of a list (a channel, a member, a
+  server) leaves the keys where they were, where a browser gives them to
+  the row.
 - **Screen sharing**: what is shown (screen, monitor, window), text or a
   game, the pointer and the screen's sound, which a browser asks or decides for itself when a
   share starts, are chosen with a right click on the Share button of the

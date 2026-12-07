@@ -9,7 +9,7 @@ use rune::{
 use schatter_core::wire::{Request, Role};
 
 use super::i18n::{t, tp};
-use super::parts::{self, Kind, Named};
+use super::parts::{self, Kind, Named, Reach};
 use super::theme::*;
 use super::{Client, cut};
 use crate::net::{Cmd, SoundFrom};
@@ -101,6 +101,7 @@ impl Client {
                 .unwrap_or(th.fill_hover);
             let mut pad = row()
                 .key(id)
+                .reachable()
                 .h(36.0)
                 .min_w(72.0)
                 .px(S3)

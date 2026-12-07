@@ -49,7 +49,7 @@ pub const MEMBERS: f32 = 224.0;
 pub const STAGE: f32 = 480.0;
 
 /// The strongest accent a person may choose for themselves.
-pub const MAX_CHROMA: f32 = 0.15;
+pub const MAX_CHROMA: f32 = 0.3;
 
 /// Type as Rune takes it: the three sizes, at the weight of running text.
 /// A text says its own style; nothing is inherited from what is around it.
@@ -365,6 +365,132 @@ fn palette(id: &str) -> Palette {
     }
 }
 
+/// Writing on the accent and the accent as writing need 4.5:1; a little
+/// more is asked, as `theme.js` does.
+const LEAST: f64 = 4.56;
+
+/// OKLCH in linear light, not cut to what a screen shows.
+fn oklch_linear(l: f64, c: f64, h: f64) -> [f64; 3] {
+    let (a, b) = (c * h.to_radians().cos(), c * h.to_radians().sin());
+    let l3 = (l + 0.396_337_777_4 * a + 0.215_803_757_3 * b).powi(3);
+    let m3 = (l - 0.105_561_345_8 * a - 0.063_854_172_8 * b).powi(3);
+    let s3 = (l - 0.089_484_177_5 * a - 1.291_485_548 * b).powi(3);
+    [
+        4.076_741_662_1 * l3 - 3.307_711_591_3 * m3 + 0.230_969_929_2 * s3,
+        -1.268_438_004_6 * l3 + 2.609_757_401_1 * m3 - 0.341_319_396_5 * s3,
+        -0.004_196_086_3 * l3 - 0.703_418_614_7 * m3 + 1.707_614_701 * s3,
+    ]
+}
+
+fn luminance(lin: [f64; 3]) -> f64 {
+    0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+}
+
+fn hex_luminance(n: u32) -> f64 {
+    let part = |shift: u32| {
+        let v = f64::from((n >> shift) & 0xff) / 255.0;
+        if v <= 0.040_45 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    luminance([part(16), part(8), part(0)])
+}
+
+fn contrast(a: f64, b: f64) -> f64 {
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// The strongest chroma a hue can be shown with at a lightness.
+fn reach(l: f64, h: f64) -> f64 {
+    if l <= 0.0 || l >= 1.0 {
+        return 0.0;
+    }
+    let (mut lo, mut hi) = (0.0, 0.4);
+    for _ in 0..12 {
+        let mid = (lo + hi) / 2.0;
+        if oklch_linear(l, mid, h)
+            .iter()
+            .all(|x| (0.0..=1.0).contains(x))
+        {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    (lo * 10000.0).floor() / 10000.0
+}
+
+/// How an accent of one's own is worn in a theme (`accent` in the web
+/// client's `theme.js`, step for step): lightness, chroma, hue. The
+/// lightness is the theme's unless the strength asked for cannot be shown
+/// at it; then it moves towards where that hue is strongest, as far as
+/// writing on the accent, and the accent as writing on every ground, stay
+/// readable. What the screen cannot show is taken off the strength.
+fn own_accent(p: &Palette, hue: f32, chroma: f32) -> (f32, f32, f32) {
+    let h = if hue.is_finite() {
+        (f64::from(hue).rem_euclid(360.0) * 10.0).round() / 10.0 % 360.0
+    } else {
+        0.0
+    };
+    let want = if chroma.is_finite() {
+        // To four places, as the web client keeps it (`cleanAccent`):
+        // an `f32` is not quite the number that was chosen.
+        (f64::from(chroma).clamp(0.0, 0.3) * 10000.0).round() / 10000.0
+    } else {
+        0.0
+    };
+    let (tl, lift) = (f64::from(p.accent.0), f64::from(p.accent_lift));
+    let on = hex_luminance(p.on_accent);
+    let grounds = [p.surface_rail, p.surface_side, p.surface, p.fill].map(hex_luminance);
+    let fit = |l: f64| want.min(reach(l, h)).min(reach(l + lift, h));
+    let readable = |l: f64, c: f64| {
+        let y = luminance(oklch_linear(l, c, h));
+        contrast(on, y) >= LEAST
+            && contrast(on, luminance(oklch_linear(l + lift, c, h))) >= LEAST
+            && grounds.iter().all(|g| contrast(*g, y) >= LEAST)
+    };
+    let start = fit(tl);
+    let mut best = (tl, if readable(tl, start) { start } else { 0.0 });
+    for dir in [-1.0, 1.0] {
+        let mut last = start;
+        for k in 1..=120 {
+            if last >= want - 0.0005 {
+                break;
+            }
+            let l = ((tl + dir * f64::from(k) * 0.005) * 1000.0).round() / 1000.0;
+            if !(0.2..=0.97).contains(&l) {
+                break;
+            }
+            let c = fit(l);
+            if c < last || !readable(l, c) {
+                break;
+            }
+            last = c;
+            let nearer = (l - tl).abs() < (best.0 - tl).abs();
+            if c > best.1 + 0.0005 || (nearer && c >= best.1 - 0.0005) {
+                best = (l, c);
+            }
+        }
+    }
+    (best.0 as f32, best.1 as f32, h as f32)
+}
+
+/// The colour an accent of one's own would be in a theme (an id or
+/// `system`): what the settings paint their picks and sliders with.
+pub fn accent_colour(theme: &str, system_dark: bool, hue: f32, chroma: f32) -> Color {
+    let (l, c, h) = own_accent(&palette(resolve(theme, system_dark)), hue, chroma);
+    oklch(l, c, h).colour()
+}
+
+/// The hue and strength of a theme's own accent: where a choice of one's
+/// own starts.
+pub fn theme_accent(theme: &str, system_dark: bool) -> (f32, f32) {
+    let (_, c, h) = palette(resolve(theme, system_dark)).accent;
+    (h.round(), c)
+}
+
 /// The colours the window is drawn in, by role. The window keeps the one
 /// in use ([`super::Client::th`]); every part is handed it.
 #[derive(Debug, Clone, PartialEq)]
@@ -409,6 +535,9 @@ pub struct Theme {
     /// Faces for people without a picture, else their initials (a
     /// setting, kept here because every picture of a person reads it).
     pub faces: bool,
+    /// Nothing moves that need not (a setting, kept here as `faces` is):
+    /// a face does not talk.
+    pub still: bool,
     /// Whether what is behind the window shows through it: Clear glass,
     /// where the desktop hands the window what is behind it
     /// ([`backdrop_for`]). The lights under the window are then left out.
@@ -445,20 +574,12 @@ impl Theme {
     pub fn with(look: &Look, system_dark: bool, clear: bool) -> Self {
         let id = resolve(&look.theme, system_dark);
         let p = palette(id);
-        let (l, mut c, mut h) = p.accent;
-        if let Some((hue, chroma)) = look.accent {
-            // The theme keeps the lightness, and with it the contrast.
-            h = if hue.is_finite() {
-                hue.rem_euclid(360.0)
-            } else {
-                h
-            };
-            c = if chroma.is_finite() {
-                chroma.clamp(0.0, MAX_CHROMA)
-            } else {
-                c
-            };
-        }
+        let (l, c, h) = match look.accent {
+            // Hue and strength are the person's; how light it is, the
+            // theme decides (`own_accent`).
+            Some((hue, chroma)) => own_accent(&p, hue, chroma),
+            None => p.accent,
+        };
         let accent = oklch(l, c, h);
         let accent_strong = oklch(l + p.accent_lift, c, h);
         let fill = Srgb::rgb(p.fill);
@@ -498,6 +619,7 @@ impl Theme {
             on_media: rgb(0xffffff),
             media_scrim: rgba(0x000000b3),
             faces: true,
+            still: false,
             through: false,
         };
         match material {
@@ -922,19 +1044,166 @@ mod tests {
     }
 
     #[test]
-    fn an_own_accent_keeps_the_lightness() {
-        let look = Look {
-            accent: Some((20.0, 9.0)),
-            ..Look::default()
-        };
-        let own = Theme::new(&look, true);
-        let theirs = Theme::new(&Look::default(), true);
-        assert!((own.accent.luminance() - theirs.accent.luminance()).abs() < 0.12);
-        let look = Look {
-            accent: Some((f32::NAN, f32::NAN)),
-            ..Look::default()
-        };
-        let _ = Theme::new(&look, true);
+    fn an_own_accent_is_worn_as_the_web_client_wears_it() {
+        // `window.schatterTheme.accent(theme, hue, chroma)` of
+        // `client/public/theme.js`: theme, hue, chroma, and the lightness
+        // and chroma it answers.
+        let web: &[(&str, f32, f32, f32, f32)] = &[
+            ("moss-dark", 27.0, 0.2, 0.691, 0.1606),
+            ("moss-dark", 95.0, 0.17, 0.826, 0.1695),
+            ("moss-dark", 255.0, 0.16, 0.671, 0.1497),
+            ("moss-dark", 350.0, 0.3, 0.696, 0.188),
+            ("moss-dark", 140.0, 0.05, 0.756, 0.05),
+            ("moss-dark", 0.0, 0.0, 0.756, 0.0),
+            ("moss-light", 27.0, 0.2, 0.521, 0.1918),
+            ("moss-light", 95.0, 0.17, 0.501, 0.0925),
+            ("moss-light", 255.0, 0.16, 0.501, 0.1484),
+            ("moss-light", 350.0, 0.3, 0.526, 0.1985),
+            ("moss-light", 140.0, 0.05, 0.461, 0.05),
+            ("moss-light", 0.0, 0.0, 0.461, 0.0),
+            ("contrast-dark", 27.0, 0.2, 0.655, 0.1867),
+            ("contrast-dark", 95.0, 0.17, 0.84, 0.17),
+            ("contrast-dark", 255.0, 0.16, 0.65, 0.1597),
+            ("contrast-dark", 350.0, 0.3, 0.66, 0.2196),
+            ("contrast-dark", 140.0, 0.05, 0.86, 0.05),
+            ("contrast-dark", 0.0, 0.0, 0.86, 0.0),
+            ("slate", 27.0, 0.2, 0.705, 0.1505),
+            ("slate", 95.0, 0.17, 0.83, 0.17),
+            ("slate", 255.0, 0.16, 0.69, 0.1391),
+            ("slate", 350.0, 0.3, 0.71, 0.1758),
+            ("slate", 140.0, 0.05, 0.77, 0.05),
+            ("slate", 0.0, 0.0, 0.77, 0.0),
+            ("paper", 27.0, 0.2, 0.494, 0.1808),
+            ("paper", 95.0, 0.17, 0.474, 0.087),
+            ("paper", 255.0, 0.16, 0.474, 0.1395),
+            ("paper", 350.0, 0.3, 0.499, 0.1873),
+            ("paper", 140.0, 0.05, 0.434, 0.05),
+            ("paper", 0.0, 0.0, 0.434, 0.0),
+            ("plum", 27.0, 0.2, 0.71, 0.1468),
+            ("plum", 95.0, 0.17, 0.83, 0.17),
+            ("plum", 255.0, 0.16, 0.695, 0.1363),
+            ("plum", 350.0, 0.3, 0.72, 0.1667),
+            ("plum", 140.0, 0.05, 0.8, 0.05),
+            ("plum", 0.0, 0.0, 0.8, 0.0),
+            ("tide", 27.0, 0.2, 0.72, 0.1393),
+            ("tide", 95.0, 0.17, 0.83, 0.17),
+            ("tide", 255.0, 0.16, 0.705, 0.1305),
+            ("tide", 350.0, 0.3, 0.725, 0.1623),
+            ("tide", 140.0, 0.05, 0.8, 0.05),
+            ("tide", 0.0, 0.0, 0.8, 0.0),
+            ("dawn", 27.0, 0.2, 0.502, 0.1841),
+            ("dawn", 95.0, 0.17, 0.482, 0.0886),
+            ("dawn", 255.0, 0.16, 0.482, 0.1421),
+            ("dawn", 350.0, 0.3, 0.507, 0.1906),
+            ("dawn", 140.0, 0.05, 0.442, 0.05),
+            ("dawn", 0.0, 0.0, 0.442, 0.0),
+            ("oxblood", 27.0, 0.2, 0.67, 0.1783),
+            ("oxblood", 95.0, 0.17, 0.83, 0.17),
+            ("oxblood", 255.0, 0.16, 0.655, 0.1597),
+            ("oxblood", 350.0, 0.3, 0.675, 0.2095),
+            ("oxblood", 140.0, 0.05, 0.82, 0.05),
+            ("oxblood", 0.0, 0.0, 0.82, 0.0),
+        ];
+        for &(id, hue, chroma, l, c) in web {
+            let (ml, mc, mh) = own_accent(&palette(id), hue, chroma);
+            assert!(
+                (ml - l).abs() < 0.0006,
+                "{id} {hue} {chroma}: l {ml}, web {l}"
+            );
+            assert!(
+                (mc - c).abs() < 0.0006,
+                "{id} {hue} {chroma}: c {mc}, web {c}"
+            );
+            assert_eq!(mh, hue);
+        }
+        // This program's own themes take any hue at some strength too.
+        for id in ["glass", "glass-clear", "metal"] {
+            for hue in [27.0, 140.0, 255.0] {
+                assert!(own_accent(&palette(id), hue, 0.2).1 > 0.05, "{id} {hue}");
+            }
+        }
+        // Nonsense is grey at the theme's lightness, never a panic.
+        for (hue, chroma) in [(f32::NAN, f32::NAN), (1e30, -4.0), (f32::INFINITY, 9.0)] {
+            let (l, c, h) = own_accent(&palette("moss-dark"), hue, chroma);
+            assert!(l.is_finite() && h.is_finite() && (0.0..=MAX_CHROMA).contains(&c));
+            let look = Look {
+                accent: Some((hue, chroma)),
+                ..Look::default()
+            };
+            let _ = Theme::new(&look, true);
+        }
+        assert_eq!(theme_accent("moss-dark", true), (130.0, 0.061));
+        assert_eq!(theme_accent("system", false), (132.0, 0.08));
+    }
+
+    /// One block of `themes.css`: the names it sets and what it sets them to.
+    fn block<'a>(css: &'a str, id: &str) -> std::collections::BTreeMap<&'a str, &'a str> {
+        let start = css
+            .find(&format!("[data-theme='{id}'] {{"))
+            .unwrap_or_else(|| panic!("{id} is not in themes.css"));
+        let body = &css[start..];
+        let body = &body[..body.find('}').expect("a block ends")];
+        body.lines()
+            .filter_map(|line| line.trim().trim_end_matches(';').split_once(": "))
+            .collect()
+    }
+
+    /// `#rrggbb` as `0xrrggbb`; `rgb(r g b / a)` as `0xrrggbbaa`; a shadow
+    /// by its colour.
+    fn css_colour(value: &str) -> u32 {
+        if let Some(hex) = value.strip_prefix('#') {
+            return u32::from_str_radix(hex, 16).expect("hex");
+        }
+        let inside = &value[value.find("rgb(").expect("rgb") + 4..value.rfind(')').expect(")")];
+        let (rgb, alpha) = inside.split_once(" / ").expect("alpha");
+        let mut n = 0u32;
+        for part in rgb.split(' ') {
+            n = (n << 8) | part.parse::<u32>().expect("channel");
+        }
+        (n << 8) | (alpha.parse::<f32>().expect("alpha") * 255.0).round() as u32
+    }
+
+    #[test]
+    fn every_theme_of_the_web_client_is_here_in_its_colours() {
+        let css = include_str!("../../../client/src/theme/themes.css");
+        let listed = include_str!("../../../client/src/lib/themes.ts");
+        let mut ids = Vec::new();
+        for line in listed.lines() {
+            if let Some(rest) = line.trim().strip_prefix("{ id: '") {
+                ids.push(rest.split('\'').next().expect("an id"));
+            }
+        }
+        assert!(ids.len() >= 9, "{ids:?}");
+        // In the web client's order, before this program's own.
+        for (i, id) in ids.iter().enumerate() {
+            assert_eq!(THEMES[i].0, *id);
+            let b = block(css, id);
+            let p = palette(id);
+            let hex = |name: &str| css_colour(b[name]);
+            assert_eq!(p.dark, b["color-scheme"] == "dark", "{id}");
+            assert_eq!(p.surface_rail, hex("--surface-rail"), "{id}");
+            assert_eq!(p.surface_side, hex("--surface-side"), "{id}");
+            assert_eq!(p.surface, hex("--surface"), "{id}");
+            assert_eq!(p.fill, hex("--fill"), "{id}");
+            assert_eq!(p.fill_hover, hex("--fill-hover"), "{id}");
+            assert_eq!(p.ring, hex("--ring"), "{id} ring");
+            assert_eq!(p.shadow, hex("--shadow"), "{id} shadow");
+            assert_eq!(p.text, hex("--text"), "{id}");
+            assert_eq!(p.text_2, hex("--text-2"), "{id}");
+            assert_eq!(p.text_3, hex("--text-3"), "{id}");
+            let n = |name: &str| b[name].parse::<f32>().expect("a number");
+            assert_eq!(
+                p.accent,
+                (n("--accent-l"), n("--accent-c"), n("--accent-h")),
+                "{id}"
+            );
+            assert_eq!(p.accent_lift, n("--accent-lift"), "{id}");
+            assert_eq!(p.on_accent, hex("--on-accent"), "{id}");
+            assert_eq!(p.danger, hex("--danger"), "{id}");
+            assert_eq!(p.on_danger, hex("--on-danger"), "{id}");
+            assert_eq!(p.veil, hex("--veil"), "{id} veil");
+            assert_eq!(b["--live"], "var(--accent)", "{id}");
+        }
     }
 
     #[test]

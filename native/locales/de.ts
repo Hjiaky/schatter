@@ -49,4 +49,6 @@ export default {
   'native.settings.blinkHint':
     'Nur solange dieses Fenster im Hintergrund ist; es hört auf, wenn du zurückkehrst. Der Titel des Fensters blinkt, was auch eine Taskleiste zeigt.',
   'native.audit.serverWord': 'nicht signiert: nur der Server sagt das',
+  'native.about.changesHint':
+    'Die Patchnotizen von Schatter, die neuesten zuerst. Ihre Nummern sind die der Desktop-App; dieses Programm zählt für sich.',
 };

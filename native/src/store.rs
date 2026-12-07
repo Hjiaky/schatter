@@ -111,10 +111,14 @@ pub struct Prefs {
     pub attention: crate::attention::Attention,
     /// A face where someone has no picture; else their initials.
     pub faces: bool,
+    /// Nothing moves that need not: the faces stand still, nothing fades.
+    pub less_motion: bool,
     pub banner_folded: bool,
     pub sound_volume: f32,
     pub notifications: bool,
     pub notify_preview: bool,
+    /// Also a notification when someone reacts to a message of one's own.
+    pub notify_reactions: bool,
     pub join_muted: bool,
     /// What the speakers play is taken out of the microphone.
     pub echo_cancellation: bool,
@@ -175,10 +179,12 @@ impl Default for Prefs {
             cue_volume: 0.6,
             attention: Default::default(),
             faces: true,
+            less_motion: false,
             banner_folded: false,
             sound_volume: 0.6,
             notifications: false,
             notify_preview: true,
+            notify_reactions: false,
             join_muted: false,
             echo_cancellation: true,
             noticed: BTreeMap::new(),
@@ -1215,8 +1221,33 @@ mod tests {
         assert_eq!(read.screen_fps, 30);
         assert!(read.volumes.is_empty());
         let accent = read.accent.unwrap();
-        assert!((accent.hue - 330.0).abs() < 0.01 && accent.chroma <= 0.15);
+        assert!((accent.hue - 330.0).abs() < 0.01 && accent.chroma <= 0.3);
         assert_eq!(read.share_programs, None);
+        // The switches for attention: each its default unless it is a switch.
+        assert_eq!(read.attention, crate::attention::Attention::default());
+        for (stored, join, leave) in [
+            (
+                r#"{"attention":{"join":false,"leave":true,"dm":"yes","poke":null,"x":1}}"#,
+                false,
+                true,
+            ),
+            (r#"{"attention":[true]}"#, true, false),
+            (
+                r#"{"attention":7,"less_motion":true,"notify_reactions":true}"#,
+                true,
+                false,
+            ),
+        ] {
+            std::fs::write(dir.join("settings.json"), stored).unwrap();
+            let read = store.prefs();
+            assert_eq!(
+                (read.attention.join, read.attention.leave),
+                (join, leave),
+                "{stored}"
+            );
+            assert!(read.attention.dm && read.attention.poke && !read.attention.stream);
+        }
+        assert!(store.prefs().less_motion && store.prefs().notify_reactions);
         // The programs a share is to carry the sound of: 32 names at
         // most, the newest, each once, none longer than a name can be.
         let mut names: Vec<String> = (0..500).map(|n| format!("program {n}")).collect();

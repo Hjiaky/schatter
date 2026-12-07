@@ -7,6 +7,7 @@
 //! passes on, and draws from those. What a server sends is shown, never
 //! obeyed, and cut to lengths a window can show.
 
+pub mod changelog;
 pub mod chat;
 pub mod dialogs;
 pub mod emoji;
@@ -710,6 +711,9 @@ pub struct Client {
 
     dialog: Option<Dialog>,
     menu: Option<Menu>,
+    /// Whether the menu that is open was seen by `poll`: one that opens
+    /// while the keys drive is given them.
+    menu_seen: bool,
     /// A member's card shows the details of their connection.
     card_details: bool,
     /// The line of the poke being written in the card of this member.
@@ -807,6 +811,7 @@ impl Client {
         };
         let mut th = Theme::new(&look, true);
         th.faces = prefs.faces;
+        th.still = prefs.less_motion;
 
         // The tray, and what it and keys outside the window ask for: said
         // on a thread of its own, taken in on the window's.
@@ -896,6 +901,7 @@ impl Client {
             stage_full: false,
             dialog: None,
             menu: None,
+            menu_seen: false,
             card_details: false,
             card_poke: None,
             poke_rang: None,
@@ -1029,8 +1035,11 @@ impl Client {
                     }
                 }
             }
-            Ask::Mute => self.toggle_mute(),
-            Ask::Deafen => self.toggle_deafen(),
+            // From the tray or a key pressed in another program: only in
+            // a call, as the desktop app's (`app.svelte.ts`).
+            Ask::Mute if self.voice.channel.is_some() => self.toggle_mute(),
+            Ask::Deafen if self.voice.channel.is_some() => self.toggle_deafen(),
+            Ask::Mute | Ask::Deafen => {}
             Ask::Leave => self.send(Cmd::LeaveVoice),
             Ask::Quit => tx.quit(),
         }
@@ -1136,6 +1145,7 @@ impl Client {
     fn restyle(&mut self) {
         let mut th = Theme::with(&self.look, self.system_dark.get(), self.system_clear.get());
         th.faces = self.prefs.faces;
+        th.still = self.prefs.less_motion;
         if let Some(blurred) = self.window_through.get() {
             th = th.seen_through(blurred);
         }
@@ -1556,10 +1566,59 @@ impl Client {
         let mut notify: Option<(String, String, String)> = None;
         // A direct message from someone else came: whether it is muted.
         let mut dm_came: Option<bool> = None;
+        // A reaction to a message of one's own, to notify of where asked.
+        let mut reacted: Option<(String, String, String)> = None;
         // A poke that came (who, their line), and what to say of one sent.
         let mut poked: Option<(String, String)> = None;
         let mut said: Option<String> = None;
         match &frame {
+            Frame::Reaction {
+                channel,
+                id,
+                user,
+                emoji,
+                on: true,
+                ..
+            } if *user != me => {
+                let quiet = s.level(channel) == "none";
+                let seen = viewing && selected.as_deref() == Some(channel.as_str());
+                if let Some(state) = &s.state {
+                    if trace {
+                        println!("TRACE reaction {id} {emoji} true {}", state.name_of(user));
+                    }
+                    let own = state
+                        .log(channel)
+                        .and_then(|log| log.messages.iter().find(|m| m.id == *id))
+                        .filter(|m| m.author == me);
+                    if let Some(m) = own.filter(|_| !quiet && !seen) {
+                        let place = match state.channel(channel) {
+                            Some(c) => tp(
+                                "core.notify.inChannel",
+                                &[
+                                    ("channel", &cut(&c.name, 48)),
+                                    ("server", &cut(&state.server.name, 48)),
+                                ],
+                            ),
+                            None => tp(
+                                "core.notify.inDm",
+                                &[("server", &cut(&state.server.name, 48))],
+                            ),
+                        };
+                        reacted = Some((
+                            tp(
+                                "chat.inbox.reactionNotify",
+                                &[
+                                    ("name", &cut(&shown_name(state, user), 32)),
+                                    ("emoji", &cut(emoji, 32)),
+                                    ("where", &place),
+                                ],
+                            ),
+                            cut(&markup::plain(&m.content, &|id| state.name_of(id)), 200),
+                            channel.clone(),
+                        ));
+                    }
+                }
+            }
             // Signed by whoever it says, for this client: the core saw to
             // that. What it carries is still cut here, and shown as it is.
             Frame::Poke { from, id, text, .. } => {
@@ -1859,7 +1918,7 @@ impl Client {
                 if let Some(Dialog::Invite(d)) = &mut self.dialog
                     && d.server == key
                 {
-                    d.code = Some(cut(code, 200));
+                    d.got(cut(code, 200));
                 }
             }
             Frame::Edited { id, content, .. } if trace => {
@@ -1889,6 +1948,12 @@ impl Client {
                 reference,
             } => {
                 self.trace(|| format!("error {code} {message}"));
+                // A link that was asked for and refused can be asked for again.
+                if let Some(Dialog::Invite(d)) = &mut self.dialog
+                    && d.server == key
+                {
+                    d.creating = false;
+                }
                 // A poke the server refused: said as such.
                 if let Some(r) = reference.as_deref()
                     && let Some(s) = self.server_mut(&key)
@@ -1971,6 +2036,24 @@ impl Client {
                     );
                 }
             }
+        }
+        if let Some((title, body, channel)) = reacted
+            && self.prefs.notifications
+            && self.prefs.notify_reactions
+            && !self.window_active
+        {
+            let tag = self.next_note;
+            self.next_note = self.next_note.wrapping_add(1);
+            if self.notes.len() >= 32 {
+                self.notes.pop_front();
+            }
+            self.notes.push_back((tag, key.clone(), channel));
+            let body = if self.prefs.notify_preview {
+                body
+            } else {
+                String::new()
+            };
+            crate::desktop::notify(&title, &body, tag);
         }
         if let Some((title, body, channel)) = notify
             && self.prefs.notifications
@@ -2074,6 +2157,7 @@ impl Client {
                 .attention
                 .should_blink(trigger, self.window_active, muted)
         {
+            self.trace(|| format!("attention {trigger:?}"));
             self.attention_since = Some(Instant::now());
         }
     }
@@ -2686,7 +2770,12 @@ pub fn view(s: &Client, cx: &mut Cx<Client>) -> El {
     let through =
         (blur.is_active() && s.surface_clear.get() && (blurred || !blur_ok)).then_some(blurred);
     s.follow_system(cx.system_dark(), clear, through, blur_ok);
-    s.system_calm.set(cx.system_reduced_motion());
+    // Less motion: the system's wish, or this program's own setting.
+    s.system_calm
+        .set(cx.system_reduced_motion() || s.prefs.less_motion);
+    if s.prefs.less_motion {
+        cx.reduced_motion(true);
+    }
     cx.focus_ring(2.0, 2.0, s.th.accent);
     let th = &s.th;
     let root = material::root(row().key("schatter").w_full().h_full(), th)
@@ -2792,6 +2881,20 @@ impl Client {
             self.fill_screen(None, false, tx);
             changed = true;
         }
+        // A menu that opens takes the keys: Up and Down move in it, Return
+        // presses, Tab goes on. Its first entry is ringed only where the
+        // keyboard opened it. The line to write in does not take them
+        // back while it is open.
+        let menu_open = self.menu.is_some();
+        if menu_open && !self.menu_seen {
+            tx.focus_when_shown("menu", tx.focus_visible());
+            self.focused = true;
+        }
+        // Closed again: the line to write in may have the keys back.
+        if !menu_open && self.menu_seen {
+            self.focused = false;
+        }
+        self.menu_seen = menu_open;
         // The title says how many mentions wait, as the web client's tab,
         // and blinks while the window asks to be looked at.
         let waiting = total(self.servers.iter().map(Server::mentions));
@@ -3178,6 +3281,10 @@ impl Client {
     /// Escape: closes what is open, or stops a reply or an edit. Says
     /// whether there was anything to close.
     fn cancel(&mut self, tx: &mut Tx) -> bool {
+        // An explanation that is open, before what it stands in.
+        if self.term_hover.take_if(|h| h.on_term || h.on_box).is_some() {
+            return true;
+        }
         if self.mention.take().is_some() || self.menu.take().is_some() {
             return true;
         }
@@ -3187,6 +3294,9 @@ impl Client {
         }
         if self.dialog.is_some() {
             self.close(tx);
+        } else if self.board_open {
+            // The soundboard, as the web client's closes.
+            self.board_open = false;
         } else if self.editing.is_some() {
             self.stop_editing(tx);
         } else if self.replying.take().is_none() {

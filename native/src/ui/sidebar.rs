@@ -8,7 +8,7 @@ use schatter_core::wire::{ChannelKind, Role};
 use super::dialogs::{ChannelSettings, Confirm, CreateChannel, FileBrowser, Then};
 use super::i18n::{t, tp};
 use super::icons::icon;
-use super::parts::{self, Face, Named, small};
+use super::parts::{self, Face, Named, Reach, small};
 use super::theme::*;
 use super::{Client, Dialog, Menu, MenuKind, cut};
 use crate::fetch::Wanted;
@@ -326,6 +326,7 @@ impl Client {
             let (k, c) = (key.to_owned(), id.clone());
             let mut row = rune::row()
                 .key(format!("voice-{id}"))
+                .reachable()
                 .hover_group()
                 .center_y()
                 .gap(S2)
@@ -345,10 +346,24 @@ impl Client {
                     s.toggle_voice(Some((k.clone(), c.clone())));
                 });
             if can_manage {
-                row = row.child(
-                    el().group_opacity(0.0, 1.0)
-                        .child(self.delete_channel_btn(key, &id, &name, true, cx)),
-                );
+                // Its settings (name, topic, place, who may do what), where
+                // the server has access lists, and deleting it: as a text
+                // channel's.
+                let mut tools = rune::row().group_opacity(0.0, 1.0);
+                if acl {
+                    let (k, c) = (key.to_owned(), id.clone());
+                    tools = tools.child(
+                        parts::icon_btn(format!("set-{id}"), "sliders", false, th)
+                            .w(28.0)
+                            .h(H_SMALL)
+                            .named(tp("sidebar.channel.settings", &[("name", &name)]))
+                            .on_press_tx(move |s: &mut Client, tx| {
+                                let d = ChannelSettings::new(s, k.clone(), c.clone());
+                                s.open(Dialog::ChannelSettings(d), tx);
+                            }),
+                    );
+                }
+                row = row.child(tools.child(self.delete_channel_btn(key, &id, &name, true, cx)));
             }
             list = list.child(row);
             list = list.children(self.occupants(key, &id, here, &me, cx));
@@ -361,6 +376,7 @@ impl Client {
         let channel = id.to_owned();
         let row = row()
             .key(format!("text-{id}"))
+            .reachable()
             .center_y()
             .gap(S2)
             .h(H_ROW)

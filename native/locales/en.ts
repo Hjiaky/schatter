@@ -50,4 +50,6 @@ export default {
   'native.settings.blinkHint':
     'Only while this window is in the background; it stops when you return to it. The window\'s title blinks, which a taskbar shows too.',
   'native.audit.serverWord': 'not signed: only the server says so',
+  'native.about.changesHint':
+    'The patch notes of Schatter, newest first. Their numbers are the desktop app\'s; this program counts for itself.',
 };

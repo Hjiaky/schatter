@@ -7,7 +7,7 @@ use rune::{Cursor, Cx, El, ScrollSpec, TextEdit, Tx, col, el, row, text, text_in
 use serde::Deserialize;
 
 use super::i18n::t;
-use super::parts::{self, Named};
+use super::parts::{self, Named, Reach};
 use super::theme::*;
 use super::{Client, Dialog};
 
@@ -113,9 +113,12 @@ impl Client {
             let emoji = e.to_owned();
             // Eight to a row, square.
             el().key(format!("emoji-{place}{e}"))
-                .role("button")
+                .reachable()
+                // Its name, also as its tooltip.
                 .named(name.to_owned())
-                .help(name.to_owned())
+                // Told by its ground, as under the pointer.
+                .no_focus_ring()
+                .focus_fill(th.fill)
                 .size(41.0, 41.0)
                 .center()
                 .radius(RADIUS_XS)
