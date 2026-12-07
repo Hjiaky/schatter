@@ -1402,6 +1402,24 @@ versions the server does not (`native/README.md`). It runs on Linux
   work in other programs (global-hotkey, on a thread of its own) ask the
   window for things through one channel; only the person and the local
   desktop write to it, never a server.
+- **One program for one place.** Whatever is kept is kept in one
+  directory, and one program runs on it, as the desktop app is one
+  (`requestSingleInstanceLock`): a second start shows the window of the
+  first, restored if it was put away, and ends before it has read or
+  written a file there. This is Rune's `single_instance`, under a name
+  made of the directory (`store::instance_id`: the first 8 bytes of the
+  SHA-256 of its path as the system resolves it), so programs on
+  different directories run side by side. On Linux the first holds a
+  socket in `$XDG_RUNTIME_DIR` (`rune-instance-<name>.sock`, with a lock
+  beside it), which only the user can reach; on Windows a named pipe of
+  the user's session. A second start hands nothing over: `--address`,
+  `--invite` and `--claim` given to it are dropped (Known gaps 31). A program that was killed
+  leaves its socket and lock behind; the next start takes them over.
+- **Zoom.** Ctrl with `+` (or `=`), `-` and `0` draw what is in the
+  window larger, smaller or as it is, in the desktop app's steps: half a
+  level, a level being a fifth more, from -3 to 4. It is Rune's zoom of
+  the view (`Cx::zoom`), kept in `settings.json` and held to those ends
+  whatever the file says.
 - **The screen is the person's.** Slots for a screen share that the server
   offers without having been asked are handed back, and nothing is
   captured. One share runs at a time, and one the server ends is started
@@ -1530,7 +1548,9 @@ It holds to the rules of the core, with these ends of its own:
   why); `schatter-audio-names` now and then for the list of devices,
   one at a time (and `schatter-audio-tone` in place of the card under
   `SCHATTER_AUDIO=tone`, for tests); `notify`, `notify-clicks` and
-  `keys`, and the tray's (ksni); `updates` and `asks`, which hand the
+  `keys`, and the tray's (ksni); `rune-instance`, Rune's, which hears a
+  second start; `schatter-roots`, the core's, once, for the system's
+  certificates; `updates` and `asks`, which hand the
   window what the connection and the desktop say; `game` while a game is
   open; and tokio's blocking pool, for decoding pictures and sounds,
   opening and closing the sound card, reading, hashing and making the
@@ -2427,6 +2447,20 @@ numbers:
     1440p at sixty a second, or is not; the share's line says "the
     processor cannot keep up" then, and nothing lowers the size for it.
     What a watched screen receives is not shown, only what a share sends.
+
+    Where the native client stands in for the desktop app's shell: a
+    second start shows the first window and hands it nothing, so
+    `--address`, `--invite` and `--claim` given to a second start are
+    dropped without a word (Rune hands over links only, and an address
+    is taken for none on purpose). A program that is killed leaves its
+    socket and its lock in the runtime directory, two small files for
+    each data directory ever used, which the tests add to. That one
+    program runs for one place was tried on Linux under X11 only; on
+    Windows and under Wayland it is Rune's word. The system's
+    certificates are read once: one added to the store, or taken out of
+    it, counts from the next start. How much of the store's files is
+    read before the count of 1024 is taken is the library's to say, and
+    reading them on Windows and macOS was built and tried by nobody.
 
 ## Encryption
 

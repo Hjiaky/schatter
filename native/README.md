@@ -91,6 +91,8 @@ only; the libraries above are the desktop's.
 | Ctrl+Shift+G | join the newest game someone invited to in this channel (or the Games button, or the button under the invitation) |
 | Ctrl+Shift+K | a game's sounds on or off (or the Games button, or the button above the game) |
 | Ctrl+PageDown | next server |
+| Ctrl++ (or Ctrl+=) / Ctrl+- | draw what is in the window larger / smaller, in the desktop app's steps (half a level, from -3 to 4); kept |
+| Ctrl+0 | draw it as it is |
 | Ctrl+, | settings |
 | Ctrl+Q | quit |
 
@@ -185,7 +187,10 @@ played), muting, watching a screen that turns from red to blue, sharing
 its own screen (which the other decodes and finds the program's window
 in), the server going away and coming back (it reconnects and is in voice
 again by itself), and a second start that goes to the same server as the
-same person. On the way it tests the microphone in the settings, mutes and
+same person. `shell` (`tests/shell.rs`) runs before it: the keys that zoom,
+a second start on the same directory, which ends and shows the window of
+the first (also one that was minimised), a start on another directory,
+which runs beside it, and a start after the first was killed. On the way it tests the microphone in the settings, mutes and
 turns down the sound of a watched screen, and checks the words a closed
 call is explained in. Then `look` (`tests/look.rs`) fills two servers and
 goes through the window: formatted messages, a reply, a mention, editing,

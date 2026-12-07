@@ -2591,6 +2591,7 @@ pub fn view(s: &Client, cx: &mut Cx<Client>) -> El {
     s.follow_system(cx.system_dark(), clear, through, blur_ok);
     s.system_calm.set(cx.system_reduced_motion());
     cx.focus_ring(2.0, 2.0, s.th.accent);
+    cx.zoom(crate::store::zoom_factor(s.prefs.zoom));
     let th = &s.th;
     let root = material::root(row().key("schatter").w_full().h_full(), th)
         .children(material::ground(th, 1.0))
@@ -2785,6 +2786,24 @@ impl Client {
         }
     }
 
+    /// What is in the window is drawn half a level larger or smaller, or
+    /// (`by` 0) as it is; kept for the next start.
+    fn zoom_by(&mut self, by: i8) {
+        let zoom = crate::store::zoom_step(self.prefs.zoom, by);
+        if zoom != self.prefs.zoom {
+            self.prefs.zoom = zoom;
+            self.save_prefs();
+        }
+        self.trace(|| format!("zoom {zoom}"));
+    }
+
+    /// The program was started once more, and this one is shown in its
+    /// place. What shows the window is Rune's to do: false.
+    pub fn reopened(&mut self) -> bool {
+        self.trace(|| "reopened".into());
+        false
+    }
+
     /// The window is asked to close: to the tray, where there is one and
     /// the setting says so.
     pub fn close_asked(&mut self, tx: &mut Tx) -> CloseResponse {
@@ -2855,6 +2874,11 @@ impl Client {
                 ('g', true) => self.join_newest_game(),
                 ('k', true) => self.toggle_game_sound(),
                 ('q', false) => tx.quit(),
+                // As the desktop app zooms; `+` is typed with Shift on
+                // some keyboards and without on others.
+                ('+' | '=', _) => self.zoom_by(1),
+                ('-', false) => self.zoom_by(-1),
+                ('0', false) => self.zoom_by(0),
                 _ => return false,
             },
             _ => return false,

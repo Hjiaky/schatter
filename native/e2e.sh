@@ -12,7 +12,7 @@ if [ -n "${1:-}" ]; then
   export E2E_SHOTS=$(cd "$1" && pwd)
 fi
 cargo build
-cargo test --test e2e --test look --no-run
+cargo test --test e2e --test look --test shell --no-run
 # A click on a notification, and the tray's menu, with stand-ins for what
 # shows them.
 dbus-run-session -- cargo test --bin schatter-native -- --ignored --test-threads=1 a_clicked_notification the_tray
@@ -20,6 +20,7 @@ xvfb-run -a -s "-screen 0 1600x1000x24" bash -c '
   openbox >/dev/null 2>&1 &
   sleep 1
   cargo test --bin schatter-native -- --ignored a_share_follows &&
+  cargo test --test shell -- --ignored --nocapture &&
   cargo test --test e2e -- --ignored --nocapture &&
   cargo test --test look -- --ignored --nocapture
 '
