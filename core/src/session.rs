@@ -1062,6 +1062,10 @@ fn check(
     seen: &mut Seen,
     channels: &mut Channels,
 ) -> Event {
+    // What is only passed on is not, if it is larger than any server sends.
+    if !frame.bounded() {
+        return Event::Unreadable("a frame larger than any server sends".into());
+    }
     match &mut frame {
         // The server and the login were proven at the handshake; a ready
         // that names others would make what was signed for one pass for

@@ -197,6 +197,46 @@ fn too_large() -> Vec<String> {
             r##"{{"t":"ready","me":{{"id":"{user}","name":"x","role":"member"}},"server":{{"id":"{user}","name":"S"}},"groups":[{}]}}"##,
             vec![r##"{"id":"g","name":"n"}"##; 2000].join(",")
         ),
+        // Frames that are only passed on: each larger than any server sends.
+        format!(r##"{{"t":"file_ticket","id":"f","url":"{big}"}}"##),
+        format!(r##"{{"t":"eph_sent","id":"{big}","to":1,"relay":false}}"##),
+        format!(
+            r##"{{"t":"eph_piece","id":"e","file":0,"at":0,"data":"{}"}}"##,
+            "A".repeat(300_000)
+        ),
+        format!(r##"{{"t":"eph_ack","id":"{big}"}}"##),
+        format!(r##"{{"t":"eph_end","id":"e","reason":"{big}"}}"##),
+        format!(
+            r##"{{"t":"files","channel":"c1","entries":[{}]}}"##,
+            vec![
+                format!(
+                    r##"{{"id":"f","folder":"/","name":"n","hash":"h","size":5,"mime":"x","uploader":"{user}","ts":5,"msg":"m"}}"##
+                );
+                5000
+            ]
+            .join(",")
+        ),
+        format!(r##"{{"t":"dm_settings","blocked":[{}],"dm_open":true}}"##, vec!["\"u\""; 5000].join(",")),
+        format!(r##"{{"t":"poked","id":"{big}"}}"##),
+        format!(r##"{{"t":"acl","channel":"c1","lists":{{"view":["{big}"]}}}}"##),
+        format!(r##"{{"t":"read","channel":"{big}","seq":1}}"##),
+        format!(r##"{{"t":"notify","scope":"{big}"}}"##),
+        format!(r##"{{"t":"channel_deleted","id":"{big}"}}"##),
+        format!(
+            r##"{{"t":"invites","invites":[{}]}}"##,
+            vec![format!(r##"{{"code":"c","created_by":"{user}","created_at":1}}"##); 5000].join(",")
+        ),
+        format!(
+            r##"{{"t":"bans","bans":[{{"user":"{user}","by":"{user}","at":1,"reason":"{big}"}}]}}"##
+        ),
+        format!(
+            r##"{{"t":"member_info","info":{{"user":"{user}","name":"{big}","status":"member","joined_at":1}}}}"##
+        ),
+        format!(r##"{{"t":"presence","presence":{{"user":"{big}","joined_at":1}}}}"##),
+        format!(
+            r##"{{"t":"screen_codecs","accepts":[{}]}}"##,
+            vec!["\"VP8\""; 5000].join(",")
+        ),
     ]
 }
 
@@ -338,6 +378,45 @@ fn every_kind_of_frame_is_read() {
             state.apply(&frame);
             within_bounds(&state);
         }
+    }
+    // Those that are only passed on are said not to be within bounds, which
+    // the session takes for unreadable.
+    for text in too_large()
+        .iter()
+        .skip_while(|t| !t.contains("file_ticket"))
+    {
+        let frame = Frame::parse(text).unwrap_or_else(|e| panic!("{e}: {}", &text[..80]));
+        assert!(!frame.bounded(), "{}", &text[..80]);
+    }
+    // Every kind there is has its line among the frames.
+    let kinds: Vec<String> = frames()
+        .iter()
+        .filter_map(|t| {
+            let v: serde_json::Value = serde_json::from_str(t).ok()?;
+            v["t"].as_str().map(str::to_owned)
+        })
+        .collect();
+    for kind in [
+        "file_ticket",
+        "eph_sent",
+        "eph_piece",
+        "eph_ack",
+        "eph_end",
+        "files",
+        "file_changed",
+        "dm_settings",
+        "poked",
+        "acl",
+        "read",
+        "notify",
+        "channel_deleted",
+        "invites",
+        "bans",
+        "member_info",
+        "presence",
+        "screen_codecs",
+    ] {
+        assert!(kinds.iter().any(|k| k == kind), "no line for {kind}");
     }
     // What a later version adds is skipped, not refused.
     assert_eq!(
