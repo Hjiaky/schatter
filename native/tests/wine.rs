@@ -110,7 +110,7 @@ impl App {
         let mut child = command
             .arg("--trace")
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::inherit())
             .spawn()
             .expect("the program starts");
         let stdout = child.stdout.take().unwrap();
@@ -312,6 +312,16 @@ fn record_room(seconds: f32) -> Vec<f32> {
         .collect()
 }
 
+/// The share of the 20 ms frames of `pcm` that are a clean tone of `hz`:
+/// what is played may be held up or filled in, which turns the phase, so
+/// a whole second is no one sine.
+fn clean_share(pcm: &[f32], hz: f32) -> f32 {
+    let frames = pcm.chunks_exact(FRAME);
+    let all = frames.len().max(1);
+    let clean = frames.filter(|f| purity(f, hz) > 0.8).count();
+    clean as f32 / all as f32
+}
+
 /// How many of these Opus frames decode to a clean tone of `hz`.
 fn clean_frames(frames: &[Arc<[u8]>], hz: f32) -> usize {
     let mut decoder = MonoDecoder::new();
@@ -444,6 +454,16 @@ impl Bot {
         })
         .await;
         found.unwrap()
+    }
+
+    /// A second of what the room's speakers play, recorded while the bot
+    /// goes on talking.
+    async fn record_room(&mut self) -> Vec<f32> {
+        let recording = std::thread::spawn(|| record_room(1.0));
+        while !recording.is_finished() {
+            self.run(Duration::from_millis(50)).await;
+        }
+        recording.join().expect("the room's sound")
     }
 
     fn track(&self, kind: TrackKind, source: &Source) -> Option<TrackId> {
@@ -695,6 +715,25 @@ async fn the_windows_build_in_use() {
         l == "TRACE voice connected"
     })
     .await;
+    // Mo hears Olivia, and what Mo plays reaches the room's speakers
+    // through WASAPI: 600 Hz is there, alone.
+    bot.talking = true;
+    mo.forget();
+    mo.expect(&mut bot, "hearing Olivia", |l| {
+        heard_level(l, &olivia8).is_some_and(|level| level > 0.05)
+    })
+    .await;
+    // Past the tone a joining plays.
+    bot.run(Duration::from_secs(1)).await;
+    let olivia_in_room = clean_share(&bot.record_room().await, BOT_TONE);
+    println!("  Olivia in the room: {olivia_in_room:.2} of it a clean 600 Hz");
+    assert!(
+        olivia_in_room > 0.5,
+        "WASAPI did not play Olivia into the room"
+    );
+    bot.talking = false;
+
+    // The Linux build joins; Mo hears it, and plays it into the room.
     let lin_dir = scratch.join("lin");
     std::fs::create_dir_all(&lin_dir).unwrap();
     let mut lin_command = Command::new(env!("CARGO_BIN_EXE_schatter-native"));
@@ -721,31 +760,37 @@ async fn the_windows_build_in_use() {
     keys(&linux, "ctrl+j");
     lin.expect(&mut bot, "Lin in voice", |l| l == "TRACE voice connected")
         .await;
-
-    // Mo hears Olivia, and what Mo plays reaches the room's speakers
-    // through WASAPI: 600 Hz is there.
-    bot.talking = true;
     mo.forget();
-    mo.expect(&mut bot, "hearing Olivia", |l| {
-        heard_level(l, &olivia8).is_some_and(|level| level > 0.05)
-    })
-    .await;
     mo.expect(&mut bot, "hearing Lin", |l| {
         heard_level(l, &lin8).is_some_and(|level| level > 0.05)
     })
     .await;
-    bot.run(Duration::from_millis(500)).await;
-    let room = record_room(1.0);
-    let olivia_in_room = purity(&room, BOT_TONE);
-    let lin_in_room = purity(&room, 1000.0);
-    println!("  in the room: 600 Hz {olivia_in_room:.2}, 1000 Hz {lin_in_room:.2}");
-    assert!(
-        olivia_in_room > 0.05 && lin_in_room > 0.05,
-        "WASAPI did not play the voices into the room"
+    // Past the tone a joining plays.
+    bot.run(Duration::from_secs(1)).await;
+    // Lin's stream is a clean tone only part of the time, as it reaches
+    // Olivia too (about half its frames, here): the room is held to what
+    // Lin sends meanwhile, where Olivia's voice alone came out whole.
+    let lin_voice = Source::Voice(lin_id.clone());
+    let frames_of_lin = |bot: &Bot| {
+        bot.track(TrackKind::Audio, &lin_voice)
+            .and_then(|t| bot.audio.get(&t))
+            .map_or(0, Vec::len)
+    };
+    let before = frames_of_lin(&bot);
+    let lin_in_room = clean_share(&bot.record_room().await, 1000.0);
+    let track = bot.track(TrackKind::Audio, &lin_voice).unwrap();
+    let sent = &bot.audio[&track][before..];
+    let lin_sent = clean_frames(sent, 1000.0) as f32 / sent.len().max(1) as f32;
+    println!(
+        "  Lin in the room: {lin_in_room:.2} of it a clean 1000 Hz; \
+         {lin_sent:.2} of what Lin sent meanwhile"
     );
-    // Olivia falls silent and Lin is muted; a tone of 440 Hz in the room
-    // goes through WASAPI's microphone to Olivia, and to Lin.
-    bot.talking = false;
+    assert!(
+        lin_in_room > 0.2 && lin_in_room >= lin_sent * 0.6,
+        "WASAPI did not play Lin into the room"
+    );
+    // Lin is muted; a tone of 440 Hz in the room goes through WASAPI's
+    // microphone to Olivia, and to Lin.
     keys(&linux, "ctrl+m");
     lin.expect(&mut bot, "Lin muted", |l| {
         l.starts_with("TRACE speaking false")
