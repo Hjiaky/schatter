@@ -355,6 +355,12 @@ impl Handle {
         self.requests.send(request).await.map_err(|_| Error::Closed)
     }
 
+    /// Waits for a place in the queue and holds it: what is sent through
+    /// it goes out in its turn. Fails once the session is closed.
+    pub(crate) async fn reserve(&self) -> Result<mpsc::Permit<'_, Request>> {
+        self.requests.reserve().await.map_err(|_| Error::Closed)
+    }
+
     /// Writes a message into a channel; returns its id. `meta` is compact
     /// JSON next to the text (what it replies to, its files), signed with it.
     pub async fn say(&self, channel: &str, content: &str, meta: Option<&str>) -> Result<String> {

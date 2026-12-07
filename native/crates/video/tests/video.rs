@@ -405,6 +405,178 @@ fn pictures_survive_the_codec() {
     assert_eq!(first[sps + 5] & 0x40, 0x40, "constraint_set1_flag");
 }
 
+/// Pictures that cost bits at any rate: a still background and, in a box,
+/// noise that is new at every step. (Noise over the whole picture, or noise
+/// that slides, makes OpenH264 see a new scene at every picture and send
+/// keyframes of its own accord.)
+fn busy(step: u32) -> Picture {
+    let (w, h) = (640usize, 360usize);
+    let mut bgra = vec![0u8; w * h * 4];
+    for (i, px) in bgra.chunks_exact_mut(4).enumerate() {
+        let (x, y) = (i % w, i / w);
+        for (c, v) in px[..3].iter_mut().enumerate() {
+            *v = (100 + (x / 16 + y / 16) % 8 * 3 + c) as u8;
+        }
+        px[3] = 255;
+        if (100..340).contains(&x) && (100..260).contains(&y) {
+            let n = (((x as u64) << 20 | y as u64) ^ (u64::from(step) * 7919))
+                .wrapping_mul(0x9e37_79b9_7f4a_7c15)
+                >> 40;
+            for (c, v) in px[..3].iter_mut().enumerate() {
+                *v = v.wrapping_add(((n >> (c * 4)) & 0x3f) as u8);
+            }
+        }
+    }
+    Picture {
+        width: w as u32,
+        height: h as u32,
+        bgra,
+    }
+}
+
+/// Encodes `count` busy pictures from step `from` on; the bytes that came
+/// out, and whether one of the frames was a keyframe.
+fn run(encoder: &mut Encoder, from: u32, count: u32) -> (usize, bool) {
+    let (mut bytes, mut key) = (0, false);
+    for step in from..from + count {
+        let frame = encoder.encode(&busy(step), false).unwrap();
+        bytes += frame.len();
+        key |= is_keyframe(&frame);
+    }
+    (bytes, key)
+}
+
+#[test]
+fn the_bit_rate_changes_while_encoding() {
+    let mut encoder = Encoder::new(640, 360, 15.0, 4_000_000).unwrap();
+    assert_eq!(encoder.bitrate(), 4_000_000);
+    let first = encoder.encode(&busy(0), false).unwrap();
+    assert!(is_keyframe(&first));
+    let (high_bytes, high_key) = run(&mut encoder, 1, 59);
+    assert!(!high_key);
+
+    // The rate it has already changes nothing.
+    encoder.set_bitrate(4_000_000).unwrap();
+    encoder.set_bitrate(300_000).unwrap();
+    assert_eq!(encoder.bitrate(), 300_000);
+    // The change is no keyframe, and the frames just after it are not
+    // counted: the rate control takes a few to settle.
+    for step in 60..70 {
+        let frame = encoder.encode(&busy(step), false).unwrap();
+        assert!(!is_keyframe(&frame), "frame {step} after the change");
+    }
+    let (low_bytes, low_key) = run(&mut encoder, 70, 50);
+    assert!(!low_key);
+
+    let high = high_bytes as f64 / 59.0;
+    let low = low_bytes as f64 / 50.0;
+    println!("bytes per picture handed in: {high:.0} before, {low:.0} after");
+    assert!(low * 3.0 < high, "{low} bytes a frame after, {high} before");
+
+    // And a rate that goes up again is followed too.
+    encoder.set_bitrate(4_000_000).unwrap();
+    for step in 120..130 {
+        let frame = encoder.encode(&busy(step), false).unwrap();
+        assert!(!is_keyframe(&frame), "frame {step} after the change");
+    }
+    let (again_bytes, again_key) = run(&mut encoder, 130, 50);
+    assert!(!again_key);
+    let again = again_bytes as f64 / 50.0;
+    println!("bytes per picture handed in: {again:.0} when raised again");
+    assert!(again > low * 3.0, "{again} bytes a frame, {low} before");
+}
+
+#[test]
+fn the_stream_decodes_after_a_change_of_rate() {
+    let mut encoder = Encoder::new(640, 360, 15.0, 4_000_000).unwrap();
+    let mut decoder = Decoder::new().unwrap();
+    let (mut decoded, mut after) = (0, 0);
+    for step in 0..120 {
+        if step == 60 {
+            encoder.set_bitrate(300_000).unwrap();
+        }
+        let frame = encoder.encode(&busy(step), false).unwrap();
+        if frame.is_empty() {
+            continue;
+        }
+        if step > 60 {
+            assert!(!is_keyframe(&frame), "frame {step}");
+        }
+        let picture = decoder.decode(&frame).unwrap().expect("a picture");
+        assert_eq!((picture.width, picture.height), (640, 360));
+        decoded += 1;
+        if step > 60 {
+            after += 1;
+        }
+    }
+    assert!(
+        decoded > 30 && after > 5,
+        "{decoded} pictures, {after} after"
+    );
+}
+
+#[test]
+fn a_rate_asked_for_before_the_first_picture_holds() {
+    let mut encoder = Encoder::new(640, 360, 15.0, 4_000_000).unwrap();
+    encoder.set_bitrate(300_000).unwrap();
+    encoder.set_fps(10.0).unwrap();
+    assert_eq!((encoder.bitrate(), encoder.fps()), (300_000, 10.0));
+    let first = encoder.encode(&busy(0), false).unwrap();
+    assert!(is_keyframe(&first));
+    let (bytes, _) = run(&mut encoder, 1, 59);
+    let per = bytes as f64 / 59.0;
+    println!("bytes per picture at 300 kbit/s asked for early: {per:.0}");
+    // 200 kbit/s at 10 pictures a second is 2500 bytes a picture.
+    assert!(per < 6_000.0, "{per}");
+}
+
+#[test]
+fn the_bit_rate_is_held_to_its_range() {
+    let mut encoder = Encoder::new(320, 180, 15.0, 1_000_000).unwrap();
+    encoder.set_bitrate(0).unwrap();
+    assert_eq!(encoder.bitrate(), 50_000);
+    encoder.set_bitrate(u32::MAX).unwrap();
+    assert_eq!(encoder.bitrate(), 50_000_000);
+    encoder.set_bitrate(49_999).unwrap();
+    assert_eq!(encoder.bitrate(), 50_000);
+    encoder.set_bitrate(50_000).unwrap();
+    assert_eq!(encoder.bitrate(), 50_000);
+    // Still encodes.
+    let frame = encoder.encode(&screen(320, 180, 1), false).unwrap();
+    assert!(is_keyframe(&frame));
+    assert_eq!(Encoder::new(320, 180, 15.0, 1).unwrap().bitrate(), 50_000);
+    assert_eq!(
+        Encoder::new(320, 180, 15.0, u32::MAX).unwrap().bitrate(),
+        50_000_000
+    );
+}
+
+#[test]
+fn the_frame_rate_changes_while_encoding() {
+    let mut encoder = Encoder::new(320, 180, 30.0, 2_000_000).unwrap();
+    assert!(encoder.set_fps(f32::NAN).is_err());
+    assert!(encoder.set_fps(f32::INFINITY).is_err());
+    encoder.set_fps(1000.0).unwrap();
+    assert_eq!(encoder.fps(), 60.0);
+    encoder.set_fps(0.0).unwrap();
+    assert_eq!(encoder.fps(), 1.0);
+    encoder.set_fps(10.0).unwrap();
+    let mut decoder = Decoder::new().unwrap();
+    let mut decoded = 0;
+    for step in 0..40 {
+        if step % 10 == 5 {
+            encoder
+                .set_fps([5.0, 60.0, 20.0, 1.0][step as usize / 10])
+                .unwrap();
+        }
+        let frame = encoder.encode(&screen(320, 180, step), false).unwrap();
+        if !frame.is_empty() && decoder.decode(&frame).unwrap().is_some() {
+            decoded += 1;
+        }
+    }
+    assert!(decoded > 5, "{decoded} pictures decoded");
+}
+
 #[test]
 fn a_keyframe_on_request_is_one() {
     let mut encoder = Encoder::new(320, 180, 15.0, 1_000_000).unwrap();

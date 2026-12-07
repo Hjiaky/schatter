@@ -1,5 +1,7 @@
 //! H.264 in and out, by way of OpenH264.
 
+use std::os::raw::c_int;
+
 use openh264::Timestamp;
 use openh264::decoder::Decoder as H264Decoder;
 use openh264::encoder::{
@@ -149,6 +151,27 @@ impl Decoder {
     }
 }
 
+/// The bit rates an encoder is held to.
+const MIN_BITRATE: u32 = 50_000;
+const MAX_BITRATE: u32 = 50_000_000;
+
+// What `Encoder::set_bitrate` hands to OpenH264's `SetOption`. The crate that
+// has these (`openh264-sys2`) is not one this one depends on, so they are
+// written out again from `codec_api.h`: `ENCODER_OPTION_FRAME_RATE`,
+// `ENCODER_OPTION_BITRATE`, `ENCODER_OPTION_MAX_BITRATE` and
+// `SPATIAL_LAYER_ALL`, and `SBitrateInfo` (two `int`s). Their values are part
+// of the library's interface and do not change.
+const OPTION_FRAME_RATE: c_int = 4;
+const OPTION_BITRATE: c_int = 5;
+const OPTION_MAX_BITRATE: c_int = 6;
+const SPATIAL_LAYER_ALL: c_int = 4;
+
+#[repr(C)]
+struct BitrateInfo {
+    layer: c_int,
+    bitrate: c_int,
+}
+
 /// Encodes pictures of one size into an H.264 stream: constrained baseline,
 /// Annex B, one access unit per picture, tuned for screen content, with the
 /// parameter sets (SPS, PPS) in front of every keyframe.
@@ -156,8 +179,16 @@ pub struct Encoder {
     inner: H264Encoder,
     width: u32,
     height: u32,
+    /// The frame rate and bit rate asked for, and those the encoder has: OpenH264
+    /// takes options only after the first picture, so until then they differ.
     fps: f32,
-    /// Pictures handed in so far, for the time stamps the rate control wants.
+    bitrate: u32,
+    live_fps: f32,
+    live_bitrate: u32,
+    /// The time stamp, in milliseconds, of the next picture: the rate control
+    /// wants them, and they must keep rising when `fps` changes.
+    clock_ms: f64,
+    /// Pictures handed in so far.
     count: u64,
     /// A keyframe was asked for and has not come out yet.
     keyframe_due: bool,
@@ -188,7 +219,7 @@ impl Encoder {
             return Err("frame rate is not a number".into());
         }
         let fps = fps.clamp(1.0, 60.0);
-        let bitrate = bitrate_bps.clamp(50_000, 50_000_000);
+        let bitrate = bitrate_bps.clamp(MIN_BITRATE, MAX_BITRATE);
         let config = EncoderConfig::new()
             .usage_type(UsageType::ScreenContentRealTime)
             .profile(Profile::Baseline)
@@ -212,6 +243,10 @@ impl Encoder {
             width,
             height,
             fps,
+            bitrate,
+            live_fps: fps,
+            live_bitrate: bitrate,
+            clock_ms: 0.0,
             count: 0,
             keyframe_due: false,
         })
@@ -220,6 +255,94 @@ impl Encoder {
     /// The size of the pictures this encoder takes.
     pub fn size(&self) -> (u32, u32) {
         (self.width, self.height)
+    }
+
+    /// The bit rate aimed for, in bits per second.
+    pub fn bitrate(&self) -> u32 {
+        self.bitrate
+    }
+
+    /// The rate pictures are expected at, in frames per second.
+    pub fn fps(&self) -> f32 {
+        self.fps
+    }
+
+    /// Changes the bit rate aimed for while the encoder runs: no new encoder,
+    /// no keyframe. Held to 50 kbit/s..=50 Mbit/s like in [`Encoder::new`]
+    /// (a value outside is brought into it, not refused); the rate it already
+    /// has changes nothing. The pictures after it follow the new rate within
+    /// a few frames. Before the first picture the rate is only noted, and
+    /// takes hold after it.
+    pub fn set_bitrate(&mut self, bitrate_bps: u32) -> Result<(), String> {
+        self.bitrate = bitrate_bps.clamp(MIN_BITRATE, MAX_BITRATE);
+        self.sync()
+    }
+
+    /// Changes the rate pictures are handed in at while the encoder runs,
+    /// held to 1..=60 like in [`Encoder::new`]; `NaN` and infinity are
+    /// refused. Time stamps go on from where they were, so they keep rising.
+    /// Before the first picture the rate is only noted, and takes hold after
+    /// it.
+    pub fn set_fps(&mut self, fps: f32) -> Result<(), String> {
+        if !fps.is_finite() {
+            return Err("frame rate is not a number".into());
+        }
+        self.fps = fps.clamp(1.0, 60.0);
+        self.sync()
+    }
+
+    /// Hands what was asked for to OpenH264, if it can take it yet and does
+    /// not have it already.
+    fn sync(&mut self) -> Result<(), String> {
+        if self.count == 0 {
+            return Ok(());
+        }
+        if self.fps != self.live_fps {
+            let mut value = self.fps;
+            // SAFETY: the option takes a pointer to a `float` and only reads
+            // it during the call. The encoder is initialised, as a picture
+            // went in.
+            let code = unsafe {
+                self.inner
+                    .raw_api()
+                    .set_option(OPTION_FRAME_RATE, (&raw mut value).cast())
+            };
+            if code != 0 {
+                return Err(format!("cannot change the frame rate: error {code}"));
+            }
+            self.live_fps = self.fps;
+        }
+        if self.bitrate != self.live_bitrate {
+            // `Encoder::new` made the ceiling of the layer as high as the
+            // target, and OpenH264 refuses a target above it. So the ceiling
+            // goes up before the target and down after it.
+            let order = if self.bitrate > self.live_bitrate {
+                [OPTION_MAX_BITRATE, OPTION_BITRATE]
+            } else {
+                [OPTION_BITRATE, OPTION_MAX_BITRATE]
+            };
+            for option in order {
+                let mut info = BitrateInfo {
+                    layer: SPATIAL_LAYER_ALL,
+                    bitrate: self.bitrate as c_int,
+                };
+                // SAFETY: the option takes a pointer to an `SBitrateInfo`,
+                // which `BitrateInfo` has the layout of, and only reads it
+                // during the call. The encoder is initialised, and these
+                // options are not among those the wrapper relies on staying
+                // as they are.
+                let code = unsafe {
+                    self.inner
+                        .raw_api()
+                        .set_option(option, (&raw mut info).cast())
+                };
+                if code != 0 {
+                    return Err(format!("cannot change the bit rate: error {code}"));
+                }
+            }
+            self.live_bitrate = self.bitrate;
+        }
+        Ok(())
     }
 
     /// Encodes one picture (must have the encoder's size, else `Err`).
@@ -234,26 +357,58 @@ impl Encoder {
                 picture.width, picture.height, self.width, self.height
             ));
         }
-        let i420 = bgra_to_i420(&picture.bgra, picture.width, picture.height)?;
+        let data = bgra_to_i420(&picture.bgra, picture.width, picture.height)?;
+        self.encode_i420(
+            &crate::I420 {
+                width: picture.width,
+                height: picture.height,
+                data,
+            },
+            keyframe,
+        )
+    }
+
+    /// [`Encoder::encode`] for a picture that is I420 already
+    /// ([`crate::to_i420`]).
+    pub fn encode_i420(&mut self, frame: &crate::I420, keyframe: bool) -> Result<Vec<u8>, String> {
+        if (frame.width, frame.height) != (self.width, self.height) {
+            return Err(format!(
+                "picture is {}x{}, the encoder takes {}x{}",
+                frame.width, frame.height, self.width, self.height
+            ));
+        }
         let (w, h) = (self.width as usize, self.height as usize);
-        let (y, chroma) = i420.split_at(w * h);
-        let (u, v) = chroma.split_at((w / 2) * (h / 2));
+        let (y, u, v) = frame.planes();
+        if y.len() != w * h {
+            return Err("the picture's bytes do not match its size".into());
+        }
         let source = YUVSlices::new((y, u, v), (w, h), (w, w / 2, w / 2));
 
         self.keyframe_due |= keyframe;
         if self.keyframe_due && self.count > 0 {
             self.inner.force_intra_frame();
         }
-        let millis = (self.count as f64 * 1000.0 / self.fps as f64) as u64;
-        self.count += 1;
+        let millis = self.clock_ms as u64;
         let stream = self
             .inner
             .encode_at(&source, Timestamp::from_millis(millis))
             .map_err(|e| format!("cannot encode picture: {e}"))?;
-        if stream.frame_type() == FrameType::Skip {
-            return Ok(Vec::new());
+        let bytes = if stream.frame_type() == FrameType::Skip {
+            Vec::new()
+        } else {
+            stream.to_vec()
+        };
+        self.clock_ms += 1000.0 / self.fps as f64;
+        self.count += 1;
+        if self.count == 1 {
+            // The first picture started the encoder; what was asked for
+            // before it goes in now. A failure leaves the encoder at the rate
+            // it has, which is good enough to go on with.
+            if let Err(e) = self.sync() {
+                log::warn!("{e}");
+                (self.live_fps, self.live_bitrate) = (self.fps, self.bitrate);
+            }
         }
-        let bytes = stream.to_vec();
         if nal::is_keyframe(&bytes) {
             self.keyframe_due = false;
         }

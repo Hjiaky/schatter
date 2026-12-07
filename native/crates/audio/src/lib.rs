@@ -13,7 +13,9 @@
 //!   chunks and plays what the [`Mixer`] gives. A machine without a sound
 //!   card is an ordinary case: nothing panics or blocks, [`Devices::input`]
 //!   and [`Devices::output`] say what is missing and the mixer is drained
-//!   by a timer instead.
+//!   by a timer instead. Other devices are taken in place
+//!   ([`Devices::reopen`]), and one that is lost while in use is made up
+//!   for by itself ([`Devices::tend`]).
 //!
 //! What arrives in [`Mixer::push`] comes from the network and is not
 //! trusted: every length is checked, every queue and the number of sources
@@ -25,11 +27,12 @@ mod echo;
 #[cfg(windows)]
 mod loopback;
 mod mixer;
+mod recover;
 #[cfg(any(windows, test))]
 mod stereo48;
 
 pub use codec::{MonoDecoder, VoiceEncoder, decode_mono, purity};
-pub use devices::{Backend, Devices, OnFrame, Status, choose, names};
+pub use devices::{Backend, Devices, OnFrame, Status, Tended, Told, choose, names};
 pub use echo::EchoCanceller;
 #[cfg(windows)]
 pub use loopback::ShareSound;

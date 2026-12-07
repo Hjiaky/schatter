@@ -967,6 +967,20 @@ bot or a command line: no window, no microphone, no codec.
 - **Voice.** The WebRTC connection (str0m, the library the server uses),
   as a state machine without a socket, and a task that runs it on one:
   microphone up, voices and watched screens down, as encoded frames.
+  It measures what the way to the server carries (the engine's estimate
+  from what the server acknowledges, transport-wide) and says so
+  (`VoiceEvent::Estimate`), and once a second how the connection does
+  (`Link`: round trip, loss both ways, bytes). `want_bitrate` says how
+  much a share would send, and the engine looks for that much room with
+  padding; a call with voice alone sends nothing for it (measured: the
+  same bytes with and without). It starts at 1.5 Mbit/s and grows by
+  what is sent: next to 540 kbit/s of pictures it found 5.5 Mbit/s in
+  ten seconds, next to 40 kbit/s it stayed under one. The estimate is the server's word: a
+  server can make a share worse with it than it had to be, and no more.
+  It is passed on when it moved by a twentieth, ten times a second at
+  most, whatever a server acknowledges, and is a number up to 100
+  Mbit/s whatever the engine says; one that finds the queue full is
+  dropped like sound.
   Only Opus, VP8 and H.264 are taken. A STUN request from an address the
   server did not name as a candidate is dropped before the engine sees
   it: the server is ICE-lite and asks nothing, and such a request would
@@ -1003,7 +1017,10 @@ It holds the server to what the server holds clients to:
    every write have a time; a server that says nothing for 70 seconds (it
    pings every 25) is left. Leaving a call takes at most six seconds,
    whatever the call's task is waiting for: should it not end within
-   three, it is stopped and the server is told from here.
+   three, it is stopped and the server is told from here. A call's answer
+   to an offer waits for room in a connection the server does not read,
+   the call does not: its media and signalling go on, and a second offer
+   before the answer could be read ends it (`overrun`).
 4. **What would break a signature is not sent, and not believed.** A line
    break in a field that is signed as one line is refused here before it
    is signed. Before a signature that comes back counts, each field of the
@@ -1168,13 +1185,21 @@ versions the server does not (`native/README.md`). It runs on Linux
   that lasted 30 seconds (or when the person connects), so a server that
   lets one in and closes at once is tried ever more slowly. What the
   window sends to a server (messages, edits, reactions, pokes, requests,
-  the pieces of an ephemeral transfer) goes on a task of its own, at most
-  64 waiting for each server, past which it fails at once: one that stops
-  reading holds up only what goes to it. Joining and leaving a call or a
-  table, what the call is told (mute, screen, watching), a game's moves
-  and an ephemeral message itself are still awaited on this thread. Media
-  never crosses the window's thread, except the newest picture of a
-  watched screen, which the window takes when it draws.
+  ephemeral messages and the pieces of their transfers, joining and
+  leaving a call or a table, what the call is told: mute, screen,
+  watching; a game's moves) goes on a task of its own, at most 64 waiting
+  for each server, past which it fails at once: one that stops reading
+  holds up only what goes to it. What goes to one server goes in the
+  order it was asked for, each task waiting for the one before it, so
+  that a leaving that takes its time (the core gives it up to twice 3 s)
+  still comes before the join asked after it. A joined call is handed
+  back to this thread and taken only if it is still the one wanted, on
+  the connection it was asked on; otherwise it is left. One join is under
+  way on a server at a time. In the call itself the answer to a server's
+  offer waits for room in the connection without holding up the media,
+  and a server that offers again before that answer could be read ends
+  the call. Media never crosses the window's thread, except the newest
+  picture of a watched screen, which the window takes when it draws.
 - **Sound.** The microphone is opened when a call is joined (or the
   microphone is tested) and closed when it is left. It is encoded where it
   is captured and dropped there when the connection cannot take it: late
@@ -1188,6 +1213,33 @@ versions the server does not (`native/README.md`). It runs on Linux
   sound (tones, the soundboard, hearing oneself: at most 10 s). Without a
   sound card the call works all the same, and the window says what is
   missing.
+- **Sound devices in a call** (`crates/audio`: `recover.rs` the rules,
+  `Devices::tend` what does them, five times a second from `net`). The
+  card's thread opens the microphone or the output again in place, each
+  by itself, while everything around the stream stays: the same capture
+  thread hands the next microphone's frames to the same gate, encoder and
+  clock, and the same mixer is played, drained by the timer while no
+  device asks. To the others a break in the microphone is a pause like
+  any other (more than 200 ms without a frame moves the clock on by the
+  time that passed, never back), and the call, its share and what is
+  watched are not touched. So other devices chosen in the settings are
+  taken in the call that runs, the side that changed alone. A device that
+  is lost while in use (unplugged, its driver failed: the stream's error)
+  is opened again at once, the chosen one if it is still there and opens,
+  the system's default otherwise, and the person is told once, with what
+  is used now. While nothing opens it is tried again after 1, 2, 4 s and
+  so on, every 30 s at most, with nothing told again; a side that worked
+  for 30 s starts over. On another device than the chosen one, the list
+  of devices is looked at every five seconds, and the chosen one is gone
+  back to when it is in it again: five times at most with the same
+  waits if it does not open, then not before it was gone from the list
+  or is chosen anew, as each try is a short break in what plays. One
+  opening is under way at a time, on the card's thread; asked more often,
+  it is done once more after. An error of a stream that is no longer the
+  one in use says nothing. Devices opened while another card thread hung
+  get theirs by the same waits once it answers. Outside a call nothing is
+  looked after: a test of the microphone and a tone keep the devices they
+  opened.
 - **Echo cancellation.** While it is on, the mixer keeps a mono copy of
   what it played, at most 300 ms, and the capture thread hands it and each
   10 ms of the microphone to WebRTC's AEC3 (the `aec3` crate), which finds
@@ -1220,8 +1272,8 @@ versions the server does not (`native/README.md`). It runs on Linux
   canceller about 0.3 ms more.
 - **Screens.** Video is H.264 only, both ways, with OpenH264: the client
   says so when it joins, and the server tells whoever shares in another
-  codec to change (`screen_codecs`). Up to four screens are watched at
-  once; each has a decoder thread of its own, counted for as long as it
+  codec to change (`screen_codecs`). Up to six screens are watched at
+  once, and a seventh is refused with a word why; each has a decoder thread of its own, counted for as long as it
   runs and gone with its track, so that screens which come and go start
   no more of them (what was still queued for a track that ended is
   dropped, not decoded); frames it cannot keep up
@@ -1235,13 +1287,44 @@ versions the server does not (`native/README.md`). It runs on Linux
   woken only when a screen comes, goes or changes its size. Sharing captures the screen, a monitor or
   a window (X11, or GDI on Windows; under Wayland what the desktop's
   portal hands over through PipeWire), at the size, rate and bit rate the
-  settings give, the web client's table; a viewer's request makes the next
-  picture a whole one. A stream the desktop ends (its own "stop sharing",
+  settings give, the web client's table, as far as the connection carries
+  them (`rate.rs`): the pictures get nine tenths of the core's estimate
+  less a voice and the screen's sound, between 150 kbit/s and the
+  settings' bit rate, and the encoder is told while it runs, without a
+  new one and without a whole picture. Pictures and size are given up
+  only by a share that is short of bits: one that sent seven tenths of
+  what it may in the last second, or whose encoder left a picture out,
+  until it has sent less than four tenths for three seconds. (A screen
+  that stands still sends little, so its estimate is small on any line,
+  and it would be taken for a narrow one.) Short of bits, *text and
+  code* keeps its size and gives up pictures (all of them with half its
+  bit rate or more, then 30, 15, 10, 5 a second), and *games and video*
+  keeps its pictures and is held at the web client's floor
+  (`client/src/lib/floor.ts`: two thirds of width and height, 30 a second
+  at most) once it has had less than four tenths of its bit rate for
+  1.5 s, not in its first five seconds; held,
+  it gives up pictures, and it is let go after ten seconds with half its
+  bit rate or more, 30 s after it was held at the earliest and twice as
+  long each time it fell again (four minutes at most). Once a second the
+  share's thread says what it sent, and the voice panel shows it as the
+  web client does (`1080p · 60 fps · 7.8 Mbit/s`, and on hover whether
+  the processor or the connection keeps it below what was asked). A
+  viewer's request makes the next picture a whole one. A stream the desktop ends (its own "stop sharing",
   a closed window) ends the share; its last picture is not sent on. On
   Linux the screen's sound comes from a sink of its
   own that every other program is linked into (`pactl`, `pw-link`,
-  `parec`, and `pw-dump`, of which at most 64 MB is read), on Windows from WASAPI's loopback of the output device, as the
+  `parec`, and `pw-dump`, of which at most 64 MB is read, for five
+  seconds at most), on Windows from WASAPI's loopback of the output device, as the
   desktop app does on each, made 48 kHz stereo and sent as stereo Opus.
+  On Linux it need not be every program: the share menu lists the ones
+  that play sound, as the desktop app's `shareSources` does (by the name
+  each gave the sound system, else its file's; 32 at most, a name cut to
+  80 characters and held to what is drawn), and what is ticked there is
+  kept (`share_programs`, 32 names at most; none at all is "every
+  program"). The names are compared with the names of what plays and
+  never reach a command. The list is not read by the window's thread: it
+  takes what was last known, once a second while the menu is open, and
+  what is older than three seconds is asked again beside it.
 - **Messages** (`ui/markup.rs`) are read as the web client reads them. A
   message is parsed once for its id and text, not on every rebuild, and
   the parse is linear in the text; at most 100 formatted pieces a
@@ -1377,7 +1460,23 @@ versions the server does not (`native/README.md`). It runs on Linux
   `voice_join`), closed on purpose (`moved`, `kicked`, `timed_out`,
   `no_access`, `channel_deleted`, said in the web client's words) or that
   never came up is not: that is someone's decision, or would fail the same
-  way.
+  way. A screen that was shared when its call ended, and is still wanted,
+  is kept for the call that follows: its thread looks at nothing
+  meanwhile, and goes on from a whole picture when the next call has its
+  slots, so that under Wayland nobody is asked for the screen a second
+  time. One share is kept at most, for 45 seconds, and not past leaving,
+  stopping the share or choosing something else to show.
+- **A share that runs is told.** Size, pictures a second, bit rate and
+  kind (text or a game) are taken by the share's thread from the next
+  picture on; another thing to show or the pointer switched makes a new
+  look at the screen in the slots the share has; its sound is asked of the
+  server again (`screen_stop`, then `screen_start`), since the slots are
+  the server's. Which programs are heard is told to the links' thread
+  alone, which looks again at once: the server is asked nothing, the
+  pictures and their rate stay as they are, and the links of a program
+  let go are cut.
+  Choosing other sound devices leaves the call, and the share with it,
+  as they are (see "Sound devices in a call").
 - **What is kept.** `identity.json` (the web client's format, readable by
   its owner only on Unix; on Windows the profile's own permissions);
   `server.json`: the servers in the rail (32 at most) and the key of
@@ -1397,13 +1496,16 @@ It holds to the rules of the core, with these ends of its own:
   thread per watched screen (4 at most, counted until they have ended,
   also after their track did); `share` while sharing, with `share-links`
   and `share-sound` on Linux, `share-sound` on Windows, and `portal` and
-  `pipewire` under Wayland; while the sound card is open (a call, a test
+  `pipewire` under Wayland; on Linux `share-list` while the share menu
+  asks which programs play sound, one at a time, and `share-dump` under
+  it and under `share-links` for as long as one `pw-dump` is read; while the sound card is open (a call, a test
   of the microphone, a tone or a game's sound),
   `schatter-audio-drain`, `schatter-audio-capture` when the microphone is
-  taken, and `schatter-audio-card`, which holds the card's streams, with
-  the system's sound library's own threads under it (one card thread at
-  a time: while one does not answer, no other is started and the window
-  says why); `schatter-audio-names` now and then for the list of devices,
+  taken, and `schatter-audio-card`, which holds the card's streams and
+  opens them again, with the system's sound library's own threads under
+  it (one card thread at a time: while one does not answer, at first or
+  when it opens a device again, no other is started and the window says
+  why); `schatter-audio-names` now and then for the list of devices,
   one at a time (and `schatter-audio-tone` in place of the card under
   `SCHATTER_AUDIO=tone`, for tests); `notify`, `notify-clicks` and
   `keys`, and the tray's (ksni); `updates` and `asks`, which hand the
@@ -2228,15 +2330,42 @@ numbers:
     fix exists); `tar` is held to 8.0.5 by an override in
     `desktop/package.json`, since `electron-builder` asks for 7.
 
-    In the native client: what is sent to a server for the call (joining
-    it, its state, the screen, watching), for tables (joining, leaving, a
-    game's moves) and an ephemeral message itself are still awaited on the
-    network thread, so a server that stops reading while one of these is
-    sent holds the other servers for as long as its connection may stay
-    silent (about 70 s). A download is held in memory until its hash is
+    In the native client: once 64 sends wait for a server that stops
+    reading, what else goes to it is refused, a game's move among it (the
+    person is told) and the leaving of a call, which is then left by
+    dropping it, out of turn with whatever follows. In the core's call, an
+    event that is not media (connected, a track, the end) waits for room
+    in the call's queue of events, and the media wait with it; that queue
+    is emptied by the network thread, which waits for no server any more
+    but still for the window when a server floods it with frames, and for
+    a sound card being opened. A server removed and added again while a
+    call on it is being joined may be handed the call that was begun
+    before; its signalling then fails, and it ends when it has not
+    connected in time. A download is held in memory until its hash is
     checked, at most two at once, each no larger than the size its message
     signed (and 2 GB); it is not streamed to the file. Under Wayland a
-    screen share's portal dialog cannot be cancelled while it is open. On
+    screen share's portal dialog cannot be cancelled while it is open, and
+    switching a share's sound on or off while it runs asks for the screen
+    again there. A sound device that is lost in a call is known by its
+    stream's error alone: one that goes quiet without one (a driver that
+    stops calling) is not made up for, only drained by the timer. Opening
+    the output again does not start the echo canceller over; it finds the
+    new delay by itself, and until then some echo may pass. A chosen
+    device that is listed and does not open is tried five times, each a
+    short break in what plays on the default. A card thread that hangs
+    while it opens a device again is not waited for when the call ends,
+    and until it answers no other is started: the next call then has no
+    sound and says so, and gets it once the thread answers. The fall back
+    to the default device and the way back were tried with ALSA's `null`
+    devices and with a stream's error made up, never by pulling a real
+    plug. Which programs a share carries the sound of is chosen on
+    Linux only (on Windows it is all that is played), and by name: two
+    programs of one name are one, and a program that names itself as
+    another is heard in its place. The list in the share menu was looked
+    at once, with two programs playing, and is not clicked through by a
+    test: its parts are tested, and the sink with a program picked and
+    let go. With many programs the menu is higher than it may be and
+    scrolls. On
     X11 and Windows a shared window is read from the screen where it
     stands, so whatever lies over it is shared too; the share menu says
     so. A screen the server takes away is known by a rule that was tested
@@ -2256,7 +2385,32 @@ numbers:
     in `fuzz/`, `fuzz-core/` and `fuzz-markup/` are neither built nor run
     by CI. Nineteen of the 47 kinds of frame have no case in
     `core/tests/hostile.rs` (among them `eph_piece`, `eph_end`, `files`,
-    `file_ticket`, `presence` and `acl`).
+    `file_ticket`, `presence` and `acl`). That a server cannot make more
+    estimates of a connection than ten a second, or one out of range, is
+    tested on the engine's events in `core/src/voice.rs`, not through a
+    server that acknowledges without end: `hostile.rs` has no such server.
+
+    A share that follows its connection (the native client's `rate.rs`)
+    was tried against the core's estimate on one machine: on a line of
+    2 Mbit/s the estimate stays between 1.8 and 2.3 and nothing is
+    dropped, and it finds a wider line again (`core/tests/voice.rs`).
+    Not tried: a real uplink, loss without a narrow line (Wi-Fi), and
+    what the estimate does next to another call on the same line. A
+    screen that stood still and then moves is sent with what the estimate
+    was until it has grown, some seconds; and on a line that carries
+    less than the 1.5 Mbit/s an estimate starts with, the first second
+    or two of a share are late or lost. A
+    share that is told to send less does so within a few pictures. A
+    processor that cannot keep up is given less to do: when reading,
+    fitting and encoding a picture took more than nine tenths of the
+    time a picture has for three seconds, *games and video* is held at
+    the floor's size first, and either kind then gives up pictures (30,
+    20, 15, 10, 5 a second); it gets them back, and then its size, after
+    ten seconds in which the work took half the time the next step has,
+    twice as long each time it fell again. This was tried with numbers
+    (`rate.rs`), not on a slow machine. OpenH264 is one thread, and that
+    is 1080p at sixty a second on a fast processor and no more.
+    What a watched screen receives is not shown, only what a share sends.
 
 ## Encryption
 

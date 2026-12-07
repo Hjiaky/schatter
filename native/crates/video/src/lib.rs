@@ -20,11 +20,13 @@ pub mod capture;
 #[path = "capture_windows.rs"]
 pub mod capture;
 mod codec;
+mod frame;
 mod nal;
 #[cfg(target_os = "linux")]
 pub mod wayland;
 
 pub use codec::{Decoder, Encoder};
+pub use frame::{I420, fitted_size, threads_for, to_i420};
 pub use nal::is_keyframe;
 
 /// The largest width and the largest height of a picture that is decoded,
