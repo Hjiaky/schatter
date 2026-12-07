@@ -1210,10 +1210,11 @@ impl Client {
             Dialog::CreateChannel(d) => (self.create_channel_view(d, cx), 416.),
             Dialog::Notifications(key) => (self.notifications_view(key, cx), 520.),
             Dialog::Moderate(d) => (self.moderate_view(d, cx), 520.),
-            Dialog::Moderation(d) => (self.moderation_view(d, cx), 720.),
-            Dialog::Groups(d) => (self.groups_view(d, cx), 520.),
-            Dialog::ChannelSettings(d) => (self.channel_settings_view(d, cx), 720.),
-            Dialog::ServerSettings(d) => (self.server_settings_view(d, cx), 520.),
+            // The web's widths: `wide` 520 and the plain 416.
+            Dialog::Moderation(d) => (self.moderation_view(d, cx), 520.),
+            Dialog::Groups(d) => (self.groups_view(d, cx), 416.),
+            Dialog::ChannelSettings(d) => (self.channel_settings_view(d, cx), 520.),
+            Dialog::ServerSettings(d) => (self.server_settings_view(d, cx), 416.),
             Dialog::Files(d) => (self.files_view(d, cx), 920.),
             Dialog::Picture(w) => (self.picture_view(w, cx), 920.),
             Dialog::Settings(d) => (self.settings_view(d, cx), 720.),
@@ -1440,13 +1441,15 @@ impl Client {
         col()
             .gap(S4)
             .child(self.title(t("dialogs.newChannel.title"), cx))
-            .child(parts::field(t("dialogs.newChannel.typeLabel"), kinds, th))
+            // As the web's: the kinds without a label, the name's field
+            // without a placeholder, Create faded while it is empty.
+            .child(kinds.label(t("dialogs.newChannel.typeLabel")))
             .child(parts::field(
                 t("common.name"),
                 boxed(
                     &d.name,
                     "dlg-create-name",
-                    t("common.name"),
+                    String::new(),
                     48,
                     |s| match &mut s.dialog {
                         Some(Dialog::CreateChannel(d)) => Some(&mut d.name),
@@ -1457,12 +1460,17 @@ impl Client {
                 .on_submit(|s: &mut Client, tx| s.create_channel_go(tx)),
                 th,
             ))
-            .child(
-                row().justify_end().child(
-                    parts::btn("dlg-create-go", t("common.create"), Kind::Primary, th)
-                        .on_press_tx(|s: &mut Client, tx| s.create_channel_go(tx)),
-                ),
-            )
+            .child(row().justify_end().child({
+                let go = parts::btn("dlg-create-go", t("common.create"), Kind::Primary, th);
+                if trimmed(&d.name).is_empty() {
+                    go.disabled(true)
+                        .opacity(0.5)
+                        .hover_fill(th.accent)
+                        .cursor(Cursor::Default)
+                } else {
+                    go.on_press_tx(|s: &mut Client, tx| s.create_channel_go(tx))
+                }
+            }))
     }
 
     fn notifications_view(&self, key: &str, cx: &mut Cx<Client>) -> El {
@@ -1997,11 +2005,15 @@ impl Client {
                     )
                     .child(parts::hint(tn("dialogs.groups.members", n as i64, &[]), th))
                     .child(
-                        parts::icon_btn(format!("dlg-gdel-{i}"), "trash", false, th)
-                            .named(t("common.delete"))
-                            .on_press(move |s: &mut Client| {
-                                s.act(&k, Action::GroupDelete { id: id.clone() }, Acting::Other);
-                            }),
+                        parts::btn(
+                            format!("dlg-gdel-{i}"),
+                            t("common.delete"),
+                            Kind::Danger,
+                            th,
+                        )
+                        .on_press(move |s: &mut Client| {
+                            s.act(&k, Action::GroupDelete { id: id.clone() }, Acting::Other);
+                        }),
                     ),
             );
         }
@@ -2045,8 +2057,8 @@ impl Client {
                         th,
                     )))
                     .child(
-                        parts::btn("dlg-group-add", t("common.add"), Kind::Primary, th).on_press(
-                            move |s: &mut Client| {
+                        parts::btn("dlg-group-add", t("common.create"), Kind::Primary, th)
+                            .on_press(move |s: &mut Client| {
                                 let Some(Dialog::Groups(d)) = &mut s.dialog else {
                                     return;
                                 };
@@ -2057,22 +2069,23 @@ impl Client {
                                 let color = Some(COLOURS[d.colour % COLOURS.len()].to_owned());
                                 d.name.clear();
                                 s.act(&k, Action::GroupCreate { name, color }, Acting::Other);
-                            },
-                        ),
+                            }),
                     ),
                 th,
             ))
             .child(
-                parts::btn(
-                    "dlg-access-defaults",
-                    t("dialogs.accessDefaults"),
-                    Kind::Plain,
-                    th,
-                )
-                .on_press_tx(move |s: &mut Client, tx| {
-                    let d = ChannelSettings::new(s, k2.clone(), String::new());
-                    s.open(Dialog::ChannelSettings(d), tx);
-                }),
+                row().justify_end().child(
+                    parts::btn(
+                        "dlg-access-defaults",
+                        t("dialogs.accessDefaults"),
+                        Kind::Plain,
+                        th,
+                    )
+                    .on_press_tx(move |s: &mut Client, tx| {
+                        let d = ChannelSettings::new(s, k2.clone(), String::new());
+                        s.open(Dialog::ChannelSettings(d), tx);
+                    }),
+                ),
             )
     }
 
@@ -2100,6 +2113,7 @@ impl Client {
                 ("send", "dialogs.perm.send"),
                 ("react", "dialogs.perm.react"),
                 ("mention_everyone", "dialogs.perm.mentionEveryone"),
+                ("manage_messages", "dialogs.perm.manageMessages"),
                 ("attach", "dialogs.perm.attach"),
             ],
         };
@@ -2136,7 +2150,7 @@ impl Client {
                     boxed(
                         &d.name,
                         "dlg-chan-name",
-                        t("common.name"),
+                        String::new(),
                         48,
                         |s| match &mut s.dialog {
                             Some(Dialog::ChannelSettings(d)) => Some(&mut d.name),
@@ -2151,7 +2165,7 @@ impl Client {
                     boxed(
                         &d.topic,
                         "dlg-chan-topic",
-                        t("dialogs.channel.topic"),
+                        String::new(),
                         200,
                         |s| match &mut s.dialog {
                             Some(Dialog::ChannelSettings(d)) => Some(&mut d.topic),
@@ -2161,9 +2175,26 @@ impl Client {
                     ),
                     th,
                 ))
+                // As the web's: moving quiet, then Save, at the end.
                 .child(
                     row()
                         .gap(S2)
+                        .justify_end()
+                        .child(
+                            parts::btn("dlg-chan-up", t("dialogs.channel.moveUp"), Kind::Quiet, th)
+                                .on_press_tx(move |s: &mut Client, tx| {
+                                    s.move_channel(&k2, &c2, -1, tx)
+                                }),
+                        )
+                        .child(
+                            parts::btn(
+                                "dlg-chan-down",
+                                t("dialogs.channel.moveDown"),
+                                Kind::Quiet,
+                                th,
+                            )
+                            .on_press_tx(move |s: &mut Client, tx| s.move_channel(&k3, &c3, 1, tx)),
+                        )
                         .child(
                             parts::btn("dlg-chan-save", t("common.save"), Kind::Primary, th)
                                 .on_press(move |s: &mut Client| {
@@ -2182,31 +2213,11 @@ impl Client {
                                         Acting::Other,
                                     );
                                 }),
-                        )
-                        .child(
-                            parts::btn("dlg-chan-up", t("dialogs.channel.moveUp"), Kind::Plain, th)
-                                .on_press_tx(move |s: &mut Client, tx| {
-                                    s.move_channel(&k2, &c2, -1, tx)
-                                }),
-                        )
-                        .child(
-                            parts::btn(
-                                "dlg-chan-down",
-                                t("dialogs.channel.moveDown"),
-                                Kind::Plain,
-                                th,
-                            )
-                            .on_press_tx(move |s: &mut Client, tx| s.move_channel(&k3, &c3, 1, tx)),
                         ),
                 );
         }
         body = body
-            .child(
-                text(t("dialogs.acl.heading"))
-                    .font(TEXT_L)
-                    .color(th.text)
-                    .wrap(),
-            )
+            .child(parts::small(t("dialogs.acl.heading"), th.text_3).mt(S2))
             .child(parts::hint(t("dialogs.acl.hint"), th));
         let no_lists = std::collections::BTreeMap::new();
         let lists = d.lists.as_ref().unwrap_or(&no_lists);
@@ -2219,7 +2230,7 @@ impl Client {
                     .collect::<Vec<_>>()
                     .join(", "),
                 None => {
-                    if perm == "mention_everyone" {
+                    if perm == "mention_everyone" || perm == "manage_messages" {
                         t("dialogs.acl.modsAndUp")
                     } else {
                         t("dialogs.acl.everyone")
@@ -2241,7 +2252,7 @@ impl Client {
             if editing.is_none() {
                 let (p, current) = (perm.to_owned(), list.cloned().unwrap_or_default());
                 head = head.child(
-                    parts::small_btn(
+                    parts::btn(
                         format!("dlg-acl-change-{perm}"),
                         t("dialogs.acl.change"),
                         Kind::Plain,
@@ -2254,12 +2265,11 @@ impl Client {
                     }),
                 );
             }
+            // `.perm`: a line of its own, not a box.
             let mut entry = col()
                 .key(format!("dlg-acl-{perm}"))
                 .gap(S2)
-                .padding(S3)
-                .radius(RADIUS)
-                .fill(th.fill)
+                .py(S2)
                 .child(head);
             if let Some(chosen) = editing {
                 let mut subjects: Vec<String> = vec!["r:mod".into()];
@@ -2425,6 +2435,10 @@ impl Client {
         let key = d.server.clone();
         let has_avatar = self.server(&key).is_some_and(|s| s.has("avatar"));
         let has_sound = self.server(&key).is_some_and(|s| s.has("sound"));
+        let has_icon = self
+            .server(&key)
+            .and_then(|s| s.state.as_ref())
+            .is_some_and(|st| st.server.icon.is_some());
         let (k1, k2, k3) = (key.clone(), key.clone(), key.clone());
         let mut body = col()
             .gap(S4)
@@ -2445,55 +2459,57 @@ impl Client {
                             s.choose_picture(super::settings::PictureFor::Server(k1.clone()), tx)
                         }),
                     )
-                    .child(
-                        parts::btn("dlg-icon-remove", t("common.remove"), Kind::Quiet, th)
-                            .on_press(move |s: &mut Client| {
+                    // Taking it away only where there is one, as on the web.
+                    .children(has_icon.then(|| {
+                        parts::btn("dlg-icon-remove", t("common.remove"), Kind::Quiet, th).on_press(
+                            move |s: &mut Client| {
                                 s.send(Cmd::Request {
                                     server: k2.clone(),
                                     request: Request::SetIcon { data: None },
                                 });
-                            }),
-                    ),
+                            },
+                        )
+                    })),
                 th,
             ));
         }
-        body = body.child(parts::field(
-            t("common.name"),
-            row()
-                .gap(S2)
-                .child(row().grow(1.0).min_w(0.0).child(boxed(
+        // As the web's form: the name's field, and Save under it on the right.
+        body = body
+            .child(parts::field(
+                t("common.name"),
+                boxed(
                     &d.name,
                     "dlg-server-name",
-                    t("common.name"),
+                    String::new(),
                     32,
                     |s| match &mut s.dialog {
                         Some(Dialog::ServerSettings(d)) => Some(&mut d.name),
                         _ => None,
                     },
                     th,
-                )))
-                .child(
-                    parts::btn("dlg-server-rename", t("common.save"), Kind::Primary, th).on_press(
-                        move |s: &mut Client| {
-                            let Some(Dialog::ServerSettings(d)) = &s.dialog else {
-                                return;
-                            };
-                            let name = trimmed(&d.name);
-                            if !name.is_empty() {
-                                s.act(
-                                    &k3,
-                                    Action::ServerUpdate {
-                                        name: Some(name),
-                                        invites_by: None,
-                                    },
-                                    Acting::Other,
-                                );
-                            }
-                        },
-                    ),
                 ),
-            th,
-        ));
+                th,
+            ))
+            .child(row().justify_end().child(
+                parts::btn("dlg-server-rename", t("common.save"), Kind::Primary, th).on_press(
+                    move |s: &mut Client| {
+                        let Some(Dialog::ServerSettings(d)) = &s.dialog else {
+                            return;
+                        };
+                        let name = trimmed(&d.name);
+                        if !name.is_empty() {
+                            s.act(
+                                &k3,
+                                Action::ServerUpdate {
+                                    name: Some(name),
+                                    invites_by: None,
+                                },
+                                Acting::Other,
+                            );
+                        }
+                    },
+                ),
+            ));
         // Tables for games: the owner and admins, where the server lets them
         // be switched (`table_switch`), as in the web client.
         let tables = self
@@ -2591,8 +2607,8 @@ impl Client {
             Some(st) => tp(
                 "files.titleUsage",
                 &[
-                    ("used", &super::chat::size(st.used.max(0) as u64)),
-                    ("quota", &super::chat::size(st.quota.max(0) as u64)),
+                    ("used", &super::chat::size_gb(st.used.max(0) as u64)),
+                    ("quota", &super::chat::size_gb(st.quota.max(0) as u64)),
                 ],
             ),
             None => t("files.title"),

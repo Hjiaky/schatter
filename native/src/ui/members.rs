@@ -139,7 +139,8 @@ impl Client {
                 };
                 let label = if timed_out {
                     Some(t("people.timedOut"))
-                } else if m.role != Role::Member {
+                } else if matches!(m.role, Role::Owner | Role::Admin | Role::Mod) {
+                    // As the web: a role is named above a member's only.
                     Some(role_label(m.role))
                 } else {
                     None

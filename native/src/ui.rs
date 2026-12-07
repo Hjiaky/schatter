@@ -2933,6 +2933,7 @@ impl Client {
                 parts::input(
                     text_input(&self.welcome, theme::TEXT_M)
                         .key("welcome-name")
+                        .label(t("sidebar.welcome.name"))
                         .single_line()
                         .on_edit(|s: &mut Client| &mut s.welcome)
                         .on_input_change(|s: &mut Client, _tx| {

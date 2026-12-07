@@ -271,7 +271,8 @@ const nclick = async (px, py, button = 1) => {
   x('mousemove', ox + px, oy + py);
   await sleep(150);
   x('click', button);
-  await sleep(500);
+  // A frame can take a second here: what the click opens has to stand before the next one.
+  await sleep(1200);
 };
 const nkey = async (...keys) => {
   x('key', ...keys);
@@ -291,11 +292,40 @@ const said = async (mark, what, scene) => {
 };
 
 let n = 0;
+// Waits until the window stands still: on a CPU's Vulkan and a busy machine a frame can take a
+// second, and a picture taken too soon shows what was there before, or a dialog half faded in.
+// A blinking caret is not a change.
+async function settle() {
+  const grab = () => execFileSync('import', ['-window', win, '-depth', '8', 'gray:-'], { timeout: 20000, maxBuffer: 64 << 20 });
+  let last = grab();
+  for (let i = 0; i < 20; i++) {
+    await sleep(700);
+    const now = grab();
+    let changed = 0;
+    for (let j = 0; j < now.length && changed <= 600; j++) if (now[j] !== last[j]) changed++;
+    if (now.length === last.length && changed <= 600) return;
+    last = now;
+  }
+  console.log('native: the window never stood still');
+}
+
 async function shoot(name) {
   n += 1;
   const nn = String(n).padStart(2, '0');
   await gus.screenshot({ path: join(shots, `${nn}-${name}-web.png`) });
+  // A window that has nothing to do may keep an unfinished frame (a dialog
+  // half faded in); a pixel's move asks it to draw again, and keeps a hover.
+  await sleep(1500);
+  execFileSync('xdotool', ['mousemove_relative', '--', '1', '0']);
   await sleep(300);
+  execFileSync('xdotool', ['mousemove_relative', '--', '-1', '0']);
+  await settle();
+  // Under load the last click's frame can still be on its way: once more.
+  await sleep(1500);
+  execFileSync('xdotool', ['mousemove_relative', '--', '1', '0']);
+  await sleep(300);
+  execFileSync('xdotool', ['mousemove_relative', '--', '-1', '0']);
+  await settle();
   execFileSync('import', ['-window', win, join(shots, `${nn}-${name}-native.png`)], { timeout: 20000 });
   console.log('shot', `${nn}-${name}`);
 }
@@ -351,40 +381,52 @@ void rafa;
 // moved with NATIVE_AT.
 const at = {
   rest: [W - 2, H - 2],
-  composer: [620, 760],
-  welcome: [620, 150],
-  react: [1074, 132],
-  reply: [1106, 132],
-  own: [620, 560],
-  edit: [1106, 545],
-  remove: [1138, 545],
+  composer: [620, 750],
+  // Olivia's "Then let us not disturb it.", and the toolbar over it.
+  message: [620, 653],
+  react: [984, 616],
+  reply: [1016, 616],
+  // Mo's own last message, and the toolbar over it.
+  own: [620, 699],
+  edit: [984, 662],
+  remove: [1016, 662],
   olivia: [1150, 64],
+  pia: [1150, 224],
   menu: [160, 28],
-  invite: [160, 70],
-  newText: [160, 166],
-  serverSettings: [160, 262],
-  groups: [160, 102],
-  notifications: [160, 134],
-  moderation: [160, 230],
-  channel: [140, 96],
-  channelSettings: [246, 96],
+  invite: [160, 74],
+  files: [160, 110],
+  groups: [160, 146],
+  notifications: [160, 182],
+  moderation: [160, 218],
+  newText: [160, 254],
+  serverSettings: [160, 326],
+  channel: [140, 114],
+  channelSettings: [258, 114],
   add: [32, 76],
   server: [32, 28],
   term: [560, 470],
-  share: [210, 700],
-  soundboard: [170, 700],
-  games: [1004, 28],
-  files: [1036, 28],
+  share: [239, 707],
+  soundboard: [191, 707],
+  games: [977, 28],
+  lounge: [140, 270],
   ...JSON.parse(process.env.NATIVE_AT ?? '{}'),
 };
-const settingsTab = (i) => [380, 190 + 32 * i];
+const settingsTab = (i) => [380, 132 + 32 * i];
 
+// Closes what is open on the side a scene is being set on (`side`), never on the other: the
+// other already stands as it is to be photographed.
+let side = 'web';
 const escape = async () => {
-  await gus.keyboard.press('Escape');
-  await gus.keyboard.press('Escape');
-  await gus.mouse.move(W - 2, H - 2);
-  await nkey('Escape');
-  await nkey('Escape');
+  if (side === 'web') {
+    await gus.keyboard.press('Escape');
+    await gus.keyboard.press('Escape');
+    await gus.mouse.move(W - 2, H - 2);
+  } else {
+    await nkey('Escape');
+    await nkey('Escape');
+    // And a click on the veil, for a dialog whose field kept the key.
+    await nclick(W - 4, H - 4);
+  }
 };
 const dialog = (name, pressWeb, native) => [
   name,
@@ -392,18 +434,21 @@ const dialog = (name, pressWeb, native) => [
     await escape();
     for (const id of pressWeb) await gus.getByTestId(id).click();
   },
-  native,
+  async () => {
+    await escape();
+    await native();
+  },
   `dialog ${name}`,
 ];
 
 const scenes = [
   ['chat', async () => {}, async () => nmove(...at.rest)],
-  ['hover', async () => row(gus, 'Welcome to').hover(), async () => nmove(...at.welcome)],
+  ['hover', async () => row(gus, 'not disturb').hover(), async () => nmove(...at.message)],
   ['emoji', async () => {
-    await row(gus, 'Welcome to').hover();
-    await row(gus, 'Welcome to').getByTestId('message-react').click();
+    await row(gus, 'not disturb').hover();
+    await row(gus, 'not disturb').getByTestId('message-react').evaluate((b) => b.click());
   }, async () => {
-    await nmove(...at.welcome);
+    await nmove(...at.message);
     await nclick(...at.react);
   }, 'dialog emoji'],
   ['composer-text', async () => {
@@ -417,12 +462,12 @@ const scenes = [
   ['composer-reply', async () => {
     await gus.getByTestId('composer').fill('');
     await row(gus, 'not disturb').hover();
-    await row(gus, 'not disturb').getByTestId('message-reply').click();
+    await row(gus, 'not disturb').getByTestId('message-reply').evaluate((b) => b.click());
   }, async () => {
     await nkey('ctrl+a');
     await nkey('BackSpace');
-    await nmove(...at.own.map((v, i) => (i ? v - 60 : v)));
-    await nclick(...at.reply.map((v, i) => (i ? at.own[1] - 75 : v)));
+    await nmove(...at.message);
+    await nclick(...at.reply);
   }],
   ['composer-mention', async () => {
     await gus.keyboard.press('Escape');
@@ -456,7 +501,7 @@ const scenes = [
   }],
   ['delete', async () => {
     await row(gus, 'far shore').hover();
-    await row(gus, 'far shore').getByTestId('message-delete').click();
+    await row(gus, 'far shore').getByTestId('message-delete').evaluate((b) => b.click());
   }, async () => {
     await nmove(...at.own);
     await nclick(...at.remove);
@@ -473,7 +518,7 @@ const scenes = [
     await member(gus, 'Pia').click({ button: 'right' });
   }, async () => {
     await escape();
-    await nclick(at.olivia[0], at.olivia[1] + 120, 3);
+    await nclick(...at.pia, 3);
   }],
   ['menu', async () => {
     await escape();
@@ -554,7 +599,7 @@ const scenes = [
     await sleep(500);
   }, async () => {
     await escape();
-    await nkey('ctrl+j');
+    await nclick(...at.lounge);
     await sleep(1500);
     await nmove(...at.rest);
   }, 'join'],
@@ -571,6 +616,7 @@ const scenes = [
   // Every game and everything about one, behind the Games button.
   ['games-menu', async () => {
     await escape();
+    await gus.getByTestId('channel-general').click();
     await gus.getByTestId('games-menu').click();
   }, async () => {
     await escape();
@@ -608,12 +654,14 @@ for (const [name, web, native, expect] of scenes) {
     n += 1;
     continue;
   }
+  side = 'web';
   try {
     await web();
   } catch (e) {
     console.log('web', name, e.message.split('\n')[0]);
   }
   const mark = appLog.length;
+  side = 'native';
   await native();
   if (expect) await said(mark, expect, name);
   await sleep(name === 'emoji' ? 8000 : 1500);

@@ -4,7 +4,7 @@
 # servers on localhost, a headless Chromium and this program, for some
 # minutes and never more than fifteen.
 #
-#   apt install xvfb openbox xdotool imagemagick x11-utils mesa-vulkan-drivers
+#   apt install xvfb openbox xdotool imagemagick mesa-vulkan-drivers
 #   pnpm --dir ../client build && (cd .. && cargo build) && cargo build --locked
 #   ./compare.sh [dir] [dark|light]
 set -euo pipefail
