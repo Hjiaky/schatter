@@ -1,5 +1,41 @@
 # Not released yet
 
+- **The voice panel, the screens and the soundboard, as on the web.**
+  While one is silenced (a moderator's mute, or a channel one may only
+  listen in) the mute button shows the microphone off and does nothing,
+  and the microphone is not taken, nor does a sound play; a sound that
+  played stops. The Share button follows the channel's `share` right and
+  says `sidebar.voice.noShare` where there is none, and waits for the
+  call. A right click on someone in a voice channel opens their card (a
+  click does, too, where there is no volume to set); a click on the
+  channel one is in does nothing. The watch button is in the accent while
+  a screen is watched, with the web's short tooltips. Voice that did not
+  come stays in the panel as "Voice unavailable" with its reason until
+  dismissed, and a call that ended on purpose (moved, kicked, a server that
+  gave up) leaves a note a click puts away. Without a server the column
+  says "Schatter". Screens: one button puts all watched screens on the full
+  screen, the controls of a tile fade when the pointer has rested 2.5 s,
+  a screen's mute icon follows deafen, and one's own share opens large and
+  live (its picture in the panel, or Escape to close) and counts who
+  watches it, names on hover. The soundboard's button and the pad of a
+  sound that plays are lit, the board says why nothing can be played (join
+  first, or silenced) and its pads wait, its volume goes down to nothing
+  in steps of 5 % and reaches a sound that plays, a pad beyond what the
+  role keeps says so, the add button goes where the places are taken, a
+  sound that cannot be added says which of too many, too large, no sound
+  or not kept, and a sound has any colour (a palette of 44, and a field for
+  `#rrggbb`). It stops when the soundboard's dialogs open over it. The
+  words the voice code said in English (no microphone, could not join,
+  could not share, a server that gave up) are the web client's. Where a
+  viewer's connection cannot show H.264, the one codec this program
+  encodes, the sharer is told so once per share (`screen_codecs`) rather
+  than sending a picture nobody sees; the viewer's tile says "Waiting for
+  the screen" as the web client's does. **Not done**: a card after a
+  rest on someone's name (only the right click); a sound still plays on
+  here (not into the call) for the few milliseconds its queue holds when
+  the volume changes; nothing hides the pointer on a screen that fills the
+  screen.
+
 - **Moving from the desktop app.** The first start takes over what the
   desktop app left on this machine: the identity, the servers with their
   keys, the settings that mean the same here, and one's picture, read
@@ -177,7 +213,8 @@ tried", and that list is what stands between this and 0.1.0.
   are kept.
 - **The soundboard.** The server's sounds and one's own (kept on this
   device), played into the call and here. Sounds are added, renamed,
-  coloured, given a role that may play them, and taken away.
+  coloured, given a role that may play them, and taken away. It lights
+  while a sound plays, its volume goes to nothing and applies at once.
 - **Screen sharing.** The whole screen, a monitor or a window, with or
   without the pointer, at the resolution, rate and bit rate of the web
   client's settings ("text and code" or "games and video"); which of them,

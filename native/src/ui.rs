@@ -853,6 +853,23 @@ pub struct Client {
     /// Whether the soundboard is open, and in edit mode.
     board_open: bool,
     board_edit: bool,
+    /// The sound of the soundboard that plays now (`SoundFrom::key`).
+    sound_playing: Option<String>,
+    /// Why voice is not there, until it is dismissed: with whether the call
+    /// failed (the panel says "Voice unavailable") or ended on purpose (a
+    /// note).
+    voice_failure: Option<(String, bool)>,
+    /// Whether the net thread was told that nothing of this person is
+    /// passed on in the call.
+    told_silenced: bool,
+    /// When the pointer last moved over the watched screens, and when the
+    /// next look at whether it has rested is due (`screens.rs`).
+    stage_wake: Option<Instant>,
+    stage_wake_due: f64,
+    /// Whether one's own share is open large.
+    own_large: bool,
+    /// The colour typed for the sound being changed.
+    board_hex: TextEdit,
     /// The sound being changed in the soundboard, and the field for its name.
     board_pad: Option<(soundboard::Pad, TextEdit)>,
     /// Whether the window is in front: only then is what it shows read.
@@ -1065,6 +1082,13 @@ impl Client {
             focused: false,
             window_active: true,
             board_open: false,
+            sound_playing: None,
+            voice_failure: None,
+            told_silenced: false,
+            stage_wake: None,
+            stage_wake_due: 0.0,
+            own_large: false,
+            board_hex: TextEdit::new(String::new()),
             title_count: 0,
             screen_sound: Default::default(),
             offer_traced: None,
@@ -1437,9 +1461,18 @@ impl Client {
             Update::Game(started) => self.game_started(*started, tx),
             Update::GameOver { server, table, why } => self.game_over(&server, &table, &why),
             Update::Share(stats) => self.share_stats = stats,
+            Update::Playing(key) => {
+                self.trace(|| format!("sound playing {}", key.is_some()));
+                self.sound_playing = key;
+            }
+            Update::VoiceError { text, failed } => {
+                self.voice_failure = Some((cut(&text, 300), failed));
+            }
             Update::Voice(voice) => {
                 if !voice.connected {
                     self.levels.clear();
+                } else {
+                    self.voice_failure = None;
                 }
                 if !voice.sharing {
                     self.share_stats = None;
@@ -2757,6 +2790,8 @@ impl Client {
 
     fn join_voice(&mut self, server: Key, channel: String) {
         self.trace(|| format!("join {channel}"));
+        // A new try: what went wrong before is no longer news.
+        self.voice_failure = None;
         if self.voice.channel.is_none() && self.prefs.join_muted && !self.muted {
             self.muted = true;
             self.send(Cmd::SetMuted(true));
@@ -2793,9 +2828,9 @@ impl Client {
     /// of them, or back into the window.
     pub(crate) fn fill_screen(&mut self, user: Option<String>, on: bool, tx: &mut Tx) {
         self.stage_full = on && !self.watching.is_empty();
-        if self.stage_full {
-            self.stage_focus = user;
-        }
+        // One screen alone belongs to the full screen: in the window the
+        // tiles stand beside each other, as on the web.
+        self.stage_focus = if self.stage_full { user } else { None };
         self.trace(|| format!("stage full {}", self.stage_full));
         tx.set_full_screen(self.stage_full);
     }
@@ -2902,6 +2937,10 @@ impl Client {
         self.cases_closing();
         self.end_mic_test();
         self.menu = None;
+        // A dialog takes its place: the soundboard and the large look at
+        // one's own share make way (`Soundboard.svelte`).
+        self.board_open = false;
+        self.own_large = false;
         self.dialog = Some(dialog);
     }
 
@@ -3145,6 +3184,7 @@ pub fn view(s: &Client, cx: &mut Cx<Client>) -> El {
     }
     root.children(s.menu_view(cx))
         .children(s.dialog_view(cx))
+        .children(s.own_large_view(cx))
         .children(s.pokes_view())
         .children(s.term_view(cx))
 }
@@ -3218,6 +3258,18 @@ impl Client {
             self.fill_screen(None, false, tx);
             changed = true;
         }
+        // The server passes on nothing of this person: the net thread
+        // takes no microphone and stops a sound.
+        let silenced = self.silenced().is_some();
+        if silenced != self.told_silenced {
+            self.told_silenced = silenced;
+            self.send(Cmd::Silenced(silenced));
+        }
+        if self.own_large && !self.voice.sharing {
+            self.own_large = false;
+            changed = true;
+        }
+        changed |= self.stage_rest(tx);
         // The title says how many mentions wait, as the web client's tab.
         let waiting = total(self.servers.iter().map(Server::mentions));
         if waiting != self.title_count {

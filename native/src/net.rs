@@ -216,6 +216,12 @@ pub enum Cmd {
         sound: SoundFrom,
         volume: f32,
     },
+    /// How loud the soundboard is now: what plays takes it at once.
+    SoundVolume(f32),
+    /// Whether the server passes on nothing of this person in the call
+    /// (a moderator's mute, or a channel one may only listen in): the
+    /// microphone is not taken then, and a sound stops.
+    Silenced(bool),
     /// Make a table in this channel, sit down at it and post an invitation
     /// there.
     Invite {
@@ -269,7 +275,7 @@ pub enum SoundFrom {
 }
 
 impl SoundFrom {
-    fn key(&self) -> String {
+    pub fn key(&self) -> String {
         match self {
             SoundFrom::Server { server, file } => format!("{server} {file}"),
             SoundFrom::Own(path) => path.display().to_string(),
@@ -571,6 +577,16 @@ pub enum Update {
         frame: Box<Frame>,
     },
     Voice(VoiceStatus),
+    /// Which sound of the soundboard plays (`SoundFrom::key`), if one does.
+    Playing(Option<String>),
+    /// Why voice is not there, to stay until it is read: `failed` where the
+    /// call was wanted and did not come (the panel says "Voice
+    /// unavailable"), else a call that ended on purpose or a server that
+    /// gave up (`voice.error` of the web client).
+    VoiceError {
+        text: String,
+        failed: bool,
+    },
     /// What the share sends, once a second while there is one; `None`
     /// when it ended.
     Share(Option<ShareStats>),
@@ -788,6 +804,8 @@ struct Conn {
     features: Vec<String>,
     /// Whether the server has a picture of this person.
     has_avatar: bool,
+    /// What the server calls itself, once known.
+    name: String,
 }
 
 impl Conn {
@@ -811,6 +829,7 @@ impl Conn {
             limits: Limits::default(),
             features: Vec::new(),
             has_avatar: false,
+            name: String::new(),
         }
     }
 
@@ -1095,6 +1114,15 @@ struct Worker {
     board_was_playing: bool,
     /// Which sound plays, to stop it when it is asked for again.
     playing: Option<String>,
+    /// How loud the soundboard is, as `f32` bits: read where the sound is
+    /// mixed in, so that a change reaches what plays.
+    board_volume: Arc<AtomicU32>,
+    /// The sound the window was last told plays.
+    told_playing: Option<String>,
+    /// Whether the server passes on nothing of this person in the call.
+    silenced: bool,
+    /// Whether the sharer was told that a viewer cannot show H.264.
+    no_h264_told: bool,
     share_options: ShareOptions,
     /// Playback for tones outside a call, and since when it is quiet.
     playback: Option<(Devices, Option<Instant>)>,
@@ -1226,6 +1254,10 @@ impl Worker {
             decoded: Vec::new(),
             board_was_playing: false,
             playing: None,
+            board_volume: Arc::new(AtomicU32::new(1.0f32.to_bits())),
+            told_playing: None,
+            silenced: false,
+            no_h264_told: false,
             share_options: ShareOptions::default(),
             playback: None,
             mic_db: Arc::new(AtomicU32::new((-100f32).to_bits())),
@@ -1567,6 +1599,7 @@ impl Worker {
         conn.limits = ready.server.limits;
         conn.features = ready.server.features.clone();
         conn.has_avatar = ready.me.avatar.is_some();
+        conn.name = ready.server.name.clone();
         conn.handle = Some(session.handle());
         let tx = self.net_tx.clone();
         let (key, generation) = (server.clone(), conn.generation);
@@ -1631,6 +1664,18 @@ impl Worker {
         self.trace(|| format!("failed {e}"));
         if self.want_voice.as_ref().is_some_and(|(s, _)| *s == server) {
             self.forget_voice();
+            // As the web client says it: waiting would never end.
+            let name = crate::ui::cut(&self
+                    .conns
+                    .get(&server)
+                    .map(|c| c.name.clone())
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or_else(|| server.clone()), 64);
+            self.voice_error(
+                crate::ui::i18n::tp("voice.closed.gaveUp", &[("server", &name)]),
+                false,
+            );
+            self.voice_status();
         }
         let status = match &e {
             Error::Refused { code, .. } if code == "invite_required" => ConnStatus::NeedsInvite,
@@ -1776,6 +1821,21 @@ impl Worker {
                     Frame::EphAck { id } => {
                         self.eph_next(&server, id);
                         return;
+                    }
+                    // A viewer's connection cannot show what is sent. Only
+                    // H.264 is encoded here: what the web client does about
+                    // it (sends the share again in what all can show) has
+                    // nothing to change to, so the sharer is told.
+                    Frame::ScreenCodecs { accepts }
+                        if !self.no_h264_told
+                            && self
+                                .call
+                                .as_ref()
+                                .is_some_and(|c| c.server == server && c.share.is_some())
+                            && !shows_h264(accepts) =>
+                    {
+                        self.no_h264_told = true;
+                        self.tell(Update::Notice(crate::ui::i18n::t("native.share.noH264")));
                     }
                     Frame::EphEnd { id, .. } => {
                         let k = (server.clone(), id.clone());
@@ -2244,6 +2304,16 @@ impl Worker {
             }
             Cmd::Unbox(None) => self.mixer.stop_local(),
             Cmd::PlaySound { sound, volume } => self.play_sound(sound, volume),
+            Cmd::SoundVolume(volume) => self.sound_volume(volume),
+            Cmd::Silenced(silenced) => {
+                if self.silenced != silenced {
+                    self.silenced = silenced;
+                    if silenced {
+                        self.stop_sound();
+                    }
+                    self.capture();
+                }
+            }
             Cmd::Invite {
                 server,
                 channel,
@@ -2530,12 +2600,15 @@ impl Worker {
             self.tell(Update::Notice(crate::ui::i18n::t("people.sound.join")));
             return;
         }
+        // Nobody would hear it.
+        if self.silenced {
+            self.tell(Update::Notice(crate::ui::i18n::t("people.sound.silenced")));
+            return;
+        }
         let key = sound.key();
         // The same pad again stops it.
         if self.board_playing() && self.playing.as_deref() == Some(key.as_str()) {
-            self.board.lock().unwrap_or_else(|e| e.into_inner()).clear();
-            self.mixer.stop_local();
-            self.playing = None;
+            self.stop_sound();
             self.capture();
             return;
         }
@@ -3140,9 +3213,7 @@ impl Worker {
             }
         } else {
             self.forget_voice();
-            self.tell(Update::Notice(
-                "Voice: the server is not taking anything.".into(),
-            ));
+            self.voice_error(crate::ui::i18n::t("voice.err.notConnected"), true);
         }
         self.voice_status();
     }
@@ -3165,7 +3236,7 @@ impl Worker {
             Ok(call) if wanted => call,
             Err(e) if wanted => {
                 self.forget_voice();
-                self.tell(Update::Notice(format!("Voice: {e}")));
+                self.voice_error(join_notice(&e), true);
                 self.voice_status();
                 return;
             }
@@ -3189,6 +3260,7 @@ impl Worker {
         let speaking = self.speaking.clone();
         let mic_on = self.mic_on.clone();
         let board_queue = self.board.clone();
+        let board_volume = self.board_volume.clone();
         let mut gate = Gate::new(Settings::unpack(settings.load(Ordering::Relaxed)));
         let (mic_db, mic_open, monitor, monitor_mixer) = (
             self.mic_db.clone(),
@@ -3256,11 +3328,12 @@ impl Worker {
                     }
                     // A sound of the soundboard, mixed in.
                     let mut sound = [0f32; schatter_audio::FRAME];
+                    let loud = f32::from_bits(board_volume.load(Ordering::Relaxed));
                     let playing = {
                         let mut queue = board_queue.lock().unwrap_or_else(|e| e.into_inner());
                         let n = queue.len().min(schatter_audio::FRAME);
                         for (to, from) in sound.iter_mut().zip(queue.drain(..n)) {
-                            *to = from;
+                            *to = from * loud;
                         }
                         n > 0
                     };
@@ -3290,7 +3363,7 @@ impl Worker {
         let Ok(devices) = opened else {
             self.forget_voice();
             self.leave(&server, call);
-            self.tell(Update::Notice("Voice: the sound system failed.".into()));
+            self.voice_error(crate::ui::i18n::t("voice.media.other"), true);
             self.voice_status();
             return;
         };
@@ -3357,7 +3430,10 @@ impl Worker {
     /// Whether the microphone is taken: not while muted or deafened, and
     /// with push to talk only while its key is held.
     fn capture(&self) {
-        let mic = !self.muted && !self.deafened && (!self.push_to_talk || self.talk_held);
+        let mic = !self.muted
+            && !self.deafened
+            && !self.silenced
+            && (!self.push_to_talk || self.talk_held);
         self.mic_on.store(mic, Ordering::Relaxed);
         // A sound of the soundboard keeps capture going: it is sent with
         // what is captured, and the microphone itself is left out.
@@ -3410,14 +3486,14 @@ impl Worker {
         .await;
         match opened {
             Ok(devices) => {
-                if let Status::Missing(why) = devices.input() {
-                    self.tell(Update::Notice(format!("Voice: {why}")));
+                if let Status::Missing(_) = devices.input() {
+                    self.tell(Update::Notice(crate::ui::i18n::t("voice.media.noDevice")));
                 }
                 devices.set_echo_cancellation(self.echo, &self.mixer);
                 devices.set_capture(true);
                 self.test = Some(devices);
             }
-            Err(_) => self.tell(Update::Notice("Voice: the sound system failed.".into())),
+            Err(_) => self.tell(Update::Notice(crate::ui::i18n::t("voice.media.other"))),
         }
     }
 
@@ -3428,6 +3504,36 @@ impl Worker {
             self.mic_open.store(false, Ordering::Relaxed);
             self.mixer.stop_local();
             tokio::task::spawn_blocking(move || drop(devices));
+        }
+    }
+
+    /// Stops the sound of the soundboard that plays, there and here.
+    fn stop_sound(&mut self) {
+        self.board.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.mixer.stop_local();
+        self.playing = None;
+    }
+
+    /// The soundboard's volume changed: what plays goes on at the new
+    /// one, what is sent from the next frame on and what is heard here
+    /// from what is left of it.
+    fn sound_volume(&mut self, volume: f32) {
+        let volume = if volume.is_finite() {
+            volume.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        self.board_volume.store(volume.to_bits(), Ordering::Relaxed);
+        let left: Vec<f32> = self
+            .board
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|s| s * volume)
+            .collect();
+        if !left.is_empty() {
+            self.mixer.stop_local();
+            self.mixer.play_local(&left);
         }
     }
 
@@ -3447,11 +3553,13 @@ impl Worker {
             0.0
         };
         let scaled: Vec<f32> = samples.iter().map(|s| s * volume).collect();
+        self.board_volume.store(volume.to_bits(), Ordering::Relaxed);
         {
             let mut queue = self.board.lock().unwrap_or_else(|e| e.into_inner());
-            // Another sound replaces the one playing.
+            // Another sound replaces the one playing. What waits is as
+            // the sound is: the volume is taken as it is sent.
             queue.clear();
-            queue.extend(scaled.iter().copied());
+            queue.extend(samples.iter().copied());
         }
         self.mixer.stop_local();
         self.mixer.play_local(&scaled);
@@ -3485,6 +3593,11 @@ impl Worker {
         self.tell(Update::Voice(status));
     }
 
+    /// Tells why voice is not there; it stays in the window until read.
+    fn voice_error(&self, text: String, failed: bool) {
+        self.tell(Update::VoiceError { text, failed });
+    }
+
     /// Voice is no longer wanted: not now, and not again by itself.
     fn forget_voice(&mut self) {
         self.want_voice = None;
@@ -3508,6 +3621,7 @@ impl Worker {
     /// there: with the share kept from the call before, if it still fits
     /// what is asked, or with a new one.
     fn begin_share(&mut self) {
+        self.no_h264_told = false;
         let Some(call) = &mut self.call else { return };
         let mbit = self
             .conns
@@ -3615,6 +3729,8 @@ impl Worker {
                 }
             }
             self.mixer.clear();
+            // A sound of the soundboard stops with the call.
+            self.stop_sound();
             self.speaking.store(false, Ordering::Relaxed);
             self.stage.remove(OWN_SCREEN);
             // A share still wanted waits for the call that follows.
@@ -3801,9 +3917,7 @@ impl Worker {
                 self.tell(Update::Share(None));
                 self.stage.remove(OWN_SCREEN);
                 if taken_away(&mut self.want_share, &mut self.share_stopping) {
-                    self.tell(Update::Notice(
-                        "The screen cannot be shared: the server ended it".into(),
-                    ));
+                    self.tell(Update::Notice(crate::ui::i18n::t("voice.share.failed")));
                 }
                 self.trace(|| "sharing off".into());
                 self.voice_status();
@@ -3870,24 +3984,28 @@ impl Worker {
                     // As the web client says it (`CLOSED_ON_PURPOSE`); a ban
                     // ends the whole connection, which says so itself.
                     use crate::ui::i18n::t;
+                    // (words, whether it is a fault: a call that ended on
+                    // purpose leaves a note, a fault a panel that says so.)
                     let notice = match why.as_str() {
-                        "moved" => Some(t("voice.closed.moved")),
-                        "channel_deleted" => Some(t("voice.closed.channelDeleted")),
-                        "kicked" => Some(t("voice.closed.kicked")),
-                        "timed_out" => Some(t("voice.closed.timedOut")),
-                        "no_access" => Some(t("voice.closed.noAccess")),
+                        "moved" => Some((t("voice.closed.moved"), false)),
+                        "channel_deleted" => Some((t("voice.closed.channelDeleted"), false)),
+                        "kicked" => Some((t("voice.closed.kicked"), false)),
+                        "timed_out" => Some((t("voice.closed.timedOut"), false)),
+                        "no_access" => Some((t("voice.closed.noAccess"), false)),
                         "banned" => None,
-                        "timeout" => Some(t("voice.err.connectFailed")),
+                        "timeout" => Some((t("voice.err.connectFailed"), true)),
                         // A fault, by the web client's words for it; anything
                         // else the server only gets the plain sentence for.
-                        "connection_lost" => Some(t("voice.err.lost")),
-                        "negotiation_failed" | "protocol_error" => Some(t("voice.err.setup")),
-                        "renegotiate" => Some(t("voice.err.afresh")),
-                        "server_error" => Some(t("voice.err.server")),
-                        _ => Some(t("voice.err.ended")),
+                        "connection_lost" => Some((t("voice.err.lost"), true)),
+                        "negotiation_failed" | "protocol_error" => {
+                            Some((t("voice.err.setup"), true))
+                        }
+                        "renegotiate" => Some((t("voice.err.afresh"), true)),
+                        "server_error" => Some((t("voice.err.server"), true)),
+                        _ => Some((t("voice.err.ended"), true)),
                     };
-                    if let Some(notice) = notice {
-                        self.tell(Update::Notice(notice));
+                    if let Some((text, failed)) = notice {
+                        self.voice_error(text, failed);
                     }
                 }
                 self.voice_status();
@@ -3984,9 +4102,9 @@ impl Worker {
                 self.tell(Update::Share(None));
                 self.stage.remove(OWN_SCREEN);
                 self.want_share = false;
-                self.tell(Update::Notice(format!(
-                    "The screen cannot be shared: {why}"
-                )));
+                // Why is for whoever looks into it, not for the person.
+                self.trace(|| format!("share failed: {why}"));
+                self.tell(Update::Notice(crate::ui::i18n::t("voice.share.failed")));
                 self.voice_status();
             }
             Side::NeedKeyframe(track) => ask_keyframe(call, track),
@@ -4034,6 +4152,11 @@ impl Worker {
             self.capture();
         }
         self.board_was_playing = playing;
+        let now = playing.then(|| self.playing.clone()).flatten();
+        if now != self.told_playing {
+            self.told_playing = now.clone();
+            self.tell(Update::Playing(now));
+        }
         let mic_live = self.test.is_some()
             || self
                 .call
@@ -4094,6 +4217,31 @@ impl Worker {
 
 /// What the person is told about a sound device of the call. The names
 /// are the system's, cut to what a notice holds.
+/// Whether a viewer's list of what they can show (`screen_codecs`: the
+/// codec's name, then its profile and packetization mode) has H.264,
+/// the one codec this program sends.
+fn shows_h264(accepts: &[String]) -> bool {
+    accepts.iter().any(|a| {
+        a.split(' ')
+            .next()
+            .is_some_and(|name| name.eq_ignore_ascii_case("h264"))
+    })
+}
+
+/// What a call that could not be joined is told as, in the web client's
+/// words: the server's own where it refused, else what went wrong.
+fn join_notice(e: &Error) -> String {
+    use crate::ui::i18n::t;
+    match e {
+        Error::Refused { message, .. } if !message.is_empty() => {
+            crate::ui::cut(message, 200)
+        }
+        Error::Closed => t("voice.err.notConnected"),
+        Error::Network(_) | Error::Timeout(_) => t("voice.err.connectFailed"),
+        _ => t("voice.err.setup"),
+    }
+}
+
 fn device_notice(told: &Told) -> String {
     use crate::ui::i18n::{t, tp};
     let short = |name: &str| crate::ui::cut(name, 60);
@@ -5245,6 +5393,86 @@ mod fix_08 {
         assert_eq!(taken, 500);
     }
 
+    // ------------------------------------------------- the soundboard
+
+    /// Nothing of a person is passed on while they are silenced, so the
+    /// microphone is not taken and a sound that plays stops; it comes
+    /// back with the right to speak.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_silenced_person_takes_no_microphone_and_plays_no_sound() {
+        let dir = scratch("silenced");
+        let (tx, _rx) = mpsc::channel(UPDATES);
+        let mut worker = worker_alone(&dir, tx);
+        worker.capture();
+        assert!(worker.mic_on.load(Ordering::Relaxed), "open to begin with");
+        worker.board.lock().unwrap().extend([0.5f32; 4800]);
+        worker.playing = Some("a sound".into());
+        worker.command(Cmd::Silenced(true)).await;
+        assert!(!worker.mic_on.load(Ordering::Relaxed), "the microphone");
+        assert!(worker.board.lock().unwrap().is_empty(), "the sound");
+        assert!(worker.playing.is_none());
+        // Told again, nothing changes; lifted, the microphone is back.
+        worker.command(Cmd::Silenced(true)).await;
+        assert!(!worker.mic_on.load(Ordering::Relaxed));
+        worker.command(Cmd::Silenced(false)).await;
+        assert!(worker.mic_on.load(Ordering::Relaxed));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A new volume reaches what plays, whatever number it comes as.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_volume_of_the_soundboard_reaches_a_sound_that_plays() {
+        let dir = scratch("soundvolume");
+        let (tx, _rx) = mpsc::channel(UPDATES);
+        let mut worker = worker_alone(&dir, tx);
+        let loud = |w: &Worker| f32::from_bits(w.board_volume.load(Ordering::Relaxed));
+        worker.board.lock().unwrap().extend([0.5f32; 960]);
+        worker.command(Cmd::SoundVolume(0.25)).await;
+        assert_eq!(loud(&worker), 0.25);
+        // What waits to be sent is the sound itself: the volume is taken
+        // as it goes out.
+        assert!(worker.board.lock().unwrap().iter().all(|s| *s == 0.5));
+        worker.command(Cmd::SoundVolume(0.0)).await;
+        assert_eq!(loud(&worker), 0.0, "below a tenth, down to silence");
+        worker.command(Cmd::SoundVolume(7.0)).await;
+        assert_eq!(loud(&worker), 1.0);
+        worker.command(Cmd::SoundVolume(f32::NAN)).await;
+        assert_eq!(loud(&worker), 0.0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A viewer who cannot show H.264 is known by their list.
+    #[test]
+    fn a_viewer_who_cannot_show_h264_is_known_by_what_they_accept() {
+        let list = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(shows_h264(&list(&["VP8 0 0", "H264 42e01f 1"])));
+        assert!(shows_h264(&list(&["h264 640c1f 1"])));
+        assert!(!shows_h264(&list(&["VP8 0 0"])));
+        assert!(!shows_h264(&list(&[])));
+        assert!(!shows_h264(&list(&["H2645 0 0", ""])));
+    }
+
+    /// Which words a call that could not be joined is told in.
+    #[test]
+    fn a_call_that_cannot_be_joined_is_told_in_the_web_clients_words() {
+        use crate::ui::i18n::t;
+        assert_eq!(join_notice(&Error::Closed), t("voice.err.notConnected"));
+        assert_eq!(
+            join_notice(&Error::Timeout("voice")),
+            t("voice.err.connectFailed")
+        );
+        assert_eq!(
+            join_notice(&Error::Network("x".into())),
+            t("voice.err.connectFailed")
+        );
+        assert_eq!(join_notice(&Error::Voice("x".into())), t("voice.err.setup"));
+        let said = Error::Refused {
+            code: "no_access".into(),
+            message: "You may not.".into(),
+        };
+        assert_eq!(join_notice(&said), "You may not.");
+    }
+
     // ------------------------------------------------------------- R12-12
 
     #[test]
@@ -5756,7 +5984,7 @@ mod fix_08 {
         sway(&["output", "HEADLESS-1", "disable"]);
         let why = shared(&mut updates, (0, 0)).await.expect_err("it went on");
         println!("ended: {why}");
-        assert!(why.starts_with("The screen cannot be shared"), "{why}");
+        assert_eq!(why, crate::ui::i18n::t("voice.share.failed"));
         nudge.join().unwrap();
     }
 

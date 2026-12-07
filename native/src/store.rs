@@ -287,6 +287,20 @@ pub struct OwnSound {
 /// Sounds of one's own kept, at most.
 pub const MAX_OWN_SOUNDS: usize = 64;
 
+/// Why a sound could not be added to one's own: told apart, so that each
+/// is said in its own words.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OwnSoundError {
+    /// No more fit.
+    TooMany,
+    /// Larger than a sound may be.
+    TooLarge,
+    /// The file is no sound.
+    NotAudio,
+    /// The file could not be read, or the copy not kept.
+    Kept(String),
+}
+
 /// Voices whose volume is kept, at most.
 const MAX_VOLUMES: usize = 512;
 
@@ -782,21 +796,33 @@ impl Store {
 
     /// Keeps a copy of a sound file among one's own. At most 5 MB, and it
     /// has to be a sound the server would take.
-    pub fn add_own_sound(&self, from: &Path, name: &str, color: &str) -> Result<OwnSound, String> {
+    pub fn add_own_sound(
+        &self,
+        from: &Path,
+        name: &str,
+        color: &str,
+    ) -> Result<OwnSound, OwnSoundError> {
+        use OwnSoundError::*;
         let mut sounds = self.own_sounds();
         if sounds.len() >= MAX_OWN_SOUNDS {
-            return Err("too many sounds".into());
+            return Err(TooMany);
         }
         let data = read_up_to(from, crate::sounds::MAX_BYTES as u64)
-            .map_err(|e| e.to_string())?
-            .ok_or("too large")?;
-        crate::sounds::decode(&data)?;
-        let id = schatter_core::new_id().map_err(|e| e.to_string())?;
+            .map_err(|e| Kept(e.to_string()))?
+            .ok_or(TooLarge)?;
+        crate::sounds::decode(&data).map_err(|why| {
+            if why == "too large" {
+                TooLarge
+            } else {
+                NotAudio
+            }
+        })?;
+        let id = schatter_core::new_id().map_err(|e| Kept(e.to_string()))?;
         let dir = self.dir.join("sounds");
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(&dir).map_err(|e| Kept(e.to_string()))?;
         private(&dir, 0o700);
         let file = format!("{id}.sound");
-        write_bytes(&dir.join(&file), &data)?;
+        write_bytes(&dir.join(&file), &data).map_err(Kept)?;
         let sound = OwnSound {
             id,
             name: name.chars().filter(|c| !c.is_control()).take(32).collect(),
@@ -804,7 +830,7 @@ impl Store {
             file,
         };
         sounds.push(sound.clone());
-        self.save_own_sounds(&sounds)?;
+        self.save_own_sounds(&sounds).map_err(Kept)?;
         Ok(sound)
     }
 

@@ -25,6 +25,51 @@ pub const COLOURS: [&str; 8] = [
     "#b4553d", "#c08a2e", "#5f7a3a", "#3f7d74", "#44689c", "#7a5a9c", "#a14a78", "#6b6257",
 ];
 
+/// The colours offered for a sound: those above, then twelve hues in
+/// three lightnesses. The web client takes any colour at all, which the
+/// field under them does here too.
+pub fn palette() -> Vec<String> {
+    let mut out: Vec<String> = COLOURS.iter().map(|c| (*c).to_owned()).collect();
+    for lightness in [0.34f32, 0.5, 0.66] {
+        for step in 0..12 {
+            let hex = hsl_hex(step as f32 * 30.0, 0.5, lightness);
+            if !out.contains(&hex) {
+                out.push(hex);
+            }
+        }
+    }
+    out
+}
+
+/// `#rrggbb` of a colour by hue (degrees), saturation and lightness (0 to 1).
+fn hsl_hex(hue: f32, saturation: f32, lightness: f32) -> String {
+    let c = (1.0 - (2.0 * lightness - 1.0).abs()) * saturation;
+    let x = c * (1.0 - ((hue / 60.0) % 2.0 - 1.0).abs());
+    let m = lightness - c / 2.0;
+    let (r, g, b) = match (hue / 60.0) as u32 % 6 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    let byte = |v: f32| ((v + m) * 255.0).round().clamp(0.0, 255.0) as u8;
+    format!("#{:02x}{:02x}{:02x}", byte(r), byte(g), byte(b))
+}
+
+/// What was typed as a colour, if it is one: `#rrggbb`, with or without
+/// the `#`, in the form that is kept.
+pub fn hex_colour(typed: &str) -> Option<String> {
+    let typed = typed.trim();
+    let digits = typed.strip_prefix('#').unwrap_or(typed);
+    (digits.len() == 6 && digits.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| format!("#{}", digits.to_ascii_lowercase()))
+}
+
+/// How loud the soundboard goes in a step, and the least above silence.
+const VOLUME_STEP: f32 = 0.05;
+
 impl Client {
     /// How many sounds of one's own the role keeps on the server the call
     /// is on.
@@ -62,8 +107,19 @@ impl Client {
         let slots = self.own_slots();
         let edit = self.board_edit;
         let volume = self.prefs.sound_volume;
+        // Whether a sound can be played into the call just now, and if
+        // not, why (`Soundboard.svelte`).
+        let silenced = self.silenced().is_some();
+        let can_play = self.voice.connected && !silenced;
+        let playing = self.sound_playing.as_deref();
 
-        let pad = |id: String, name: &str, colour: Option<&str>, usable: bool, open: bool| {
+        let pad = |id: String,
+                   name: &str,
+                   colour: Option<&str>,
+                   usable: bool,
+                   open: bool,
+                   lit: bool,
+                   help: Option<String>| {
             // Without a colour of its own: the last of the colours, as on
             // the web.
             let colour = colour
@@ -81,25 +137,30 @@ impl Client {
                 .clip_rounded(RADIUS_S)
                 .cursor(Cursor::Pointer)
                 .child(text(cut(name, 20)).font(TEXT_S).color(th.on_media).nowrap())
-                .help(cut(name, 32));
+                .help(help.unwrap_or_else(|| cut(name, 32)));
             if !usable {
-                pad = pad.opacity(0.4);
+                pad = pad.opacity(0.45);
             }
-            // The one being changed: a line around it, which takes room.
-            if open {
+            // The one being changed, or the one that plays: a line around
+            // it, which takes room.
+            if open || lit {
                 pad = pad.border(2.0, th.text).border_layout();
             }
             pad
         };
 
         let mut volumes = row().center_y().gap(S2);
-        for (label, delta) in [("−", -0.1f32), ("+", 0.1)] {
+        for (label, delta) in [("−", -VOLUME_STEP), ("+", VOLUME_STEP)] {
             volumes = volumes.child(
                 parts::small_btn(format!("board-sv{label}"), label, Kind::Plain, th).on_press(
                     move |this: &mut Client| {
-                        let v = (this.prefs.sound_volume + delta).clamp(0.1, 1.0);
-                        this.prefs.sound_volume = (v * 10.0).round() / 10.0;
+                        // From silence to full, as the web's slider; what plays
+                        // goes on at the new volume.
+                        let v = (this.prefs.sound_volume + delta).clamp(0.0, 1.0);
+                        this.prefs.sound_volume = (v / VOLUME_STEP).round() * VOLUME_STEP;
                         this.save_prefs();
+                        let volume = this.prefs.sound_volume;
+                        this.send(Cmd::SoundVolume(volume));
                     },
                 ),
             );
@@ -123,12 +184,17 @@ impl Client {
                     .board_pad
                     .as_ref()
                     .is_some_and(|(p, _)| *p == Pad::Own(s2.id.clone()));
+            let path = self.store.own_sound_path(sound);
+            let lit = playing == Some(SoundFrom::Own(path).key().as_str());
+            // Beyond what the role keeps here: dimmed, and says so.
             let p = pad(
                 format!("board-own-{}", sound.id),
                 &sound.name,
                 Some(&sound.color),
-                usable,
+                (usable && can_play) || edit,
                 open,
+                lit,
+                (!usable).then(|| t("people.sound.fewerSlots")),
             );
             mine = mine.child(if edit {
                 p.on_press_tx(move |this: &mut Client, tx| {
@@ -137,7 +203,7 @@ impl Client {
             } else {
                 let path = self.store.own_sound_path(sound);
                 p.on_press(move |this: &mut Client| {
-                    if usable {
+                    if usable && can_play {
                         this.send(Cmd::PlaySound {
                             sound: SoundFrom::Own(path.clone()),
                             volume: this.prefs.sound_volume,
@@ -163,12 +229,23 @@ impl Client {
                     .board_pad
                     .as_ref()
                     .is_some_and(|(p, _)| *p == Pad::Server(id.clone()));
+            let lit = playing
+                == Some(
+                    SoundFrom::Server {
+                        server: k.clone(),
+                        file: file.clone(),
+                    }
+                    .key()
+                    .as_str(),
+                );
             let p = pad(
                 format!("board-srv-{}", sound.id),
                 &sound.name,
                 sound.color.as_deref(),
-                true,
+                can_play || (edit && admin),
                 open,
+                lit,
+                None,
             );
             theirs = theirs.child(if edit && admin {
                 p.on_press_tx(move |this: &mut Client, tx| {
@@ -176,6 +253,9 @@ impl Client {
                 })
             } else {
                 p.on_press(move |this: &mut Client| {
+                    if !can_play {
+                        return;
+                    }
                     this.send(Cmd::PlaySound {
                         sound: SoundFrom::Server {
                             server: k.clone(),
@@ -246,6 +326,18 @@ impl Client {
                             .on_press(|this: &mut Client| this.board_open = false),
                     ),
             )
+            // Why nothing can be played now, and what to do about it.
+            .children((!can_play).then(|| {
+                parts::hint(
+                    if silenced {
+                        t("people.sound.silenced")
+                    } else {
+                        t("people.sound.join")
+                    },
+                    th,
+                )
+                .key("board-idle")
+            }))
             // The sound being changed, where it is seen.
             .children(editor)
             .child(parts::field(t("people.soundboardVolume"), volumes, th))
@@ -269,12 +361,14 @@ impl Client {
                 mine
             });
         if slots > 0 {
-            board = board
-                .child(
+            // Where all the places are taken there is nothing to add to.
+            if own.len() < slots {
+                board = board.child(
                     parts::small_btn("board-own-add", t("people.sound.addMine"), Kind::Plain, th)
                         .on_press_tx(|this: &mut Client, tx| this.add_own_sound(tx)),
-                )
-                .child(parts::hint(t("native.sound.ownHere"), th));
+                );
+            }
+            board = board.child(parts::hint(t("native.sound.ownHere"), th));
         }
         board = board
             .child(parts::section(t("people.serverSounds"), th))
@@ -304,6 +398,23 @@ impl Client {
             self.board_pad = None;
             return;
         }
+        // Its colour in the field for one, as it is kept.
+        let colour = match &pad {
+            Pad::Own(id) => self
+                .store
+                .own_sounds()
+                .into_iter()
+                .find(|s| s.id == *id)
+                .map(|s| s.color),
+            Pad::Server(id) => self
+                .voice
+                .server
+                .as_deref()
+                .and_then(|k| self.server(k))
+                .and_then(|s| s.soundboard.sounds.iter().find(|s| s.id == *id))
+                .and_then(|s| s.color.clone()),
+        };
+        self.board_hex = TextEdit::new(colour.unwrap_or_default().chars().take(7).collect::<String>());
         let mut field = TextEdit::new(cut(name, 32));
         field.focused = true;
         tx.focus("board-pad-name", false);
@@ -324,6 +435,9 @@ impl Client {
             .take(32)
             .collect();
         let typed = typed.trim().to_owned();
+        if let Some(c) = colour {
+            self.board_hex = TextEdit::new(c.to_owned());
+        }
         match pad {
             Pad::Own(id) => {
                 let Some(sound) = self.store.own_sounds().into_iter().find(|s| s.id == id) else {
@@ -400,19 +514,39 @@ impl Client {
     ) -> El {
         let th = &self.th;
         let mut swatches = row().flex_wrap().gap(S2);
-        for c in COLOURS {
+        for c in palette() {
+            let chosen_now = c.clone();
             let mut swatch = el()
                 .key(format!("board-pad-colour-{c}"))
                 .size(22.0, 22.0)
                 .radius(11.0)
                 .cursor(Cursor::Pointer)
-                .fill(chosen(c).unwrap_or(th.fill_hover))
-                .on_press_tx(move |this: &mut Client, tx| this.change_pad(Some(c), None, tx));
-            if colour.as_deref() == Some(c) {
+                .fill(chosen(&c).unwrap_or(th.fill_hover))
+                .on_press_tx(move |this: &mut Client, tx| {
+                    this.change_pad(Some(&chosen_now), None, tx)
+                });
+            if colour.as_deref() == Some(c.as_str()) {
                 swatch = swatch.border(2.0, th.text);
             }
             swatches = swatches.child(swatch);
         }
+        // Any colour at all, as the web's colour field takes.
+        let hex = parts::input(
+            text_input(&self.board_hex, TEXT_M)
+                .key("board-pad-hex")
+                .single_line()
+                .placeholder(t("native.sound.hexColour"), th.text_3)
+                .on_edit(|this: &mut Client| this.edit(|this| Some(&mut this.board_hex)))
+                .on_input_change(|this: &mut Client, _tx| {
+                    parts::cap(&mut this.board_hex, 7);
+                })
+                .on_submit(|this: &mut Client, tx| {
+                    if let Some(c) = hex_colour(&this.board_hex.text) {
+                        this.change_pad(Some(&c), None, tx);
+                    }
+                }),
+            th,
+        );
         let name = parts::input(
             text_input(field, TEXT_M)
                 .key("board-pad-name")
@@ -441,7 +575,8 @@ impl Client {
                             .on_press_tx(|this: &mut Client, tx| this.change_pad(None, None, tx)),
                     ),
             )
-            .child(parts::field(t("people.sound.colour"), swatches, th));
+            .child(parts::field(t("people.sound.colour"), swatches, th))
+            .child(hex);
         if let (Pad::Server(_), Some(role)) = (&pad, role) {
             let mut roles = col().gap(S1);
             for (label, r) in [
@@ -482,8 +617,17 @@ impl Client {
                 // shortcut: taken in here, where the window waits for it (the
                 // store takes at most 5 MB); on a thread of its own once the
                 // window has a way to hear from one.
-                if store.add_own_sound(&path, &name, colour).is_err() {
-                    this.say_notice(tp("people.sound.localTooLarge", &[("mb", "5")]));
+                if let Err(why) = store.add_own_sound(&path, &name, colour) {
+                    use crate::store::OwnSoundError::*;
+                    this.say_notice(match why {
+                        TooMany => t("native.sound.tooMany"),
+                        TooLarge => tp(
+                            "people.sound.localTooLarge",
+                            &[("mb", &(crate::sounds::MAX_BYTES / 1024 / 1024).to_string())],
+                        ),
+                        NotAudio => t("people.sound.notAudio"),
+                        Kept(why) => tp("native.sound.notStored", &[("why", &cut(&why, 120))]),
+                    });
                 }
             },
         );
@@ -529,5 +673,39 @@ impl Client {
                 }
             },
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_palette_has_more_than_the_eight_and_each_is_a_colour() {
+        let all = palette();
+        assert!(all.len() > 8 + 24, "{} colours", all.len());
+        assert_eq!(&all[..8], &COLOURS.map(String::from));
+        let mut seen = std::collections::BTreeSet::new();
+        for c in &all {
+            assert!(chosen(c).is_some(), "{c} is no colour");
+            assert!(seen.insert(c.clone()), "{c} twice");
+        }
+    }
+
+    #[test]
+    fn a_typed_colour_is_taken_in_the_form_that_is_kept() {
+        assert_eq!(hex_colour("#B4553D").as_deref(), Some("#b4553d"));
+        assert_eq!(hex_colour(" 44689c ").as_deref(), Some("#44689c"));
+        for bad in ["", "#", "#fff", "#12345g", "#1234567", "red", "##112233"] {
+            assert_eq!(hex_colour(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn hues_come_out_as_they_should() {
+        assert_eq!(hsl_hex(0.0, 1.0, 0.5), "#ff0000");
+        assert_eq!(hsl_hex(120.0, 1.0, 0.5), "#00ff00");
+        assert_eq!(hsl_hex(240.0, 1.0, 0.5), "#0000ff");
+        assert_eq!(hsl_hex(0.0, 0.0, 1.0), "#ffffff");
     }
 }

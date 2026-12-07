@@ -9,9 +9,9 @@
 //! Also the people of a voice channel (`VoiceStage.svelte`), above what is
 //! written there: around a fire, and in front of the screens they watch.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use rune::{Cursor, Cx, El, SurfaceFit, col, el, row, text};
+use rune::{Cursor, Cx, El, SurfaceFit, Tx, col, el, row, text};
 use schatter_core::wire::ChannelKind;
 
 use super::i18n::{t, tp};
@@ -59,21 +59,11 @@ impl Client {
         let th = &self.th;
         let state = self.voice_server_state();
         let name = state.map(|s| cut(&s.name_of(user), 64)).unwrap_or_default();
-        let viewers: Vec<String> = state
-            .and_then(|s| s.voice.get(user).map(|v| (s, v)))
-            .map(|(s, v)| {
-                v.viewers
-                    .iter()
-                    .take(50)
-                    .map(|w| cut(&s.name_of(w), 32))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let viewers_tip = if viewers.is_empty() {
-            t("people.viewers.none")
-        } else {
-            tp("people.viewers.watching", &[("names", &viewers.join(", "))])
-        };
+        let (viewers, viewers_tip) = self.viewers_of(user);
+        // The controls lie over the picture and go away when the pointer
+        // rests (`ScreenTile.svelte`).
+        let awake = self.stage_wake.is_some();
+        let shown = if awake { 1.0 } else { 0.0 };
         let screen = match self.stage.newest(user) {
             // The largest box of the picture's shape that the tile has room for.
             Some((pixels, w, h)) => el()
@@ -86,7 +76,7 @@ impl Client {
             .screen_sound
             .contains(user)
             .then(|| self.sound_controls(user, &name, cx));
-        let (u1, u2) = (user.to_owned(), user.to_owned());
+        let u2 = user.to_owned();
         let (u3, u4) = (user.to_owned(), user.to_owned());
         let full = self.stage_full;
         let badge = |key: String| {
@@ -98,21 +88,19 @@ impl Client {
                 .fill(th.media_scrim)
         };
         let mut buttons = row().pin(None, Some(S3), Some(S3), None).gap(S1);
-        if several || focused {
+        // One button for all the screens on the full screen together;
+        // where one of them stands alone on it, back to all of them.
+        if several && (!full || focused) {
             buttons = buttons.child(
                 parts::icon_btn_c(format!("focus-{user}"), "tiles", th.on_media, th)
                     .fill(th.media_scrim)
-                    .named(if focused {
-                        t("voice.tile.allFull")
-                    } else {
-                        t("voice.preview.open")
-                    })
-                    .on_press(move |s: &mut Client| {
-                        s.stage_focus = if s.stage_focus.as_deref() == Some(u1.as_str()) {
-                            None
+                    .named(t("voice.tile.allFull"))
+                    .on_press_tx(move |s: &mut Client, tx| {
+                        if s.stage_full {
+                            s.stage_focus = None;
                         } else {
-                            Some(u1.clone())
-                        };
+                            s.fill_screen(None, true, tx);
+                        }
                     }),
             );
         }
@@ -142,6 +130,12 @@ impl Client {
             .clip_rounded(RADIUS)
             .fill(th.media)
             .center()
+            .on_pointer_move_local(|s: &mut Client, _p, tx| s.wake_stage(tx))
+            .on_hover_change(|s: &mut Client, over, _tx| {
+                if !over {
+                    s.stage_wake = None;
+                }
+            })
             // The second press of two fills the screen with it, or goes
             // back, as on the web.
             .on_double_press_tx(move |s: &mut Client, tx| {
@@ -151,9 +145,14 @@ impl Client {
             .child(screen)
             .child(
                 el().pin(Some(S3), None, None, Some(S3))
+                    .opacity(shown)
                     .child(badge(format!("name-{user}")).child(small(name, th.on_media))),
             )
-            .children(sound.map(|s| el().pin(None, None, Some(S3), Some(S3)).child(s)))
+            .children(sound.map(|s| {
+                el().pin(None, None, Some(S3), Some(S3))
+                    .opacity(shown)
+                    .child(s)
+            }))
             .child(
                 el().pin(Some(S3), Some(S3), None, None).child(
                     badge(format!("viewers-{user}"))
@@ -164,7 +163,7 @@ impl Client {
                         .child(small(viewers.len().to_string(), th.on_media)),
                 ),
             )
-            .child(buttons)
+            .child(buttons.opacity(shown))
     }
 
     /// The volume of a screen's sound, and muting it (`ScreenTile.svelte`).
@@ -182,7 +181,12 @@ impl Client {
         controls = controls.child(
             parts::icon_btn_c(
                 format!("smute-{user}"),
-                "speaker",
+                // Deafened, nothing of it is heard either.
+                if muted || self.deafened {
+                    "speaker-off"
+                } else {
+                    "speaker"
+                },
                 if muted { th.danger } else { th.on_media },
                 th,
             )
@@ -239,26 +243,177 @@ impl Client {
         controls
     }
 
-    /// One's own share, small, in the voice panel.
+    /// Who watches `user`'s screen: their names (cut) and what the count
+    /// says to the pointer that rests on it (`Viewers.svelte`).
+    fn viewers_of(&self, user: &str) -> (Vec<String>, String) {
+        let viewers: Vec<String> = self
+            .voice_server_state()
+            .and_then(|s| s.voice.get(user).map(|v| (s, v)))
+            .map(|(s, v)| {
+                v.viewers
+                    .iter()
+                    .take(50)
+                    .map(|w| cut(&s.name_of(w), 32))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let tip = if viewers.is_empty() {
+            t("people.viewers.none")
+        } else {
+            tp("people.viewers.watching", &[("names", &viewers.join(", "))])
+        };
+        (viewers, tip)
+    }
+
+    /// The pointer moved over the screens: their controls show.
+    pub(super) fn wake_stage(&mut self, tx: &mut Tx) {
+        // Where they show already, nothing is drawn again for it.
+        if self.stage_wake.replace(Instant::now()).is_some() {
+            tx.live_only();
+        }
+    }
+
+    /// Hides the controls of the screens once the pointer has rested; asks
+    /// to be woken for it, once at a time. Whether it changed what is drawn.
+    pub(super) fn stage_rest(&mut self, tx: &mut Tx) -> bool {
+        let Some(at) = self.stage_wake else {
+            return false;
+        };
+        let rested = at.elapsed();
+        if rested >= STAGE_REST {
+            self.stage_wake = None;
+            return true;
+        }
+        let clock = tx.clock();
+        if clock + 0.001 >= self.stage_wake_due {
+            let left = STAGE_REST - rested;
+            tx.wake_after(left);
+            self.stage_wake_due = clock + left.as_secs_f64();
+        }
+        false
+    }
+
+    /// One's own share, small, in the voice panel: a click opens it large
+    /// and live; who watches it is counted in its corner.
     pub(super) fn own_preview(&self, _cx: &mut Cx<Client>) -> Option<El> {
         let (pixels, w, h) = self.stage.newest(crate::net::OWN_SCREEN)?;
         let th = &self.th;
         let width = 216.0;
         let height = (width * h as f32 / (w as f32).max(1.0)).min(160.0);
+        let me = self.me.clone();
+        let (viewers, tip) = self.viewers_of(&me);
         Some(
             col()
                 .key("own-preview")
                 .radius(RADIUS_S)
                 .clip_rounded(RADIUS_S)
                 .fill(th.media)
-                .help(t("voice.preview.title"))
+                .cursor(Cursor::Pointer)
+                .role("button")
+                .focusable(true)
+                .label(t("voice.preview.openLabel"))
+                .help(t("voice.preview.open"))
+                .on_press(|s: &mut Client| s.own_large = true)
                 .child(
                     el().size(width, height)
-                        .pixels_fit(&pixels, SurfaceFit::Fit),
+                        .pixels_fit(&pixels, SurfaceFit::Fit)
+                        .child(
+                            el().pin(Some(S2), Some(S2), None, None).child(
+                                row()
+                                    .key("own-viewers")
+                                    .px(S2)
+                                    .py(S1)
+                                    .radius(RADIUS_S)
+                                    .fill(th.media_scrim)
+                                    .center_y()
+                                    .gap(S1)
+                                    .help(tip)
+                                    .child(icon("eye", 14.0, th.on_media))
+                                    .child(small(viewers.len().to_string(), th.on_media)),
+                            ),
+                        ),
                 ),
         )
     }
+
+    /// One's own share, large and live, in a dialog of its own
+    /// (`SharePreview.svelte`): over the window until it is closed.
+    pub(super) fn own_large_view(&self, _cx: &mut Cx<Client>) -> Option<El> {
+        if !self.own_large {
+            return None;
+        }
+        let th = &self.th;
+        let me = self.me.clone();
+        let (_, tip) = self.viewers_of(&me);
+        let picture = match self.stage.newest(crate::net::OWN_SCREEN) {
+            Some((pixels, w, h)) => el()
+                .aspect_fit(w.max(1) as f32 / h.max(1) as f32)
+                .pixels_fit(&pixels, SurfaceFit::Fit)
+                .w_full(),
+            None => small(t("voice.tile.waiting"), th.on_media).opacity(0.7),
+        };
+        let panel = parts::float_r(true, RADIUS_L, th)
+            .key("own-large")
+            .w(920.0)
+            .shrink()
+            .max_h(720.0)
+            .padding(S5)
+            .gap(S4)
+            .child(
+                row()
+                    .center_y()
+                    .gap(S2)
+                    .child(
+                        text(t("voice.preview.title"))
+                            .font(weight(TEXT_M, MEDIUM))
+                            .color(th.text)
+                            .grow(1.0)
+                            .shrink(),
+                    )
+                    .child(
+                        row()
+                            .key("own-large-viewers")
+                            .center_y()
+                            .gap(S1)
+                            .help(tip)
+                            .child(icon("eye", 14.0, th.text_3))
+                            .child(small(
+                                self.viewers_of(&me).0.len().to_string(),
+                                th.text_3,
+                            )),
+                    )
+                    .child(
+                        parts::icon_btn("own-large-close", "x", false, th)
+                            .size(28.0, 28.0)
+                            .named(t("common.close"))
+                            .on_press(|s: &mut Client| s.own_large = false),
+                    ),
+            )
+            .child(
+                el().w_full()
+                    .radius(RADIUS_S)
+                    .clip_rounded(RADIUS_S)
+                    .fill(th.media)
+                    .center()
+                    .child(picture),
+            )
+            .modal_tx(true, |s: &mut Client, _tx| s.own_large = false);
+        Some(
+            super::material::veil(
+                row()
+                    .key("own-large-veil")
+                    .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)),
+                th,
+            )
+            .center()
+            .padding(S4)
+            .child(panel),
+        )
+    }
 }
+
+/// How long the pointer rests on a screen before its controls go.
+const STAGE_REST: Duration = Duration::from_millis(2500);
 
 // ------------------------------------------------------- the voice stage
 
