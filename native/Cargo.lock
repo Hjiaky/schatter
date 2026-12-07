@@ -5326,6 +5326,7 @@ version = "0.1.0"
 dependencies = [
  "ashpd",
  "log",
+ "memmap2",
  "openh264",
  "pipewire",
  "pollster 0.2.5",

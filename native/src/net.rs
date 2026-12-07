@@ -448,9 +448,10 @@ struct Sent {
     bytes: u64,
     /// Pictures the encoder left out to hold its bit rate.
     skipped: u32,
-    /// Time spent looking at the screen and making it the size sent, and
-    /// time spent encoding, in microseconds.
+    /// Time spent looking at the screen, making it the size and colours
+    /// sent, and encoding, in microseconds.
     grab_us: u64,
+    fit_us: u64,
     encode_us: u64,
     /// Pictures a second it was to send.
     fps: u32,
@@ -465,7 +466,7 @@ impl Sent {
         // nearly the time there is for one, and fewer came of it than
         // were to.
         let looked = u64::from(self.pictures + self.skipped).max(1);
-        let each = (self.grab_us + self.encode_us) / looked;
+        let each = (self.grab_us + self.fit_us + self.encode_us) / looked;
         let slow = each.saturating_mul(u64::from(self.fps)) > 900_000
             && (self.pictures + self.skipped) * 10 < self.fps * 9;
         let limit = if slow {
@@ -3951,7 +3952,7 @@ impl Worker {
                 let stats = sent.stats(share.fps, plan, short);
                 if self.trace {
                     println!(
-                        "TRACE share {}x{} pictures={} skipped={} kbit={} plan_kbit={} plan_fps={} held={} grab_us={} encode_us={}",
+                        "TRACE share {}x{} pictures={} skipped={} kbit={} plan_kbit={} plan_fps={} held={} grab_us={} fit_us={} encode_us={}",
                         sent.width,
                         sent.height,
                         sent.pictures,
@@ -3961,6 +3962,7 @@ impl Worker {
                         plan.fps,
                         plan.held,
                         sent.grab_us / u64::from(sent.pictures + sent.skipped).max(1),
+                        sent.fit_us / u64::from(sent.pictures + sent.skipped).max(1),
                         sent.encode_us / u64::from(sent.pictures + sent.skipped).max(1),
                     );
                 }
@@ -4365,6 +4367,7 @@ fn share_on_a_thread(
             let mut due = Instant::now();
             let mut second = Instant::now();
             let mut sent = Sent::default();
+            let mut picture = schatter_video::I420::default();
             while !stop.load(Ordering::Relaxed) {
                 if paused.load(Ordering::Relaxed) {
                     // No call takes pictures: nothing is looked at.
@@ -4375,24 +4378,35 @@ fn share_on_a_thread(
                 }
                 let plan = steer.plan();
                 let looked = Instant::now();
-                let picture = match screen.grab() {
-                    Ok(picture) => {
-                        // Held: two thirds of the width and height it
-                        // would be sent at, whatever the screen's size.
-                        let (mut w, mut h) = unpack_size(size.load(Ordering::Relaxed));
-                        if plan.held {
-                            let (by, of) = crate::rate::FLOOR_SCALE;
-                            w = w.min(picture.width).saturating_mul(by) / of;
-                            h = h.min(picture.height).saturating_mul(by) / of;
-                        }
-                        schatter_video::fit(&picture, w, h)
-                    }
+                let screen_now = match screen.grab() {
+                    Ok(picture) => picture,
                     Err(why) => return fail(why),
                 };
                 sent.grab_us += micros(looked.elapsed());
+                // Held: two thirds of the width and height it would be
+                // sent at, whatever the screen's size.
+                let (mut w, mut h) = unpack_size(size.load(Ordering::Relaxed));
+                if plan.held {
+                    let (by, of) = crate::rate::FLOOR_SCALE;
+                    w = w.min(screen_now.width).saturating_mul(by) / of;
+                    h = h.min(screen_now.height).saturating_mul(by) / of;
+                }
+                // To its size and to the encoder's colours in one pass, on
+                // a few threads, into the picture that was there before.
+                let began = Instant::now();
+                let threads = schatter_video::threads_for(screen_now.width, screen_now.height);
+                if let Err(why) = schatter_video::to_i420(&screen_now, w, h, threads, &mut picture)
+                {
+                    return fail(why);
+                }
+                sent.fit_us += micros(began.elapsed());
                 if previewed.is_none_or(|at| at.elapsed() > Duration::from_secs(1)) {
                     previewed = Some(Instant::now());
-                    stage.show(OWN_SCREEN, schatter_video::fit(&picture, 432, 320), &live);
+                    stage.show(
+                        OWN_SCREEN,
+                        schatter_video::fit(&screen_now, 432, 320),
+                        &live,
+                    );
                 }
                 let size = (picture.width, picture.height);
                 if encoder.as_ref().map(Encoder::size) != Some(size) {
@@ -4420,7 +4434,8 @@ fn share_on_a_thread(
                         log::debug!("the share keeps its frame rate: {why}");
                     }
                     let began = Instant::now();
-                    let encoded = encoder.encode(&picture, keyframe.swap(false, Ordering::Relaxed));
+                    let encoded =
+                        encoder.encode_i420(&picture, keyframe.swap(false, Ordering::Relaxed));
                     sent.encode_us += micros(began.elapsed());
                     match encoded {
                         Ok(frame) if !frame.is_empty() => {

@@ -357,10 +357,31 @@ impl Encoder {
                 picture.width, picture.height, self.width, self.height
             ));
         }
-        let i420 = bgra_to_i420(&picture.bgra, picture.width, picture.height)?;
+        let data = bgra_to_i420(&picture.bgra, picture.width, picture.height)?;
+        self.encode_i420(
+            &crate::I420 {
+                width: picture.width,
+                height: picture.height,
+                data,
+            },
+            keyframe,
+        )
+    }
+
+    /// [`Encoder::encode`] for a picture that is I420 already
+    /// ([`crate::to_i420`]).
+    pub fn encode_i420(&mut self, frame: &crate::I420, keyframe: bool) -> Result<Vec<u8>, String> {
+        if (frame.width, frame.height) != (self.width, self.height) {
+            return Err(format!(
+                "picture is {}x{}, the encoder takes {}x{}",
+                frame.width, frame.height, self.width, self.height
+            ));
+        }
         let (w, h) = (self.width as usize, self.height as usize);
-        let (y, chroma) = i420.split_at(w * h);
-        let (u, v) = chroma.split_at((w / 2) * (h / 2));
+        let (y, u, v) = frame.planes();
+        if y.len() != w * h {
+            return Err("the picture's bytes do not match its size".into());
+        }
         let source = YUVSlices::new((y, u, v), (w, h), (w, w / 2, w / 2));
 
         self.keyframe_due |= keyframe;
