@@ -706,6 +706,9 @@ pub enum Update {
     Mic(Option<(f32, bool)>),
     /// Something the person should read.
     Notice(String),
+    /// Why the microphone test did not start (`None`: it did, or ended):
+    /// stays under the test, as the web client's `voice.error` does.
+    TestError(Option<String>),
     /// A poke is on its way to `to` under this id: the server answers
     /// with `poked` or with an error that names it.
     Poking {
@@ -937,6 +940,10 @@ struct Conn {
     /// What a moderator said when this connection was ended by a kick or a
     /// ban: it is not made again by itself.
     removed: Option<String>,
+    /// The server refused a login that came without a name (none had been
+    /// entered yet): the first name entered tries it again, as the web
+    /// client's `start()` connects the servers only once there is one.
+    refused_nameless: bool,
     /// When the connection that is up came up.
     up_at: Option<tokio::time::Instant>,
     /// Sends to this server under way on tasks of their own.
@@ -970,6 +977,7 @@ impl Conn {
             unreachable: false,
             failures: 0,
             removed: None,
+            refused_nameless: false,
             up_at: None,
             outbox: Default::default(),
             last_sent: Default::default(),
@@ -1712,6 +1720,7 @@ impl Worker {
         }
         conn.close();
         conn.connecting = true;
+        conn.refused_nameless = false;
         let generation = conn.generation;
         let reached = conn.reached;
         let mut options = Options::new(server);
@@ -1889,6 +1898,12 @@ impl Worker {
         }
         // A claim is tried once.
         conn.claim = None;
+        // Refused by a server that was given no name: the first name
+        // entered tries it again (`Cmd::SetName`). Not one that proved
+        // another key, which only the person's word lets in.
+        conn.refused_nameless = self.identity.name.trim().is_empty()
+            && matches!(&e, Error::Refused { .. })
+            && !matches!(&e, Error::ServerChanged { .. });
         // An invite that was given and is not taken is invalid; one that was
         // not given is asked for.
         let invite_given = conn.invite.take().is_some();
@@ -2220,9 +2235,23 @@ impl Worker {
                 if name.is_empty() || name == self.identity.name {
                     return;
                 }
+                let first = self.identity.name.trim().is_empty();
                 self.identity.name = name.clone();
                 if let Err(e) = self.store.save_identity(&self.identity) {
                     self.tell(Update::Notice(e));
+                }
+                // The servers that refused for want of a name are tried
+                // again with it.
+                if first {
+                    let refused: Vec<Key> = self
+                        .conns
+                        .iter()
+                        .filter(|(_, c)| c.refused_nameless && !c.connecting)
+                        .map(|(k, _)| k.clone())
+                        .collect();
+                    for server in refused {
+                        self.connect(&server);
+                    }
                 }
                 for server in self.conns.keys() {
                     let name = name.clone();
@@ -3911,14 +3940,23 @@ impl Worker {
         .await;
         match opened {
             Ok(devices) => {
+                // No microphone: no test, and the words say why, as the
+                // web client's does.
                 if let Status::Missing(_) = devices.input() {
-                    self.tell(Update::Notice(crate::ui::i18n::t("voice.media.noDevice")));
+                    self.tell(Update::TestError(Some(crate::ui::i18n::t(
+                        "voice.media.noDevice",
+                    ))));
+                    tokio::task::spawn_blocking(move || drop(devices));
+                    return;
                 }
+                self.tell(Update::TestError(None));
                 devices.set_echo_cancellation(self.echo, &self.mixer);
                 devices.set_capture(true);
                 self.test = Some(devices);
             }
-            Err(_) => self.tell(Update::Notice(crate::ui::i18n::t("voice.media.other"))),
+            Err(_) => self.tell(Update::TestError(Some(crate::ui::i18n::t(
+                "voice.media.other",
+            )))),
         }
     }
 
@@ -5385,6 +5423,54 @@ mod tests {
             cancel: Arc::new(AtomicBool::new(false)),
             asked_at: Some(Instant::now()),
         }
+    }
+
+    /// A server that refused a login without a name is tried again with
+    /// the first name that is entered, and only that one, and only then.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_first_name_tries_again_the_servers_that_refused_without_one() {
+        let (mut worker, _updates, dir) = worker("first-name");
+        worker.identity.name = String::new();
+        let nameless = "http://127.0.0.1:1".to_owned();
+        let other = "http://127.0.0.1:2".to_owned();
+        let changed = "http://127.0.0.1:3".to_owned();
+        for address in [&nameless, &other, &changed] {
+            worker
+                .conns
+                .insert(address.clone(), Conn::new(None, None, None));
+        }
+        let refusal = || Error::Refused {
+            code: "bad_request".into(),
+            message: "Names must be 1–48 characters.".into(),
+        };
+        worker.refused(nameless.clone(), refusal());
+        worker.refused(
+            changed.clone(),
+            Error::ServerChanged {
+                expected: "a".into(),
+                found: "b".into(),
+            },
+        );
+        assert!(worker.conns[&nameless].refused_nameless);
+        assert!(
+            !worker.conns[&changed].refused_nameless,
+            "another key waits for a word"
+        );
+        // A server that is up, or never tried, is let be.
+        assert!(!worker.conns[&other].refused_nameless);
+        worker.command(Cmd::SetName("Mo".into())).await;
+        assert!(
+            worker.conns[&nameless].connecting,
+            "tried again with the name"
+        );
+        assert!(!worker.conns[&nameless].refused_nameless);
+        assert!(!worker.conns[&other].connecting);
+        assert!(!worker.conns[&changed].connecting);
+        // A refusal after a name was entered is for another reason.
+        worker.conns.get_mut(&nameless).unwrap().connecting = false;
+        worker.refused(nameless.clone(), refusal());
+        assert!(!worker.conns[&nameless].refused_nameless);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test(flavor = "multi_thread")]

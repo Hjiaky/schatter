@@ -71,9 +71,11 @@ export default {
   'native.sound.tooMany': 'That is as many sounds as this program keeps.',
   'native.sound.notStored': 'The sound could not be kept: {why}',
   'native.updated': 'Schatter is now version {version}.',
-  'native.fault.identity.title': 'Your identity could not be read',
-  'native.fault.identity.body':
-    'Schatter could not read the file that holds your identity, and has left it as it is: a new identity made over it would be another person. Repair the file or move it away, then start Schatter again. {why}',
+  'native.identity.setAside':
+    'The file that held your identity could not be read. It was kept as it was, as “{file}” in this program’s folder, and a new identity was made in its place. If you exported your identity, import that file in the settings.',
+  'native.identity.keptTitle': 'Your saved identity could not be read',
+  'native.identity.kept':
+    'The file that held your identity could not be read, and could not be moved away. It was left as it is, and this run uses a new identity that is not kept. Repair or move the file “identity.json” in this program’s folder, then start again. If you exported your identity, import that file in the settings.',
   'native.file.stop': 'Stop {name}',
   'native.file.failedLarge': 'This file is too large to play here. Download it instead.',
   'native.file.failedLong': 'This sound is too long to play here. Download it instead.',

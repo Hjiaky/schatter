@@ -1009,6 +1009,7 @@ async fn run(
                     // part of the protocol.
                     _ => continue,
                 };
+                let mut ends = false;
                 let event = match Frame::parse(text.as_str()) {
                     Ok(Frame::Unknown) => continue,
                     Ok(frame @ (Frame::Table { .. } | Frame::TableData { .. })) => {
@@ -1021,7 +1022,11 @@ async fn run(
                     Ok(frame) => {
                         unreadable = 0;
                         let me = shared.identity.id();
-                        check(&shared.server_id, me, frame, now_ms(), &mut shelf, &mut seen, &mut channels)
+                        let event = check(&shared.server_id, me, frame, now_ms(), &mut shelf, &mut seen, &mut channels);
+                        // A server that names another id than the one it
+                        // proved is no longer the one that was let in.
+                        ends = matches!(event, Event::Forged { what: "server", .. });
+                        event
                     }
                     Err(why) => {
                         unreadable += 1;
@@ -1045,6 +1050,9 @@ async fn run(
                         }
                     }
                     Err(mpsc::error::TrySendError::Closed(_)) => break Closed::Local,
+                }
+                if ends {
+                    break Closed::Remote("the server named another id than the one it proved".into());
                 }
             }
             request = requests.recv() => {

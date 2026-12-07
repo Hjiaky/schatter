@@ -922,6 +922,14 @@ impl Client {
             )
         };
         let emoji = cut(&r.emoji, 16);
+        // What a later notification of the same reaction replaces this by
+        // (the web's tag).
+        let replaces = format!(
+            "{} {} {}",
+            cut(&r.id, 64),
+            r.user.chars().take(16).collect::<String>(),
+            emoji
+        );
         self.listed(Entry {
             kind: list::Kind::Reaction,
             server: key.to_owned(),
@@ -951,7 +959,7 @@ impl Client {
             self.notes.pop_front();
         }
         self.notes.push_back((tag, key.to_owned(), r.channel));
-        crate::desktop::notify(&title, &body, tag);
+        crate::desktop::notify(&title, &body, tag, &replaces);
     }
 }
 

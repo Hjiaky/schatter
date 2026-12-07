@@ -123,8 +123,11 @@ impl Client {
         row().h(56.0).px(S2).center_y().child(title).children(menu)
     }
 
-    /// The server's picture above its channels, folded if one wants.
-    fn banner(&self, key: &str, _cx: &mut Cx<Client>) -> Option<El> {
+    /// The server's picture above its channels, folded if one wants. As
+    /// the web's `.banner`: as wide as the list, as high as the picture is
+    /// in its own shape, but not above 45 % of the window; folded, a bar
+    /// of 16 points with a chevron.
+    fn banner(&self, key: &str, cx: &mut Cx<Client>) -> Option<El> {
         let hash = self.server(key)?.state.as_ref()?.server.icon.clone()?;
         let folded = self.prefs.banner_folded;
         let picture = self.picture(Wanted::Avatar {
@@ -132,10 +135,13 @@ impl Client {
             hash,
         })?;
         let th = &self.th;
+        let window = cx.layout_size("schatter").map_or(860.0, |size| size[1]);
+        let (w, h) = picture.size();
+        let height = banner_height(w, h, window);
         Some(
             col()
                 .key("banner")
-                .px(S3)
+                .px(S2)
                 .pb(S2)
                 .cursor(Cursor::Pointer)
                 .help(if folded {
@@ -148,10 +154,15 @@ impl Client {
                     s.save_prefs();
                 })
                 .child(if folded {
-                    el().h(6.0).radius(RADIUS_XS).fill(th.fill)
+                    el().h(BANNER_FOLDED)
+                        .radius(RADIUS_S)
+                        .fill(th.fill)
+                        .center()
+                        .child(icon("chevron", 14.0, th.text_3))
                 } else {
-                    el().h(120.0)
-                        .radius(RADIUS)
+                    el().h(height)
+                        .radius(RADIUS_S)
+                        .clip_rounded(RADIUS_S)
                         .pixels_fit(&picture, SurfaceFit::Fill)
                 }),
         )
@@ -1183,4 +1194,48 @@ fn section_with_add(label: String, add: Option<El>, apart: bool, th: &Theme) -> 
     }
     head.child(small(label, th.text_3).grow(1.0))
         .children(add.map(|a| el().mr(S1).group_opacity(0.0, 1.0).child(a)))
+}
+
+/// The height of a folded banner (`.banner.folded`).
+const BANNER_FOLDED: f32 = 16.0;
+
+/// The height of the server's picture above the channels: as wide as the
+/// list is (the sidebar less a margin of 8 each side), in the picture's
+/// own shape (`height: auto`), and never above 45 % of the window (`max-height:
+/// 45dvh`), so that a very tall one does not push the channels away. A
+/// picture of no size gets a square.
+fn banner_height(width: u32, height: u32, window: f32) -> f32 {
+    let wide = SIDEBAR - 2.0 * S2;
+    let window = if window.is_finite() && window > 0.0 {
+        window
+    } else {
+        860.0
+    };
+    let own = if width > 0 && height > 0 {
+        wide * height as f32 / width as f32
+    } else {
+        wide
+    };
+    own.clamp(1.0, window * 0.45)
+}
+
+#[cfg(test)]
+mod banner_tests {
+    use super::*;
+
+    #[test]
+    fn the_banner_is_as_high_as_the_picture_is_in_its_shape_and_no_more() {
+        // 240 wide: a picture twice as wide as high is 120 high.
+        assert_eq!(banner_height(480, 240, 1000.0), 120.0);
+        // Square: as high as wide, if the window allows.
+        assert_eq!(banner_height(100, 100, 1000.0), 240.0);
+        // Very tall: held to 45 % of the window.
+        assert_eq!(banner_height(100, 10_000, 1000.0), 450.0);
+        assert_eq!(banner_height(100, 10_000, 600.0), 270.0);
+        // Very flat is not nothing; a picture of no size is a square.
+        assert_eq!(banner_height(10_000, 1, 1000.0), 1.0);
+        assert_eq!(banner_height(0, 0, 1000.0), 240.0);
+        // A window that is no size is not believed.
+        assert_eq!(banner_height(100, 10_000, f32::NAN), 387.0);
+    }
 }

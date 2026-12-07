@@ -554,6 +554,8 @@ pub struct Limits {
     pub channel_name: usize,
     /// The server's own name, in characters.
     pub server_name: usize,
+    /// The reason given to a time-out, kick or ban, in characters.
+    pub reason: usize,
     pub avatar: usize,
     pub avatar_side: u32,
     pub upload: u64,
@@ -588,6 +590,7 @@ impl Default for Limits {
             name: 32,
             channel_name: 48,
             server_name: 48,
+            reason: 200,
             avatar: 256 * 1024,
             avatar_side: 1024,
             upload: 0,
@@ -1783,5 +1786,17 @@ mod limits_tests {
         assert_eq!(Limits::default().server_name, 48);
         // Not a number: no limits at all, as with every other field.
         assert!(serde_json::from_str::<Limits>(r#"{"server_name":"x"}"#).is_err());
+    }
+
+    /// The reason of a moderation has the limit the server says, or the one
+    /// it had.
+    #[test]
+    fn a_reason_has_the_limit_the_server_says_or_the_one_it_had() {
+        let told: Limits = serde_json::from_str(r#"{"reason":120}"#).unwrap();
+        assert_eq!(told.reason, 120);
+        let silent: Limits = serde_json::from_str(r#"{"name":16}"#).unwrap();
+        assert_eq!(silent.reason, 200);
+        assert_eq!(Limits::default().reason, 200);
+        assert!(serde_json::from_str::<Limits>(r#"{"reason":-1}"#).is_err());
     }
 }

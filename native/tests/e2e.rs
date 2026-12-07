@@ -1583,26 +1583,42 @@ async fn the_program_from_the_outside() {
         drop(asked);
     }
 
-    // An identity file that cannot be read is said in a window, left as it
-    // is, and the program stays until the window is closed.
+    // An identity file that cannot be read is put aside as it is and a new
+    // one made, as the web client does: the program starts, says so in a
+    // dialog, and never ends over it.
     let broken_dir = scratch.join("broken");
     std::fs::create_dir_all(&broken_dir).unwrap();
     std::fs::write(broken_dir.join("identity.json"), "this is not an identity").unwrap();
     let mut broken = App::start(&["--name", "Mo"], &broken_dir);
     app_expect_alone(&mut broken, "the unreadable identity said", |l| {
-        l.starts_with("TRACE fault ")
+        l.starts_with("TRACE set aside identity.unreadable.")
     })
     .await;
     tokio::time::sleep(Duration::from_secs(2)).await;
     assert!(
         broken.child.try_wait().unwrap().is_none(),
-        "the program ended without a window"
+        "the program ended over an identity file that cannot be read"
     );
     screenshot("10-identity-unreadable");
+    let aside: Vec<_> = std::fs::read_dir(&broken_dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with("identity.unreadable.")
+        })
+        .collect();
+    assert_eq!(aside.len(), 1, "the file is put aside");
     assert_eq!(
-        std::fs::read_to_string(broken_dir.join("identity.json")).unwrap(),
+        std::fs::read_to_string(aside[0].path()).unwrap(),
         "this is not an identity",
-        "a file that cannot be read is left as it is"
+        "as it was"
+    );
+    let kept = std::fs::read_to_string(broken_dir.join("identity.json")).unwrap();
+    assert!(
+        kept.contains("schatter-identity"),
+        "a new identity is kept: {kept}"
     );
     drop(broken);
 

@@ -167,19 +167,43 @@ impl Client {
             .child(buttons.opacity(shown))
     }
 
-    /// The volume of a screen's sound, and muting it (`ScreenTile.svelte`).
+    /// The volume of a screen's sound, and muting it (`ScreenTile.svelte`):
+    /// the number, a slider from 0 to 200 % in steps of 5, the speaker.
     fn sound_controls(&self, user: &str, name: &str, _cx: &mut Cx<Client>) -> El {
         let th = &self.th;
         let volume = self.prefs.screen_volumes.get(user).copied().unwrap_or(1.0);
+        let percent = (volume * 100.0).round() as i32;
         let muted = self.screen_muted.contains(user);
+        let tip = tp(
+            "voice.tile.volume",
+            &[("name", name), ("percent", &percent.to_string())],
+        );
+        let (u, u2) = (user.to_owned(), user.to_owned());
         let mut controls = row()
             .center_y()
             .gap(S1)
             .px(S1)
             .radius(RADIUS_S)
             .fill(th.media_scrim);
-        let u = user.to_owned();
+        controls = controls.child(small(
+            tp("voice.tile.percent", &[("percent", &percent.to_string())]),
+            th.on_media,
+        ));
         controls = controls.child(
+            parts::slider(format!("svol-{user}"), volume / 2.0, th)
+                .w(88.0)
+                .label(tip.clone())
+                .help(tip)
+                .on_drag(move |c: &mut Client, drag: &mut rune::Drag, _tx| {
+                    c.set_screen_volume(&u, parts::slider_part(drag.x, drag.w) * 2.0);
+                })
+                .on_step(move |c: &mut Client, by, _tx| {
+                    let now = c.prefs.screen_volumes.get(&u2).copied().unwrap_or(1.0);
+                    c.set_screen_volume(&u2, now + by as f32 * 0.05);
+                }),
+        );
+        let u = user.to_owned();
+        controls.child(
             parts::icon_btn_c(
                 format!("smute-{user}"),
                 // Deafened, nothing of it is heard either.
@@ -207,41 +231,25 @@ impl Client {
                     volume: if muted { 0.0 } else { volume },
                 });
             }),
-        );
-        for (label, delta) in [("−", -0.1f32), ("+", 0.1)] {
-            let u = user.to_owned();
-            controls = controls.child(
-                row()
-                    .key(format!("svol{label}-{user}"))
-                    .px(S2)
-                    .cursor(Cursor::Pointer)
-                    .help(tp("voice.tile.volume", &[("name", name)]))
-                    .child(small(label, th.on_media))
-                    .on_press(move |s: &mut Client| {
-                        let v = (s.prefs.screen_volumes.get(&u).copied().unwrap_or(1.0) + delta)
-                            .clamp(0.0, 2.0);
-                        let v = (v * 10.0).round() / 10.0;
-                        if s.prefs.screen_volumes.len() < 512
-                            || s.prefs.screen_volumes.contains_key(&u)
-                        {
-                            s.prefs.screen_volumes.insert(u.clone(), v);
-                        }
-                        s.save_prefs();
-                        s.screen_muted.remove(&u);
-                        s.send(Cmd::SetScreenVolume {
-                            user: u.clone(),
-                            volume: v,
-                        });
-                    }),
-            );
-            if delta < 0.0 {
-                controls = controls.child(small(
-                    format!("{} %", (volume * 100.0).round() as i32),
-                    th.on_media,
-                ));
-            }
+        )
+    }
+
+    /// The volume of a screen's sound, 0 to 200 % in steps of 5; moving it
+    /// takes the mute away, as the web's slider does.
+    fn set_screen_volume(&mut self, user: &str, volume: f32) {
+        let v = stepped_volume(volume);
+        let was_muted = self.screen_muted.remove(user);
+        if !was_muted && self.prefs.screen_volumes.get(user).copied().unwrap_or(1.0) == v {
+            return;
         }
-        controls
+        if self.prefs.screen_volumes.len() < 512 || self.prefs.screen_volumes.contains_key(user) {
+            self.prefs.screen_volumes.insert(user.to_owned(), v);
+        }
+        self.save_prefs();
+        self.send(Cmd::SetScreenVolume {
+            user: user.to_owned(),
+            volume: v,
+        });
     }
 
     /// Who watches `user`'s screen: their names (cut) and what the count
@@ -973,5 +981,33 @@ mod stage_tests {
         assert_eq!(tile_cursor(true, true), Cursor::Default);
         assert_eq!(tile_cursor(false, false), Cursor::Default);
         assert_eq!(tile_cursor(false, true), Cursor::Default);
+    }
+}
+
+/// A slider's volume as it is kept: from nothing to twice, in steps of 5 %
+/// (`step="5"` of the web's range), and 100 % where it is no number.
+fn stepped_volume(volume: f32) -> f32 {
+    if volume.is_finite() {
+        (volume.clamp(0.0, 2.0) * 20.0).round() / 20.0
+    } else {
+        1.0
+    }
+}
+
+#[cfg(test)]
+mod volume_tests {
+    use super::stepped_volume;
+
+    #[test]
+    fn a_screens_volume_is_a_step_of_five_between_nothing_and_twice() {
+        assert_eq!(stepped_volume(0.0), 0.0);
+        assert_eq!(stepped_volume(1.0), 1.0);
+        assert_eq!(stepped_volume(2.0), 2.0);
+        assert_eq!(stepped_volume(3.0), 2.0);
+        assert_eq!(stepped_volume(-1.0), 0.0);
+        assert_eq!(stepped_volume(0.52), 0.5);
+        assert_eq!(stepped_volume(0.98), 1.0);
+        assert_eq!(stepped_volume(f32::NAN), 1.0);
+        assert_eq!(stepped_volume(f32::INFINITY), 1.0);
     }
 }

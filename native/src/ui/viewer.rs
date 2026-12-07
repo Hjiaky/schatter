@@ -216,6 +216,9 @@ pub struct Viewer {
     dragged: Option<View>,
     /// The stage's size, as it was last laid out.
     stage: (f32, f32),
+    /// The picture it was opened from: the keys go back to it when the
+    /// viewer is closed, as the web's `Lightbox` gives focus back.
+    pub opener: Option<String>,
 }
 
 /// Pictures one viewer steps through, at most: a message names twenty
@@ -234,7 +237,14 @@ impl Viewer {
             view: None,
             dragged: None,
             stage: (0.0, 0.0),
+            opener: None,
         })
+    }
+
+    /// Opened from the element with this key.
+    pub fn from(mut self, key: String) -> Self {
+        self.opener = Some(key);
+        self
     }
 
     pub fn shown(&self) -> Option<&ViewPic> {

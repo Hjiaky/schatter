@@ -284,12 +284,7 @@ fn finish_name(finish: &str) -> String {
 
 /// A heat as the language in use writes it: three places after the point.
 fn heat_of(look: &Look) -> String {
-    let text = look.heat_text();
-    if i18n::language() == "de" {
-        text.replace('.', ",")
-    } else {
-        text
-    }
+    i18n::localized(&look.heat_text())
 }
 
 fn shelved(id: &str, look: Look) -> Shelved {

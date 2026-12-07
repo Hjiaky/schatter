@@ -47,6 +47,8 @@ struct Job {
     /// A reaction to this message came by itself meanwhile: the answer
     /// may be from before it, and is not kept.
     stale: bool,
+    /// The message was deleted while this was waited for.
+    gone: bool,
 }
 
 #[derive(Default)]
@@ -106,6 +108,7 @@ impl Reacted {
             id: id.clone(),
             at: now,
             stale: false,
+            gone: false,
         });
         Some(id)
     }
@@ -166,6 +169,44 @@ impl Reacted {
         }
     }
 
+    /// A message was deleted: what is kept of it goes, and a fetch for it
+    /// that is waited for is told so, for the error it will be answered
+    /// with (`reactJob.gone`).
+    pub fn deleted(&mut self, id: &str) {
+        if let Some(job) = &mut self.job
+            && job.id == id
+        {
+            job.gone = true;
+        }
+        self.forget(id);
+    }
+
+    /// The server refused something and named nothing (`error` without a
+    /// reference), while a fetch is waited for. As the web client does:
+    /// "not found" after the message went away is that fetch, and nobody
+    /// needs telling (`true`); "slow down" may be meant for it, so the fetch
+    /// is given up for now, counted, and the next waits a while; it is
+    /// still said (`false`), as every refusal is.
+    pub fn refused(&mut self, code: &str, now: Instant) -> bool {
+        let Some(job) = &self.job else {
+            return false;
+        };
+        match code {
+            "not_found" if job.gone => {
+                self.job = None;
+                true
+            }
+            "rate_limited" => {
+                let id = job.id.clone();
+                self.job = None;
+                self.tried(id);
+                self.resting = Some(now);
+                false
+            }
+            _ => false,
+        }
+    }
+
     /// A message is gone, or what is kept of it no longer holds.
     pub fn forget(&mut self, id: &str) {
         if let Some(by) = self.kept.remove(id) {
@@ -216,6 +257,13 @@ impl Reacted {
         }
     }
 
+    /// Whether the reactions to a message were checked (asked for and
+    /// answered): until then the counts on its chips are the server's word
+    /// alone (`reactionsChecked`).
+    pub fn checked(&self, id: &str) -> bool {
+        self.kept.contains_key(id)
+    }
+
     /// Who gave `emoji` to a message, if its reactions were checked.
     /// `Some(&[])`: checked, and nobody signed such a reaction.
     pub fn of(&self, id: &str, emoji: &str) -> Option<&[String]> {
@@ -243,6 +291,63 @@ mod tests {
 
     fn ids(n: std::ops::Range<usize>) -> Vec<String> {
         n.map(|i| format!("m{i}")).collect()
+    }
+
+    /// What an error that names nothing means for a fetch that waits
+    /// (`server.svelte.ts`): quiet once the message is gone, a rest after
+    /// "slow down", and nothing for what is no answer to it.
+    #[test]
+    fn an_error_for_a_fetch_is_taken_as_the_web_takes_it() {
+        let mut w = Reacted::default();
+        let start = Instant::now();
+        // With nothing waited for, nothing is meant.
+        assert!(!w.refused("not_found", start));
+        w.want(ids(0..3));
+        assert_eq!(w.next(start).as_deref(), Some("m0"));
+        // "Not found" for a message still there is said.
+        assert!(!w.refused("not_found", start));
+        assert!(w.job.is_some());
+        // The message went away: it is that fetch, and nobody is told.
+        w.deleted("m0");
+        assert!(w.refused("not_found", start));
+        assert!(w.job.is_none());
+        // The window no longer shows it.
+        w.want(ids(1..3));
+        let later = start + Duration::from_secs(1);
+        assert_eq!(w.next(later).as_deref(), Some("m1"));
+        // "Slow down": the fetch comes to nothing, counted, and the next
+        // waits; the error is still said.
+        assert!(!w.refused("rate_limited", later));
+        assert!(w.job.is_none());
+        assert_eq!(w.tries.get("m1"), Some(&1));
+        assert_eq!(w.next(later + Duration::from_secs(1)), None);
+        assert_eq!(w.next(later + PAUSE).as_deref(), Some("m1"));
+        // Anything else changes nothing.
+        assert!(!w.refused("forbidden", later));
+        assert!(w.job.is_some());
+    }
+
+    /// A chip is dashed until who reacted is checked: when the answer
+    /// came, and not after the message is gone.
+    #[test]
+    fn a_message_is_checked_once_its_answer_came() {
+        let mut w = Reacted::default();
+        let start = Instant::now();
+        w.want(ids(0..2));
+        assert!(!w.checked("m0"));
+        assert_eq!(w.next(start).as_deref(), Some("m0"));
+        assert!(!w.checked("m0"), "asked, not answered");
+        assert!(w.answer("m0", &[r("a", "👍")]));
+        assert!(w.checked("m0"));
+        // Checked with nobody who signed: still checked.
+        assert_eq!(
+            w.next(start + Duration::from_secs(1)).as_deref(),
+            Some("m1")
+        );
+        assert!(w.answer("m1", &[]));
+        assert!(w.checked("m1"));
+        w.deleted("m0");
+        assert!(!w.checked("m0"));
     }
 
     #[test]

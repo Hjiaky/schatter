@@ -70,9 +70,11 @@ export default {
   'native.sound.tooMany': 'Mehr Sounds hebt dieses Programm nicht auf.',
   'native.sound.notStored': 'Der Sound ließ sich nicht aufbewahren: {why}',
   'native.updated': 'Schatter ist jetzt Version {version}.',
-  'native.fault.identity.title': 'Deine Identität ließ sich nicht lesen',
-  'native.fault.identity.body':
-    'Schatter konnte die Datei mit deiner Identität nicht lesen und hat sie unverändert gelassen: Eine neue Identität darüber wäre eine andere Person. Repariere die Datei oder lege sie beiseite und starte Schatter dann neu. {why}',
+  'native.identity.setAside':
+    'Die Datei mit deiner Identität ließ sich nicht lesen. Sie wurde unverändert als „{file}“ im Ordner dieses Programms aufbewahrt, und an ihrer Stelle wurde eine neue Identität erstellt. Wenn du deine Identität exportiert hast, importiere diese Datei in den Einstellungen.',
+  'native.identity.keptTitle': 'Deine gespeicherte Identität konnte nicht gelesen werden',
+  'native.identity.kept':
+    'Die Datei mit deiner Identität ließ sich nicht lesen und nicht beiseite legen. Sie blieb, wie sie ist, und dieser Lauf nutzt eine neue Identität, die nicht gespeichert wird. Repariere oder verschiebe die Datei „identity.json“ im Ordner dieses Programms und starte dann neu. Wenn du deine Identität exportiert hast, importiere diese Datei in den Einstellungen.',
   'native.file.stop': '{name} anhalten',
   'native.file.failedLarge': 'Diese Datei ist zu groß, um hier abgespielt zu werden. Lade sie stattdessen herunter.',
   'native.file.failedLong': 'Dieser Ton ist zu lang, um hier abgespielt zu werden. Lade ihn stattdessen herunter.',

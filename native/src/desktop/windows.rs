@@ -32,7 +32,7 @@ use windows::core::{HSTRING, IInspectable, Ref};
 
 use super::{
     Ask, ICON_SIDE, Line, Note, REMEMBERED, Voice, Words, ask_from_id, ask_id, icon_rgba, menu,
-    tooltip,
+    toast_tag, tooltip,
 };
 use crate::toast::{APP_NAME, APP_USER_MODEL_ID, toast_xml};
 
@@ -118,14 +118,24 @@ fn runtime() {
 /// toasts (Focus Assist and the person's settings hold them back by
 /// themselves).
 pub fn post(note: &Note) {
-    if let Err(e) = show(&toast_xml(&note.title, &note.body), note.tag) {
+    if let Err(e) = show(
+        &toast_xml(&note.title, &note.body),
+        note.tag,
+        &note.replaces,
+    ) {
         log::info!("a toast was not shown: {e}");
     }
 }
 
-fn show(xml: &str, tag: u32) -> windows::core::Result<()> {
+fn show(xml: &str, tag: u32, replaces: &str) -> windows::core::Result<()> {
     runtime();
     let toast = made(xml)?;
+    // A toast with the tag and group of one shown before takes its place,
+    // on the screen and in the action center.
+    if !replaces.is_empty() {
+        toast.SetTag(&HSTRING::from(toast_tag(replaces)))?;
+        toast.SetGroup(&HSTRING::from("schatter"))?;
+    }
     toast.Activated(&TypedEventHandler::new(
         move |_: Ref<ToastNotification>, _: Ref<IInspectable>| {
             ask(Ask::Open(tag));
@@ -325,7 +335,7 @@ mod tests {
             "Olivia in #general",
             "</text><image src=\"x\"/> hello & <b>bye</b>",
         );
-        let shown = show(&xml, 7);
+        let shown = show(&xml, 7, "a key");
         println!("Windows answered: {shown:?}");
         assert!(shown.is_ok(), "{shown:?}");
         assert_eq!(KEPT.lock().unwrap().len(), 1);

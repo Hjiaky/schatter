@@ -34,6 +34,34 @@ pub fn language() -> &'static str {
     }
 }
 
+/// What a language writes between the whole and the fractional part of a
+/// number (what `Intl.NumberFormat` does for the web client): a comma in
+/// German, a point in English.
+pub fn decimal_mark(language: &str) -> char {
+    match language {
+        "de" => ',',
+        _ => '.',
+    }
+}
+
+/// A number written with Rust's point (`format!("{:.2}", …)`), as the
+/// language in use writes it.
+pub fn localized(written: &str) -> String {
+    marked(written, decimal_mark(language()))
+}
+
+fn marked(written: &str, mark: char) -> String {
+    match mark {
+        '.' => written.to_owned(),
+        mark => written.replace('.', &mark.to_string()),
+    }
+}
+
+/// A number with `places` after the mark, in the language in use.
+pub fn decimal(n: f64, places: usize) -> String {
+    localized(&format!("{n:.places$}"))
+}
+
 fn system() -> String {
     for var in ["LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG"] {
         if let Ok(value) = std::env::var(var) {
@@ -187,6 +215,19 @@ pub fn parts(text: &str) -> Vec<(Option<String>, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A number is written with the mark of the language, not by a
+    /// replace at the place that shows it.
+    #[test]
+    fn numbers_take_the_mark_of_the_language() {
+        assert_eq!(decimal_mark("en"), '.');
+        assert_eq!(decimal_mark("de"), ',');
+        assert_eq!(marked("0.123", decimal_mark("de")), "0,123");
+        assert_eq!(marked("0.123", decimal_mark("en")), "0.123");
+        assert_eq!(marked("12", decimal_mark("de")), "12");
+        // In the language in use, whichever a parallel test has set.
+        assert_eq!(decimal(0.3, 2), marked("0.30", decimal_mark(language())));
+    }
 
     #[test]
     fn both_languages_have_the_words() {

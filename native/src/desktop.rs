@@ -25,6 +25,66 @@ struct Note {
     title: String,
     body: String,
     tag: u32,
+    /// What a later notification with the same words replaces this one by
+    /// (the web client's `tag`); empty for one that is never replaced.
+    replaces: String,
+}
+
+/// The longest key a notification is replaced by (the desktop app cuts its
+/// tags at this too).
+const REPLACES_MAX: usize = 100;
+/// How many notifications are remembered by their key, to be replaced: the
+/// desktop app's `SHOWN_MAX`. Past that the oldest are let go, and one of
+/// them that comes again is a new notification.
+#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
+const REPLACEABLE: usize = 50;
+
+/// The notifications that may be replaced, by key, with the number the
+/// notification server gave each, the oldest first.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[derive(Default)]
+struct Replaceable {
+    kept: std::collections::VecDeque<(String, u32)>,
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+impl Replaceable {
+    /// The number of the notification this key was shown as, or 0 (what
+    /// the server takes for "none") where there is none.
+    fn id(&self, key: &str) -> u32 {
+        if key.is_empty() {
+            return 0;
+        }
+        self.kept
+            .iter()
+            .find(|(k, _)| k == key)
+            .map_or(0, |(_, id)| *id)
+    }
+
+    /// The key was shown as `id`: it is the newest now.
+    fn keep(&mut self, key: &str, id: u32) {
+        if key.is_empty() {
+            return;
+        }
+        self.kept.retain(|(k, _)| k != key);
+        self.kept.push_back((key.to_owned(), id));
+        while self.kept.len() > REPLACEABLE {
+            self.kept.pop_front();
+        }
+    }
+}
+
+/// The tag a toast is replaced by, from a key of any length: Windows keeps
+/// 64 characters of a tag (16 before the Anniversary Update), so it is the
+/// 16 hex digits of a hash of the key (FNV-1a).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn toast_tag(key: &str) -> String {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for byte in key.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{hash:016x}")
 }
 
 /// How many notifications are known again when clicked.
@@ -36,6 +96,13 @@ const REMEMBERED: usize = 32;
 fn shown() -> &'static Mutex<std::collections::VecDeque<(u32, u32)>> {
     static SHOWN: OnceLock<Mutex<std::collections::VecDeque<(u32, u32)>>> = OnceLock::new();
     SHOWN.get_or_init(Mutex::default)
+}
+
+/// The notifications shown that a later one may replace.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn replaceable() -> &'static Mutex<Replaceable> {
+    static KNOWN: OnceLock<Mutex<Replaceable>> = OnceLock::new();
+    KNOWN.get_or_init(Mutex::default)
 }
 
 fn sender() -> Option<&'static SyncSender<Note>> {
@@ -58,13 +125,18 @@ fn sender() -> Option<&'static SyncSender<Note>> {
 }
 
 /// Shows a notification, if something on this desktop shows them; when
-/// it is clicked, the window is asked to open `tag` ([`Ask::Open`]).
-pub fn notify(title: &str, body: &str, tag: u32) {
+/// it is clicked, the window is asked to open `tag` ([`Ask::Open`]). One
+/// that comes with the same `replaces` as one shown before takes its
+/// place (the web client's tag: the notification server's `replaces_id`
+/// on Linux, the toast's tag and group on Windows); an empty one is never
+/// replaced.
+pub fn notify(title: &str, body: &str, tag: u32, replaces: &str) {
     if let Some(tx) = sender() {
         let _ = tx.try_send(Note {
             title: bounded(title, TITLE_MAX),
             body: bounded(body, BODY_MAX),
             tag,
+            replaces: replaces.chars().take(REPLACES_MAX).collect(),
         });
     }
 }
@@ -77,6 +149,10 @@ fn show(bus: &mut Option<zbus::blocking::Connection>, note: &Note) {
     }
     let Some(connection) = bus else { return };
     let hints: HashMap<&str, zbus::zvariant::Value<'_>> = HashMap::new();
+    let replaces = replaceable()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .id(&note.replaces);
     let sent = connection.call_method(
         Some("org.freedesktop.Notifications"),
         "/org/freedesktop/Notifications",
@@ -84,7 +160,7 @@ fn show(bus: &mut Option<zbus::blocking::Connection>, note: &Note) {
         "Notify",
         &(
             "Schatter",
-            0u32,
+            replaces,
             "",
             note.title.as_str(),
             // The body may be read as markup; the summary is plain text.
@@ -98,7 +174,13 @@ fn show(bus: &mut Option<zbus::blocking::Connection>, note: &Note) {
     match sent {
         Ok(reply) => {
             if let Ok(id) = reply.body().deserialize::<u32>() {
+                replaceable()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .keep(&note.replaces, id);
                 let mut shown = shown().lock().unwrap_or_else(|e| e.into_inner());
+                // What it replaced is gone: a click is on the new one.
+                shown.retain(|(shown, _)| *shown != id);
                 if shown.len() >= REMEMBERED {
                     shown.pop_front();
                 }
@@ -824,6 +906,47 @@ mod tray {
     }
 }
 
+#[cfg(test)]
+mod replace_tests {
+    use super::*;
+
+    #[test]
+    fn a_notification_is_remembered_by_its_key_and_the_memory_has_an_end() {
+        let mut known = Replaceable::default();
+        assert_eq!(known.id("a"), 0, "nothing shown, nothing to replace");
+        known.keep("a", 5);
+        assert_eq!(known.id("a"), 5);
+        // The same key shown again, as another number: it is that one.
+        known.keep("a", 9);
+        assert_eq!(known.id("a"), 9);
+        assert_eq!(known.kept.len(), 1);
+        // A notification without a key is never replaced, or kept.
+        known.keep("", 3);
+        assert_eq!(known.id(""), 0);
+        assert_eq!(known.kept.len(), 1);
+        // However many are shown, so many are remembered and no more; the
+        // oldest go first, and one used again is the newest.
+        for n in 0..1000u32 {
+            known.keep(&format!("k{n}"), n + 100);
+            known.keep("a", 9);
+        }
+        assert_eq!(known.kept.len(), REPLACEABLE);
+        assert_eq!(known.id("a"), 9);
+        assert_eq!(known.id("k999"), 1099);
+        assert_eq!(known.id("k0"), 0);
+    }
+
+    /// A toast's tag is the same for a key, whatever the key, and short.
+    #[test]
+    fn a_toast_tag_is_short_and_follows_the_key() {
+        assert_eq!(toast_tag("m1"), toast_tag("m1"));
+        assert_ne!(toast_tag("m1"), toast_tag("m2"));
+        let long = "x".repeat(REPLACES_MAX * 10);
+        assert_eq!(toast_tag(&long).len(), 16);
+        assert!(toast_tag("é<b>&").chars().all(|c| c.is_ascii_hexdigit()));
+    }
+}
+
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
@@ -836,7 +959,10 @@ mod tests {
 
     /// What shows notifications, as far as this test needs: it numbers
     /// each, and the test says one of them was clicked.
-    struct Daemon;
+    struct Daemon {
+        /// The `replaces_id` of each call, and the number it was given.
+        calls: Arc<Mutex<Vec<(u32, u32)>>>,
+    }
 
     #[zbus::interface(name = "org.freedesktop.Notifications")]
     impl Daemon {
@@ -844,7 +970,7 @@ mod tests {
         fn notify(
             &self,
             _app: String,
-            _replaces: u32,
+            replaces: u32,
             _icon: String,
             _summary: String,
             _body: String,
@@ -853,7 +979,16 @@ mod tests {
             _timeout: i32,
         ) -> u32 {
             assert_eq!(actions.first().map(String::as_str), Some("default"));
-            7
+            // What replaces keeps its number, as the specification says;
+            // the rest are 7, 8, ….
+            let mut calls = self.calls.lock().unwrap();
+            let id = if replaces == 0 {
+                7 + calls.iter().filter(|(r, _)| *r == 0).count() as u32
+            } else {
+                replaces
+            };
+            calls.push((replaces, id));
+            id
         }
     }
 
@@ -1005,14 +1140,19 @@ mod tests {
             .unwrap()
             .name("org.freedesktop.Notifications")
             .unwrap()
-            .serve_at("/org/freedesktop/Notifications", Daemon)
+            .serve_at(
+                "/org/freedesktop/Notifications",
+                Daemon {
+                    calls: Arc::default(),
+                },
+            )
             .unwrap()
             .build()
             .unwrap();
         let (_desk, mut asks) = Desk::start(Words::default());
         // The listener is up once it has said what it listens for.
         std::thread::sleep(std::time::Duration::from_millis(500));
-        notify("Olivia in #general", "hello", 42);
+        notify("Olivia in #general", "hello", 42, "");
         let numbered = std::time::Instant::now();
         while !shown().lock().unwrap().iter().any(|(id, _)| *id == 7) {
             assert!(numbered.elapsed().as_secs() < 5, "never shown");
@@ -1046,5 +1186,63 @@ mod tests {
         }
         std::thread::sleep(std::time::Duration::from_millis(300));
         assert!(asks.try_recv().is_err(), "only the one click asks");
+    }
+
+    /// A notification that comes with the key of one shown before is sent
+    /// to the notification server as replacing it (`replaces_id`), keeps
+    /// its number, and is the one a click is on. Needs a session bus of
+    /// its own, as the one above.
+    #[test]
+    #[ignore]
+    fn a_clicked_notification_that_replaced_another_asks_for_its_own_channel() {
+        let calls: Arc<Mutex<Vec<(u32, u32)>>> = Arc::default();
+        let daemon = zbus::blocking::connection::Builder::session()
+            .unwrap()
+            .name("org.freedesktop.Notifications")
+            .unwrap()
+            .serve_at(
+                "/org/freedesktop/Notifications",
+                Daemon {
+                    calls: calls.clone(),
+                },
+            )
+            .unwrap()
+            .build()
+            .unwrap();
+        let (_desk, mut asks) = Desk::start(Words::default());
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        notify("Olivia in #general", "one", 1, "m1");
+        notify("Mo in #random", "other", 2, "m2");
+        notify("Olivia in #general", "two", 3, "m1");
+        notify("Nobody", "no key", 4, "");
+        let asked = std::time::Instant::now();
+        while calls.lock().unwrap().len() < 4 {
+            assert!(asked.elapsed().as_secs() < 5, "never shown");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        // The first is replaced by the third, and nothing else is.
+        assert_eq!(*calls.lock().unwrap(), [(0, 7), (0, 8), (7, 7), (0, 9)]);
+        daemon
+            .emit_signal(
+                None::<()>,
+                "/org/freedesktop/Notifications",
+                "org.freedesktop.Notifications",
+                "ActionInvoked",
+                &(7u32, "default"),
+            )
+            .unwrap();
+        let asked = std::time::Instant::now();
+        loop {
+            match asks.try_recv() {
+                Ok(ask) => {
+                    assert_eq!(ask, Ask::Open(3), "the click is on what replaced it");
+                    break;
+                }
+                Err(_) => {
+                    assert!(asked.elapsed().as_secs() < 5, "the click was not heard");
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+            }
+        }
     }
 }

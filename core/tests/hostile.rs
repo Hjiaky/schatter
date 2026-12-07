@@ -1041,6 +1041,43 @@ async fn a_server_cannot_become_another_by_a_later_ready() {
     }
 }
 
+/// A server that, after it was let in, names another id than the one it
+/// proved: the frame is not passed on, and the connection ends there (what
+/// follows it is not read), as one that is no longer the server that was
+/// let in.
+#[tokio::test]
+async fn a_server_that_names_another_id_later_is_hung_up_on() {
+    let other = me();
+    let other_id = other.id().to_owned();
+    let options = server(move |mut ws| async move {
+        let key = me();
+        handshake(&mut ws, &key).await;
+        // The same server again says so, and is heard.
+        say(&mut ws, json!({"t": "server", "server": info(key.id())})).await;
+        say(&mut ws, json!({"t": "server", "server": info(&other_id)})).await;
+        // Nothing after that is read.
+        say(&mut ws, json!({"t": "invite", "code": "late"})).await;
+        park(ws).await;
+    })
+    .await;
+    let (mut session, _first) = connect(&options).await.unwrap();
+    assert!(matches!(
+        next(&mut session).await,
+        Event::Frame(Frame::Server { .. })
+    ));
+    assert_eq!(
+        next(&mut session).await,
+        Event::Forged {
+            what: "server",
+            user: other.id().to_owned()
+        }
+    );
+    assert!(matches!(
+        next(&mut session).await,
+        Event::Closed(Closed::Remote(_))
+    ));
+}
+
 /// A page of history far larger than a log, as large as a frame may be, is
 /// taken in at once, and soon.
 #[tokio::test]
@@ -2141,8 +2178,8 @@ async fn after_the_login_an_error_is_short_and_a_server_is_itself() {
             json!({"t": "error", "code": "bad", "message": "no", "ref": MSG}),
             json!({"t": "error", "code": "busy", "message": "no", "ref": "voice_join"}),
             json!({"t": "error", "code": "bad", "message": "no", "ref": "a\nb"}),
-            json!({"t": "server", "server": info(other.id())}),
             json!({"t": "server", "server": info(&k)}),
+            json!({"t": "server", "server": info(other.id())}),
         ],
     )
     .await;
@@ -2184,6 +2221,12 @@ async fn after_the_login_an_error_is_short_and_a_server_is_itself() {
             reference: None
         })
     );
+    // The server itself says so again: heard.
+    match next(&mut session).await {
+        Event::Frame(Frame::Server { server }) => assert_eq!(server.id, k),
+        other => panic!("{other:?}"),
+    }
+    // Another: not passed on, and the connection ends there.
     assert_eq!(
         next(&mut session).await,
         Event::Forged {
@@ -2191,10 +2234,10 @@ async fn after_the_login_an_error_is_short_and_a_server_is_itself() {
             user: other.id().to_owned()
         }
     );
-    match next(&mut session).await {
-        Event::Frame(Frame::Server { server }) => assert_eq!(server.id, k),
-        other => panic!("{other:?}"),
-    }
+    assert!(matches!(
+        next(&mut session).await,
+        Event::Closed(Closed::Remote(_))
+    ));
 }
 
 /// R09-11: `messages` is checked like `history`.
