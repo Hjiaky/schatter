@@ -8,6 +8,22 @@ for downloads; an imported name checked; a late failure of an old share
 ending no newer one; its Start menu entry apart from the Electron app's).
 The list under "Not tried" still holds.
 
+## Since 0.1.0
+
+- **Screen sharing on Windows** captures with Windows.Graphics.Capture
+  where Windows has it (10 1903 and later): from the GPU, so that what
+  the GPU draws (games, video, browsers) is no longer black or slow to
+  read, and a window is shared alone, without what lies over it. Else
+  with DXGI desktop duplication (Windows 8 and later, screens only), else
+  with GDI as before. A capture lost to a display change, sleep, a GPU
+  reset, a prompt or the lock screen is made again, or the next way is
+  taken, and the share goes on; the best way is tried again later.
+- **The screen's sound on Windows** leaves this program's own sound out
+  (WASAPI's process loopback, Windows 10 2004 and later), so that the
+  call's voices are not sent back to the call. On an older Windows it is
+  still all that is played.
+- None of this has run on Windows itself (see "Not tried").
+
 ## 0.1.0-rc.2
 
 The second release candidate of the native client. Since rc.1 it looks
@@ -104,8 +120,8 @@ tried", and that list is what stands between this and 0.1.0.
   the pointer and the sound are chosen with a right click on the Share
   button. Under Wayland
   the desktop's own dialog chooses. The screen's sound goes with it: on
-  Linux without one's own (PipeWire), on Windows all that is played
-  (WASAPI's loopback), as the desktop app does on each. On Linux the
+  Linux and Windows without one's own (PipeWire; WASAPI's process
+  loopback, on Windows 10 2004 and later, and all that is played before). On Linux the
   share menu lists the programs that play sound (32 at most): every one
   is heard, or those ticked, and a share that runs follows a new choice
   without being started again. One's own share
@@ -269,9 +285,21 @@ On Linux, with the real system services and no person:
   GPU), input methods, and keyboards other than the one `xdotool` types.
 - **Windows itself.** The window as Rune draws it was not built for
   Windows nor started under Wine since the rewrite (the GPUI window was
-  not drawn there). The
-  screen's sound (WASAPI's loopback) is refused by Wine; `tests/loopback.rs`
-  is for a real Windows. The Windows CI job is written to do the rest on a
+  not drawn there). None of the capture made since 0.1.0 has run on a
+  real Windows: Windows.Graphics.Capture, DXGI desktop duplication, the
+  pointer drawn from DXGI's shapes, several monitors in one picture, a
+  capture made again after a display change, sleep or the lock screen,
+  and the fall from one way to the next were checked by the compiler and
+  by tests of their arithmetic on Linux only. Wine has neither way, so
+  under it every share should fall to GDI; `windows.sh` was not run
+  since. The yellow border is asked away and
+  has no setting yet. The
+  screen's sound (WASAPI's process loopback, and the loopback of the
+  whole output it falls back to) is refused by Wine; `tests/loopback.rs`
+  and the ignored test in `src/process_loopback.rs` are for a real
+  Windows with a sound device, which the CI runner does not have.
+  `tests/windows_capture.rs` reads the desktop each way and is run by the
+  Windows CI job. The Windows CI job is written to do the rest on a
   real Windows: start the program and read its window back, then install
   with the installer, start the installed program and uninstall.
 - **A plug pulled.** That a call goes on with the system's default device

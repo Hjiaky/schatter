@@ -27,6 +27,10 @@ mod echo;
 #[cfg(windows)]
 mod loopback;
 mod mixer;
+#[cfg(any(windows, test))]
+mod pcm;
+#[cfg(windows)]
+mod process_loopback;
 mod recover;
 #[cfg(any(windows, test))]
 mod stereo48;

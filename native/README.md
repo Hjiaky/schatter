@@ -20,7 +20,7 @@ emoji list.
 |---|---|
 | `src/` | the program: `ui.rs` and `ui/` the window (one file per part of the web client: rail, sidebar, chat, members, screens, dialogs, settings, soundboard, emoji), `net.rs` the thread with the connections, the call and the media, `fetch.rs` pictures, files and uploads, `sounds.rs` the soundboard's sounds, `store.rs` what is kept between runs, `stage.rs` the pictures of watched screens, `desktop.rs` notifications, tray and keys outside the window, `play.rs` a game's panel and invitations (`ui/game.rs` where they are shown), `share_sound.rs` the sound of a shared screen (Linux), `effects.rs` what the Liquid metal and Clear glass themes draw beyond Rune (`ui/material.rs` marks where), `offer.rs` a newer version a server offers (shown as a link, never downloaded here), `icon.rs` the program's icon and its desktop entry, `main.rs` the arguments and the window |
 | `crates/audio` | Opus, a mixer with a queue per voice and sound of its own (one after another, or a game's, over each other), echo cancellation (WebRTC's AEC3), the sound card (or none), the choice of device, taken in place, and what is done when one is lost (`recover.rs`) |
-| `crates/video` | H.264 in and out (OpenH264), a decoder guarded against hostile streams, screen capture: X11 (screen, monitor, window, pointer), Wayland (the desktop's portal and PipeWire), Windows (GDI) |
+| `crates/video` | H.264 in and out (OpenH264), a decoder guarded against hostile streams, screen capture: X11 (screen, monitor, window, pointer), Wayland (the desktop's portal and PipeWire), Windows (Windows.Graphics.Capture, else DXGI desktop duplication, else GDI) |
 | `crates/gate` | what of the microphone is sent: a high-pass, noise suppression (RNNoise, compiled in), a voice gate and a level control; and the made-up sounds it is measured with |
 | `crates/game` | the game host: a game module (WebAssembly) in wasmi on a thread of its own, with fuel, a memory limit and the ends of `docs/design/games-proposal.md` §5.4; signing what a game sends and checking what arrives; the few sounds a game may ask for, made here (`cargo run -p schatter-game --example hear -- pool.wav` writes what a break sounds like); pool and Schrottdrift, built from `../games/pool` and `../games/schrottdrift`, included as `modules/*.wasm`. Over the server it is wired to a table (`src/net.rs`), at one window to a loopback |
 
@@ -52,8 +52,14 @@ elsewhere):
 | `sounds.json`, `sounds/` | one's own sounds of the soundboard |
 | `avatar` | one's picture, as it is sent to servers |
 
-On Windows the screen's sound is what the output device plays (WASAPI's
-loopback). On Linux, sharing the screen's sound needs PipeWire with `pactl`,
+On Windows a screen or window is captured with Windows.Graphics.Capture
+(Windows 10 1903 and later; a window alone, without what lies over it),
+else with DXGI desktop duplication (Windows 8 and later, screens only),
+else with GDI; `SCHATTER_CAPTURE=wgc`, `dxgi` or `gdi` takes one of them
+only. The screen's sound there is what every other program plays
+(WASAPI's process loopback, Windows 10 2004 and later), so that the call's
+voices are not sent back; on an older Windows it is all that the output
+device plays, the call's voices included. On Linux, sharing the screen's sound needs PipeWire with `pactl`,
 `pw-link`, `pw-dump` and `parec` (`pipewire-pulse`, `pulseaudio-utils`);
 without them the screen is shared without sound. What is shown (the whole
 screen, a monitor, a window), whether it is text or a game, the pointer and
@@ -161,6 +167,10 @@ cargo test --workspace          # crates and store; no display needed
 ./share-sound.sh                # a screen's sound (of every program, of one picked) and echo in a room, in a real PipeWire
 ./wayland.sh                    # sharing through the portal, and the window, under Wayland
 ./windows.sh                    # the Windows build under Wine
+# on Windows itself: each way of capturing, and the screen's sound (needs a sound device)
+cargo test -p schatter-video --test windows_capture -- --ignored --nocapture
+cargo test -p schatter-audio --lib -- --ignored --nocapture process_loopback
+cargo test -p schatter-audio --test loopback -- --ignored --nocapture
 ./screens.sh                    # several monitors and twice the scale, on Xorg's dummy driver
 ./verify_memory.sh              # the picture cache's memory, measured in the window
 xvfb-run -a -s "-screen 0 1280x720x24" cargo test -p schatter-video --test share_target

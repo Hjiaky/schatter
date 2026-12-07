@@ -75,6 +75,12 @@ pub fn choose(there: Vec<Target>, key: &str) -> Result<Target, String> {
         .ok_or_else(|| "what was chosen to share is not there".into())
 }
 
+/// Whether a window is read alone, so that what lies over it is not
+/// shared: never on X11, where it is read from the screen where it stands.
+pub fn window_alone() -> bool {
+    false
+}
+
 fn look() -> Result<Vec<Target>, String> {
     // Under Wayland the desktop asks: X11 sees only what runs on XWayland.
     if crate::wayland::is_wayland() {

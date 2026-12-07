@@ -22,6 +22,8 @@ pub mod capture;
 mod codec;
 mod frame;
 mod nal;
+#[cfg(any(windows, test))]
+mod pixels;
 #[cfg(target_os = "linux")]
 pub mod wayland;
 

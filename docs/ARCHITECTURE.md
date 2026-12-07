@@ -1137,7 +1137,7 @@ versions the server does not (`native/README.md`). It runs on Linux
      │  Opus frames ▲        │ H.264 frames ▲      │ HTTP
      ▼              │        ▼              │      ▼
   audio: Mixer → sound card  "decode" → stage → window   fetch: pictures, files, uploads
-         sound card → gate → Opus   "share": capture → H.264 (+ "share-sound" on Linux)
+         sound card → gate → Opus   "share": capture → H.264 (+ "share-sound")
   desktop.rs: "notify", "notify-clicks", tray, "keys"
 
   play.rs    a game's panel: input in, newest picture out    (the window's thread)
@@ -1289,7 +1289,7 @@ versions the server does not (`native/README.md`). It runs on Linux
   everything is darker). Each watched screen is one picture (`stage.rs`)
   that a decoder sets anew and Rune draws again by itself; the window is
   woken only when a screen comes, goes or changes its size. Sharing captures the screen, a monitor or
-  a window (X11, or GDI on Windows; under Wayland what the desktop's
+  a window (X11; on Windows, see below; under Wayland what the desktop's
   portal hands over through PipeWire), at the size, rate and bit rate the
   settings give, the web client's table, as far as the connection carries
   them (`rate.rs`): the pictures get nine tenths of the core's estimate
@@ -1318,8 +1318,11 @@ versions the server does not (`native/README.md`). It runs on Linux
   Linux the screen's sound comes from a sink of its
   own that every other program is linked into (`pactl`, `pw-link`,
   `parec`, and `pw-dump`, of which at most 64 MB is read, for five
-  seconds at most), on Windows from WASAPI's loopback of the output device, as the
-  desktop app does on each, made 48 kHz stereo and sent as stereo Opus.
+  seconds at most), on Windows
+  from WASAPI's process loopback, which leaves this program's own sound
+  out (Windows 10 2004 and later; before, the loopback of the whole
+  output device, as the desktop app has it, the call's voices included),
+  made 48 kHz stereo and sent as stereo Opus.
   On Linux it need not be every program: the share menu lists the ones
   that play sound, as the desktop app's `shareSources` does (by the name
   each gave the sound system, else its file's; 32 at most, a name cut to
@@ -1329,6 +1332,31 @@ versions the server does not (`native/README.md`). It runs on Linux
   never reach a command. The list is not read by the window's thread: it
   takes what was last known, once a second while the menu is open, and
   what is older than three seconds is asked again beside it.
+- **Capture on Windows** (`native/crates/video/src/capture_windows.rs`)
+  has three ways, tried best first: Windows.Graphics.Capture
+  (`win_wgc.rs`, Windows 10 1903 and later: a monitor or a window alone,
+  from the GPU, the pointer and the yellow border left to the
+  compositor, the border asked away), DXGI desktop duplication
+  (`win_dxgi.rs`, Windows 8 and later: monitors only, not one turned on
+  its side, the pointer drawn here from the shape DXGI hands over), and
+  GDI (the screen copied by the CPU). The whole screen of several
+  monitors is one picture of them all, laid out as they stand. Each
+  picture is copied once from the GPU into memory the CPU reads, and only
+  the newest frame is taken: the frame pool holds two, and what the
+  compositor makes beyond them is dropped there. All of it runs on the
+  `share` thread, which asks without waiting (the first picture of a way
+  is waited for at most a second); a screen that did not change gives
+  its last picture again. A way that is lost (a display changed, sleep,
+  a GPU reset, a prompt or the lock screen) is built again, given up for
+  the next after three losses in ten seconds or when it cannot be built,
+  and the best is tried again after 5 s, then ever later up to a
+  minute; while none works the last picture is sent for at most 10 s,
+  then the share ends with the reason. A window or monitor that is gone
+  ends it at once. `SCHATTER_CAPTURE=wgc|dxgi|gdi` takes one way only.
+  What is platform-independent in this (rows copied by their pitch, the
+  layout, the pointer's three kinds of shape, when a way is built again)
+  is in `pixels.rs` and tested on Linux; the process loopback's formats
+  and samples in `native/crates/audio/src/pcm.rs`.
 - **Messages** (`ui/markup.rs`) are read as the web client reads them. A
   message is parsed once for its id and text, not on every rebuild, and
   the parse is linear in the text; at most 100 formatted pieces a
@@ -1391,11 +1419,13 @@ versions the server does not (`native/README.md`). It runs on Linux
   more (a window closed or from an earlier run, a monitor unplugged)
   fails the share: the whole screen is never shown in its place, and
   Share or Ctrl+Shift+S ask to choose again. A window is the choice for
-  the running program only, not kept. On X11 and Windows a window is read
-  from the screen where it stands, so what lies over it is shared too;
-  the share menu says so. Under Wayland the desktop's portal shares the
-  window itself, and its dialog, once open, cannot be cancelled from
-  here; it is opened once for each time the person asks.
+  the running program only, not kept. On X11 (and on Windows without
+  Windows.Graphics.Capture) a window is read from the screen where it
+  stands, so what lies over it is shared too; the share menu says so.
+  On Windows with it the window itself is shared, as under Wayland,
+  where the desktop's portal shares it, and its dialog, once open, cannot
+  be cancelled from here; it is opened once for each time the person
+  asks.
 - **Games** (`native/crates/game`, `docs/design/games-proposal.md`). A game
   is a WebAssembly module run by wasmi on a thread of its own, one game at a
   time. The window hands it input through a queue of 256 (dropped when
@@ -1500,7 +1530,9 @@ It holds to the rules of the core, with these ends of its own:
   thread per watched screen (4 at most, counted until they have ended,
   also after their track did); `share` while sharing, with `share-links`
   and `share-sound` on Linux, `share-sound` on Windows, and `portal` and
-  `pipewire` under Wayland; on Linux `share-list` while the share menu
+  `pipewire` under Wayland (on Windows, the system's own threads under
+  Windows.Graphics.Capture and the process loopback, which call into
+  this program only to set a flag or wake `share-sound`); on Linux `share-list` while the share menu
   asks which programs play sound, one at a time, and `share-dump` under
   it and under `share-links` for as long as one `pw-dump` is read; while the sound card is open (a call, a test
   of the microphone, a tone or a game's sound),
@@ -1542,7 +1574,11 @@ It holds to the rules of the core, with these ends of its own:
   of them in the window, 48 layers of metal and lenses in a frame, 64 voices in the mixer, 10 s of sound of its own and 16 of a
   game's sounds playing at once, 300 ms of
   what was played for the echo canceller, 1 s of a screen's sound waiting
-  to be framed on Windows.
+  to be framed on Windows, and there 64 packets of at most 2 s taken from
+  the process loopback at a time. Capturing on Windows holds the picture
+  it sends, the last of each way and one texture the CPU reads for each
+  monitor (or the window); the compositor's pool two frames; a pointer's
+  shape at most 512 × 512.
 - The voice gate holds 30 ms of sound and a fixed state of a few kilobytes
   per call, starts no thread, and reads nothing from the server.
 - **Ephemeral messages:** 32 transfers and 64 MB of files on their way in,
@@ -2359,16 +2395,24 @@ numbers:
     to the default device and the way back were tried with ALSA's `null`
     devices and with a stream's error made up, never by pulling a real
     plug. Which programs a share carries the sound of is chosen on
-    Linux only (on Windows it is all that is played), and by name: two
+    Linux only (on Windows it is all that is played but this program's own), and by name: two
     programs of one name are one, and a program that names itself as
     another is heard in its place. The list in the share menu was looked
     at once, with two programs playing, and is not clicked through by a
     test: its parts are tested, and the sink with a program picked and
     let go. With many programs the menu is higher than it may be and
     scrolls. On
-    X11 and Windows a shared window is read from the screen where it
-    stands, so whatever lies over it is shared too; the share menu says
-    so. A screen the server takes away is known by a rule that was tested
+    X11, and on Windows before 10 1903 or where Windows.Graphics.Capture
+    is lost, a shared window is read from the screen where it stands, so
+    whatever lies over it is shared too; the share menu says so where it
+    knows. None of the capture on Windows has run on a real Windows:
+    Windows.Graphics.Capture, DXGI desktop duplication, the process
+    loopback, the way a lost capture is built again and the fallbacks were
+    checked by the compiler only (`windows.sh`, under Wine, which has
+    neither of the others and should fall to GDI, was not run since), and
+    the yellow border has no setting yet (it is asked away). On Windows
+    before 10 2004 the screen's sound is all that is played, the call's
+    voices included, and the window does not say so. A screen the server takes away is known by a rule that was tested
     alone, not through a call. With more than 400 pictures in a log the
     oldest are fetched again in a circle; with more than 256 MB of
     thumbnails the oldest stay blank until half of that is free again.

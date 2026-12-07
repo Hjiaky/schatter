@@ -1098,12 +1098,13 @@ impl Client {
                 ),
             );
         }
-        // A window is read from the screen where it stands (X11, Windows):
-        // said where one is chosen, so nobody takes it for the window alone.
+        // A window is read from the screen where it stands (X11, and
+        // Windows before 10 1903): said where one is chosen, so nobody
+        // takes it for the window alone.
         let windows = schatter_video::capture::targets()
             .iter()
             .any(|t| matches!(t, schatter_video::capture::Target::Window { .. }));
-        if windows {
+        if windows && !schatter_video::capture::window_alone() {
             targets_list = targets_list.child(parts::hint(t("native.share.windowNote"), th));
         }
         // Text or a game: asked where sharing starts, as the web client
