@@ -31,19 +31,19 @@ The words in the tables:
 
 ## Summary
 
-1143 lines in all: 1110 present, 1 partial, none absent, 1 that differs on purpose, none in work, 31 that only a browser needs. A line is one thing a person can see or do, or one frame of the protocol; some things stand in two tables (a request and the button that sends it), so the numbers say how much, not exactly how many. The one partial line is the sound of a share on Windows, written and never run there. (Before the last rows: 1104 present, 7 partial, 1 absent. Before the small items of dialogs, errors, the desktop and looks: 1081 present, 30 partial. Before the cost of watching screens was cut down: 1080 present, 29 partial, 2 in work. Before VP8, counted the same way as now: 1078 present, 31 partial, 1 absent. Before the cards: 1067 present, 35 partial, 8 absent. Before the channel permissions, the settings and the terms were closed, as counted then: 1054 present, 45 partial, 8 absent. Before films and the ten smaller items were merged: 1027 present, 44 partial, 30 in work. This morning: 1136 lines, 726 present, 156 partial, 68 absent, 152 in work.)
+1143 lines in all: 1111 present, 1 partial, none absent, 1 that differs on purpose, none in work, 30 that only a browser needs. A line is one thing a person can see or do, or one frame of the protocol; some things stand in two tables (a request and the button that sends it), so the numbers say how much, not exactly how many. The one partial line is the sound of a share on Windows, written and never run there. (Before the last rows: 1104 present, 7 partial, 1 absent. Before the small items of dialogs, errors, the desktop and looks: 1081 present, 30 partial. Before the cost of watching screens was cut down: 1080 present, 29 partial, 2 in work. Before VP8, counted the same way as now: 1078 present, 31 partial, 1 absent. Before the cards: 1067 present, 35 partial, 8 absent. Before the channel permissions, the settings and the terms were closed, as counted then: 1054 present, 45 partial, 8 absent. Before films and the ten smaller items were merged: 1027 present, 44 partial, 30 in work. This morning: 1136 lines, 726 present, 156 partial, 68 absent, 152 in work.)
 
 | | present | partial | absent | differs | in work | n/a | lines |
 |---|---|---|---|---|---|---|---|
 | The Electron shell | 29 | 1 | 0 | 0 | 0 | 7 | 37 |
-| The app and the protocol | 276 | 0 | 0 | 0 | 0 | 16 | 292 |
+| The app and the protocol | 277 | 0 | 0 | 0 | 0 | 15 | 292 |
 | The chat | 189 | 0 | 0 | 0 | 0 | 0 | 189 |
 | Sidebar, voice, screens, soundboard | 192 | 0 | 0 | 1 | 0 | 4 | 197 |
 | People, files, games | 228 | 0 | 0 | 0 | 0 | 0 | 228 |
 | Settings and dialogs | 196 | 0 | 0 | 0 | 0 | 4 | 200 |
-| **In all** | **1110** | **1** | **0** | **1** | **0** | **31** | **1143** |
+| **In all** | **1111** | **1** | **0** | **1** | **0** | **30** | **1143** |
 
-How it was counted: the first word of the status cell of every table row (`in work (…)` counts as in work), by a script over the tables after the merge of the cards, the channel permissions, the settings, VP8, the cost of watching screens, the small items and the last rows. Not counted: the rows that only head a group of the app's table, and four rows with no one status (the spoiler row, the helpers of `util.ts`, and two that neither client has). A few rows were added where the web client had something the tables lacked; the counts include them.
+How it was counted: the first word of the status cell of every table row (`in work (…)` counts as in work), by a script over the tables after the merge of the cards, the channel permissions, the settings, VP8, the cost of watching screens, the small items, the last rows and the four differences closed after them (the archive of conversations a browser kept, counted until then as nothing the native client needs, is taken over now). Not counted: the rows that only head a group of the app's table, and four rows with no one status (the spoiler row, the helpers of `util.ts`, and two that neither client has). A few rows were added where the web client had something the tables lacked; the counts include them.
 
 Nothing was found that a merge lost: where two sessions had built the same
 feature, the one that is in the tree is whole and wired (taskbar attention

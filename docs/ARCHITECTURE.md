@@ -1360,7 +1360,7 @@ versions the server does not (`native/README.md`). It runs on Linux
   it. The gate opens only on a tick that RNNoise takes for a voice, that
   stands out of the noise floor of four speech bands (the lowest each was
   in the last 1.6 s), that RNNoise keeps most of when it takes out noise,
-  and that is louder than the floor the sensitivity sets; it stays open
+  and that is louder than the level it is set to (-70 to -10 dB); it stays open
   after the voice for as long as the person chose (100 ms to 1.5 s, 300 ms
   unless they did), and a steady sound starting out of quiet opens it
   on trial for 150 ms (the hiss before a vowel). The sound is delayed 30 ms
@@ -2027,7 +2027,10 @@ versions the server does not (`native/README.md`). It runs on Linux
   for another place, and nowhere with `$SCHATTER_NATIVE_DIR` alone) and
   takes it over: the identity, the servers in their order with the keys
   each had on the first visit and the one looked at last, the settings
-  that mean the same here, and one's picture (`migrate.rs`). The desktop
+  that mean the same here, one's picture, and the conversations put away
+  in the page before servers kept the archive, which are put away once
+  with `dm_archive` on the first `ready` of their server that offers it,
+  what is unread left out (`migrate.rs`, `archived.json`). The desktop
   app keeps them in the page's `localStorage` (origin `app://schatter`),
   which Chromium writes to `Local Storage/leveldb`; the key is not sealed
   with `safeStorage`, so it can be read from outside. The directory is

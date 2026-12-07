@@ -744,10 +744,10 @@ thing whether this program does it, with the place in both. It was
 made true again for the tree after the merges of the day, films and
 the smaller items included, and since then channel permissions, settings,
 terms, the cards, VP8, the cost of watching screens and the small items
-of dialogs, errors, the desktop and looks, and the last rows: 1143
-lines, 1110 of them present, 1 partial (the sound of a share on Windows),
+of dialogs, errors, the desktop and looks, the last rows and four
+differences closed after them: 1143 lines, 1111 of them present, 1 partial (the sound of a share on Windows),
 1 that differs on purpose (six screens watched at once), none absent or
-in work, and 31 that only a browser needs. This list is its "What is
+in work, and 30 that only a browser needs. This list is its "What is
 missing", shortened; where the two differ, the inventory has the
 detail. What is missing, what a person would miss most first:
 
