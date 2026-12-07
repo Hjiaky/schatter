@@ -107,6 +107,8 @@ pub struct Prefs {
     /// Tones when people come and go in voice.
     pub sounds: bool,
     pub cue_volume: f32,
+    /// What makes the window blink while it is not in front.
+    pub attention: crate::attention::Attention,
     /// A face where someone has no picture; else their initials.
     pub faces: bool,
     pub banner_folded: bool,
@@ -169,6 +171,7 @@ impl Default for Prefs {
             language: "system".into(),
             sounds: true,
             cue_volume: 0.6,
+            attention: Default::default(),
             faces: true,
             banner_folded: false,
             sound_volume: 0.6,
@@ -223,6 +226,9 @@ const MAX_VOLUMES: usize = 512;
 /// characters of a program's name: longer ones are not listed
 /// (`share_sound.rs`), so none could be meant.
 pub const MAX_SHARE_PROGRAMS: usize = 32;
+/// Why an own sound was not kept: its file is too large, or no sound.
+pub const TOO_LARGE: &str = "too large";
+pub const NOT_A_SOUND: &str = "not a sound";
 pub const MAX_PROGRAM_NAME: usize = 80;
 
 impl Prefs {
@@ -642,8 +648,8 @@ impl Store {
         }
         let data = read_up_to(from, crate::sounds::MAX_BYTES as u64)
             .map_err(|e| e.to_string())?
-            .ok_or("too large")?;
-        crate::sounds::decode(&data)?;
+            .ok_or(TOO_LARGE)?;
+        crate::sounds::decode(&data).map_err(|_| NOT_A_SOUND.to_string())?;
         let id = schatter_core::new_id().map_err(|e| e.to_string())?;
         let dir = self.dir.join("sounds");
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -918,6 +924,29 @@ mod tests {
             .mode()
             & 0o777;
         assert_eq!(mode, 0o600);
+    }
+
+    #[test]
+    fn an_own_sound_is_refused_for_what_is_wrong_with_it() {
+        let dir = scratch("own-sounds");
+        let store = Store::at(&dir).unwrap();
+        // A file that is no sound is said to be none, not to be too large.
+        let text = dir.join("words.txt");
+        std::fs::write(&text, b"these are words, not a sound").unwrap();
+        assert_eq!(
+            store.add_own_sound(&text, "words", "#b4553d").unwrap_err(),
+            NOT_A_SOUND
+        );
+        // One over the limit is said to be too large.
+        let big = dir.join("big.wav");
+        std::fs::write(&big, vec![0u8; crate::sounds::MAX_BYTES + 1]).unwrap();
+        assert_eq!(
+            store.add_own_sound(&big, "big", "#b4553d").unwrap_err(),
+            TOO_LARGE
+        );
+        // Neither is kept.
+        assert!(store.own_sounds().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

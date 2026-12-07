@@ -1355,6 +1355,32 @@ impl Client {
                 th,
             )
         };
+        // What may make the window blink, in the order the web client has.
+        use crate::attention::Trigger;
+        type Flip = fn(&mut crate::store::Prefs);
+        let flips: [(&'static str, Trigger, Flip); 5] = [
+            ("set-blink-join", Trigger::Join, |p| {
+                p.attention.join = !p.attention.join
+            }),
+            ("set-blink-dm", Trigger::Dm, |p| {
+                p.attention.dm = !p.attention.dm
+            }),
+            ("set-blink-poke", Trigger::Poke, |p| {
+                p.attention.poke = !p.attention.poke
+            }),
+            ("set-blink-stream", Trigger::Stream, |p| {
+                p.attention.stream = !p.attention.stream
+            }),
+            ("set-blink-leave", Trigger::Leave, |p| {
+                p.attention.leave = !p.attention.leave
+            }),
+        ];
+        let blink: Vec<El> = flips
+            .into_iter()
+            .map(|(id, trigger, flip)| {
+                toggle(id, t(trigger.words()), p.attention.get(trigger), flip)
+            })
+            .collect();
         // Sections as the web client has them, a heading over each; the
         // tray, which only this program has, after them.
         col()
@@ -1371,6 +1397,13 @@ impl Client {
                     ))
                     .child(preview)
                     .child(parts::hint(t("settings.messages.countHint"), th)),
+            )
+            .child(
+                col()
+                    .gap(S3)
+                    .child(heading("settings.messages.blink"))
+                    .children(blink)
+                    .child(parts::hint(t("native.settings.blinkHint"), th)),
             )
             .child(
                 col()

@@ -42,6 +42,7 @@ use schatter_core::wire::{
 };
 use tokio::sync::mpsc;
 
+use crate::attention::{self, BLINK, Trigger};
 use crate::fetch::{self, Progress, Wanted};
 use crate::net::{Cmd, ConnStatus, Key, Update, VoiceStatus};
 use crate::stage::Stage;
@@ -724,6 +725,14 @@ pub struct Client {
     keep_in_tray: Arc<std::sync::atomic::AtomicBool>,
     /// The mentions the window's title counts.
     title_count: u32,
+    /// What the window's title says now.
+    title_shown: String,
+    /// Since when the window asks to be looked at, while it does.
+    attention_since: Option<Instant>,
+    /// The table this client sits at while its game waits for players.
+    waiting: Option<crate::net::Waiting>,
+    /// Which sound of the soundboard plays now (`SoundFrom::key`).
+    board_playing: Option<String>,
     /// Whether the soundboard is open, and in edit mode.
     board_open: bool,
     board_edit: bool,
@@ -891,8 +900,12 @@ impl Client {
             notice: None,
             focused: false,
             window_active: true,
+            waiting: None,
+            board_playing: None,
             board_open: false,
             title_count: 0,
+            title_shown: String::new(),
+            attention_since: None,
             screen_sound: Default::default(),
             offer_traced: None,
             play: None,
@@ -1293,6 +1306,23 @@ impl Client {
                 }
             }
             Update::Notice(text) => self.say_notice(text),
+            Update::Waiting(waiting) => {
+                if self.waiting == waiting {
+                    return false;
+                }
+                self.trace(|| match &waiting {
+                    Some(w) => format!("waiting {} {} of {}", w.game, w.here, w.seats),
+                    None => "waiting none".to_owned(),
+                });
+                self.waiting = waiting;
+                self.rebuild();
+            }
+            Update::SoundPlaying(key) => {
+                self.board_playing = key;
+                if !self.board_open {
+                    return false;
+                }
+            }
             Update::Poking { server, id, to } => {
                 if let Some(s) = self.server_mut(&server) {
                     if s.pokes_sent.len() >= MAX_POKES_SENT {
@@ -1520,6 +1550,8 @@ impl Client {
             }
         }
         let mut notify: Option<(String, String, String)> = None;
+        // A direct message from someone else came: whether it is muted.
+        let mut dm_came: Option<bool> = None;
         // A poke that came (who, their line), and what to say of one sent.
         let mut poked: Option<(String, String)> = None;
         let mut said: Option<String> = None;
@@ -1566,6 +1598,9 @@ impl Client {
                 }
                 if m.author != me && !s.blocked.contains(&m.author) {
                     let level = s.level(&m.channel);
+                    if dm {
+                        dm_came = Some(level == "none");
+                    }
                     let wanted = match level.as_str() {
                         "all" => true,
                         "mentions" => ping || dm,
@@ -1695,6 +1730,9 @@ impl Client {
                     _ => false,
                 };
                 let Some(state) = &s.state else { return };
+                if e.author != me && dm {
+                    dm_came = Some(s.level(&e.channel) == "none");
+                }
                 if e.author != me && wanted {
                     let author = shown_name(state, &e.author);
                     let place = match state.channel(&e.channel) {
@@ -1892,6 +1930,9 @@ impl Client {
             }
             _ => {}
         }
+        if let Some(muted) = dm_came {
+            self.attend(Trigger::Dm, muted);
+        }
         if let Some(text) = said {
             self.say_notice(text);
         }
@@ -1906,6 +1947,7 @@ impl Client {
             {
                 self.poke_rang = Some(now);
                 self.cue(Cue::Poke);
+                self.attend(Trigger::Poke, false);
                 if self.prefs.notifications && !self.window_active {
                     let server = self.server(&key).map(|s| s.name()).unwrap_or_default();
                     let tag = self.next_note;
@@ -1984,6 +2026,14 @@ impl Client {
         if self.voice.server.as_deref() != Some(key) {
             return;
         }
+        // Silenced while a sound plays: nobody hears it, so it ends.
+        if let Frame::VoiceState { state: v } = frame
+            && v.user == self.me
+            && (v.gagged || v.listen_only)
+            && self.board_playing.is_some()
+        {
+            self.send(Cmd::StopSound);
+        }
         if let Frame::VoiceState { state: v } = frame
             && v.user != self.me
         {
@@ -1993,18 +2043,35 @@ impl Client {
                 // Came, or changed what they do: a share that starts.
                 if v.screen && self.heard.insert(screen.clone()) {
                     self.cue(Cue::Stream);
+                    self.attend(Trigger::Stream, false);
                 }
                 if self.heard.insert(v.user.clone()) {
                     self.cue(Cue::Join);
+                    self.attend(Trigger::Join, false);
                 }
             } else if self.heard.remove(&v.user) {
                 self.cue(Cue::Leave);
+                self.attend(Trigger::Leave, false);
             }
             if !v.screen {
                 self.heard.remove(&screen);
             }
         }
         self.drop_gone_watches();
+    }
+
+    /// The window asks to be looked at, if this event is one chosen for it
+    /// and the window is not in front: its title blinks (`poll`) until the
+    /// window is in front again (`attention.ts`).
+    fn attend(&mut self, trigger: Trigger, muted: bool) {
+        if self.attention_since.is_none()
+            && self
+                .prefs
+                .attention
+                .should_blink(trigger, self.window_active, muted)
+        {
+            self.attention_since = Some(Instant::now());
+        }
     }
 
     fn cue(&self, cue: Cue) {
@@ -2014,6 +2081,10 @@ impl Client {
                 Cue::Leave => crate::net::Tone::Leave,
                 Cue::Stream => crate::net::Tone::Stream,
                 Cue::Poke => crate::net::Tone::Poke,
+                Cue::Mute => crate::net::Tone::Mute,
+                Cue::Unmute => crate::net::Tone::Unmute,
+                Cue::Deafen => crate::net::Tone::Deafen,
+                Cue::Undeafen => crate::net::Tone::Undeafen,
             };
             self.send(Cmd::Cue {
                 tone,
@@ -2378,6 +2449,10 @@ impl Client {
         if self.deafened && self.muted {
             self.deafened = false;
             self.send(Cmd::SetDeafened(false));
+            // Its own tone says that one hears and is heard again.
+            self.cue(Cue::Undeafen);
+        } else {
+            self.cue(if self.muted { Cue::Unmute } else { Cue::Mute });
         }
         self.muted = !self.muted;
         self.send(Cmd::SetMuted(self.muted));
@@ -2385,6 +2460,11 @@ impl Client {
 
     fn toggle_deafen(&mut self) {
         self.deafened = !self.deafened;
+        self.cue(if self.deafened {
+            Cue::Deafen
+        } else {
+            Cue::Undeafen
+        });
         self.send(Cmd::SetDeafened(self.deafened));
     }
 
@@ -2472,6 +2552,10 @@ pub enum Cue {
     Leave,
     Stream,
     Poke,
+    Mute,
+    Unmute,
+    Deafen,
+    Undeafen,
 }
 
 /// Whether a message mentions `me`.
@@ -2694,15 +2778,31 @@ impl Client {
             self.fill_screen(None, false, tx);
             changed = true;
         }
-        // The title says how many mentions wait, as the web client's tab.
+        // The title says how many mentions wait, as the web client's tab,
+        // and blinks while the window asks to be looked at.
         let waiting = total(self.servers.iter().map(Server::mentions));
-        if waiting != self.title_count {
-            self.title_count = waiting;
-            tx.set_title(if waiting > 0 {
-                format!("({waiting}) Schatter")
-            } else {
-                "Schatter".to_owned()
-            });
+        self.title_count = waiting;
+        let blinking = match self.attention_since {
+            Some(since) if !self.window_active => {
+                let since = since.elapsed();
+                tx.wake_after(
+                    BLINK
+                        - Duration::from_millis(
+                            since.as_millis() as u64 % BLINK.as_millis() as u64,
+                        ),
+                );
+                Some(attention::alert_half(since))
+            }
+            _ => None,
+        };
+        let title = attention::title(
+            waiting as usize,
+            blinking == Some(true),
+            &t("core.attention.title"),
+        );
+        if title != self.title_shown {
+            tx.set_title(title.clone());
+            self.title_shown = title;
         }
         // The tray shows how one is in voice, and that mentions wait.
         let voice = if self.voice.channel.is_none() {
@@ -2778,6 +2878,7 @@ impl Client {
     pub fn fronted(&mut self, active: bool, _tx: &mut Tx) {
         self.window_active = active;
         if active {
+            self.attention_since = None;
             self.mark_read();
         } else {
             // A key held for talking is not seen going up from elsewhere.
@@ -3343,6 +3444,71 @@ mod tests {
                 .iter()
                 .any(|s| s.abs() > 0.1)
         );
+    }
+
+    #[test]
+    fn every_tone_is_the_webs_in_pitch_and_length() {
+        use crate::net::Tone;
+        // (tone, seconds, whether the pitch rises)
+        let tones = [
+            (Tone::Join, 0.16, Some(true)),
+            (Tone::Leave, 0.16, Some(false)),
+            (Tone::Stream, 0.26, Some(true)),
+            (Tone::Poke, 0.12 + 0.06, Some(true)),
+            (Tone::Mute, 0.11, Some(false)),
+            (Tone::Unmute, 0.11, Some(true)),
+            (Tone::Deafen, 0.16, Some(false)),
+            (Tone::Undeafen, 0.16, Some(true)),
+        ];
+        let crossings = |s: &[f32]| s.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count();
+        for (tone, secs, rises) in tones {
+            let samples = tone.samples(1.0);
+            let want = (48_000.0 * secs) as usize;
+            // The poke knocks twice: the second begins 0.18 s after the first.
+            let want = if tone == Tone::Poke {
+                48_000 * 18 / 100 + 5_760
+            } else {
+                want
+            };
+            assert_eq!(samples.len(), want, "{tone:?}");
+            assert!(
+                samples.iter().all(|s| s.is_finite() && s.abs() <= 0.5),
+                "{tone:?}"
+            );
+            // It is heard, and it dies away.
+            assert!(samples.iter().any(|s| s.abs() > 0.3), "{tone:?}");
+            assert!(samples.last().unwrap().abs() < 0.01, "{tone:?}");
+            // And it glides the way its name says.
+            let part = &samples[..if tone == Tone::Poke {
+                5_760
+            } else {
+                samples.len()
+            }];
+            let (a, b) = part.split_at(part.len() / 2);
+            let (first, second) = (crossings(a), crossings(b));
+            match rises {
+                Some(true) => assert!(second > first, "{tone:?} rises: {first} then {second}"),
+                Some(false) => assert!(second < first, "{tone:?} falls: {first} then {second}"),
+                None => {}
+            }
+            // No volume, no sound; a volume that is not one is none.
+            for volume in [0.0, f32::NAN, f32::INFINITY, -1.0] {
+                assert!(
+                    tone.samples(volume).iter().all(|s| *s == 0.0),
+                    "{tone:?} {volume}"
+                );
+            }
+        }
+        // Quieter at a lower volume, and never louder than at full.
+        let loud = Tone::Join
+            .samples(1.0)
+            .iter()
+            .fold(0f32, |m, s| m.max(s.abs()));
+        let soft = Tone::Join
+            .samples(0.3)
+            .iter()
+            .fold(0f32, |m, s| m.max(s.abs()));
+        assert!(soft < loud * 0.5);
     }
 
     #[test]
