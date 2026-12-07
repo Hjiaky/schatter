@@ -14,8 +14,19 @@
 /// after it and names it as `StartupWMClass`.
 pub const APP_ID: &str = "schatter-native";
 
-#[cfg(target_os = "linux")]
 const MARK: &[u8] = include_bytes!("../../desktop/icons/app.png");
+
+/// The mark as a picture of `side` pixels a side, for the window to show
+/// (the web client's `/favicon.svg` above its first question).
+pub fn mark(side: u32) -> Option<rune::Pixels> {
+    let mark = image::load_from_memory_with_format(MARK, image::ImageFormat::Png)
+        .ok()?
+        .into_rgba8();
+    let small = image::imageops::resize(&mark, side, side, image::imageops::FilterType::Lanczos3);
+    let pixels = rune::Pixels::new();
+    pixels.set(side, side, small.into_raw());
+    Some(pixels)
+}
 
 /// Writes the desktop entry and the icon it names under
 /// `$XDG_DATA_HOME` (`~/.local/share`), unless they are there as they

@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # The web client and this program side by side, in pictures (compare.mjs),
-# on a virtual display with a window manager, as e2e.sh has it.
+# on a virtual display with a window manager, as e2e.sh has it: three
+# servers on localhost, a headless Chromium and this program, for some
+# minutes and never more than fifteen.
 #
 #   apt install xvfb openbox xdotool imagemagick x11-utils mesa-vulkan-drivers
-#   pnpm --dir ../client build && (cd .. && cargo build) && cargo build
+#   pnpm --dir ../client build && (cd .. && cargo build) && cargo build --locked
 #   ./compare.sh [dir] [dark|light]
 set -euo pipefail
 cd "$(dirname "$0")"
