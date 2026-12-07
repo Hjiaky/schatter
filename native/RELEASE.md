@@ -82,7 +82,10 @@
   frames, 320 × 180 to 1280 × 720) decodes here to exactly libvpx's
   pictures. In `interop.sh` (5c) a second Chromium,
   whose codec preferences leave H.264 out, watches the program's share
-  beside the first: INTEROP_5C. **Not done**: the
+  beside the first: the program says it goes on in VP8, and both
+  browsers play it (47 pictures each in three seconds, libvpx); the whole
+  run passed, 25 of 25, with the browser's own VP8 screen (4c, 4d) shown
+  in the colours a browser here shows it in. **Not done**: the
   packages carry no notices of the libraries in them (this program's
   licence alone): the BSD part of these two crates asks for its notice
   with a binary, as OpenH264's licence does (`docs/ARCHITECTURE.md` →
