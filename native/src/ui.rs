@@ -656,6 +656,9 @@ pub struct Client {
 
     rows: std::rc::Rc<Vec<chat::Row>>,
     rows_for: Option<(Key, String)>,
+    /// A picture came that the rows do not show yet: they are made anew
+    /// once the updates at hand are taken in.
+    rows_stale: bool,
     composer: TextEdit,
     /// What a field that is gone is given to write to (`Client::edit`).
     spare: TextEdit,
@@ -855,6 +858,7 @@ impl Client {
             active,
             rows: std::rc::Rc::new(Vec::new()),
             rows_for: None,
+            rows_stale: false,
             composer: TextEdit::new(""),
             spare: TextEdit::new(""),
             replying: None,
@@ -953,6 +957,10 @@ impl Client {
                         let mut changed = false;
                         for update in batch {
                             changed |= this.took(update, tx);
+                        }
+                        // Pictures that came are shown: once for all of them.
+                        if this.rows_stale {
+                            this.rebuild();
                         }
                         drop(done);
                         changed
@@ -1268,10 +1276,14 @@ impl Client {
             }
             Update::Levels(levels) => {
                 let levels: HashMap<String, f32> = levels.into_iter().collect();
-                if levels == self.levels {
+                // Five times a second in a call, and never twice the same.
+                // Only who speaks is drawn, not how loud: the window is
+                // built again when someone starts or stops.
+                let same = speakers(&levels) == speakers(&self.levels);
+                self.levels = levels;
+                if same {
                     return false;
                 }
-                self.levels = levels;
             }
             Update::ScreenSound { user, on } => {
                 self.trace(|| format!("screen-sound {} {on}", cut_id(&user)));
@@ -1313,6 +1325,8 @@ impl Client {
             }
             Update::Picture { wanted, picture } => {
                 self.pictures.get_mut().arrived(&wanted, picture);
+                // The rows hold the pictures they were made with.
+                self.rows_stale = !self.rows.is_empty();
             }
             Update::PictureLater(wanted) => {
                 // Not fetched now (that server's share of the queue was
@@ -1972,7 +1986,13 @@ impl Client {
                 ))
                 && touches(&frame, selected.as_deref())
             {
-                self.rebuild();
+                // A message at the end of the channel is the one thing
+                // that happens all the time in a busy one.
+                if matches!(frame, Frame::Message { .. }) && !changed.members {
+                    self.rebuild_appended();
+                } else {
+                    self.rebuild();
+                }
             }
         }
         if changed.voice {
@@ -2500,7 +2520,12 @@ pub fn pings(m: &Message, me: &str) -> bool {
     else {
         return false;
     };
-    meta.get("all").and_then(|v| v.as_bool()) == Some(true)
+    pings_in(false, &meta, me)
+}
+
+/// [`pings`], of a message whose `meta` was read already.
+pub fn pings_in(ping: bool, meta: &serde_json::Value, me: &str) -> bool {
+    ping || meta.get("all").and_then(|v| v.as_bool()) == Some(true)
         || meta.get("here").and_then(|v| v.as_bool()) == Some(true)
         || meta
             .get("at")
@@ -2578,6 +2603,21 @@ impl Counts {
 fn wake_in(clock: f64, due: f64, since_tick: Duration) -> Option<Duration> {
     // A thousandth of slack for the sum of two floats.
     (clock + 0.001 >= due).then(|| Duration::from_secs(1).saturating_sub(since_tick))
+}
+
+/// Above this a voice is drawn as speaking (the voice panel and the
+/// members list). One's own is 1 or 0.
+pub(crate) const SPEAKS: f32 = 0.02;
+
+/// Who speaks, by the levels a call reports: all of them that is drawn.
+fn speakers(levels: &HashMap<String, f32>) -> Vec<&str> {
+    let mut who: Vec<&str> = levels
+        .iter()
+        .filter(|(_, level)| **level > SPEAKS)
+        .map(|(user, _)| user.as_str())
+        .collect();
+    who.sort_unstable();
+    who
 }
 
 /// Whether a frame is about the channel on screen.
@@ -3378,6 +3418,24 @@ mod tests {
         assert_eq!(total([2, 3].into_iter()), 5);
         assert_eq!(total([u32::MAX, 1].into_iter()), u32::MAX);
         assert_eq!(total(std::iter::empty()), 0);
+    }
+
+    #[test]
+    fn a_voice_that_only_changes_its_loudness_draws_nothing() {
+        let levels = |pairs: &[(&str, f32)]| -> HashMap<String, f32> {
+            pairs.iter().map(|(u, l)| ((*u).to_owned(), *l)).collect()
+        };
+        let quiet = levels(&[("ada", 0.0), ("ben", 0.01), ("me", 0.0)]);
+        let talking = levels(&[("ada", 0.31), ("ben", 0.004), ("me", 0.0)]);
+        let louder = levels(&[("ada", 0.74), ("ben", 0.019), ("me", 0.0)]);
+        let both = levels(&[("ada", 0.74), ("ben", 0.021), ("me", 1.0)]);
+        // Louder and softer is the same picture; someone starting is not.
+        assert_eq!(speakers(&talking), speakers(&louder));
+        assert_ne!(speakers(&quiet), speakers(&talking));
+        assert_ne!(speakers(&louder), speakers(&both));
+        assert_eq!(speakers(&both), ["ada", "ben", "me"]);
+        // What is no number speaks for nobody.
+        assert!(speakers(&levels(&[("ada", f32::NAN)])).is_empty());
     }
 
     #[test]

@@ -118,6 +118,7 @@ const commands = {
     return String(await rows(web.page));
   },
   async 'web-voice'(channel) {
+    await web.page.bringToFront();
     await joinVoice(web.page, channel);
     return '';
   },
@@ -183,6 +184,10 @@ for await (const line of createInterface({ input: process.stdin })) {
     // With what the pages show, to tell why.
     const shows = async (page) =>
       page ? ` [${await page.evaluate(() => document.body.innerText.slice(0, 120).replace(/\s+/g, ' ')).catch(() => 'no page')}]` : '';
+    // And a picture of the page, where MEASURE_SHOTS names a directory for one.
+    if (process.env.MEASURE_SHOTS && web?.page) {
+      await web.page.screenshot({ path: join(process.env.MEASURE_SHOTS, `failed-${name}.png`) }).catch(() => {});
+    }
     console.log(`failed ${String(e.message).split('\n')[0]}${await shows(web?.page)}${await shows(sharer?.page)}`);
   }
 }

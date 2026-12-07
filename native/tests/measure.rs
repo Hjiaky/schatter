@@ -334,12 +334,13 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// A picture that does not compress to nothing.
-fn picture(n: u32, width: u32, height: u32) -> Vec<u8> {
+/// A picture that does not compress to nothing: a gradient with noise in
+/// it, `grain` levels of it.
+fn picture(n: u32, width: u32, height: u32, grain: u32) -> Vec<u8> {
     let mut x = n.wrapping_mul(2_654_435_761);
     let image = image::RgbaImage::from_fn(width, height, |col, row| {
         x = x.wrapping_mul(1_103_515_245).wrapping_add(12_345);
-        let noise = (x >> 16) & 31;
+        let noise = (x >> 16) % grain;
         image::Rgba([
             ((col * 255 / width + noise) & 255) as u8,
             ((row * 255 / height + noise + n * 40) & 255) as u8,
@@ -484,8 +485,9 @@ async fn fill(
     let posters = joined.len().clamp(1, 8);
     for n in 0..pictures {
         let (_, session) = &mut joined[n % posters];
-        let data = picture(n as u32, 1280, 720);
-        let small = picture(n as u32, 400, 225);
+        let data = picture(n as u32, 1280, 720, 32);
+        // A thumbnail is 64 kB at most.
+        let small = picture(n as u32, 240, 135, 2);
         let h = upload(session, &url, &long_id, &data).await;
         let t = upload(session, &url, &long_id, &small).await;
         let meta = serde_json::json!({ "files": [{
@@ -493,10 +495,22 @@ async fn fill(
             "m": "image/png", "w": 1280, "ht": 720, "t": t,
         }] })
         .to_string();
-        session
+        let id = session
             .say(&long_id, &format!("picture {n}"), Some(&meta))
             .await
             .unwrap();
+        // Until it is there: a picture the server refused would be missed
+        // by everything measured after.
+        loop {
+            match tokio::time::timeout(Duration::from_secs(20), session.next()).await {
+                Ok(Some(Event::Frame(Frame::Message { m }))) if m.id == id => break,
+                Ok(Some(Event::Frame(Frame::Error { message, .. }))) => {
+                    panic!("a picture was refused: {message}")
+                }
+                Ok(Some(_)) => {}
+                _ => panic!("a picture did not arrive"),
+            }
+        }
     }
     let people: Vec<Member> = joined
         .into_iter()
@@ -627,6 +641,60 @@ fn cpu_secs(root: u32) -> f64 {
         })
         .sum::<f64>()
         / 100.0
+}
+
+/// Seconds of processor each thread of a process has used, by its name:
+/// threads of one name (a decoder's, the drawing library's) together.
+fn threads(pid: u32) -> std::collections::BTreeMap<String, f64> {
+    let mut out = std::collections::BTreeMap::new();
+    for entry in std::fs::read_dir(format!("/proc/{pid}/task"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else {
+            continue;
+        };
+        let (Some(open), Some(close)) = (stat.find('('), stat.rfind(')')) else {
+            continue;
+        };
+        let name = stat[open + 1..close]
+            .trim_end_matches(|c: char| c.is_ascii_digit() || c == '-' || c == ':')
+            .to_owned();
+        let rest: Vec<&str> = stat[close + 2..].split(' ').collect();
+        let ticks = |at: usize| {
+            rest.get(at)
+                .and_then(|v| v.parse::<f64>().ok())
+                .unwrap_or(0.0)
+        };
+        *out.entry(name).or_insert(0.0) += (ticks(11) + ticks(12)) / 100.0;
+    }
+    out
+}
+
+/// Which threads used the processor between two looks, the busiest first,
+/// in per cent of one core: where a state's cost goes.
+fn busiest(
+    before: &std::collections::BTreeMap<String, f64>,
+    after: &std::collections::BTreeMap<String, f64>,
+    secs: f64,
+) -> String {
+    let mut used: Vec<(f64, &String)> = after
+        .iter()
+        .map(|(name, t)| {
+            (
+                (t - before.get(name).copied().unwrap_or(0.0)) / secs * 100.0,
+                name,
+            )
+        })
+        .filter(|(p, _)| *p >= 0.5)
+        .collect();
+    used.sort_by(|a, b| b.0.total_cmp(&a.0));
+    used.iter()
+        .take(6)
+        .map(|(p, name)| format!("{name} {p:.0} %"))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn xdotool(args: &[&str]) {
@@ -916,12 +984,19 @@ impl Numbers {
     }
 }
 
-/// The processor a client uses over `secs`, in per cent of one core.
+/// The processor a client uses over `secs`, in per cent of one core. Which
+/// of the main process's threads used it is printed beside.
 async fn processor(root: u32, secs: u64) -> f64 {
     let before = cpu_secs(root);
+    let by_thread = threads(root);
     let began = Instant::now();
     tokio::time::sleep(Duration::from_secs(secs)).await;
-    (cpu_secs(root) - before) / began.elapsed().as_secs_f64() * 100.0
+    let took = began.elapsed().as_secs_f64();
+    let split = busiest(&by_thread, &threads(root), took);
+    if !split.is_empty() {
+        println!("      ({split})");
+    }
+    (cpu_secs(root) - before) / took * 100.0
 }
 
 const PLACE: [&str; 2] = ["800", "450"];
