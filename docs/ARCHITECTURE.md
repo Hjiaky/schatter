@@ -1568,18 +1568,30 @@ versions the server does not (`native/README.md`). It runs on Linux
 - **Pictures and files** (`fetch.rs`, over the core's HTTP). At most four
   requests for pictures run and 256 wait, of which one server has at most
   two running and 64 waiting, so a slow server holds up only its own;
-  what finds its queue full is not fetched now and is asked for again
-  when it is drawn next. A file named in a message is checked against the
+  the window asks for no more of a server's than its queue takes, and the
+  rest when they are drawn next. A server's turn is for talking to it:
+  the picture is decoded in the turn of all. A server that answers "too
+  many" (a member's budget for downloads, `server/src/budget.rs`) is
+  asked again a second later, eight times at most, its other requests
+  waiting with it. A file named in a message is checked against the
   SHA-256 its author signed before it is shown or saved. A picture is
   decoded off the window's thread, no larger than 8192 pixels a side and
   256 MB each while decoding (with four at once, about 1.3 GB at worst),
-  and made no larger than it is drawn (a thumbnail 800 pixels a side, a
-  face 160); only PNG, JPEG, GIF and WebP reach a decoder, whatever else
-  the library could read. The window keeps 400 at most, the one drawn
+  and made no larger than it is drawn: a thumbnail to its box of 400 ×
+  300 points at the density the window draws at (its scale times the
+  zoom, 1 to 4; made again when that grows), a face 160 pixels, a card
+  640; only PNG, JPEG, GIF and WebP reach a decoder, whatever else the
+  library could read. The window keeps 400 at most, the one drawn
   longest ago going first, and 256 MB of them: past that, whole pictures
   go first and are fetched again when opened, then the oldest
   thumbnails, which stay blank until the pictures kept take half of that
-  again; avatars are not let go for room. A picture that did not come is
+  again; avatars are not let go for room. The rows are made newest
+  first, and count as drawn in that order: where not all fit, the oldest
+  rows' go. While they are made, room is made only of pictures they did
+  not ask for, and not of faces; where there is none, an older row's
+  picture is not asked for, so that the next rows do not ask again for
+  what went. Rows made again only to stand before rows that are kept (the
+  oldest message, when new ones come) take their pictures as they are. A picture that did not come is
   asked for again after a minute, and the box in the chat and the viewer
   say it could not be read rather than that it is loading. The pictures
   of an ephemeral message are decoded from the bytes that came, in the
@@ -2845,11 +2857,15 @@ numbers:
     the yellow border has no setting yet (it is asked away). On Windows
     before 10 2004 the screen's sound is all that is played, the call's
     voices included, and the window does not say so. A screen the server takes away is known by a rule that was tested
-    alone, not through a call. With more than 400 pictures in a log the
-    oldest are fetched again in a circle; with more than 256 MB of
-    thumbnails the oldest stay blank until half of that is free again.
-    `verify_memory.sh`, which measures this, has not run since the cache
-    was last changed. The lockfile holds no crate with an advisory that
+    alone, not through a call. With more than 400 pictures in a log, or
+    more than 256 MB of thumbnails (some 180 of the largest at a scale of
+    2), the oldest rows' stay blank until the log changes or half of that
+    is free again. On X11 a scale the desktop changes while the program
+    runs is not followed as it should be: Rune's winit takes the window's
+    scale from its monitor only when the window manager says it moved, so
+    the window is made twice as large and drawn at the old scale until it
+    is moved, and then a click misses what is drawn (Rune's to mend; on
+    X11 one scale holds for all monitors, read at the start). The lockfile holds no crate with an advisory that
     the root lock has closed, but keeps `wasmi` 2.0.2 and `spin` 0.9.8,
     which were yanked.
 

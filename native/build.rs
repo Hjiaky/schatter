@@ -78,14 +78,18 @@ fn build_id(here: &Path) {
 }
 
 /// On Windows, the program's resources: its icon as number 1, where the
-/// window and Explorer take it from (`src/icon.rs`), and what the file's
-/// properties and the task manager say of it (its name and version).
+/// window and Explorer take it from (`src/icon.rs`), what the file's
+/// properties and the task manager say of it (its name and version), and
+/// its manifest (`packaging/windows/schatter.manifest`: it draws at each
+/// monitor's scale, per-monitor DPI aware from the start).
 /// `packaging/windows/schatter.ico` is `desktop/icons/app.png` in the
 /// sizes Windows asks for:
 ///   convert ../desktop/icons/app.png -define icon:auto-resize=256,128,64,48,32,24,16 packaging/windows/schatter.ico
 fn resources(here: &Path, out_dir: &Path) {
     let ico = here.join("packaging/windows/schatter.ico");
+    let manifest = here.join("packaging/windows/schatter.manifest");
     println!("cargo:rerun-if-changed={}", ico.display());
+    println!("cargo:rerun-if-changed={}", manifest.display());
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
@@ -105,8 +109,12 @@ fn resources(here: &Path, out_dir: &Path) {
     };
     // In a resource script a backslash in a string is doubled.
     let ico = ico.to_string_lossy().replace('\\', "\\\\");
+    let manifest = manifest.to_string_lossy().replace('\\', "\\\\");
+    // The manifest is resource 1 of type 24 (RT_MANIFEST), which Windows
+    // reads as the program starts.
     let rc = format!(
         r#"1 ICON "{ico}"
+1 24 "{manifest}"
 1 VERSIONINFO
 FILEVERSION {numbers}
 PRODUCTVERSION {numbers}

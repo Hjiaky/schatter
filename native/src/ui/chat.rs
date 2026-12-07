@@ -997,11 +997,17 @@ impl Client {
             assert_eq!(rows.len(), all.len(), "as many rows kept as made");
             for (kept, made) in rows.iter().zip(&all) {
                 let differs = match (kept, made) {
-                    // One on its way says the time it is drawn at; and a
+                    // One on its way says the time it is drawn at; a
                     // reply keeps what it quotes when that went from the
-                    // log, where a row made anew has to ask for it.
+                    // log, where a row made anew has to ask for it; and a
+                    // picture that did not come is asked for again a
+                    // minute later, by a row made anew.
                     (Row::Msg(k), Row::Msg(m)) => {
-                        k.sig != m.sig && !(k.pending || k.failed.is_some() || k.quote.is_some())
+                        k.sig != m.sig
+                            && !(k.pending
+                                || k.failed.is_some()
+                                || k.quote.is_some()
+                                || k.files.iter().any(|f| f.failed))
                     }
                     // A day's name changes at midnight.
                     (Row::Day(_), Row::Day(_)) => false,
@@ -1356,7 +1362,11 @@ impl Client {
         // screen when the channel is opened, have theirs.
         // A face is looked up once for each author, not for each row.
         let mut faces: HashMap<String, Option<Pixels>> = HashMap::new();
-        for row in built.iter_mut().rev() {
+        let newest_first = self.newest_first();
+        for (n, row) in built.iter_mut().enumerate().rev() {
+            if kept.is_some() && stay_at.is_some_and(|at| n < at) {
+                newest_first.as_they_are();
+            }
             // The rows are this function's alone so far: changed where
             // they are, not copied.
             if let Row::Msg(m) = row

@@ -208,6 +208,29 @@
   which has no such encoder, and the rest tested on Linux against a
   stand-in. `docs/ARCHITECTURE.md` → Known gaps says what to try on a
   machine with each of the three cards.
+- **A channel of pictures comes in at once, and is held to what it
+  shows.** A thumbnail is made the size of its box (400 × 300 points) at
+  the window's density and zoom, not 800 pixels a side whatever the
+  screen: at a scale of 1 a thumbnail of 960 pixels is kept in 360 kB,
+  not 2.6 MB, and made again, sharp, when the window comes to draw at a
+  greater density. Decoding a picture no longer holds its server's turn,
+  and is optimised in debug builds too (from 260 to 22 ms for such a
+  thumbnail). A server that says "too many" (its budget for downloads, 240
+  at once and then twenty a second) is asked again a second later, where
+  the picture was shown as not read for a minute. No more are asked for
+  than a server's queue takes (one run asked 36,049 times for what did not
+  fit). Where not all of a log's pictures fit, those of the newest rows
+  stay and the oldest go, where it was the other way round. Past 400, the
+  oldest rows' pictures stay blank, where they were fetched again in a
+  circle with every message. `verify_memory.sh`, 320 thumbnails of 960
+  pixels: all fetched in 4 seconds, where 117 to 131 came in 20; none again
+  while messages come in (was 170); the program's own memory 8 → 211 MB at
+  most (was 8 → 360 MB, the 256 MB the pictures may take full); 480
+  thumbnails, 400 fetched once and none again (was 204 again in 30
+  seconds, 1899 against a server with its limits).
+- **Declared per-monitor DPI aware on Windows** (PerMonitorV2, else
+  PerMonitor) in the program's manifest, where winit's call when its event
+  loop is made said so only from then on.
 
 # 0.1.0
 
@@ -654,6 +677,12 @@ And where they differ otherwise:
   rewritten from GPUI to it after 0.1.0; `e2e.sh` and `interop.sh` pass on
   it, on a virtual X display with Vulkan on the CPU, and nothing else was
   tried (see "Not tried" and the lines below).
+- **A scale changed while the program runs, on X11** (the desktop's
+  `Xft/DPI` through its settings daemon) is not followed as it should
+  be: Rune's winit makes the window twice as large and keeps drawing at
+  the old scale until the window is moved; then it draws at the new one,
+  but a click misses what is drawn. Started again, it is right. On X11 one
+  scale holds for all monitors; Wayland and Windows give each its own.
 - **A person who shares a screen from a debug build** sends about half the
   pictures and makes the other side's encoder work harder. Use `--release`.
 - **Real Main or High profile H.264 with CABAC** (a hardware encoder) was
@@ -685,8 +714,30 @@ On Linux, with the real system services and no person:
 - `screens.sh`: Xorg on its dummy driver, with real RandR.
   - Cut into two monitors, sharing offers both and captures each at its
     size and place.
-  - At twice the scale the program's form is drawn twice as large (its
-    button covers 4.02 times the pixels).
+  - The scale set as a desktop sets it (`Xft.dpi` with `xrdb`; Rune's
+    winit reads `WINIT_X11_SCALE_FACTOR`, then XSETTINGS, then `Xft.dpi`,
+    then RandR's sizes). At 1.5 and 2 the program's button covers 2.26 and
+    4.02 times the pixels and is 1.50 and 2.00 times as tall; its label is
+    drawn at that density, not enlarged (the half-covered pixels at the
+    letters' edges are 67 and 65 % of their share at 1); a click just
+    beside the button does nothing and one just inside its far corner
+    presses it, at 1, 1.5 and 2; the zoom (Ctrl+= twice, 1.2) multiplies
+    with the scale (1.44 times the pixels); the window is captured at its
+    device size (2800 × 1720 at 2), the button in it as on the screen.
+  - Not tried there: a window moved between monitors of other scales
+    (the dummy driver has one output) and a scale changed while it runs
+    (see "Known to be wrong").
+- By hand, the window in a headless Sway (`wayland.sh`'s) at `output …
+  scale 2` and `1.5`: 4.02 and 2.22 times the pixels, 2.00 and 1.48 times
+  as tall, the letters' edges 64 and 69 % of their share at 1 (drawn at
+  the fractional scale, not enlarged by the compositor).
+- `verify_memory.sh`: 320 and 480 thumbnails of 960 pixels in a channel,
+  the program's fetches counted and its memory read, 20 quiet seconds and
+  30 with a message a second. 320: each fetched once (in 4 seconds), none
+  again, its own memory (`RssAnon`) 8 → 211 MB, all of it 98 → 375 MB (a
+  debug build and lavapipe's LLVM add 150 MB of their code as the window
+  draws). 480: the 400 newest once, none again, 8 → 237 MB; with the
+  server's limits per address the same, 8 → 127 MB.
 - `share-sound.sh`, in a real PipeWire session:
   - another program's tone comes out of the share's sink;
   - with nothing picked that tone is not in it; the player is listed by
@@ -967,7 +1018,11 @@ both measured by the same script.
       first window comes in front, also when it is in the tray, and the
       second ends. A start on another `SCHATTER_NATIVE_DIR` runs beside.
   11. Two monitors and a scale of 150%: the tray's picture is sharp, the
-      toast's mark too. A second user account has its own identity (it is
+      toast's mark too. The window is sharp on both, takes the other's
+      size when it is moved from one at 100% to one at 150% and back, and
+      a click lands where it is drawn on each (the manifest declares
+      PerMonitorV2: Task Manager → Details → "DPI awareness" says "Per
+      monitor (v2)"). A second user account has its own identity (it is
       in `HKCU`).
   12. Uninstall: the program's entry under Settings → Notifications is
       gone, and `HKCU\Software\Classes\AppUserModelId\de.schatter.native`.

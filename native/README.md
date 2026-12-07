@@ -353,7 +353,7 @@ cargo test -p schatter-video --test windows_capture -- --ignored --nocapture
 cargo test -p schatter-video --test windows_encoder -- --ignored --nocapture
 cargo test -p schatter-audio --lib -- --ignored --nocapture process_loopback
 cargo test -p schatter-audio --test loopback -- --ignored --nocapture
-./screens.sh                    # several monitors and twice the scale, on Xorg's dummy driver
+./screens.sh                    # several monitors, and 1.5 and twice the scale (Xft.dpi), on Xorg's dummy driver
 ./verify_memory.sh              # the picture cache's memory, measured in the window
 ./measure.sh                    # what it costs: start, memory, processor, and the web client beside it (17 minutes)
 xvfb-run -a -s "-screen 0 1280x720x24" cargo test -p schatter-video --test share_target
