@@ -312,6 +312,21 @@ fn record_room(seconds: f32) -> Vec<f32> {
         .collect()
 }
 
+/// How much of `pcm` is a tone of `hz`, tenth of a second by tenth (a
+/// whole number of periods of 600 and 1000 Hz each): the middle of those
+/// shares. Over the whole recording at once, a voice that came through a
+/// jitter buffer and a sound card is not one sine (a frame played late
+/// moves its phase) and reads as almost none; two voices played at once
+/// read as their shares (half each or so).
+fn share_of(pcm: &[f32], hz: f32) -> f32 {
+    let mut shares: Vec<f32> = pcm.chunks_exact(4800).map(|c| purity(c, hz)).collect();
+    if shares.is_empty() {
+        return 0.0;
+    }
+    shares.sort_by(f32::total_cmp);
+    shares[shares.len() / 2]
+}
+
 /// How many of these Opus frames decode to a clean tone of `hz`.
 fn clean_frames(frames: &[Arc<[u8]>], hz: f32) -> usize {
     let mut decoder = MonoDecoder::new();
@@ -734,13 +749,25 @@ async fn the_windows_build_in_use() {
         heard_level(l, &lin8).is_some_and(|level| level > 0.05)
     })
     .await;
+    // Mo's microphone hears the room, and so would send Lin's 1000 Hz
+    // back to Lin, whose echo canceller then takes Lin's own tone out of
+    // what Lin sends: Mo is muted while the room is listened to (after the
+    // muting's tone has played).
+    keys(&wine, "ctrl+m");
+    bot.run(Duration::from_millis(1500)).await;
+    // Olivia goes on talking while the room is recorded: recording blocks
+    // its thread, and a bot that is not run sends nothing, so the room
+    // would hold only what was already on its way.
+    let recording = std::thread::spawn(|| record_room(2.0));
+    bot.run(Duration::from_millis(2200)).await;
+    let room = recording.join().expect("the room's sound");
+    keys(&wine, "ctrl+m");
     bot.run(Duration::from_millis(500)).await;
-    let room = record_room(1.0);
-    let olivia_in_room = purity(&room, BOT_TONE);
-    let lin_in_room = purity(&room, 1000.0);
+    let olivia_in_room = share_of(&room, BOT_TONE);
+    let lin_in_room = share_of(&room, 1000.0);
     println!("  in the room: 600 Hz {olivia_in_room:.2}, 1000 Hz {lin_in_room:.2}");
     assert!(
-        olivia_in_room > 0.05 && lin_in_room > 0.05,
+        olivia_in_room > 0.3 && lin_in_room > 0.3,
         "WASAPI did not play the voices into the room"
     );
     // Olivia falls silent and Lin is muted; a tone of 440 Hz in the room
