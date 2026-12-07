@@ -48,8 +48,8 @@
   viewer's connection cannot show H.264, the one codec this program
   encodes, the sharer is told so once per share (`screen_codecs`) rather
   than sending a picture nobody sees; the viewer's tile says "Waiting for
-  the screen" as the web client's does. **Not done**: a card after a rest
-  on someone's name (a press opens it). Tried: unit tests (the
+  the screen" as the web client's does. A rest of the pointer on someone
+  in a voice channel opens their card, as a press does. Tried: unit tests (the
   microphone and sounds while silenced, the volume, the notices' words, the
   codec rule, the palette), and in `e2e.sh` the right click on a person.
   Not tried against a real moderator's mute or a viewer that cannot show
@@ -305,7 +305,20 @@ tried", and that list is what stands between this and 0.1.0.
   each (from the list, a message's author, a mention, a voice channel, a
   screen and a poke) and a menu on a right click, direct
   messages (and who may start one), blocking, a picture of
-  one's own. A server is told that one does something (a key, a click),
+  one's own. As on the web, a card also opens when the pointer rests on
+  someone for 0.4 s in the members list, a voice channel, the list of
+  direct messages, the bell's list or a poke, and goes 0.24 s after the
+  pointer leaves both the person and the card (a press in it keeps it);
+  an arrow points from the card at the person. Someone who is no longer
+  a member has a card too, from an old message or a mention, that says
+  so. **The picture behind one's own card** is chosen, changed and
+  removed in Settings → Profile, cut to a wide band as the web client
+  cuts it (2:1 to 4:1, within what the strictest server takes, at last a
+  JPEG), made ready off the window's thread and decoded within the bounds
+  of any picture a server sends; it is kept here and brought to a server
+  that was away when it says who one is (`set_card`). The profile shows
+  one's own picture kept here where no server in view has it, and a
+  server's settings show its picture. A server is told that one does something (a key, a click),
   twice a minute at most, so that others see for how long one has been
   idle. A poke from the card asks someone for their attention, with
   a line of why; one that arrives knocks twice, stands at the top of the
@@ -520,29 +533,26 @@ Whole parts:
    taskbar's flash and the updater are built and compile-checked for
    Windows, and the installer was tried under Wine; none of it has run on
    Windows.
-3. **A picture behind one's own card** cannot be chosen, changed or
-   removed here (others' cards are drawn with theirs).
-4. **Screens for someone who cannot show H.264.** Only H.264 is sent; the
+3. **Screens for someone who cannot show H.264.** Only H.264 is sent; the
    sharer is told, and there is no second encoder (VP8) to send it again.
 
 Smaller, in the parts that are there:
 
-5. **The cost of watching a screen** is not yet cut down (in work).
-6. **People.** A card opens on a press, not on a rest of the pointer, has
-   no arrow to the person, and cannot be had of someone who left; the
-   gate's threshold reaches −30 dB, not −10; a modifier alone cannot be
-   the key to talk.
-7. **The chat.** A term's explanation opens on hover only.
-8. **A channel's permissions** show no "Server default: …", and moving a
+4. **The cost of watching a screen** is not yet cut down (in work).
+5. **People.** A card goes to the left of its person where there is no
+   room on the right, never below or above; the gate's threshold reaches
+   −30 dB, not −10; a modifier alone cannot be the key to talk.
+6. **The chat.** A term's explanation opens on hover only.
+7. **A channel's permissions** show no "Server default: …", and moving a
    channel is two actions.
-9. **A channel is held 2000 messages at a time**: scrolling back past
+8. **A channel is held 2000 messages at a time**: scrolling back past
    that lets the newest go and pages them in again on the way down,
    where the web client keeps all it loaded. Both reach the first
    message.
-10. **Small things** (a dialog's accessible name, scrolling in the tall
-    ones, the voice error in the dialog, a refused jump, the focus
-    returned to a picture, a dashed chip for an unchecked reaction and
-    some more) are one line each in the inventory.
+9. **Small things** (a dialog's accessible name, scrolling in the tall
+   ones, the voice error in the dialog, a refused jump, the focus
+   returned to a picture, a dashed chip for an unchecked reaction and
+   some more) are one line each in the inventory.
 
 ## Where it differs
 
@@ -552,10 +562,9 @@ Smaller things, where what is there differs:
   stays the server's count; the web client counts the signed reactions
   itself and shows that. Of a message with more than 1000 reactions, those
   past the first 1000 are not named.
-- **A person's card opens** by a press on someone, with the pointer, not
-  when it rests on them, and has no arrow pointing at them. Of someone who
-  is no longer a member it does not open. Opened from their menu, it
-  stands where the menu was opened.
+- **A person's card** opened from their menu stands where the menu was
+  opened. Where it fits on neither side of its person it is kept inside
+  the window over them, where the web puts it below or above.
 - A picture pasted from the clipboard is written to `pasted/` in the
   program's folder to be sent from, and cleared away a day later.
 - **Access lists**: where a channel has no list of its own, the dialog
@@ -586,9 +595,7 @@ And where they differ otherwise:
   as it is).
 - The viewer is zoomed with two fingers only where a trackpad sends a
   pinch as the wheel with Ctrl; the web client also takes a touchscreen.
-- The bell's list and the list of direct messages show no member's card
-  when a row is pointed at, as the web client's do; a click opens the
-  entry or the conversation. Conversations put away in a browser before
+- Conversations put away in a browser before
   the server kept the archive are not taken over (the web client moves
   what that browser kept).
 - Cases: the pictures stand still. No gloss follows the pointer, foil
@@ -596,8 +603,6 @@ And where they differ otherwise:
   the strip does not jump at each tile, and the crate does not squash
   unevenly. The tiles that fly past before the strip slows show only
   their tier's colour. The number of cases to give is set with − and +.
-  One's own card picture is not chosen here (the web client's profile
-  does it).
 - A link's host is read by the `url` crate (the WHATWG parse a browser's
   `new URL` follows) and shown as the browser goes to it, as before; the
   two can still disagree on a host that a newer or older Unicode table
@@ -613,8 +618,9 @@ And where they differ otherwise:
   web client does not do. A name that a server made up and that holds a
   direction override cannot turn the words after it around.
 
-- Settings: the picture behind one's card is not chosen here (the web
-  client's profile does it); the gate's level is one of eleven and its
+- Settings: the file dialog for a picture (one's own, the card's, a
+  server's) lists every file, and one of another kind is refused after
+  it is chosen; the gate's level is one of eleven and its
   hint says what to look for, where the web says what the gate hears
   (LOOK.md); the patch notes count by the desktop app's versions. A
   group's colour is one of eight, a server's sound slots are stepped, not

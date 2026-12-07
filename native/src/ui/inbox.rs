@@ -340,6 +340,9 @@ impl Client {
             } else if r.unread {
                 line = line.child(parts::dot(th));
             }
+            // A rest of the pointer opens their card (a press opens the
+            // conversation).
+            line = super::card::rests(line, &s.key, &r.peer, &format!("dm-{}", r.peer));
             if archivable {
                 let (k, c) = (s.key.clone(), r.channel.clone());
                 let (long, short) = if archive {
@@ -739,8 +742,9 @@ impl Client {
         }
         let key = e.key();
         let (menu_k, menu_from) = (e.server.clone(), e.from.clone());
+        let anchor = format!("inbox-entry-{i}");
         let mut entry = row()
-            .key(format!("inbox-entry-{i}"))
+            .key(anchor.clone())
             .role("button")
             .items_start()
             .gap(S3)
@@ -771,7 +775,9 @@ impl Client {
                     .child(parts::dot(th)),
             );
         }
-        entry
+        // A rest of the pointer opens the sender's card (a press opens
+        // the entry).
+        super::card::rests(entry, &e.server, &e.from, &anchor)
     }
 
     /// An entry was opened: to its server, its channel and its message,

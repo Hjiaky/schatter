@@ -218,10 +218,10 @@ or does something the web client cannot:
   system's; code is in the system's monospace.
 - **Things move**: Rune eases new rows of the chat in and fades what a
   hover reveals, where the old window and the web cut.
-- **A person's card** opens on a press, not when the pointer rests on
-  someone, and has no arrow pointing at them: Rune places it, and does
-  not say on which side it went. Opened from the menu ("Show card"), it
-  stands where the menu was opened, not beside the person.
+- **A person's card** goes to the right of its person, else to the left
+  (Rune flips it no further: the web also tries below and above); its
+  arrow is drawn where Rune put it. Opened from the menu ("Show card"),
+  it stands where the menu was opened, not beside the person.
 - **The colour picker** is drawn here; the web's is the browser's own
   (Chromium's has a dropper and fields for each channel).
 - **Files**: renaming, a new folder and moving are asked in the file

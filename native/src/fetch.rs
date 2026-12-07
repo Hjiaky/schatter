@@ -457,14 +457,29 @@ fn animation(bytes: &[u8], side: u32) -> Option<Frames> {
     })
 }
 
-fn decode_still(bytes: &[u8], side: u32) -> Option<Picture> {
-    let mut reader = picture_reader(bytes)?;
+/// A picture of one's own, chosen to be sent (the one behind one's card),
+/// decoded within the same bounds as what a server sends: PNG, JPEG or GIF
+/// by its first bytes, 8192 pixels a side, 256 MB while decoding. The
+/// format comes with it; `None` for anything else.
+pub fn decode_chosen(bytes: &[u8]) -> Option<(image::ImageFormat, image::DynamicImage)> {
+    let format = picture_format(bytes).filter(|f| *f != image::ImageFormat::WebP)?;
+    Some((format, bounded(picture_reader(bytes)?).decode().ok()?))
+}
+
+/// The bounds every picture is decoded within.
+fn bounded(
+    mut reader: image::ImageReader<std::io::Cursor<&[u8]>>,
+) -> image::ImageReader<std::io::Cursor<&[u8]>> {
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(8192);
     limits.max_image_height = Some(8192);
     limits.max_alloc = Some(256 << 20);
     reader.limits(limits);
-    let image = reader.decode().ok()?;
+    reader
+}
+
+fn decode_still(bytes: &[u8], side: u32) -> Option<Picture> {
+    let image = bounded(picture_reader(bytes)?).decode().ok()?;
     let source = (image.width(), image.height());
     let image = if image.width() > side || image.height() > side {
         image.thumbnail(side, side)
