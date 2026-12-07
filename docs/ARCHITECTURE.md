@@ -1499,7 +1499,14 @@ versions the server does not (`native/README.md`). It runs on Linux
 - **Messages** (`ui/markup.rs`) are read as the web client reads them. A
   message is parsed once for its id and text, not on every rebuild, and
   the parse is linear in the text; at most 100 formatted pieces a
-  message, the rest plain text. An address ends at whitespace, at one of
+  message, the rest plain text. The rows of the channel on screen are made
+  from the log (`ui/chat.rs`), 2000 messages at most. A message that
+  comes at the end of it makes its own row, and the first message's again
+  where the oldest went for it; the rows between stay as they are. Every
+  other change (an edit, a reaction, a page of history, a picture that
+  arrived, a name) makes all of them anew, and so does a message once
+  what was parsed is more than twice the rows, so that what was parsed of
+  messages long gone has an end in a channel that never rests. An address ends at whitespace, at one of
   `` <>"'` `` or at a direction control, and only a host a URL parser
   takes makes it a link (the `url` crate, the parse the web client's
   `new URL` follows). A link is drawn isolated, left to right, and so is
@@ -1523,6 +1530,30 @@ versions the server does not (`native/README.md`). It runs on Linux
   while nothing newer than the server's mark is in it. Messages to us in a
   conversation are counted as they come, since a server sends no count of
   them.
+- **Drawing.** The window is built again when something that is drawn
+  changed, and rests otherwise: no frame while nothing happens. The
+  levels of the voices in a call come five times a second and are never
+  twice the same; the window is built again only when who speaks changed.
+  A message for a channel that is not on screen builds it again only if a
+  mark changed with it (a channel became unread, a mention is counted,
+  the conversations change their order), so a busy channel elsewhere
+  costs no frames. An error from the server makes the rows anew only if
+  it is about a message of one's own. How far a channel is read is told
+  to the server once a second at most, the newest mark when the second
+  is over: told for every message of a busy channel, the server refuses
+  most of them (eight a second is what it takes of history and marks
+  together), and each refusal came back as an error. With `--trace` the
+  program says once a second how many frames it drew, how often it built
+  the window and made the rows, and how long the last two took (`TRACE
+  drawn`); `native/measure.sh` reads that, and measures memory and
+  processor from the outside.
+- **Memory that was freed** goes back to the system (Linux with glibc):
+  a few seconds after the start, after a share or a call ended and after
+  a channel was left, the window's thread asks the allocator to give its
+  free pages back (`malloc_trim`, the one call into C the program makes
+  itself; a few milliseconds). Unasked, glibc keeps what a thread freed
+  for that thread: 35 MB after the start, 90 MB after two shares and more
+  with every further one while others are in the call.
 - **Pokes** are shown and sent as in the web client, only where the
   server lists them: 4 shown for a server, none from someone blocked, and
   one id rung for once while the program runs (of the last 200 that

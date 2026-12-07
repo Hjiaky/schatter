@@ -210,7 +210,7 @@ impl Client {
             }
             for m in these.into_iter().take(MAX_SHOWN) {
                 let face = self.face(&key, &m.id);
-                let speaking = self.levels.get(&m.id).copied().unwrap_or(0.0) > 0.02;
+                let speaking = self.levels.get(&m.id).copied().unwrap_or(0.0) > super::SPEAKS;
                 let timed_out = m.muted_until.is_some_and(|u| u > now);
                 let swatches: Vec<_> = m
                     .groups

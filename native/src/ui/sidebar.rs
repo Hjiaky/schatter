@@ -523,7 +523,8 @@ impl Client {
             let name = cut(&state.name_of(&v.user), 64);
             let user = v.user.clone();
             let mine = user == me;
-            let speaking = !v.muted && self.levels.get(&user).copied().unwrap_or(0.0) > 0.02;
+            let speaking =
+                !v.muted && self.levels.get(&user).copied().unwrap_or(0.0) > super::SPEAKS;
             let face = self.face(key, &user);
             let watching = self.watching.contains(&user);
             let mut row = row()

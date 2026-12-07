@@ -33,6 +33,7 @@ pub mod viewer;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use std::cell::RefCell;
@@ -449,6 +450,27 @@ impl Server {
         dms
     }
 
+    /// Stands for what a message changes of the window while its channel
+    /// is not on screen: which channels and conversations are unread, how
+    /// many mentions wait in each, and the order of the conversations.
+    fn marks(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        self.pending.len().hash(&mut h);
+        self.eph_unseen.len().hash(&mut h);
+        if let Some(state) = &self.state {
+            for c in &state.channels {
+                let unread = c.read_seq.is_none_or(|r| r < c.last_seq) && c.last_seq > 0;
+                (c.mentions, unread).hash(&mut h);
+            }
+            for d in &state.dms {
+                (d.last_seq, d.read_seq).hash(&mut h);
+            }
+            (state.channels.len(), state.dms.len(), state.members.len()).hash(&mut h);
+        }
+        h.finish()
+    }
+
     pub fn unread(&self) -> bool {
         let Some(state) = &self.state else {
             return false;
@@ -840,6 +862,9 @@ pub struct Client {
 
     rows: std::rc::Rc<Vec<chat::Row>>,
     rows_for: Option<(Key, String)>,
+    /// A picture came that the rows do not show yet: they are made anew
+    /// once the updates at hand are taken in.
+    rows_stale: bool,
     composer: TextEdit,
     /// What a field that is gone is given to write to (`Client::edit`).
     spare: TextEdit,
@@ -976,6 +1001,14 @@ pub struct Client {
     /// asked for it is due.
     ticked: Instant,
     wake_due: f64,
+    /// When a server was last told how far a channel is read, and the
+    /// mark that waits to be told (`chat.rs`, `mark_read`).
+    read_told: Option<Instant>,
+    read_owed: Option<(Key, String, i64)>,
+    /// Seconds until what was freed is handed back to the system
+    /// ([`hand_back`]): after the start, a share, a call, a channel that
+    /// was left. 0 while nothing waits.
+    hand_back_in: u8,
     /// The microphone's level and whether the gate lets it through, while a
     /// call or a test takes it; whether a test runs; whether it is heard.
     mic: Option<(f32, bool)>,
@@ -1129,6 +1162,7 @@ impl Client {
             active,
             rows: std::rc::Rc::new(Vec::new()),
             rows_for: None,
+            rows_stale: false,
             composer: TextEdit::new(""),
             spare: TextEdit::new(""),
             seen_rows: 0..0,
@@ -1219,6 +1253,10 @@ impl Client {
             welcome_to: None,
             join: TextEdit::new(""),
             ticked: Instant::now(),
+            read_told: None,
+            read_owed: None,
+            // Once after the start, which frees much of what it took.
+            hand_back_in: 5,
             wake_due: 0.0,
             inbox,
             dm_view: false,
@@ -1258,6 +1296,10 @@ impl Client {
                         let mut changed = false;
                         for update in batch {
                             changed |= this.took(update, tx);
+                        }
+                        // Pictures that came are shown: once for all of them.
+                        if this.rows_stale {
+                            this.rebuild();
                         }
                         drop(done);
                         changed
@@ -1571,9 +1613,31 @@ impl Client {
             Update::Frame { server, frame } => {
                 // Whether the server has tables shows in these.
                 let tables = matches!(*frame, Frame::Server { .. } | Frame::Ready(_));
+                // A message for a channel that is not on screen changes the
+                // marks beside its channel and its server, or nothing that
+                // is drawn: a busy channel elsewhere is no reason to build
+                // the window again for each of its messages.
+                let aside = match &*frame {
+                    Frame::Message { m } if self.dialog.is_none() => {
+                        let on_screen = self.active.as_deref() == Some(server.as_str())
+                            && self
+                                .rows_for
+                                .as_ref()
+                                .is_some_and(|(k, c)| *k == server && *c == m.channel);
+                        (!on_screen)
+                            .then(|| self.server(&server).map(Server::marks))
+                            .flatten()
+                    }
+                    _ => None,
+                };
                 self.frame(server.clone(), *frame, tx);
                 if tables {
                     self.tables_now(&server);
+                }
+                if let Some(before) = aside
+                    && self.server(&server).map(Server::marks) == Some(before)
+                {
+                    return false;
                 }
             }
             Update::Game(started) => self.game_started(*started, tx),
@@ -1625,6 +1689,13 @@ impl Client {
                 if voice.channel.is_none() {
                     self.heard.clear();
                 }
+                // A share or a call ended: its threads free what they held
+                // in a moment, and then it is handed back.
+                if (self.voice.sharing && !voice.sharing)
+                    || (self.voice.channel.is_some() && voice.channel.is_none())
+                {
+                    self.hand_back_in = 3;
+                }
                 if !voice.connected && self.voice.connected && voice.channel.is_none() {
                     self.cue(Cue::Leave);
                 }
@@ -1632,10 +1703,14 @@ impl Client {
             }
             Update::Levels(levels) => {
                 let levels: HashMap<String, f32> = levels.into_iter().collect();
-                if levels == self.levels {
+                // Five times a second in a call, and never twice the same.
+                // Only who speaks is drawn, not how loud: the window is
+                // built again when someone starts or stops.
+                let same = speakers(&levels) == speakers(&self.levels);
+                self.levels = levels;
+                if same {
                     return false;
                 }
-                self.levels = levels;
             }
             Update::ScreenSound { user, on } => {
                 self.trace(|| format!("screen-sound {} {on}", cut_id(&user)));
@@ -1698,6 +1773,8 @@ impl Client {
                 // where it is kept.
                 self.pictures_came |= !wanted.whole();
                 self.pictures.get_mut().arrived(&wanted, picture);
+                // The rows hold the pictures they were made with.
+                self.rows_stale = !self.rows.is_empty();
             }
             Update::PictureLater(wanted) => {
                 // Not fetched now (that server's share of the queue was
@@ -2467,7 +2544,11 @@ impl Client {
                 {
                     self.say_notice(message.clone());
                 }
-                self.rebuild();
+                // Only an error about a message of ours changes a row: any
+                // other is said above, and the rows stay.
+                if known {
+                    self.rebuild();
+                }
             }
             _ => {}
         }
@@ -2581,14 +2662,19 @@ impl Client {
                     frame,
                     Frame::Messages { .. }
                         | Frame::Reactions { .. }
-                        | Frame::Error { .. }
                         | Frame::Eph { .. }
                         | Frame::EphSent { .. }
                         | Frame::EphEnd { .. }
                 ))
                 && touches(&frame, selected.as_deref())
             {
-                self.rebuild();
+                // A message at the end of the channel is the one thing
+                // that happens all the time in a busy one.
+                if matches!(frame, Frame::Message { .. }) && !changed.members {
+                    self.rebuild_appended();
+                } else {
+                    self.rebuild();
+                }
             }
         }
         if changed.voice {
@@ -2779,6 +2865,26 @@ impl Client {
     fn second(&mut self, _tx: &mut Tx) -> bool {
         self.save_inbox();
         let mut changed = false;
+        self.tell_read();
+        if self.hand_back_in > 0 {
+            self.hand_back_in -= 1;
+            if self.hand_back_in == 0 {
+                hand_back();
+            }
+        }
+        self.trace(|| {
+            let log = self
+                .rows_for
+                .as_ref()
+                .and_then(|(key, channel)| self.server(key)?.state.as_ref()?.log(channel));
+            format!(
+                "drawn {} rows={} kept={} older={}",
+                COUNTS.line(),
+                self.rows.len(),
+                log.map_or(0, |l| l.messages.len()),
+                log.is_some_and(|l| l.more_before),
+            )
+        });
         // Programs come and go while the share menu is open.
         if self.prefs.share_sound
             && matches!(&self.menu, Some(m) if matches!(m.kind, MenuKind::Share))
@@ -3260,7 +3366,12 @@ pub fn pings(m: &Message, me: &str) -> bool {
     else {
         return false;
     };
-    meta.get("all").and_then(|v| v.as_bool()) == Some(true)
+    pings_in(false, &meta, me)
+}
+
+/// [`pings`], of a message whose `meta` was read already.
+pub fn pings_in(ping: bool, meta: &serde_json::Value, me: &str) -> bool {
+    ping || meta.get("all").and_then(|v| v.as_bool()) == Some(true)
         || meta.get("here").and_then(|v| v.as_bool()) == Some(true)
         || meta
             .get("at")
@@ -3310,6 +3421,56 @@ fn active_due(told: Option<Instant>, now: Instant) -> bool {
     told.is_none_or(|at| now.saturating_duration_since(at) >= ACTIVE_EVERY)
 }
 
+/// How often the window was drawn, built anew and its rows were made, and
+/// how long the last two took: said once a second with `--trace`, for
+/// `measure.sh`, which tells from it what a quiet window and a busy
+/// channel cost.
+pub(crate) struct Counts {
+    frames: AtomicU64,
+    views: AtomicU64,
+    view_us: AtomicU64,
+    rebuilds: AtomicU64,
+    /// Of those, the ones that made every row and not the newest alone.
+    whole: AtomicU64,
+    rebuild_us: AtomicU64,
+}
+
+pub(crate) static COUNTS: Counts = Counts {
+    frames: AtomicU64::new(0),
+    views: AtomicU64::new(0),
+    view_us: AtomicU64::new(0),
+    rebuilds: AtomicU64::new(0),
+    whole: AtomicU64::new(0),
+    rebuild_us: AtomicU64::new(0),
+};
+
+impl Counts {
+    fn view(&self, took: Duration) {
+        self.views.fetch_add(1, Ordering::Relaxed);
+        self.view_us
+            .fetch_add(took.as_micros() as u64, Ordering::Relaxed);
+    }
+
+    pub(crate) fn rebuild(&self, took: Duration, whole: bool) {
+        self.rebuilds.fetch_add(1, Ordering::Relaxed);
+        self.whole.fetch_add(u64::from(whole), Ordering::Relaxed);
+        self.rebuild_us
+            .fetch_add(took.as_micros() as u64, Ordering::Relaxed);
+    }
+
+    fn line(&self) -> String {
+        format!(
+            "frames={} views={} view_us={} rebuilds={} whole={} rebuild_us={}",
+            self.frames.load(Ordering::Relaxed),
+            self.views.load(Ordering::Relaxed),
+            self.view_us.load(Ordering::Relaxed),
+            self.rebuilds.load(Ordering::Relaxed),
+            self.whole.load(Ordering::Relaxed),
+            self.rebuild_us.load(Ordering::Relaxed),
+        )
+    }
+}
+
 /// In how long the window asks to be woken for its clock, which last struck
 /// at `ticked`: `None` while the wake asked for (`due`) is still to come.
 /// `clock` and `due` are on Rune's own clock (`Tx::clock`, in seconds),
@@ -3318,6 +3479,44 @@ fn active_due(told: Option<Instant>, now: Instant) -> bool {
 fn wake_in(clock: f64, due: f64, since_tick: Duration) -> Option<Duration> {
     // A thousandth of slack for the sum of two floats.
     (clock + 0.001 >= due).then(|| Duration::from_secs(1).saturating_sub(since_tick))
+}
+
+/// Hands the memory that was freed back to the system. A share holds a few
+/// pictures of the screen at a time, megabytes each; glibc keeps what a
+/// thread freed for that thread's next use, the thread ends with the
+/// share, and the next share's thread fills another such heap: after two
+/// shares the program held 90 MB more than before them, and with others in
+/// the call more with every share (`measure.sh`). The start leaves 35 MB
+/// of the kind, and a long channel that was left its rows. Asked a few
+/// seconds after each of these, glibc gives the free pages back; it takes
+/// a few milliseconds of the window's thread. Elsewhere the allocator does
+/// that by itself, or there is no asking it.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn hand_back() {
+    unsafe extern "C" {
+        // Takes no pointer and touches nothing that is in use: it may be
+        // called at any time, from any thread.
+        safe fn malloc_trim(pad: usize) -> i32;
+    }
+    malloc_trim(0);
+}
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+fn hand_back() {}
+
+/// Above this a voice is drawn as speaking (the voice panel and the
+/// members list). One's own is 1 or 0.
+pub(crate) const SPEAKS: f32 = 0.02;
+
+/// Who speaks, by the levels a call reports: all of them that is drawn.
+fn speakers(levels: &HashMap<String, f32>) -> Vec<&str> {
+    let mut who: Vec<&str> = levels
+        .iter()
+        .filter(|(_, level)| **level > SPEAKS)
+        .map(|(user, _)| user.as_str())
+        .collect();
+    who.sort_unstable();
+    who
 }
 
 /// Whether a frame is about the channel on screen.
@@ -3377,6 +3576,13 @@ pub fn cut_id(id: &str) -> String {
 
 /// The whole window, drawn from its state.
 pub fn view(s: &Client, cx: &mut Cx<Client>) -> El {
+    let began = Instant::now();
+    let drawn = view_of(s, cx);
+    COUNTS.view(began.elapsed());
+    drawn
+}
+
+fn view_of(s: &Client, cx: &mut Cx<Client>) -> El {
     let clear = !cx.system_reduced_transparency();
     // Clear glass: whether what is behind the window shows, and how.
     let blur = theme::backdrop_for(&s.prefs.theme, clear);
@@ -3534,6 +3740,18 @@ impl Client {
             theme::backdrop_for(&self.prefs.theme, self.system_clear.get())
         } else {
             rune::WindowBackdrop::None
+        }
+    }
+
+    /// A frame was drawn (`main.rs`, with `--trace` only): counted, and
+    /// the first one with messages in it said, for `measure.sh`.
+    pub fn frame_drawn(&self) {
+        COUNTS.frames.fetch_add(1, Ordering::Relaxed);
+        if !self.rows.is_empty() {
+            static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if !SAID.swap(true, Ordering::Relaxed) {
+                println!("TRACE usable");
+            }
         }
     }
 
@@ -4793,6 +5011,63 @@ mod tests {
         assert_eq!(total([2, 3].into_iter()), 5);
         assert_eq!(total([u32::MAX, 1].into_iter()), u32::MAX);
         assert_eq!(total(std::iter::empty()), 0);
+    }
+
+    #[test]
+    fn a_message_elsewhere_changes_a_mark_once_and_then_nothing() {
+        let ready: schatter_core::wire::Ready = serde_json::from_value(serde_json::json!({
+            "me": {"id": "a".repeat(64), "name": "Me", "role": "member"},
+            "server": {"id": "s", "name": "S"},
+            "members": [{"id": "b".repeat(64), "name": "Ida", "role": "member"}],
+            "channels": [{"id": "c", "name": "general", "kind": "text"}],
+        }))
+        .unwrap();
+        let mut server = Server::new("k".into(), "S".into());
+        server.state = Some(State::new(ready));
+        let message = |seq: i64| Frame::Message {
+            m: serde_json::from_value(serde_json::json!({
+                "seq": seq, "id": format!("m{seq}"), "channel": "c", "author": "b".repeat(64),
+                "content": "hello", "ts": 0, "at": 0, "sig": "",
+            }))
+            .unwrap(),
+        };
+        let apply = |server: &mut Server, frame: Frame| {
+            server.state.as_mut().unwrap().apply(&frame);
+            server.marks()
+        };
+        let quiet = server.marks();
+        // The first one makes the channel unread: that is drawn.
+        let unread = apply(&mut server, message(1));
+        assert_ne!(quiet, unread);
+        // Those after it change nothing that is.
+        assert_eq!(apply(&mut server, message(2)), unread);
+        assert_eq!(apply(&mut server, message(3)), unread);
+        // A mention is counted beside the channel: drawn again.
+        server.state.as_mut().unwrap().channels[0].mentions += 1;
+        assert_ne!(server.marks(), unread);
+        // Read: as before any came.
+        let state = server.state.as_mut().unwrap();
+        state.channels[0].mentions = 0;
+        state.channels[0].read_seq = Some(state.channels[0].last_seq);
+        assert_eq!(server.marks(), quiet);
+    }
+
+    #[test]
+    fn a_voice_that_only_changes_its_loudness_draws_nothing() {
+        let levels = |pairs: &[(&str, f32)]| -> HashMap<String, f32> {
+            pairs.iter().map(|(u, l)| ((*u).to_owned(), *l)).collect()
+        };
+        let quiet = levels(&[("ada", 0.0), ("ben", 0.01), ("me", 0.0)]);
+        let talking = levels(&[("ada", 0.31), ("ben", 0.004), ("me", 0.0)]);
+        let louder = levels(&[("ada", 0.74), ("ben", 0.019), ("me", 0.0)]);
+        let both = levels(&[("ada", 0.74), ("ben", 0.021), ("me", 1.0)]);
+        // Louder and softer is the same picture; someone starting is not.
+        assert_eq!(speakers(&talking), speakers(&louder));
+        assert_ne!(speakers(&quiet), speakers(&talking));
+        assert_ne!(speakers(&louder), speakers(&both));
+        assert_eq!(speakers(&both), ["ada", "ben", "me"]);
+        // What is no number speaks for nobody.
+        assert!(speakers(&levels(&[("ada", f32::NAN)])).is_empty());
     }
 
     #[test]

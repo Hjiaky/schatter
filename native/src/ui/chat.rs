@@ -21,7 +21,7 @@ use super::icons::icon;
 use super::markup::{self, Block};
 use super::parts::{self, Face, Named};
 use super::theme::*;
-use super::{Attachment, Client, EphItem, Pending, cut, pings, time};
+use super::{Attachment, Client, EphItem, Pending, cut, time};
 use crate::fetch::{MetaFile, Progress, Upload, Wanted};
 use crate::net::Cmd;
 use crate::net::Key;
@@ -88,6 +88,7 @@ pub struct Quote {
     pub text: String,
 }
 
+#[derive(Default)]
 pub struct MsgRow {
     pub id: String,
     pub author: String,
@@ -103,6 +104,8 @@ pub struct MsgRow {
     pub time: String,
     pub full: String,
     pub blocks: Rc<Vec<Block>>,
+    /// Stands for the text `blocks` were read from.
+    pub text: u64,
     pub verified: bool,
     pub edited: Option<String>,
     pub pending: bool,
@@ -347,6 +350,8 @@ const AWAY: f32 = 64.0;
 /// The GIFs that move at once in the list of messages, besides the one
 /// in the viewer.
 const ANIMATED: usize = 8;
+/// How long after a read mark was told the next one waits.
+const READ_EVERY: Duration = Duration::from_secs(1);
 /// A message longer than this is folded until it is asked for.
 const LONG_CHARS: usize = 1200;
 const LONG_LINES: usize = 16;
@@ -370,19 +375,29 @@ impl Parsed {
         {
             return blocks.clone();
         }
-        let blocks = match self.kept.remove(key) {
-            Some((t, blocks)) if t == text => blocks,
-            _ => {
+        // What was kept is moved over as it is, key and text: a rebuild
+        // copies neither for a message that did not change.
+        let (key, entry) = match self.kept.remove_entry(key) {
+            Some((key, entry)) if entry.0 == text => (key, entry),
+            other => {
                 #[cfg(test)]
                 {
                     self.parses += 1;
                 }
-                Rc::new(markup::parse(text))
+                (
+                    other.map_or_else(|| key.to_owned(), |(key, _)| key),
+                    (text.to_owned(), Rc::new(markup::parse(text))),
+                )
             }
         };
-        self.used
-            .insert(key.to_owned(), (text.to_owned(), blocks.clone()));
+        let blocks = entry.1.clone();
+        self.used.insert(key, entry);
         blocks
+    }
+
+    /// How many texts are kept.
+    pub fn len(&self) -> usize {
+        self.kept.len() + self.used.len()
     }
 
     /// A rebuild is done: what it did not ask for goes.
@@ -494,6 +509,51 @@ fn ask_once(asked: &mut std::collections::HashSet<String>, ids: &[String]) -> bo
     }
     asked.extend(ids.iter().cloned());
     true
+}
+
+/// A number for a text: the same text, the same number.
+fn text_sig(text: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut h);
+    h.finish()
+}
+
+/// What of `rows` stands as it is when `messages` are the ones the rows
+/// were made of, with more after them and perhaps without the oldest (a
+/// channel that is full lets one go for each that comes): from which row
+/// on, and how many of `messages` the rows are then of. The row of the
+/// first message is not among them: what stands before it, and whether it
+/// leads its group, changes when the ones before it go. `None` where the
+/// rows are of anything else (older messages came, one in between went,
+/// one is still on its way, an ephemeral one stands among them, newer
+/// ones are missing): then all are made anew.
+fn kept_rows(rows: &[Row], messages: &[Message]) -> Option<(usize, usize)> {
+    let first = &messages.first()?.id;
+    let mut from = None;
+    let mut of = 0usize;
+    for (at, row) in rows.iter().enumerate() {
+        match row {
+            Row::Msg(m) if m.pending || m.failed.is_some() => return None,
+            Row::Msg(m) if from.is_none() => {
+                if m.id == *first {
+                    from = Some(at + 1);
+                    of = 1;
+                }
+            }
+            Row::Msg(_) => of += 1,
+            Row::Eph(_) | Row::Newer { .. } => return None,
+            Row::Older { .. } | Row::Edge(_) | Row::Day(_) => {}
+        }
+    }
+    // Nothing stands after the last message that a new one would have to
+    // come before, and that message is where it was in the log.
+    let Some(Row::Msg(last)) = rows.last() else {
+        return None;
+    };
+    let same = messages.get(of.checked_sub(1)?).map(|m| &m.id) == Some(&last.id);
+    // Nothing new and nothing gone is no reason to be here.
+    (same && of < messages.len()).then_some((from?, of))
 }
 
 /// Stands for the keys of `rows` (`Client::row_key`): the same number, the
@@ -625,6 +685,8 @@ impl Client {
             if switched {
                 self.eph_off(tx);
             }
+            // The rows of the channel that is left are let go of.
+            self.hand_back_in = 3;
             self.rows = Rc::new(Vec::new());
             // The list of another channel begins at its foot.
             tx.scroll_to_bottom_instant(LIST);
@@ -848,12 +910,35 @@ impl Client {
             let _ = store.save_read_marks(&state.server.id, &marks);
         }
         if send && has_read && !newer_missing {
+            // A mark for another channel that still waits goes first.
+            if self
+                .read_owed
+                .as_ref()
+                .is_some_and(|(k, c, _)| (k, c) != (&key, &channel))
+            {
+                self.read_told = None;
+                self.tell_read();
+            }
+            self.read_owed = Some((key, channel, newest));
+            self.tell_read();
+        }
+    }
+
+    /// Tells the server how far the channel is read, once a second at
+    /// most ([`READ_EVERY`]): a mark that comes sooner waits, and the
+    /// newest one is told when the second is over (`Client::second`). In a
+    /// busy channel every message moves the mark; told each time, the
+    /// server refuses most of them (it takes eight requests of this kind a
+    /// second), and each refusal came back as an error to show.
+    pub(super) fn tell_read(&mut self) {
+        if self.read_told.is_some_and(|at| at.elapsed() < READ_EVERY) {
+            return;
+        }
+        if let Some((server, channel, seq)) = self.read_owed.take() {
+            self.read_told = Some(Instant::now());
             self.send(Cmd::Request {
-                server: key,
-                request: Request::Read {
-                    channel,
-                    seq: newest,
-                },
+                server,
+                request: Request::Read { channel, seq },
             });
         }
     }
@@ -862,8 +947,68 @@ impl Client {
     /// (its message), so whoever reads further up stays where they are; and
     /// where nothing changed, the rows stay the ones they were.
     pub(super) fn rebuild(&mut self) {
-        let rows = self.make_rows();
-        self.parsed.borrow_mut().done();
+        self.rebuild_from(false);
+    }
+
+    /// As [`Client::rebuild`], after messages that came at the end of the
+    /// channel on screen and nothing else: only their rows are made. In a
+    /// busy channel that is one row for each message, not two thousand.
+    pub(super) fn rebuild_appended(&mut self) {
+        self.rebuild_from(true);
+    }
+
+    fn rebuild_from(&mut self, appended: bool) {
+        let began = Instant::now();
+        // Not while a picture came that the rows do not show yet; and all
+        // of them once in a while, so that what was parsed of messages
+        // long gone is let go of: it is kept while only the newest rows
+        // are made, and a channel that never rests would keep it for good.
+        let appended =
+            appended && !self.rows_stale && self.parsed.borrow().len() <= 2 * self.rows.len() + 64;
+        let (rows, whole) = self.make_rows(appended);
+        if whole {
+            // What was parsed and not asked for goes. Not after the newest
+            // rows alone were made: the others were not asked for.
+            self.parsed.borrow_mut().done();
+            self.rows_stale = false;
+        }
+        // The tests (a debug build with `--trace`) make all of them as
+        // well and compare: the rows kept are the rows that would have
+        // been made.
+        #[cfg(debug_assertions)]
+        if !whole && self.trace {
+            let (all, _) = self.make_rows(false);
+            assert_eq!(rows.len(), all.len(), "as many rows kept as made");
+            for (kept, made) in rows.iter().zip(&all) {
+                let differs = match (kept, made) {
+                    // One on its way says the time it is drawn at; and a
+                    // reply keeps what it quotes when that went from the
+                    // log, where a row made anew has to ask for it.
+                    (Row::Msg(k), Row::Msg(m)) => {
+                        k.sig != m.sig && !(k.pending || k.failed.is_some() || k.quote.is_some())
+                    }
+                    // A day's name changes at midnight.
+                    (Row::Day(_), Row::Day(_)) => false,
+                    _ => kept != made,
+                };
+                if differs {
+                    let name = |row: &Row| match row {
+                        Row::Msg(m) => format!("message {} head={}", m.id, m.head),
+                        Row::Day(day) => format!("day {day}"),
+                        Row::Older { before } => format!("older {before}"),
+                        Row::Edge(_) => "edge".to_owned(),
+                        Row::Eph(_) => "ephemeral".to_owned(),
+                        Row::Newer { after } => format!("newer {after}"),
+                    };
+                    panic!(
+                        "a row kept is not the row a rebuild makes: {} / {}",
+                        name(kept),
+                        name(made)
+                    );
+                }
+            }
+        }
+        super::COUNTS.rebuild(began.elapsed(), whole);
         if *self.rows != rows {
             self.rows = Rc::new(rows);
         }
@@ -873,18 +1018,23 @@ impl Client {
         }
     }
 
-    fn make_rows(&mut self) -> Vec<Row> {
+    /// The rows of the channel on screen, and whether all of them were
+    /// made: with `appended`, those there are stay where only messages
+    /// were added after them ([`kept_rows`]).
+    fn make_rows(&mut self, appended: bool) -> (Vec<Row>, bool) {
         let mut rows = Vec::new();
         let Some((key, channel)) = self.rows_for.clone() else {
-            return rows;
+            return (rows, true);
         };
         let me = self.me.clone();
         let Some(s) = self.server(&key) else {
-            return rows;
+            return (rows, true);
         };
-        let Some(state) = &s.state else { return rows };
+        let Some(state) = &s.state else {
+            return (rows, true);
+        };
         let Some(log) = state.log(&channel) else {
-            return rows;
+            return (rows, true);
         };
         let dm = s.dm_peer(&channel).is_some();
         let c = state.channel(&channel);
@@ -904,6 +1054,16 @@ impl Client {
             .more_after
             .then(|| log.messages.last().map(|m| m.seq))
             .flatten();
+        // The rows that stay ([`kept_rows`]): then a row is made for the
+        // first message and for those after the ones the rows are of.
+        let kept = appended
+            .then(|| kept_rows(&self.rows, &log.messages))
+            .flatten()
+            .filter(|_| {
+                marked.is_none()
+                    && !log.more_after
+                    && !s.ephemeral.iter().any(|e| e.channel == channel)
+            });
         if log.more_before
             && let Some(oldest) = log.messages.first()
         {
@@ -929,20 +1089,26 @@ impl Client {
         let mut unknown: Vec<String> = Vec::new();
         let mut last: Option<Group<'_>> = None;
         let mut built: Vec<Row> = Vec::new();
+        // Where the rows that stay go among the ones made: after the
+        // first message's.
+        let mut stay_at = None;
         let pending: Vec<Pending> = s
             .pending
             .iter()
             .filter(|p| p.channel == channel)
             .cloned()
             .collect();
-        let all: Vec<(Message, Option<&Pending>)> = log
+        // The messages of the log as they are there, not copies of them.
+        let all: Vec<(Cow<'_, Message>, Option<&Pending>)> = log
             .messages
             .iter()
-            .map(|m| (m.clone(), None))
+            .enumerate()
+            .filter(|(at, _)| kept.is_none_or(|(_, of)| *at == 0 || *at >= of))
+            .map(|(_, m)| (Cow::Borrowed(m), None))
             .chain(
                 pending
                     .iter()
-                    .map(|p| (pending_message(p, &channel, &me), Some(p))),
+                    .map(|p| (Cow::Owned(pending_message(p, &channel, &me)), Some(p))),
             )
             .collect();
         let now = Instant::now();
@@ -955,9 +1121,21 @@ impl Client {
         let mut ephs = ephs.into_iter().peekable();
         // What a message replies to, found by its id at once, not by a walk
         // through the log for every reply.
-        let by_id: HashMap<&str, &Message> =
-            log.messages.iter().map(|m| (m.id.as_str(), m)).collect();
-        for (m, pend) in &all {
+        // Made when the first reply asks, which in most rebuilds none does.
+        let by_id: std::cell::OnceCell<HashMap<&str, &Message>> = std::cell::OnceCell::new();
+        for (n, (m, pend)) in all.iter().enumerate() {
+            let m: &Message = m;
+            // After the first message come the rows that stay; the next
+            // one made stands after the last message they are of.
+            if n == 1
+                && let Some((_, of)) = kept
+            {
+                stay_at = Some(built.len());
+                last = of
+                    .checked_sub(1)
+                    .and_then(|at| log.messages.get(at))
+                    .map(|m| (m.author.as_str(), m.at, time::day_key(m.at)));
+            }
             // Ephemeral messages stand where they came, by the server's clock.
             while pend.is_none() && ephs.peek().is_some_and(|(at, _)| *at <= m.at) {
                 if let Some((_, e)) = ephs.next() {
@@ -997,6 +1175,7 @@ impl Client {
             // What it replies to.
             let quote = meta.get("re").and_then(Value::as_str).map(|re| {
                 let found = by_id
+                    .get_or_init(|| log.messages.iter().map(|m| (m.id.as_str(), m)).collect())
                     .get(re)
                     .map(|&o| Some(o.clone()))
                     .or_else(|| s.previews.get(re).cloned());
@@ -1065,6 +1244,7 @@ impl Client {
                 time: time::clock(m.at),
                 full: time::full(m.at),
                 blocks: self.parsed.borrow_mut().get(&format!("m:{}", m.id), &shown),
+                text: text_sig(&shown),
                 verified: m.verified || pend.is_some(),
                 edited: m
                     .edit
@@ -1091,7 +1271,7 @@ impl Client {
                     .collect(),
                 quote,
                 files,
-                ping: !mine && pings(m, &me),
+                ping: !mine && super::pings_in(m.ping, &meta, &me),
                 marked: marked.as_deref() == Some(m.id.as_str()),
                 mine,
                 can_edit: mine && can_edit && pend.is_none(),
@@ -1158,14 +1338,26 @@ impl Client {
         // Pictures: of authors, and of files. The newest first: where
         // there is no room for all, the rows at the bottom, which are on
         // screen when the channel is opened, have theirs.
+        // A face is looked up once for each author, not for each row.
+        let mut faces: HashMap<String, Option<Pixels>> = HashMap::new();
         for row in built.iter_mut().rev() {
-            if let Row::Msg(m) = row {
-                let mut owned = MsgRow::clone_of(m);
-                if owned.head {
-                    owned.face = self.face(&key, &owned.author);
+            // The rows are this function's alone so far: changed where
+            // they are, not copied.
+            if let Row::Msg(m) = row
+                && let Some(m) = Rc::get_mut(m)
+            {
+                if m.head {
+                    m.face = match faces.get(&m.author) {
+                        Some(face) => face.clone(),
+                        None => {
+                            let face = self.face(&key, &m.author);
+                            faces.insert(m.author.clone(), face.clone());
+                            face
+                        }
+                    };
                 }
-                for f in &mut owned.files {
-                    let at = format!("{}:{}", owned.id, f.hash);
+                for f in &mut m.files {
+                    let at = format!("{}:{}", m.id, f.hash);
                     f.played = self.more.played.get(&at).cloned().or_else(|| {
                         // Being fetched to be saved: the same word as for a
                         // sound being fetched to be played.
@@ -1186,31 +1378,28 @@ impl Client {
                         f.failed = f.picture.is_none() && self.picture_failed(&wanted);
                     }
                 }
-                owned.sig = owned.signature();
-                *m = Rc::new(owned);
+                m.sig = m.signature();
             }
             if let Row::Eph(e) = row
+                && let Some(e) = Rc::get_mut(e)
                 && let Some(face) = self.face(&key, &e.m.author)
             {
-                let mut owned = EphRow {
-                    m: MsgRow::clone_of(&e.m),
-                    left: e.left.clone(),
-                    files: e.files.clone(),
-                    status: e.status.clone(),
-                    failed: e.failed.clone(),
-                    sending: e.sending,
-                    sig: 0,
-                };
-                owned.m.face = Some(face);
-                owned.sig = owned.signature();
-                *e = Rc::new(owned);
+                e.m.face = Some(face);
+                e.sig = e.signature();
             }
         }
-        rows.extend(built);
+        if let Some((from, _)) = kept {
+            let after = built.split_off(stay_at.unwrap_or(built.len()));
+            rows.extend(built);
+            rows.extend(self.rows.iter().skip(from).cloned());
+            rows.extend(after);
+        } else {
+            rows.extend(built);
+        }
         if let Some(after) = newer {
             rows.push(Row::Newer { after });
         }
-        rows
+        (rows, kept.is_none())
     }
 
     // ------------------------------------------------------- writing
@@ -2919,43 +3108,6 @@ impl Client {
 }
 
 impl MsgRow {
-    fn clone_of(m: &MsgRow) -> MsgRow {
-        MsgRow {
-            id: m.id.clone(),
-            author: m.author.clone(),
-            name: m.name.clone(),
-            tag: m.tag.clone(),
-            face: m.face.clone(),
-            face_hash: m.face_hash.clone(),
-            head: m.head,
-            time: m.time.clone(),
-            full: m.full.clone(),
-            blocks: m.blocks.clone(),
-            verified: m.verified,
-            edited: m.edited.clone(),
-            pending: m.pending,
-            failed: m.failed.clone(),
-            reactions: m.reactions.clone(),
-            quote: m.quote.clone(),
-            files: m.files.clone(),
-            ping: m.ping,
-            marked: m.marked,
-            mine: m.mine,
-            can_edit: m.can_edit,
-            can_delete: m.can_delete,
-            can_react: m.can_react,
-            can_reply: m.can_reply,
-            blocked: m.blocked,
-            long: m.long,
-            expanded: m.expanded,
-            names: m.names.clone(),
-            me: m.me.clone(),
-            revealed: m.revealed.clone(),
-            game: m.game.clone(),
-            sig: m.sig,
-        }
-    }
-
     /// A number that changes when anything drawn of the row does.
     fn signature(&self) -> u64 {
         use std::hash::{Hash, Hasher};
@@ -2967,7 +3119,10 @@ impl MsgRow {
         self.face_hash.hash(&mut h);
         self.head.hash(&mut h);
         self.time.hash(&mut h);
-        format!("{:?}", self.blocks).hash(&mut h);
+        // The blocks are what the text reads as: its number stands for
+        // them, where writing them all out for every row took longer than
+        // everything else about it.
+        self.text.hash(&mut h);
         self.verified.hash(&mut h);
         self.edited.hash(&mut h);
         self.pending.hash(&mut h);
@@ -3062,6 +3217,7 @@ impl Client {
             time: time::clock(e.at),
             full: String::new(),
             blocks: self.parsed.borrow_mut().get(&format!("e:{}", e.id), &shown),
+            text: text_sig(&shown),
             verified: true,
             edited: None,
             pending: false,
@@ -4208,6 +4364,108 @@ mod tests {
         let full = asked.len();
         assert!(!ask_once(&mut asked, &["c".into()]));
         assert_eq!(asked.len(), full);
+    }
+
+    #[test]
+    fn rows_are_kept_only_where_messages_came_after_them_or_the_oldest_went() {
+        let message = |id: &str| -> Message {
+            serde_json::from_value(serde_json::json!({
+                "seq": 1, "id": id, "channel": "c", "author": "a", "content": "",
+                "ts": 0, "at": 0, "sig": "",
+            }))
+            .unwrap()
+        };
+        let row = |id: &str| {
+            Row::Msg(Rc::new(MsgRow {
+                id: id.into(),
+                ..MsgRow::default()
+            }))
+        };
+        let log: Vec<Message> = ["a", "b", "c", "d", "e"].map(message).into();
+        let day = || Row::Day("Today".into());
+        let rows = vec![
+            Row::Edge("start".into()),
+            day(),
+            row("a"),
+            row("b"),
+            day(),
+            row("c"),
+        ];
+        // Two more at the end: the rows after the first message's stay
+        // (from the fourth on), and all are of three messages.
+        assert_eq!(kept_rows(&rows, &log), Some((3, 3)));
+        // The oldest went as the new ones came: what stands after the
+        // second message's row stays, and is of two with it.
+        assert_eq!(kept_rows(&rows, &log[1..]), Some((4, 2)));
+        assert_eq!(kept_rows(&rows, &log[2..]), Some((6, 1)));
+        // Nothing new, or fewer than there were: all anew.
+        assert_eq!(kept_rows(&rows, &log[..3]), None);
+        assert_eq!(kept_rows(&rows, &log[..2]), None);
+        assert_eq!(kept_rows(&rows, &[]), None);
+        assert_eq!(kept_rows(&[], &log), None);
+        // All that there were went, or older ones came before them.
+        assert_eq!(kept_rows(&rows, &log[3..]), None);
+        let mut before = vec![message("z")];
+        before.extend(log.iter().cloned());
+        assert_eq!(kept_rows(&rows, &before), None);
+        // One was deleted in between: the last row is not where it was.
+        let without: Vec<Message> = ["a", "c", "d", "e"].map(message).into();
+        assert_eq!(kept_rows(&rows, &without), None);
+        // One still on its way, or not sent, stands after the log's.
+        for (pending, failed) in [(true, None), (false, Some("no".to_owned()))] {
+            let mut waiting = rows.clone();
+            waiting.push(Row::Msg(Rc::new(MsgRow {
+                id: "p".into(),
+                pending,
+                failed,
+                ..MsgRow::default()
+            })));
+            assert_eq!(kept_rows(&waiting, &log), None);
+        }
+        // Newer ones are missing, or the rows end in something else.
+        let mut newer = rows.clone();
+        newer.push(Row::Newer { after: 2 });
+        assert_eq!(kept_rows(&newer, &log), None);
+        let mut ends_in_a_day = rows.clone();
+        ends_in_a_day.push(day());
+        assert_eq!(kept_rows(&ends_in_a_day, &log), None);
+    }
+
+    #[test]
+    fn what_was_parsed_is_kept_while_only_the_newest_rows_are_made() {
+        let mut parsed = Parsed::default();
+        for id in ["m:1", "m:2", "m:3"] {
+            parsed.get(id, "one **two**");
+        }
+        parsed.done();
+        // A message came: only its row is made, and nothing is let go of.
+        parsed.get("m:4", "three");
+        // Then all of them again (a reaction, an edit): only the edited
+        // one is read again.
+        for (id, text) in [
+            ("m:1", "one **two**"),
+            ("m:2", "other"),
+            ("m:3", "one **two**"),
+        ] {
+            parsed.get(id, text);
+        }
+        parsed.get("m:4", "three");
+        // Both are counted meanwhile, so that they have an end.
+        assert_eq!(parsed.len(), 4);
+        parsed.done();
+        assert_eq!(parsed.parses, 5);
+        assert_eq!(parsed.len(), 4);
+    }
+
+    #[test]
+    fn the_number_of_a_row_follows_its_text() {
+        let row = |text: &str| MsgRow {
+            id: "m".into(),
+            text: text_sig(text),
+            ..MsgRow::default()
+        };
+        assert_eq!(row("hello").signature(), row("hello").signature());
+        assert_ne!(row("hello").signature(), row("hello!").signature());
     }
 
     #[test]
