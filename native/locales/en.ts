@@ -93,6 +93,8 @@ export default {
   'native.film.mute': 'Mute',
   'native.film.unmute': 'Unmute',
   'native.film.open': 'Show large',
+  'native.film.speed': 'Playback speed',
+  'native.film.normal': 'Normal',
   'native.film.format': 'This film is in {format}, which cannot be played here. Download it instead.',
   'native.film.silent': 'Its sound is in {format}, which cannot be played here: the film plays without it.',
   'native.film.long': 'This film is too long to play here. Download it instead.',

@@ -29,6 +29,7 @@ pub mod mkv;
 pub mod mp4;
 pub mod mpa;
 pub mod ogg;
+pub mod stretch;
 #[cfg(test)]
 mod tests;
 pub mod wav;
@@ -65,6 +66,11 @@ const STALL: Duration = Duration::from_millis(250);
 /// Pictures this late are given up: the film goes on from the last
 /// keyframe due, as a decoder slower than the film has to.
 const LATE: i64 = 1_000_000;
+/// The speeds a file is played at, as a browser's menu offers them.
+pub const RATES: [f32; 8] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
+/// While a film plays, its controls go this long after the pointer last
+/// moved over it, as a browser's do.
+pub const CONTROLS_STAY: Duration = Duration::from_millis(2500);
 
 /// What is played: its bytes, checked against their hash.
 pub enum Media {
@@ -119,6 +125,8 @@ pub struct Look {
     pub mute_because: Option<String>,
     pub volume: f32,
     pub muted: bool,
+    /// The speed it plays at, one of [`RATES`].
+    pub rate: f32,
 }
 
 /// A track of a slider, drawn by the window and moved from here: its
@@ -187,6 +195,17 @@ struct State {
     paused: bool,
     stop: bool,
     position_us: i64,
+    /// Asked: the speed.
+    rate: f32,
+}
+
+/// The pointer over a film, which its controls follow.
+#[derive(Default)]
+struct Pointer {
+    over: bool,
+    moved: Option<Instant>,
+    /// A menu of the controls is open: they stay.
+    held: bool,
 }
 
 type Wake = Box<dyn Fn() + Send + Sync>;
@@ -206,6 +225,10 @@ struct Shared {
     shown: AtomicU64,
     volume: AtomicU32,
     muted: std::sync::atomic::AtomicBool,
+    /// How much the controls of a film show, 0 to 1, and the pointer they
+    /// follow.
+    controls: Live<f32>,
+    pointer: Mutex<Pointer>,
 }
 
 /// Which slider.
@@ -232,6 +255,7 @@ impl Default for Player {
                 paused: false,
                 stop: false,
                 position_us: 0,
+                rate: 1.0,
             }),
             asked: Condvar::new(),
             changes: AtomicU64::new(0),
@@ -243,6 +267,8 @@ impl Default for Player {
             shown: AtomicU64::new(0),
             volume: AtomicU32::new(1f32.to_bits()),
             muted: std::sync::atomic::AtomicBool::new(false),
+            controls: Live::new(1.0),
+            pointer: Mutex::new(Pointer::default()),
         }))
     }
 }
@@ -334,6 +360,8 @@ impl Player {
             st.seek = None;
             st.paused = false;
             st.position_us = 0;
+            // Each file starts at the normal speed, as a browser's does.
+            st.rate = 1.0;
             st.look = Some(Look {
                 id,
                 phase: Phase::Loading,
@@ -342,11 +370,19 @@ impl Player {
                 mute_because: None,
                 volume: f32::from_bits(self.0.volume.load(Ordering::Relaxed)),
                 muted: self.0.muted.load(Ordering::Relaxed),
+                rate: 1.0,
             });
             st.round
         };
         self.0.pixels.set(0, 0, Vec::new());
         self.show_time(0, 0);
+        // Its controls show as it starts, and go as a browser's do.
+        {
+            let mut p = self.pointer();
+            p.over = true;
+            p.moved = Some(Instant::now());
+        }
+        self.0.controls.set(1.0);
         let me = self.clone();
         let spawned = std::thread::Builder::new()
             .name("film".into())
@@ -431,6 +467,80 @@ impl Player {
         self.0.asked.notify_all();
     }
 
+    /// Plays at `rate` times the speed: the nearest of [`RATES`]. The sound
+    /// keeps its pitch ([`stretch`]).
+    pub fn set_rate(&self, rate: f32) {
+        let rate = nearest_rate(rate);
+        let changed = {
+            let mut st = self.lock();
+            let Some(look) = &mut st.look else { return };
+            if look.rate == rate {
+                false
+            } else {
+                look.rate = rate;
+                st.rate = rate;
+                true
+            }
+        };
+        if changed {
+            self.0.asked.notify_all();
+            self.changed();
+        }
+    }
+
+    /// The speed asked for.
+    #[cfg(test)]
+    pub fn rate(&self) -> f32 {
+        self.lock().rate
+    }
+
+    /// How much the controls of a film show (a live value, 0 to 1).
+    pub fn controls(&self) -> &Live<f32> {
+        &self.0.controls
+    }
+
+    fn pointer(&self) -> MutexGuard<'_, Pointer> {
+        self.0.pointer.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The pointer moved over the film: its controls show, and stay
+    /// [`CONTROLS_STAY`] while it plays.
+    pub fn pointer_moved(&self) {
+        let mut p = self.pointer();
+        p.over = true;
+        p.moved = Some(Instant::now());
+        drop(p);
+        self.0.controls.set(1.0);
+    }
+
+    /// The pointer left the film: while it plays, its controls go.
+    pub fn pointer_left(&self) {
+        self.pointer().over = false;
+        self.0.asked.notify_all();
+    }
+
+    /// A menu of the controls opened or closed: while it is open, they
+    /// stay.
+    pub fn hold_controls(&self, held: bool) {
+        self.pointer().held = held;
+        if held {
+            self.0.controls.set(1.0);
+        }
+        self.0.asked.notify_all();
+    }
+
+    /// Whether the controls show: always but while a film plays, and then
+    /// while the pointer is over it and moved lately, or a menu of them is
+    /// open. Sets them so; says whether they show.
+    fn show_controls(&self, playing: bool) -> bool {
+        let p = self.pointer();
+        let shown =
+            !playing || p.held || p.over && p.moved.is_some_and(|t| t.elapsed() < CONTROLS_STAY);
+        drop(p);
+        self.0.controls.set(if shown { 1.0 } else { 0.0 });
+        shown
+    }
+
     /// How loud, 0 to 1; kept for the next file too.
     pub fn set_volume(&self, volume: f32) {
         let volume = if volume.is_finite() {
@@ -499,8 +609,20 @@ impl Player {
     }
 }
 
+/// The speed of [`RATES`] nearest to `rate`.
+pub fn nearest_rate(rate: f32) -> f32 {
+    if !rate.is_finite() {
+        return 1.0;
+    }
+    RATES
+        .iter()
+        .copied()
+        .min_by(|a, b| (a - rate).abs().total_cmp(&(b - rate).abs()))
+        .unwrap_or(1.0)
+}
+
 /// The clock a film's pictures follow: what of its sound was played, or
-/// the wall clock where none is.
+/// the wall clock where none is; either at the speed it plays.
 struct Clock {
     /// The film's time when the mixer's track was last cleared.
     base: i64,
@@ -509,16 +631,19 @@ struct Clock {
     played: u64,
     held: Option<i64>,
     sound: bool,
+    /// The film's time that passes in a second played.
+    rate: f64,
 }
 
 impl Clock {
-    fn new(at: i64, sound: bool) -> Clock {
+    fn new(at: i64, sound: bool, rate: f32) -> Clock {
         Clock {
             base: at,
             anchor: (Instant::now(), at),
             played: 0,
             held: None,
             sound,
+            rate: f64::from(nearest_rate(rate)),
         }
     }
 
@@ -530,7 +655,9 @@ impl Clock {
             let (_, played) = mixer.track_state();
             if played != self.played {
                 self.played = played;
-                let at = self.base + (played as i64).saturating_mul(1_000_000) / 48_000;
+                let at = self.base
+                    + ((played as f64) * 1_000_000.0 / 48_000.0 * self.rate)
+                        .min(i64::MAX as f64 / 2.0) as i64;
                 self.anchor = (Instant::now(), at);
                 return at;
             }
@@ -538,7 +665,8 @@ impl Clock {
                 return self.anchor.1;
             }
         }
-        let gone = self.anchor.0.elapsed().as_micros().min(i64::MAX as u128) as i64;
+        let gone = (self.anchor.0.elapsed().as_secs_f64() * 1e6 * self.rate)
+            .min(i64::MAX as f64 / 2.0) as i64;
         self.anchor.1.saturating_add(gone)
     }
 
@@ -564,6 +692,10 @@ enum Feed {
         next: usize,
         spill: Vec<f32>,
         bad: u32,
+        /// Played at another speed than its own: the sound stretched,
+        /// and what was decoded before it is.
+        stretch: Option<stretch::Stretch>,
+        fresh: Vec<f32>,
     },
     None,
 }
@@ -603,6 +735,9 @@ struct Run {
     said_shown: u64,
     said_trace: i64,
     gain: f32,
+    rate: f32,
+    /// Whether the controls showed, as last said to the trace.
+    said_controls: Option<bool>,
 }
 
 impl Run {
@@ -615,7 +750,7 @@ impl Run {
             data: Vec::new(),
             feed: Feed::None,
             pictures: None,
-            clock: Clock::new(0, false),
+            clock: Clock::new(0, false, 1.0),
             duration: 0,
             phase: Phase::Loading,
             idle_since: None,
@@ -623,6 +758,8 @@ impl Run {
             said_shown: 0,
             said_trace: -1,
             gain: -1.0,
+            rate: 1.0,
+            said_controls: None,
         }
     }
 
@@ -732,6 +869,8 @@ impl Run {
                         next: 0,
                         spill: Vec::new(),
                         bad: 0,
+                        stretch: None,
+                        fresh: Vec::new(),
                     };
                 }
                 Err(e) if self.pictures.is_some() => {
@@ -747,7 +886,7 @@ impl Run {
             self.set_phase(Phase::Loading, None, mute);
         }
         self.data = data;
-        self.clock = Clock::new(0, sound);
+        self.clock = Clock::new(0, sound, 1.0);
         Ok(())
     }
 
@@ -755,15 +894,18 @@ impl Run {
     fn play(&mut self) {
         loop {
             // What was asked.
-            let (stop, seek, paused) = {
+            let (stop, seek, paused, rate) = {
                 let mut st = self.player.lock();
                 if st.round != self.round {
                     return;
                 }
-                (st.stop, st.seek.take(), st.paused)
+                (st.stop, st.seek.take(), st.paused, st.rate)
             };
             if stop {
                 return;
+            }
+            if rate != self.rate {
+                self.set_rate(rate);
             }
             let gain = self.player.gain();
             if gain != self.gain {
@@ -774,6 +916,7 @@ impl Run {
                 self.seek(at.clamp(0, self.duration));
             }
             let held = paused || matches!(self.phase, Phase::Ended);
+            self.controls(!held && self.pictures.is_some());
             if paused && self.phase == Phase::Playing {
                 self.clock.hold(&self.mixer);
                 self.mixer.track_pause(true);
@@ -813,7 +956,7 @@ impl Run {
             };
             if self.over(now) {
                 self.mixer.track_clear();
-                self.clock = Clock::new(self.duration, false);
+                self.clock = Clock::new(self.duration, false, self.rate);
                 self.clock.held = Some(self.duration);
                 self.player.show_time(self.duration, self.duration);
                 self.player.lock().position_us = self.duration;
@@ -829,15 +972,73 @@ impl Run {
         }
     }
 
+    /// Shows or hides the controls as the pointer and the film stand; tells
+    /// the trace when that changes.
+    fn controls(&mut self, playing: bool) {
+        let shown = self.player.show_controls(playing);
+        if self.said_controls != Some(shown) {
+            self.said_controls = Some(shown);
+            if self.trace {
+                println!(
+                    "TRACE film controls {}",
+                    if shown { "shown" } else { "hidden" }
+                );
+            }
+        }
+    }
+
+    /// Plays at `rate`: the sound is taken up again where the film is, at
+    /// the new speed and with its pitch kept; the pictures follow.
+    fn set_rate(&mut self, rate: f32) {
+        let rate = nearest_rate(rate);
+        self.rate = rate;
+        if self.trace {
+            println!("TRACE film rate {rate}");
+        }
+        let now = self.clock.now(&self.mixer).clamp(0, self.duration.max(0));
+        let held = self.clock.held;
+        self.mixer.track_clear();
+        let mut base = now;
+        if let Feed::Packets {
+            decoder,
+            samples,
+            next,
+            spill,
+            stretch,
+            fresh,
+            ..
+        } = &mut self.feed
+        {
+            *next = samples.partition_point(|s| s.at < now);
+            spill.clear();
+            fresh.clear();
+            decoder.reset();
+            *stretch = (rate != 1.0).then(|| stretch::Stretch::new(rate));
+            if let Some(s) = samples.get(*next) {
+                base = s.at.max(0);
+            }
+        }
+        let sound = !matches!(self.feed, Feed::None);
+        self.clock = Clock::new(base, sound, rate);
+        if held.is_some() {
+            self.clock.held = Some(base);
+        }
+    }
+
     /// Waits for an ask, or `most`.
     fn wait(&self, most: Duration) {
         let st = self.player.lock();
-        if st.round != self.round || st.stop || st.seek.is_some() {
+        if st.round != self.round || st.stop || st.seek.is_some() || st.rate != self.rate {
             return;
         }
         let paused = st.paused;
+        let rate = self.rate;
         let _ = self.player.0.asked.wait_timeout_while(st, most, |st| {
-            st.round == self.round && !st.stop && st.seek.is_none() && st.paused == paused
+            st.round == self.round
+                && !st.stop
+                && st.seek.is_none()
+                && st.paused == paused
+                && st.rate == rate
         });
     }
 
@@ -876,13 +1077,36 @@ impl Run {
                 next,
                 spill,
                 bad,
+                stretch,
+                fresh,
             } => {
                 if !spill.is_empty() {
                     let took = self.mixer.track_push(spill);
                     spill.drain(..took);
                     return spill.is_empty();
                 }
+                // At another speed: what the stretch can make of what it
+                // holds first, and more only when it is hungry.
+                if let Some(st) = stretch {
+                    st.pull(spill);
+                    if !spill.is_empty() {
+                        let took = self.mixer.track_push(spill);
+                        spill.drain(..took);
+                        return true;
+                    }
+                    if !st.hungry() {
+                        return false;
+                    }
+                }
                 let Some(s) = samples.get(*next) else {
+                    if let Some(st) = stretch {
+                        st.finish(spill);
+                        if !spill.is_empty() {
+                            let took = self.mixer.track_push(spill);
+                            spill.drain(..took);
+                            return true;
+                        }
+                    }
                     return false;
                 };
                 *next += 1;
@@ -890,7 +1114,12 @@ impl Run {
                     .data
                     .get(s.offset..s.offset + s.size as usize)
                     .unwrap_or_default();
-                if decoder.decode(bytes, spill) {
+                let into = if stretch.is_some() {
+                    &mut *fresh
+                } else {
+                    &mut *spill
+                };
+                if decoder.decode(bytes, into) {
                     *bad = 0;
                 } else {
                     *bad += 1;
@@ -900,6 +1129,11 @@ impl Run {
                     self.feed = Feed::None;
                     self.clock.sound = false;
                     return true;
+                }
+                if let Some(st) = stretch {
+                    st.push(fresh);
+                    fresh.clear();
+                    st.pull(spill);
                 }
                 let took = self.mixer.track_push(spill);
                 spill.drain(..took);
@@ -964,8 +1198,13 @@ impl Run {
                 samples,
                 next,
                 spill,
+                stretch,
                 ..
-            } => *next >= samples.len() && spill.is_empty(),
+            } => {
+                *next >= samples.len()
+                    && spill.is_empty()
+                    && stretch.as_ref().is_none_or(|s| s.drained())
+            }
         };
         let (queued, _) = self.mixer.track_state();
         // Past its length it is over, whether or not a sound card took
@@ -982,10 +1221,16 @@ impl Run {
                 samples,
                 next,
                 spill,
+                stretch,
+                fresh,
                 ..
             } => {
                 *next = samples.partition_point(|s| s.at < at);
                 spill.clear();
+                fresh.clear();
+                if let Some(st) = stretch {
+                    *st = stretch::Stretch::new(st.rate());
+                }
                 if at == 0 {
                     decoder.rewind();
                 } else {
@@ -1014,7 +1259,7 @@ impl Run {
         }
         let sound = !matches!(self.feed, Feed::None);
         let held = self.clock.held.is_some() || self.phase == Phase::Ended;
-        self.clock = Clock::new(base, sound);
+        self.clock = Clock::new(base, sound, self.rate);
         if held {
             self.clock.held = Some(base);
         }

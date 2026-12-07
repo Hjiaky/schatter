@@ -817,3 +817,183 @@ fn a_long_sound_plays_at_once_and_is_never_held_decoded() {
         std::thread::sleep(Duration::from_millis(5));
     }
 }
+
+/// A sound card that takes what the mixer plays, as fast as it plays it.
+fn drain(
+    mixer: Mixer,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+) -> std::thread::JoinHandle<Vec<f32>> {
+    std::thread::spawn(move || {
+        let mut heard = Vec::new();
+        let mut chunk = vec![0.0f32; 480 * 2];
+        let start = Instant::now();
+        let mut fed = Duration::ZERO;
+        while !stop.load(Ordering::Relaxed) {
+            mixer.mix(&mut chunk);
+            heard.extend(chunk.iter().step_by(2).copied());
+            fed += Duration::from_millis(10);
+            if let Some(wait) = fed.checked_sub(start.elapsed()) {
+                std::thread::sleep(wait);
+            }
+        }
+        heard
+    })
+}
+
+#[test]
+fn a_sound_plays_faster_and_slower_with_its_pitch_kept() {
+    let until = |p: &Player, what: &str, ok: &dyn Fn(&Player) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !ok(p) {
+            assert!(Instant::now() < deadline, "never: {what} ({:?})", p.look());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    for rate in [2.0f32, 0.5] {
+        let player = Player::default();
+        let mixer = Mixer::new();
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let card = drain(mixer.clone(), stop.clone());
+        player
+            .start(
+                format!("m:{rate}"),
+                Media::Sound(film("tone.wav")),
+                mixer.clone(),
+                false,
+            )
+            .unwrap();
+        player.set_rate(rate + 0.01);
+        assert_eq!(player.rate(), rate, "the nearest of the speeds");
+        let began = Instant::now();
+        until(&player, "playing", &|p| {
+            p.look().is_some_and(|l| l.phase == Phase::Playing)
+        });
+        assert_eq!(player.look().unwrap().rate, rate);
+        until(&player, "its end", &|p| {
+            p.look().is_some_and(|l| l.phase == Phase::Ended)
+        });
+        let took = began.elapsed().as_secs_f32();
+        stop.store(true, Ordering::Relaxed);
+        let heard = card.join().unwrap();
+        // A second of sound, in half a second or in two.
+        let expected = 1.0 / rate;
+        assert!(
+            (took - expected).abs() < 0.35 + expected * 0.15,
+            "{rate}: {took} s for {expected}"
+        );
+        // What was heard is the tone, at its own pitch, as long as that.
+        let loud: Vec<f32> = heard
+            .iter()
+            .copied()
+            .skip_while(|v| v.abs() < 1e-4)
+            .collect();
+        let sounding = loud.iter().rposition(|v| v.abs() > 1e-4).unwrap_or(0);
+        let length = sounding as f32 / 48_000.0;
+        assert!(
+            (length - expected).abs() < 0.1 + expected * 0.1,
+            "{rate}: {length} s heard for {expected}"
+        );
+        let p = pitch(&loud[..sounding]);
+        assert!((p - 440.0).abs() < 15.0, "{rate}: {p} Hz");
+        player.stop();
+        until(&player, "stopped", &|p| !p.busy());
+    }
+}
+
+#[test]
+fn a_film_at_another_speed_keeps_its_pictures_with_its_sound() {
+    let player = Player::default();
+    let mixer = Mixer::new();
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let card = drain(mixer.clone(), stop.clone());
+    player
+        .start(
+            "m:f".into(),
+            Media::Film(film("h264-aac.mp4")),
+            mixer.clone(),
+            false,
+        )
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while player.look().is_none_or(|l| l.phase != Phase::Playing) {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let duration = player.look().unwrap().duration_us;
+    player.set_rate(2.0);
+    let began = Instant::now();
+    while player.look().is_some_and(|l| l.phase != Phase::Ended) {
+        assert!(Instant::now() < deadline, "{:?}", player.look());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let took = began.elapsed().as_secs_f64();
+    stop.store(true, Ordering::Relaxed);
+    card.join().unwrap();
+    // Played at twice the speed: about half its length, pictures and all.
+    let half = duration as f64 / 2e6;
+    assert!(took < half + 0.6, "{took} s for {half}");
+    assert!(player.shown() > 0);
+    // Seeking, pausing and playing on keep the speed.
+    player.toggle();
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(player.look().unwrap().rate, 2.0);
+    player.stop();
+}
+
+#[test]
+fn the_controls_of_a_film_go_while_it_plays_and_nothing_points_at_it() {
+    let player = Player::default();
+    let mixer = Mixer::new();
+    player
+        .start(
+            "m:c".into(),
+            Media::Film(film("look.mp4")),
+            mixer.clone(),
+            false,
+        )
+        .unwrap();
+    let wait_for = |what: &str, ok: &dyn Fn() -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !ok() {
+            assert!(Instant::now() < deadline, "never: {what}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    wait_for("playing", &|| {
+        player.look().is_some_and(|l| l.phase == Phase::Playing)
+    });
+    // Nothing pointed at it: they go.
+    wait_for("gone", &|| player.controls().get() == 0.0);
+    // The pointer moves over it: they come, and go again after a while.
+    player.pointer_moved();
+    assert_eq!(player.controls().get(), 1.0);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(player.controls().get(), 1.0);
+    wait_for("gone after a while", &|| player.controls().get() == 0.0);
+    // A menu of them open: they stay.
+    player.pointer_moved();
+    player.hold_controls(true);
+    player.pointer_left();
+    std::thread::sleep(CONTROLS_STAY + Duration::from_millis(300));
+    assert_eq!(player.controls().get(), 1.0);
+    player.hold_controls(false);
+    wait_for("gone with the menu", &|| player.controls().get() == 0.0);
+    // Held, they show.
+    player.toggle();
+    wait_for("shown while held", &|| player.controls().get() == 1.0);
+    player.stop();
+}
+
+#[test]
+fn a_speed_is_one_a_browser_offers() {
+    assert_eq!(nearest_rate(1.0), 1.0);
+    assert_eq!(nearest_rate(0.3), 0.25);
+    assert_eq!(nearest_rate(100.0), 2.0);
+    assert_eq!(nearest_rate(-3.0), 0.25);
+    assert_eq!(nearest_rate(f32::NAN), 1.0);
+    assert_eq!(nearest_rate(f32::INFINITY), 1.0);
+    // Without a file nothing is asked.
+    let player = Player::default();
+    player.set_rate(2.0);
+    assert_eq!(player.rate(), 1.0);
+}

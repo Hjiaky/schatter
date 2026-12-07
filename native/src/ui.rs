@@ -1056,6 +1056,13 @@ pub struct Client {
     stage_width: std::cell::Cell<f32>,
     fire_frame: usize,
     fire_due: f64,
+    /// The menu of speeds of a file that plays, by its controls' key.
+    film_speeds: Option<String>,
+    /// The window was made full screen for the large view of a film, and
+    /// is made a window again when that closes; and whether it is full
+    /// screen now, as the last drawing saw.
+    film_full: bool,
+    window_full: std::cell::Cell<bool>,
     /// Pictures of the rows came since they were last made.
     pictures_came: bool,
     /// The messages of the rows as parsed, kept from one rebuild to the
@@ -1370,6 +1377,9 @@ impl Client {
             stage_width: std::cell::Cell::new(0.0),
             fire_frame: 0,
             fire_due: 0.0,
+            film_speeds: None,
+            film_full: false,
+            window_full: std::cell::Cell::new(false),
             pictures_came: false,
             parsed: RefCell::default(),
             pictures: RefCell::default(),
@@ -3948,6 +3958,7 @@ fn view_of(s: &Client, cx: &mut Cx<Client>) -> El {
     // the pictures out of cases that move.
     s.stage.begin_view();
     s.cases.sheen.begin_view();
+    s.window_full.set(cx.is_full_screen());
     let clear = !cx.system_reduced_transparency();
     // Clear glass: whether what is behind the window shows, and how.
     let blur = theme::backdrop_for(&s.prefs.theme, clear);
@@ -4058,6 +4069,7 @@ fn view_of(s: &Client, cx: &mut Cx<Client>) -> El {
         .children(s.card_view(cx))
         .children(s.menu_view(cx))
         .children(s.dialog_view(cx))
+        .children(s.film_speeds_view())
         .children(s.own_large_view(cx))
         .children(s.pokes_view())
         .children(s.term_view(cx))
@@ -4280,6 +4292,9 @@ impl Client {
         // What lies over a picture out of a case and moves: live values
         // only, nothing built again.
         self.sheen_turn(tx, clock);
+        // The large view of a film closed, however it did: the window it
+        // made full screen is a window again.
+        self.film_turn(tx);
         if std::mem::take(&mut self.pictures_came) {
             self.rebuild();
             changed = true;
@@ -4400,7 +4415,7 @@ impl Client {
         if matches!(e.key, Pressed::Tab) && !m.ctrl {
             self.focused = true;
         }
-        if self.viewer_key(e) || self.film_key(e) {
+        if self.viewer_key(e) || self.film_key(e, tx) {
             return true;
         }
         match &e.key {

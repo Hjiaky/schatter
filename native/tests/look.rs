@@ -1427,10 +1427,17 @@ async fn the_chat_in_detail() {
 const FILM_PLAY: (u32, u32) = (685, 826);
 const FILM_PAUSE: (u32, u32) = (516, 778);
 const FILM_LARGE: (u32, u32) = (796, 778);
+/// The button of the menu of speeds, and in the menu, half and twice the
+/// speed.
+const FILM_MORE: (u32, u32) = (764, 778);
+const FILM_HALF: (u32, u32) = (700, 516);
+const FILM_TWICE: (u32, u32) = (700, 732);
 
 /// A film in the chat: played in its message, its pictures seen to move
-/// on (the trace counts what was shown), paused and played on, shown
-/// large, and over by itself.
+/// on (the trace counts what was shown), slower and faster from its menu
+/// of speeds, its controls gone while nothing moves over it, paused and
+/// played on, shown large with the window full screen and the keys of a
+/// browser's player, and over by itself.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs a display with a window manager and xdotool: run ./e2e.sh"]
 async fn a_film_in_the_chat() {
@@ -1514,20 +1521,66 @@ async fn a_film_in_the_chat() {
     );
     screenshot("film-2-playing");
 
-    // Paused, and played on.
+    // Slower, from the menu of speeds: half the speed, the sound with it.
+    click(FILM_MORE.0, FILM_MORE.1);
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    screenshot("film-3-speeds");
+    click(FILM_HALF.0, FILM_HALF.1);
+    app.expect("slower", |l| l == "TRACE film rate 0.5").await;
+    // Nothing moves over it: its controls go, as a browser's do; they
+    // come back with the pointer.
+    xdotool(&["mousemove", "690", "700"]);
+    app.expect("controls gone", |l| l == "TRACE film controls hidden")
+        .await;
+    screenshot("film-4-bare");
+    xdotool(&["mousemove", "700", "705"]);
+    app.expect("controls back", |l| l == "TRACE film controls shown")
+        .await;
+    // Paused, and played on; paused again.
     click(FILM_PAUSE.0, FILM_PAUSE.1);
     app.expect("paused", |l| l == "TRACE play paused").await;
     click(FILM_PAUSE.0, FILM_PAUSE.1);
     app.expect("played on", |l| l == "TRACE play playing").await;
-    // Shown large, and closed again with Escape.
+    click(FILM_PAUSE.0, FILM_PAUSE.1);
+    app.expect("paused again", |l| l == "TRACE play paused")
+        .await;
+    // Shown large, the window full screen; a browser's keys there: Space
+    // plays on and pauses, F goes back.
     click(FILM_LARGE.0, FILM_LARGE.1);
     app.expect("large", |l| l == "TRACE dialog film").await;
-    tokio::time::sleep(Duration::from_millis(2000)).await;
-    screenshot("film-3-large");
+    app.expect("full screen", |l| l == "TRACE film full screen")
+        .await;
+    tokio::time::sleep(Duration::from_millis(3000)).await;
+    screenshot("film-5-large");
+    xdotool(&["key", "space"]);
+    app.expect("on by a key", |l| l == "TRACE play playing")
+        .await;
+    xdotool(&["key", "space"]);
+    app.expect("paused by a key", |l| l == "TRACE play paused")
+        .await;
+    xdotool(&["key", "f"]);
+    app.expect("back", |l| l == "TRACE dialog closed").await;
+    app.expect("a window again", |l| l == "TRACE film window")
+        .await;
+    tokio::time::sleep(Duration::from_millis(3000)).await;
+    // Large again, and closed with Escape; then on at twice the speed to
+    // its end.
+    click(FILM_LARGE.0, FILM_LARGE.1);
+    app.expect("large again", |l| l == "TRACE dialog film")
+        .await;
+    tokio::time::sleep(Duration::from_millis(3000)).await;
     xdotool(&["key", "Escape"]);
     app.expect("closed", |l| l == "TRACE dialog closed").await;
+    app.expect("a window", |l| l == "TRACE film window").await;
+    tokio::time::sleep(Duration::from_millis(3000)).await;
+    click(FILM_PAUSE.0, FILM_PAUSE.1);
+    app.expect("on", |l| l == "TRACE play playing").await;
+    click(FILM_MORE.0, FILM_MORE.1);
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    click(FILM_TWICE.0, FILM_TWICE.1);
+    app.expect("faster", |l| l == "TRACE film rate 2").await;
     app.expect("over", |l| l == "TRACE play done").await;
-    screenshot("film-4-over");
+    screenshot("film-6-over");
 }
 
 /// Cards: the picture behind one's own, decided here before and brought
