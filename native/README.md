@@ -190,7 +190,9 @@ again by itself), and a second start that goes to the same server as the
 same person. `shell` (`tests/shell.rs`) runs before it: the keys that zoom,
 a second start on the same directory, which ends and shows the window of
 the first (also one that was minimised), a start on another directory,
-which runs beside it, and a start after the first was killed. On the way it tests the microphone in the settings, mutes and
+which runs beside it, and a start after the first was killed; and a window
+closed to the tray, which the tray's icon shows and hides and a second
+start shows. On the way it tests the microphone in the settings, mutes and
 turns down the sound of a watched screen, and checks the words a closed
 call is explained in. Then `look` (`tests/look.rs`) fills two servers and
 goes through the window: formatted messages, a reply, a mention, editing,

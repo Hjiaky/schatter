@@ -1415,6 +1415,13 @@ versions the server does not (`native/README.md`). It runs on Linux
   the user's session. A second start hands nothing over: `--address`,
   `--invite` and `--claim` given to it are dropped (Known gaps 31). A program that was killed
   leaves its socket and lock behind; the next start takes them over.
+- **Closed to the tray.** Where there is a tray and the setting says
+  so, closing the window hides it, as the desktop app hides its own (it
+  was minimised before): a click on the tray's icon shows it or puts it
+  away, the menu's first entry and a second start show it, and the first
+  time in a run a notification says that the program keeps running
+  there. Without a tray (no StatusNotifier host, Windows) closing ends
+  the program, as before.
 - **Zoom.** Ctrl with `+` (or `=`), `-` and `0` draw what is in the
   window larger, smaller or as it is, in the desktop app's steps: half a
   level, a level being a fifth more, from -3 to 4. It is Rune's zoom of
@@ -2461,6 +2468,10 @@ numbers:
     it, counts from the next start. How much of the store's files is
     read before the count of 1024 is taken is the library's to say, and
     reading them on Windows and macOS was built and tried by nobody.
+    Closing to the tray was tried under X11 with openbox and a stand-in
+    for what shows trays; whether a window hidden under Wayland comes
+    back as it went was not, and on Windows there is no tray at all, so
+    closing the window still ends the program there.
 
 ## Encryption
 

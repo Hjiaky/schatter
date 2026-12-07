@@ -722,6 +722,9 @@ pub struct Client {
     desk: crate::desktop::Desk,
     /// Whether closing the window keeps the program in the tray.
     keep_in_tray: Arc<std::sync::atomic::AtomicBool>,
+    /// Whether it was said in this run that closing keeps the program in
+    /// the tray.
+    told_tray: bool,
     /// The mentions the window's title counts.
     title_count: u32,
     /// Whether the soundboard is open, and in edit mode.
@@ -911,6 +914,7 @@ impl Client {
             monitoring: false,
             desk,
             keep_in_tray,
+            told_tray: false,
             board_edit: false,
             board_pad: None,
             welcome: TextEdit::new(start.name.clone()),
@@ -998,6 +1002,15 @@ impl Client {
         use crate::desktop::Ask;
         match ask {
             Ask::Show => self.app.open(),
+            Ask::Toggle => {
+                let shown = self.app.is_visible();
+                if shown {
+                    self.app.hide();
+                } else {
+                    self.app.open();
+                }
+                self.trace(|| format!("tray {}", if shown { "hides" } else { "shows" }));
+            }
             Ask::Open(tag) => {
                 self.app.open();
                 if let Some((_, server, channel)) =
@@ -2805,10 +2818,17 @@ impl Client {
     }
 
     /// The window is asked to close: to the tray, where there is one and
-    /// the setting says so.
-    pub fn close_asked(&mut self, tx: &mut Tx) -> CloseResponse {
+    /// the setting says so. It is hidden, as the desktop app hides its
+    /// own, and the first time in a run it is said where the program went.
+    pub fn close_asked(&mut self, _tx: &mut Tx) -> CloseResponse {
         if self.keep_in_tray.load(std::sync::atomic::Ordering::Relaxed) {
-            tx.minimize();
+            self.app.hide();
+            if !self.told_tray {
+                self.told_tray = true;
+                // Its number is no message's: a click on it shows the window.
+                crate::desktop::notify("Schatter", &t("core.desktop.tray"), u32::MAX);
+            }
+            self.trace(|| "closed to the tray".into());
             CloseResponse::Defer
         } else {
             CloseResponse::Close

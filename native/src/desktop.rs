@@ -177,6 +177,9 @@ use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub enum Ask {
     Show,
+    /// The tray's icon was clicked: the window goes if it is there, and
+    /// comes if it is not.
+    Toggle,
     /// A notification was clicked: the one the window numbered so.
     Open(u32),
     Mute,
@@ -244,7 +247,7 @@ impl ksni::Tray for Tray {
         vec![icon(self.voice, self.unread)]
     }
     fn activate(&mut self, _x: i32, _y: i32) {
-        let _ = self.asks.send(Ask::Show);
+        let _ = self.asks.send(Ask::Toggle);
     }
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
         let item = |label: &str, ask: Ask, enabled: bool| -> ksni::MenuItem<Self> {
@@ -617,7 +620,7 @@ mod tests {
         };
         std::thread::sleep(std::time::Duration::from_millis(300));
         let bus = zbus::blocking::Connection::session().unwrap();
-        // A click on the icon shows the window.
+        // A click on the icon shows the window, or puts it away.
         bus.call_method(
             Some(item.as_str()),
             "/StatusNotifierItem",
@@ -666,7 +669,7 @@ mod tests {
         assert_eq!(
             heard,
             [
-                Ask::Show,
+                Ask::Toggle,
                 Ask::Show,
                 Ask::Mute,
                 Ask::Deafen,
