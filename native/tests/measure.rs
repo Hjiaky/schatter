@@ -27,7 +27,7 @@
 //! client a built `../client/dist` and Playwright: run `./measure.sh`.
 //! `MEASURE_QUICK=1` runs a tenth of everything, to try the script itself;
 //! `MEASURE_WEB=0` leaves the web client out, `MEASURE_NATIVE=0` the
-//! program, `MEASURE_ONLY=watch` all but the program watching screens; `MEASURE_APP=FILE` measures another build of the program; `MEASURE_JSON=FILE` writes
+//! program, `MEASURE_ONLY=watch` all but the program watching screens (`watch+quiet` with idle and the busy channel); `MEASURE_APP=FILE` measures another build of the program; `MEASURE_JSON=FILE` writes
 //! every number there.
 
 use std::collections::VecDeque;
@@ -1138,8 +1138,18 @@ fn call_ends(main: &Filled) {
 
 /// Only what watching screens costs (`MEASURE_ONLY=watch`): the start,
 /// the call and the screens; the web client not at all.
+/// `MEASURE_ONLY=watch+quiet` adds idle, the long history and the busy
+/// channel before the call, to see that nothing else got slower.
 fn watch_only() -> bool {
-    std::env::var("MEASURE_ONLY").as_deref() == Ok("watch")
+    matches!(
+        std::env::var("MEASURE_ONLY").as_deref(),
+        Ok("watch" | "watch+quiet")
+    )
+}
+
+/// `MEASURE_ONLY=watch+quiet`: see `watch_only`.
+fn quiet_too() -> bool {
+    std::env::var("MEASURE_ONLY").as_deref() == Ok("watch+quiet")
 }
 
 /// The newest `pictures=` of each screen the program said, and when.
@@ -1358,7 +1368,7 @@ async fn native(
     xdotool(&["search", "--name", WINDOW, "windowactivate", "--sync"]);
     xdotool(&["mousemove", PLACE[0], PLACE[1]]);
 
-    if !watch_only() {
+    if !watch_only() || quiet_too() {
         // ---- idle
         tokio::time::sleep(Duration::from_secs(scale.dwell)).await;
         out.put("memory after start", pss_mb(pid), "MB");

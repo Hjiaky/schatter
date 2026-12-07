@@ -26,6 +26,14 @@ rune = { git = "https://github.com/anomalyco/rune", rev = "2f15e4a906489e6d6c844
 # repository at the same commit, moved together with `rune`.
 rune-fx = { git = "https://github.com/anomalyco/rune", rev = "2f15e4a906489e6d6c84498fd1c01d819132466e" }
 
+# The trial in RUNE-TRIAL.md: Rune's crates `rune` and `rune-image` from the
+# copy in ../third_party/rune-trial (the same commit, with the trial's
+# changes), every other crate of Rune still from git above. Taking this
+# away (and the two entries it moved in Cargo.lock back to git) undoes it.
+[patch."https://github.com/anomalyco/rune"]
+rune = { path = "../third_party/rune-trial/crates/rune" }
+rune-image = { path = "../third_party/rune-trial/crates/rune-image" }
+
 [patch.crates-io]
 winit = { git = "https://github.com/anomalyco/rune", rev = "2f15e4a906489e6d6c84498fd1c01d819132466e" }
 sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "2f15e4a906489e6d6c84498fd1c01d819132466e" }
