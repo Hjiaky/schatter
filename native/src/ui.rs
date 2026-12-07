@@ -3002,6 +3002,10 @@ impl Client {
         {
             changed |= self.hear_programs();
         }
+        // The same on the Screen page of the settings.
+        if matches!(&self.dialog, Some(Dialog::Settings(d)) if d.tab == settings::Tab::Screen) {
+            changed |= self.hear_programs();
+        }
         let now = Instant::now();
         let looking = self.rows_for.clone();
         for s in &mut self.servers {
@@ -3735,6 +3739,7 @@ fn view_of(s: &Client, cx: &mut Cx<Client>) -> El {
         .on_any_press(|s: &mut Client, _button, p, _tx| {
             s.trace(|| format!("click {} {}", p.window_x, p.window_y));
             s.note_active();
+            s.term_press_outside();
             // Where the click takes the keys from the line to write in
             // and gives them to nothing, they go back to it.
             s.focused = false;
@@ -3926,6 +3931,16 @@ impl Client {
             changed = true;
         }
         changed |= self.stage_rest(tx);
+        // Caps Lock is no key event: while it is the key to talk and the
+        // window is in front, it is looked at every few milliseconds.
+        if self.prefs.push_to_talk
+            && self.prefs.ptt_key == crate::capslock::NAME
+            && self.window_active
+            && let Some(held) = crate::capslock::held()
+        {
+            self.talk(held);
+            tx.wake_after(Duration::from_millis(25));
+        }
         // The title says how many mentions wait, as the web client's tab.
         let waiting = total(self.servers.iter().map(Server::mentions));
         if waiting != self.title_count {
@@ -4113,6 +4128,14 @@ impl Client {
         // The settings are waiting for a key to be chosen.
         if self.captured(e, tx) {
             return true;
+        }
+        // A modifier on its own (`App::modifier_keys`): the key to talk, if
+        // it is that, and nothing else, down or up.
+        if let Pressed::Modifier { pressed, .. } = e.key {
+            if self.prefs.push_to_talk && self.is_talk_key(e, tx) {
+                self.talk(pressed);
+            }
+            return false;
         }
         if self.prefs.push_to_talk && !tx.key_repeat() && self.is_talk_key(e, tx) {
             self.talk(true);
@@ -4705,7 +4728,8 @@ impl Client {
     /// whether there was anything to close.
     fn cancel(&mut self, tx: &mut Tx) -> bool {
         // An explanation that is open, before what it stands in.
-        if self.term_hover.take_if(|h| h.on_term || h.on_box).is_some() {
+        if self.term_hover.take_if(|h| h.shown()).is_some() {
+            self.trace(|| "term closed".into());
             return true;
         }
         // The menu first, then the card, and nothing behind them.

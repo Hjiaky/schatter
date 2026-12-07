@@ -30,17 +30,17 @@ The words in the tables:
 
 ## Summary
 
-1141 lines in all: 1054 present, 45 partial, 8 absent, 2 in work, 32 that only a browser needs. A line is one thing a person can see or do, or one frame of the protocol; some things stand in two tables (a request and the button that sends it), so the numbers say how much, not exactly how many. (Before films and the ten smaller items were merged: 1027 present, 44 partial, 30 in work. This morning: 1136 lines, 726 present, 156 partial, 68 absent, 152 in work.)
+1141 lines in all: 1065 present, 35 partial, 7 absent, 2 in work, 32 that only a browser needs. A line is one thing a person can see or do, or one frame of the protocol; some things stand in two tables (a request and the button that sends it), so the numbers say how much, not exactly how many. (Before the channel permissions, the settings and the terms were closed: 1054 present, 45 partial, 8 absent. Before films and the ten smaller items were merged: 1027 present, 44 partial, 30 in work. This morning: 1136 lines, 726 present, 156 partial, 68 absent, 152 in work.)
 
 | | present | partial | absent | in work | n/a | lines |
 |---|---|---|---|---|---|---|
 | The Electron shell | 28 | 2 | 0 | 0 | 7 | 37 |
 | The app and the protocol | 260 | 11 | 3 | 1 | 16 | 291 |
-| The chat | 185 | 5 | 0 | 0 | 0 | 190 |
+| The chat | 188 | 2 | 0 | 0 | 0 | 190 |
 | Sidebar, voice, screens, soundboard | 189 | 3 | 0 | 1 | 4 | 197 |
-| People, files, games | 218 | 7 | 2 | 0 | 1 | 228 |
-| Settings and dialogs | 174 | 17 | 3 | 0 | 4 | 198 |
-| **In all** | **1054** | **45** | **8** | **2** | **32** | **1141** |
+| People, files, games | 219 | 6 | 2 | 0 | 1 | 228 |
+| Settings and dialogs | 181 | 11 | 2 | 0 | 4 | 198 |
+| **In all** | **1065** | **35** | **7** | **2** | **32** | **1141** |
 
 How it was counted: the first word of the status cell of every table row (`in work (…)` counts as in work). A few rows were added where the web client had something the tables lacked; the counts include them.
 
@@ -97,6 +97,22 @@ added when it was made true again.
 - A game's invitation is written in the sender's language, and "not
   connected" in the window's.
 
+Closed since (channel permissions, settings, terms; each with a test):
+
+- A channel's permissions say "Server default: …" where the channel has no
+  list and the defaults have one (the dialog asks for the defaults' list
+  too, as the web client's does), and moving a channel is one
+  `channel_update` with one audit entry.
+- The voice gate's level reaches −10 dB as the web client's does (sixteen
+  steps of 4 dB); Shift, Ctrl, Alt and Super alone, and Caps Lock where the
+  system can be asked (X11, Windows), can be the key to talk; the Screen
+  page lists the programs whose sound a share carries; under 640 points the
+  settings put their pages above what they hold, three to a row.
+- A term's explanation opens by Tab and by a press (Return and Space too),
+  closes with Escape, and stands above the term where there is no room
+  below; the term is underlined in dashes.
+- A refused game invitation is said in the window's language.
+
 Added when it was made true again:
 
 - The count of mentions is not raised by a message that is unsigned or
@@ -140,20 +156,10 @@ at Rune.
    (`native.share.noH264`) and the share is not sent again in another
    codec: there is no VP8 encoder, and the `codecs` feature is neither
    asked for nor used. M.
-3. **Channel permissions.** No "Server default: …" in the summary of a
-   permission (the defaults' list is never asked for); moving a channel is
-   two actions, so two audit entries. S to M.
-4. **A card of someone who is no longer a member, and a card on hover**
+3. **A card of someone who is no longer a member, and a card on hover**
    (a rest of the pointer opens it on the web; there is no hover-rest in
    the whole client); no arrow from the card to the person. M each.
-5. **Settings.** The gate's threshold reaches −30 dB, not −10; a modifier
-   or Caps Lock alone cannot be the key to talk; a share's sound by
-   program is in the share menu only, not on the Screen page; the
-   narrow layout of the settings. M each.
-6. **A term's explanation** opens on hover only: not by keyboard focus,
-   click or Escape; it is clamped, never flipped above the term; the
-   underline is solid. M each.
-7. **Dialogs, small.** The voice error under the microphone test is a
+4. **Dialogs, small.** The voice error under the microphone test is a
    passing notice; the dialogs for the server's settings, groups and
    moderation do not scroll on a small window; the panel has no accessible
    name; the server's picture has no preview; the profile shows no
@@ -162,7 +168,7 @@ at Rune.
    cannot be read ends the program with a window where the web client
    sets it aside and makes a new one; decimal commas are written by hand
    in two places. S each.
-8. **Errors and states, small.** A jump the server refuses does not return
+5. **Errors and states, small.** A jump the server refuses does not return
    to the present; an error for a reactions fetch is said as a notice; a
    later `server` frame naming another id is logged, not a reason to end
    the connection; the first name entered does not try again the servers
@@ -170,24 +176,24 @@ at Rune.
    and the window active for reading; a message also notifies while the
    window is in front if another channel is in view; Tab kept inside a
    dialog is not verified. S each.
-9. **The desktop.** A notification does not replace the one before with
+6. **The desktop.** A notification does not replace the one before with
    the same tag (every one is new); a share's sound on Windows, the
    Windows toasts, the tray and the updater were written and never run on
    a real Windows. S and M.
-10. **Looks.** A reaction chip is not dashed while who reacted is
-    unchecked; "Connecting to …" has no moving mark; the viewer does not
-    give the focus back to the picture; the "Member since" date has no
-    tooltip with the full date; the sound of a screen has − and + where
-    the web has a slider; the banner of a server is a fixed height; no
-    `aria-expanded` on a member's row; a card's name cannot be selected;
-    a link in the invite dialog cannot be selected; the reason of a
-    moderation is cut at 200 characters, not at the server's limit (the
-    core has no such limit). S each.
-11. **Films of other formats.** A film plays when its pictures are H.264;
-    VP8, VP9, AV1, HEVC and MP4 in fragments are a download, a film's
-    sound in AC-3, Vorbis, FLAC or PCM is left out, a sound of the chat
-    plays up to 16 MiB (the web up to 64), and one file plays at a time.
-    L.
+7. **Looks.** A reaction chip is not dashed while who reacted is
+   unchecked; "Connecting to …" has no moving mark; the viewer does not
+   give the focus back to the picture; the "Member since" date has no
+   tooltip with the full date; the sound of a screen has − and + where
+   the web has a slider; the banner of a server is a fixed height; no
+   `aria-expanded` on a member's row; a card's name cannot be selected;
+   a link in the invite dialog cannot be selected; the reason of a
+   moderation is cut at 200 characters, not at the server's limit (the
+   core has no such limit). S each.
+8. **Films of other formats.** A film plays when its pictures are H.264;
+   VP8, VP9, AV1, HEVC and MP4 in fragments are a download, a film's
+   sound in AC-3, Vorbis, FLAC or PCM is left out, a sound of the chat
+   plays up to 16 MiB (the web up to 64), and one file plays at a time.
+   L.
 
 ### In work, and what the tree holds now
 
@@ -201,8 +207,8 @@ films in messages (`film/`, `ui/film.rs`: H.264 in MP4, QuickTime,
 Matroska and WebM, sound in AAC, MP3 and Opus; other codecs are a
 download), the soundboard sounds of the desktop app (`idb.rs`), old
 servers administered (`act_unsigned` in the core), being active while
-speaking, why a game ended in the window's language (a refused invitation
-still begins "Not joined:" in English), the pointer hidden on a full
+speaking, why a game ended and why an invitation was refused, both in the
+window's language, the pointer hidden on a full
 screen, a refused global key not kept, trying again when the network
 returns (`online.rs`), the version in About, read marks of voice chats,
 the mention list keeping the keys in the line, and copying over several
@@ -747,9 +753,9 @@ Not in the Svelte slice at all (so no rows): typing indicators, an unread divide
 | Feature | Electron (file:line) | Native (file:line) | Status | What is missing | Size |
 |---|---|---|---|---|---|
 | Term with explanation on hover; pointer may move onto the box | Term.svelte:49-52, 43-62 | rich.rs:253-354 | present | | - |
-| Explanation opens on keyboard focus, click or tap; Escape closes only it | Term.svelte:29-36, 54-62 | native/src/ui/rich.rs:379-415 (hover only) | partial | No focus/click opening, no Escape | M |
-| Dotted underline | Term.svelte:5-6 (controls.css) | native/src/ui/rich.rs:384-387 (solid, noted there as a shortcut) | partial | Cosmetic | M |
-| Box kept inside the window; above the term where there is no room below | Term.svelte:17-26 | native/src/ui/rich.rs:340-360 (`term_view`, clamped, never flipped above) | partial | No flip above | M |
+| Explanation opens on keyboard focus, click or tap; Escape closes only it | Term.svelte:29-36, 54-62 | native/src/ui/rich.rs (`TermHover`: `on_term`, `on_box`, `focus`, `pinned`; `term`: `on_link_hover`, `on_link`, `on_focus_change`), ui.rs (`cancel`, `term_press_outside`) | present | Opens by hover, by Tab (focus) and by a press or Return or Space (stays until a press elsewhere, Escape or the keys moving on); Escape closes only it. Where the keyboard opened it, the box stands under the term's whole box, not under the marked words alone |  |
+| Dotted underline | Term.svelte:5-6 (controls.css) | native/src/ui/rich.rs (`term`: every other letter of the term underlined) | present | Rune underlines in one line only: the dashes are a letter wide, where the web's dots are a pixel |  |
+| Box kept inside the window; above the term where there is no room below | Term.svelte:17-26 | native/src/ui/rich.rs (`tip_place`, `term_view`: as `place` does, from the box as it was last drawn) | present |  |  |
 | Sentence with a marked place (`<link>…</link>`) drawn by the caller | T.svelte:1-17 | i18n.rs:135 (`parts`), used at chat.rs:1680-1688 | present | | - |
 
 ### Attachments.svelte and lib/files.ts
@@ -1399,7 +1405,7 @@ Things the brief asked about that the Svelte client itself does **not** have (so
 | Picked game: "Invite this channel" (only with tables) → `table_join`, then a signed message with the invitation in `meta` | GM:151-155; app:921-946 | native/src/ui/game.rs:592-598, 219-244; native/src/net.rs:2568-2610 | present | - | - |
 | Picked game: "Play at this window" (hot seat) | GM:156-158; app:888-918 | native/src/ui/game.rs:599-604, 122-141 | present | - | - |
 | Invitation text "{name} invites you to a game of {game} ({seats} players)…" in the user's language | app:940 (`games.invitationText`) | native/src/play.rs:352 | present | - | - |
-| Notices when inviting/joining fails: "Games … switched off", "not connected" (localized) | app:923-925, 932-934, 956 (`games.off`, `core.conn.notConnected`) | native/src/ui/game.rs:231 (`native.game.off`); native/src/net.rs:2708-2730 ("Not joined: …", English) | partial | "not connected" and "Games … switched off" are localized; a refusal is the server's own words, after "Not joined: …" in English | S |
+| Notices when inviting/joining fails: "Games … switched off", "not connected" (localized) | app:923-925, 932-934, 956 (`games.off`, `core.conn.notConnected`) | native/src/ui/game.rs:231 (`native.game.off`); native/src/net.rs (`table_refusal`: `core.conn.notConnected`, or the server's own words; `native.game.notATable`) | present | A refusal is the server's own words, and what could not go out is "Not connected", both in the window's language; no "Not joined:" in English any more |  |
 | Menu closes on outside press / Escape | GM:75 (`dismissable`) | native/src/ui/dialogs.rs:1177-1260; native/src/ui.rs:4571 | present | - | - |
 | Seats and pick remembered for the session | app:92-93 | native/src/ui/game.rs:110-121 (`game_pick`, `game_seats`) | present | - | - |
 
@@ -1490,7 +1496,7 @@ Things asked about that **neither** client has (so no row): delete account/ident
 | Opened on Profile from one's own card (`open: 'profile'`) | SettingsDialog.svelte:27; Dialogs.svelte:171; PersonCard.svelte:395 | members.rs:519-525 (`card-profile`, `people.editProfile`, opens `SettingsDialog::new`) | present |  |  |
 | Arrow keys / Home / End move between tabs; roving tabindex; `role=tablist/tab/tabpanel` | SettingsDialog.svelte:82-98, 349-366 | settings.rs:359-399 (`focus_group`, role `tablist` / `tab`, `focus_selected`) | present | Arrow/Home/End movement is Rune's `focus_group`; not verified in a run here |  |
 | Dialog is `large` (720), page min height 600, nav 168 wide, sticky | SettingsDialog.svelte:346, 1011-1024 | settings.rs:413-444; dialogs.rs:1555 | present |  |  |
-| Narrow window: tabs above the page, three to a row | SettingsDialog.svelte:1031-1048 | — | absent | No narrow layout (desktop window; low value) | M |
+| Narrow window: tabs above the page, three to a row | SettingsDialog.svelte:1031-1048 | native/src/ui/settings.rs (`NARROW` 640 points: `settings_view`; `parts::seg_option_in`) | present |  |  |
 | Mic test and monitoring stop on leaving the Voice page and on closing | SettingsDialog.svelte:74-78, 118-121 | settings.rs:394-396; ui.rs:3262 (`end_mic_test`) | present |  |  |
 | Shortcut to open settings | (button in sidebar only) Sidebar.svelte:674 | ui.rs:4043-4046 (Ctrl+,), sidebar.rs:994 | present | Native has a shortcut the web has not |  |
 
@@ -1522,10 +1528,10 @@ Things asked about that **neither** client has (so no row): delete account/ident
 | Microphone select: system default + devices (`settings.voice.microphone`, `systemDefault`, `microphoneN`); default `''`; reacquires input | SettingsDialog.svelte:462-472; settings.svelte.ts:100 | settings.rs:712-740, 730 (`Cmd::Devices`), store.rs | present | Native lists by name, at most 16 |  |
 | Output device select | — | settings.rs:741-751, 1020 (`native.device.output`) | present (native only) |  |  |
 | Mode: when I speak / always / push to talk (`settings.voice.vad/open/ptt`), default `vad` | SettingsDialog.svelte:474-514; settings.svelte.ts:104 | settings.rs:675-711 | present |  |  |
-| PTT: hint + key button, "Press a key", Escape cancels; default `Backquote` | SettingsDialog.svelte:516-524, 334-341; settings.svelte.ts:107 | settings.rs:757-784, 1233-1247, 116-132 (`key_label`: Space / Caps Lock named, letters upper-cased); store.rs `ptt_key` | partial | A modifier alone (Ctrl, Shift, Alt, Caps Lock) cannot be the key in native (`key_name` → None, settings.rs:98; the capture waits on, settings.rs:1238-1241); web takes any `e.code`. The naming half is done | M (Rune key events for bare modifiers: `Key::Modifier` exists, used by the global keys at settings.rs:1258) |
+| PTT: hint + key button, "Press a key", Escape cancels; default `Backquote` | SettingsDialog.svelte:516-524, 334-341; settings.svelte.ts:107 | native/src/ui/settings.rs (`key_name`: `Key::Modifier`; `captured`, `caps_chosen`), ui.rs (`key`, `poll`), capslock.rs, main.rs (`modifier_keys`) | present | Shift, Ctrl, Alt and Super alone (either side) arrive as `Key::Modifier` (Rune's `App::modifier_keys`) on X11, Wayland and Windows; Caps Lock comes as no key event, so it is asked of the system while the window is in front (X11: `QueryKeymap`; Windows: `GetAsyncKeyState`), and under Wayland, which says nothing of it, it cannot be the key: the settings say so (`native.settings.pttNoCaps`). Not tried on a real Windows or Wayland desktop |  |
 | "Always" hint (`settings.voice.openHint`) | SettingsDialog.svelte:525-527 | settings.rs:785-786 | present |  |  |
 | "No gate here" hint (`settings.voice.noGate`) | SettingsDialog.svelte:529-531 | — | n/a | Native always has its gate | |
-| Gate threshold on the level meter: −70…−10 dB, step 1, default −45; value shown in dB with tip | SettingsDialog.svelte:532-552; settings.svelte.ts:13-14, 105 | settings.rs:165-181, 836-868, 1038-1100; native/crates/gate/src/lib.rs | partial | Eleven steps only: −30 − 4·sensitivity, i.e. −70…−30 dB in 4 dB steps (`nearest`, settings.rs:176); the meter draws −70…−10 dB, so the upper 20 dB of the web's range (−30…−10) cannot be set | M (gate crate takes a sensitivity, not a level) |
+| Gate threshold on the level meter: −70…−10 dB, step 1, default −45; value shown in dB with tip | SettingsDialog.svelte:532-552; settings.svelte.ts:13-14, 105 | native/src/ui/settings.rs (`on_meter`, `nearest`, `mic_meter`); native/crates/gate/src/lib.rs (`MIN_SENSITIVITY` −5 to `MAX_SENSITIVITY` 10, `floor_db`) | present | The whole range, −70…−10 dB, in sixteen steps of 4 dB (the web's slider steps 1 dB); below sensitivity 0 only the level moves, how sure of a voice the gate must be stays as at 0 |  |
 | Live level bar, accent while open | SettingsDialog.svelte:538-541, 1248-1260 | settings.rs:1049-1072 | present |  |  |
 | Level hint: idle / voice / noise (`settings.voice.levelIdle/levelVoice/levelNoise`) | SettingsDialog.svelte:553-559 | settings.rs:861-868 (`settings.voice.levelIdle` / `native.mic.level`) | present | Own wording (`native.mic.level`) in place of `levelVoice`; `levelNoise` cannot occur |  |
 | Hold after speech: 100…1500 ms, step 50, default 300; label with value and tip | SettingsDialog.svelte:560-576; settings.svelte.ts:106 | settings.rs:184-197, 802-891; gate lib.rs | present |  |  |
@@ -1555,7 +1561,7 @@ Things asked about that **neither** client has (so no row): delete account/ident
 | Bitrate: automatic or 2/4/6/8/12/16 Mbit/s (default 0 = auto), tip | SettingsDialog.svelte:738-748; settings.svelte.ts:25 | settings.rs:1348-1370 | present |  |  |
 | "Up to N Mbit/s" from table × 1.5 for motion, under 0.9 × server's `screen_mbit` (20 default) | SettingsDialog.svelte:264, 749; settings.svelte.ts:146-155, 222-232 | settings.rs:1371-1387, 1433-1435 | present |  |  |
 | "Sending now: …" while sharing (`settings.screen.now`) | SettingsDialog.svelte:750-752 | settings.rs:1438-1447 (`settings.screen.now`, `share_detail` ui.rs:4623) | present |  |  |
-| Sound of the share by program (`ShareSound`) on this page | SettingsDialog.svelte:753; settings.svelte.ts:84, 189 | dialogs.rs:1445-1523 (right-click menu of the share button, `p.share_sound`), share_sound.rs, store.rs | partial | Same capability, but only in the share menu, not in the settings | M |
+| Sound of the share by program (`ShareSound`) on this page | SettingsDialog.svelte:753; settings.svelte.ts:84, 189 | native/src/ui/dialogs.rs (`programs_list`, used by the share menu and by `screen_tab` in settings.rs; refreshed each second while the Screen page is open: ui.rs `second`) | present |  |  |
 | Running share follows a changed setting | SettingsDialog.svelte:283-286 | ui.rs (`share_follows`) | present |  |  |
 | GPU encoding switch + restart hint (Linux Electron) | SettingsDialog.svelte:275-281, 754-763 | settings.rs:1453-1469 (`set-gpu`, `settings.screen.gpu` / `gpuHint`; Linux VA-API and Windows only) | present |  |  |
 | What is shown / pointer in the picture | — | (share menu) store.rs:144-146 | present (native only) | | |
@@ -1613,7 +1619,7 @@ Things asked about that **neither** client has (so no row): delete account/ident
 | Newest app version noticed per server | settings.svelte.ts:90, 181-186 | store.rs:121, 262-266; ui.rs:3030-3036 | present | | |
 | Programs whose sound a share carries (≤64) | settings.svelte.ts:84, 188-189 | store.rs:149, 225-226, 289-300 (≤32) | present | | |
 | Migrations of older stored keys (`schatter.members`, `dmFolded`, `screenGameFps`) | settings.svelte.ts:168-177 | migrate.rs:326, 387 (`lessMotion`, `screenGameFps` …; first start takes the Electron app's settings over) | present |  |  |
-| `keyLabel`: names for Space, Ctrl, Shift, Alt, Caps Lock | settings.svelte.ts:235-252 | settings.rs:116-132 (`key_label`: Space, Caps Lock, letters, F-keys) | partial | Names for Ctrl / Shift / Alt do not occur (a modifier alone cannot be the PTT key, see PTT row) |  |
+| `keyLabel`: names for Space, Ctrl, Shift, Alt, Caps Lock | settings.svelte.ts:235-252 | settings.rs (`key_label`: Space, Ctrl, Shift, Alt and Super either side, Caps Lock, letters, F-keys) | present |  |  |
 
 ### i18n.svelte.ts / identity.ts / look.ts / colour.ts / zoom.ts
 
@@ -1731,10 +1737,10 @@ Things asked about that **neither** client has (so no row): delete account/ident
 | Name (max `limits.channel_name`) with problem line, Save disabled when invalid | ChannelSettings.svelte:77-82, 100-109, 121 | dialogs.rs:2645-2649, 2662-2693 (`names::problem`, `name_limit` `limits.channel_name`; a name left as it is not judged) | present |  |  |
 | Topic (max `limits.topic`) | ChannelSettings.svelte:110-113 | dialogs.rs:2694-2709 (cap 200 fixed) | present |  |  |
 | Save sends only what changed (`act channel_update {name?, topic?}`); nothing if nothing changed | ChannelSettings.svelte:84-92 | dialogs.rs:707-747 (`save_channel`: only fields that differ; none if none; Return via `default_button`) | present |  |  |
-| Move up / down (`act channel_update {position}`, one action) | ChannelSettings.svelte:115-120; server.svelte.ts:3440-3446 | dialogs.rs:2900-2950 (`move_channel`), 2707-2725 | partial | Works, but with two actions (two audit entries, two broadcasts) where the web sends one `channel_update {position}` | S–M |
+| Move up / down (`act channel_update {position}`, one action) | ChannelSettings.svelte:115-120; server.svelte.ts:3440-3446 | dialogs.rs (`move_channel`, `moved_position`: one `channel_update`) | present |  |  |
 | Lists heading and hint | ChannelSettings.svelte:126-129 | dialogs.rs:2727-2729 | present |  |  |
 | Permissions listed: view, send, react, mention everyone, **manage messages**, attach (text); view, speak, share (voice); a voice channel that is written in gets the text ones too; the defaults dialog shows all eight | ChannelSettings.svelte:11-20, 50-52 | dialogs.rs:3805-3850 (`PERMS` with eight entries incl. `manage_messages`; `perms_for`: all eight for the defaults, voice chat gets the text ones when `voice_text`); dialogs.rs:2653-2654; test dialogs.rs:4607 | present |  |  |
-| Summary per permission: the names; else "Server default: …" from the defaults' list; else "Everyone" / "Moderators and up" (mention everyone, manage messages) | ChannelSettings.svelte:54-61 | dialogs.rs:2730-2750 | partial | No "Server default: …" (`dialogs.acl.serverDefault` is not used; the list for `''` is never asked for); only `mention_everyone` and `manage_messages` fall back to mods, the rest to everyone | S: second `Request::AclGet { channel: "" }` in `ChannelSettings::new` (dialogs.rs:283), keep it as `defaults`, accept it in `dialog_frame` (dialogs.rs:1054), use `dialogs.acl.serverDefault` |
+| Summary per permission: the names; else "Server default: …" from the defaults' list; else "Everyone" / "Moderators and up" (mention everyone, manage messages) | ChannelSettings.svelte:54-61 | dialogs.rs (`ChannelSettings::defaults`, asked for with `AclGet { channel: "" }` in `new`; `acl_summary`) | present | Where a channel has no list of its own and the defaults have one, "Server default: …" says it |  |
 | Subject names: person, group ("a deleted group"), role subjects `r:member/mod/admin/owner` as "Everyone / Moderators and up / Admins / The owner" | server.svelte.ts:3472-3484 | dialogs.rs:3850-3875 (`subject_name`: `r:member/mod/admin/owner` → `core.acl.everyone/modsUp/admins/owner`; deleted group) | present |  |  |
 | Change → picker: moderators and up, every group, every member by name (checkboxes) | ChannelSettings.svelte:63-70, 136-162 | dialogs.rs:2757-2800 (≤64 groups, ≤200 members) | present |  |  |
 | Picker buttons: Cancel, Use default (`act acl_set {subjects: null}`), Only these (disabled while none is chosen) | ChannelSettings.svelte:72-75, 163-169 | native/src/ui/dialogs.rs (`dlg-acl-only`, disabled while none is chosen) | present | built with this inventory | |

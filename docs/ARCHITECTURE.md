@@ -1297,6 +1297,14 @@ versions the server does not (`native/README.md`). It runs on Linux
   sound (tones, the soundboard, hearing oneself: at most 10 s). Without a
   sound card the call works all the same, and the window says what is
   missing.
+- **The key to talk** is read in the window, from what the window is told:
+  a letter, an F-key, and (`App::modifier_keys`) Shift, Ctrl, Alt or Super
+  on their own, one event for each press and release. Caps Lock is told by
+  no event, so while it is the key and the window is in front it is asked
+  of the system every 25 ms from the window's own thread (`capslock.rs`:
+  one X11 connection kept for it, or `GetAsyncKeyState`; no thread, no
+  queue, nothing a server can change). A Wayland desktop cannot be asked,
+  and there Caps Lock cannot be chosen.
 - **Sound devices in a call** (`crates/audio`: `recover.rs` the rules,
   `Devices::tend` what does them, five times a second from `net`). The
   card's thread opens the microphone or the output again in place, each

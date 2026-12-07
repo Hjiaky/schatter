@@ -426,7 +426,7 @@ fn settings_do_what_they_say() {
     // Sensitivity: a faint voice opens the most sensitive gate and not the
     // least; a voice at an ordinary level opens every one.
     let faint = three_voices(-58.0, 0.5);
-    let sent = |s: u8, x: &[f32]| {
+    let sent = |s: i8, x: &[f32]| {
         run(
             x,
             Settings {
@@ -490,12 +490,15 @@ fn settings_do_what_they_say() {
         assert_eq!(Settings::unpack(s.pack()), s);
     }
     for n in [0, 1, 2, 3, u32::MAX, 0xdead_beef, 0xff00, 255 << 8] {
-        assert!(Settings::unpack(n).sensitivity <= MAX_SENSITIVITY);
+        assert!(
+            (schatter_gate::MIN_SENSITIVITY..=MAX_SENSITIVITY)
+                .contains(&Settings::unpack(n).sensitivity)
+        );
     }
     // A sensitivity out of range is held to the range.
     let mut gate = Gate::new(default());
     gate.set(Settings {
-        sensitivity: 200,
+        sensitivity: 127,
         ..default()
     });
     assert_eq!(gate.settings().sensitivity, MAX_SENSITIVITY);

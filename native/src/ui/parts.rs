@@ -355,6 +355,18 @@ pub fn seg_option(
     chosen: bool,
     th: &Theme,
 ) -> El {
+    seg_option_in(key, label, chosen, false, th)
+}
+
+/// A segment's option, in the small, unpadded form the web's settings give
+/// their pages in a narrow window (`.nav button` under 640px).
+pub fn seg_option_in(
+    key: impl Into<String>,
+    label: impl Into<String>,
+    chosen: bool,
+    small: bool,
+    th: &Theme,
+) -> El {
     let option = row()
         .key(key)
         .role("radio")
@@ -363,13 +375,14 @@ pub fn seg_option(
         .press_on_return()
         .grow(1.0)
         .h(H_ICON)
-        .px(S3)
+        .px(if small { 0.0 } else { S3 })
+        .min_w(0.0)
         .center()
         .radius(RADIUS_XS)
         .cursor(Cursor::Pointer)
         .child(
             text(label)
-                .font(TEXT_M)
+                .font(if small { TEXT_S } else { TEXT_M })
                 .color(if chosen { th.text } else { th.text_2 })
                 .nowrap(),
         );

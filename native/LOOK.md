@@ -166,10 +166,10 @@ or does something the web client cannot:
     less motion.
 
 - **The microphone's gate** is set as on the web, on the meter in dB and
-  with the time it stays open; but the level is one of eleven, -70 to
-  -30 dB in steps of 4 (the gate crate's sensitivity, 10 to 0, which also
-  says how sure of a voice the gate has to be), and comes as -54 dB, not
-  -45. After everything the web's page has come what only a program on
+  with the time it stays open; but the level is one of sixteen, -70 to
+  -10 dB in steps of 4 (the gate crate's sensitivity, 10 to -5, which also
+  says how sure of a voice the gate has to be down to 0), and comes as
+  -54 dB, not -45. After everything the web's page has come what only a program on
   a desktop has: the speakers to play on, the keys that work in other
   programs (the web shows those too, in its desktop app), and whether
   closing the window keeps the program in the tray. The quick gate controls that sat in the voice panel

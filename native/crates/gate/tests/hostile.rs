@@ -5,13 +5,13 @@
 //! but sound in -1..1; and after it, a voice still opens the gate.
 
 use schatter_gate::corpus::{Random, sentence};
-use schatter_gate::{FRAME, Gate, MAX_SENSITIVITY, Mode, Settings};
+use schatter_gate::{FRAME, Gate, MAX_SENSITIVITY, MIN_SENSITIVITY, Mode, Settings};
 
 fn all_settings() -> Vec<Settings> {
     let mut out = Vec::new();
     for mode in [Mode::Always, Mode::Voice] {
         for clean in [false, true] {
-            for sensitivity in [0, 6, MAX_SENSITIVITY] {
+            for sensitivity in [MIN_SENSITIVITY, 0, 6, MAX_SENSITIVITY] {
                 out.push(Settings {
                     mode,
                     sensitivity,
@@ -184,7 +184,7 @@ fn settings_change_at_any_moment() {
         gate.set(Settings::unpack(packed));
         feed(&mut gate, f);
         gate.set(Settings {
-            sensitivity: u8::MAX,
+            sensitivity: i8::MAX,
             ..Settings::unpack(packed)
         });
         feed(&mut gate, f);

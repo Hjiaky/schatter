@@ -382,6 +382,16 @@ async fn the_window_with_something_in_it() {
         key("Tab");
     }
     tokio::time::sleep(Duration::from_millis(400)).await;
+    // The explanation of the accent term opened when the keys reached it,
+    // and was let go of when they moved on.
+    app.expect("the term opened by the keys", |l| {
+        l == "TRACE term accent-term focused"
+    })
+    .await;
+    app.expect("the term let go of", |l| {
+        l == "TRACE term accent-term let go"
+    })
+    .await;
     screenshot("look-5c-picks");
     key("Return");
     app.expect("an accent picked", |l| l == "TRACE accent 27 0.2")
