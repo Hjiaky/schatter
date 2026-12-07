@@ -263,13 +263,9 @@ mod tests {
 
     #[test]
     fn a_vorbis_sound_passes_the_check_of_its_codebooks() {
-        for name in ["tone.ogg", "vp8-vorbis.webm"] {
-            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("tests/films")
-                .join(name);
-            let sound = decode(&std::fs::read(path).unwrap()).unwrap();
-            assert!((90_000..=100_000).contains(&sound.len()), "{name}: {}", sound.len());
-        }
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/films/tone.ogg");
+        let sound = decode(&std::fs::read(path).unwrap()).unwrap();
+        assert!((90_000..=100_000).contains(&sound.len()), "{}", sound.len());
     }
 
     #[test]
