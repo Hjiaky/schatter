@@ -17,7 +17,12 @@ fn main() {
     ] {
         let dir = Path::new("corpus").join(target);
         std::fs::create_dir_all(&dir).unwrap();
-        for f in std::fs::read_dir(native.join("films")).unwrap().flatten() {
+        // The films, and what the fuzzer found (`native/tests/findings`).
+        let found = native.join("findings");
+        let both = std::fs::read_dir(native.join("films"))
+            .unwrap()
+            .chain(std::fs::read_dir(found).unwrap());
+        for f in both.flatten() {
             let path = f.path();
             if ext
                 .iter()

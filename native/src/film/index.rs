@@ -155,7 +155,11 @@ pub fn pcm_samples(
             return Err(Refused::TooLong);
         }
         let n = per.min(frames - done);
-        let at = start.saturating_add(micros(i128::from(done), u64::from(rate))?);
+        // An edit may begin the track before the film does; no sample is
+        // shown before it.
+        let at = start
+            .saturating_add(micros(i128::from(done), u64::from(rate))?)
+            .max(0);
         if at > MAX_DURATION_US {
             return Err(Refused::TooLong);
         }

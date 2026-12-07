@@ -3015,8 +3015,29 @@ numbers:
     written. The crowd fuzzer in `server/tests/protocol.rs` draws from one
     seed unless `SCHATTER_FUZZ_SEED` names another, and CI names none;
     `core/tests/damaged.rs` draws from a fixed seed; the libFuzzer targets
-    in `fuzz/`, `fuzz-core/` and `fuzz-markup/` are neither built nor run
-    by CI. Every kind of frame has a line in `core/tests/damaged.rs`, and
+    in `fuzz/`, `fuzz-core/`, `fuzz-markup/` and `fuzz-native/` are neither
+    built nor run by CI. They were run once, in December 2026, on a nightly
+    compiler: the eight targets of `fuzz-core/` ten minutes each (with
+    21.1 million executions of `address_identity`, 10.6 million of
+    `frame_parse`, 3.9 million of `verify_sigs`, 2.8 million of
+    `ephemeral_files`, 1.8 million of `http_response`, 137 thousand of
+    `voice_sdp`, 72 thousand of `session_seq` and 12 thousand of
+    `state_seq`: the last two make a whole server's worth of work for each
+    input, 20 and 120 inputs a second), the six of
+    `fuzz/` five minutes each (290 million of `media`, 34.5 million of
+    `client_frame`, 250 thousand of `sdp`, 228 thousand of `http`, 151
+    thousand of `proto_strings`, 23 thousand of `session`) and
+    `markup_parse` of `fuzz-markup/rust/` five minutes (1.4 million). None
+    found a fault in the core, the server or the parser: what they found
+    was in their own targets (`verify_sigs` held an honest signature over
+    fields the rules refuse to verify; `http` put its first request in
+    without the peer address that the server counts by, and got a 500;
+    `markup_parse` held the text shown to the length of what was written,
+    where a host that is not ASCII is shown as `xn--…` and a control
+    character in an address as `%xx`), and in `native/`, above. Minutes are
+    little for the targets that run a whole server or voice (`session`,
+    `session_seq`, `http`, `sdp`, `voice_sdp`, `state_seq`): they ran at
+    800 inputs a second at the most. Every kind of frame has a line in `core/tests/damaged.rs`, and
     a case in `core/tests/hostile.rs`, most of them together for the
     eighteen that had none (`file_ticket`, `eph_sent`, `eph_piece`,
     `eph_ack`, `eph_end`, `files`, `file_changed`, `dm_settings`, `poked`,
@@ -3237,19 +3258,34 @@ numbers:
 35. What reads anyone's bytes in the native client was attacked in
     December 2026 (`native/src/attack.rs`: good samples damaged at random
     for a fixed time, with a watchdog and a count of memory, minutes a
-    target; `fuzz-native/`: libFuzzer on the MP4 and Matroska readers and
-    the LevelDB and IndexedDB readers, ten minutes each; its target for
-    every container of a sound, `film_sound`, came after and was not run
-    here: no nightly compiler), which found and
+    target; `fuzz-native/`: libFuzzer on the MP4 and Matroska readers, on
+    every container of a sound and on the LevelDB and IndexedDB readers),
+    which found and
     mended a GIF whose frame was 8 GB, sounds whose MP4 tables asked for
     32 GB or whose one sample for 2 GB, an MP3 whose ID3 tag named a
     frame of 2 GB and a FLAC whose comment said 800 MB (once the sounds
     of the chat were samples too), and LevelDB tables that unpacked a block without end or made
-    keys of hundreds of megabytes. Left open: symphonia's Ogg and AIFF
-    readers, and the Vorbis comments in an Ogg file, allocate by lengths of
-    32 bits a file states (4 GiB of zeros at most), which the check before
-    them does not hold to the file; on Linux such an allocation is made and not touched,
-    elsewhere it may fail and end the program. The C libraries (OpenH264,
+    keys of hundreds of megabytes. Later the five targets of `fuzz-native/`
+    ran ten minutes each, on a nightly compiler (`film_mp4`, `film_mkv`,
+    `film_sound`, `leveldb_dir`, `idb_dir`, with 6.4, 9.2, 3.3, 6.8 and 2.9
+    million executions; `film_mp4`, `film_sound` and `film_mkv` again after
+    the finding, which is what these are). They found one thing: a sound of raw samples in an MP4 whose
+    edit list begins the track before the film did was indexed with samples
+    at times below zero (`pcm_samples`), which the index promises none
+    are; they are at zero now, with the file as a test
+    (`native/tests/findings/`, also a seed of the targets). The Ogg
+    files of the soundboard's decoder were open: symphonia makes a Vorbis
+    comment as large as the 32 bits the file states (an Ogg file whose
+    comment said 2 GiB made 2 GiB, measured), in a Vorbis stream, in an
+    Opus stream's `OpusTags` and in the metadata blocks of an Ogg FLAC
+    stream, and also a picture in a comment, which is a FLAC picture block
+    in base64 whose own lengths it makes the same way; `sizes_hold` now
+    walks the pages, puts the packets together, and holds each comment
+    and each such picture to its packet (a page's checksum is not looked
+    at, so a file whose pages are damaged is refused too, which is no
+    harm). AIFF is not open: symphonia is built here with its WAV reader and
+    without its AIFF reader, so a file in AIFF is no sound and costs what a
+    file of its size does, as a test measures. The C libraries (OpenH264,
     libopus) were attacked through the program's own checks, not under a
     sanitizer, and what they allocate is not counted. The `image` crate's
     decoders are trusted within their limits. The player's own thread
