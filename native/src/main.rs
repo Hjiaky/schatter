@@ -15,6 +15,7 @@ mod desktop;
 mod effects;
 mod fetch;
 mod icon;
+mod inbox;
 mod net;
 mod offer;
 mod play;

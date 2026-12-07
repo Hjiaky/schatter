@@ -261,6 +261,7 @@ impl Client {
                             identity.name = name.clone();
                         }
                         this.me = identity.id().to_owned();
+                        this.inbox.set_user(&this.me.clone());
                         this.my_name = identity.name.clone();
                         this.say_notice(tp(
                             "settings.identity.imported",
@@ -1355,6 +1356,21 @@ impl Client {
                 th,
             )
         };
+        let reactions = if p.notifications {
+            toggle(
+                "set-reactions",
+                t("settings.messages.reactions"),
+                p.notify_reactions,
+                |p| p.notify_reactions = !p.notify_reactions,
+            )
+        } else {
+            parts::check_disabled(
+                "set-reactions",
+                t("settings.messages.reactions"),
+                p.notify_reactions,
+                th,
+            )
+        };
         // Sections as the web client has them, a heading over each; the
         // tray, which only this program has, after them.
         col()
@@ -1370,6 +1386,7 @@ impl Client {
                         |p| p.notifications = !p.notifications,
                     ))
                     .child(preview)
+                    .child(reactions)
                     .child(parts::hint(t("settings.messages.countHint"), th)),
             )
             .child(

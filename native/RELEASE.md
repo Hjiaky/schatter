@@ -61,8 +61,19 @@ tried", and that list is what stands between this and 0.1.0.
   notification (where the server has pokes; at most four shown per server,
   and one sound and notification every two seconds).
 - **Notifications.** On the desktop, per server and channel as on the web
-  (all, mentions, nothing), with or without the text. A click opens the
-  channel. The window's title counts mentions.
+  (all, mentions, nothing), with or without the text, and for reactions
+  to one's messages if wanted. A click opens the channel. The window's
+  title counts mentions. The bell in the channel's header lists what was
+  said to one or done to what one wrote, on every server: mentions,
+  direct messages, pokes and reactions. An entry opens its server, its
+  channel and its message; they are read one by one, as their channel is
+  read, or all at once, and cleared. The list is kept on this device.
+- **Direct messages.** Their own view, from the top of the rail, with the
+  conversations of every server, newest first, a new one with anyone on
+  any server, and the ones put away in a list of their own (folded or
+  not, as the direct messages). A conversation is archived and taken out
+  again from its row, on every device of the person, and comes back by
+  itself with the next message.
 - **Moderation and administration.** Invites (made, listed, revoked),
   roles, time-outs, kicks and bans with reasons, the audit log. Channels
   made, renamed, reordered and deleted, with who may see and do what in
@@ -133,6 +144,12 @@ tried", and that list is what stands between this and 0.1.0.
 ## What it does not do yet
 
 Nothing the web client does is missing. Where they differ:
+
+- The bell's list and the list of direct messages show no member's card
+  when a row is pointed at, as the web client's do; a click opens the
+  entry or the conversation. Conversations put away in a browser before
+  the server kept the archive are not taken over (the web client moves
+  what that browser kept).
 
 - A channel is held 2000 messages at a time: scrolling back past that
   lets the newest go and pages them in again on the way down, where the

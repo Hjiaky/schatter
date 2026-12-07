@@ -312,7 +312,8 @@ async fn the_window_with_something_in_it() {
     xdotool(&["key", "Escape"]);
 
     // The second server, by its claim, from the dialog for adding one.
-    click(131, 153);
+    // Under the direct messages and a rule, the first server, then the button.
+    click(131, 211);
     app.expect("the dialog", |l| l == "TRACE dialog add-server")
         .await;
     // One field, as on the web: the address, and the claim in its link.
@@ -395,7 +396,7 @@ async fn the_window_with_something_in_it() {
         body.len()
     );
     ines_session.say(&general, "", Some(&meta)).await.unwrap();
-    click(131, 110);
+    click(131, 168);
     app.expect("the file", |l| l.contains("Ines signed")).await;
     tokio::time::sleep(Duration::from_secs(1)).await;
     xdotool(&["mousemove", "230", "192"]);
@@ -550,6 +551,67 @@ async fn the_window_with_something_in_it() {
     .await;
     tokio::time::sleep(Duration::from_millis(400)).await;
     screenshot("look-23-poke");
+
+    // Olivia writes to Mo directly: it counts on the direct messages in
+    // the rail and goes on the list behind the bell, with the poke.
+    session
+        .request(Request::DmOpen {
+            user: mo_id.clone(),
+        })
+        .await
+        .unwrap();
+    let dm = wait(&mut session, "the conversation", |f| match f {
+        Frame::Dm { dm } => Some(dm.channel.clone()),
+        _ => None,
+    })
+    .await;
+    session
+        .say(&dm, "Do you have a minute?", None)
+        .await
+        .unwrap();
+    app.expect("the direct message", |l| {
+        l.contains("Olivia signed Do you have a minute?")
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    screenshot("look-24-dm-waiting");
+    // The bell, left of the Games button.
+    click(1164, 104);
+    app.expect("the list", |l| l == "TRACE inbox 2 of 2").await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    screenshot("look-25-inbox");
+    // The newest, the direct message, opens the conversation.
+    click(1000, 190);
+    app.expect("the entry opened", |l| l == "TRACE inbox opened Dm")
+        .await;
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    screenshot("look-26-dm");
+    // Kept, for this identity.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let kept = std::fs::read_to_string(app_dir.join("inbox.json")).unwrap();
+    assert!(kept.contains("Do you have a minute?"), "{kept}");
+    // Put away from its row, and back with the next message.
+    xdotool(&["mousemove", "300", "176"]);
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    click(396, 176);
+    app.expect("archived", |l| l == "TRACE dm Olivia archived=true")
+        .await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    screenshot("look-27-archived");
+    session
+        .say(&dm, "Never mind, found it.", None)
+        .await
+        .unwrap();
+    app.expect("the next message", |l| {
+        l.contains("Olivia signed Never mind")
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    screenshot("look-28-back");
+    // The server again, from the rail: its channels.
+    click(131, 168);
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    screenshot("look-29-server-again");
 }
 
 /// Half a second of a tone, as a WAV: a sound for the soundboard.

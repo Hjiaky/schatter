@@ -292,6 +292,11 @@ impl Client {
     /// Opens a channel or conversation of the server looked at.
     pub(super) fn open_channel(&mut self, channel: String, tx: &mut Tx) {
         self.menu = None;
+        // A conversation shows in the direct messages, a channel in its
+        // server's view.
+        self.dm_view = self
+            .active_server()
+            .is_some_and(|s| s.dm_peer(&channel).is_some());
         // The one already open: nothing is left and nothing loaded, or a
         // draft would be put over what is being edited there.
         if self
@@ -323,6 +328,14 @@ impl Client {
             .is_some_and(|log| log.loaded);
         let switched = s.selected.as_ref() != Some(&channel);
         s.selected = Some(channel.clone());
+        // The direct messages follow the conversation in view; a channel
+        // of the server's own is the one to come back to from there.
+        if s.dm_peer(&channel).is_some() {
+            self.dm_view = true;
+            self.last_dm = Some((key.clone(), channel.clone()));
+        } else if let Some(s) = self.server_mut(&key) {
+            s.last_text = Some(channel.clone());
+        }
         if !loaded {
             self.send(Cmd::Request {
                 server: key.clone(),
@@ -406,10 +419,17 @@ impl Client {
         let Some((key, channel)) = self.rows_for.clone() else {
             return;
         };
+        // Only what is shown: a channel kept open behind the direct
+        // messages is not looked at.
+        if !self.in_view(&key, &channel) {
+            return;
+        }
+        self.inbox.channel_read(&key, &channel);
         let Some(s) = self.server_mut(&key) else {
             return;
         };
         s.eph_unseen.remove(&channel);
+        s.dm_mentions.remove(&channel);
         let has_read = s.has("read");
         let newer_missing = s.newer_missing(&channel);
         let Some(state) = &mut s.state else { return };
@@ -1442,15 +1462,16 @@ impl Client {
                     .min_w(0.0)
                     .ml(S3),
             )
+            .child(self.inbox_button(cx))
             .child(games)
-            .child(
+            .children(dm_peer.is_none().then(|| {
                 parts::icon_btn("chat-members-toggle", "users", false, th)
                     .named(t("chat.members.toggle"))
                     .on_press(|s: &mut Client| {
                         s.prefs.members_open = !s.prefs.members_open;
                         s.save_prefs();
-                    }),
-            );
+                    })
+            }));
         // The messages stand at the foot of their room and stay there while
         // more come; only the rows near what is seen are built. Above a few
         // of them there is empty room, which the first child takes.

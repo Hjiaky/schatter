@@ -181,6 +181,15 @@ pub enum Request {
     DmPolicy {
         allow: String,
     },
+    /// Puts one of my conversations away, or takes it out again (feature
+    /// `archive`). `seq`: the newest message I have of it, so that one on
+    /// its way brings it back at once.
+    DmArchive {
+        channel: String,
+        on: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        seq: Option<i64>,
+    },
     /// Asks `to` for their attention; made with [`crate::Handle::poke`].
     Poke {
         to: String,
@@ -787,6 +796,11 @@ pub struct Dm {
     pub last_seq: i64,
     #[serde(default)]
     pub read_seq: Option<i64>,
+    /// Set while this person has put the conversation away (feature
+    /// `archive`): the newest message they had of it then. It counts as
+    /// archived for as long as `last_seq` is no later ([`Dm::archived`]).
+    #[serde(default)]
+    pub archived: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -1114,6 +1128,9 @@ impl Ready {
         let (server, me) = (&self.server.id, &self.me.id);
         self.dms
             .retain(|dm| dm.channel == schatter_proto::dm_channel_id(server, me, &dm.peer));
+        for dm in &mut self.dms {
+            dm.mend();
+        }
         // Nothing larger than it can be: see [`MAX_NAME_BYTES`].
         self.members.retain(Member::sound);
         self.channels.retain(Channel::sound);
@@ -1583,6 +1600,20 @@ impl Channel {
 impl Dm {
     pub fn fits(&self) -> bool {
         id_fits(&self.channel) && id_fits(&self.peer)
+    }
+
+    /// Whether it is put away: nothing came into it since it was.
+    pub fn archived(&self) -> bool {
+        self.archived.is_some_and(|mark| self.last_seq <= mark)
+    }
+
+    /// A mark of the archive no later than the newest message: a server
+    /// keeps it so, and one later than that would keep the conversation
+    /// away whatever came into it after.
+    pub fn mend(&mut self) {
+        if let Some(mark) = &mut self.archived {
+            *mark = (*mark).min(self.last_seq);
+        }
     }
 }
 

@@ -77,6 +77,24 @@ pub fn date(ms: i64) -> String {
     }
 }
 
+/// When something came, in a list of them (`Inbox.svelte`): the time
+/// alone today, else the day, the month short and the time.
+pub fn stamp(ms: i64) -> String {
+    let Some(d) = local(ms) else {
+        return String::new();
+    };
+    if day_key(ms) == day_key(now_ms()) {
+        return clock(ms);
+    }
+    let month = d.month0() as usize % 12;
+    let short = |m: &str| m.chars().take(3).collect::<String>();
+    if language() == "de" {
+        format!("{}. {}., {}", d.day(), short(MONTHS_DE[month]), clock(ms))
+    } else {
+        format!("{} {}, {}", short(MONTHS_EN[month]), d.day(), clock(ms))
+    }
+}
+
 /// Date and time, for a tooltip.
 pub fn full(ms: i64) -> String {
     format!("{} {}", date(ms), clock(ms))

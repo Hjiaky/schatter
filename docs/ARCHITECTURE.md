@@ -1015,7 +1015,9 @@ It holds the server to what the server holds clients to:
    signatures are checked for one frame (an honest page holds 100):
    messages beyond that are passed on unverified, audit entries as
    unsigned, and reactions are left out. A conversation under an id that
-   is not its own is not passed on. An ephemeral message is passed on once
+   is not its own is not passed on, and a mark of its archive later than
+   its newest message is taken as the newest (a server keeps it so; a
+   later one would keep the conversation away whatever came into it). An ephemeral message is passed on once
    by a session (by author and id, 4096 at a time at most); across
    sessions a program remembers with `ephemeral::Seen`, as the native
    client does.
@@ -1252,6 +1254,20 @@ versions the server does not (`native/README.md`). It runs on Linux
   would write as `%xx` written so. A long message, ephemeral or not, is
   cut until it is opened. A mention goes to whom was picked in the list
   of members; a name typed and not picked stays text.
+- **The bell and the direct messages** are the web client's
+  (`ui/inbox.rs`, `inbox.rs`). Behind the bell are mentions, direct
+  messages, pokes and reactions to one's messages, of every server: made
+  of frames every client gets, only of what its author signed, never of
+  someone blocked, and kept in `inbox.json` for the identity they were
+  meant for (100 entries, one server's oldest giving way first when one
+  server has the most). Whose a message is that someone reacted to is read
+  from the log, or from the few words kept of one's own last 200 messages
+  on each of 32 servers. The direct messages of every server are a view of
+  their own beside the servers, with those put away (`dm_archive`, kept by
+  the server) in a list of their own; a conversation counts as archived
+  while nothing newer than the server's mark is in it. Messages to us in a
+  conversation are counted as they come, since a server sends no count of
+  them.
 - **Pokes** are shown and sent as in the web client, only where the
   server lists them: 4 shown for a server, none from someone blocked, and
   one id rung for once while the program runs (of the last 200 that
@@ -1387,7 +1403,8 @@ versions the server does not (`native/README.md`). It runs on Linux
   file cannot be read, no server is taken on trust and the person is told
   why; one torn by two writers or written too large by an older version
   is mended with its keys; `settings.json`, held to its ranges when read;
-  `voice.json`; one's own sounds and picture. Every file is written
+  `voice.json`; `inbox.json` (written at most once a second, when it
+  changed, and read up to 8 MB); one's own sounds and picture. Every file is written
   through a temporary file of that write's own and renamed into place,
   and a server reached again with nothing changed is not written.
 

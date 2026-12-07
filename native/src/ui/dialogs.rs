@@ -945,6 +945,7 @@ impl Client {
             MenuKind::Volume(user) => self.volume_menu(user, cx),
             MenuKind::Games(key) => self.games_menu(key, cx),
             MenuKind::Share => self.share_menu(cx),
+            MenuKind::Inbox => self.inbox_panel(cx),
         }
     }
 
@@ -1143,6 +1144,7 @@ impl Client {
             Dialog::Picture(w) => (self.picture_view(w, cx), 920.),
             Dialog::Settings(d) => (self.settings_view(d, cx), 720.),
             Dialog::Emoji(p) => (self.emoji_view(p, cx), 0.),
+            Dialog::NewDm(q) => (self.new_dm_view(q, cx), 416.),
         };
         // The emoji picker floats over the window without a veil, at its
         // foot on the right, as the web client's does.
