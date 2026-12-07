@@ -15,6 +15,7 @@ use super::icons::icon;
 use super::markup::{Block, Inline};
 use super::parts::{self, Named};
 use super::theme::*;
+use super::viewer::{Save, ViewPic, Viewer, given};
 use super::{Client, Dialog};
 use crate::fetch::Wanted;
 
@@ -436,9 +437,63 @@ pub fn blocks(m: &MsgRow, th: &Theme) -> El {
     out
 }
 
+/// What the viewer needs of a picture of a message, but its server.
+#[derive(Clone)]
+struct Shown {
+    hash: String,
+    thumb: Option<String>,
+    name: String,
+    size: u64,
+    given: Option<(u32, u32)>,
+}
+
+impl Shown {
+    fn of(&self, server: &crate::net::Key) -> ViewPic {
+        ViewPic {
+            whole: Wanted::Original {
+                server: server.clone(),
+                hash: self.hash.clone(),
+                name: self.name.clone(),
+            },
+            preview: self.thumb.clone().map(|hash| Wanted::Thumb {
+                server: server.clone(),
+                hash,
+            }),
+            name: self.name.clone(),
+            size: self.size,
+            given: self.given,
+            save: Save::File {
+                server: server.clone(),
+                hash: self.hash.clone(),
+                size: self.size,
+            },
+        }
+    }
+}
+
 /// The files of a message: pictures as pictures, the rest as tiles.
 pub fn files(m: &MsgRow, th: &Theme) -> El {
     let mut out = row().flex_wrap().gap(S2).pt(S1);
+    // The pictures the viewer steps through: a covered spoiler only once
+    // it was uncovered, as on the web.
+    let pictures: std::rc::Rc<Vec<Shown>> = std::rc::Rc::new(
+        m.files
+            .iter()
+            .filter(|f| {
+                f.thumb.is_some()
+                    && f.mime.starts_with("image/")
+                    && !f.removed
+                    && !(f.spoiler && !m.revealed.contains(&format!("{}:{}", m.id, f.hash)))
+            })
+            .map(|f| Shown {
+                hash: f.hash.clone(),
+                thumb: f.thumb.clone(),
+                name: f.name.clone(),
+                size: f.size,
+                given: given(f.width, f.height),
+            })
+            .collect(),
+    );
     for (i, f) in m.files.iter().enumerate() {
         if f.removed {
             out = out.child(parts::hint(
@@ -458,7 +513,8 @@ pub fn files(m: &MsgRow, th: &Theme) -> El {
                 }
                 _ => (300.0, 200.0),
             };
-            let (hash, name) = (f.hash.clone(), f.name.clone());
+            let hash = f.hash.clone();
+            let pictures = pictures.clone();
             let mut tile = el()
                 .key(format!("pic-{}-{i}", m.id))
                 .role("button")
@@ -471,6 +527,16 @@ pub fn files(m: &MsgRow, th: &Theme) -> El {
             match &f.picture {
                 Some(p) if !covered => {
                     tile = tile.child(el().size(w, h).pixels_fit(p, SurfaceFit::Fill));
+                }
+                // While it comes, and when it did not, the box says so.
+                None if !covered => {
+                    tile = tile.center().child(if f.failed {
+                        parts::small(t("core.picture.notRead"), th.danger)
+                            .wrap()
+                            .padding(S2)
+                    } else {
+                        parts::hint(t("chat.loading"), th)
+                    });
                 }
                 _ => {}
             }
@@ -491,8 +557,12 @@ pub fn files(m: &MsgRow, th: &Theme) -> El {
                 let Some((server, _)) = s.rows_for.clone() else {
                     return;
                 };
-                let (hash, name) = (hash.clone(), name.clone());
-                s.open(Dialog::Picture(Wanted::Original { server, hash, name }), tx);
+                let at = pictures.iter().position(|p| p.hash == hash).unwrap_or(0);
+                let shown = pictures.iter().map(|p| p.of(&server)).collect();
+                if let Some(viewer) = Viewer::new(shown, at) {
+                    s.trace(|| format!("viewer {at} of {}", pictures.len()));
+                    s.open(Dialog::Picture(viewer), tx);
+                }
             }));
         } else {
             let (hash, name, fsize) = (f.hash.clone(), f.name.clone(), f.size);

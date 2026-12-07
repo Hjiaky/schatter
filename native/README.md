@@ -115,6 +115,8 @@ only; the libraries above are the desktop's.
 | Shift+Enter | a new line |
 | Up (in an empty line) | edit one's last message |
 | Escape | close what is open; stop replying or editing |
+| ← → (in the picture viewer) | the message's picture before or after |
+| + − 0 (in the picture viewer) | zoom in, out, or fit the window |
 | Ctrl+J | join the voice channel, or leave it |
 | Ctrl+Shift+J | go to the next voice channel |
 | Tab | next field of the form |

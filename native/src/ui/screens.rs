@@ -5,12 +5,18 @@
 //!
 //! The pictures are the stage's (`crate::stage`): Rune draws the newest of
 //! each by itself whenever one is set, so nothing here looks for them.
+//!
+//! Also the people of a voice channel (`VoiceStage.svelte`), above what is
+//! written there: around a fire, and in front of the screens they watch.
 
-use rune::{Cursor, Cx, El, SurfaceFit, col, el, row};
+use std::time::Duration;
+
+use rune::{Cursor, Cx, El, SurfaceFit, col, el, row, text};
+use schatter_core::wire::ChannelKind;
 
 use super::i18n::{t, tp};
 use super::icons::icon;
-use super::parts::{self, Named, small};
+use super::parts::{self, Kind, Named, small};
 use super::theme::*;
 use super::{Client, cut};
 use crate::net::Cmd;
@@ -251,5 +257,543 @@ impl Client {
                         .pixels_fit(&pixels, SurfaceFit::Fit),
                 ),
         )
+    }
+}
+
+// ------------------------------------------------------- the voice stage
+
+/// The fire, five lines of nine letters (`VoiceStage.svelte`). It burns
+/// low while people sit there, and high while one of them speaks; with
+/// nobody there it only glows.
+const LOGS: &str = " ==###== ";
+const EMBERS: [&str; 4] = ["         ", "         ", "         ", "   .,.   "];
+const LOW: [[&str; 4]; 3] = [
+    ["         ", "         ", "    )    ", "   (|/   "],
+    ["         ", "         ", "   (     ", "   \\|)   "],
+    ["         ", "         ", "    ,    ", "   (|)   "],
+];
+const HIGH: [[&str; 4]; 3] = [
+    ["    )    ", "   ( )   ", "  ) ( (  ", " ( \\|/ ) "],
+    ["   (     ", "   ) )   ", "  ( ) )  ", " ) \\|/ ( "],
+    ["     )   ", "  ( (    ", " ( ) ( ) ", "  )\\|/(  "],
+];
+
+/// How the fire burns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fire {
+    Embers,
+    Low,
+    High,
+}
+
+impl Fire {
+    /// Its picture at frame `frame` (any number: taken modulo three).
+    pub fn art(self, frame: usize) -> String {
+        let lines = match self {
+            Fire::Embers => EMBERS,
+            Fire::Low => LOW[frame % 3],
+            Fire::High => HIGH[frame % 3],
+        };
+        let mut out = lines.join("\n");
+        out.push('\n');
+        out.push_str(LOGS);
+        out
+    }
+
+    /// How long a frame of it stands, where it moves.
+    pub fn period(self) -> Option<Duration> {
+        match self {
+            Fire::Embers => None,
+            Fire::Low => Some(Duration::from_millis(520)),
+            Fire::High => Some(Duration::from_millis(180)),
+        }
+    }
+}
+
+/// People drawn on the stage at most: who is beyond them is not seated.
+const MAX_ON_STAGE: usize = 100;
+/// Seats in front of one screen, and the size of a face there.
+const FRONT: usize = 6;
+const FRONT_DISC: f32 = 32.0;
+/// Columns of seats on either side of the fire, at most, however wide.
+const MAX_RINGS: usize = 8;
+/// A screen on the stage, 16:9.
+const TV_W: f32 = 184.0;
+const TV_H: f32 = TV_W * 9.0 / 16.0;
+
+/// The sizes the stage is laid out in, from its width (`size`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Seating {
+    pub first: f32,
+    pub step: f32,
+    pub disc: f32,
+    pub dy: f32,
+    /// Columns on each side.
+    pub rings: usize,
+}
+
+impl Seating {
+    pub fn for_width(width: f32) -> Seating {
+        let width = if width.is_finite() {
+            width.max(0.0)
+        } else {
+            0.0
+        };
+        let (first, step, disc, dy) = if width < 420.0 {
+            (66.0, 58.0, 32.0, 60.0)
+        } else {
+            (100.0, 80.0, 40.0, 70.0)
+        };
+        let fit = ((width / 2.0 - first - step / 2.0) / step).floor() + 1.0;
+        let rings = if fit > 1.0 {
+            (fit as usize).min(MAX_RINGS)
+        } else {
+            1
+        };
+        Seating {
+            first,
+            step,
+            disc,
+            dy,
+            rings,
+        }
+    }
+
+    pub fn seats(&self) -> usize {
+        self.rings * 6
+    }
+
+    pub fn height(&self) -> f32 {
+        2.0 * self.dy + self.disc + 24.0
+    }
+
+    /// Where seat `i` stands: the middle of its top, from the room's left.
+    /// Columns of three on either side, the nearest first; the outer two
+    /// of a column lean in a little, an arc and not a queue.
+    pub fn place(&self, i: usize, width: f32) -> (f32, f32) {
+        let side = if i % 2 == 1 { 1.0 } else { -1.0 };
+        let slot = i / 2;
+        let row = [0.0, -1.0, 1.0][slot % 3];
+        let lean = if row == 0.0 { 0.0 } else { 10.0 };
+        let x = self.first + (slot / 3) as f32 * self.step - lean;
+        (width / 2.0 + side * x, self.dy + row * self.dy)
+    }
+}
+
+/// Who sits where: in front of each screen whoever in the channel watches
+/// it (at one screen only, at most [`FRONT`], the last seat a count), and
+/// around the fire everyone else who is not counted at a screen.
+#[derive(Debug, Default, PartialEq)]
+pub struct Seated {
+    /// A screen's sharer, who sits in front of it, and how many more.
+    pub screens: Vec<(String, Vec<String>, usize)>,
+    pub fire: Vec<String>,
+}
+
+/// `people`: who is in the channel, in the order they are shown, and for
+/// each whether they share and who watches them. Only the first
+/// [`MAX_ON_STAGE`] are seated.
+pub fn seat(people: &[(String, bool, Vec<String>)]) -> Seated {
+    let people = &people[..people.len().min(MAX_ON_STAGE)];
+    let mut taken = std::collections::HashSet::new();
+    let mut over = std::collections::HashSet::new();
+    let mut out = Seated::default();
+    for (sharer, screen, viewers) in people {
+        if !screen {
+            continue;
+        }
+        let folk: Vec<&String> = people
+            .iter()
+            .map(|(u, _, _)| u)
+            .filter(|u| *u != sharer && !taken.contains(*u) && viewers.contains(u))
+            .collect();
+        taken.extend(folk.iter().map(|u| (*u).clone()));
+        let shown = if folk.len() > FRONT {
+            FRONT - 1
+        } else {
+            folk.len()
+        };
+        over.extend(folk[shown..].iter().map(|u| (*u).clone()));
+        out.screens.push((
+            sharer.clone(),
+            folk[..shown].iter().map(|u| (*u).clone()).collect(),
+            folk.len() - shown,
+        ));
+    }
+    out.fire = people
+        .iter()
+        .map(|(u, _, _)| u)
+        .filter(|u| !taken.contains(*u) && !over.contains(*u))
+        .cloned()
+        .collect();
+    out
+}
+
+impl Client {
+    /// Whether this client is in the voice channel `channel` of `key`.
+    fn here(&self, key: &str, channel: &str) -> bool {
+        self.voice.server.as_deref() == Some(key) && self.voice.channel.as_deref() == Some(channel)
+    }
+
+    fn speaks(&self, user: &str, muted: bool) -> bool {
+        !muted && self.levels.get(user).copied().unwrap_or(0.0) > 0.02
+    }
+
+    /// The fire of the voice channel looked at, where its stage is shown.
+    pub(super) fn stage_fire(&self) -> Option<Fire> {
+        let (key, channel) = self.rows_for.as_ref()?;
+        let state = self.server(key)?.state.as_ref()?;
+        if state.channel(channel)?.kind != ChannelKind::Voice {
+            return None;
+        }
+        let here = self.here(key, channel);
+        if here && !self.watching.is_empty() {
+            return None;
+        }
+        let mut people = state.voices_in(channel).take(MAX_ON_STAGE).peekable();
+        people.peek()?;
+        let speaking = here && people.any(|v| self.speaks(&v.user, v.muted));
+        Some(if speaking { Fire::High } else { Fire::Low })
+    }
+
+    /// The people in a voice channel, on the page of what is written there
+    /// (`VoiceStage.svelte`): around a fire drawn in letters, and in front
+    /// of each shared screen whoever watches it. From here one joins and
+    /// starts watching; a watched screen takes the room instead.
+    pub(super) fn voice_stage(
+        &self,
+        key: &str,
+        c: &schatter_core::wire::Channel,
+        _cx: &mut Cx<Client>,
+    ) -> Option<El> {
+        let th = &self.th;
+        let state = self.server(key)?.state.as_ref()?;
+        let here = self.here(key, &c.id);
+        if here && !self.watching.is_empty() {
+            return None;
+        }
+        let me = state.me.id.clone();
+        let mut voices: Vec<_> = state.voices_in(&c.id).take(MAX_ON_STAGE).collect();
+        voices.sort_by_cached_key(|v| (state.name_of(&v.user).to_lowercase(), v.user.clone()));
+        let people: Vec<(String, bool, Vec<String>)> = voices
+            .iter()
+            .map(|v| (v.user.clone(), v.screen, v.viewers.clone()))
+            .collect();
+        let seated = seat(&people);
+        let fire = if voices.is_empty() {
+            Fire::Embers
+        } else if here && voices.iter().any(|v| self.speaks(&v.user, v.muted)) {
+            Fire::High
+        } else {
+            Fire::Low
+        };
+        let width = self.stage_width.get();
+        let size = Seating::for_width(width);
+        let person = |user: &str, disc: f32| -> El {
+            let Some(v) = voices.iter().find(|v| v.user == user) else {
+                return el();
+            };
+            let name = cut(&state.name_of(user), 64);
+            let speaking = here && self.speaks(user, v.muted);
+            let quiet = if v.gagged || v.listen_only {
+                Some((
+                    "mic-off",
+                    t(if v.gagged {
+                        "sidebar.occupant.mutedByModerator"
+                    } else {
+                        "sidebar.occupant.listenOnly"
+                    }),
+                ))
+            } else if v.deafened {
+                Some(("headphones-off", t("sidebar.occupant.deafened")))
+            } else if v.muted {
+                Some(("mic-off", t("sidebar.occupant.muted")))
+            } else if v.screen {
+                Some(("screen", t("sidebar.occupant.sharing")))
+            } else {
+                None
+            };
+            let (k, u) = (key.to_owned(), user.to_owned());
+            col()
+                .key(format!("stage-user-{user}"))
+                .role("button")
+                .items_center()
+                .gap(S1)
+                .w_full()
+                .min_w(0.0)
+                .radius(RADIUS_S)
+                .cursor(Cursor::Pointer)
+                .hover_group()
+                .named(name.clone())
+                // Whoever sits here opens their card.
+                .on_press_tx(move |s: &mut Client, tx| {
+                    let at = tx
+                        .press_point()
+                        .map_or((0.0, 0.0), |p| (p.window_x, p.window_y));
+                    s.open_card(&k, &u, Some(at));
+                })
+                .child(parts::avatar(
+                    parts::Face {
+                        user,
+                        name: &name,
+                        picture: self.face(key, user),
+                        size: disc,
+                        online: true,
+                        speaking,
+                    },
+                    th,
+                ))
+                .child(
+                    row()
+                        .center_y()
+                        .gap(S1)
+                        .max_w(disc * 2.5)
+                        .child(
+                            small(name.clone(), if speaking { th.text } else { th.text_2 })
+                                .group_color(th.text)
+                                .truncate()
+                                .min_w(0.0),
+                        )
+                        .children(
+                            quiet.map(|(i, why)| el().help(why).child(icon(i, 14.0, th.text_3))),
+                        ),
+                )
+        };
+
+        // The room: the fire in its middle, the seats around it.
+        let middle = size.dy + size.disc / 2.0;
+        let art = text(fire.art(self.fire_frame))
+            .font(text_of(FS_S).mono().lh(14.0))
+            .color(if fire == Fire::Embers {
+                th.text_3
+            } else {
+                th.live
+            })
+            .nowrap();
+        let mut room = el()
+            .key("stage-room")
+            .grow(1.0)
+            .min_w(200.0)
+            .h(size.height())
+            .on_layout(|s: &mut Client, rect: [f32; 4]| {
+                let w = rect[2];
+                if w.is_finite() && (s.stage_width.get() - w).abs() > 0.5 {
+                    s.stage_width.set(w);
+                }
+            })
+            .child(
+                row()
+                    .key("stage-fire")
+                    .pin(Some(width / 2.0 - 60.0), Some(middle - 40.0), None, None)
+                    .size(120.0, 80.0)
+                    .center()
+                    .child(art),
+            );
+        if width > 0.0 {
+            let seats = size.seats();
+            let (shown, more) = if seated.fire.len() > seats {
+                (seats - 1, seated.fire.len() - (seats - 1))
+            } else {
+                (seated.fire.len(), 0)
+            };
+            let w = size.step - 4.0;
+            for (i, user) in seated.fire.iter().take(shown).enumerate() {
+                let (left, top) = size.place(i, width);
+                room = room.child(
+                    el().pin(Some(left - w / 2.0), Some(top), None, None)
+                        .w(w)
+                        .child(person(user, size.disc)),
+                );
+            }
+            if more > 0 {
+                let (left, top) = size.place(shown, width);
+                room = room.child(
+                    row()
+                        .key("stage-more")
+                        .pin(Some(left - size.disc / 2.0), Some(top), None, None)
+                        .size(size.disc, size.disc)
+                        .radius(size.disc / 2.0)
+                        .fill(th.fill)
+                        .center()
+                        .child(small(format!("+{more}"), th.text_2)),
+                );
+            }
+        }
+        let mut spots = row()
+            .flex_wrap()
+            .center_y()
+            .justify_center()
+            .gap(S5)
+            .w_full()
+            .child(room);
+        for (sharer, front, more) in &seated.screens {
+            let name = cut(&state.name_of(sharer), 64);
+            let label = col()
+                .pin(Some(0.0), None, Some(0.0), Some(0.0))
+                .px(S2)
+                .pt(S3)
+                .pb(S1)
+                .fill(th.media_scrim)
+                .child(small(name.clone(), th.on_media).truncate());
+            let tv = row()
+                .key(format!("stage-screen-{sharer}"))
+                .size(TV_W, TV_H)
+                .radius(RADIUS_S)
+                .clip_rounded(RADIUS_S)
+                .fill(th.media)
+                .center();
+            let tv = if here && *sharer != me {
+                let u = sharer.clone();
+                tv.role("button")
+                    .cursor(Cursor::Pointer)
+                    .named(tp("sidebar.screen.watch", &[("name", &name)]))
+                    .on_press(move |s: &mut Client| s.toggle_watch(Some(u.clone())))
+                    .child(small(t("sidebar.screen.watchShort"), th.on_media))
+            } else if *sharer == me
+                && here
+                && let Some((pixels, _, _)) = self.stage.newest(crate::net::OWN_SCREEN)
+            {
+                // One's own capture: nothing is asked of the server for it.
+                tv.child(el().size(TV_W, TV_H).pixels_fit(&pixels, SurfaceFit::Fit))
+            } else {
+                tv.child(icon("screen", 18.0, th.on_media))
+            }
+            .child(label);
+            let mut seats = row().flex_wrap().gap(S1).min_h(54.0).w(TV_W);
+            for user in front {
+                seats = seats.child(
+                    el().w((TV_W - 2.0 * S1) / 3.0)
+                        .child(person(user, FRONT_DISC)),
+                );
+            }
+            if *more > 0 {
+                seats = seats.child(
+                    row()
+                        .size(H_ICON, H_ICON)
+                        .radius(H_ICON / 2.0)
+                        .fill(th.fill)
+                        .center()
+                        .child(small(format!("+{more}"), th.text_2)),
+                );
+            }
+            spots = spots.child(col().w(TV_W).gap(S2).child(tv).child(seats));
+        }
+        let mut stage = col()
+            .key("voice-stage")
+            .label(tp("voice.people.label", &[("name", &cut(&c.name, 64))]))
+            .mx(S5)
+            .mb(S2)
+            .padding(S4)
+            .radius(RADIUS_L)
+            .fill(th.surface_rail)
+            .child(spots);
+        if voices.is_empty() || !here {
+            let mut foot = row().flex_wrap().center_y().justify_center().gap(S4).mt(S2);
+            if voices.is_empty() {
+                foot = foot.child(parts::hint(
+                    tp("voice.people.none", &[("name", &cut(&c.name, 64))]),
+                    th,
+                ));
+            }
+            if !here {
+                let (k, id) = (key.to_owned(), c.id.clone());
+                foot = foot.child(
+                    parts::btn("stage-join", t("voice.people.join"), Kind::Primary, th).on_press(
+                        move |s: &mut Client| {
+                            s.toggle_voice(Some((k.clone(), id.clone())));
+                        },
+                    ),
+                );
+            }
+            stage = stage.child(foot);
+        }
+        Some(stage)
+    }
+}
+
+#[cfg(test)]
+mod stage_tests {
+    use super::*;
+
+    fn person(user: &str, screen: bool, viewers: &[&str]) -> (String, bool, Vec<String>) {
+        (
+            user.to_owned(),
+            screen,
+            viewers.iter().map(|v| (*v).to_owned()).collect(),
+        )
+    }
+
+    #[test]
+    fn whoever_watches_sits_in_front_of_one_screen_and_the_rest_at_the_fire() {
+        let people = [
+            person("ada", true, &["bo", "cy", "zed"]),
+            person("bo", true, &["ada", "cy"]),
+            person("cy", false, &[]),
+            person("di", false, &[]),
+        ];
+        let seated = seat(&people);
+        // Cy watches both: at the first screen only. Zed is not here.
+        assert_eq!(
+            seated.screens,
+            vec![
+                ("ada".into(), vec!["bo".into(), "cy".into()], 0),
+                ("bo".into(), vec!["ada".into()], 0),
+            ]
+        );
+        assert_eq!(seated.fire, vec!["di".to_owned()]);
+    }
+
+    #[test]
+    fn a_crowd_at_a_screen_is_counted_not_seated() {
+        let names: Vec<String> = (0..20).map(|i| format!("p{i:02}")).collect();
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        let mut people = vec![person("host", true, &refs)];
+        people.extend(names.iter().map(|n| person(n, false, &[])));
+        let seated = seat(&people);
+        let (_, front, more) = &seated.screens[0];
+        assert_eq!((front.len(), *more), (FRONT - 1, 20 - (FRONT - 1)));
+        // Who is counted there is not drawn at the fire either.
+        assert_eq!(seated.fire, vec!["host".to_owned()]);
+    }
+
+    #[test]
+    fn a_server_that_lists_thousands_seats_no_more_than_the_stage_holds() {
+        let many: Vec<String> = (0..2000).map(|i| format!("u{i}")).collect();
+        let refs: Vec<&str> = many.iter().map(String::as_str).collect();
+        let people: Vec<_> = many.iter().map(|u| person(u, true, &refs)).collect();
+        let seated = seat(&people);
+        assert!(seated.screens.len() <= MAX_ON_STAGE);
+        assert!(seated.screens.iter().all(|(_, f, _)| f.len() <= FRONT));
+        assert!(seated.fire.len() <= MAX_ON_STAGE);
+    }
+
+    #[test]
+    fn the_seats_follow_the_width_and_stay_few() {
+        assert_eq!(Seating::for_width(0.0).rings, 1);
+        assert_eq!(Seating::for_width(f32::NAN).rings, 1);
+        assert_eq!(Seating::for_width(-5.0).rings, 1);
+        assert_eq!(Seating::for_width(f32::INFINITY).rings, 1);
+        assert_eq!(Seating::for_width(1e9).rings, MAX_RINGS);
+        let wide = Seating::for_width(800.0);
+        assert_eq!((wide.disc, wide.rings), (40.0, 4));
+        // The first two sit either side of the middle, level with the fire.
+        assert_eq!(wide.place(0, 800.0), (300.0, 70.0));
+        assert_eq!(wide.place(1, 800.0), (500.0, 70.0));
+        // The next pair above, leaning in.
+        assert_eq!(wide.place(2, 800.0), (310.0, 0.0));
+    }
+
+    #[test]
+    fn the_fire_has_five_lines_of_nine_and_moves_only_while_burning() {
+        for fire in [Fire::Embers, Fire::Low, Fire::High] {
+            for frame in [0, 1, 2, 3, usize::MAX] {
+                let art = fire.art(frame);
+                let lines: Vec<&str> = art.lines().collect();
+                assert_eq!(lines.len(), 5);
+                assert!(lines.iter().all(|l| l.chars().count() == 9), "{art}");
+            }
+        }
+        assert_eq!(Fire::Embers.period(), None);
+        assert!(Fire::High.period() < Fire::Low.period());
     }
 }

@@ -72,6 +72,8 @@ pub struct FileView {
     /// Named in the message, no longer on the server.
     pub removed: bool,
     pub picture: Option<Pixels>,
+    /// Its thumbnail was asked for and did not come.
+    pub failed: bool,
 }
 
 #[derive(Clone)]
@@ -132,6 +134,7 @@ pub struct EphRow {
     pub sig: u64,
 }
 
+#[derive(Clone)]
 pub struct EphFileRow {
     pub name: String,
     pub size: u64,
@@ -140,6 +143,8 @@ pub struct EphFileRow {
     pub error: Option<String>,
     /// A spoiler not uncovered yet.
     pub covered: bool,
+    /// A picture that came: drawn small, its size in its file.
+    pub picture: Option<(Pixels, u32, u32)>,
 }
 
 /// How long an ephemeral message can be asked to be shown.
@@ -291,6 +296,18 @@ fn rows_version(rows: &[Row]) -> u64 {
 impl Client {
     /// Opens a channel or conversation of the server looked at.
     pub(super) fn open_channel(&mut self, channel: String, tx: &mut Tx) {
+        // Only a channel written in: a voice channel where the server
+        // lists `voice_text` (`hasChat`).
+        let unwritten = self
+            .active_server()
+            .and_then(|s| s.state.as_ref())
+            .is_some_and(|st| {
+                st.channel(&channel)
+                    .is_some_and(|c| !super::has_chat(st, c))
+            });
+        if unwritten {
+            return;
+        }
         self.menu = None;
         // The one already open: nothing is left and nothing loaded, or a
         // draft would be put over what is being edited there.
@@ -323,6 +340,9 @@ impl Client {
             .is_some_and(|log| log.loaded);
         let switched = s.selected.as_ref() != Some(&channel);
         s.selected = Some(channel.clone());
+        if switched {
+            self.trace(|| format!("channel {channel}"));
+        }
         if !loaded {
             self.send(Cmd::Request {
                 server: key.clone(),
@@ -495,11 +515,16 @@ impl Client {
         {
             rows.push(Row::Older { before: oldest.seq });
         } else if log.loaded {
+            let voice = c.is_some_and(|c| c.kind == ChannelKind::Voice);
             rows.push(Row::Edge(if dm {
                 t("chat.dm.notice")
             } else {
                 tp(
-                    "chat.start",
+                    if voice {
+                        "chat.startVoice"
+                    } else {
+                        "chat.start"
+                    },
                     &[("name", &c.map(|c| cut(&c.name, 64)).unwrap_or_default())],
                 )
             }));
@@ -531,7 +556,7 @@ impl Client {
             .ephemeral
             .iter()
             .filter(|e| e.channel == channel)
-            .map(|e| (e.at, self.eph_row(e, state, &me, now)))
+            .map(|e| (e.at, self.eph_row(&key, e, state, &me, now)))
             .collect();
         let mut ephs = ephs.into_iter().peekable();
         // What a message replies to, found by its id at once, not by a walk
@@ -735,10 +760,12 @@ impl Client {
                     if let Some(thumb) = &f.thumb
                         && !f.removed
                     {
-                        f.picture = self.picture(Wanted::Thumb {
+                        let wanted = Wanted::Thumb {
                             server: key.clone(),
                             hash: thumb.clone(),
-                        });
+                        };
+                        f.picture = self.picture(wanted.clone());
+                        f.failed = f.picture.is_none() && self.picture_failed(&wanted);
                     }
                 }
                 owned.sig = owned.signature();
@@ -750,18 +777,7 @@ impl Client {
                 let mut owned = EphRow {
                     m: MsgRow::clone_of(&e.m),
                     left: e.left.clone(),
-                    files: e
-                        .files
-                        .iter()
-                        .map(|f| EphFileRow {
-                            name: f.name.clone(),
-                            size: f.size,
-                            got: f.got,
-                            data: f.data.clone(),
-                            error: f.error.clone(),
-                            covered: f.covered,
-                        })
-                        .collect(),
+                    files: e.files.clone(),
                     status: e.status.clone(),
                     failed: e.failed.clone(),
                     sending: e.sending,
@@ -1407,7 +1423,9 @@ impl Client {
                 && can_send
         };
         let timed_out = state.me.muted_until.filter(|_| s.timed_out());
-        let label = if dm_peer.is_some() {
+        let voice = c.is_some_and(|c| c.kind == ChannelKind::Voice);
+        // A voice channel is called by its name alone, as on the web.
+        let label = if dm_peer.is_some() || voice {
             name.clone()
         } else {
             format!("#{name}")
@@ -1421,13 +1439,17 @@ impl Client {
             // `h1`: "#general" (or "@name"), the sign quiet and close.
             .child(
                 row()
-                    .child(
+                    .center_y()
+                    .child(if voice {
+                        // `.voice-glyph`: the speaker, where "#" stands.
+                        icon("speaker", 16.0, th.text_3).mr(S1)
+                    } else {
                         text(if dm_peer.is_some() { "@" } else { "#" })
                             .font(weight(TEXT_M, MEDIUM))
                             .color(th.text_3)
                             .nowrap()
-                            .mr(S1),
-                    )
+                            .mr(S1)
+                    })
                     .child(
                         text(name.trim_start_matches('@').to_owned())
                             .font(weight(TEXT_M, MEDIUM))
@@ -1442,7 +1464,8 @@ impl Client {
                     .min_w(0.0)
                     .ml(S3),
             )
-            .child(games)
+            // No games in a voice channel, as on the web.
+            .children((!voice).then_some(games))
             .child(
                 parts::icon_btn("chat-members-toggle", "users", false, th)
                     .named(t("chat.members.toggle"))
@@ -1476,8 +1499,12 @@ impl Client {
                     .virtual_rows_version(rows_version(&self.rows))
                     .on_visible_rows(|s: &mut Client, seen| s.rows_seen(seen)),
             );
-        // Watched screens and a game stand under the header, above the
+        // Who is in a voice channel, around its fire (`VoiceStage`), then
+        // watched screens and a game, under the header and above the
         // messages, as on the web (`ScreenStage`).
+        let people = c
+            .filter(|c| c.kind == ChannelKind::Voice)
+            .and_then(|c| self.voice_stage(&key, c, cx));
         let stage = self.stage_view(cx);
         let game = self.game_panel(cx);
         let footer = self.footer(&key, &channel, &label, can_send, can_attach, timed_out, cx);
@@ -1497,6 +1524,7 @@ impl Client {
                 }
             })
             .child(header)
+            .children(people)
             .children(stage)
             .children(game)
             .children(jumped.map(|id| {
@@ -2073,6 +2101,7 @@ impl MsgRow {
             f.hash.hash(&mut h);
             f.removed.hash(&mut h);
             f.picture.is_some().hash(&mut h);
+            f.failed.hash(&mut h);
         }
         self.ping.hash(&mut h);
         self.marked.hash(&mut h);
@@ -2100,6 +2129,7 @@ impl EphRow {
         self.left.hash(&mut h);
         for f in &self.files {
             (&f.name, f.got, f.data.is_some(), &f.error, f.covered).hash(&mut h);
+            f.picture.as_ref().map(|(_, w, h)| (*w, *h)).hash(&mut h);
         }
         (&self.status, &self.failed, self.sending).hash(&mut h);
         h.finish()
@@ -2118,7 +2148,14 @@ fn countdown(left: Duration) -> String {
 }
 
 impl Client {
-    fn eph_row(&self, e: &EphItem, state: &schatter_core::State, me: &str, now: Instant) -> EphRow {
+    fn eph_row(
+        &self,
+        key: &str,
+        e: &EphItem,
+        state: &schatter_core::State,
+        me: &str,
+        now: Instant,
+    ) -> EphRow {
         let content = cut(&e.content, markup::MAX_TEXT);
         // Cut as an ordinary message is, with the same "show more".
         let expanded = self.expanded.contains(&e.id);
@@ -2173,13 +2210,35 @@ impl Client {
             .files
             .iter()
             .enumerate()
-            .map(|(i, f)| EphFileRow {
-                name: f.name.clone(),
-                size: f.size,
-                got: f.got,
-                data: f.data.clone(),
-                error: f.error.clone(),
-                covered: f.spoiler && !self.revealed.contains(&format!("{}:eph{i}", e.id)),
+            .map(|(i, f)| {
+                let covered = f.spoiler && !self.revealed.contains(&format!("{}:eph{i}", e.id));
+                // A picture, by its type and its first bytes, once it is
+                // whole: decoded off this thread, as small as it is drawn.
+                let picture = (!covered
+                    && f.mime.starts_with("image/")
+                    && f.data.as_ref().is_some_and(|d| crate::fetch::is_picture(d)))
+                .then(|| {
+                    let wanted = Wanted::Eph {
+                        server: key.to_owned(),
+                        id: e.id.clone(),
+                        author: e.author.clone(),
+                        file: i,
+                        whole: false,
+                    };
+                    let pixels = self.picture(wanted.clone())?;
+                    let (w, h) = self.picture_source(&wanted)?;
+                    Some((pixels, w, h))
+                })
+                .flatten();
+                EphFileRow {
+                    name: f.name.clone(),
+                    size: f.size,
+                    got: f.got,
+                    data: f.data.clone(),
+                    error: f.error.clone(),
+                    covered,
+                    picture,
+                }
             })
             .collect();
         let status = e.mine.then(|| match e.to {
@@ -2290,6 +2349,8 @@ impl Client {
                 .map(|(p, size)| super::EphFile {
                     name: p.name.clone(),
                     size: *size,
+                    // Ours are not kept here, and not shown as pictures.
+                    mime: String::new(),
                     spoiler: p.spoiler,
                     got: 0,
                     data: None,
@@ -2336,6 +2397,7 @@ impl Client {
         if let Some(s) = self.server_mut(&key) {
             s.ephemeral.retain(|e| e.id != id);
         }
+        self.forget_gone_eph();
         self.rebuild();
     }
 
@@ -2362,7 +2424,7 @@ impl Client {
 
     /// Asks where to keep a file of an ephemeral message, and writes it
     /// there: the only way any of it reaches the disk.
-    fn save_eph(&mut self, name: String, data: std::sync::Arc<Vec<u8>>, tx: &mut Tx) {
+    pub(super) fn save_eph(&mut self, name: String, data: std::sync::Arc<Vec<u8>>, tx: &mut Tx) {
         let dir = std::env::var_os("HOME")
             .map(std::path::PathBuf::from)
             .map(|h| h.join("Downloads"))
@@ -2443,7 +2505,69 @@ fn eph_message(e: Rc<EphRow>, th: &Theme) -> El {
     }
     if !e.files.is_empty() {
         let mut files = row().flex_wrap().gap(S2).pt(S1);
+        // The pictures that came, for the viewer.
+        let shown: Rc<Vec<(usize, String, u64)>> = Rc::new(
+            e.files
+                .iter()
+                .enumerate()
+                .filter(|(_, f)| f.picture.is_some())
+                .map(|(i, f)| (i, f.name.clone(), f.size))
+                .collect(),
+        );
         for (i, f) in e.files.iter().enumerate() {
+            if let Some((pixels, w, h)) = &f.picture {
+                // As large as it is, in a box of at most 400 × 300.
+                let (w, h) = (*w as f32, *h as f32);
+                let scale = (400.0 / w).min(300.0 / h).min(1.0);
+                let (bw, bh) = ((w * scale).max(16.0), (h * scale).max(16.0));
+                let (shown, author) = (shown.clone(), e.m.author.clone());
+                let id = id.clone();
+                files = files.child(
+                    el().key(format!("chat-eph-pic-{id}-{i}"))
+                        .role("button")
+                        .focusable(true)
+                        .size(bw, bh)
+                        .radius(RADIUS_S)
+                        .clip_rounded(RADIUS_S)
+                        .cursor(Cursor::Pointer)
+                        .named(tp("chat.file.open", &[("name", &f.name)]))
+                        .child(el().size(bw, bh).pixels_fit(pixels, rune::SurfaceFit::Fill))
+                        .on_press_tx(move |s: &mut Client, tx| {
+                            let Some((server, _)) = s.rows_for.clone() else {
+                                return;
+                            };
+                            let at = shown.iter().position(|(n, _, _)| *n == i).unwrap_or(0);
+                            let pictures = shown
+                                .iter()
+                                .map(|(n, name, size)| {
+                                    let eph = |whole| Wanted::Eph {
+                                        server: server.clone(),
+                                        id: id.clone(),
+                                        author: author.clone(),
+                                        file: *n,
+                                        whole,
+                                    };
+                                    super::viewer::ViewPic {
+                                        whole: eph(true),
+                                        preview: Some(eph(false)),
+                                        name: name.clone(),
+                                        size: *size,
+                                        given: None,
+                                        save: super::viewer::Save::Eph {
+                                            server: server.clone(),
+                                            id: id.clone(),
+                                            author: author.clone(),
+                                            file: *n,
+                                        },
+                                    }
+                                })
+                                .collect();
+                            if let Some(v) = super::viewer::Viewer::new(pictures, at) {
+                                s.open(super::Dialog::Picture(v), tx);
+                            }
+                        }),
+                );
+            }
             let state = match (&f.error, &f.data) {
                 (Some(why), _) => cut(why, 80),
                 (None, Some(_)) => size(f.size),
@@ -2570,6 +2694,7 @@ fn meta_files(meta: &Value, m: &Message) -> Vec<FileView> {
             height: f.ht,
             spoiler: f.sp,
             picture: None,
+            failed: false,
         })
         .collect()
 }

@@ -135,6 +135,12 @@ pub enum Cmd {
         to: std::path::PathBuf,
     },
     Fetch(Wanted),
+    /// Decodes a picture whose bytes the window holds (an ephemeral
+    /// message's), in the fetcher's turns.
+    Decode {
+        wanted: Wanted,
+        data: Arc<Vec<u8>>,
+    },
     Upload(Upload),
     CancelUpload(u64),
     /// Saves a file of a message to `to`, checked against its hash. No
@@ -2025,6 +2031,17 @@ impl Worker {
                         let _ = tx.send((wanted, picture));
                     },
                 );
+                if !started {
+                    self.tell(Update::PictureLater(wanted));
+                }
+            }
+            Cmd::Decode { wanted, data } => {
+                let tx = self.picture_tx.clone();
+                let started = self
+                    .fetcher
+                    .local(wanted.clone(), data, move |wanted, picture| {
+                        let _ = tx.send((wanted, picture));
+                    });
                 if !started {
                     self.tell(Update::PictureLater(wanted));
                 }

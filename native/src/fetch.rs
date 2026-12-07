@@ -44,6 +44,16 @@ pub enum Wanted {
         hash: String,
         name: String,
     },
+    /// A picture of an ephemeral message: decoded from the bytes that
+    /// came, which the window holds, and never fetched. `whole` for the
+    /// viewer, else as small as it is drawn in the chat.
+    Eph {
+        server: String,
+        id: String,
+        author: String,
+        file: usize,
+        whole: bool,
+    },
 }
 
 impl Wanted {
@@ -51,7 +61,8 @@ impl Wanted {
         match self {
             Wanted::Avatar { server, .. }
             | Wanted::Thumb { server, .. }
-            | Wanted::Original { server, .. } => server,
+            | Wanted::Original { server, .. }
+            | Wanted::Eph { server, .. } => server,
         }
     }
 
@@ -61,9 +72,18 @@ impl Wanted {
         match self {
             Wanted::Avatar { .. } => 160,
             // Drawn in a box of at most 400 × 300.
-            Wanted::Thumb { .. } => 800,
-            Wanted::Original { .. } => 4096,
+            Wanted::Thumb { .. } | Wanted::Eph { whole: false, .. } => 800,
+            Wanted::Original { .. } | Wanted::Eph { whole: true, .. } => 4096,
         }
+    }
+
+    /// Whether it is a whole picture, for the viewer: the first to go
+    /// when the pictures kept take too much room.
+    pub fn whole(&self) -> bool {
+        matches!(
+            self,
+            Wanted::Original { .. } | Wanted::Eph { whole: true, .. }
+        )
     }
 
     fn max_bytes(&self) -> usize {
@@ -71,6 +91,10 @@ impl Wanted {
             Wanted::Avatar { .. } => 2 << 20,
             Wanted::Thumb { .. } => 4 << 20,
             Wanted::Original { .. } => 64 << 20,
+            // Held already, and no larger than an ephemeral message's files.
+            Wanted::Eph { .. } => {
+                usize::try_from(schatter_core::ephemeral::MAX_BYTES).unwrap_or(usize::MAX)
+            }
         }
     }
 
@@ -78,7 +102,9 @@ impl Wanted {
     /// message must. An avatar's hash is the server's name for it.
     fn signed(&self) -> Option<&str> {
         match self {
-            Wanted::Avatar { .. } => None,
+            // An ephemeral file was checked against its sender's hash as
+            // it arrived, and is never fetched.
+            Wanted::Avatar { .. } | Wanted::Eph { .. } => None,
             Wanted::Thumb { hash, .. } | Wanted::Original { hash, .. } => Some(hash),
         }
     }
@@ -108,6 +134,9 @@ pub struct Picture {
     pub pixels: Pixels,
     pub width: u32,
     pub height: u32,
+    /// The size it has in its file, before it was made smaller to be
+    /// drawn: the viewer says how large it is shown by this.
+    pub source: (u32, u32),
 }
 
 impl std::fmt::Debug for Picture {
@@ -226,6 +255,38 @@ impl Fetcher {
         true
     }
 
+    /// Decodes a picture whose bytes are here already (an ephemeral
+    /// message's), in the same turns as those fetched: at most
+    /// [`AT_ONCE`] at a time with them, and [`QUEUED`] waiting. `false`:
+    /// the queue is full, nothing was started.
+    pub fn local(
+        &self,
+        wanted: Wanted,
+        bytes: Arc<Vec<u8>>,
+        done: impl FnOnce(Wanted, Option<Picture>) + Send + 'static,
+    ) -> bool {
+        if self.waiting.fetch_add(1, Ordering::Relaxed) >= QUEUED {
+            self.waiting.fetch_sub(1, Ordering::Relaxed);
+            return false;
+        }
+        let gate = self.gate.clone();
+        let waiting = self.waiting.clone();
+        tokio::spawn(async move {
+            let picture = async {
+                let _turn = gate.acquire().await.ok()?;
+                let side = wanted.side();
+                tokio::task::spawn_blocking(move || decode(&bytes, side))
+                    .await
+                    .ok()
+                    .flatten()
+            }
+            .await;
+            waiting.fetch_sub(1, Ordering::Relaxed);
+            done(wanted, picture);
+        });
+        true
+    }
+
     /// The share of the server at `address`; `None` when as many servers
     /// as are kept have requests under way.
     fn share(&self, address: &str) -> Option<Share> {
@@ -268,6 +329,11 @@ fn picture_format(bytes: &[u8]) -> Option<image::ImageFormat> {
     }
 }
 
+/// Whether `bytes` begin as a picture of a kind that is shown.
+pub fn is_picture(bytes: &[u8]) -> bool {
+    picture_format(bytes).is_some()
+}
+
 /// Something to decode `bytes` with, if they are a picture of a kind that
 /// is shown.
 fn picture_reader(bytes: &[u8]) -> Option<image::ImageReader<std::io::Cursor<&[u8]>>> {
@@ -288,6 +354,7 @@ pub fn decode(bytes: &[u8], side: u32) -> Option<Picture> {
     limits.max_alloc = Some(256 << 20);
     reader.limits(limits);
     let image = reader.decode().ok()?;
+    let source = (image.width(), image.height());
     let image = if image.width() > side || image.height() > side {
         image.thumbnail(side, side)
     } else {
@@ -304,6 +371,7 @@ pub fn decode(bytes: &[u8], side: u32) -> Option<Picture> {
         pixels,
         width,
         height,
+        source,
     })
 }
 

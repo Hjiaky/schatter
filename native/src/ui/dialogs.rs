@@ -4,7 +4,7 @@
 
 use rune::{
     Align, Cursor, Cx, El, FileDialogOptions, PointerButton, PointerEvent, ScrollSpec, Side,
-    SurfaceFit, TextEdit, Tx, col, el, row, text, text_input,
+    TextEdit, Tx, col, el, row, text, text_input,
 };
 use schatter_core::wire::{
     Action, AuditEntry, Ban, ChannelKind, FileEntry, InviteInfo, Request, Role,
@@ -15,7 +15,7 @@ use super::icons::icon;
 use super::parts::{self, Kind, Named};
 use super::theme::*;
 use super::{Acting, Client, Dialog, MenuKind, cut, time};
-use crate::fetch::{Progress, Wanted};
+use crate::fetch::Progress;
 use crate::net::{Cmd, ConnStatus, Key};
 
 /// Where a dialog's field is in the state, if the dialog is still open.
@@ -798,10 +798,8 @@ impl Client {
 
     pub(super) fn open_files(&mut self, d: FileBrowser, tx: &mut Tx) {
         let channel = d.channel.clone().or_else(|| {
-            self.server(&d.server)?
-                .state
-                .as_ref()?
-                .channels_of(ChannelKind::Text)
+            let state = self.server(&d.server)?.state.as_ref()?;
+            super::chat_channels(state)
                 .find(|c| c.can("manage_messages"))
                 .map(|c| c.id.clone())
         });
@@ -1247,6 +1245,10 @@ impl Client {
     pub(super) fn dialog_view(&self, cx: &mut Cx<Client>) -> Option<El> {
         let th = &self.th;
         let dialog = self.dialog.as_ref()?;
+        // The viewer is the whole window, not a box in it.
+        if let Dialog::Picture(v) = dialog {
+            return Some(self.viewer_view(v, cx));
+        }
         let (body, width) = match dialog {
             Dialog::AddServer(d) => (self.add_server_view(d, cx), 416.),
             Dialog::Confirm(c) => (self.confirm_view(c, cx), 416.),
@@ -1259,7 +1261,7 @@ impl Client {
             Dialog::ChannelSettings(d) => (self.channel_settings_view(d, cx), 720.),
             Dialog::ServerSettings(d) => (self.server_settings_view(d, cx), 520.),
             Dialog::Files(d) => (self.files_view(d, cx), 920.),
-            Dialog::Picture(w) => (self.picture_view(w, cx), 920.),
+            Dialog::Picture(_) => return None,
             Dialog::Settings(d) => (self.settings_view(d, cx), 720.),
             Dialog::Emoji(p) => (self.emoji_view(p, cx), 0.),
         };
@@ -1526,7 +1528,7 @@ impl Client {
             .state
             .as_ref()
             .map(|st| {
-                st.channels_of(ChannelKind::Text)
+                super::chat_channels(st)
                     .take(200)
                     .map(|c| (c.id.clone(), cut(&c.name, 48), s.prefs.get(&c.id).cloned()))
                     .collect()
@@ -2157,7 +2159,9 @@ impl Client {
             Some(c) => tp("dialogs.channel.title", &[("name", &cut(&c.name, 48))]),
             None => t("dialogs.accessDefaults"),
         };
-        let perms = perms_of(channel.map(|c| c.kind));
+        // A voice channel written in is a text channel as well.
+        let written = channel.is_some_and(|c| super::has_chat(state, c));
+        let perms = perms_of(channel.map(|c| c.kind), written);
         let subject_name = |s: &str| -> String {
             if s == "r:mod" {
                 t("dialogs.acl.modsAndUp")
@@ -2647,8 +2651,7 @@ impl Client {
             ),
             None => t("files.title"),
         };
-        let channels: Vec<(String, String)> = state
-            .channels_of(ChannelKind::Text)
+        let channels: Vec<(String, String)> = super::chat_channels(state)
             .filter(|c| c.can("manage_messages"))
             .take(200)
             .map(|c| (c.id.clone(), cut(&c.name, 48)))
@@ -2964,38 +2967,6 @@ impl Client {
             .child(row().grow(1.0).min_h(0.0).gap(S4).child(tree).child(list))
     }
 
-    fn picture_view(&self, wanted: &Wanted, cx: &mut Cx<Client>) -> El {
-        let th = &self.th;
-        let picture = self.picture(wanted.clone());
-        let size = self.picture_size(wanted);
-        let name = match wanted {
-            Wanted::Original { name, .. } => cut(name, 80),
-            _ => String::new(),
-        };
-        let (w, h) = match size {
-            Some((w, h)) => {
-                let scale = (860.0 / w as f32).min(620.0 / h as f32).min(1.0);
-                (w as f32 * scale, h as f32 * scale)
-            }
-            None => (400.0, 300.0),
-        };
-        col().gap(S3).child(self.title(name, cx)).child(
-            row()
-                .w_full()
-                .h(h.max(120.))
-                .fill(th.media)
-                .radius(RADIUS)
-                .center()
-                .child(match picture {
-                    Some(p) => el().size(w, h).pixels_fit(&p, SurfaceFit::Fill),
-                    None if self.picture_failed(wanted) => {
-                        parts::words(t("core.picture.notRead"), th.on_media)
-                    }
-                    None => parts::words(t("chat.loading"), th.on_media),
-                }),
-        )
-    }
-
     /// What stands where a channel would: adding a server, connecting,
     /// a server that wants an invite, one that cannot be reached.
     pub(super) fn conn_state(&self, _cx: &mut Cx<Client>) -> El {
@@ -3188,12 +3159,14 @@ pub(super) const PERMS: [(&str, &str, bool, bool); 8] = [
 /// The lists a channel of this kind has, each with its words and whether
 /// everyone may by default. Who may see a channel is asked of both kinds;
 /// the defaults for all channels (`None`) have every list.
-fn perms_of(kind: Option<ChannelKind>) -> Vec<(&'static str, &'static str, bool)> {
+fn perms_of(kind: Option<ChannelKind>, written: bool) -> Vec<(&'static str, &'static str, bool)> {
     let voice = kind.map(|kind| kind == ChannelKind::Voice);
     PERMS
         .iter()
         .filter(|(perm, _, for_voice, _)| {
-            *perm == "view" || voice.is_none_or(|voice| *for_voice == voice)
+            *perm == "view"
+                || voice.is_none_or(|voice| *for_voice == voice)
+                || (written && !*for_voice)
         })
         .map(|(perm, label, _, everyone)| (*perm, *label, *everyone))
         .collect()
@@ -3793,7 +3766,7 @@ mod tests {
 
     #[test]
     fn a_channel_has_the_lists_of_its_kind() {
-        let of = |kind| -> Vec<&str> { perms_of(kind).iter().map(|p| p.0).collect() };
+        let of = |kind| -> Vec<&str> { perms_of(kind, false).iter().map(|p| p.0).collect() };
         assert_eq!(
             of(Some(ChannelKind::Text)),
             [
@@ -3806,10 +3779,12 @@ mod tests {
             ]
         );
         assert_eq!(of(Some(ChannelKind::Voice)), ["view", "speak", "share"]);
+        // A voice channel written in has the lists of both kinds.
+        assert_eq!(perms_of(Some(ChannelKind::Voice), true).len(), PERMS.len());
         assert_eq!(of(None).len(), PERMS.len());
         // Mentioning everyone and deleting others' messages are for
         // moderators and up where no list says otherwise.
-        for (perm, label, everyone) in perms_of(Some(ChannelKind::Text)) {
+        for (perm, label, everyone) in perms_of(Some(ChannelKind::Text), false) {
             assert_eq!(
                 everyone,
                 !matches!(perm, "mention_everyone" | "manage_messages"),

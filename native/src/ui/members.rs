@@ -276,26 +276,34 @@ impl Client {
                             s.menu = None;
                             return;
                         }
-                        s.menu = Some(Menu {
-                            at: None,
-                            kind: MenuKind::Member {
-                                server: k.clone(),
-                                user: u.clone(),
-                            },
-                        });
-                        s.card_details = false;
-                        s.card_poke = None;
-                        if s.server(&k).is_some_and(|sv| sv.has("presence")) {
-                            s.send(Cmd::Request {
-                                server: k.clone(),
-                                request: Request::PresenceGet { user: u.clone() },
-                            });
-                        }
+                        s.open_card(&k, &u, None);
                     });
                 column = column.child(col().child(line).children(card));
             }
         }
         column
+    }
+
+    /// Opens the card of `user` of the server `key`: in its place in the
+    /// list of members, or hung from a point of the window (`at`).
+    pub(super) fn open_card(&mut self, key: &str, user: &str, at: Option<(f32, f32)>) {
+        self.menu = Some(Menu {
+            at,
+            kind: MenuKind::Member {
+                server: key.to_owned(),
+                user: user.to_owned(),
+            },
+        });
+        self.card_details = false;
+        self.card_poke = None;
+        if self.server(key).is_some_and(|sv| sv.has("presence")) {
+            self.send(Cmd::Request {
+                server: key.to_owned(),
+                request: Request::PresenceGet {
+                    user: user.to_owned(),
+                },
+            });
+        }
     }
 
     /// A member's card: who they are, how they are connected, and what one

@@ -842,7 +842,10 @@ one takes its messages and files along. The web client keeps the row of a
 voice channel for joining and puts a button beside it that opens what is
 written there and says what is unread; it shows neither on a server that
 does not list the feature, and sends nothing about a voice channel's text
-there. The native client does not show it yet (Known gaps).
+there. The native client does the same: a click of the mouse on the row
+opens what is written there and the second of a double click joins, and
+on a server without the feature a voice channel's messages are neither
+counted nor notified.
 
 Two things silence someone in a channel, and `voice_state` says which:
 `listen_only`, when the channel does not let them speak, and `gagged`, when a
@@ -1230,7 +1233,11 @@ versions the server does not (`native/README.md`). It runs on Linux
   offer waits for room in the connection without holding up the media,
   and a server that offers again before that answer could be read ends
   the call. Media never crosses the window's thread, except the newest
-  picture of a watched screen, which the window takes when it draws.
+  picture of a watched screen, which the window takes when it draws. The
+  window is woken by itself once a second, while a game is open, and while
+  the fire of a voice channel's stage burns (every 180 or 520 ms, only
+  with the window in front and where the system does not ask for less
+  motion).
 - **Sound.** The microphone is opened when a call is joined (or the
   microphone is tested) and closed when it is left. It is encoded where it
   is captured and dropped there when the connection cannot take it: late
@@ -1441,8 +1448,20 @@ versions the server does not (`native/README.md`). It runs on Linux
   go first and are fetched again when opened, then the oldest
   thumbnails, which stay blank until the pictures kept take half of that
   again; avatars are not let go for room. A picture that did not come is
-  asked for again after a minute, and the viewer says it could not be
-  read rather than that it is loading. A file's name is shown as it
+  asked for again after a minute, and the box in the chat and the viewer
+  say it could not be read rather than that it is loading. The pictures
+  of an ephemeral message are decoded from the bytes that came, in the
+  same turns as those fetched (four at once with them, 256 waiting), only
+  where the type its sender gave and its first bytes both say picture;
+  they are kept as the others, and let go of, the viewer closed on them,
+  when the message goes. The viewer (`ui/viewer.rs`, `Lightbox.svelte`)
+  shows one picture over the window, the whole one fetched when it is
+  opened and its thumbnail in its place until then, at most eight times
+  its size; it steps through the pictures of one message (32 at most).
+  Every number of its arithmetic that is not one (a size a sender gave,
+  a wheel, a stage of no size) is held to a scale and place it can have;
+  a size a sender gave is taken only up to 65536 a side, and only for
+  the stand-in. A file's name is shown as it
   would be saved, with nothing in it that turns its ending around. A
   download is read up to the size its message names (2 GB at most), two
   at a time and 16 in all, held in memory until it is checked against
@@ -1677,7 +1696,9 @@ It holds to the rules of the core, with these ends of its own:
   the window and asks from the desktop are not bounded, and only the
   person makes them.
 - **Pictures and media:** 8 screens on the stage, 400 pictures and 256 MB
-  of them in the window, 48 layers of metal and lenses in a frame, 64 voices in the mixer, 10 s of sound of its own and 16 of a
+  of them in the window (an ephemeral message's among them), 100 people
+  on a voice channel's stage (6 in front of a screen, 8 columns of six
+  around the fire; the rest counted), 48 layers of metal and lenses in a frame, 64 voices in the mixer, 10 s of sound of its own and 16 of a
   game's sounds playing at once, 300 ms of
   what was played for the echo canceller, 1 s of a screen's sound waiting
   to be framed on Windows, and there 64 packets of at most 2 s taken from
@@ -2337,7 +2358,7 @@ numbers:
 23. What is written in a voice channel (`voice_text`) goes to every
     connection that may see the channel, and a server cannot tell which
     client is behind one. A client from before the feature (an older
-    desktop app, the native client, the Rust core's users) is sent those
+    desktop app, an older native client, the Rust core's users) is sent those
     messages and, in `ready`, the mentions it has not read there, and has
     nowhere to show them: an older web client counts such a mention in
     the tab's title and notifies about it without a place to read it.

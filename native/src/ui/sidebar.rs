@@ -195,10 +195,26 @@ impl Client {
                 )
             })
             .collect();
+        // A voice channel's chat, where the server has them: its unread
+        // mark and mentions stand on the button that opens it.
+        let voice_text = s.has("voice_text");
         let voice: Vec<_> = state
             .channels_of(ChannelKind::Voice)
             .take(200)
-            .map(|c| (c.id.clone(), cut(&c.name, 64)))
+            .map(|c| {
+                (
+                    c.id.clone(),
+                    cut(&c.name, 64),
+                    voice_text.then(|| {
+                        (
+                            c.mentions,
+                            (c.read_seq.is_none_or(|r| r < c.last_seq) && c.last_seq > 0)
+                                || s.eph_unseen.contains_key(&c.id),
+                        )
+                    }),
+                    c.can("manage_messages"),
+                )
+            })
             .collect();
         let names: Vec<(String, String)> = dm_rows
             .iter()
@@ -320,7 +336,7 @@ impl Client {
             true,
             th,
         ));
-        for (id, name) in voice {
+        for (id, name, chat, managed) in voice {
             let here = self.voice.server.as_deref() == Some(key)
                 && self.voice.channel.as_deref() == Some(id.as_str());
             let (k, c) = (key.to_owned(), id.clone());
@@ -338,19 +354,103 @@ impl Client {
             } else {
                 row.hover_fill(th.surface)
             };
-            row = row
-                .child(icon("speaker", 16.0, th.text_3))
-                .child(row_name(name.clone(), here, th))
-                .on_press(move |s: &mut Client| {
+            row =
+                row.child(icon("speaker", 16.0, th.text_3))
+                    .child(row_name(name.clone(), here, th));
+            row = if chat.is_some() {
+                // As on the web: a click of the mouse opens what is
+                // written there, the second of a double click joins; a
+                // key, a finger or a pen join at once.
+                let (k2, c2) = (k.clone(), c.clone());
+                row.help(t("sidebar.channel.joinHint"))
+                    .on_press_tx(move |s: &mut Client, tx| {
+                        if tx.press_point().is_none() || tx.touch_tap() {
+                            s.toggle_voice(Some((k.clone(), c.clone())));
+                        } else {
+                            s.open_channel(c.clone(), tx);
+                        }
+                    })
+                    .on_double_press(move |s: &mut Client| {
+                        let here = s.voice.server.as_deref() == Some(k2.as_str())
+                            && s.voice.channel.as_deref() == Some(c2.as_str());
+                        if !here {
+                            s.toggle_voice(Some((k2.clone(), c2.clone())));
+                        }
+                    })
+            } else {
+                row.on_press(move |s: &mut Client| {
                     s.toggle_voice(Some((k.clone(), c.clone())));
-                });
-            if can_manage {
-                row = row.child(
-                    el().group_opacity(0.0, 1.0)
-                        .child(self.delete_channel_btn(key, &id, &name, true, cx)),
+                })
+            };
+            if let Some((mentions, unread)) = chat {
+                // Its text: always there, since it says what is unread.
+                let open = selected.as_deref() == Some(id.as_str());
+                let c = id.clone();
+                let mut button = rune::row()
+                    .key(format!("voice-chat-{id}"))
+                    .role("button")
+                    .focusable(true)
+                    .hover_group()
+                    .center()
+                    .gap(S1)
+                    .min_w(28.0)
+                    .h(H_SMALL)
+                    .px(S1)
+                    .radius(RADIUS_S)
+                    .cursor(Cursor::Pointer)
+                    .named(tp("sidebar.channel.chat", &[("name", &name)]))
+                    .on_press_tx(move |s: &mut Client, tx| s.open_channel(c.clone(), tx));
+                button = if open {
+                    button.fill(th.fill)
+                } else {
+                    button.hover_fill(th.fill)
+                };
+                if mentions > 0 {
+                    button = button.child(parts::count(mentions, th));
+                }
+                let strong = open || unread || mentions > 0;
+                button = button.child(super::icons::icon_hover(
+                    "chat",
+                    16.0,
+                    if strong { th.text } else { th.text_3 },
+                    th.text,
+                ));
+                if mentions == 0 && unread {
+                    button = button.child(parts::dot(th).pin(None, Some(3.0), Some(3.0), None));
+                }
+                row = row.child(button);
+            }
+            let mut tools = rune::row().group_opacity(0.0, 1.0);
+            if files && managed && chat.is_some() {
+                let (k, c) = (key.to_owned(), id.clone());
+                tools = tools.child(
+                    parts::icon_btn(format!("files-{id}"), "file", false, th)
+                        .w(28.0)
+                        .h(H_SMALL)
+                        .named(tp("sidebar.channel.files", &[("name", &name)]))
+                        .on_press_tx(move |s: &mut Client, tx| {
+                            let d = FileBrowser::new(k.clone(), Some(c.clone()));
+                            s.open_files(d, tx);
+                        }),
                 );
             }
-            list = list.child(row);
+            if can_manage && acl {
+                let (k, c) = (key.to_owned(), id.clone());
+                tools = tools.child(
+                    parts::icon_btn(format!("set-{id}"), "sliders", false, th)
+                        .w(28.0)
+                        .h(H_SMALL)
+                        .named(tp("sidebar.channel.settings", &[("name", &name)]))
+                        .on_press_tx(move |s: &mut Client, tx| {
+                            let d = ChannelSettings::new(s, k.clone(), c.clone());
+                            s.open(Dialog::ChannelSettings(d), tx);
+                        }),
+                );
+            }
+            if can_manage {
+                tools = tools.child(self.delete_channel_btn(key, &id, &name, true, cx));
+            }
+            list = list.child(row.child(tools));
             list = list.children(self.occupants(key, &id, here, &me, cx));
         }
         list
@@ -384,6 +484,8 @@ impl Client {
         _cx: &mut Cx<Client>,
     ) -> El {
         let (k, c, n) = (key.to_owned(), id.to_owned(), name.to_owned());
+        // A voice channel's messages go with it, where it has them.
+        let written = self.server(key).is_some_and(|s| s.has("voice_text"));
         parts::icon_btn(format!("del-{id}"), "trash", false, &self.th)
             .w(28.0)
             .h(H_SMALL)
@@ -391,7 +493,9 @@ impl Client {
             .on_press_tx(move |s: &mut Client, tx| {
                 let confirm = Confirm {
                     title: tp("sidebar.confirm.deleteTitle", &[("name", &n)]),
-                    body: if voice {
+                    body: if voice && written {
+                        t("sidebar.confirm.deleteVoiceTextBody")
+                    } else if voice {
                         t("sidebar.confirm.deleteVoiceBody")
                     } else {
                         t("sidebar.confirm.deleteTextBody")
@@ -752,10 +856,9 @@ impl Client {
         let connected = s.status == ConnStatus::Online;
         let owner = s.role() == Role::Owner;
         let managed = s.has("files")
-            && s.state.as_ref().is_some_and(|st| {
-                st.channels_of(ChannelKind::Text)
-                    .any(|c| c.can("manage_messages"))
-            });
+            && s.state
+                .as_ref()
+                .is_some_and(|st| super::chat_channels(st).any(|c| c.can("manage_messages")));
         // Words only, lined up with the server's name above them.
         let item = |id: &'static str, _icon: &'static str, label: String, danger: bool| {
             parts::menu_item(id, None, label, danger, th).px(S2)
