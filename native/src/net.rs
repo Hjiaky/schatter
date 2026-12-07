@@ -336,6 +336,9 @@ pub struct ShareOptions {
     pub motion: bool,
     /// The screen's sound too.
     pub sound: bool,
+    /// The programs whose sound that is, by name (Linux); `None` for
+    /// every program.
+    pub programs: Option<Vec<String>>,
 }
 
 impl Default for ShareOptions {
@@ -348,6 +351,7 @@ impl Default for ShareOptions {
             mbit: 0,
             motion: false,
             sound: false,
+            programs: None,
         }
     }
 }
@@ -863,7 +867,8 @@ struct Share {
 
 impl Share {
     /// Whether it can go on as a share with `options`: the same thing
-    /// looked at, the same pointer and sound. The rest it is told.
+    /// looked at, the same pointer and sound. The rest it is told, also
+    /// which programs' sound it is.
     fn fits(&self, options: &ShareOptions) -> bool {
         (
             &self.options.target,
@@ -879,7 +884,28 @@ impl Share {
         self.fps = options.fps.clamp(1, 60);
         self.size.store(pack_size(options.max), Ordering::Relaxed);
         self.steer.set(self.rate.tick(Instant::now()));
+        self.hear(options);
         self.options = options.clone();
+    }
+
+    /// Takes which programs are heard in it: its links follow, the share
+    /// and its slots stay as they are.
+    fn hear(&mut self, options: &ShareOptions) {
+        self.options.programs = options.programs.clone();
+        #[cfg(target_os = "linux")]
+        if let Some(sound) = &self.sound {
+            sound.hear(options.programs.clone());
+        }
+    }
+
+    /// Whether `options` ask anything else of it than other programs to
+    /// be heard.
+    fn only_hears_otherwise(&self, options: &ShareOptions) -> bool {
+        self.options.programs != options.programs
+            && ShareOptions {
+                programs: options.programs.clone(),
+                ..self.options.clone()
+            } == *options
     }
 }
 
@@ -3475,7 +3501,8 @@ impl Worker {
     /// Takes how the screen is to be shared. A share that runs follows:
     /// its size, pictures a second, bit rate and kind at once; what it
     /// looks at and its pointer with a new look at the screen, in the
-    /// slots it has; its sound by being asked of the server again.
+    /// slots it has; its sound by being asked of the server again; which
+    /// programs' sound that is, by its links alone.
     fn share_with(&mut self, options: ShareOptions) {
         if self.share_options == options {
             return;
@@ -3503,6 +3530,11 @@ impl Worker {
             call.share = None;
             self.begin_share();
             self.trace(|| "share looks elsewhere".into());
+        } else if share.only_hears_otherwise(&options) {
+            // Nothing of the pictures changes: their rate stays what the
+            // connection has shown it can be.
+            share.hear(&options);
+            self.trace(|| "share hears others".into());
         } else {
             let mbit = self
                 .conns
@@ -4276,11 +4308,16 @@ fn share_on_a_thread(
         if let Ok(mut encoder) = encoder {
             let _ = encoder.set_bitrate(opus::Bitrate::Bits(128_000));
             let mut out = vec![0u8; 4000];
-            let started = crate::share_sound::ShareSound::start(move |pcm| {
+            let frame = move |pcm: &[f32]| {
                 if let Ok(n) = encoder.encode_float(pcm, &mut out) {
                     let _ = to.try_send(Side::ScreenSound(out[..n].to_vec()));
                 }
-            });
+            };
+            // Which programs: only Linux can tell them apart.
+            #[cfg(target_os = "linux")]
+            let started = crate::share_sound::ShareSound::start(options.programs.clone(), frame);
+            #[cfg(not(target_os = "linux"))]
+            let started = crate::share_sound::ShareSound::start(frame);
             match started {
                 Ok(sound) => share.sound = Some(sound),
                 Err(why) => log::info!("the screen is shared without its sound: {why}"),
@@ -5432,6 +5469,14 @@ mod fix_08 {
         cmds.send(Cmd::ShareOptions(options(400, true))).unwrap();
         let smaller = shared(&mut updates, 400).await.expect("not tuned");
         assert_eq!(SHARES.load(Ordering::SeqCst), before + 1, "{smaller:?}");
+        // Other programs to be heard: the same share again.
+        cmds.send(Cmd::ShareOptions(ShareOptions {
+            programs: Some(vec!["a player".into()]),
+            ..options(400, true)
+        }))
+        .unwrap();
+        shared(&mut updates, 400).await.expect("no share after it");
+        assert_eq!(SHARES.load(Ordering::SeqCst), before + 1);
         // The call is made again (the connection to its server broke):
         // the share goes on in the next one.
         cut();
