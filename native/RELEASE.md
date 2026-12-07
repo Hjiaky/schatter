@@ -24,17 +24,20 @@
   role keeps says so, the add button goes where the places are taken, a
   sound that cannot be added says which of too many, too large, no sound
   or not kept, and a sound has any colour (a palette of 44, and a field for
-  `#rrggbb`). It stops when the soundboard's dialogs open over it. The
+  `#rrggbb`). A dialog that opens puts the board away. The
   words the voice code said in English (no microphone, could not join,
   could not share, a server that gave up) are the web client's. Where a
   viewer's connection cannot show H.264, the one codec this program
   encodes, the sharer is told so once per share (`screen_codecs`) rather
   than sending a picture nobody sees; the viewer's tile says "Waiting for
-  the screen" as the web client's does. **Not done**: a card after a
-  rest on someone's name (only the right click); a sound still plays on
-  here (not into the call) for the few milliseconds its queue holds when
-  the volume changes; nothing hides the pointer on a screen that fills the
-  screen.
+  the screen" as the web client's does. **Not done**: a card after a rest on someone's name (only the right
+  click and the click where there is no volume to set); the pointer is not
+  hidden on a screen that fills the screen; a press beside the soundboard
+  does not close it (the x, Escape and a dialog do). Tried: unit tests (the
+  microphone and sounds while silenced, the volume, the notices' words, the
+  codec rule, the palette), and in `e2e.sh` the right click on a person.
+  Not tried against a real moderator's mute or a viewer that cannot show
+  H.264.
 
 - **Moving from the desktop app.** The first start takes over what the
   desktop app left on this machine: the identity, the servers with their
