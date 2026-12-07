@@ -36,6 +36,7 @@ mod skin;
 mod sounds;
 mod stage;
 mod store;
+mod toast;
 mod ui;
 mod unbox;
 mod update;
@@ -204,6 +205,10 @@ fn main() {
     if !trace && std::env::var_os("CI").is_none() {
         icon::install();
     }
+    // Windows: who this program is, for the taskbar and for toasts; before
+    // any window opens.
+    #[cfg(windows)]
+    desktop::register_identity(store.dir());
     if trace {
         println!("TRACE identity {}", identity.id());
     }
@@ -248,7 +253,8 @@ fn main() {
         .on_close_request(|s: &mut ui::Client, tx| s.close_asked(tx))
         // Started once more: Rune shows the window and brings it forward.
         .on_reopen(|s: &mut ui::Client, _, _| s.reopened())
-        .on_ready(|_| {
+        .on_ready(|window| {
+            attention::remember(window);
             #[cfg(target_os = "linux")]
             icon::set();
         });

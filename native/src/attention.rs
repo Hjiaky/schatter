@@ -4,8 +4,15 @@
 //!
 //! On X11 the window is marked `_NET_WM_STATE_DEMANDS_ATTENTION`, which a
 //! window manager shows as it sees fit (a taskbar entry that blinks or is
-//! coloured). Nothing is done on Wayland, which has no such mark for a
-//! program to set without a token, nor on Windows.
+//! coloured). Under Wayland a program has no such mark to set, but it may
+//! ask for the compositor's attention (xdg-activation): Rune does that,
+//! through winit, when a shown window is asked to take the focus
+//! (`AppHandle::focus`), and the compositor decides what it shows (GNOME
+//! says the window is ready, KDE and Sway colour its entry) and takes the
+//! mark away by itself when the window is in front. On Windows the
+//! taskbar button is flashed (`FlashWindowEx`, by Rune's
+//! `WindowHandle::flash`): twice, and it stays lit until the window is in
+//! front, which is what stops it.
 
 use crate::store::Attention;
 
@@ -48,15 +55,76 @@ pub fn should_blink(trigger: Trigger, prefs: &Attention, focused: bool, muted: b
     }
 }
 
-/// Marks this program's windows as asking to be looked at, or takes the
-/// mark off. Done on a thread of its own, since the display is asked and
-/// may be slow to answer; one such thread at most, which does what was
-/// asked last.
-pub fn flash(on: bool) {
+/// Whether this session is Wayland's, as winit goes by it when it picks
+/// the display: a display named, unless it is told to use X11.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn wayland_session(display: Option<&str>, backend: Option<&str>) -> bool {
+    display.is_some_and(|d| !d.is_empty())
+        && !backend.is_some_and(|b| b.eq_ignore_ascii_case("x11"))
+}
+
+/// Marks this program's window as asking to be looked at, or takes the
+/// mark off. Called on the window's thread. On X11 it is done on a thread
+/// of its own, since the display is asked and may be slow to answer; one
+/// such thread at most, which does what was asked last.
+pub fn flash<S: 'static>(app: &rune::AppHandle<S>, on: bool) {
     #[cfg(target_os = "linux")]
-    x11::flash(on);
-    #[cfg(not(target_os = "linux"))]
-    let _ = on;
+    {
+        let display = std::env::var("WAYLAND_DISPLAY").ok();
+        let backend = std::env::var("WINIT_UNIX_BACKEND").ok();
+        if wayland_session(display.as_deref(), backend.as_deref()) {
+            // There is no taking it back: the compositor does that when
+            // the window is in front.
+            if on {
+                app.focus();
+            }
+        } else {
+            x11::flash(on);
+        }
+    }
+    #[cfg(windows)]
+    {
+        let _ = app;
+        windows::flash(on);
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
+    let _ = (app, on);
+}
+
+/// The window this program draws, once it is there, for what only a
+/// handle can ask of it (the taskbar's flash on Windows).
+pub fn remember(window: &rune::WindowHandle) {
+    #[cfg(windows)]
+    windows::remember(window);
+    #[cfg(not(windows))]
+    let _ = window;
+}
+
+#[cfg(windows)]
+mod windows {
+    use std::cell::RefCell;
+
+    thread_local! {
+        /// Rune's handle keeps to the window across a close and a reopen;
+        /// it is used where it was made, on the window's thread.
+        static WINDOW: RefCell<Option<rune::WindowHandle>> = const { RefCell::new(None) };
+    }
+
+    pub fn remember(window: &rune::WindowHandle) {
+        WINDOW.with(|w| *w.borrow_mut() = Some(window.clone()));
+    }
+
+    /// `FlashWindowEx` on the taskbar button (`FLASHW_TRAY`, twice, left
+    /// lit): not while the window is in front, and not while Windows holds
+    /// notifications back (Focus Assist, a full-screen program, a
+    /// presentation); `false` stops it.
+    pub fn flash(on: bool) {
+        WINDOW.with(|w| {
+            if let Some(window) = w.borrow().as_ref() {
+                window.flash(on);
+            }
+        });
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -227,6 +295,17 @@ mod tests {
         wait(true);
         assert_eq!(x11::mark(false), Some(2));
         wait(false);
+    }
+
+    #[test]
+    fn wayland_is_where_a_display_is_named_and_x11_not_asked_for() {
+        assert!(wayland_session(Some("wayland-0"), None));
+        assert!(wayland_session(Some("wayland-1"), Some("wayland")));
+        assert!(!wayland_session(None, None));
+        assert!(!wayland_session(Some(""), None));
+        // A session with both, run on X11 by choice.
+        assert!(!wayland_session(Some("wayland-0"), Some("x11")));
+        assert!(!wayland_session(Some("wayland-0"), Some("X11")));
     }
 
     // The rules of `client/scripts/attention.check.mjs`.

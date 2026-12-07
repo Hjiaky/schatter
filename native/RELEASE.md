@@ -149,12 +149,12 @@ tried", and that list is what stands between this and 0.1.0.
   what its member wears, the picture they chose, or their key's. The owner
   switches cases on and off and gives them, from the server's settings or
   a member's card; the audit log says so.
-- **Notifications.** On a Linux desktop, per server and channel as on the
+- **Notifications.** On the desktop, per server and channel as on the
   web (all, mentions, nothing), with or without the text, and for
-  reactions to one's messages if wanted. A click opens the channel; on
-  Windows there are none yet. The window's title counts mentions. While
-  the window is in the background its taskbar entry asks to be looked at
-  (on X11; see below) for what the settings list under "Blink the taskbar
+  reactions to one's messages if wanted (on Windows as toasts, not run
+  there yet). A click opens the channel. The window's title counts
+  mentions. While the window is in the background its taskbar entry asks
+  to be looked at (see below) for what the settings list under "Blink the taskbar
   icon": someone joining one's voice channel, a direct message (not one
   that is set to notify about nothing), a poke, someone sharing a screen
   or leaving. The first three are on, as on the web, and it stops when the
@@ -255,7 +255,7 @@ tried", and that list is what stands between this and 0.1.0.
   for reactions to one's own messages, and what makes the window ask to
   be looked at while it is in the background (someone joining or leaving
   the call, a direct message, a poke, a share starting: its taskbar
-  entry is marked, on X11); the language, themes and accent, faces,
+  entry asks for it); the language, themes and accent, faces,
   less motion (faces stand still, nothing travels, liquid metal rests);
   the version, where the source is, and the patch notes. A server's
   settings, its audit log (every entry in a sentence, what is not
@@ -271,9 +271,15 @@ tried", and that list is what stands between this and 0.1.0.
   a menu, a dialog, the soundboard. A question (delete, leave) has its
   answer under the keys when it is asked. The ring around what has the
   keys is the web client's, two pixels of the accent.
-- **The desktop.** On Linux a tray icon (show, mute, deafen, leave, quit)
-  that the window can be closed into. Keys that mute and deafen while another
-  program is in front.
+- **The desktop.** A tray icon (show, mute, deafen, leave, quit) that the
+  window can be closed into. Keys that mute and deafen while another
+  program is in front. On Windows, built but not run there (see "Not
+  tried"): toasts that show the program's name and mark and open the
+  channel when clicked, the same tray and close-to-tray, the same keys,
+  and the taskbar button flashing for the five events one chooses; under
+  Wayland the compositor is asked for attention instead. The desktop app
+  has no start with the system, no `schatter:` link handler and no
+  overlay on the taskbar button, and this program has none either.
 - **Coming back.** A lost connection is made again by itself, and the
   voice channel is joined again. A shared screen goes on in the call that
   follows without being chosen again.
@@ -326,64 +332,64 @@ Whole parts:
 
 1. **Sound and film in the messages.** Audio and video attached to a
    message are files to download; they are not played in the chat.
-2. **Notifications and the tray on Windows.** There are none.
-3. **A person's card opens from the list of members, a message's author
+2. **A person's card opens from the list of members, a message's author
    and a mention only**, not from a voice channel or a poke, not by right
    click or on hover. It has no role, group colours or line of what the
    person does now.
-4. **Windows itself**: the program, its capture (Windows.Graphics.Capture,
-   DXGI, GDI) and the screen's sound are built and compile-checked for
-   Windows, and the installer was tried under Wine; none of it has run on
-   Windows, nor has updating itself there.
-5. **One's own sounds of the soundboard** are not taken over from the
+3. **Windows itself**: the program, its capture (Windows.Graphics.Capture,
+   DXGI, GDI), the screen's sound, toasts, the tray, the keys and the
+   taskbar's flash are built and compile-checked for Windows, and the
+   installer was tried under Wine; none of it has run on Windows, nor has
+   updating itself there.
+4. **One's own sounds of the soundboard** are not taken over from the
    desktop app (the identity, the servers, the settings and the picture
    are): they are added here again.
 
 Smaller, in the parts that are there:
 
-6. **Connecting.** A server that stays away is tried for ever, where
+5. **Connecting.** A server that stays away is tried for ever, where
    the web client stops after eight tries and says to check the
    address. Someone kicked or banned is connected again by itself.
    While a lost connection is tried again there is no "Try now", and
    only a server that is connected can be taken off the list from where
    its state is shown. A refused invite is not said to be invalid. What
    goes wrong when connecting is said in English.
-7. **Notices show only under an open channel.** Without one, why a call
+6. **Notices show only under an open channel.** Without one, why a call
    ended is not seen; there is no lasting "Voice unavailable".
-8. **A server without `read`** has every channel unread after each
+7. **A server without `read`** has every channel unread after each
    start. **A server from before signed actions** cannot be
    administered from here.
-9. **What the server refuses is lost:** an edit, an ephemeral message.
+8. **What the server refuses is lost:** an edit, an ephemeral message.
    The names of a channel, a server and a group are not checked before
    they are sent (one's own name and a sound's are), and are cut at 32
    and 48 characters whatever the server allows.
-10. **Being active** is told for a key or a click, not for speaking, which
-    the web client counts too.
-11. **Games.** A lost connection or a missed message ends the game
+9. **Being active** is told for a key or a click, not for speaking, which
+   the web client counts too.
+10. **Games.** A lost connection or a missed message ends the game
     (nothing catches up yet); someone who joins after the players
     watches only from what arrives after them, and stops at the first
     gap; no result posted; pool has no clock per turn, and
     Schrottdrift's is the players' own. Why a game was switched off is
     said in English.
-12. **Screens.** What the watchers can show is not followed: someone
+11. **Screens.** What the watchers can show is not followed: someone
     who cannot show H.264 sees nothing. The Share button does not look
     at the permission to share, and the mute button still switches while
     one is silenced. One's own share cannot be opened large and does not
     say who watches. No one button puts all screens on the full screen.
-13. **The chat.** "Jump to present" shows after a jump, not when only
+12. **The chat.** "Jump to present" shows after a jump, not when only
     scrolled up. A selection does not span messages. Two people of one
     name are not told apart. `@everyone` and `@here` count when typed,
     picked or not. The same file attached twice fails the message. No
     narrow layout.
-14. **The settings.** A key the desktop refuses for mute or deafen is
+13. **The settings.** A key the desktop refuses for mute or deafen is
     said to be refused, and kept, and the one before is lost. An identity file that cannot be
     read ends the program without a window.
-15. **The dialogs.** Saving a channel always sends its name and topic.
+14. **The dialogs.** Saving a channel always sends its name and topic.
     An invite link is not handed out again once the dialog is closed,
     though it is still good.
-16. **The file browser** takes no dropped files and cannot turn its
+15. **The file browser** takes no dropped files and cannot turn its
     order around; a guest cannot act on other guests' files.
-17. **A channel is held 2000 messages at a time**: scrolling back past
+16. **A channel is held 2000 messages at a time**: scrolling back past
     that lets the newest go and pages them in again on the way down,
     where the web client keeps all it loaded. Both reach the first
     message.
@@ -450,17 +456,17 @@ And where they differ otherwise:
   typed.
 - Keys: the web client has no shortcuts of its own; the ones here
   (README) are this program's.
-- The taskbar entry asks to be looked at only on X11
-  (`_NET_WM_STATE_DEMANDS_ATTENTION`, shown as the window manager sees
-  fit); on Wayland, which gives a program no such mark without a token,
-  and on Windows nothing asks, where the desktop app blinks its icon. The
-  title does not blink as the web client's tab does.
+- The taskbar entry asks to be looked at by the window's mark on X11,
+  by asking the compositor under Wayland (what it shows is the
+  compositor's to say) and by `FlashWindowEx` on Windows (not run there);
+  the desktop app blinks its icon. The title does not blink as the web
+  client's tab does.
 - A sound of the soundboard that plays keeps the volume it began with; the
   slider's new value is taken by the next one (the web client changes it
   at once).
 - Deafened, a game's sounds are silent (the web client plays them all the
   same).
-- Games: pool and Schrottdrift (what is missing of them is under 11
+- Games: pool and Schrottdrift (what is missing of them is under 10
   above). The web client plays the same pool at the same tables, and
   switches them on and off.
 
@@ -621,6 +627,66 @@ On Linux, with the real system services and no person:
   Windows CI job. The Windows CI job is written to do the rest on a
   real Windows: start the program and read its window back, then install
   with the installer, start the installed program and uninstall.
+- **Windows' desktop** (toasts, tray, taskbar flash, keys). Written from
+  the systems' documents and Rune's code, built for Windows
+  (`cargo clippy --locked --target x86_64-pc-windows-gnu --workspace
+  --all-targets` is clean), unit-tested on Linux where the logic does not
+  need Windows (what a toast says and that markup stays text, the menu,
+  the tray's picture and words, when the taskbar is asked for) and tried
+  on the Windows CI job where a runner can see it (Windows' own XML
+  parser on hostile text, the identity in the registry, a toast handed to
+  the notification service, the tray taking its icon, one instance per
+  directory), which has not been started. **To try on a real Windows
+  (10 or 11), by a person:**
+  1. Start the installed program: Settings → System → Notifications lists
+     "Schatter" with the mark. Have someone write in a channel while the
+     window is behind another one: a toast appears with "Schatter" and the
+     mark above it, the title and the line; its sound is the system's.
+  2. Click it: the window comes in front (also when it was minimised, and
+     when it was closed to the tray) on the channel of the message. Click
+     one when the program was quit meanwhile: nothing opens (as with the
+     desktop app).
+  3. A message with `<b>x</b> & </text><image src=x/>` in it shows as
+     those characters, in the title (a member's name can be made so) and in
+     the line, with no picture; a message of thousands of characters shows
+     a bounded one.
+  4. Turn Focus Assist on: no toast pops up, and they wait in the action
+     center; turn it off.
+  5. Tray: an icon with the mark's four discs (grey out of a call, green in
+     one, red muted or deafened, a green dot with a mention waiting)
+     appears at once, also under "hidden icons"; the tooltip says
+     "Schatter: in voice" and so on in the language chosen; a click shows
+     the window and a second click puts it away; the right click opens
+     Show, Mute, Deafen, Leave voice, a line, Quit (Mute, Deafen and Leave
+     are grey out of a call), and each does what it says.
+  6. Settings → keep in the tray: closing the window leaves the icon and
+     the program, with a toast saying so the first time; Quit in the tray
+     ends it. With the setting off, closing ends it.
+  7. Restart Explorer (`taskkill /f /im explorer.exe`, then start it): the
+     tray icon comes back (Rune re-adds it on `TaskbarCreated`).
+  8. Settings → Messages → blink: in another program's window, have a
+     direct message, a poke and someone joining the call arrive: the
+     taskbar button flashes and stays orange until the window is in front;
+     with the matching switch off, it does not; with the window in front,
+     it does not; with Focus Assist on, it does not (Rune holds it back;
+     Electron would flash).
+  9. Settings → Voice: a key for mute and one for deafen (Ctrl+Alt+M and so
+     on): they work while a game or another program is in front, and
+     Settings says which key Windows refused (one another program holds).
+     If they do nothing at all, `global-hotkey` is not getting the
+     window's messages: say so.
+  10. Start the program a second time (the Start menu, or the exe): the
+      first window comes in front, also when it is in the tray, and the
+      second ends. A start on another `SCHATTER_NATIVE_DIR` runs beside.
+  11. Two monitors and a scale of 150%: the tray's picture is sharp, the
+      toast's mark too. A second user account has its own identity (it is
+      in `HKCU`).
+  12. Uninstall: the program's entry under Settings → Notifications is
+      gone, and `HKCU\Software\Classes\AppUserModelId\de.schatter.native`.
+  Under Wayland (Sway, KDE and GNOME, a window behind another): a direct
+  message makes the compositor mark the window (GNOME says the window is
+  ready; Sway colours its entry; KDE blinks it); put away in the tray, it
+  does not come back by itself.
 - **A plug pulled.** That a call goes on with the system's default device
   when its microphone or headphones are lost, and goes back to the chosen
   ones when they return, was tried with two of ALSA's `null` devices and

@@ -141,4 +141,6 @@ Section "Uninstall"
   RMDir "$INSTDIR"
   DeleteRegKey HKCU "${UNINSTALL_KEY}"
   DeleteRegKey HKCU "Software\Schatter Native"
+  ; The identity the program gives itself for its toasts (src/desktop/windows.rs).
+  DeleteRegKey HKCU "Software\Classes\AppUserModelId\de.schatter.native"
 SectionEnd

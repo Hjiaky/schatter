@@ -4446,6 +4446,8 @@ static SHARES: AtomicUsize = AtomicUsize::new(0);
 /// A thread that looks at the screen as often as its [`Steer`] says and
 /// hands over each look as an encoded picture, until its [`Share`] is
 /// dropped. Once a second it says what it did ([`Side::ShareSent`]).
+// `store` keeps the Wayland portal's token: only Linux has one.
+#[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
 fn share_on_a_thread(
     side: mpsc::Sender<Side>,
     mut rate: Rate,
@@ -5748,6 +5750,7 @@ mod fix_08 {
     /// worker's share, from the portal to the pictures sent into a call.
     /// What the compositor does meanwhile (its screen's size, the screen
     /// going away) is done with `swaymsg`.
+    #[cfg(target_os = "linux")]
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "needs a Wayland compositor and its portal: wayland-share.sh runs it"]
     async fn a_share_under_wayland_follows_the_screen_and_ends_with_it() {

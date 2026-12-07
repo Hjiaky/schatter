@@ -1,6 +1,9 @@
-//! The desktop around the window: notifications of new messages.
+//! The desktop around the window: notifications of new messages, the
+//! tray, and keys that work while another program is in front.
 //!
-//! On Linux they go to whatever shows notifications, over D-Bus
+//! On Windows they are toasts under the program's own identity
+//! (`desktop/windows.rs`); the tray is Rune's (`Shell_NotifyIcon`). On
+//! Linux they go to whatever shows notifications, over D-Bus
 //! (`org.freedesktop.Notifications`), from a thread of their own: a
 //! notification daemon that does not answer holds up nobody. At most a few
 //! wait; more than that while it is slow are left out. One that is clicked
@@ -10,7 +13,14 @@
 use std::sync::OnceLock;
 use std::sync::mpsc::{SyncSender, sync_channel};
 
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub use windows::register as register_identity;
+
+use crate::toast::{BODY_MAX, TITLE_MAX, bounded};
+
+#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
 struct Note {
     title: String,
     body: String,
@@ -18,7 +28,7 @@ struct Note {
 }
 
 /// How many notifications are known again when clicked.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
 const REMEMBERED: usize = 32;
 
 /// The notifications shown: the daemon's number, and the window's.
@@ -50,16 +60,10 @@ fn sender() -> Option<&'static SyncSender<Note>> {
 /// Shows a notification, if something on this desktop shows them; when
 /// it is clicked, the window is asked to open `tag` ([`Ask::Open`]).
 pub fn notify(title: &str, body: &str, tag: u32) {
-    let cut = |s: &str, n: usize| {
-        s.chars()
-            .filter(|c| !c.is_control() || *c == '\n')
-            .take(n)
-            .collect::<String>()
-    };
     if let Some(tx) = sender() {
         let _ = tx.try_send(Note {
-            title: cut(title, 200),
-            body: cut(body, 400),
+            title: bounded(title, TITLE_MAX),
+            body: bounded(body, BODY_MAX),
             tag,
         });
     }
@@ -158,7 +162,12 @@ fn listen_for_clicks(asks: UnboundedSender<Ask>) {
         });
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
+fn show(_: &mut Option<()>, note: &Note) {
+    windows::post(note);
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
 fn show(_: &mut Option<()>, _: &Note) {}
 
 // ------------------------------------------------------- tray and keys
@@ -174,7 +183,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 /// What the tray or a key outside the window asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
 pub enum Ask {
     Show,
     /// The tray's icon was clicked: the window goes if it is there, and
@@ -216,6 +225,8 @@ pub struct Words {
 pub struct Desk {
     #[cfg(target_os = "linux")]
     tray: Option<ksni::blocking::Handle<Tray>>,
+    #[cfg(windows)]
+    tray: Option<windows::Tray>,
     keys: Option<GlobalHotKeyManager>,
     registered: Arc<Mutex<HashMap<u32, (HotKey, Ask)>>>,
     shown: Option<(Voice, bool, Words)>,
@@ -235,62 +246,139 @@ impl ksni::Tray for Tray {
         "schatter".into()
     }
     fn title(&self) -> String {
-        let state = match self.voice {
-            Voice::Off => &self.words.off,
-            Voice::Live => &self.words.live,
-            Voice::Muted => &self.words.muted,
-            Voice::Deaf => &self.words.deaf,
-        };
-        format!("Schatter: {state}")
+        tooltip(&self.words, self.voice)
     }
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
-        vec![icon(self.voice, self.unread)]
+        // StatusNotifierItem wants ARGB, a byte order of its own.
+        let data = icon_rgba(self.voice, self.unread)
+            .chunks_exact(4)
+            .flat_map(|p| [p[3], p[0], p[1], p[2]])
+            .collect();
+        vec![ksni::Icon {
+            width: ICON_SIDE as i32,
+            height: ICON_SIDE as i32,
+            data,
+        }]
     }
     fn activate(&mut self, _x: i32, _y: i32) {
         let _ = self.asks.send(Ask::Toggle);
     }
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
-        let item = |label: &str, ask: Ask, enabled: bool| -> ksni::MenuItem<Self> {
-            ksni::menu::StandardItem {
-                label: label.to_owned(),
-                enabled,
-                activate: Box::new(move |tray: &mut Self| {
-                    let _ = tray.asks.send(ask);
-                }),
-                ..Default::default()
-            }
-            .into()
-        };
-        let in_voice = self.voice != Voice::Off;
-        vec![
-            item(&self.words.show, Ask::Show, true),
-            item(&self.words.mute, Ask::Mute, in_voice),
-            item(&self.words.deafen, Ask::Deafen, in_voice),
-            item(&self.words.leave, Ask::Leave, in_voice),
-            ksni::MenuItem::Separator,
-            item(&self.words.quit, Ask::Quit, true),
-        ]
+        menu(&self.words, self.voice)
+            .into_iter()
+            .map(|line| match line {
+                Line::Separator => ksni::MenuItem::Separator,
+                Line::Item {
+                    label,
+                    ask,
+                    enabled,
+                } => ksni::menu::StandardItem {
+                    label,
+                    enabled,
+                    activate: Box::new(move |tray: &mut Self| {
+                        let _ = tray.asks.send(ask);
+                    }),
+                    ..Default::default()
+                }
+                .into(),
+            })
+            .collect()
     }
 }
 
-/// The tray's picture: the mark's discs on its ink, in the accent while in
-/// voice and in danger's hue while muted, with a dot for mentions. ARGB,
-/// 32 × 32.
-#[cfg(target_os = "linux")]
-fn icon(voice: Voice, unread: bool) -> ksni::Icon {
-    let ink = [0xff, 0x1b, 0x1a, 0x17];
-    let disc = match voice {
-        Voice::Off => [0xff, 0xe7, 0xe2, 0xd7],
-        Voice::Live => [0xff, 0x9f, 0xc8, 0x7e],
-        Voice::Muted | Voice::Deaf => [0xff, 0xe0, 0x6c, 0x55],
+/// The name a menu entry goes by where the tray hands back what it was
+/// given (Rune's does): only the entries of [`menu`].
+#[cfg_attr(not(windows), allow(dead_code))]
+fn ask_id(ask: Ask) -> &'static str {
+    match ask {
+        Ask::Show => "show",
+        Ask::Toggle => "toggle",
+        Ask::Open(_) => "open",
+        Ask::Mute => "mute",
+        Ask::Deafen => "deafen",
+        Ask::Leave => "leave",
+        Ask::Quit => "quit",
+    }
+}
+
+/// The entry a name stands for; none for a name the menu does not have.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn ask_from_id(id: &str) -> Option<Ask> {
+    [Ask::Show, Ask::Mute, Ask::Deafen, Ask::Leave, Ask::Quit]
+        .into_iter()
+        .find(|ask| ask_id(*ask) == id)
+}
+
+/// One line of the tray's menu, as Electron's has it
+/// (`desktop/main.js`): show, mute, deafen, leave voice, a line, quit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
+pub enum Line {
+    Item {
+        label: String,
+        ask: Ask,
+        enabled: bool,
+    },
+    Separator,
+}
+
+/// The tray's menu: what only makes sense in a call (mute, deafen,
+/// leave) can be chosen only in one.
+#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
+pub fn menu(words: &Words, voice: Voice) -> Vec<Line> {
+    let item = |label: &str, ask: Ask, enabled: bool| Line::Item {
+        label: bounded(label, 80),
+        ask,
+        enabled,
     };
-    let mut data = Vec::with_capacity(32 * 32 * 4);
+    let in_voice = voice != Voice::Off;
+    vec![
+        item(&words.show, Ask::Show, true),
+        item(&words.mute, Ask::Mute, in_voice),
+        item(&words.deafen, Ask::Deafen, in_voice),
+        item(&words.leave, Ask::Leave, in_voice),
+        Line::Separator,
+        item(&words.quit, Ask::Quit, true),
+    ]
+}
+
+/// What the tray says when the pointer rests on it: the program and how
+/// one is in voice. Windows takes 127 characters of it, and so does this.
+#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
+pub fn tooltip(words: &Words, voice: Voice) -> String {
+    let state = match voice {
+        Voice::Off => &words.off,
+        Voice::Live => &words.live,
+        Voice::Muted => &words.muted,
+        Voice::Deaf => &words.deaf,
+    };
+    bounded(&format!("Schatter: {state}"), 127)
+}
+
+/// How many pixels the tray's picture is a side.
+#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
+pub const ICON_SIDE: u32 = 32;
+
+/// The tray's picture: the mark's discs on its ink, in the accent while in
+/// voice and in danger's hue while muted, with a dot for mentions. RGBA,
+/// 32 × 32 (`desktop/icons/*.png` are the same, drawn by
+/// `desktop/icons.mjs`).
+#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
+pub fn icon_rgba(voice: Voice, unread: bool) -> Vec<u8> {
+    let ink = [0x1b, 0x1a, 0x17, 0xff];
+    let disc = match voice {
+        Voice::Off => [0xe7, 0xe2, 0xd7, 0xff],
+        Voice::Live => [0x9f, 0xc8, 0x7e, 0xff],
+        Voice::Muted | Voice::Deaf => [0xe0, 0x6c, 0x55, 0xff],
+    };
+    let side = ICON_SIDE as i32;
+    let mut data = Vec::with_capacity((side * side * 4) as usize);
     let inside =
         |x: i32, y: i32, cx: i32, cy: i32, r: i32| (x - cx).pow(2) + (y - cy).pow(2) <= r * r;
-    for y in 0..32i32 {
-        for x in 0..32i32 {
+    for y in 0..side {
+        for x in 0..side {
             let px = if unread && inside(x, y, 26, 6, 5) {
-                [0xff, 0xa3, 0xb8, 0x8f]
+                [0xa3, 0xb8, 0x8f, 0xff]
             } else if [(10, 10), (22, 10), (10, 22), (22, 22)]
                 .iter()
                 .any(|&(cx, cy)| inside(x, y, cx, cy, 5))
@@ -304,11 +392,7 @@ fn icon(voice: Voice, unread: bool) -> ksni::Icon {
             data.extend(px);
         }
     }
-    ksni::Icon {
-        width: 32,
-        height: 32,
-        data,
-    }
+    data
 }
 
 impl Desk {
@@ -329,7 +413,13 @@ impl Desk {
             .map_err(|e| log::info!("no tray: {e}"))
             .ok()
         };
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(windows)]
+        let tray = windows::Tray::new(&words, asks.clone())
+            .map_err(|e| log::info!("no tray: {e}"))
+            .ok();
+        #[cfg(windows)]
+        windows::listen_for_clicks(asks.clone());
+        #[cfg(not(any(target_os = "linux", windows)))]
         let _ = words;
         #[cfg(target_os = "linux")]
         listen_for_clicks(asks.clone());
@@ -361,7 +451,7 @@ impl Desk {
         }
         (
             Self {
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", windows))]
                 tray,
                 keys,
                 registered,
@@ -373,9 +463,9 @@ impl Desk {
 
     /// Whether there is a tray to keep the program in.
     pub fn has_tray(&self) -> bool {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         return self.tray.is_some();
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", windows)))]
         false
     }
 
@@ -394,6 +484,10 @@ impl Desk {
                 tray.unread = unread;
                 tray.words = words;
             });
+        }
+        #[cfg(windows)]
+        if let Some(tray) = &self.tray {
+            tray.show(voice, unread, words);
         }
     }
 
@@ -504,6 +598,139 @@ mod keys {
         for other in ['ь', 'ö', '`', '-', '\n', '٣'] {
             assert_eq!(char_code(other), None, "{other:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tray {
+    use super::*;
+
+    fn words() -> Words {
+        Words {
+            show: "Show".into(),
+            mute: "Mute".into(),
+            deafen: "Deafen".into(),
+            leave: "Leave voice".into(),
+            quit: "Quit".into(),
+            off: "not in voice".into(),
+            live: "in voice".into(),
+            muted: "muted".into(),
+            deaf: "deafened".into(),
+        }
+    }
+
+    fn labels(lines: &[Line]) -> Vec<String> {
+        lines
+            .iter()
+            .map(|l| match l {
+                Line::Item { label, .. } => label.clone(),
+                Line::Separator => "-".into(),
+            })
+            .collect()
+    }
+
+    /// `desktop/main.js`: Show, Mute, Deafen, Leave voice, a line, Quit.
+    #[test]
+    fn the_menu_is_electrons() {
+        let lines = menu(&words(), Voice::Live);
+        assert_eq!(
+            labels(&lines),
+            ["Show", "Mute", "Deafen", "Leave voice", "-", "Quit"]
+        );
+        let asks: Vec<Ask> = lines
+            .iter()
+            .filter_map(|l| match l {
+                Line::Item { ask, .. } => Some(*ask),
+                Line::Separator => None,
+            })
+            .collect();
+        assert_eq!(
+            asks,
+            [Ask::Show, Ask::Mute, Ask::Deafen, Ask::Leave, Ask::Quit]
+        );
+    }
+
+    #[test]
+    fn what_belongs_to_a_call_is_for_a_call() {
+        let enabled = |voice| -> Vec<bool> {
+            menu(&words(), voice)
+                .iter()
+                .filter_map(|l| match l {
+                    Line::Item { enabled, .. } => Some(*enabled),
+                    Line::Separator => None,
+                })
+                .collect()
+        };
+        assert_eq!(enabled(Voice::Off), [true, false, false, false, true]);
+        for voice in [Voice::Live, Voice::Muted, Voice::Deaf] {
+            assert_eq!(enabled(voice), [true; 5], "{voice:?}");
+        }
+    }
+
+    #[test]
+    fn a_menu_names_its_entries_and_hears_them_back() {
+        for ask in [Ask::Show, Ask::Mute, Ask::Deafen, Ask::Leave, Ask::Quit] {
+            assert_eq!(ask_from_id(ask_id(ask)), Some(ask));
+        }
+        // The icon's click and a notification's are not entries.
+        assert_eq!(ask_from_id(ask_id(Ask::Toggle)), None);
+        assert_eq!(ask_from_id(ask_id(Ask::Open(3))), None);
+        for other in ["", "SHOW", "show ", "mute\0", "quit;quit"] {
+            assert_eq!(ask_from_id(other), None, "{other:?}");
+        }
+    }
+
+    #[test]
+    fn the_tooltip_names_the_state_and_is_short() {
+        let w = words();
+        assert_eq!(tooltip(&w, Voice::Off), "Schatter: not in voice");
+        assert_eq!(tooltip(&w, Voice::Live), "Schatter: in voice");
+        assert_eq!(tooltip(&w, Voice::Muted), "Schatter: muted");
+        assert_eq!(tooltip(&w, Voice::Deaf), "Schatter: deafened");
+        // A translation, or a hostile file, cannot make it longer than
+        // Windows takes, nor put a line break in it.
+        let long = Words {
+            off: format!("a\nb{}", "x".repeat(500)),
+            ..w
+        };
+        let t = tooltip(&long, Voice::Off);
+        assert_eq!(t.chars().count(), 127);
+        let long = menu(
+            &Words {
+                show: "y".repeat(500),
+                ..words()
+            },
+            Voice::Off,
+        );
+        assert_eq!(labels(&long)[0].chars().count(), 80);
+    }
+
+    #[test]
+    fn the_icon_is_a_square_of_its_side_and_shows_the_state() {
+        let at = |icon: &[u8], x: usize, y: usize| {
+            let i = (y * ICON_SIDE as usize + x) * 4;
+            [icon[i], icon[i + 1], icon[i + 2], icon[i + 3]]
+        };
+        for voice in [Voice::Off, Voice::Live, Voice::Muted, Voice::Deaf] {
+            for unread in [false, true] {
+                let icon = icon_rgba(voice, unread);
+                assert_eq!(icon.len(), (ICON_SIDE * ICON_SIDE * 4) as usize);
+                // The corner is clear, the middle ink, a disc as the state says.
+                assert_eq!(at(&icon, 0, 0)[3], 0);
+                assert_eq!(at(&icon, 16, 16), [0x1b, 0x1a, 0x17, 0xff]);
+                assert_eq!(at(&icon, 10, 10)[3], 0xff);
+                assert_eq!(
+                    at(&icon, 26, 6) == [0xa3, 0xb8, 0x8f, 0xff],
+                    unread,
+                    "{voice:?} {unread}"
+                );
+            }
+        }
+        let disc = |voice| at(&icon_rgba(voice, false), 10, 10);
+        assert_eq!(disc(Voice::Live), [0x9f, 0xc8, 0x7e, 0xff]);
+        assert_eq!(disc(Voice::Muted), disc(Voice::Deaf));
+        assert_ne!(disc(Voice::Off), disc(Voice::Live));
+        assert_ne!(disc(Voice::Off), disc(Voice::Muted));
     }
 }
 

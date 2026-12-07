@@ -117,10 +117,27 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # What the Linux job's clippy cannot see: the Windows code (toasts,
+      # tray, taskbar), with the same rules.
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        working-directory: native
+      # Includes, not ignored, what Windows' own XML parser makes of a
+      # toast with markup in its text (src/desktop/windows.rs).
       - run: cargo test --workspace --locked
         working-directory: native
         env:
           SCHATTER_AUDIO_EXPECT_NONE: 1
+      # The program's identity in the registry (the name and picture its
+      # toasts show), a toast handed to Windows' notification service, and
+      # the tray's icon and menu taking every change. A runner shows
+      # nothing to anyone: what Windows answers is printed.
+      - run: cargo test --bin schatter-native --locked -- --ignored --nocapture desktop::windows
+        working-directory: native
+      # A second start hands over to the first and ends, a start on another
+      # directory runs beside it, and the identity is written where Windows
+      # reads it.
+      - run: cargo test --test windows_shell --locked -- --ignored --nocapture
+        working-directory: native
       # The screen captured the way the program does (Windows.Graphics.Capture
       # where the runner has it): a window painted one colour, the whole
       # screen and that window alone.
@@ -212,6 +229,10 @@ jobs:
           $p = Start-Process $exe -ArgumentList '--trace' -PassThru
           Start-Sleep -Seconds 15
           if ($p.HasExited) { throw "the installed program ended: $($p.ExitCode)" }
+          # The identity its toasts go by (src/desktop/windows.rs).
+          $identity = 'HKCU:\Software\Classes\AppUserModelId\de.schatter.native'
+          if ((Get-ItemProperty $identity).DisplayName -ne 'Schatter') { throw 'no identity for toasts' }
+          if (-not (Test-Path (Get-ItemProperty $identity).IconUri)) { throw 'the toasts have no picture' }
           if (-not (Test-Path (Join-Path $env:APPDATA 'Schatter\native\identity.json'))) { throw 'no identity under %APPDATA%' }
           # Over the running program: the installer waits, the program is
           # ended as one that updates itself would end, and the new one starts.
@@ -231,6 +252,7 @@ jobs:
           if (Test-Path $exe) { throw 'still installed' }
           if (Test-Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\SchatterNative') { throw 'still listed as installed' }
           if (-not (Test-Path (Join-Path $env:APPDATA 'Schatter\native\identity.json'))) { throw 'the identity went with the program' }
+          if (Test-Path $identity) { throw 'the identity of the toasts stays after uninstall' }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-windows

@@ -19,7 +19,7 @@ emoji list.
 
 | | |
 |---|---|
-| `src/` | the program: `ui.rs` and `ui/` the window (one file per part of the web client: rail, sidebar, chat, members, screens, dialogs, settings, soundboard, emoji), `net.rs` the thread with the connections, the call and the media, `fetch.rs` pictures, files and uploads, `sounds.rs` the soundboard's sounds, `store.rs` what is kept between runs, `stage.rs` the pictures of watched screens, `desktop.rs` notifications, tray and keys outside the window, `play.rs` a game's panel and invitations (`ui/game.rs` where they are shown), `share_sound.rs` the sound of a shared screen (Linux), `effects.rs` what the Liquid metal and Clear glass themes draw beyond Rune (`ui/material.rs` marks where), `offer.rs` a newer version a server offers, `update.rs` loading, checking and putting it in place, `changelog.rs` the patch notes, `migrate.rs` and `leveldb.rs` what the desktop app left, taken over on the first start, `icon.rs` the program's icon and its desktop entry, `attention.rs` when the window asks to be looked at (the taskbar entry blinks, X11), `main.rs` the arguments and the window |
+| `src/` | the program: `ui.rs` and `ui/` the window (one file per part of the web client: rail, sidebar, chat, members, screens, dialogs, settings, soundboard, emoji), `net.rs` the thread with the connections, the call and the media, `fetch.rs` pictures, files and uploads, `sounds.rs` the soundboard's sounds, `store.rs` what is kept between runs, `stage.rs` the pictures of watched screens, `desktop.rs` notifications, tray and keys outside the window (`desktop/windows.rs` on Windows: toasts under the program's own identity, Rune's tray), `toast.rs` what a notification says, cut and as the XML of a toast, `play.rs` a game's panel and invitations (`ui/game.rs` where they are shown), `share_sound.rs` the sound of a shared screen (Linux), `effects.rs` what the Liquid metal and Clear glass themes draw beyond Rune (`ui/material.rs` marks where), `offer.rs` a newer version a server offers, `update.rs` loading, checking and putting it in place, `changelog.rs` the patch notes, `migrate.rs` and `leveldb.rs` what the desktop app left, taken over on the first start, `icon.rs` the program's icon and its desktop entry, `attention.rs` when the window asks to be looked at (the taskbar entry blinks: the window's mark on X11, a request to the compositor under Wayland, `FlashWindowEx` on Windows), `main.rs` the arguments and the window |
 | `crates/audio` | Opus, a mixer with a queue per voice and sound of its own (one after another, or a game's, over each other), echo cancellation (WebRTC's AEC3), the sound card (or none), the choice of device, taken in place, and what is done when one is lost (`recover.rs`) |
 | `crates/video` | H.264 in and out (OpenH264; encoded by the graphics card instead where that is asked for: VA-API on Linux, Media Foundation on Windows), a decoder guarded against hostile streams, screen capture: X11 (screen, monitor, window, pointer), Wayland (the desktop's portal and PipeWire), Windows (Windows.Graphics.Capture, else DXGI desktop duplication, else GDI) |
 | `crates/gate` | what of the microphone is sent: a high-pass, noise suppression (RNNoise, compiled in), a voice gate and a level control; and the made-up sounds it is measured with |
@@ -52,6 +52,7 @@ elsewhere):
 | `voice.json` | the voice gate: when the microphone is sent (`voice`, only while a voice is heard, the default; or `always`), its sensitivity (0 to 10, default 6), whether noise is taken out (`clean`), whether a quiet voice is raised (`level`), how long it stays open after the voice (`hold`, in ms: 100 to 1500 in steps of 50, default 300) |
 | `sounds.json`, `sounds/` | one's own sounds of the soundboard |
 | `avatar` | one's picture, as it is sent to servers |
+| `toast-icon.png` | on Windows, the mark, as the picture beside a toast: a file Windows reads from the registry (`HKCU\Software\Classes\AppUserModelId\de.schatter.native`, which the program writes at each start and the uninstaller takes away) |
 | `pasted/` | pictures pasted from the clipboard into a message, to be sent from; cleared a day later |
 | `update/` | on Windows, an update while it is loaded (beside the AppImage on Linux: `.schatter-native-update`); removed at the next start |
 
@@ -339,6 +340,11 @@ cargo test --workspace          # crates and store; no display needed
 ./wayland.sh                    # sharing through the portal, and the window, under Wayland
 ./wayland-share.sh              # sharing a screen through a real compositor (headless Sway) and its portal; skips where it cannot
 ./windows.sh                    # the Windows build under Wine
+# on Windows itself: the shell (the identity of toasts, the tray, one instance per directory)
+cargo test --bin schatter-native -- --ignored --nocapture desktop::windows
+cargo test --test windows_shell -- --ignored --nocapture
+# and, from Linux, that all of it builds (and is held to the same lints) for Windows:
+cargo clippy --locked --offline --target x86_64-pc-windows-gnu --workspace --all-targets -- -D warnings
 # on Windows itself: each way of capturing, the card's encoder, and the screen's sound (needs a sound device)
 cargo test -p schatter-video --test windows_capture -- --ignored --nocapture
 cargo test -p schatter-video --test windows_encoder -- --ignored --nocapture
