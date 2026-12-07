@@ -271,7 +271,7 @@ fn main() {
     let app = app.on_frame_encoded(move |frame| match frame.outcome() {
         rune::FrameOutcome::Drawn => shown.frame(true),
         rune::FrameOutcome::Skipped => shown.frame(false),
-        rune::FrameOutcome::Unchanged => {}
+        _ => {}
     });
     // With `--trace` the frames drawn are counted, for `measure.sh`.
     let app = if trace {
