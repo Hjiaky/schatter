@@ -150,6 +150,9 @@ pub struct Prefs {
     pub emoji: Vec<String>,
     /// Closing the window keeps the program in the tray.
     pub tray: bool,
+    /// The version of this program that last started here: one newer
+    /// than it says what changed (`changelog.rs`).
+    pub version_seen: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -194,6 +197,7 @@ impl Default for Prefs {
             members_open: true,
             emoji: Vec::new(),
             tray: true,
+            version_seen: String::new(),
         }
     }
 }
@@ -278,6 +282,7 @@ impl Prefs {
         self.share_target = short(&self.share_target, 64);
         self.emoji.retain(|e| !e.is_empty() && e.len() <= 32);
         self.emoji.truncate(16);
+        self.version_seen = short(&self.version_seen, 32);
         self
     }
 }
@@ -545,6 +550,44 @@ impl Store {
             servers.active = None;
         }
         self.save_servers(&servers)
+    }
+
+    /// Takes over servers kept elsewhere (`migrate.rs`): `list` into the
+    /// rail after those there are, `known` the keys servers had where
+    /// none is kept here yet, `active` the one looked at last where none
+    /// is here. Says how many servers went into the rail.
+    pub fn take_over_servers(
+        &self,
+        list: &[(String, String)],
+        known: &[Saved],
+        active: Option<&str>,
+    ) -> Result<usize, String> {
+        let _held = self.lock_servers();
+        let mut servers = self.servers()?;
+        for saved in known {
+            if !servers.known.iter().any(|s| s.address == saved.address) {
+                servers.known.push(saved.clone());
+            }
+        }
+        let mut rail = servers.list();
+        let mut added = 0;
+        for (address, _) in list {
+            if rail.len() < MAX_LIST && !rail.contains(address) {
+                rail.push(address.clone());
+                added += 1;
+            }
+        }
+        servers.list = Some(rail);
+        if servers.active.is_none() {
+            servers.active = active.map(str::to_owned);
+        }
+        self.save_servers(&servers)?;
+        Ok(added)
+    }
+
+    /// Whether an identity is kept here: if not, this is the first start.
+    pub fn has_identity(&self) -> bool {
+        self.dir.join("identity.json").exists()
     }
 
     /// Forgets the key a server had, so that another may answer there.

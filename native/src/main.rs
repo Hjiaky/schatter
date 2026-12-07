@@ -11,10 +11,13 @@
 // A window and no console on Windows; a debug build keeps the console.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod changelog;
 mod desktop;
 mod effects;
 mod fetch;
 mod icon;
+mod leveldb;
+mod migrate;
 mod net;
 mod offer;
 mod play;
@@ -29,6 +32,7 @@ mod sounds;
 mod stage;
 mod store;
 mod ui;
+mod update;
 // fix-08: the reproductions of verification 04 (R12-1, R12-2, R12-4),
 // now guards (docs/review/verify-04-native-store.md).
 #[cfg(test)]
@@ -135,10 +139,17 @@ fn main() {
         }
     };
     let prepared = store::Store::open().and_then(|store| {
+        // The first start: what the desktop app left on this machine is
+        // taken over, if it left anything (`migrate.rs`).
+        let moved = if store.has_identity() {
+            None
+        } else {
+            migrate::first_start(&store)
+        };
         let identity = store.identity(args.name.as_deref().unwrap_or(""))?;
-        Ok((Arc::new(store), identity))
+        Ok((Arc::new(store), identity, moved))
     });
-    let (store, identity) = match prepared {
+    let (store, identity, moved) = match prepared {
         Ok(prepared) => prepared,
         Err(why) => {
             eprintln!("{why}");
@@ -159,6 +170,7 @@ fn main() {
         name: args.name.clone().unwrap_or_else(|| identity.name.clone()),
         address: args.address.clone().unwrap_or_default(),
         invite: code,
+        moved,
     };
     let me = identity.id().to_owned();
     let trace = args.trace;

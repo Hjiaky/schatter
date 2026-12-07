@@ -18,7 +18,7 @@ emoji list.
 
 | | |
 |---|---|
-| `src/` | the program: `ui.rs` and `ui/` the window (one file per part of the web client: rail, sidebar, chat, members, screens, dialogs, settings, soundboard, emoji), `net.rs` the thread with the connections, the call and the media, `fetch.rs` pictures, files and uploads, `sounds.rs` the soundboard's sounds, `store.rs` what is kept between runs, `stage.rs` the pictures of watched screens, `desktop.rs` notifications, tray and keys outside the window, `play.rs` a game's panel and invitations (`ui/game.rs` where they are shown), `share_sound.rs` the sound of a shared screen (Linux), `effects.rs` what the Liquid metal and Clear glass themes draw beyond Rune (`ui/material.rs` marks where), `offer.rs` a newer version a server offers (shown as a link, never downloaded here), `icon.rs` the program's icon and its desktop entry, `main.rs` the arguments and the window |
+| `src/` | the program: `ui.rs` and `ui/` the window (one file per part of the web client: rail, sidebar, chat, members, screens, dialogs, settings, soundboard, emoji), `net.rs` the thread with the connections, the call and the media, `fetch.rs` pictures, files and uploads, `sounds.rs` the soundboard's sounds, `store.rs` what is kept between runs, `stage.rs` the pictures of watched screens, `desktop.rs` notifications, tray and keys outside the window, `play.rs` a game's panel and invitations (`ui/game.rs` where they are shown), `share_sound.rs` the sound of a shared screen (Linux), `effects.rs` what the Liquid metal and Clear glass themes draw beyond Rune (`ui/material.rs` marks where), `offer.rs` a newer version a server offers, `update.rs` loading, checking and putting it in place, `changelog.rs` the patch notes, `migrate.rs` and `leveldb.rs` what the desktop app left, taken over on the first start, `icon.rs` the program's icon and its desktop entry, `main.rs` the arguments and the window |
 | `crates/audio` | Opus, a mixer with a queue per voice and sound of its own (one after another, or a game's, over each other), echo cancellation (WebRTC's AEC3), the sound card (or none) and the choice of device |
 | `crates/video` | H.264 in and out (OpenH264), a decoder guarded against hostile streams, screen capture: X11 (screen, monitor, window, pointer), Wayland (the desktop's portal and PipeWire), Windows (GDI) |
 | `crates/gate` | what of the microphone is sent: a high-pass, noise suppression (RNNoise, compiled in), a voice gate and a level control; and the made-up sounds it is measured with |
@@ -51,6 +51,29 @@ elsewhere):
 | `voice.json` | the voice gate: when the microphone is sent (`voice`, only while a voice is heard, the default; or `always`), its sensitivity (0 to 10, default 6), whether noise is taken out (`clean`), whether a quiet voice is raised (`level`), how long it stays open after the voice (`hold`, in ms: 100 to 1500 in steps of 50, default 300) |
 | `sounds.json`, `sounds/` | one's own sounds of the soundboard |
 | `avatar` | one's picture, as it is sent to servers |
+| `update/` | on Windows, an update while it is loaded (beside the AppImage on Linux: `.schatter-native-update`); removed at the next start |
+
+**Moving from the desktop app.** On its first start (no `identity.json`
+yet) the program takes over what the desktop app left on this machine:
+the identity, the servers in their order with the key each had, the
+settings that mean the same here, and one's picture. It reads them from
+the desktop app's folder (`~/.config/Schatter`, `%APPDATA%\Schatter`;
+`SCHATTER_DESKTOP_DIR` names another; with `SCHATTER_NATIVE_DIR` and
+without it, nothing is looked for) and never writes there: the desktop
+app goes on working as before. What was taken, and what was not (one's
+own sounds of the soundboard stay there), is said at the top of the
+window. Where the folder does not read, the window says why; the
+identity then moves by hand: Settings → Profile → Export to a file in the
+desktop app, Settings → Profile → Import from a file here.
+
+**Updates.** When a server one is on offers a newer release of this
+program, a line at the top of the window says so, as in the desktop app.
+An AppImage in a folder it may write to, and a copy the Windows installer
+put in place, load it on Update, check it, and ask before they restart
+into it; anything else opens the download in the browser. What is checked
+is in `src/update.rs` and `docs/ARCHITECTURE.md` → "Desktop app
+download". After an update the first start offers what changed (Settings
+→ About, the patch notes the web client shows).
 
 On Windows the screen's sound is what the output device plays (WASAPI's
 loopback). On Linux, sharing the screen's sound needs PipeWire with `pactl`,

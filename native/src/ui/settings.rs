@@ -4,7 +4,7 @@
 
 use rune::{
     Align, Cursor, Cx, Drag, El, FileDialogOptions, KeyEvent, Phase, ScrollSpec, Shadow, Span,
-    TextEdit, Tx, col, el, rich, row, text, text_input,
+    TextEdit, TextStyle, Tx, col, el, rich, row, text, text_input,
 };
 
 use super::i18n::{LOCALES, t, tp};
@@ -1601,7 +1601,7 @@ impl Client {
         )
     }
 
-    fn about_tab(&self, _cx: &mut Cx<Client>) -> El {
+    fn about_tab(&self, cx: &mut Cx<Client>) -> El {
         let th = &self.th;
         // The web client's line; where it names its build, this says what
         // it is.
@@ -1612,10 +1612,286 @@ impl Client {
                 ("build", env!("SCHATTER_BUILD")),
             ],
         ));
+        let section = || col().gap(S3);
         col()
-            .gap(S3)
+            .gap(S5)
             .child(rich(line, mono).font(TEXT_S).color(th.text_3).wrap())
+            .children(self.update_section(cx))
+            .child(
+                section()
+                    .child(parts::words(t("settings.about.changes"), th.text))
+                    .child(parts::hint(t("settings.about.changesHint"), th))
+                    .child(self.notes_view()),
+            )
     }
+
+    /// The update of this program, as Settings → About has it on the web:
+    /// what is being loaded, or what is on offer.
+    fn update_section(&self, _cx: &mut Cx<Client>) -> Option<El> {
+        let th = &self.th;
+        let mut out = col()
+            .gap(S3)
+            .key("set-update")
+            .child(parts::words(t("settings.about.update"), th.text));
+        if let Some(u) = &self.app_update {
+            let (version, server) = (u.package.version.as_str(), u.package.host.as_str());
+            out = match u.state {
+                super::UpdateState::Loading(part) => out.child(parts::hint(
+                    tp(
+                        "sidebar.app.updateLoading",
+                        &[
+                            ("version", version),
+                            ("server", server),
+                            ("part", &part.to_string()),
+                        ],
+                    ),
+                    th,
+                )),
+                super::UpdateState::Ready | super::UpdateState::Installing => out
+                    .child(parts::hint(
+                        tp("sidebar.app.updateLoaded", &[("version", version)]),
+                        th,
+                    ))
+                    .child(
+                        row().child(
+                            parts::btn(
+                                "set-update-restart",
+                                t("sidebar.app.restart"),
+                                Kind::Primary,
+                                th,
+                            )
+                            .on_press_tx(|this: &mut Client, tx| this.restart_to_update(tx)),
+                        ),
+                    ),
+                super::UpdateState::Failed => {
+                    let words = tp(
+                        "sidebar.app.updateFailed",
+                        &[("version", version), ("server", server)],
+                    );
+                    let plain = words.replace("<link>", "").replace("</link>", "");
+                    out.child(parts::hint(plain, th))
+                }
+            };
+            return Some(out);
+        }
+        let offer = self.newest_offer()?;
+        out = out
+            .child(parts::hint(
+                tp(
+                    "sidebar.app.updateOffer",
+                    &[("version", &offer.version), ("server", &offer.host)],
+                ),
+                th,
+            ))
+            .child(parts::hint(
+                tp("settings.about.updateHint", &[("server", &offer.host)]),
+                th,
+            ));
+        let button = if self.self_update(&offer).is_some() {
+            parts::btn("set-update", t("sidebar.app.update"), Kind::Plain, th)
+                .help(format!("sha256 {}", offer.sha256))
+                .on_press(move |this: &mut Client| this.load_update(offer.clone()))
+        } else {
+            let href = offer.href.clone();
+            parts::btn(
+                "set-update-get",
+                format!(
+                    "{} ({})",
+                    tp("settings.about.download", &[("version", &offer.version)]),
+                    crate::ui::chat::size(offer.size)
+                ),
+                Kind::Plain,
+                th,
+            )
+            .help(format!("sha256 {}", offer.sha256))
+            .on_press_tx(move |this: &mut Client, tx| {
+                if let Err(e) = tx.open_url(&href) {
+                    this.say_notice(format!("{e:?}"));
+                }
+            })
+        };
+        Some(out.child(row().child(button)))
+    }
+
+    /// The newest version of this program the servers offer, noticed or
+    /// not.
+    fn newest_offer(&self) -> Option<crate::offer::Offer> {
+        let own = env!("CARGO_PKG_VERSION");
+        self.servers
+            .iter()
+            .filter_map(|s| {
+                let info = s.state.as_ref().map(|st| &st.server)?;
+                crate::offer::offer(info.native.as_ref(), &s.key)
+            })
+            .filter(|o| crate::offer::newer(&o.version, own))
+            .reduce(|best, o| {
+                if crate::offer::newer(&o.version, &best.version) {
+                    o
+                } else {
+                    best
+                }
+            })
+    }
+
+    /// The patch notes (`Changelog.svelte`), newest first: the release
+    /// shown as this one marked and open, the others folded; a click on a
+    /// release opens it and folds the one open.
+    fn notes_view(&self) -> El {
+        let th = &self.th;
+        let releases = notes();
+        let current = crate::changelog::current(releases);
+        let open = match self.notes_open {
+            Some(usize::MAX) => None,
+            Some(i) => Some(i),
+            None => current,
+        };
+        let mut list = col().gap(S2).key("changelog");
+        for (i, r) in releases.iter().enumerate() {
+            let is_current = Some(i) == current;
+            let is_open = Some(i) == open;
+            let mut head = row()
+                .key(format!("changelog-{i}"))
+                .role("button")
+                .cursor(Cursor::Pointer)
+                .gap(S2)
+                .px(S3)
+                .py(S2)
+                .child(
+                    text(if r.unreleased {
+                        t("settings.about.unreleased")
+                    } else {
+                        r.version.clone()
+                    })
+                    .font(weight(TEXT_M, BOLD))
+                    .color(th.text),
+                )
+                .children(r.date.as_ref().map(|d| parts::small(d.clone(), th.text_2)))
+                .on_press(move |this: &mut Client| {
+                    let now_open = this
+                        .notes_open
+                        .map_or(current, |o| (o != usize::MAX).then_some(o));
+                    this.notes_open = Some(if now_open == Some(i) { usize::MAX } else { i });
+                });
+            if is_current {
+                head = head.child(
+                    el().px(S2)
+                        .radius(999.0)
+                        .fill(th.accent)
+                        .child(parts::small(t("settings.about.current"), th.on_accent)),
+                );
+            }
+            let mut release = col()
+                .radius(RADIUS_S)
+                .fill(if is_current { th.accent_soft } else { th.fill })
+                .child(head);
+            if is_open {
+                let mut body = col().gap(S2).px(S3).pb(S3);
+                for g in &r.groups {
+                    if let Some(title) = &g.title {
+                        body = body.child(inline_text(title, weight(TEXT_S, BOLD), th.text, th));
+                    }
+                    for note in &g.notes {
+                        body = body.child(inline_text(note, TEXT_S, th.text_2, th));
+                    }
+                    for item in &g.items {
+                        body =
+                            body.child(row().gap(S2).child(parts::small("•", th.text_2)).child(
+                                inline_text(item, TEXT_S, th.text_2, th).grow(1.0).shrink(),
+                            ));
+                    }
+                }
+                release = release.child(body);
+            }
+            list = list.child(release);
+        }
+        list
+    }
+}
+
+/// The patch notes this program was built with, read once.
+fn notes() -> &'static [crate::changelog::Release] {
+    static NOTES: std::sync::OnceLock<Vec<crate::changelog::Release>> = std::sync::OnceLock::new();
+    NOTES.get_or_init(|| crate::changelog::parse(crate::changelog::NOTES))
+}
+
+/// A line of the patch notes with the inline marks of messages (bold,
+/// italics, code, links), as text and nothing more.
+fn inline_text(line: &str, font: TextStyle, colour: rune::Color, th: &Theme) -> El {
+    use super::markup::Inline;
+    fn flat(
+        nodes: &[Inline],
+        bold: bool,
+        italic: bool,
+        text: &mut String,
+        spans: &mut Vec<Span>,
+        links: &mut Vec<(std::ops::Range<usize>, String)>,
+        th: &Theme,
+    ) {
+        for node in nodes {
+            let start = text.len();
+            match node {
+                Inline::Text(t) | Inline::Mention(t) => text.push_str(t),
+                Inline::Code(t) => {
+                    text.push_str(t);
+                    spans.push(Span::new(start, text.len()).mono());
+                    continue;
+                }
+                Inline::Link(url) => {
+                    text.push_str(url);
+                    spans.push(
+                        Span::new(start, text.len())
+                            .color(th.accent)
+                            .underline(th.accent),
+                    );
+                    links.push((start..text.len(), super::markup::target(url)));
+                    continue;
+                }
+                Inline::Bold(c) => {
+                    flat(c, true, italic, text, spans, links, th);
+                    continue;
+                }
+                Inline::Italic(c) | Inline::Spoiler(c) => {
+                    flat(c, bold, true, text, spans, links, th);
+                    continue;
+                }
+            }
+            let mut span = Span::new(start, text.len());
+            if bold {
+                span = span.weight(BOLD);
+            }
+            if italic {
+                span = span.italic();
+            }
+            if bold || italic {
+                spans.push(span);
+            }
+        }
+    }
+    let mut text = String::new();
+    let mut spans = Vec::new();
+    let mut links = Vec::new();
+    flat(
+        &super::markup::parse_inline(line),
+        false,
+        false,
+        &mut text,
+        &mut spans,
+        &mut links,
+        th,
+    );
+    let mut out = rich(text, spans).font(font).color(colour).wrap();
+    let pressable = !links.is_empty();
+    for (range, url) in links {
+        out = out.link(rune::Link::new(range, format!("o{url}")).href(url));
+    }
+    if pressable {
+        out = out.on_link(|_: &mut Client, id: &str, tx| {
+            if let Some(url) = id.strip_prefix('o') {
+                let _ = tx.open_url(url);
+            }
+        });
+    }
+    out
 }
 
 /// `text` without its `<mono>` marks, and the spans that were between

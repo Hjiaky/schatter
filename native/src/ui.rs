@@ -46,7 +46,7 @@ use crate::fetch::{self, Progress, Wanted};
 use crate::net::{Cmd, ConnStatus, Key, Update, VoiceStatus};
 use crate::stage::Stage;
 use crate::store::{Prefs, Store};
-use i18n::{t, tp};
+use i18n::{t, tn, tp};
 use theme::{Look, Theme};
 
 /// What the window starts with.
@@ -58,6 +58,30 @@ pub struct Start {
     pub invite: String,
     /// The voice gate as it was left.
     pub gate: schatter_gate::Settings,
+    /// What this first start took over from the desktop app.
+    pub moved: Option<crate::migrate::Report>,
+}
+
+/// This program's update, being loaded or loaded (`update.rs`): the web
+/// client's `appUpdate`.
+pub struct AppUpdate {
+    pub package: crate::update::Package,
+    pub place: crate::update::Place,
+    /// Where the package is, for the person to get it themselves.
+    pub href: String,
+    pub state: UpdateState,
+    /// Its notice was closed; Settings → About still shows it.
+    pub put_off: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdateState {
+    /// Whole per cent.
+    Loading(u8),
+    Ready,
+    /// Being put in place.
+    Installing,
+    Failed,
 }
 
 /// A message written here that the server has not confirmed yet.
@@ -748,6 +772,18 @@ pub struct Client {
     screen_muted: std::collections::BTreeSet<String>,
     /// The offer last traced, so that it is traced once.
     offer_traced: Option<String>,
+    /// How this copy can replace itself; `None` where it cannot.
+    update_place: Option<crate::update::Place>,
+    pub app_update: Option<AppUpdate>,
+    /// What the first start took over from the desktop app, until the
+    /// person closes its notice.
+    moved: Option<crate::migrate::Report>,
+    /// The version this program was updated from, until the person
+    /// closes its notice.
+    updated_from: Option<String>,
+    /// The release of the patch notes opened in Settings → About, if not
+    /// the current one (`changelog::current`); `usize::MAX`: none open.
+    pub notes_open: Option<usize>,
     /// A game, and which one it is (a new game ends the look at the one
     /// before).
     play: Option<crate::play::Play>,
@@ -779,8 +815,23 @@ impl Client {
         trace: bool,
         app: AppHandle<Client>,
     ) -> Self {
-        let prefs = store.prefs();
+        let mut prefs = store.prefs();
         i18n::use_language(&prefs.language);
+        // Started after an update: what changed is offered once.
+        let own = env!("CARGO_PKG_VERSION");
+        let updated_from = (!prefs.version_seen.is_empty()
+            && crate::offer::newer(own, &prefs.version_seen))
+        .then(|| prefs.version_seen.clone());
+        if prefs.version_seen != own {
+            prefs.version_seen = own.to_owned();
+            if let Err(e) = store.save_prefs(&prefs) {
+                log::warn!("{e}");
+            }
+        }
+        let update_place = crate::update::place(store.dir());
+        if let Some(place) = &update_place {
+            place.sweep();
+        }
         let look = Look {
             theme: prefs.theme.clone(),
             accent: prefs.accent.map(|a| (a.hue, a.chroma)),
@@ -884,6 +935,11 @@ impl Client {
             title_count: 0,
             screen_sound: Default::default(),
             offer_traced: None,
+            update_place,
+            app_update: None,
+            moved: start.moved.clone(),
+            updated_from,
+            notes_open: None,
             play: None,
             play_turn: None,
             tables: HashMap::new(),
@@ -964,6 +1020,14 @@ impl Client {
     /// Once the window runs: the server asked for at the start, and the
     /// keys to the field that asks for a name where there is none.
     pub fn started(&mut self, start: Start, tx: &mut Tx) {
+        if let Some(r) = &self.moved {
+            self.trace(|| {
+                format!(
+                    "moved {:?} {:?} sounds {}",
+                    r.taken, r.failed, r.sounds_left
+                )
+            });
+        }
         if !start.address.is_empty() {
             let (invite, claim) = split_code(&start.invite);
             self.send(Cmd::Connect {
@@ -2852,7 +2916,7 @@ impl Client {
             .min_h(0.0)
             .h_full()
             .fill(self.th.surface)
-            .children(self.offer_view(cx));
+            .children(self.notices_view(cx));
         // With a channel open, the chat shows them under its header.
         if !has_channel {
             main = main
@@ -2879,16 +2943,53 @@ impl Client {
         })
     }
 
+    /// The rows at the top of the middle, as the web client's notices
+    /// (`App.svelte`): this program's update, or a newer version on
+    /// offer; what the first start took over; what changed after an update.
+    fn notices_view(&self, cx: &mut Cx<Client>) -> Vec<El> {
+        let mut rows = Vec::new();
+        match &self.app_update {
+            Some(u) if !u.put_off => rows.push(self.update_view(u)),
+            Some(_) => {}
+            None => rows.extend(self.offer_view(cx)),
+        }
+        rows.extend(self.moved_view());
+        rows.extend(self.updated_view());
+        rows
+    }
+
+    /// A row of a notice: its words, then its buttons.
+    fn notice_row(&self, key: &'static str, words: String, buttons: Vec<El>) -> El {
+        let th = &self.th;
+        row()
+            .key(key)
+            .center_y()
+            .gap(theme::S3)
+            .px(theme::S4)
+            .py(theme::S2)
+            .fill(th.fill)
+            .child(
+                parts::small(words.trim().to_owned(), th.text)
+                    .grow(1.0)
+                    .shrink()
+                    .wrap(),
+            )
+            .children(buttons)
+    }
+
+    /// Whether this copy can load and install `offer` itself, and how.
+    pub fn self_update(
+        &self,
+        offer: &crate::offer::Offer,
+    ) -> Option<(crate::update::Package, crate::update::Place)> {
+        let place = self.update_place.clone()?;
+        let package = crate::update::package(offer, env!("CARGO_PKG_VERSION"))?;
+        Some((package, place))
+    }
+
     fn offer_view(&self, _cx: &mut Cx<Client>) -> Option<El> {
         let (key, offer) = self.offer()?;
         let th = &self.th;
-        // The words around the link, and the link's, as the web has them.
-        let words = tp(
-            "sidebar.app.desktopNotice",
-            &[("version", &offer.version), ("server", &offer.host)],
-        );
-        let (before, rest) = words.split_once("<link>").unwrap_or((&words, ""));
-        let (link, after) = rest.split_once("</link>").unwrap_or((rest, ""));
         let (k1, k2, v1, v2, href) = (
             key.clone(),
             key,
@@ -2896,47 +2997,289 @@ impl Client {
             offer.version.clone(),
             offer.href.clone(),
         );
-        Some(
-            row()
-                .key("offer")
-                .center_y()
-                .gap(theme::S3)
-                .px(theme::S4)
-                .py(theme::S2)
-                .fill(th.fill)
-                .child(
-                    parts::small(format!("{before}{after}").trim().to_owned(), th.text)
-                        .grow(1.0)
-                        .shrink()
-                        .wrap(),
-                )
-                .child(
+        let dismiss = parts::small_btn(
+            "offer-dismiss",
+            t("sidebar.dismiss"),
+            parts::Kind::Plain,
+            th,
+        )
+        .on_press(move |this: &mut Client| this.noticed(&k2, &v2));
+        // Where it can replace itself: Update, as the desktop app has it.
+        if self.self_update(&offer).is_some() {
+            let words = tp(
+                "sidebar.app.updateOffer",
+                &[("version", &offer.version), ("server", &offer.host)],
+            );
+            let load = parts::small_btn(
+                "offer-update",
+                t("sidebar.app.update"),
+                parts::Kind::Primary,
+                th,
+            )
+            .help(format!("sha256 {}", offer.sha256))
+            .on_press(move |this: &mut Client| this.load_update(offer.clone()));
+            return Some(self.notice_row("offer", words, vec![load, dismiss]));
+        }
+        // The words around the link, and the link's, as the web has them.
+        let words = tp(
+            "sidebar.app.desktopNotice",
+            &[("version", &offer.version), ("server", &offer.host)],
+        );
+        let (before, rest) = words.split_once("<link>").unwrap_or((&words, ""));
+        let (link, after) = rest.split_once("</link>").unwrap_or((rest, ""));
+        let get = parts::small_btn(
+            "offer-get",
+            link.trim().to_owned(),
+            parts::Kind::Primary,
+            th,
+        )
+        .help(format!("sha256 {}", offer.sha256))
+        .on_press_tx(move |this: &mut Client, tx| {
+            // What a server names is opened only as a link of the web:
+            // Rune refuses anything else.
+            if let Err(e) = tx.open_url(&href) {
+                this.say_notice(format!("{e:?}"));
+            }
+            this.noticed(&k1, &v1);
+        });
+        Some(self.notice_row("offer", format!("{before}{after}"), vec![get, dismiss]))
+    }
+
+    /// The update being loaded, loaded, or failed (`App.svelte`).
+    fn update_view(&self, u: &AppUpdate) -> El {
+        let th = &self.th;
+        let (version, server) = (u.package.version.as_str(), u.package.host.as_str());
+        let later = |key: &'static str, word: &str| {
+            parts::small_btn(key, t(word), parts::Kind::Plain, th).on_press(|this: &mut Client| {
+                if let Some(u) = this.app_update.as_mut() {
+                    u.put_off = true;
+                }
+            })
+        };
+        match u.state {
+            UpdateState::Loading(part) => self.notice_row(
+                "update",
+                tp(
+                    "sidebar.app.updateLoading",
+                    &[
+                        ("version", version),
+                        ("server", server),
+                        ("part", &part.to_string()),
+                    ],
+                ),
+                vec![later("update-later", "sidebar.dismiss")],
+            ),
+            UpdateState::Ready | UpdateState::Installing => self.notice_row(
+                "update",
+                tp("sidebar.app.updateLoaded", &[("version", version)]),
+                vec![
                     parts::small_btn(
-                        "offer-get",
-                        link.trim().to_owned(),
+                        "update-restart",
+                        t("sidebar.app.restart"),
                         parts::Kind::Primary,
                         th,
                     )
-                    .help(format!("sha256 {}", offer.sha256))
-                    .on_press_tx(move |this: &mut Client, tx| {
-                        // What a server names is opened only as a link of
-                        // the web: Rune refuses anything else.
-                        if let Err(e) = tx.open_url(&href) {
-                            this.say_notice(format!("{e:?}"));
-                        }
-                        this.noticed(&k1, &v1);
-                    }),
+                    .on_press_tx(|this: &mut Client, tx| this.restart_to_update(tx)),
+                    later("update-later", "sidebar.app.later"),
+                ],
+            ),
+            UpdateState::Failed => {
+                let words = tp(
+                    "sidebar.app.updateFailed",
+                    &[("version", version), ("server", server)],
+                );
+                let (before, rest) = words.split_once("<link>").unwrap_or((&words, ""));
+                let (link, after) = rest.split_once("</link>").unwrap_or((rest, ""));
+                let href = u.href.clone();
+                self.notice_row(
+                    "update",
+                    format!("{before}{after}"),
+                    vec![
+                        parts::small_btn(
+                            "update-get",
+                            link.trim().to_owned(),
+                            parts::Kind::Plain,
+                            th,
+                        )
+                        .on_press_tx(move |this: &mut Client, tx| {
+                            if let Err(e) = tx.open_url(&href) {
+                                this.say_notice(format!("{e:?}"));
+                            }
+                        }),
+                        parts::small_btn(
+                            "update-dismiss",
+                            t("sidebar.dismiss"),
+                            parts::Kind::Plain,
+                            th,
+                        )
+                        .on_press(|this: &mut Client| this.app_update = None),
+                    ],
                 )
-                .child(
-                    parts::small_btn(
-                        "offer-dismiss",
-                        t("sidebar.dismiss"),
-                        parts::Kind::Plain,
-                        th,
-                    )
-                    .on_press(move |this: &mut Client| this.noticed(&k2, &v2)),
+            }
+        }
+    }
+
+    /// Loads the offered version. Only from a press of the person's: this
+    /// program replaces itself on their word alone.
+    pub fn load_update(&mut self, offer: crate::offer::Offer) {
+        let busy = self.app_update.as_ref().is_some_and(|u| {
+            matches!(
+                u.state,
+                UpdateState::Loading(_) | UpdateState::Ready | UpdateState::Installing
+            )
+        });
+        if busy {
+            return;
+        }
+        let Some((package, place)) = self.self_update(&offer) else {
+            return;
+        };
+        place.sweep();
+        self.trace(|| format!("update loading {}", package.version));
+        let app = self.app.clone();
+        let started = crate::update::load(package.clone(), place.file(), move |p| {
+            app.update(move |this: &mut Client, _| this.update_progress(p));
+        });
+        self.app_update = Some(AppUpdate {
+            package,
+            place,
+            href: offer.href,
+            state: if started.is_ok() {
+                UpdateState::Loading(0)
+            } else {
+                UpdateState::Failed
+            },
+            put_off: false,
+        });
+        self.rebuild();
+    }
+
+    fn update_progress(&mut self, p: crate::update::Progress) {
+        use crate::update::Progress;
+        let Some(u) = self.app_update.as_mut() else {
+            return;
+        };
+        match p {
+            Progress::Part(part) => {
+                if let UpdateState::Loading(_) = u.state {
+                    u.state = UpdateState::Loading(part.min(100));
+                }
+            }
+            // Also when its notice was closed meanwhile: the question about
+            // the restart is asked.
+            Progress::Ready => {
+                u.state = UpdateState::Ready;
+                u.put_off = false;
+                self.trace(|| "update ready".to_owned());
+            }
+            Progress::Failed(why) => {
+                u.state = UpdateState::Failed;
+                u.put_off = false;
+                self.trace(|| format!("update failed {why}"));
+            }
+        }
+        self.rebuild();
+    }
+
+    /// Puts what was loaded in place and starts it; this program ends.
+    /// The person said yes to that. On a thread of its own: the new
+    /// program is asked its version first, which may take a while.
+    pub fn restart_to_update(&mut self, _tx: &mut Tx) {
+        let Some(u) = self
+            .app_update
+            .as_mut()
+            .filter(|u| u.state == UpdateState::Ready)
+        else {
+            return;
+        };
+        u.state = UpdateState::Installing;
+        let (package, place) = (u.package.clone(), u.place.clone());
+        let args: Vec<String> = std::env::args().skip(1).take(16).collect();
+        let app = self.app.clone();
+        let spawned = std::thread::Builder::new()
+            .name("update".into())
+            .spawn(move || {
+                let done =
+                    crate::update::install(&package, &place, env!("CARGO_PKG_VERSION"), &args);
+                app.update(move |this: &mut Client, tx| match done {
+                    Ok(()) => {
+                        this.trace(|| "update installed".to_owned());
+                        tx.quit();
+                    }
+                    Err(why) => this.update_progress(crate::update::Progress::Failed(why)),
+                });
+            });
+        if let Err(e) = spawned {
+            self.update_progress(crate::update::Progress::Failed(e.to_string()));
+        }
+    }
+
+    /// What the first start took over from the desktop app, or why it
+    /// could not, and what to do instead.
+    fn moved_view(&self) -> Option<El> {
+        let report = self.moved.as_ref()?;
+        let mut words = Vec::new();
+        let taken: Vec<String> = report
+            .taken
+            .iter()
+            .map(|taken| match taken {
+                crate::migrate::Taken::Identity => t("native.moved.identity"),
+                crate::migrate::Taken::Servers(n) => tn(
+                    "native.moved.servers",
+                    i64::try_from(*n).unwrap_or(i64::MAX),
+                    &[],
                 ),
+                crate::migrate::Taken::Settings => t("native.moved.settings"),
+                crate::migrate::Taken::Picture => t("native.moved.picture"),
+            })
+            .collect();
+        if !taken.is_empty() {
+            words.push(tp("native.moved.taken", &[("what", &taken.join(", "))]));
+        }
+        if let Some(why) = &report.failed {
+            words.push(tp("native.moved.failed", &[("why", &cut(why, 200))]));
+        }
+        if report.sounds_left {
+            words.push(t("native.moved.sounds"));
+        }
+        if words.is_empty() {
+            return None;
+        }
+        let close = parts::small_btn(
+            "moved-dismiss",
+            t("sidebar.dismiss"),
+            parts::Kind::Plain,
+            &self.th,
         )
+        .on_press(|this: &mut Client| this.moved = None);
+        Some(self.notice_row("moved", words.join(" "), vec![close]))
+    }
+
+    /// After an update: what changed, in Settings → About.
+    fn updated_view(&self) -> Option<El> {
+        self.updated_from.as_ref()?;
+        let th = &self.th;
+        let words = tp("native.updated", &[("version", env!("CARGO_PKG_VERSION"))]);
+        let open = parts::small_btn(
+            "updated-notes",
+            t("settings.about.changes"),
+            parts::Kind::Primary,
+            th,
+        )
+        .on_press_tx(|this: &mut Client, tx| {
+            this.updated_from = None;
+            let mut dialog = settings::SettingsDialog::new(this);
+            dialog.tab = settings::Tab::About;
+            this.open(Dialog::Settings(dialog), tx);
+        });
+        let close = parts::small_btn(
+            "updated-dismiss",
+            t("sidebar.dismiss"),
+            parts::Kind::Plain,
+            th,
+        )
+        .on_press(|this: &mut Client| this.updated_from = None);
+        Some(self.notice_row("updated", words, vec![open, close]))
     }
 
     fn noticed(&mut self, server: &str, version: &str) {
