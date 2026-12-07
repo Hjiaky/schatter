@@ -1,12 +1,17 @@
-//! H.264 out of a film's container (MP4, Matroska): samples in the AVCC
-//! form (each NAL unit behind its length), parameter sets in an `avcC`
-//! record. Everything here comes from a file someone attached and is
-//! hostile: it is taken apart and checked before OpenH264 sees it, as a
-//! screen's frames are (`codec.rs`).
+//! A film's pictures out of its container (MP4, Matroska, WebM): H.264,
+//! VP8 or VP9, behind one [`FilmDecoder`].
+//!
+//! H.264 comes in the AVCC form (each NAL unit behind its length),
+//! parameter sets in an `avcC` record. Everything here comes from a file
+//! someone attached and is hostile: it is taken apart and checked before
+//! OpenH264 sees it, as a screen's frames are (`codec.rs`). VP8 goes to
+//! the decoder of the screens (`vp8.rs`), VP9 to `fabric_vp9` (`vp9.rs`),
+//! each held to [`MAX_FILM_PIXELS`] before it allocates.
 //!
 //! A film may have B-frames: OpenH264 gives its pictures in the order they
 //! are shown, later than they went in. Each picture takes the earliest
-//! time of those handed in and not yet given out.
+//! time of those handed in and not yet given out. VP8 and VP9 show their
+//! pictures in the order they are decoded.
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
@@ -16,6 +21,8 @@ use openh264::decoder::{Decoder as H264Decoder, DecoderConfig, Flush};
 use openh264::formats::YUVSource;
 
 use crate::nal::{self, NAL_IDR, NAL_PARTITION_A, NAL_PARTITION_C, NAL_PPS, NAL_SLICE, NAL_SPS};
+use crate::vp8::Vp8Decoder;
+use crate::vp9::Vp9Film;
 use crate::{Colour, MAX_DIMENSION, MAX_FRAME_BYTES, Picture, fit, i420_to_bgra_as};
 
 /// The most pixels a film's picture may have: 4096 × 2304, a little more
@@ -50,8 +57,166 @@ impl std::fmt::Debug for FilmPicture {
     }
 }
 
-/// Decodes a film's H.264 track.
+/// The format of a film's pictures, as its container names it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FilmCodec {
+    /// H.264, with its `avcC` record.
+    H264(Vec<u8>),
+    Vp8,
+    Vp9,
+}
+
+/// Decodes a film's picture track, whichever of [`FilmCodec`] it is.
 pub struct FilmDecoder {
+    inner: Inner,
+}
+
+enum Inner {
+    H264(Box<H264Film>),
+    Vp8 {
+        decoder: Box<Vp8Decoder>,
+        /// After a seek or a frame that did not decode: what comes before
+        /// the next keyframe is skipped, not failed.
+        need_keyframe: bool,
+        fit: (u32, u32),
+    },
+    Vp9 {
+        decoder: Box<Vp9Film>,
+        fit: (u32, u32),
+    },
+}
+
+impl FilmDecoder {
+    /// A decoder for a track of `codec`; pictures larger than `fit` are made
+    /// smaller (keeping their shape).
+    pub fn new(codec: &FilmCodec, fit: (u32, u32)) -> Result<Self, String> {
+        let fit = (fit.0.clamp(2, MAX_DIMENSION), fit.1.clamp(2, MAX_DIMENSION));
+        let inner = match codec {
+            FilmCodec::H264(avcc) => Inner::H264(Box::new(H264Film::new(avcc, fit)?)),
+            FilmCodec::Vp8 => Inner::Vp8 {
+                decoder: Box::new(Vp8Decoder::with_max_pixels(MAX_FILM_PIXELS)),
+                need_keyframe: true,
+                fit,
+            },
+            FilmCodec::Vp9 => Inner::Vp9 {
+                decoder: Box::new(Vp9Film::new()),
+                fit,
+            },
+        };
+        Ok(Self { inner })
+    }
+
+    /// Forgets what was decoded, for a seek: the next picture comes from
+    /// the next keyframe.
+    pub fn reset(&mut self) -> Result<(), String> {
+        match &mut self.inner {
+            Inner::H264(d) => d.reset(),
+            Inner::Vp8 {
+                decoder,
+                need_keyframe,
+                ..
+            } => {
+                decoder.lost();
+                *need_keyframe = true;
+                Ok(())
+            }
+            Inner::Vp9 { decoder, .. } => {
+                decoder.reset();
+                Ok(())
+            }
+        }
+    }
+
+    /// One sample, shown at `at` µs; `key` where the container says it is
+    /// a place to start from. `Ok(None)` while the decoder holds the picture
+    /// back, for a frame that is not shown, and for a sample skipped while
+    /// waiting for a keyframe. `Err`: this sample did not decode (those up
+    /// to the next keyframe are then skipped). Never panics, whatever the
+    /// bytes.
+    pub fn decode(
+        &mut self,
+        sample: &[u8],
+        at: i64,
+        key: bool,
+    ) -> Result<Option<FilmPicture>, String> {
+        match &mut self.inner {
+            Inner::H264(d) => d.decode(sample, at, key),
+            Inner::Vp8 {
+                decoder,
+                need_keyframe,
+                fit,
+            } => {
+                if sample.len() > MAX_FRAME_BYTES {
+                    *need_keyframe = true;
+                    decoder.lost();
+                    return Err(format!("a sample of {} bytes is too large", sample.len()));
+                }
+                // The frame's own word: its tag's lowest bit.
+                let is_key = sample.first().is_some_and(|b| b & 1 == 0);
+                if *need_keyframe && !is_key {
+                    return Ok(None);
+                }
+                let colour = Colour::default();
+                let got = decoder.decode_with(sample, |yuv| {
+                    i420_to_bgra_as(
+                        yuv.y,
+                        yuv.u,
+                        yuv.v,
+                        yuv.strides,
+                        yuv.width,
+                        yuv.height,
+                        colour,
+                    )
+                });
+                match got {
+                    Ok(Some(Ok(picture))) => {
+                        *need_keyframe = false;
+                        Ok(Some(finish(picture, at, *fit)))
+                    }
+                    Ok(Some(Err(e))) | Err(e) => {
+                        *need_keyframe = true;
+                        decoder.lost();
+                        Err(e)
+                    }
+                    Ok(None) => Ok(None),
+                }
+            }
+            Inner::Vp9 { decoder, fit } => Ok(decoder.decode(sample)?.map(|p| finish(p, at, *fit))),
+        }
+    }
+
+    /// The pictures still inside the decoder, at the end of the film.
+    pub fn flush(&mut self) -> Vec<FilmPicture> {
+        match &mut self.inner {
+            Inner::H264(d) => d.flush(),
+            Inner::Vp8 { .. } | Inner::Vp9 { .. } => Vec::new(),
+        }
+    }
+}
+
+/// A picture made no larger than `fit_in`, its colours as RGBA.
+fn finish(mut picture: Picture, at: i64, fit_in: (u32, u32)) -> FilmPicture {
+    if picture.width > fit_in.0 || picture.height > fit_in.1 {
+        picture = fit(&picture, fit_in.0, fit_in.1);
+    }
+    let Picture {
+        width,
+        height,
+        mut bgra,
+    } = picture;
+    for px in bgra.as_chunks_mut::<4>().0 {
+        px.swap(0, 2);
+    }
+    FilmPicture {
+        at,
+        width,
+        height,
+        rgba: bgra,
+    }
+}
+
+/// Decodes a film's H.264 track.
+struct H264Film {
     inner: H264Decoder,
     /// The parameter sets of the `avcC`, as an Annex B stream, put in front
     /// of the first sample after a start or a seek.
@@ -98,10 +263,10 @@ fn new_inner() -> Result<H264Decoder, String> {
     .map_err(|e| format!("cannot start the H.264 decoder: {e}"))
 }
 
-impl FilmDecoder {
+impl H264Film {
     /// A decoder for the track whose `avcC` record is `avcc`; pictures
     /// larger than `fit` are made smaller (keeping their shape).
-    pub fn new(avcc: &[u8], fit: (u32, u32)) -> Result<Self, String> {
+    fn new(avcc: &[u8], fit: (u32, u32)) -> Result<Self, String> {
         // configurationVersion, profile, compatibility, level,
         // lengthSizeMinusOne, then the sets.
         if avcc.len() < 7 || avcc[0] != 1 {
@@ -154,7 +319,7 @@ impl FilmDecoder {
 
     /// Forgets what was decoded, for a seek: the next picture comes from
     /// the next keyframe.
-    pub fn reset(&mut self) -> Result<(), String> {
+    fn reset(&mut self) -> Result<(), String> {
         self.inner = new_inner()?;
         self.need_keyframe = true;
         self.sets_given = false;
@@ -286,7 +451,7 @@ fn picture_of(
     {
         return Err(format!("a picture of {width}x{height} is not accepted"));
     }
-    let mut picture = i420_to_bgra_as(
+    let picture = i420_to_bgra_as(
         yuv.y(),
         yuv.u(),
         yuv.v(),
@@ -295,23 +460,7 @@ fn picture_of(
         height as u32,
         colour,
     )?;
-    if picture.width > fit_in.0 || picture.height > fit_in.1 {
-        picture = fit(&picture, fit_in.0, fit_in.1);
-    }
-    let Picture {
-        width,
-        height,
-        mut bgra,
-    } = picture;
-    for px in bgra.as_chunks_mut::<4>().0 {
-        px.swap(0, 2);
-    }
-    Ok(FilmPicture {
-        at,
-        width,
-        height,
-        rgba: bgra,
-    })
+    Ok(finish(picture, at, fit_in))
 }
 
 #[cfg(test)]
@@ -327,7 +476,7 @@ mod tests {
             &[1, 66, 0, 30, 0xff, 0xe1, 0, 4, 0x67, 66][..],
             &[1, 66, 0, 30, 0xff, 0xff][..],
         ] {
-            assert!(FilmDecoder::new(bad, (640, 480)).is_err(), "{bad:?}");
+            assert!(H264Film::new(bad, (640, 480)).is_err(), "{bad:?}");
         }
     }
 
@@ -344,17 +493,17 @@ mod tests {
     fn a_huge_or_interlaced_picture_is_refused_before_the_decoder_sees_it() {
         use crate::nal::tests::sps_with;
         // 1920 × 1088: taken.
-        assert!(FilmDecoder::new(&avcc(&sps_with(120, 68, &[true])), (640, 480)).is_ok());
+        assert!(H264Film::new(&avcc(&sps_with(120, 68, &[true])), (640, 480)).is_ok());
         // 4096 × 4096: each side is within, the whole is not.
         let huge = avcc(&sps_with(256, 256, &[true]));
-        assert!(FilmDecoder::new(&huge, (640, 480)).is_err());
+        assert!(H264Film::new(&huge, (640, 480)).is_err());
         // 8192 wide.
-        assert!(FilmDecoder::new(&avcc(&sps_with(512, 16, &[true])), (640, 480)).is_err());
+        assert!(H264Film::new(&avcc(&sps_with(512, 16, &[true])), (640, 480)).is_err());
         // A set that is cut short.
         let cut = sps_with(20, 15, &[true]);
-        assert!(FilmDecoder::new(&avcc(&cut[..5]), (640, 480)).is_err());
+        assert!(H264Film::new(&avcc(&cut[..5]), (640, 480)).is_err());
         // The same huge set, arriving with a sample, fails that sample.
-        let mut d = FilmDecoder::new(&avcc(&sps_with(20, 15, &[true])), (640, 480)).unwrap();
+        let mut d = H264Film::new(&avcc(&sps_with(20, 15, &[true])), (640, 480)).unwrap();
         let sps = sps_with(256, 256, &[true]);
         let mut sample = (sps.len() as u32).to_be_bytes().to_vec();
         sample.extend_from_slice(&sps);
@@ -364,7 +513,7 @@ mod tests {
     #[test]
     fn a_sample_that_lies_about_its_lengths_is_an_error_not_a_panic() {
         // An avcC without sets: the sets come with the samples.
-        let mut d = FilmDecoder::new(&[1, 66, 0, 30, 0xff, 0xe0, 0], (640, 480)).unwrap();
+        let mut d = H264Film::new(&[1, 66, 0, 30, 0xff, 0xe0, 0], (640, 480)).unwrap();
         assert!(d.decode(&[0, 0, 0, 200, 0x65, 1, 2], 0, true).is_err());
         assert!(d.decode(&[0, 0, 0], 0, true).is_err());
         assert_eq!(d.decode(&[0, 0, 0, 0], 0, true), Ok(None));

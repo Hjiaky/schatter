@@ -1685,38 +1685,69 @@ versions the server does not (`native/README.md`). It runs on Linux
   file plays at a time, a sound or a film, and another replaces it; at its
   end it stays, held there, and plays again from the start. It is fetched
   whole and held to its signed hash (one request at a time and at most two
-  under way, those given up on included): a sound (type audio, up to
-  16 MiB) is decoded by the soundboard's decoder (`sounds::decode_chat`:
-  the same guards, up to 180 seconds, refused and not cut beyond that), a
-  film (type video, up to 64 MiB, the web's `CHECKED_MAX`) is handed over
-  as its bytes. What its sender said chooses the decoder; the bytes have
-  to be that. Both are played by one thread, `film`, that lives while a
+  under way, those given up on included), a sound (type audio) and a film
+  (type video) each up to 64 MiB, the web's `CHECKED_MAX`, and handed
+  over as its bytes. What its sender said chooses how it is played (a
+  sound's pictures, if it has any, are not shown; a film whose pictures
+  are not played is refused); the bytes have to be that. Both are played
+  by one thread, `film`, that lives while a
   file is loaded (playing, held, or at its end: ten minutes held and it
   lets go), and is started only once the one before it has ended. It
-  reads a film's container itself: MP4 and QuickTime (`film/mp4.rs`: the
+  reads the container itself, once, into where every packet lies and
+  when it plays, and decodes no more than is about to be played: a sound
+  of 64 MiB is never held decoded. MP4 and QuickTime (`film/mp4.rs`: the
   `moov` box and its sample tables, an edit list's shift, the track's
-  turn for a phone held upright; a file in fragments is refused) and
+  turn for a phone held upright, and the fragments of a file written in
+  them, `moof` by `moof`, with the defaults of `trex` and `tfhd`;
+  QuickTime's PCM, which counts every frame a sample, read by its chunks),
   Matroska and WebM (`film/mkv.rs`: the tracks and every block of every
   cluster, laced or not, sizes left unknown by a recording that never
-  finished read as far as they belong). Every box and element is held to
-  the one around it and to the file, every count to 2^19 samples a track
-  before anything is made by it, every sample to 4 MiB and to the file,
-  every time to four hours (a longer film is refused), every side a
-  container names to 4096, at most 65 536 boxes and 4 million elements
-  looked at, 256 frames laced in a block, 64 KiB of a codec's private
-  data, 16 tracks. The pictures are H.264 only, by OpenH264, taken apart
-  first as a screen's are (`crates/video/src/film.rs`: slices and
-  parameter sets passed, a set that announces more than 4096 a side or
-  more than 4096 × 2304 pixels, or fields, refused before the decoder sees
-  it); B-frames come out in the order they are shown and take the
-  earliest time handed in. The sound is AAC-LC (HE-AAC as its LC core, at
-  half its rate and without its highs), MP3 (symphonia) or Opus of one or
-  two channels (libopus), made stereo at 48 kHz, each packet at most
-  16 384 frames, a decoder's panic caught and the sound given up. A film
-  whose pictures are of another format (VP8, VP9, AV1, HEVC, …) is
+  finished read as far as they belong), Ogg (`film/ogg.rs`: the first
+  stream of Vorbis, Opus or FLAC; every page held to its CRC, one that
+  fails left out with the packet it broke; the pages taken out in place,
+  so that the packets lie one after another in the file's own bytes; a
+  packet's time its page's granule position, spread over the packets the
+  page ends), FLAC (`film/flac.rs`: a frame found by its header, which has
+  to agree with the stream and its CRC-8, and ended where the next begins
+  and either the CRC-16 comes out right or the next frame's number
+  follows on), WAV (`film/wav.rs`: PCM of 8 to 32 bits and floats of 32
+  or 64; a `data` chunk larger than the file reaches to its end) and MP3
+  and ADTS (`film/mpa.rs`: behind ID3 tags, a stream taken up where two
+  headers in a row agree, the encoder's Xing or Info frame left out).
+  Every box, element, page and chunk is held to the one around it and to
+  the file, every count to 2^19 samples a track before anything is made
+  by it, every sample to 4 MiB and to the file, every time to four hours
+  (a longer one is refused), every side a container names to 4096, at
+  most 2^20 boxes (a file of fragments has six for each picture), 2^24
+  samples of fragments, 4 million elements, 2^22 pages and 4096 chunks
+  looked at, 256 frames laced in a block, 256 KiB of a codec's private
+  data or headers, 16 tracks or streams; PCM is cut into samples of a
+  quarter of a second and 64 KiB at most. The pictures are H.264 by
+  OpenH264, taken apart first as a screen's are (`crates/video/src/film.rs`:
+  slices and parameter sets passed, a set that announces more than 4096 a
+  side or more than 4096 × 2304 pixels, or fields, refused before the
+  decoder sees it; B-frames come out in the order they are shown and take
+  the earliest time handed in), VP8 by the screens' decoder held to the
+  same 4096 × 2304, and VP9 by `fabric_vp9` (`crates/video/src/vp9.rs`):
+  every frame of a packet, split as the decoder splits it, has its size
+  read from its header and refused beyond those bounds before the
+  decoder, which takes up to 16 384 a side, allocates for it (a size taken
+  from a reference frame was bounded when that frame was made); a panic of
+  either decoder is caught and is a picture that does not decode. What
+  comes before a keyframe after a seek or a picture that did not decode
+  is skipped, not failed. The sound is AAC-LC (HE-AAC as its LC core, at
+  half its rate and without its highs), MP3, Vorbis and FLAC (symphonia),
+  Opus of one or two channels (libopus) or PCM (here), made stereo at
+  48 kHz, each packet at most 65 536 frames, a decoder's panic caught and
+  the sound given up. What a decoder allocates by as it is made is read
+  first: Vorbis' codebooks (symphonia makes a table of entries times
+  dimensions for each, before reading it) are held to 2^20 entries and
+  2^22 values in all, which also guards the soundboard's decoder; FLAC's
+  block to 65 535 frames, one to eight channels; every sound to 8 to
+  192 kHz. A film whose pictures are of another format (AV1, HEVC, …) is
   refused with its name and stays a file to download; one whose sound is
-  of another format (AC-3, Vorbis, …) plays without it and says so. The
-  thread decodes at most four pictures ahead, each made no larger than
+  of another format (AC-3, E-AC-3, ALAC, …) plays without it and says
+  so. The thread decodes at most four pictures ahead, each made no larger than
   1920 a side, and half a second of sound ahead into the mixer's track
   for the file that plays (two seconds at most, with its own volume, held
   while paused, silent while deafened, played into no call); the pictures
@@ -1729,7 +1760,10 @@ versions the server does not (`native/README.md`). It runs on Linux
   keyframe before the place and decodes up to it without showing what lies
   before; held, the picture of the place is shown all the same. 48
   pictures or 64 packets of sound in a row that do not decode end the film
-  or its sound with a word why.
+  or its sound with a word why. A decoder slower than the film (VP9 of
+  1080p) falls behind: once the next picture to decode is a second late,
+  the film goes on from the last keyframe due, looked at twice a second
+  at most.
   Uploads go two at a time and 64 at most, in pieces against a ticket
   the server hands out within 15 seconds; a ticket is taken once for each
   part, only from the server the upload goes to and only for its own
@@ -2052,10 +2086,14 @@ It holds to the rules of the core, with these ends of its own:
   and the connection (dropped when full). Commands from
   the window and asks from the desktop are not bounded, and only the
   person makes them.
-- **A film of the chat:** one at a time, its file (64 MiB at most) held
-  while it is loaded; four decoded pictures ahead, each at most 1920 a
-  side (some 60 MB), the decoder's own pictures bounded by 4096 × 2304
-  pixels a picture; two seconds of its sound in the mixer.
+- **A film or a sound of the chat:** one at a time, its file (64 MiB at
+  most) held while it is loaded, an Ogg's made smaller in place; the
+  table of where its packets lie (2^19 a track, 24 bytes each, some
+  12 MB at most a track); four decoded pictures ahead, each at most 1920
+  a side (some 60 MB), the decoder's own pictures bounded by 4096 × 2304
+  pixels a picture (OpenH264 some 230 MB at worst, `fabric_vp9`, which
+  keeps 16 bits a sample and eight references, some 290 MB); two seconds
+  of its sound in the mixer, and one packet decoded beside it.
 - **Pictures and media:** 8 screens on the stage, 400 pictures and 256 MB
   of them in the window (an ephemeral message's among them), 128
   pictures out of cases and 32 waiting to be made, 100 people on a voice
@@ -3095,23 +3133,38 @@ numbers:
     so that the line saying why the card was given up, if it was, can be
     read; the line under one's own share says who encodes it.
 33. Films in the native client (`native/src/film/`) are played as far as
-    a browser plays the films people attach most (H.264 in MP4,
-    QuickTime, Matroska or WebM, with AAC, MP3 or Opus), not further: VP8,
-    VP9, AV1 and HEVC pictures, and AC-3, E-AC-3, Vorbis, FLAC and PCM
-    sound in a film, are not decoded in a film (a film of those is a file
-    to download, or plays without its sound, and says so; the VP8 decoder
-    of the screens is not wired to films); nor do MP4 in
-    fragments, interlaced H.264, AAC of more than two channels and the
-    SBR and PS of HE-AAC (its core is played). One file plays at a time,
-    where the browser plays every one asked. A film's pictures are decoded
-    on one thread in software, so a film of 4K at 60 a second outruns it
-    on most machines and is shown with pictures left out; seeking in a film
-    with keyframes far apart decodes everything from the keyframe before.
-    OpenH264 holds up to 16 pictures for reference, of a size the checks
-    bound (4096 × 2304), some 230 MB at worst. That the film's sound and
-    pictures stay together was measured against the clock of the mixer
-    (and the wall where there is no sound), not seen and heard on a real
-    sound card and screen.
+    a browser plays most of what people attach (H.264, VP8 and VP9 in
+    MP4, in fragments or not, QuickTime, Matroska or WebM, with AAC, MP3,
+    Opus, Vorbis, FLAC or PCM; sounds in Ogg, FLAC, WAV, MP3, ADTS and
+    the same containers), not further: AV1 and HEVC pictures, and AC-3,
+    E-AC-3 and ALAC sound, are not decoded (a film of those is a file to
+    download, or plays without its sound, and says so). No decoder fits:
+    none for HEVC in Rust, and for AV1 only `rav1d`, whose C-style
+    interface this program would drive with `unsafe` of its own
+    (`native/RELEASE.md`). Nor are interlaced H.264, AAC of more than two
+    channels, the SBR and PS of HE-AAC (its core is played), MPEG audio
+    layers I and II, A-law and µ-law, Vorbis in MP4 or Opus of more than
+    two channels. One file plays at a time, where the browser plays every
+    one asked. A film's pictures are decoded on one thread in software:
+    a film of 4K at 60 a second in H.264, or of 1080p at 30 in VP9 (some
+    60 ms a picture without SIMD), outruns it and falls behind its sound,
+    then goes on from the last keyframe due once a second late; a film
+    whose keyframes are far apart (a browser's recording) then stands
+    until the next. Seeking in such a film decodes everything from the
+    keyframe before. OpenH264 holds up to 16 pictures for reference, of a
+    size the checks bound (4096 × 2304), some 230 MB at worst, and
+    `fabric_vp9` nine frames of 16 bits a sample, some 290 MB. `fabric_vp9`
+    0.1.1 is young and of one maker; it was checked here against libvpx
+    to the byte on one stream and against random damage (no panic in 400
+    damaged streams), not against the WebM project's test vectors, and
+    the packages do not yet carry libvpx's notice it asks for (as gap 34
+    says of VP8). The time of an Ogg packet is its page's, spread evenly
+    over the packets the page ends: a seek lands within a page of where it
+    was asked. An MP3's encoder delay (LAME's tag) is played, not left
+    out as a browser leaves it. That the film's sound and pictures stay
+    together was measured against the clock of the mixer (and the wall
+    where there is no sound), not seen and heard on a real sound card and
+    screen.
 34. Screens in VP8 in the native client (`native/crates/video/src/vp8.rs`)
     rest on two young crates, `vp8-encoder` and `vp8-decoder` 0.1.3, of
     one maker: their output was checked here against libavcodec and

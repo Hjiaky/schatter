@@ -1,7 +1,7 @@
-//! Films as people attach them (made by ffmpeg, `tests/films`), and the
-//! same films cut short, lying about their sizes, larger than taken, empty
-//! and damaged at random: each plays, or is refused with a reason, and
-//! nothing panics, hangs or grows.
+//! Films and sounds as people attach them (made by ffmpeg, `tests/films`),
+//! and the same cut short, lying about their sizes, larger than taken,
+//! empty and damaged at random: each plays, or is refused with a reason,
+//! and nothing panics, hangs or grows.
 
 use super::index::{Index, MAX_SAMPLES, Refused, Sound};
 use super::*;
@@ -13,14 +13,16 @@ fn film(name: &str) -> Vec<u8> {
     std::fs::read(path).unwrap()
 }
 
+/// Reads a film as the player does; the bytes as they are then (an Ogg's
+/// pages taken out).
+fn read_with(data: &[u8]) -> Result<(Index, Vec<u8>), Refused> {
+    let mut data = data.to_vec();
+    let index = Index::film(&mut data)?;
+    Ok((index, data))
+}
+
 fn read(data: &[u8]) -> Result<Index, Refused> {
-    if mp4::looks_like(data) {
-        mp4::read(data)
-    } else if mkv::looks_like(data) {
-        mkv::read(data)
-    } else {
-        Err(Refused::damaged("neither"))
-    }
+    read_with(data).map(|(i, _)| i)
 }
 
 /// What playing a film through gives, without a window or a sound card.
@@ -30,13 +32,14 @@ struct Played {
     size: (u32, u32),
     first_luma: Vec<u8>,
     sound_frames: usize,
+    /// The sound, left channel, at 48 kHz.
+    left: Vec<f32>,
 }
 
-fn play_through(data: &[u8]) -> Result<Played, Refused> {
-    let index = read(data)?;
+fn play_index(index: &Index, data: &[u8]) -> Result<Played, Refused> {
     let mut out = Played::default();
     if let Some(v) = &index.video {
-        let mut d = FilmDecoder::new(&v.avcc, FIT).map_err(Refused::Damaged)?;
+        let mut d = FilmDecoder::new(&v.codec, FIT).map_err(Refused::Damaged)?;
         let take = |p: FilmPicture, out: &mut Played| {
             let p = turned(p, v.turn);
             out.size = (p.width, p.height);
@@ -60,8 +63,34 @@ fn play_through(data: &[u8]) -> Result<Played, Refused> {
             d.decode(&data[s.offset..s.offset + s.size as usize], &mut pcm);
         }
         out.sound_frames = pcm.len() / 2;
+        out.left = pcm.iter().step_by(2).copied().collect();
     }
     Ok(out)
+}
+
+fn play_through(data: &[u8]) -> Result<Played, Refused> {
+    let (index, data) = read_with(data)?;
+    play_index(&index, &data)
+}
+
+/// A sound played through as the player reads it.
+fn hear(data: &[u8]) -> Result<(Index, Played), Refused> {
+    let mut data = data.to_vec();
+    let index = Index::sound(&mut data)?;
+    let played = play_index(&index, &data)?;
+    Ok((index, played))
+}
+
+/// How often a sound goes from below nothing to above, a second, in the
+/// middle of it (an encoder's delay at the start is near silence, not the
+/// tone).
+fn pitch(left: &[f32]) -> f32 {
+    let middle = &left[left.len() / 10..left.len() * 9 / 10];
+    let ups = middle
+        .windows(2)
+        .filter(|w| w[0] < 0.0 && w[1] >= 0.0)
+        .count();
+    ups as f32 * 48_000.0 / middle.len().max(1) as f32
 }
 
 #[test]
@@ -126,11 +155,7 @@ fn a_film_turned_on_its_side_is_shown_upright() {
 
 #[test]
 fn what_is_not_played_says_what_it_is() {
-    let cases = [
-        ("vp9-opus.webm", "VP9"),
-        ("hevc.mp4", "HEVC"),
-        ("fragments.mp4", "MP4 in fragments"),
-    ];
+    let cases = [("hevc.mp4", "HEVC"), ("av1.mp4", "AV1")];
     for (name, format) in cases {
         match read(&film(name)) {
             Err(Refused::Format(f)) => assert_eq!(f, format, "{name}"),
@@ -144,6 +169,121 @@ fn what_is_not_played_says_what_it_is() {
     // A film of sound alone is played as a sound.
     let index = read(&film("sound-only.mp4")).unwrap();
     assert!(index.video.is_none() && index.audio.is_some());
+    // A sound whose file has pictures not played is played as a sound.
+    let mut data = film("h264-ac3.mp4");
+    assert!(matches!(Index::sound(&mut data), Err(Refused::Format(f)) if f == "AC-3"));
+}
+
+#[test]
+fn films_of_the_other_formats_play() {
+    // Name, pictures, seconds of sound, the sound's kind.
+    for (name, pictures, seconds, sound) in [
+        ("vp8-vorbis.webm", 50, 2.0, "vorbis"),
+        ("vp9-opus.webm", 50, 2.0, "opus"),
+        ("vp9-opus.mp4", 50, 2.0, "opus"),
+        ("fragmented-aac.mp4", 50, 2.0, "aac"),
+        ("fragments.mp4", 0, 0.0, ""),
+        ("h264-flac.mkv", 50, 2.0, "flac"),
+        ("h264-pcm.mov", 25, 1.0, "pcm"),
+    ] {
+        let data = film(name);
+        let index = read(&data).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        match (sound, index.audio.as_ref().map(|a| &a.sound)) {
+            ("vorbis", Some(Sound::Vorbis(_)))
+            | ("opus", Some(Sound::Opus { .. }))
+            | ("aac", Some(Sound::Aac(_)))
+            | ("flac", Some(Sound::Flac(_)))
+            | ("pcm", Some(Sound::Pcm(_)))
+            | ("", None) => {}
+            other => panic!("{name}: {other:?}"),
+        }
+        let played = play_through(&data).unwrap();
+        if pictures > 0 {
+            assert_eq!(played.pictures.len(), pictures, "{name}");
+            assert_eq!(played.size, (96, 64), "{name}");
+            // In the order they are shown, each a little brighter.
+            assert!(
+                played.pictures.windows(2).all(|w| w[0] < w[1]),
+                "{name}: {:?}",
+                played.pictures
+            );
+            let luma = &played.first_luma;
+            assert!(
+                luma.windows(2).filter(|w| w[0] <= w[1]).count() >= pictures * 9 / 10,
+                "{name}: {luma:?}"
+            );
+        } else {
+            assert!(!played.pictures.is_empty(), "{name}");
+        }
+        let want = (seconds * 48_000.0) as usize;
+        assert!(
+            played.sound_frames.abs_diff(want) <= 6_000,
+            "{name}: {} frames of sound, not {want}",
+            played.sound_frames
+        );
+        if seconds > 0.0 {
+            let hz = pitch(&played.left);
+            assert!((400.0..=480.0).contains(&hz), "{name}: {hz} Hz");
+        }
+    }
+}
+
+#[test]
+fn sounds_of_every_kind_play_as_they_are() {
+    for (name, seconds) in [
+        ("tone.ogg", 2.0),
+        ("tone.opus", 2.0),
+        ("tone.flac", 2.0),
+        ("tone-flac.oga", 2.0),
+        ("tone.wav", 1.0),
+        ("tone24.wav", 0.5),
+        ("tonef32.wav", 0.5),
+        ("tone.mp3", 2.0),
+        ("tone.aac", 2.0),
+        ("tone.m4a", 2.0),
+        ("sound-only.mp4", 2.0),
+        ("h264-opus.mkv", 2.0),
+    ] {
+        let (index, played) = hear(&film(name)).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        assert!(index.video.is_none(), "{name}");
+        let us = (seconds * 1e6) as i64;
+        assert!(
+            index.duration.abs_diff(us) <= 150_000,
+            "{name}: lasts {} µs",
+            index.duration
+        );
+        let want = (seconds * 48_000.0) as usize;
+        assert!(
+            // An encoder's delay and padding: two frames of AAC at most.
+            played.sound_frames.abs_diff(want) <= 6_000,
+            "{name}: {} frames, not {want}",
+            played.sound_frames
+        );
+        let hz = pitch(&played.left);
+        assert!((420.0..=460.0).contains(&hz), "{name}: {hz} Hz");
+        let peak = played.left.iter().fold(0f32, |m, s| m.max(s.abs()));
+        assert!((0.05..=1.0).contains(&peak), "{name}: peak {peak}");
+    }
+}
+
+#[test]
+fn an_ogg_is_made_smaller_in_place_and_points_into_itself() {
+    let data = film("tone.ogg");
+    let (index, kept) = {
+        let mut d = data.clone();
+        let index = Index::sound(&mut d).unwrap();
+        (index, d)
+    };
+    assert!(kept.len() < data.len());
+    let a = index.audio.unwrap();
+    assert!(
+        a.samples
+            .iter()
+            .all(|s| s.offset + s.size as usize <= kept.len())
+    );
+    // In the order they are played, the first at the start.
+    assert!(a.samples.windows(2).all(|w| w[0].at <= w[1].at));
+    assert_eq!(a.samples[0].at, 0);
 }
 
 #[test]
@@ -151,11 +291,40 @@ fn an_empty_file_and_one_cut_anywhere_are_refused_or_play_what_is_there() {
     assert!(read(&[]).is_err());
     assert!(mp4::read(&[]).is_err());
     assert!(mkv::read(&[]).is_err());
-    for name in ["h264-aac.mp4", "h264-opus.mkv", "h264-mp3.mov"] {
+    assert!(ogg::read(&mut Vec::new()).is_err());
+    assert!(wav::read(&[]).is_err());
+    assert!(flac::read(&[]).is_err());
+    assert!(mpa::read(&[]).is_err());
+    assert!(Index::sound(&mut Vec::new()).is_err());
+    for name in [
+        "h264-aac.mp4",
+        "h264-opus.mkv",
+        "h264-mp3.mov",
+        "vp8-vorbis.webm",
+        "vp9-opus.mp4",
+        "fragmented-aac.mp4",
+        "h264-flac.mkv",
+        "h264-pcm.mov",
+    ] {
         let data = film(name);
         for cut in (0..data.len()).step_by(97) {
             let _ = play_through(&data[..cut]);
         }
+    }
+    for name in SOUNDS {
+        let data = film(name);
+        for cut in (0..data.len()).step_by(61) {
+            let _ = hear(&data[..cut]);
+        }
+        // A sound cut short plays what is there (a small Ogg's headers
+        // take most of its first half); an MP4 whose index stands at its
+        // end has none left.
+        if name.ends_with(".m4a") {
+            continue;
+        }
+        let (_, part) =
+            hear(&data[..data.len() * 7 / 8]).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        assert!(part.sound_frames > 0, "{name}");
     }
 }
 
@@ -171,6 +340,18 @@ impl Dice {
     }
 }
 
+const SOUNDS: [&str; 9] = [
+    "tone.ogg",
+    "tone.opus",
+    "tone.flac",
+    "tone-flac.oga",
+    "tone.wav",
+    "tone24.wav",
+    "tone.mp3",
+    "tone.aac",
+    "tone.m4a",
+];
+
 #[test]
 fn films_damaged_at_random_never_panic() {
     let mut dice = Dice(0x5eed_f11e);
@@ -179,9 +360,22 @@ fn films_damaged_at_random_never_panic() {
         "h264-opus.mkv",
         "h264-mp3.mov",
         "vp9-opus.webm",
-    ] {
+        "vp8-vorbis.webm",
+        "vp9-opus.mp4",
+        "fragmented-aac.mp4",
+        "h264-flac.mkv",
+        "h264-pcm.mov",
+    ]
+    .into_iter()
+    .chain(SOUNDS)
+    {
         let data = film(name);
-        for _ in 0..150 {
+        // More rounds by hand: FILM_FUZZ_ROUNDS=5000 cargo test --release …
+        let rounds = std::env::var("FILM_FUZZ_ROUNDS")
+            .ok()
+            .and_then(|r| r.parse().ok())
+            .unwrap_or(100);
+        for _ in 0..rounds {
             let mut bad = data.clone();
             let hits = 1 + dice.next() % 12;
             for _ in 0..hits {
@@ -194,6 +388,7 @@ fn films_damaged_at_random_never_panic() {
             }
             let started = std::time::Instant::now();
             let _ = play_through(&bad);
+            let _ = hear(&bad);
             assert!(started.elapsed() < std::time::Duration::from_secs(10));
         }
     }
@@ -406,9 +601,13 @@ fn the_player_plays_pauses_seeks_and_ends() {
     });
     until(&player, "its thread gone", &|p| !p.busy());
     // A sound of the chat, with its clock.
-    let mono = Arc::new(vec![0.1f32; 48_000]);
     player
-        .start("m:s".into(), Media::Sound(mono), mixer.clone(), false)
+        .start(
+            "m:s".into(),
+            Media::Sound(film("tone.wav")),
+            mixer.clone(),
+            false,
+        )
         .unwrap();
     until(&player, "sounding", &|p| look(p) == Some(Phase::Playing));
     assert_eq!(player.look().unwrap().duration_us, 1_000_000);
@@ -418,4 +617,203 @@ fn the_player_plays_pauses_seeks_and_ends() {
     });
     player.stop();
     until(&player, "stopped", &|p| !p.busy());
+}
+
+/// Where `kind` first stands in `data`, from `from`.
+fn find_in(data: &[u8], from: usize, kind: &[u8]) -> usize {
+    from + data[from..]
+        .windows(kind.len())
+        .position(|w| w == kind)
+        .unwrap()
+}
+
+#[test]
+fn mp4_fragments_that_lie_are_refused() {
+    let data = film("fragmented-aac.mp4");
+    assert!(read(&data).is_ok());
+    let trun = find_in(&data, 0, b"trun");
+    // A count of samples far beyond what the box holds.
+    let mut bad = data.clone();
+    bad[trun + 8..trun + 12].copy_from_slice(&u32::MAX.to_be_bytes());
+    assert!(matches!(read(&bad), Err(Refused::TooLong)));
+    // Data said to lie outside the file.
+    let mut bad = data.clone();
+    bad[trun + 12..trun + 16].copy_from_slice(&0x7fff_fff0u32.to_be_bytes());
+    assert!(read(&bad).is_err());
+    // A time that would last longer than any film.
+    let mut bad = data.clone();
+    let tfdt = find_in(&data, 0, b"tfdt");
+    bad[tfdt + 5] = 1;
+    bad[tfdt + 8..tfdt + 16].copy_from_slice(&u64::MAX.to_be_bytes()[..8]);
+    let _ = play_through(&bad);
+    // The fragments of another track than any read are not this one's.
+    let mut bad = data;
+    let tfhd = find_in(&bad, 0, b"tfhd");
+    bad[tfhd + 8..tfhd + 12].copy_from_slice(&77u32.to_be_bytes());
+    let _ = play_through(&bad);
+}
+
+/// Sets the checksum of the Ogg page at `at` to what its bytes make.
+fn reseal(data: &mut [u8], at: usize) {
+    let segments = usize::from(data[at + 26]);
+    let body: usize = data[at + 27..at + 27 + segments]
+        .iter()
+        .map(|&b| usize::from(b))
+        .sum();
+    let end = at + 27 + segments + body;
+    data[at + 22..at + 26].copy_from_slice(&[0; 4]);
+    let c = ogg::crc(data[at..end].iter().copied());
+    data[at + 22..at + 26].copy_from_slice(&c.to_le_bytes());
+}
+
+#[test]
+fn an_ogg_that_lies_is_refused_or_plays_what_is_true() {
+    let data = film("tone.ogg");
+    let pages: Vec<usize> = (0..data.len() - 4)
+        .filter(|&i| &data[i..i + 4] == b"OggS")
+        .collect();
+    assert!(pages.len() >= 3);
+    // A granule position past four hours, its checksum made right.
+    let mut bad = data.clone();
+    let last = *pages.last().unwrap();
+    bad[last + 6..last + 14].copy_from_slice(&(i64::MAX / 2).to_le_bytes());
+    reseal(&mut bad, last);
+    assert!(matches!(
+        Index::sound(&mut bad.clone()),
+        Err(Refused::TooLong)
+    ));
+    // The same without its checksum made right: the page is left out.
+    let mut bad = data.clone();
+    bad[last + 6] ^= 0x55;
+    let (_, played) = hear(&bad).unwrap();
+    assert!(played.sound_frames > 0);
+    // Vorbis of no channels, and of nine.
+    for channels in [0u8, 9] {
+        let mut bad = data.clone();
+        let ident = find_in(&data, 0, b"\x01vorbis");
+        bad[ident + 11] = channels;
+        reseal(&mut bad, pages[0]);
+        assert!(hear(&bad).is_err(), "{channels} channels");
+    }
+    // A page whose lacing says more than the file holds: what is before it
+    // plays.
+    let mut bad = data.clone();
+    bad[last + 26] = 255;
+    let _ = hear(&bad);
+    // A file of nothing but pages of no stream.
+    assert!(hear(b"OggS\0\x02").is_err());
+}
+
+#[test]
+fn a_wav_or_a_flac_that_lies_is_refused_or_plays_what_is_true() {
+    let data = film("tone.wav");
+    let fmt = find_in(&data, 0, b"fmt ");
+    let datachunk = find_in(&data, 0, b"data");
+    // A data chunk that says it is larger than the file: as far as it is.
+    let mut bad = data.clone();
+    bad[datachunk + 4..datachunk + 8].copy_from_slice(&u32::MAX.to_le_bytes());
+    let (index, _) = hear(&bad).unwrap();
+    assert!(index.duration.abs_diff(1_000_000) < 10_000);
+    // No channels; frames not the size they say; a rate of one.
+    let mut bad = data.clone();
+    bad[fmt + 10..fmt + 12].copy_from_slice(&0u16.to_le_bytes());
+    assert!(hear(&bad).is_err());
+    let mut bad = data.clone();
+    bad[fmt + 20..fmt + 22].copy_from_slice(&7u16.to_le_bytes());
+    assert!(hear(&bad).is_err());
+    let mut bad = data.clone();
+    bad[fmt + 12..fmt + 16].copy_from_slice(&1u32.to_le_bytes());
+    assert!(matches!(hear(&bad), Err(Refused::Format(_))));
+    // A chunk that says it is larger than the file before the format.
+    let mut bad = data;
+    bad[fmt + 4..fmt + 8].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert!(hear(&bad).is_err());
+
+    let data = film("tone.flac");
+    let info = find_in(&data, 0, b"fLaC") + 8;
+    // A largest block of nothing, a rate of nothing.
+    let mut bad = data.clone();
+    bad[info + 2..info + 4].copy_from_slice(&[0, 0]);
+    assert!(hear(&bad).is_err());
+    let mut bad = data.clone();
+    bad[info + 10] = 0;
+    bad[info + 11] = 0;
+    bad[info + 12] &= 0x0f;
+    assert!(hear(&bad).is_err());
+    // Metadata that says it reaches beyond the file.
+    let mut bad = data;
+    bad[info - 3..info].copy_from_slice(&[0xff, 0xff, 0xff]);
+    assert!(hear(&bad).is_err());
+    // Bytes that are no frames after a header that is.
+    assert!(mpa::read(&[0xff, 0xfb, 0x90, 0x00, 1, 2, 3]).is_err());
+}
+
+#[test]
+fn a_vp8_keyframe_that_names_a_huge_picture_is_refused_before_it_is_made() {
+    let data = film("vp8-vorbis.webm");
+    let start = find_in(&data, 0, &[0x9d, 0x01, 0x2a]);
+    let mut bad = data.clone();
+    bad[start + 3..start + 7].copy_from_slice(&[0xff, 0x3f, 0xff, 0x3f]);
+    let started = Instant::now();
+    let played = play_through(&bad).unwrap();
+    // Nothing of the first keyframe and what is built on it; from the
+    // next keyframe (here 280 ms on), the rest.
+    assert!(played.pictures.len() < 50);
+    assert!(played.pictures.iter().all(|&at| at >= 200_000));
+    assert!(started.elapsed() < Duration::from_secs(10));
+}
+
+/// A WAV of silence, mono, 16 bits.
+fn silence(seconds: u32, rate: u32) -> Vec<u8> {
+    let bytes = seconds * rate * 2;
+    let mut out = b"RIFF".to_vec();
+    out.extend_from_slice(&(36 + bytes).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&rate.to_le_bytes());
+    out.extend_from_slice(&(rate * 2).to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes());
+    out.extend_from_slice(&16u16.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&bytes.to_le_bytes());
+    out.resize(out.len() + bytes as usize, 0);
+    out
+}
+
+/// A sound as large as the chat takes is played as it is read, not
+/// decoded whole first: forty minutes start at once, and no more than two
+/// seconds of it wait in the mixer.
+#[test]
+fn a_long_sound_plays_at_once_and_is_never_held_decoded() {
+    let data = silence(40 * 60, 8_000);
+    assert!(data.len() <= SOUND_BYTES);
+    let player = Player::default();
+    let mixer = Mixer::new();
+    let started = Instant::now();
+    player
+        .start("m:long".into(), Media::Sound(data), mixer.clone(), false)
+        .unwrap();
+    while player.look().map(|l| l.phase) != Some(Phase::Playing) {
+        assert!(started.elapsed() < Duration::from_secs(5), "never played");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(player.look().unwrap().duration_us, 40 * 60 * 1_000_000);
+    std::thread::sleep(Duration::from_millis(300));
+    let (queued, _) = mixer.track_state();
+    assert!(queued <= 2 * 48_000 * 2, "{queued} waiting");
+    // Far into it, at once.
+    player.seek_to(0.9);
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(
+        player.time().get().starts_with("36:"),
+        "{}",
+        player.time().get()
+    );
+    player.stop();
+    while player.busy() {
+        assert!(started.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }

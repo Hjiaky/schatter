@@ -3,10 +3,12 @@
 //! play, seeking, a volume, the time.
 //!
 //! The net thread fetches the file and holds it to the hash its author
-//! signed; only then is it handed to [`Player::start`]. A sound comes
-//! decoded (`sounds::decode_chat`); a film comes as its bytes, read here
-//! ([`mp4`], [`mkv`]), its pictures decoded by OpenH264 and its sound by
-//! symphonia or libopus ([`audio`]). The sound goes to the mixer's track
+//! signed; only then is it handed to [`Player::start`], as its bytes. A
+//! film or a sound is read here ([`mp4`], [`mkv`], [`ogg`], [`wav`],
+//! [`flac`], [`mpa`]): where every packet lies and when it plays, never
+//! more of it decoded than is about to be played. Its pictures are decoded
+//! by OpenH264 (H.264), `vp8-decoder` (VP8) or `fabric_vp9` (VP9), its
+//! sound by symphonia, libopus or here ([`audio`]). The sound goes to the mixer's track
 //! for the file that plays, and the pictures follow what of it the sound
 //! card has played; without sound (none, or no card draining it) they
 //! follow the wall clock. At most [`QUEUE`] pictures are decoded ahead,
@@ -20,11 +22,15 @@
 //! the playing with a word why, never the program.
 
 pub mod audio;
+pub mod flac;
 pub mod index;
 pub mod mkv;
 pub mod mp4;
+pub mod mpa;
+pub mod ogg;
 #[cfg(test)]
 mod tests;
+pub mod wav;
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -39,14 +45,14 @@ use index::{Index, Refused, Sample};
 
 /// The largest film fetched and played: the web client's `CHECKED_MAX`.
 pub const FILM_BYTES: usize = 64 << 20;
+/// The largest sound fetched and played: the same, as on the web.
+pub const SOUND_BYTES: usize = 64 << 20;
 /// Pictures decoded ahead of the one shown, at most.
 pub const QUEUE: usize = 4;
 /// A picture is made no larger than this to be kept and drawn.
 pub const FIT: (u32, u32) = (1920, 1920);
 /// The sound decoded ahead of what is played.
 const AHEAD: usize = 48_000 / 2;
-/// A sound's samples handed to the mixer at a time.
-const CHUNK: usize = 48_000 / 10;
 /// Held or over this long, the file is let go of.
 const IDLE: Duration = Duration::from_secs(600);
 /// Pictures in a row that do not decode before the film is given up.
@@ -55,12 +61,14 @@ const MAX_BAD_PICTURES: u32 = 48;
 const MAX_BAD_SOUND: u32 = 64;
 /// Without the sound card advancing for this long, the wall clock leads.
 const STALL: Duration = Duration::from_millis(250);
+/// Pictures this late are given up: the film goes on from the last
+/// keyframe due, as a decoder slower than the film has to.
+const LATE: i64 = 1_000_000;
 
-/// What is played.
+/// What is played: its bytes, checked against their hash.
 pub enum Media {
-    /// Mono at 48 kHz, decoded already.
-    Sound(Arc<Vec<f32>>),
-    /// A film's bytes, checked against their hash.
+    /// A sound: its pictures, if it has any, are not shown.
+    Sound(Vec<u8>),
     Film(Vec<u8>),
 }
 
@@ -548,12 +556,7 @@ impl Clock {
 
 /// Where the sound comes from.
 enum Feed {
-    /// A sound of the chat, decoded: the next sample to hand over.
-    Decoded {
-        mono: Arc<Vec<f32>>,
-        at: usize,
-    },
-    /// A film's: its packets, the next one, what did not fit yet.
+    /// Its packets, the next one, what did not fit yet.
     Packets {
         decoder: audio::SoundDecoder,
         samples: Vec<Sample>,
@@ -579,6 +582,8 @@ struct Pictures {
     bad: u32,
     /// The size of the last picture shown, for the trace.
     size: (u32, u32),
+    /// When it was last looked whether the pictures are too late.
+    late_checked: Option<Instant>,
 }
 
 struct Run {
@@ -662,18 +667,13 @@ impl Run {
     }
 
     fn go(&mut self, media: Media) {
-        match media {
-            Media::Sound(mono) => {
-                self.duration = (mono.len() as i64).saturating_mul(1_000_000) / 48_000;
-                self.feed = Feed::Decoded { mono, at: 0 };
-                self.clock = Clock::new(0, true);
-            }
-            Media::Film(data) => {
-                if let Err(why) = self.open(data) {
-                    self.set_phase(Phase::Failed(why), None, None);
-                    return;
-                }
-            }
+        let (data, sound) = match media {
+            Media::Sound(data) => (data, true),
+            Media::Film(data) => (data, false),
+        };
+        if let Err(why) = self.open(data, sound) {
+            self.set_phase(Phase::Failed(why), None, None);
+            return;
         }
         self.mixer.track_clear();
         self.mixer.track_pause(false);
@@ -683,19 +683,17 @@ impl Run {
         self.play();
     }
 
-    /// Reads the film and makes its decoders.
-    fn open(&mut self, data: Vec<u8>) -> Result<(), Why> {
-        let index: Index = if mp4::looks_like(&data) {
-            mp4::read(&data)?
-        } else if mkv::looks_like(&data) {
-            mkv::read(&data)?
+    /// Reads the film or the sound and makes its decoders.
+    fn open(&mut self, mut data: Vec<u8>, sound_only: bool) -> Result<(), Why> {
+        let index: Index = if sound_only {
+            Index::sound(&mut data)?
         } else {
-            return Err(Why::Damaged);
+            Index::film(&mut data)?
         };
         self.duration = index.duration;
         let mute = index.mute_because.clone();
         if let Some(v) = index.video {
-            let decoder = FilmDecoder::new(&v.avcc, FIT).map_err(|_| Why::Damaged)?;
+            let decoder = FilmDecoder::new(&v.codec, FIT).map_err(|_| Why::Damaged)?;
             let size = (v.width, v.height);
             self.pictures = Some(Pictures {
                 decoder,
@@ -708,6 +706,7 @@ impl Run {
                 show_one: false,
                 bad: 0,
                 size,
+                late_checked: None,
             });
             if self.trace {
                 println!(
@@ -870,16 +869,6 @@ impl Run {
         }
         match &mut self.feed {
             Feed::None => false,
-            Feed::Decoded { mono, at } => {
-                if *at >= mono.len() {
-                    return false;
-                }
-                let end = (*at + CHUNK).min(mono.len());
-                let stereo: Vec<f32> = mono[*at..end].iter().flat_map(|&s| [s, s]).collect();
-                let took = self.mixer.track_push(&stereo) / 2;
-                *at += took;
-                took > 0
-            }
             Feed::Packets {
                 decoder,
                 samples,
@@ -936,6 +925,9 @@ impl Run {
         if p.queue.len() >= QUEUE {
             return Ok((false, next_due));
         }
+        if p.queue.is_empty() {
+            catch_up(p, now);
+        }
         Ok((decode_next(p, &self.data)?, next_due))
     }
 
@@ -967,7 +959,6 @@ impl Run {
             .is_none_or(|p| p.flushed && p.queue.is_empty());
         let sound_done = match &self.feed {
             Feed::None => true,
-            Feed::Decoded { mono, at } => *at >= mono.len(),
             Feed::Packets {
                 samples,
                 next,
@@ -985,9 +976,6 @@ impl Run {
         self.mixer.track_clear();
         let mut base = at;
         match &mut self.feed {
-            Feed::Decoded { mono, at: next } => {
-                *next = ((at as i128 * 48_000 / 1_000_000) as usize).min(mono.len());
-            }
             Feed::Packets {
                 decoder,
                 samples,
@@ -1062,6 +1050,31 @@ impl Run {
                 self.player.changed();
             }
         }
+    }
+}
+
+/// Where the next picture to decode is more than [`LATE`] behind `now`
+/// (a decoder slower than the film), goes on from the last keyframe due
+/// instead, if there is one after it. Looked at twice a second at most.
+fn catch_up(p: &mut Pictures, now: i64) {
+    let Some(next) = p.samples.get(p.next) else {
+        return;
+    };
+    if next.at.saturating_add(LATE) >= now
+        || p.late_checked
+            .is_some_and(|t| t.elapsed() < Duration::from_millis(500))
+    {
+        return;
+    }
+    p.late_checked = Some(Instant::now());
+    let rest = &p.samples[p.next..];
+    let due = rest.partition_point(|s| s.at <= now);
+    if let Some(k) = rest[..due].iter().rposition(|s| s.key)
+        && k > 0
+    {
+        p.next += k;
+        p.from = now.saturating_sub(LATE / 2);
+        let _ = p.decoder.reset();
     }
 }
 

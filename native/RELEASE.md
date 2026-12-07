@@ -94,17 +94,31 @@
   and large over the window (the button in its corner; Space pauses, ←
   and → go five seconds, M turns the sound off, Escape closes). A sound
   has the same controls under its tile. At its end a file stays, held
-  there, and plays again from the start. What plays: H.264 in MP4,
+  there, and plays again from the start. What plays: H.264, VP8 and VP9
+  in MP4 (also in fragments, as phones and screen recorders write it),
   QuickTime (`.mov`, also turned upright where a phone was held so),
-  Matroska and WebM, with AAC, MP3 or Opus, up to 64 MiB as on the web;
-  its sound follows the sound card's clock and the pictures follow the
-  sound. A film in another format (VP8, VP9, AV1, HEVC) says so and stays a
-  file to download; one whose sound has no decoder here (AC-3, Vorbis …)
-  plays without it and says so. It is read and decoded on one thread of
-  its own, with every size, count and time in the file held to bounds
-  before it is believed (`docs/ARCHITECTURE.md` → "The native client").
-  No crate was added to `Cargo.lock`: the containers are read here,
-  pictures by OpenH264 and sound by symphonia and libopus, as before.
+  Matroska and WebM, with AAC, MP3, Opus, Vorbis, FLAC or PCM, up to
+  64 MiB as on the web; its sound follows the sound card's clock and the
+  pictures follow the sound, and pictures that fall more than a second
+  behind (a decoder slower than the film) go on from the last keyframe
+  due. A sound plays in Ogg (Vorbis, Opus, FLAC), FLAC, WAV (PCM of 8 to
+  32 bits, floats), MP3, AAC (ADTS, MP4, `.m4a`), Matroska and WebM, up to
+  64 MiB as on the web and of any length to four hours, read as it plays
+  rather than decoded whole first. A film in AV1 or HEVC says so and
+  stays a file to download (why: "What it does not do yet"); one whose
+  sound has no decoder here (AC-3, E-AC-3, ALAC) plays without it and
+  says so. It is read and decoded on one thread of its own, with every
+  size, count and time in the file held to bounds before it is believed
+  (`docs/ARCHITECTURE.md` → "The native client"). One crate entered
+  `Cargo.lock` for it: `fabric_vp9` 0.1.1 (MIT or Apache-2.0, safe Rust
+  without dependencies, bit-exact with libvpx; after libvpx's decoder,
+  whose BSD licence and patent grant come with it) for VP9; VP8 is the
+  screens' `vp8-decoder`, the containers are read here, H.264 by
+  OpenH264, sound by symphonia and libopus as before (Vorbis, FLAC and
+  PCM were in symphonia's features already). VP9 is decoded on one thread
+  without SIMD: some 7 ms a picture of 360p, 27 of 720p and 60 of 1080p
+  here, so a film of 1080p at 30 a second falls behind its sound and,
+  each time it is a second late, goes on from the last keyframe due.
 - **The voice panel, the screens and the soundboard, as on the web.**
   While one is silenced (a moderator's mute, or a channel one may only
   listen in) the mute button shows the microphone off and does nothing,
@@ -659,14 +673,21 @@ what a person would miss most first:
 
 Whole parts:
 
-1. **Films of other formats.** A film plays in its message when its
-   pictures are H.264 (in MP4, QuickTime, Matroska or WebM); VP8, VP9,
-   AV1 and HEVC, which a browser plays, are a file to download here, and
-   so is MP4 in fragments. Sound in AC-3, E-AC-3, Vorbis, FLAC or PCM is
-   left out of a film, which plays without it. A **sound** of the chat
-   plays up to 16 MiB and 180 seconds (decoded whole first); one longer
-   or larger is a file to download, where the browser plays it up to
-   64 MiB. One file plays at a time, where the browser plays several.
+1. **Films in AV1 or HEVC.** A film plays in its message when its
+   pictures are H.264, VP8 or VP9; AV1 and HEVC, which a browser plays
+   (Chromium HEVC only where the graphics card decodes it), are a file to
+   download here, and say so. No decoder fits for either. For HEVC there
+   is none in Rust, nor one built from bundled source in the lock, and
+   the graphics card's decoder (VA-API, Media Foundation) would be a new
+   path for hostile streams into drivers. For AV1 there is one, `rav1d`
+   (the Rust translation of dav1d, BSD-2): it would bring about ten
+   crates, 55 000 lines with some 570 `unsafe` places, a C-style
+   interface of raw pointers that this program would have to drive with
+   `unsafe` of its own, threads and assembly by default and a nightly
+   compiler in its own setting; it was not taken for a format that
+   phones and recorders seldom write. Sound in AC-3, E-AC-3 or ALAC is
+   left out of a film, which plays without it (no decoder in the lock
+   either). One file plays at a time, where the browser plays several.
 2. **Windows itself**: the program, its capture (Windows.Graphics.Capture,
    DXGI, GDI), the screen's sound, toasts, the tray, the keys, the
    taskbar's flash and the updater are built and compile-checked for
@@ -1210,6 +1231,13 @@ the screen); `stage.rs` tests the dropping, the sizes and the buffer, and
   was played through the null device and a GIF's frames were checked as
   numbers; that they sound and look right on a real card and display was
   not seen. A sound longer than a few seconds was not listened to.
+- **VP8, VP9 and the new sounds from real devices.** VP9 was checked to
+  the byte against libvpx on a stream ffmpeg made, VP8 is the decoder of
+  the screens; the sounds and films of the tests are ffmpeg's (Vorbis,
+  Opus, FLAC, PCM, MP3, AAC, fragments). Films a browser records
+  (MediaRecorder's WebM, which has its keyframes far apart and no
+  index), sounds from phones' recorders and long FLAC albums were not
+  tried, nor how the skip to a keyframe looks on a 1080p VP9 film.
 - **Films on a real sound card, and long ones.** A film was played in the
   window under Xvfb with the null sound device (`tests/look.rs`: 25
   pictures a second counted, paused, shown large), and films made by

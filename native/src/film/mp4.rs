@@ -1,28 +1,33 @@
 //! MP4 and QuickTime (ISO base media) files: the `moov` box and its sample
-//! tables, read from bytes that are anyone's. Every box is held to the box
-//! around it and to the file; every count to [`MAX_SAMPLES`] before
-//! anything is made by it; every time to the longest film. A file in
-//! fragments (`moof`) is not read: it says so.
+//! tables, and the fragments (`moof`) of a file written in them, as phones
+//! and screen recorders often write, read from bytes that are anyone's.
+//! Every box is held to the box around it and to the file; every count to
+//! [`MAX_SAMPLES`] before anything is made by it; every time to the
+//! longest film.
 
 use super::index::{
-    Audio, Index, MAX_SAMPLE_BYTES, MAX_SAMPLES, MAX_SIDE, Read, Refused, Sample, Sound, Video,
-    micros, within,
+    Audio, FilmCodec, Index, MAX_SAMPLE_BYTES, MAX_SAMPLES, MAX_SIDE, PCM_BYTES, Pcm, Read,
+    Refused, Sample, Sound, Video, micros, pcm_samples, within,
 };
 
-/// The most boxes looked at in one file.
-const MAX_BOXES: usize = 1 << 16;
+/// The most boxes looked at in one file: a file of fragments of one
+/// picture each has six for every picture.
+const MAX_BOXES: usize = 1 << 20;
 /// The most boxes inside each other.
 const MAX_DEPTH: usize = 12;
 /// The most tracks looked at.
 const MAX_TRACKS: usize = 16;
 /// The most entries of an edit list read.
 const MAX_EDITS: usize = 64;
+/// The most samples of a track's fragments looked at, those joined into
+/// one (PCM) included.
+const MAX_VISITED: usize = 1 << 24;
 
 /// Whether `data` looks like an ISO base media file.
 pub fn looks_like(data: &[u8]) -> bool {
     matches!(
         data.get(4..8),
-        Some(b"ftyp" | b"moov" | b"mdat" | b"free" | b"wide" | b"skip")
+        Some(b"ftyp" | b"moov" | b"mdat" | b"free" | b"wide" | b"skip" | b"styp")
     )
 }
 
@@ -36,6 +41,8 @@ struct Box<'a> {
     body: &'a [u8],
     /// Where the body starts in the file.
     at: usize,
+    /// Where the box itself starts in the file.
+    start: usize,
 }
 
 /// The boxes in `bytes` (which start at `base` in the file).
@@ -90,6 +97,7 @@ impl<'a> Iterator for Boxes<'a> {
             kind,
             body: &rest[head..size],
             at: self.base + self.pos + head,
+            start: self.base + self.pos,
         };
         self.pos += size;
         Some(Ok(item))
@@ -207,24 +215,40 @@ impl<'a> Cursor<'a> {
     }
 }
 
+/// A track as far as it was read, with what its fragments need.
+struct Found {
+    id: u32,
+    track: Track,
+    /// Its own time scale, the shift of its edit list (in that scale).
+    scale: u64,
+    shift: i128,
+    /// PCM: the bytes of a frame.
+    pcm: Option<usize>,
+}
+
+/// What `trex` says of a track's fragments where they say nothing.
+#[derive(Clone, Copy, Default)]
+struct Defaults {
+    duration: u32,
+    size: u32,
+    flags: u32,
+}
+
 /// Reads the film in `data`.
 pub fn read(data: &[u8]) -> Read<Index> {
     let mut budget = Budget(0);
     let mut moov = None;
-    let mut fragments = false;
+    let mut moofs = Vec::new();
     for b in Boxes::new(data, 0) {
         budget.take()?;
         let b = b?;
         match &b.kind {
             b"moov" if moov.is_none() => moov = Some(b),
-            b"moof" => fragments = true,
+            b"moof" => moofs.push(b),
             _ => {}
         }
     }
     let moov = moov.ok_or_else(|| damaged("no moov box"))?;
-    if fragments || find(moov.body, moov.at, b"mvex", &mut budget)?.is_some() {
-        return Err(Refused::Format("MP4 in fragments".into()));
-    }
     let movie_scale = match find(moov.body, moov.at, b"mvhd", &mut budget)? {
         Some(mvhd) => {
             let mut c = Cursor::new(mvhd.body);
@@ -235,8 +259,7 @@ pub fn read(data: &[u8]) -> Read<Index> {
         }
         None => 1000,
     };
-    let (mut video, mut audio) = (None, None);
-    let mut duration = 0i64;
+    let (mut video, mut audio): (Option<Found>, Option<Found>) = (None, None);
     let mut tracks = 0;
     for b in Boxes::new(moov.body, moov.at) {
         budget.take()?;
@@ -248,25 +271,61 @@ pub fn read(data: &[u8]) -> Read<Index> {
         if tracks > MAX_TRACKS {
             break;
         }
-        let Some(track) = track(&b, data.len(), movie_scale, &mut budget)? else {
+        let Some(found) = track(&b, data.len(), movie_scale, &mut budget)? else {
             continue;
         };
-        match track {
-            Track::Video(v) if video.is_none() => {
-                if let Ok(v) = &v {
-                    duration = duration.max(end_of(&v.samples));
-                }
-                video = Some(v);
-            }
-            Track::Audio(a, length) if audio.is_none() => {
-                if a.is_ok() {
-                    duration = duration.max(length);
-                }
-                audio = Some(a);
-            }
+        match found.track {
+            Track::Video(_) if video.is_none() => video = Some(found),
+            Track::Audio(..) if audio.is_none() => audio = Some(found),
             _ => {}
         }
     }
+    if !moofs.is_empty() {
+        let mut defaults = std::collections::HashMap::new();
+        if let Some(mvex) = find(moov.body, moov.at, b"mvex", &mut budget)? {
+            for b in Boxes::new(mvex.body, mvex.at) {
+                budget.take()?;
+                let b = b?;
+                if &b.kind == b"trex" {
+                    let mut c = Cursor::new(b.body);
+                    c.skip(4)?;
+                    let id = c.u32()?;
+                    c.skip(4)?; // the sample description
+                    let d = Defaults {
+                        duration: c.u32()?,
+                        size: c.u32()?,
+                        flags: c.u32()?,
+                    };
+                    if defaults.len() < MAX_TRACKS {
+                        defaults.insert(id, d);
+                    }
+                }
+            }
+        }
+        for found in [&mut video, &mut audio].into_iter().flatten() {
+            let d = defaults.get(&found.id).copied().unwrap_or_default();
+            fragments(found, &moofs, d, data.len(), &mut budget)?;
+        }
+    }
+    let mut duration = 0i64;
+    let video = video.and_then(|f| match f.track {
+        Track::Video(v) => {
+            if let Ok(v) = &v {
+                duration = duration.max(end_of(&v.samples));
+            }
+            Some(v)
+        }
+        Track::Audio(..) => None,
+    });
+    let audio = audio.and_then(|f| match f.track {
+        Track::Audio(a, length) => {
+            if let Ok(a) = &a {
+                duration = duration.max(length.max(end_of(&a.samples)));
+            }
+            Some(a)
+        }
+        Track::Video(_) => None,
+    });
     Index::of(video, audio, duration)
 }
 
@@ -280,10 +339,20 @@ enum Track {
     Audio(Read<Audio>, i64),
 }
 
+impl Track {
+    fn samples(&mut self) -> Option<&mut Vec<Sample>> {
+        match self {
+            Track::Video(Ok(v)) => Some(&mut v.samples),
+            Track::Audio(Ok(a), _) => Some(&mut a.samples),
+            _ => None,
+        }
+    }
+}
+
 /// What a sample entry says the track's codec is.
 enum Entry {
     Video {
-        avcc: Vec<u8>,
+        codec: FilmCodec,
         width: u32,
         height: u32,
     },
@@ -299,7 +368,7 @@ fn track(
     file: usize,
     movie_scale: u64,
     budget: &mut Budget,
-) -> Read<Option<Track>> {
+) -> Read<Option<Found>> {
     let Some(mdia) = find(trak.body, trak.at, b"mdia", budget)? else {
         return Ok(None);
     };
@@ -311,7 +380,23 @@ fn track(
     if !is_video && handler != b"soun" {
         return Ok(None);
     }
-    let read = || -> Read<(Entry, Vec<Sample>, u8, i64)> {
+    let id = match find(trak.body, trak.at, b"tkhd", budget)? {
+        Some(tkhd) => {
+            let mut c = Cursor::new(tkhd.body);
+            let version = c.u8()?;
+            c.skip(3)?;
+            c.skip(if version == 1 { 16 } else { 8 })?;
+            c.u32()?
+        }
+        None => 0,
+    };
+    let mut scale = 1;
+    let mut shift = 0;
+    let mut pcm = None;
+    let read = |scale_out: &mut u64,
+                shift_out: &mut i128,
+                pcm_out: &mut Option<usize>|
+     -> Read<(Entry, Vec<Sample>, u8, i64)> {
         let mut budget = Budget(0);
         let mdhd =
             find(mdia.body, mdia.at, b"mdhd", &mut budget)?.ok_or_else(|| damaged("no mdhd"))?;
@@ -334,7 +419,19 @@ fn track(
             .ok_or_else(|| damaged("no sample description"))?;
         let entry = entry(stsd.body, stsd.at, &mut budget)?;
         let shift = edits(trak, movie_scale, scale, &mut budget)?;
-        let samples = samples(&stbl, file, scale, shift, &mut budget)?;
+        *scale_out = scale;
+        *shift_out = shift;
+        let samples = match &entry {
+            Entry::Audio {
+                sound: Sound::Pcm(p),
+                rate,
+                ..
+            } => {
+                *pcm_out = Some(p.frame_bytes());
+                pcm_chunks(&stbl, file, p, *rate, micros(shift, scale)?, &mut budget)?
+            }
+            _ => samples(&stbl, file, scale, shift, &mut budget)?,
+        };
         let turn = if is_video {
             turn_of(trak, &mut budget)?
         } else {
@@ -343,12 +440,12 @@ fn track(
         let length = micros(i128::from(length), scale).unwrap_or(0);
         Ok((entry, samples, turn, length))
     };
-    let result = read();
+    let result = read(&mut scale, &mut shift, &mut pcm);
     budget.0 = budget.0.saturating_add(1);
-    Ok(Some(match result {
+    let track = match result {
         Ok((
             Entry::Video {
-                avcc,
+                codec,
                 width,
                 height,
             },
@@ -362,7 +459,7 @@ fn track(
                 (width, height)
             };
             Track::Video(Ok(Video {
-                avcc,
+                codec,
                 width,
                 height,
                 turn,
@@ -393,6 +490,13 @@ fn track(
         Ok(_) => return Ok(None),
         Err(e) if is_video => Track::Video(Err(e)),
         Err(e) => Track::Audio(Err(e), 0),
+    };
+    Ok(Some(Found {
+        id,
+        track,
+        scale,
+        shift,
+        pcm,
     }))
 }
 
@@ -410,7 +514,7 @@ fn entry(stsd: &[u8], base: usize, budget: &mut Budget) -> Read<Entry> {
     budget.take()?;
     let name = |n: &str| Err(Refused::Format(n.into()));
     match &first.kind {
-        b"avc1" | b"avc3" => {
+        b"avc1" | b"avc3" | b"vp08" | b"vp09" => {
             let mut c = Cursor::new(first.body);
             c.skip(24)?; // reserved, reference index, pre-defined, reserved
             let width = u32::from(c.u16()?);
@@ -419,30 +523,47 @@ fn entry(stsd: &[u8], base: usize, budget: &mut Budget) -> Read<Entry> {
             if width == 0 || height == 0 || width > MAX_SIDE || height > MAX_SIDE {
                 return Err(Refused::TooLarge);
             }
-            let avcc = find(c.rest(), first.at + c.at, b"avcC", budget)?
-                .ok_or_else(|| damaged("no avcC"))?;
+            let codec = match &first.kind {
+                b"vp08" => FilmCodec::Vp8,
+                b"vp09" => FilmCodec::Vp9,
+                _ => {
+                    let avcc = find(c.rest(), first.at + c.at, b"avcC", budget)?
+                        .ok_or_else(|| damaged("no avcC"))?;
+                    FilmCodec::H264(avcc.body.to_vec())
+                }
+            };
             Ok(Entry::Video {
-                avcc: avcc.body.to_vec(),
+                codec,
                 width,
                 height,
             })
         }
-        b"hvc1" | b"hev1" => name("HEVC"),
-        b"vp08" => name("VP8"),
-        b"vp09" => name("VP9"),
+        b"hvc1" | b"hev1" | b"dvh1" | b"dvhe" => name("HEVC"),
         b"av01" => name("AV1"),
         b"mp4v" => name("MPEG-4 Visual"),
         b"jpeg" | b"mjpa" | b"mjpb" => name("Motion JPEG"),
         b"apcn" | b"apch" | b"apcs" | b"apco" | b"ap4h" => name("ProRes"),
-        b"mp4a" | b"Opus" | b".mp3" => audio_entry(&first, budget),
+        b"mp4a" | b"Opus" | b".mp3" | b"fLaC" | b"twos" | b"sowt" | b"lpcm" | b"in24" | b"in32"
+        | b"fl32" | b"fl64" | b"raw " => audio_entry(&first, budget),
         b"ac-3" => name("AC-3"),
         b"ec-3" => name("E-AC-3"),
         b"alac" => name("ALAC"),
-        b"fLaC" => name("FLAC"),
         b"samr" | b"sawb" => name("AMR"),
-        b"twos" | b"sowt" | b"lpcm" | b"in24" | b"in32" | b"fl32" | b"fl64" => name("PCM"),
         other => name(String::from_utf8_lossy(other).trim()),
     }
+}
+
+/// The `wave` box of a QuickTime sound entry, or the entry's own boxes,
+/// says whether 24 and 32 bits are little-endian (`enda`).
+fn little_endian(children: &[u8], base: usize, budget: &mut Budget) -> Read<bool> {
+    let enda = match find(children, base, b"enda", budget)? {
+        Some(b) => Some(b),
+        None => match find(children, base, b"wave", budget)? {
+            Some(wave) => find(wave.body, wave.at, b"enda", budget)?,
+            None => None,
+        },
+    };
+    Ok(enda.is_some_and(|b| b.body.get(..2).is_some_and(|v| v != [0, 0])))
 }
 
 fn audio_entry(entry: &Box<'_>, budget: &mut Budget) -> Read<Entry> {
@@ -451,8 +572,11 @@ fn audio_entry(entry: &Box<'_>, budget: &mut Budget) -> Read<Entry> {
     let version = c.u16()?;
     c.skip(6)?; // revision, vendor
     let channels = c.u16()?;
-    c.skip(6)?; // sample size, compression, packet size
+    let bits = c.u16()?;
+    c.skip(4)?; // compression, packet size
     let mut rate = c.u32()? >> 16;
+    // Version 2 (lpcm): its own rate, channels, bits and flags.
+    let mut v2 = None;
     match version {
         0 => {}
         1 => c.skip(16)?,
@@ -462,7 +586,12 @@ fn audio_entry(entry: &Box<'_>, budget: &mut Budget) -> Read<Entry> {
             if r.is_finite() && (1.0..=384_000.0).contains(&r) {
                 rate = r as u32;
             }
-            c.skip(24)?;
+            let channels = c.u32()?;
+            c.skip(4)?;
+            let bits = c.u32()?;
+            let flags = c.u32()?;
+            c.skip(8)?;
+            v2 = Some((channels, bits, flags));
         }
         _ => return Err(damaged("a sound entry of an unknown version")),
     }
@@ -479,6 +608,36 @@ fn audio_entry(entry: &Box<'_>, budget: &mut Budget) -> Read<Entry> {
             let skip = u32::from(d.u16()?);
             opus(channels, skip)?
         }
+        b"fLaC" => {
+            let dfla = find(children, base, b"dfLa", budget)?.ok_or_else(|| damaged("no dfLa"))?;
+            let mut d = Cursor::new(dfla.body);
+            d.skip(4)?; // version, flags
+            streaminfo(d.rest())?
+        }
+        b"twos" | b"sowt" | b"in24" | b"in32" | b"fl32" | b"fl64" | b"raw " => {
+            let little = little_endian(children, base, budget)?;
+            let (bits, float, big) = match &entry.kind {
+                b"twos" => (u32::from(bits).clamp(8, 16), false, true),
+                b"sowt" => (16, false, false),
+                b"raw " => (8, false, false),
+                b"in24" => (24, false, !little),
+                b"in32" => (32, false, !little),
+                b"fl32" => (32, true, !little),
+                _ => (64, true, !little),
+            };
+            let mut p = Pcm::new(bits, float, big, u32::from(channels))?;
+            // QuickTime's "twos" of eight bits has a sign, its "raw " none.
+            p.unsigned = &entry.kind == b"raw ";
+            Sound::Pcm(p)
+        }
+        b"lpcm" => {
+            let (channels, bits, flags) = v2.ok_or_else(|| damaged("lpcm of an old version"))?;
+            let float = flags & 1 != 0;
+            let big = flags & 2 != 0;
+            let mut p = Pcm::new(bits, float, big, channels)?;
+            p.unsigned = !float && flags & 4 == 0 && bits == 8;
+            Sound::Pcm(p)
+        }
         _ => {
             // The esds is the entry's, or (QuickTime) inside its `wave`.
             let esds = match find(children, base, b"esds", budget)? {
@@ -492,11 +651,29 @@ fn audio_entry(entry: &Box<'_>, budget: &mut Budget) -> Read<Entry> {
             esds_sound(esds.body)?
         }
     };
+    let channels = match &sound {
+        Sound::Pcm(p) => p.channels,
+        _ => channels,
+    };
     Ok(Entry::Audio {
         sound,
         rate,
         channels,
     })
+}
+
+/// The STREAMINFO block at the start of FLAC's metadata (a block's head,
+/// then its 34 bytes).
+pub fn streaminfo(blocks: &[u8]) -> Read<Sound> {
+    match blocks.get(..4) {
+        Some([kind, 0, 0, 34]) if kind & 0x7f == 0 => {}
+        _ => return Err(damaged("FLAC without its stream information")),
+    }
+    let info = blocks
+        .get(4..38)
+        .ok_or_else(|| damaged("FLAC without its stream information"))?;
+    super::audio::flac_info(info)?;
+    Ok(Sound::Flac(info.to_vec()))
 }
 
 /// Opus as this program plays it: one or two channels.
@@ -562,7 +739,7 @@ fn esds_sound(body: &[u8]) -> Read<Sound> {
         0x69 | 0x6b => Ok(Sound::Mp3),
         0xa5 => Err(Refused::Format("AC-3".into())),
         0xa6 => Err(Refused::Format("E-AC-3".into())),
-        0xdd => Err(Refused::Format("Vorbis".into())),
+        0xdd => Err(Refused::Format("Vorbis in MP4".into())),
         _ => Err(Refused::Format(format!("MPEG-4 sound of type {object:#x}"))),
     }
 }
@@ -623,6 +800,92 @@ fn turn_of(trak: &Box<'_>, budget: &mut Budget) -> Read<u8> {
     })
 }
 
+/// Where the chunks are, from `stco` or `co64`.
+fn chunk_offsets(stbl: &Box<'_>, budget: &mut Budget) -> Read<Vec<u64>> {
+    if let Some(b) = find(stbl.body, stbl.at, b"stco", budget)? {
+        let mut c = Cursor::new(b.body);
+        c.skip(4)?;
+        let k = c.count(4)?;
+        (0..k).map(|_| c.u32().map(u64::from)).collect()
+    } else if let Some(b) = find(stbl.body, stbl.at, b"co64", budget)? {
+        let mut c = Cursor::new(b.body);
+        c.skip(4)?;
+        let k = c.count(8)?;
+        (0..k).map(|_| c.u64()).collect()
+    } else {
+        Ok(Vec::new())
+    }
+}
+
+/// The runs of `stsc`: from which chunk (from 0) how many samples each.
+fn chunk_runs(stbl: &Box<'_>, budget: &mut Budget) -> Read<Vec<(usize, usize)>> {
+    let Some(stsc) = find(stbl.body, stbl.at, b"stsc", budget)? else {
+        return Ok(Vec::new());
+    };
+    let mut c = Cursor::new(stsc.body);
+    c.skip(4)?;
+    let k = c.count(12)?;
+    let mut runs = Vec::with_capacity(k);
+    for _ in 0..k {
+        let first = c.u32()? as usize;
+        let per = c.u32()? as usize;
+        c.skip(4)?;
+        if first == 0 || per == 0 || per > MAX_SAMPLES {
+            return Err(damaged("a sample-to-chunk entry does not read"));
+        }
+        runs.push((first - 1, per));
+    }
+    for w in runs.windows(2) {
+        if w[1].0 < w[0].0 {
+            return Err(damaged("the sample-to-chunk table goes back"));
+        }
+    }
+    Ok(runs)
+}
+
+/// The samples of a PCM track: QuickTime counts every frame a sample (and
+/// often gives each the size 1), so its chunks are read as frames, as many
+/// as `stsc` says each holds, cut into samples of [`PCM_BYTES`].
+fn pcm_chunks(
+    stbl: &Box<'_>,
+    file: usize,
+    pcm: &Pcm,
+    rate: u32,
+    start: i64,
+    budget: &mut Budget,
+) -> Read<Vec<Sample>> {
+    let frames = match find(stbl.body, stbl.at, b"stsz", budget)? {
+        Some(b) => {
+            let mut c = Cursor::new(b.body);
+            c.skip(8)?;
+            u64::from(c.u32()?)
+        }
+        None => 0,
+    };
+    let offsets = chunk_offsets(stbl, budget)?;
+    let runs = chunk_runs(stbl, budget)?;
+    let frame_bytes = pcm.frame_bytes();
+    let mut out = Vec::new();
+    let mut done = 0u64;
+    for (i, &(first, per)) in runs.iter().enumerate() {
+        let next = runs.get(i + 1).map_or(offsets.len(), |r| r.0);
+        for &at in offsets.iter().take(next).skip(first) {
+            let n = (per as u64).min(frames.saturating_sub(done));
+            if n == 0 {
+                return Ok(out);
+            }
+            let bytes = n.saturating_mul(frame_bytes as u64);
+            if !within(at, bytes, file) {
+                return Err(damaged("a sample lies outside the file"));
+            }
+            let begins = start.saturating_add(micros(i128::from(done), u64::from(rate))?);
+            pcm_samples(&mut out, at as usize, n, frame_bytes, rate, begins)?;
+            done += n;
+        }
+    }
+    Ok(out)
+}
+
 /// The samples of a track, from its tables, in the order they are decoded.
 fn samples(
     stbl: &Box<'_>,
@@ -654,49 +917,27 @@ fn samples(
             }
         }
         (None, Some(_)) => return Err(Refused::Format("compact sample sizes".into())),
-        (None, None) => return Err(damaged("no sample sizes")),
+        // A file in fragments may have none here.
+        (None, None) => Vec::new(),
     };
     let n = sizes.len();
+    if n == 0 {
+        return Ok(Vec::new());
+    }
     if sizes.iter().any(|&s| s as usize > MAX_SAMPLE_BYTES) {
         return Err(damaged("a sample is too large"));
     }
-    // Where the chunks are.
-    let offsets: Vec<u64> = if let Some(body) = table(b"stco", budget)? {
-        let mut c = Cursor::new(body);
-        c.skip(4)?;
-        let k = c.count(4)?;
-        (0..k)
-            .map(|_| c.u32().map(u64::from))
-            .collect::<Read<_>>()?
-    } else if let Some(body) = table(b"co64", budget)? {
-        let mut c = Cursor::new(body);
-        c.skip(4)?;
-        let k = c.count(8)?;
-        (0..k).map(|_| c.u64()).collect::<Read<_>>()?
-    } else {
+    let offsets = chunk_offsets(stbl, budget)?;
+    if offsets.is_empty() {
         return Err(damaged("no chunk offsets"));
-    };
-    // How many samples each chunk holds.
-    let stsc = table(b"stsc", budget)?.ok_or_else(|| damaged("no sample-to-chunk table"))?;
-    let mut c = Cursor::new(stsc);
-    c.skip(4)?;
-    let k = c.count(12)?;
-    let mut runs = Vec::with_capacity(k);
-    for _ in 0..k {
-        let first = c.u32()? as usize;
-        let per = c.u32()? as usize;
-        c.skip(4)?;
-        if first == 0 || per == 0 || per > MAX_SAMPLES {
-            return Err(damaged("a sample-to-chunk entry does not read"));
-        }
-        runs.push((first - 1, per));
+    }
+    let runs = chunk_runs(stbl, budget)?;
+    if runs.is_empty() {
+        return Err(damaged("no sample-to-chunk table"));
     }
     let mut placed = Vec::with_capacity(n);
     for (i, &(first, per)) in runs.iter().enumerate() {
         let next = runs.get(i + 1).map_or(offsets.len(), |r| r.0);
-        if next < first {
-            return Err(damaged("the sample-to-chunk table goes back"));
-        }
         for &chunk_at in offsets.iter().take(next).skip(first) {
             let mut at = chunk_at;
             for _ in 0..per {
@@ -792,4 +1033,163 @@ fn samples(
         });
     }
     Ok(out)
+}
+
+/// Adds the samples the fragments hold for the track `found`, in the order
+/// they come: `moof` after `moof`, `trun` after `trun`. Every count is held
+/// to what is left of [`MAX_SAMPLES`], every sample to the file.
+fn fragments(
+    found: &mut Found,
+    moofs: &[Box<'_>],
+    defaults: Defaults,
+    file: usize,
+    budget: &mut Budget,
+) -> Read<()> {
+    let (id, scale, shift, pcm) = (found.id, found.scale, found.shift, found.pcm);
+    let Some(out) = found.track.samples() else {
+        return Ok(());
+    };
+    // Where the next fragment's times go on from, without a `tfdt`.
+    let mut time: i128 = 0;
+    let mut visited = 0usize;
+    if let Some(last) = out.last() {
+        time = i128::from(last.at) * i128::from(scale) / 1_000_000 - shift;
+    }
+    for moof in moofs {
+        for traf in Boxes::new(moof.body, moof.at) {
+            budget.take()?;
+            let traf = traf?;
+            if &traf.kind != b"traf" {
+                continue;
+            }
+            let Some(tfhd) = find(traf.body, traf.at, b"tfhd", budget)? else {
+                continue;
+            };
+            let mut c = Cursor::new(tfhd.body);
+            let flags = c.u32()? & 0x00ff_ffff;
+            if c.u32()? != id {
+                continue;
+            }
+            let base = if flags & 0x1 != 0 {
+                c.u64()?
+            } else {
+                moof.start as u64
+            };
+            if flags & 0x2 != 0 {
+                c.skip(4)?;
+            }
+            let mut d = defaults;
+            if flags & 0x8 != 0 {
+                d.duration = c.u32()?;
+            }
+            if flags & 0x10 != 0 {
+                d.size = c.u32()?;
+            }
+            if flags & 0x20 != 0 {
+                d.flags = c.u32()?;
+            }
+            if let Some(tfdt) = find(traf.body, traf.at, b"tfdt", budget)? {
+                let mut c = Cursor::new(tfdt.body);
+                let version = c.u8()?;
+                c.skip(3)?;
+                time = if version == 1 {
+                    i128::from(c.u64()?)
+                } else {
+                    i128::from(c.u32()?)
+                };
+            }
+            let mut data_at = base;
+            for trun in Boxes::new(traf.body, traf.at) {
+                budget.take()?;
+                let trun = trun?;
+                if &trun.kind != b"trun" {
+                    continue;
+                }
+                let mut c = Cursor::new(trun.body);
+                let head = c.u32()?;
+                let (version, flags) = (head >> 24, head & 0x00ff_ffff);
+                let count = c.u32()? as usize;
+                // Each sample takes four bytes of the box for every field
+                // it has; one with none is held to what is left.
+                let each = 4 * [0x100, 0x200, 0x400, 0x800]
+                    .iter()
+                    .filter(|&&f| flags & f != 0)
+                    .count();
+                visited = visited.saturating_add(count);
+                if count > MAX_SAMPLES - out.len().min(MAX_SAMPLES)
+                    || count.saturating_mul(each) > trun.body.len()
+                    || visited > MAX_VISITED
+                {
+                    return Err(Refused::TooLong);
+                }
+                if flags & 0x1 != 0 {
+                    let offset = i64::from(c.u32()? as i32);
+                    data_at = base
+                        .checked_add_signed(offset)
+                        .ok_or_else(|| damaged("a fragment's data lies outside the file"))?;
+                }
+                let first_flags = if flags & 0x4 != 0 {
+                    Some(c.u32()?)
+                } else {
+                    None
+                };
+                for i in 0..count {
+                    let duration = if flags & 0x100 != 0 {
+                        c.u32()?
+                    } else {
+                        d.duration
+                    };
+                    let size = if flags & 0x200 != 0 { c.u32()? } else { d.size };
+                    let sample_flags = if flags & 0x400 != 0 {
+                        c.u32()?
+                    } else if i == 0 {
+                        first_flags.unwrap_or(d.flags)
+                    } else {
+                        d.flags
+                    };
+                    let shown = if flags & 0x800 != 0 {
+                        let raw = c.u32()?;
+                        if version == 0 {
+                            i128::from(raw)
+                        } else {
+                            i128::from(raw as i32)
+                        }
+                    } else {
+                        0
+                    };
+                    if size as usize > MAX_SAMPLE_BYTES {
+                        return Err(damaged("a sample is too large"));
+                    }
+                    if !within(data_at, u64::from(size), file) {
+                        return Err(damaged("a sample lies outside the file"));
+                    }
+                    let at = micros(time + shown + shift, scale)?.max(0);
+                    let joined = pcm.is_some()
+                        && out.last_mut().is_some_and(|last| {
+                            let follows = last.offset as u64 + u64::from(last.size) == data_at;
+                            let room = last.size as usize + size as usize <= PCM_BYTES;
+                            if follows && room {
+                                last.size += size;
+                            }
+                            follows && room
+                        });
+                    if !joined {
+                        if out.len() >= MAX_SAMPLES {
+                            return Err(Refused::TooLong);
+                        }
+                        out.push(Sample {
+                            offset: data_at as usize,
+                            size,
+                            at,
+                            // Not a "non-sync sample".
+                            key: sample_flags & 0x0001_0000 == 0,
+                        });
+                    }
+                    data_at += u64::from(size);
+                    time += i128::from(duration);
+                }
+            }
+        }
+    }
+    Ok(())
 }
