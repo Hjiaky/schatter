@@ -85,8 +85,8 @@ installer() {
     rm -rf "$WINEPREFIX"
     key='HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\SchatterNative'
     xvfb-run -a bash -c "
-      set -ex
-      wine wineboot --init >/dev/null 2>&1
+      set -e
+      wine wineboot --init >/dev/null 2>&1 || true
       timeout 180 wine '$out' /S
       test -f \"\$WINEPREFIX/$dir/schatter-native.exe\"
       wine reg query '$key' /v DisplayVersion | grep -q 0.0.1
