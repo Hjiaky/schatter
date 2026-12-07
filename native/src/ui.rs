@@ -2817,6 +2817,10 @@ impl Client {
             tx.focus_when_shown("menu", tx.focus_visible());
             self.focused = true;
         }
+        // Closed again: the line to write in may have the keys back.
+        if !menu_open && self.menu_seen {
+            self.focused = false;
+        }
         self.menu_seen = menu_open;
         // The title says how many mentions wait, as the web client's tab.
         let waiting = total(self.servers.iter().map(Server::mentions));
