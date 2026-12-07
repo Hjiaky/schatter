@@ -223,8 +223,11 @@ pub enum Cmd {
     Unbox(Option<Vec<f32>>),
     /// Plays a sound file of a message of the chat (`id` names it for the
     /// window): fetched, held to the hash its author signed, decoded and
-    /// played here, one at a time; `None` stops the one that plays.
+    /// played here, up to [`schatter_audio::FILES`] at once (the one that
+    /// started longest ago makes way); `None` stops all of them.
     PlayFile(Option<PlayFile>),
+    /// Stops the file of the chat `id` that plays, or is on its way.
+    StopFile(String),
     /// A sound of the soundboard, from the server's files or from one's
     /// own, at a volume of 0 to 1.
     PlaySound {
@@ -905,7 +908,7 @@ pub fn start(
     identity: Identity,
     store: Arc<Store>,
     stage: Stage,
-    player: crate::film::Player,
+    player: crate::film::Players,
     gate: Settings,
     trace: bool,
 ) -> (mpsc::UnboundedSender<Cmd>, mpsc::Receiver<Update>) {
@@ -1323,14 +1326,14 @@ struct Worker {
     /// Whether the sharer was told, in this share, that a viewer can show
     /// nothing it could be sent in.
     no_codec_told: bool,
-    /// The file of the chat that plays (on its own thread), how many
-    /// requests for one are under way (at most [`FILES_UNDER_WAY`]), the
-    /// number of the one that is wanted, and its id while it is not there
-    /// yet.
-    player: crate::film::Player,
+    /// The files of the chat that play (each on its own thread), how many
+    /// requests for one are under way (at most [`FILES_UNDER_WAY`]), and
+    /// those wanted that are not there yet: the number of each request and
+    /// the file's id (at most [`schatter_audio::FILES`]).
+    players: crate::film::Players,
     file_tasks: Arc<AtomicUsize>,
     file_gen: u64,
-    file_asked: Option<String>,
+    files_asked: Vec<(u64, String)>,
     share_options: ShareOptions,
     /// Playback for tones outside a call, and since when it is quiet.
     playback: Option<(Devices, Option<Instant>)>,
@@ -1411,7 +1414,7 @@ impl Worker {
         identity: Identity,
         store: Arc<Store>,
         stage: Stage,
-        player: crate::film::Player,
+        player: crate::film::Players,
         gate: Settings,
         trace: bool,
         updates: mpsc::Sender<Update>,
@@ -1479,10 +1482,10 @@ impl Worker {
             mic_on: Arc::new(AtomicBool::new(false)),
             board: Default::default(),
             decoded: Vec::new(),
-            player,
+            players: player,
             file_tasks: Arc::new(AtomicUsize::new(0)),
             file_gen: 0,
-            file_asked: None,
+            files_asked: Vec::new(),
             board_was_playing: false,
             playing: None,
             board_volume: Arc::new(AtomicU32::new(1.0f32.to_bits())),
@@ -2757,7 +2760,8 @@ impl Worker {
             }
             Cmd::Unbox(None) => self.mixer.stop_local(),
             Cmd::PlayFile(Some(file)) => self.play_file(file),
-            Cmd::PlayFile(None) => self.stop_file(),
+            Cmd::PlayFile(None) => self.stop_files(),
+            Cmd::StopFile(id) => self.stop_file(&id),
             Cmd::PlaySound { sound, volume } => self.play_sound(sound, volume),
             Cmd::SoundVolume(volume) => self.sound_volume(volume),
             Cmd::Silenced(silenced) => {
@@ -3057,7 +3061,7 @@ impl Worker {
         let Some((_, quiet)) = &mut self.playback else {
             return;
         };
-        if self.mixer.local_left() || self.player.busy() {
+        if self.mixer.local_left() || self.players.busy() {
             *quiet = None;
             return;
         }
@@ -3154,29 +3158,50 @@ impl Worker {
 
     // ---------------------------------------------------------- files
 
-    /// What plays from a file of the chat ends, and is said to.
-    fn stop_file(&mut self) {
-        // What is on its way is no longer wanted.
-        self.file_gen = self.file_gen.wrapping_add(1);
-        // The window hears of it from the player.
-        self.player.stop();
-        if let Some(id) = self.file_asked.take() {
+    /// What plays of the file of the chat `id`, or is on its way, ends,
+    /// and is said to.
+    fn stop_file(&mut self, id: &str) {
+        if let Some(at) = self.files_asked.iter().position(|(_, a)| a == id) {
+            let (_, id) = self.files_asked.remove(at);
             self.tell(Update::FilePlay {
                 id,
                 how: Playing::Done,
             });
         }
+        // The window hears of it from the player.
+        if let Some(p) = self.players.of(id) {
+            p.stop();
+        }
+    }
+
+    /// Every file of the chat that plays, or is on its way, ends.
+    fn stop_files(&mut self) {
+        for (_, id) in std::mem::take(&mut self.files_asked) {
+            self.tell(Update::FilePlay {
+                id,
+                how: Playing::Done,
+            });
+        }
+        for p in self.players.iter() {
+            p.stop();
+        }
     }
 
     /// Plays a sound or a film of a message: fetched whole, up to
     /// [`film::SOUND_BYTES`] (a film [`film::FILM_BYTES`]), held to the
-    /// hash its author signed, then read and decoded on the player's
-    /// thread as it plays. One plays at a
-    /// time, and another replaces it. Never the server's word for what it
-    /// is: what its sender said (`film`) chooses the decoder, and the
-    /// bytes have to be that.
+    /// hash its author signed, then read and decoded on a player's
+    /// thread as it plays. Up to [`schatter_audio::FILES`] play at once,
+    /// and are on their way: past them, the one asked for longest ago
+    /// makes way, and once there, the one that started longest ago
+    /// ([`crate::film::Players::pick`]). The same file asked again starts
+    /// over. Never the server's word for what it is: what its sender said
+    /// (`film`) chooses the decoder, and the bytes have to be that.
     fn play_file(&mut self, file: PlayFile) {
-        self.stop_file();
+        self.stop_file(&file.id);
+        if self.files_asked.len() >= schatter_audio::FILES {
+            let (_, oldest) = self.files_asked[0].clone();
+            self.stop_file(&oldest);
+        }
         let failed = |this: &mut Self, why: &str| {
             this.tell(Update::FilePlay {
                 id: file.id.clone(),
@@ -3209,7 +3234,7 @@ impl Worker {
         );
         self.file_gen = self.file_gen.wrapping_add(1);
         let gen_ = self.file_gen;
-        self.file_asked = Some(file.id.clone());
+        self.files_asked.push((gen_, file.id.clone()));
         self.tell(Update::FilePlay {
             id: file.id.clone(),
             how: Playing::Checking,
@@ -4694,17 +4719,17 @@ impl Worker {
                 return;
             }
             Side::FileDecoded(gen_, id, result) => {
-                // Not the one wanted any more: it was replaced or stopped.
-                if gen_ != self.file_gen {
+                // Not one wanted any more: it was replaced or stopped.
+                let Some(at) = self.files_asked.iter().position(|(g, _)| *g == gen_) else {
                     return;
-                }
-                self.file_asked = None;
+                };
+                self.files_asked.remove(at);
                 match result {
                     Ok(media) => {
                         // It may wait a moment for the one before to end:
                         // not on this thread.
                         let (player, mixer, trace, at) = (
-                            self.player.clone(),
+                            self.players.pick(&id),
                             self.mixer.clone(),
                             self.trace,
                             id.clone(),
@@ -5721,7 +5746,7 @@ mod tests {
             identity,
             store,
             Stage::default(),
-            crate::film::Player::default(),
+            crate::film::Players::default(),
             Settings::default(),
             false,
             updates_tx,
@@ -6094,7 +6119,7 @@ mod tests {
             identity,
             store.clone(),
             Stage::default(),
-            crate::film::Player::default(),
+            crate::film::Players::default(),
             Settings::default(),
             false,
         );
@@ -6246,7 +6271,7 @@ mod tests {
             identity,
             store,
             Stage::default(),
-            crate::film::Player::default(),
+            crate::film::Players::default(),
             Settings::default(),
             false,
         );
@@ -6407,7 +6432,7 @@ mod fix_08 {
             identity,
             store,
             Stage::default(),
-            crate::film::Player::default(),
+            crate::film::Players::default(),
             Settings::default(),
             false,
             updates,
@@ -6423,7 +6448,7 @@ mod fix_08 {
             identity,
             store,
             Stage::default(),
-            crate::film::Player::default(),
+            crate::film::Players::default(),
             Settings::default(),
             false,
         )
@@ -7693,7 +7718,7 @@ mod verify_08 {
             identity,
             store,
             Stage::default(),
-            crate::film::Player::default(),
+            crate::film::Players::default(),
             Settings::default(),
             false,
         );
@@ -7767,7 +7792,7 @@ mod connection_tests {
             identity,
             store,
             Stage::default(),
-            crate::film::Player::default(),
+            crate::film::Players::default(),
             Settings::default(),
             false,
             updates_tx,

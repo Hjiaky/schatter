@@ -264,16 +264,17 @@ fn controls_in(
         )));
     }
     // The speeds, in a menu, as a browser's controls have them.
-    let owner = key.to_owned();
+    let (owner, p) = (key.to_owned(), player.clone());
     out = out.child(
         button("film-more", "more")
             .named(t("native.film.speed"))
             .on_press(move |s: &mut Client| {
-                if s.film_speeds.as_deref() == Some(owner.as_str()) {
+                if s.film_speeds.as_ref().is_some_and(|(k, _)| *k == owner) {
                     s.close_speeds();
                 } else {
-                    s.film_speeds = Some(owner.clone());
-                    s.player.hold_controls(true);
+                    s.close_speeds();
+                    s.film_speeds = Some((owner.clone(), p.clone()));
+                    p.hold_controls(true);
                 }
             }),
     );
@@ -286,8 +287,9 @@ fn controls_in(
     }
     // A control of the player has the keys: the player's keys but Space,
     // which presses the control.
-    out.on_key(|s: &mut Client, e: &KeyEvent, tx: &mut Tx| {
-        !matches!(&e.key, Pressed::Text(t) if t == " ") && s.player_key(e, None, tx)
+    let p = player.clone();
+    out.on_key(move |s: &mut Client, e: &KeyEvent, tx: &mut Tx| {
+        !matches!(&e.key, Pressed::Text(t) if t == " ") && s.player_key(&p, e, None, tx)
     })
 }
 
@@ -295,6 +297,7 @@ fn controls_in(
 pub fn film_box(key: &str, now: &Now, view: FilmView, th: &Theme) -> El {
     let (w, h) = box_size(now.size);
     let large = view.clone();
+    let (p1, p2, p3) = (now.player.clone(), now.player.clone(), now.player.clone());
     let mut stage = el()
         .key(format!("film-{key}"))
         .size(w, h)
@@ -302,14 +305,16 @@ pub fn film_box(key: &str, now: &Now, view: FilmView, th: &Theme) -> El {
         .clip_rounded(RADIUS_S)
         .fill(Color::BLACK)
         .focusable(true)
-        .on_key(move |s: &mut Client, e: &KeyEvent, tx: &mut Tx| s.player_key(e, Some(&large), tx))
-        .on_pointer_move_local(|s: &mut Client, _: PointerEvent, tx: &mut Tx| {
-            s.player.pointer_moved();
+        .on_key(move |s: &mut Client, e: &KeyEvent, tx: &mut Tx| {
+            s.player_key(&p1, e, Some(&large), tx)
+        })
+        .on_pointer_move_local(move |_: &mut Client, _: PointerEvent, tx: &mut Tx| {
+            p2.pointer_moved();
             tx.live_only();
         })
-        .on_hover_change(|s: &mut Client, on: bool, tx: &mut Tx| {
+        .on_hover_change(move |_: &mut Client, on: bool, tx: &mut Tx| {
             if !on {
-                s.player.pointer_left();
+                p3.pointer_left();
             }
             tx.live_only();
         })
@@ -353,17 +358,21 @@ pub fn film_box(key: &str, now: &Now, view: FilmView, th: &Theme) -> El {
 }
 
 impl Client {
-    /// Takes in how the player stands, when it changed: the rows of the
-    /// file that plays are built again, the trace told.
+    /// Takes in how the players stand, when one changed: the rows of the
+    /// files that play are built again, the trace told.
     pub(super) fn player_sync(&mut self) {
         use super::chat::Played;
-        let look = self.player.look();
+        let looks: Vec<(Player, crate::film::Look)> = self
+            .players
+            .iter()
+            .filter_map(|p| p.look().map(|l| (p.clone(), l)))
+            .collect();
         let before = self.more.played.clone();
-        // What played before and is no longer the player's is over.
-        self.more.played.retain(|id, p| {
-            !matches!(p, Played::Now(_)) || look.as_ref().is_some_and(|l| &l.id == id)
-        });
-        if let Some(l) = &look {
+        // What played before and is no longer a player's is over.
+        self.more
+            .played
+            .retain(|id, p| !matches!(p, Played::Now(_)) || looks.iter().any(|(_, l)| &l.id == id));
+        for (player, l) in &looks {
             let entry = match &l.phase {
                 Phase::Failed(why) => Played::Failed(why_words(why)),
                 phase => Played::Now(Box::new(Now {
@@ -372,11 +381,13 @@ impl Client {
                     mute: l.mute_because.clone(),
                     muted: l.muted,
                     duration_us: l.duration_us,
-                    player: self.player.clone(),
+                    player: player.clone(),
                 })),
             };
             if self.more.played.len() >= 32 {
-                self.more.played.retain(|id, _| *id == l.id);
+                self.more
+                    .played
+                    .retain(|id, _| looks.iter().any(|(_, l)| &l.id == id));
             }
             self.more.played.insert(l.id.clone(), entry);
         }
@@ -393,21 +404,23 @@ impl Client {
                 Some(Played::Checking) => "checking",
                 None => "stopped",
             };
-            if let Some(l) = &look {
-                let (was, is) = (said(before.get(&l.id)), said(self.more.played.get(&l.id)));
-                if was != is {
+            let mut ids: Vec<&String> = before.keys().chain(self.more.played.keys()).collect();
+            ids.sort();
+            ids.dedup();
+            for id in ids {
+                let (was, is) = (said(before.get(id)), said(self.more.played.get(id)));
+                if was != is && !(was == "checking" && is == "stopped") {
                     self.trace(|| format!("play {is}"));
                 }
-            } else {
-                self.trace(|| "play stopped".into());
             }
             self.rebuild();
         }
         // The large view of a film that is no longer played closes.
         if let Some(Dialog::Film(v)) = &self.dialog
-            && look
-                .as_ref()
-                .is_none_or(|l| l.id != v.id || l.size.is_none() && l.phase != Phase::Loading)
+            && looks
+                .iter()
+                .find(|(_, l)| l.id == v.id)
+                .is_none_or(|(_, l)| l.size.is_none() && l.phase != Phase::Loading)
         {
             self.dialog = None;
             self.trace(|| "dialog closed".into());
@@ -422,10 +435,13 @@ impl Client {
             self.close_speeds();
             return true;
         }
-        if !matches!(self.dialog, Some(Dialog::Film(_))) {
+        let Some(Dialog::Film(v)) = &self.dialog else {
             return false;
-        }
-        self.player_key(e, None, tx)
+        };
+        let Some(p) = self.players.of(&v.id) else {
+            return false;
+        };
+        self.player_key(&p, e, None, tx)
     }
 
     /// A browser's keys for the file that plays: Space (and K) plays or
@@ -435,6 +451,7 @@ impl Client {
     /// message. Says whether the key was one of them.
     pub(super) fn player_key(
         &mut self,
+        p: &Player,
         e: &KeyEvent,
         large: Option<&FilmView>,
         tx: &mut Tx,
@@ -442,7 +459,6 @@ impl Client {
         if e.mods.cmd || e.mods.alt || e.mods.ctrl {
             return false;
         }
-        let p = self.player.clone();
         match &e.key {
             Pressed::Left => p.seek_by(-5_000_000),
             Pressed::Right => p.seek_by(5_000_000),
@@ -458,8 +474,8 @@ impl Client {
             _ => return false,
         }
         // A key is a move too: the controls show.
-        if self.player.look().is_some_and(|l| l.size.is_some()) {
-            self.player.pointer_moved();
+        if p.look().is_some_and(|l| l.size.is_some()) {
+            p.pointer_moved();
         }
         true
     }
@@ -496,14 +512,18 @@ impl Client {
             self.trace(|| "film window".into());
         }
         // A menu of speeds whose file no longer plays goes.
-        if self.film_speeds.is_some() && self.player.look().is_none() {
+        if self
+            .film_speeds
+            .as_ref()
+            .is_some_and(|(_, p)| p.look().is_none())
+        {
             self.close_speeds();
         }
     }
 
     pub(super) fn close_speeds(&mut self) {
-        if self.film_speeds.take().is_some() {
-            self.player.hold_controls(false);
+        if let Some((_, p)) = self.film_speeds.take() {
+            p.hold_controls(false);
         }
     }
 
@@ -511,8 +531,8 @@ impl Client {
     /// speed` in a browser's menu of a player): the eight it offers, the one
     /// it plays at ticked.
     pub(super) fn film_speeds_view(&self) -> Option<El> {
-        let key = self.film_speeds.as_ref()?;
-        let look = self.player.look()?;
+        let (key, player) = self.film_speeds.as_ref()?;
+        let look = player.look()?;
         let th = &self.th;
         let items = RATES.iter().map(|&rate| {
             let words = if rate == 1.0 {
@@ -521,6 +541,7 @@ impl Client {
                 i18n::localized(&rate.to_string())
             };
             let on = look.rate == rate;
+            let p = player.clone();
             parts::menu_item(format!("film-rate-{rate}"), None, words, false, th)
                 .checked(on)
                 .children(on.then(|| {
@@ -530,7 +551,7 @@ impl Client {
                         .child(icon("check", 16.0, th.text))
                 }))
                 .on_press(move |s: &mut Client| {
-                    s.player.set_rate(rate);
+                    p.set_rate(rate);
                     s.trace(|| format!("film speed {rate}"));
                     s.close_speeds();
                 })
@@ -634,16 +655,25 @@ impl Client {
             // The keys of a browser's player, whatever in it has them (a
             // modal view keeps them from the window's own).
             .focusable(true)
-            .on_key(|s: &mut Client, e: &KeyEvent, tx: &mut Tx| s.player_key(e, None, tx))
-            .on_pointer_move_local(|s: &mut Client, _: PointerEvent, tx: &mut Tx| {
-                s.player.pointer_moved();
-                tx.live_only();
+            .on_key({
+                let p = now.player.clone();
+                move |s: &mut Client, e: &KeyEvent, tx: &mut Tx| s.player_key(&p, e, None, tx)
             })
-            .on_hover_change(|s: &mut Client, on: bool, tx: &mut Tx| {
-                if !on {
-                    s.player.pointer_left();
+            .on_pointer_move_local({
+                let p = now.player.clone();
+                move |_: &mut Client, _: PointerEvent, tx: &mut Tx| {
+                    p.pointer_moved();
+                    tx.live_only();
                 }
-                tx.live_only();
+            })
+            .on_hover_change({
+                let p = now.player.clone();
+                move |_: &mut Client, on: bool, tx: &mut Tx| {
+                    if !on {
+                        p.pointer_left();
+                    }
+                    tx.live_only();
+                }
             })
             .child(header.live_opacity(now.player.controls().smooth(FADE)))
             .child(stage)

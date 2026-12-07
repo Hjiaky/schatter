@@ -800,12 +800,15 @@ impl Client {
             Playing::Done => {
                 self.more.played.remove(&id);
             }
-            // Only ever what was asked for, and one at a time: the map
-            // holds a handful.
+            // Only ever what was asked for, a few at a time
+            // (`schatter_audio::FILES`), beside what plays: the map holds a
+            // handful, and words of what failed make room first.
             Playing::Checking => {
-                self.more
-                    .played
-                    .retain(|_, p| matches!(p, Played::Failed(_)));
+                if self.more.played.len() >= 32 {
+                    self.more
+                        .played
+                        .retain(|_, p| !matches!(p, Played::Failed(_)));
+                }
                 self.more.played.insert(id, Played::Checking);
             }
             // The player says how it stands from here on (`player_sync`).

@@ -229,6 +229,10 @@ struct Shared {
     /// follow.
     controls: Live<f32>,
     pointer: Mutex<Pointer>,
+    /// The mixer's track it plays on (of [`schatter_audio::FILES`]), and
+    /// when it last started a file, as a count: the oldest makes way.
+    slot: usize,
+    started: AtomicU64,
 }
 
 /// Which slider.
@@ -247,6 +251,13 @@ pub struct Player(Arc<Shared>);
 
 impl Default for Player {
     fn default() -> Self {
+        Player::on(0)
+    }
+}
+
+impl Player {
+    /// A player on the mixer's track `slot`.
+    pub fn on(slot: usize) -> Player {
         Player(Arc::new(Shared {
             state: Mutex::new(State {
                 round: 0,
@@ -269,7 +280,80 @@ impl Default for Player {
             muted: std::sync::atomic::AtomicBool::new(false),
             controls: Live::new(1.0),
             pointer: Mutex::new(Pointer::default()),
+            slot,
+            started: AtomicU64::new(0),
         }))
+    }
+}
+
+/// The files of the chat that play at once: one player for each of the
+/// mixer's tracks ([`schatter_audio::FILES`]), each with a thread of its
+/// own while it holds a file.
+#[derive(Clone)]
+pub struct Players(Arc<[Player; schatter_audio::FILES]>);
+
+impl Default for Players {
+    fn default() -> Self {
+        Players(Arc::new(std::array::from_fn(Player::on)))
+    }
+}
+
+impl Players {
+    pub fn iter(&self) -> impl Iterator<Item = &Player> {
+        self.0.iter()
+    }
+
+    /// The player holding the file `id`.
+    pub fn of(&self, id: &str) -> Option<Player> {
+        self.0
+            .iter()
+            .find(|p| p.look().is_some_and(|l| l.id == id))
+            .cloned()
+    }
+
+    /// The player to play the file `id` on: the one holding it already,
+    /// else one holding none, else the one that started longest ago,
+    /// which makes way.
+    pub fn pick(&self, id: &str) -> Player {
+        if let Some(p) = self.of(id) {
+            return p;
+        }
+        if let Some(p) = self.0.iter().find(|p| p.look().is_none() && !p.busy()) {
+            return p.clone();
+        }
+        if let Some(p) = self.0.iter().find(|p| p.look().is_none()) {
+            return p.clone();
+        }
+        self.0
+            .iter()
+            .min_by_key(|p| p.0.started.load(Ordering::Relaxed))
+            .unwrap_or(&self.0[0])
+            .clone()
+    }
+
+    /// What to call when how one of them stands changes.
+    pub fn on_change(&self, wake: impl Fn() + Send + Sync + Clone + 'static) {
+        for p in self.0.iter() {
+            p.on_change(wake.clone());
+        }
+    }
+
+    /// A number that is another after every such change of any of them.
+    pub fn changes(&self) -> u64 {
+        self.0
+            .iter()
+            .fold(0u64, |sum, p| sum.wrapping_add(p.changes()))
+    }
+
+    /// Whether any plays or holds a file.
+    pub fn busy(&self) -> bool {
+        self.0.iter().any(Player::busy)
+    }
+
+    /// Pictures shown since the program started, by all of them.
+    #[cfg(test)]
+    pub fn shown(&self) -> u64 {
+        self.0.iter().map(Player::shown).sum()
     }
 }
 
@@ -353,6 +437,11 @@ impl Player {
             }
             std::thread::sleep(Duration::from_millis(5));
         }
+        static STARTS: AtomicU64 = AtomicU64::new(0);
+        self.0.started.store(
+            STARTS.fetch_add(1, Ordering::Relaxed) + 1,
+            Ordering::Relaxed,
+        );
         let round = {
             let mut st = self.lock();
             st.round = st.round.wrapping_add(1);
@@ -633,10 +722,12 @@ struct Clock {
     sound: bool,
     /// The film's time that passes in a second played.
     rate: f64,
+    /// The mixer's track it follows.
+    slot: usize,
 }
 
 impl Clock {
-    fn new(at: i64, sound: bool, rate: f32) -> Clock {
+    fn new(at: i64, sound: bool, rate: f32, slot: usize) -> Clock {
         Clock {
             base: at,
             anchor: (Instant::now(), at),
@@ -644,6 +735,7 @@ impl Clock {
             held: None,
             sound,
             rate: f64::from(nearest_rate(rate)),
+            slot,
         }
     }
 
@@ -652,7 +744,7 @@ impl Clock {
             return at;
         }
         if self.sound {
-            let (_, played) = mixer.track_state();
+            let (_, played) = mixer.track_state(self.slot);
             if played != self.played {
                 self.played = played;
                 let at = self.base
@@ -721,6 +813,8 @@ struct Pictures {
 
 struct Run {
     player: Player,
+    /// The mixer's track it plays on.
+    slot: usize,
     round: u64,
     mixer: Mixer,
     trace: bool,
@@ -742,7 +836,9 @@ struct Run {
 
 impl Run {
     fn new(player: Player, round: u64, mixer: Mixer, trace: bool) -> Run {
+        let slot = player.0.slot;
         Run {
+            slot,
             player,
             round,
             mixer,
@@ -750,7 +846,7 @@ impl Run {
             data: Vec::new(),
             feed: Feed::None,
             pictures: None,
-            clock: Clock::new(0, false, 1.0),
+            clock: Clock::new(0, false, 1.0, slot),
             duration: 0,
             phase: Phase::Loading,
             idle_since: None,
@@ -813,8 +909,8 @@ impl Run {
             self.set_phase(Phase::Failed(why), None, None);
             return;
         }
-        self.mixer.track_clear();
-        self.mixer.track_pause(false);
+        self.mixer.track_clear(self.slot);
+        self.mixer.track_pause(self.slot, false);
         let size = self.pictures.as_ref().map(|p| p.size);
         self.set_phase(Phase::Playing, size.filter(|s| s.0 > 0), None);
         self.player.show_time(0, self.duration);
@@ -886,7 +982,7 @@ impl Run {
             self.set_phase(Phase::Loading, None, mute);
         }
         self.data = data;
-        self.clock = Clock::new(0, sound, 1.0);
+        self.clock = Clock::new(0, sound, 1.0, self.slot);
         Ok(())
     }
 
@@ -910,7 +1006,7 @@ impl Run {
             let gain = self.player.gain();
             if gain != self.gain {
                 self.gain = gain;
-                self.mixer.track_gain(gain);
+                self.mixer.track_gain(self.slot, gain);
             }
             if let Some(at) = seek {
                 self.seek(at.clamp(0, self.duration));
@@ -919,11 +1015,11 @@ impl Run {
             self.controls(!held && self.pictures.is_some());
             if paused && self.phase == Phase::Playing {
                 self.clock.hold(&self.mixer);
-                self.mixer.track_pause(true);
+                self.mixer.track_pause(self.slot, true);
                 self.set_phase(Phase::Paused, None, None);
             } else if !paused && self.phase == Phase::Paused {
                 self.clock.go_on();
-                self.mixer.track_pause(false);
+                self.mixer.track_pause(self.slot, false);
                 self.set_phase(Phase::Playing, None, None);
             }
             if held {
@@ -955,8 +1051,8 @@ impl Run {
                 }
             };
             if self.over(now) {
-                self.mixer.track_clear();
-                self.clock = Clock::new(self.duration, false, self.rate);
+                self.mixer.track_clear(self.slot);
+                self.clock = Clock::new(self.duration, false, self.rate, self.slot);
                 self.clock.held = Some(self.duration);
                 self.player.show_time(self.duration, self.duration);
                 self.player.lock().position_us = self.duration;
@@ -997,7 +1093,7 @@ impl Run {
         }
         let now = self.clock.now(&self.mixer).clamp(0, self.duration.max(0));
         let held = self.clock.held;
-        self.mixer.track_clear();
+        self.mixer.track_clear(self.slot);
         let mut base = now;
         if let Feed::Packets {
             decoder,
@@ -1019,7 +1115,7 @@ impl Run {
             }
         }
         let sound = !matches!(self.feed, Feed::None);
-        self.clock = Clock::new(base, sound, rate);
+        self.clock = Clock::new(base, sound, rate, self.slot);
         if held.is_some() {
             self.clock.held = Some(base);
         }
@@ -1065,7 +1161,7 @@ impl Run {
     /// Hands the mixer the sound up to [`AHEAD`]; says whether there is
     /// more to do at once.
     fn feed_sound(&mut self, _now: i64) -> bool {
-        let (queued, _) = self.mixer.track_state();
+        let (queued, _) = self.mixer.track_state(self.slot);
         if queued >= AHEAD {
             return false;
         }
@@ -1081,7 +1177,7 @@ impl Run {
                 fresh,
             } => {
                 if !spill.is_empty() {
-                    let took = self.mixer.track_push(spill);
+                    let took = self.mixer.track_push(self.slot, spill);
                     spill.drain(..took);
                     return spill.is_empty();
                 }
@@ -1090,7 +1186,7 @@ impl Run {
                 if let Some(st) = stretch {
                     st.pull(spill);
                     if !spill.is_empty() {
-                        let took = self.mixer.track_push(spill);
+                        let took = self.mixer.track_push(self.slot, spill);
                         spill.drain(..took);
                         return true;
                     }
@@ -1102,7 +1198,7 @@ impl Run {
                     if let Some(st) = stretch {
                         st.finish(spill);
                         if !spill.is_empty() {
-                            let took = self.mixer.track_push(spill);
+                            let took = self.mixer.track_push(self.slot, spill);
                             spill.drain(..took);
                             return true;
                         }
@@ -1135,7 +1231,7 @@ impl Run {
                     fresh.clear();
                     st.pull(spill);
                 }
-                let took = self.mixer.track_push(spill);
+                let took = self.mixer.track_push(self.slot, spill);
                 spill.drain(..took);
                 true
             }
@@ -1206,14 +1302,14 @@ impl Run {
                     && stretch.as_ref().is_none_or(|s| s.drained())
             }
         };
-        let (queued, _) = self.mixer.track_state();
+        let (queued, _) = self.mixer.track_state(self.slot);
         // Past its length it is over, whether or not a sound card took
         // the rest of its sound.
         pictures_done && ((sound_done && queued == 0) || now >= self.duration)
     }
 
     fn seek(&mut self, at: i64) {
-        self.mixer.track_clear();
+        self.mixer.track_clear(self.slot);
         let mut base = at;
         match &mut self.feed {
             Feed::Packets {
@@ -1259,7 +1355,7 @@ impl Run {
         }
         let sound = !matches!(self.feed, Feed::None);
         let held = self.clock.held.is_some() || self.phase == Phase::Ended;
-        self.clock = Clock::new(base, sound, self.rate);
+        self.clock = Clock::new(base, sound, self.rate, self.slot);
         if held {
             self.clock.held = Some(base);
         }
@@ -1267,13 +1363,13 @@ impl Run {
         self.player.show_time(at, self.duration);
         self.said_second = -1;
         if self.phase == Phase::Ended {
-            self.mixer.track_pause(true);
+            self.mixer.track_pause(self.slot, true);
             let paused = self.player.lock().paused;
             if paused {
                 self.set_phase(Phase::Paused, None, None);
             } else {
                 self.clock.go_on();
-                self.mixer.track_pause(false);
+                self.mixer.track_pause(self.slot, false);
                 self.set_phase(Phase::Playing, None, None);
             }
         }
@@ -1286,8 +1382,8 @@ impl Run {
         if !mine {
             return;
         }
-        self.mixer.track_clear();
-        self.mixer.track_pause(false);
+        self.mixer.track_clear(self.slot);
+        self.mixer.track_pause(self.slot, false);
         let failed = matches!(self.phase, Phase::Failed(_));
         if !failed {
             let had = self.player.lock().look.take().is_some();

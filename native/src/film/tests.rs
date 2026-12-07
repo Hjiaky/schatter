@@ -801,7 +801,7 @@ fn a_long_sound_plays_at_once_and_is_never_held_decoded() {
     }
     assert_eq!(player.look().unwrap().duration_us, 40 * 60 * 1_000_000);
     std::thread::sleep(Duration::from_millis(300));
-    let (queued, _) = mixer.track_state();
+    let (queued, _) = mixer.track_state(0);
     assert!(queued <= 2 * 48_000 * 2, "{queued} waiting");
     // Far into it, at once.
     player.seek_to(0.9);
@@ -962,7 +962,9 @@ fn the_controls_of_a_film_go_while_it_plays_and_nothing_points_at_it() {
     wait_for("playing", &|| {
         player.look().is_some_and(|l| l.phase == Phase::Playing)
     });
-    // Nothing pointed at it: they go.
+    // Slow, so that six seconds of film last through what follows.
+    player.set_rate(0.25);
+    // They show as it starts; nothing pointed at it: they go.
     wait_for("gone", &|| player.controls().get() == 0.0);
     // The pointer moves over it: they come, and go again after a while.
     player.pointer_moved();
@@ -996,4 +998,66 @@ fn a_speed_is_one_a_browser_offers() {
     let player = Player::default();
     player.set_rate(2.0);
     assert_eq!(player.rate(), 1.0);
+}
+
+#[test]
+fn files_play_at_once_each_on_its_own_track_and_the_oldest_makes_way() {
+    let players = Players::default();
+    let mixer = Mixer::new();
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let card = drain(mixer.clone(), stop.clone());
+    let until = |what: &str, ok: &dyn Fn() -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !ok() {
+            assert!(Instant::now() < deadline, "never: {what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let names = ["tone.wav", "tone.flac", "tone.ogg"];
+    for (i, name) in names.iter().enumerate() {
+        let id = format!("m:{i}");
+        let p = players.pick(&id);
+        p.start(id, Media::Sound(film(name)), mixer.clone(), false)
+            .unwrap();
+    }
+    // All three at once: each its own player, its thread, its track.
+    until("all three playing", &|| {
+        players
+            .iter()
+            .all(|p| p.look().is_some_and(|l| l.phase == Phase::Playing))
+    });
+    let ids: Vec<String> = players.iter().map(|p| p.look().unwrap().id).collect();
+    assert_eq!(ids, ["m:0", "m:1", "m:2"]);
+    until("each heard", &|| {
+        (0..schatter_audio::FILES).all(|slot| mixer.track_state(slot).1 > 4800)
+    });
+    assert!(players.iter().filter(|p| p.busy()).count() <= schatter_audio::FILES);
+    // The same file again is on the player that has it; a fourth goes on
+    // the one that started longest ago.
+    assert_eq!(players.pick("m:1").look().unwrap().id, "m:1");
+    let fourth = players.pick("m:3");
+    assert_eq!(fourth.look().unwrap().id, "m:0");
+    fourth
+        .start(
+            "m:3".into(),
+            Media::Sound(film("tone.mp3")),
+            mixer.clone(),
+            false,
+        )
+        .unwrap();
+    until("the fourth in the first's place", &|| {
+        players.of("m:0").is_none()
+    });
+    assert!(players.of("m:3").is_some());
+    assert!(players.of("m:1").is_some() && players.of("m:2").is_some());
+    // Once one has ended and let go, its player is the next one free.
+    for p in players.iter() {
+        p.stop();
+    }
+    until("all let go", &|| !players.busy());
+    stop.store(true, Ordering::Relaxed);
+    card.join().unwrap();
+    assert_eq!(players.shown(), 0);
+    let free = players.pick("m:9");
+    assert!(free.look().is_none());
 }

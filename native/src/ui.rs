@@ -1056,8 +1056,9 @@ pub struct Client {
     stage_width: std::cell::Cell<f32>,
     fire_frame: usize,
     fire_due: f64,
-    /// The menu of speeds of a file that plays, by its controls' key.
-    film_speeds: Option<String>,
+    /// The menu of speeds of a file that plays, by its controls' key, and
+    /// its player.
+    film_speeds: Option<(String, crate::film::Player)>,
     /// The window was made full screen for the large view of a film, and
     /// is made a window again when that closes; and whether it is full
     /// screen now, as the last drawing saw.
@@ -1105,7 +1106,8 @@ pub struct Client {
     stage_seen: u64,
     /// The sound or film of the chat that plays, and what it counted when
     /// the window last looked (`Player::changes`).
-    pub(crate) player: crate::film::Player,
+    /// The files of the chat that play, each on a player of its own.
+    pub(crate) players: crate::film::Players,
     player_seen: u64,
 
     dialog: Option<Dialog>,
@@ -1262,7 +1264,7 @@ impl Client {
     pub fn new(
         net: mpsc::UnboundedSender<Cmd>,
         stage: Stage,
-        player: crate::film::Player,
+        players: crate::film::Players,
         store: Arc<Store>,
         me: String,
         start: Start,
@@ -1320,7 +1322,7 @@ impl Client {
         }
         {
             let app = app.clone();
-            player.on_change(move || app.wake());
+            players.on_change(move || app.wake());
         }
 
         let servers: Vec<Server> = store
@@ -1337,8 +1339,8 @@ impl Client {
         let mut this = Self {
             net,
             stage_seen: stage.changes(),
-            player_seen: player.changes(),
-            player,
+            player_seen: players.changes(),
+            players,
             stage,
             store,
             trace,
@@ -4281,7 +4283,7 @@ impl Client {
             changed = true;
         }
         // The file of the chat that plays started, paused, ended or failed.
-        let played = self.player.changes();
+        let played = self.players.changes();
         if played != self.player_seen {
             self.player_seen = played;
             self.player_sync();

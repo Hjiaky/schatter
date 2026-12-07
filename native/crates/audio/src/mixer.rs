@@ -56,9 +56,13 @@ struct Inner {
     /// Short sounds of this side's own that may overlap (a game's), unlike
     /// `local`, which plays one after another.
     clips: Mutex<Vec<Clip>>,
-    /// The file of the chat that plays (a sound, a film's sound).
-    track: Mutex<Track>,
+    /// The files of the chat that play (sounds, films' sounds), each
+    /// with a track of its own.
+    tracks: [Mutex<Track>; FILES],
 }
+
+/// Files of the chat that play at once, each on a track of its own.
+pub const FILES: usize = 3;
 
 /// The most of the file that plays held, in samples: two seconds of
 /// stereo. Whoever plays it keeps it filled.
@@ -144,9 +148,11 @@ impl Mixer {
                 reference_on: AtomicBool::new(false),
                 clips: Mutex::new(Vec::with_capacity(MAX_CLIPS)),
                 reference: Mutex::new(VecDeque::new()),
-                track: Mutex::new(Track {
-                    gain: 1.0,
-                    ..Track::default()
+                tracks: std::array::from_fn(|_| {
+                    Mutex::new(Track {
+                        gain: 1.0,
+                        ..Track::default()
+                    })
                 }),
             }),
         }
@@ -255,8 +261,8 @@ impl Mixer {
                 }
             }
         }
-        {
-            let mut track = lock(&self.inner.track);
+        for track in &self.inner.tracks {
+            let mut track = lock(track);
             if !track.paused {
                 let take = track.pcm.len().min(out.len()) & !1;
                 let gain = track.gain;
@@ -382,14 +388,22 @@ impl Mixer {
     pub fn local_left(&self) -> bool {
         !lock(&self.inner.local).is_empty()
             || !lock(&self.inner.clips).is_empty()
-            || !lock(&self.inner.track).pcm.is_empty()
+            || self.inner.tracks.iter().any(|t| !lock(t).pcm.is_empty())
     }
 
-    /// Adds stereo frames (interleaved, 48 kHz) to the file that plays, as
-    /// many as there is room for (two seconds in all); says how many
-    /// samples were taken. What is not a number is silence.
-    pub fn track_push(&self, stereo: &[f32]) -> usize {
-        let mut track = lock(&self.inner.track);
+    /// The track of the file that plays in `slot` (of [`FILES`]); one past
+    /// them is none.
+    fn track(&self, slot: usize) -> Option<std::sync::MutexGuard<'_, Track>> {
+        self.inner.tracks.get(slot).map(|t| lock(t))
+    }
+
+    /// Adds stereo frames (interleaved, 48 kHz) to the file that plays in
+    /// `slot`, as many as there is room for (two seconds in all); says how
+    /// many samples were taken. What is not a number is silence.
+    pub fn track_push(&self, slot: usize, stereo: &[f32]) -> usize {
+        let Some(mut track) = self.track(slot) else {
+            return 0;
+        };
         let room = TRACK_MAX.saturating_sub(track.pcm.len()) & !1;
         let take = room.min(stereo.len() & !1);
         track.pcm.extend(stereo[..take].iter().map(|&s| {
@@ -402,33 +416,38 @@ impl Mixer {
         take
     }
 
-    /// Drops what is held of the file that plays, and starts its clock
-    /// again from nothing.
-    pub fn track_clear(&self) {
-        let mut track = lock(&self.inner.track);
-        track.pcm.clear();
-        track.played = 0;
+    /// Drops what is held of the file that plays in `slot`, and starts its
+    /// clock again from nothing.
+    pub fn track_clear(&self, slot: usize) {
+        if let Some(mut track) = self.track(slot) {
+            track.pcm.clear();
+            track.played = 0;
+        }
     }
 
-    /// Holds the file that plays where it is, or lets it go on.
-    pub fn track_pause(&self, paused: bool) {
-        lock(&self.inner.track).paused = paused;
+    /// Holds the file that plays in `slot` where it is, or lets it go on.
+    pub fn track_pause(&self, slot: usize, paused: bool) {
+        if let Some(mut track) = self.track(slot) {
+            track.paused = paused;
+        }
     }
 
-    /// How loud the file that plays is: 0 to 1.
-    pub fn track_gain(&self, gain: f32) {
-        lock(&self.inner.track).gain = if gain.is_finite() {
-            gain.clamp(0.0, 1.0)
-        } else {
-            1.0
-        };
+    /// How loud the file that plays in `slot` is: 0 to 1.
+    pub fn track_gain(&self, slot: usize, gain: f32) {
+        if let Some(mut track) = self.track(slot) {
+            track.gain = if gain.is_finite() {
+                gain.clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+        }
     }
 
-    /// Frames of the file that plays held, and frames played since it was
-    /// last cleared.
-    pub fn track_state(&self) -> (usize, u64) {
-        let track = lock(&self.inner.track);
-        (track.pcm.len() / 2, track.played)
+    /// Frames of the file that plays in `slot` held, and frames played
+    /// since it was last cleared.
+    pub fn track_state(&self, slot: usize) -> (usize, u64) {
+        self.track(slot)
+            .map_or((0, 0), |track| (track.pcm.len() / 2, track.played))
     }
 
     /// Plays `pcm` (mono, 48 kHz, at most 2 s) once, at `gain` (0 to 1),
@@ -646,29 +665,52 @@ mod tests {
     }
 
     #[test]
+    fn files_that_play_at_once_each_have_their_own_track() {
+        let mixer = Mixer::new();
+        assert_eq!(mixer.track_push(0, &[0.25; 960 * 2]), 960 * 2);
+        assert_eq!(mixer.track_push(1, &[0.25; 960 * 2]), 960 * 2);
+        mixer.track_pause(2, true);
+        // Both are heard together, and each keeps its own clock.
+        let out = listen(&mixer);
+        assert!(out.iter().all(|&s| (s - soften(0.5)).abs() < 1e-6));
+        assert_eq!(mixer.track_state(0), (0, FRAME as u64));
+        assert_eq!(mixer.track_state(1), (0, FRAME as u64));
+        assert_eq!(mixer.track_state(2), (0, 0));
+        mixer.track_clear(1);
+        assert_eq!(mixer.track_state(1), (0, 0));
+        assert_eq!(mixer.track_state(0), (0, FRAME as u64));
+        // One past them is no track.
+        assert_eq!(mixer.track_push(FILES, &[0.5; 4]), 0);
+        mixer.track_gain(FILES, 0.5);
+        mixer.track_pause(FILES, true);
+        mixer.track_clear(FILES);
+        assert_eq!(mixer.track_state(FILES), (0, 0));
+    }
+
+    #[test]
     fn the_file_that_plays_has_its_gain_its_pause_and_its_clock() {
         let mixer = Mixer::new();
         // Two and a half seconds offered: two are taken.
         let offered = vec![0.5f32; RATE as usize * 5];
-        assert_eq!(mixer.track_push(&offered), RATE as usize * 4);
-        assert_eq!(mixer.track_push(&[0.5; 7]), 0);
-        mixer.track_gain(0.5);
+        assert_eq!(mixer.track_push(0, &offered), RATE as usize * 4);
+        assert_eq!(mixer.track_push(0, &[0.5; 7]), 0);
+        mixer.track_gain(0, 0.5);
         let out = listen(&mixer);
         assert!(out.iter().all(|&s| (s - soften(0.25)).abs() < 1e-6));
-        assert_eq!(mixer.track_state().1, FRAME as u64);
+        assert_eq!(mixer.track_state(0).1, FRAME as u64);
         // Held: nothing is played and the clock stands.
-        mixer.track_pause(true);
+        mixer.track_pause(0, true);
         assert!(listen(&mixer).iter().all(|&s| s == 0.0));
-        assert_eq!(mixer.track_state().1, FRAME as u64);
-        mixer.track_pause(false);
+        assert_eq!(mixer.track_state(0).1, FRAME as u64);
+        mixer.track_pause(0, false);
         mixer.set_silent(true);
         assert!(listen(&mixer).iter().all(|&s| s == 0.0));
-        assert_eq!(mixer.track_state().1, 2 * FRAME as u64);
-        mixer.track_gain(f32::NAN);
-        mixer.track_clear();
-        assert_eq!(mixer.track_state(), (0, 0));
+        assert_eq!(mixer.track_state(0).1, 2 * FRAME as u64);
+        mixer.track_gain(0, f32::NAN);
+        mixer.track_clear(0);
+        assert_eq!(mixer.track_state(0), (0, 0));
         // An odd sample and what is not a number are not played as noise.
-        assert_eq!(mixer.track_push(&[f32::INFINITY, f32::NAN, 0.1]), 2);
+        assert_eq!(mixer.track_push(0, &[f32::INFINITY, f32::NAN, 0.1]), 2);
         mixer.set_silent(false);
         let out = listen(&mixer);
         assert_eq!(&out[..2], &[0.0, 0.0]);
