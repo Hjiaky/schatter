@@ -101,7 +101,7 @@ impl Party {
                         assert!(self.tracks.contains_key(&track), "media on a track never told");
                         self.heard.entry(track).or_default().push(data);
                     }
-                    Some(VoiceEvent::ScreenReady { audio }) => self.screen = Some(audio),
+                    Some(VoiceEvent::ScreenReady { audio, .. }) => self.screen = Some(audio),
                     Some(VoiceEvent::ScreenEnded) => self.screen_ended = true,
                     Some(VoiceEvent::KeyframeWanted) => self.keyframes_wanted += 1,
                     Some(VoiceEvent::Estimate(bits)) => {

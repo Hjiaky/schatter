@@ -255,6 +255,8 @@ impl Client {
                     .reachable()
                     // Says whether their card or their menu is open.
                     .expanded(expanded || menu_of == Some(m.id.as_str()))
+                    // and that a press opens a card (`aria-haspopup`).
+                    .has_popup(rune::HasPopup::Dialog)
                     .center_y()
                     .gap(S3)
                     .h(H_CONTROL)
@@ -735,7 +737,7 @@ impl Client {
             .focusable(true)
             .role("dialog")
             .label(tp("people.card.label", &[("name", &name)]))
-            .w(300.0)
+            .w(super::card::CARD_WIDTH)
             .clip_rounded(RADIUS)
             .child(band)
             .child(body)
@@ -759,16 +761,28 @@ impl Client {
                 }
             });
         // Beside its person where there is room, to the right first; else
-        // to the left; never past the window's sides. The arrow points at
-        // them.
+        // to the left; else below, or above; never past the window's
+        // sides. The arrow points at them.
         let float = self.dress_card(Client::card_hover(float), card, cx);
+        let window_w = cx.layout_size("schatter").map_or(f32::INFINITY, |s| s[0]);
+        let at = |a: Option<[f32; 4]>| {
+            a.map_or(Side::Right, |a| {
+                super::card::card_side(a, super::card::CARD_WIDTH, window_w)
+            })
+        };
+        let gap = super::card::CARD_GAP;
         Some(match &card.anchor {
-            CardAnchor::Key(k) => float.anchored(k.clone(), Side::Right, Align::Start, 12.0),
-            CardAnchor::Rect([x, y, w, h]) => el()
-                .key("card-at")
-                .absolute(*x, *y)
-                .size(w.max(1.0), h.max(1.0))
-                .child(float.anchored("card-at", Side::Right, Align::Start, 12.0)),
+            CardAnchor::Key(k) => {
+                let side = at(cx.window_layout(k));
+                float.anchored(k.clone(), side, Align::Start, gap)
+            }
+            CardAnchor::Rect([x, y, w, h]) => {
+                let side = at(Some([*x, *y, w.max(1.0), h.max(1.0)]));
+                el().key("card-at")
+                    .absolute(*x, *y)
+                    .size(w.max(1.0), h.max(1.0))
+                    .child(float.anchored("card-at", side, Align::Start, gap))
+            }
         })
     }
 
@@ -1266,6 +1280,7 @@ impl Client {
                                 .key(face.clone())
                                 .cursor(Cursor::Pointer)
                                 .expanded(held.is_some())
+                                .has_popup(rune::HasPopup::Dialog)
                                 .child(parts::avatar(
                                     Face {
                                         user: &p.from,

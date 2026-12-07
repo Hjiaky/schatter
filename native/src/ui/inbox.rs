@@ -342,7 +342,10 @@ impl Client {
             }
             // A rest of the pointer opens their card (a press opens the
             // conversation).
-            line = super::card::rests(line, &s.key, &r.peer, &format!("dm-{}", r.peer));
+            // A press opens the conversation, a right click their menu
+            // (`aria-haspopup="menu"`, as on the web).
+            line = super::card::rests(line, &s.key, &r.peer, &format!("dm-{}", r.peer))
+                .has_popup(rune::HasPopup::Menu);
             if archivable {
                 let (k, c) = (s.key.clone(), r.channel.clone());
                 let (long, short) = if archive {
@@ -777,7 +780,7 @@ impl Client {
         }
         // A rest of the pointer opens the sender's card (a press opens
         // the entry).
-        super::card::rests(entry, &e.server, &e.from, &anchor)
+        super::card::rests(entry, &e.server, &e.from, &anchor).has_popup(rune::HasPopup::Menu)
     }
 
     /// An entry was opened: to its server, its channel and its message,

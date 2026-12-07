@@ -441,6 +441,20 @@ fn shortened(content: String, expanded: bool) -> (String, bool) {
     }
 }
 
+/// What a chip shows: the server's count and whether one reacted so oneself,
+/// until who reacted was checked; then those who signed, as the web client
+/// counts them (`chip`), and no chip where nobody signed.
+fn chip_count(n: u32, me: bool, by: Option<&[String]>, me_id: &str) -> Option<(u32, bool)> {
+    match by {
+        None => Some((n, me)),
+        Some([]) => None,
+        Some(by) => Some((
+            u32::try_from(by.len()).unwrap_or(u32::MAX),
+            by.iter().any(|u| u == me_id),
+        )),
+    }
+}
+
 /// For the tooltip of a reaction (`reactedBy` of `Chat.svelte`): who gave
 /// it, the first [`super::reacted::NAMES`] by name and the rest counted,
 /// or that the count is still the server's word. `by` is who signed such
@@ -670,6 +684,11 @@ impl Client {
         let Some(s) = self.server_mut(&key) else {
             return;
         };
+        // Its log is kept, and of the others those opened longest ago go
+        // (the core's `MAX_LOGS`, the web client's `LOGS_MAX`).
+        if let Some(st) = s.state.as_mut() {
+            st.use_log(&channel);
+        }
         let loaded = s
             .state
             .as_ref()
@@ -1275,8 +1294,9 @@ impl Client {
                     .reactions
                     .iter()
                     .take(schatter_core::state::MAX_REACTIONS)
-                    .map(|r| {
+                    .filter_map(|r| {
                         let by = s.reacted.of(&m.id, &r.e);
+                        let (n, mine) = chip_count(r.n, r.me, by, &me)?;
                         // Whoever is named and is no member any more is
                         // asked for by name, like an author.
                         for user in by.unwrap_or_default().iter().take(super::reacted::NAMES) {
@@ -1285,7 +1305,7 @@ impl Client {
                             }
                         }
                         let who = reacted_by(by, &|id| cut(&state.name_of(id), 32));
-                        (cut(&r.e, 16), r.n, r.me, who)
+                        Some((cut(&r.e, 16), n, mine, who))
                     })
                     .collect(),
                 reactions_checked: s.reacted.checked(&m.id),
@@ -3573,6 +3593,7 @@ fn eph_message(e: Rc<EphRow>, th: &Theme) -> El {
                 },
                 th,
             ))
+            .has_popup(rune::HasPopup::Dialog)
             .on_background_press_tx({
                 let author = by_card.clone();
                 move |s: &mut Client, tx| s.card_from_chat(&author, tx)
@@ -3593,6 +3614,7 @@ fn eph_message(e: Rc<EphRow>, th: &Theme) -> El {
                 .color(th.text)
                 .nowrap()
                 .cursor(Cursor::Pointer)
+                .has_popup(rune::HasPopup::Dialog)
                 .on_background_press_tx(move |s: &mut Client, tx| s.card_from_chat(&by_card, tx))
                 .on_secondary_press(move |s: &mut Client, p, _tx| {
                     s.menu_from_chat(&by_menu, (p.x, p.y))
@@ -3967,6 +3989,7 @@ fn message(m: Rc<MsgRow>, th: &Theme) -> El {
                     },
                     th,
                 ))
+                .has_popup(rune::HasPopup::Dialog)
                 .on_background_press_tx({
                     let author = author.clone();
                     move |s: &mut Client, tx| s.card_from_chat(&author, tx)
@@ -4020,6 +4043,7 @@ fn message(m: Rc<MsgRow>, th: &Theme) -> El {
                         .color(th.text)
                         .nowrap()
                         .cursor(Cursor::Pointer)
+                        .has_popup(rune::HasPopup::Dialog)
                         .on_background_press_tx({
                             let author = author.clone();
                             move |s: &mut Client, tx| s.card_from_chat(&author, tx)
@@ -4326,6 +4350,24 @@ mod tests {
     use std::collections::HashSet;
 
     use super::*;
+
+    /// A chip counts the server's word until who reacted was checked, then
+    /// those who signed, as the web client counts; where nobody signed, it
+    /// is gone.
+    #[test]
+    fn a_chip_counts_who_signed_once_that_is_known() {
+        let by = |users: &[&str]| users.iter().map(|u| u.to_string()).collect::<Vec<_>>();
+        assert_eq!(chip_count(7, true, None, "me"), Some((7, true)));
+        assert_eq!(
+            chip_count(7, false, Some(&by(&["a", "me"])), "me"),
+            Some((2, true))
+        );
+        assert_eq!(
+            chip_count(7, true, Some(&by(&["a"])), "me"),
+            Some((1, false))
+        );
+        assert_eq!(chip_count(7, true, Some(&[]), "me"), None);
+    }
 
     #[test]
     fn a_file_that_is_empty_or_too_large_is_refused_before_it_is_tried() {

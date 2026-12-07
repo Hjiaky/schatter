@@ -19,6 +19,7 @@ The words in the tables:
 - **present**: the native client does the same.
 - **partial**: it does part of it; the line says what is missing.
 - **absent**: it does not.
+- **differs**: it does it otherwise on purpose; the line says why.
 - **in work**: another change under way builds it; the line says what the
   tree holds now. None is left: films in messages, the ten smaller
   items that were in work when this was counted (from the soundboard
@@ -30,19 +31,19 @@ The words in the tables:
 
 ## Summary
 
-1143 lines in all: 1104 present, 7 partial, 1 absent, none in work, 31 that only a browser needs. A line is one thing a person can see or do, or one frame of the protocol; some things stand in two tables (a request and the button that sends it), so the numbers say how much, not exactly how many. (Before the small items of dialogs, errors, the desktop and looks: 1081 present, 30 partial. Before the cost of watching screens was cut down: 1080 present, 29 partial, 2 in work. Before VP8, counted the same way as now: 1078 present, 31 partial, 1 absent. Before the cards: 1067 present, 35 partial, 8 absent. Before the channel permissions, the settings and the terms were closed, as counted then: 1054 present, 45 partial, 8 absent. Before films and the ten smaller items were merged: 1027 present, 44 partial, 30 in work. This morning: 1136 lines, 726 present, 156 partial, 68 absent, 152 in work.)
+1143 lines in all: 1110 present, 1 partial, none absent, 1 that differs on purpose, none in work, 31 that only a browser needs. A line is one thing a person can see or do, or one frame of the protocol; some things stand in two tables (a request and the button that sends it), so the numbers say how much, not exactly how many. The one partial line is the sound of a share on Windows, written and never run there. (Before the last rows: 1104 present, 7 partial, 1 absent. Before the small items of dialogs, errors, the desktop and looks: 1081 present, 30 partial. Before the cost of watching screens was cut down: 1080 present, 29 partial, 2 in work. Before VP8, counted the same way as now: 1078 present, 31 partial, 1 absent. Before the cards: 1067 present, 35 partial, 8 absent. Before the channel permissions, the settings and the terms were closed, as counted then: 1054 present, 45 partial, 8 absent. Before films and the ten smaller items were merged: 1027 present, 44 partial, 30 in work. This morning: 1136 lines, 726 present, 156 partial, 68 absent, 152 in work.)
 
-| | present | partial | absent | in work | n/a | lines |
-|---|---|---|---|---|---|---|
-| The Electron shell | 29 | 1 | 0 | 0 | 7 | 37 |
-| The app and the protocol | 275 | 0 | 1 | 0 | 16 | 292 |
-| The chat | 189 | 0 | 0 | 0 | 0 | 189 |
-| Sidebar, voice, screens, soundboard | 192 | 1 | 0 | 0 | 4 | 197 |
-| People, files, games | 225 | 3 | 0 | 0 | 0 | 228 |
-| Settings and dialogs | 194 | 2 | 0 | 0 | 4 | 200 |
-| **In all** | **1104** | **7** | **1** | **0** | **31** | **1143** |
+| | present | partial | absent | differs | in work | n/a | lines |
+|---|---|---|---|---|---|---|---|
+| The Electron shell | 29 | 1 | 0 | 0 | 0 | 7 | 37 |
+| The app and the protocol | 276 | 0 | 0 | 0 | 0 | 16 | 292 |
+| The chat | 189 | 0 | 0 | 0 | 0 | 0 | 189 |
+| Sidebar, voice, screens, soundboard | 192 | 0 | 0 | 1 | 0 | 4 | 197 |
+| People, files, games | 228 | 0 | 0 | 0 | 0 | 0 | 228 |
+| Settings and dialogs | 196 | 0 | 0 | 0 | 0 | 4 | 200 |
+| **In all** | **1110** | **1** | **0** | **1** | **0** | **31** | **1143** |
 
-How it was counted: the first word of the status cell of every table row (`in work (…)` counts as in work), by a script over the tables after the merge of the cards, the channel permissions, the settings, VP8, the cost of watching screens and the small items. Not counted: the rows that only head a group of the app's table, and four rows with no one status (the spoiler row, the helpers of `util.ts`, and two that neither client has). A few rows were added where the web client had something the tables lacked; the counts include them.
+How it was counted: the first word of the status cell of every table row (`in work (…)` counts as in work), by a script over the tables after the merge of the cards, the channel permissions, the settings, VP8, the cost of watching screens, the small items and the last rows. Not counted: the rows that only head a group of the app's table, and four rows with no one status (the spoiler row, the helpers of `util.ts`, and two that neither client has). A few rows were added where the web client had something the tables lacked; the counts include them.
 
 Nothing was found that a merge lost: where two sessions had built the same
 feature, the one that is in the tree is whole and wired (taskbar attention
@@ -144,21 +145,20 @@ Added when it was made true again:
 
 ### What is missing, by how much it would be missed
 
+(Closed since: a card's place, below or above where neither side has
+room, and `aria-haspopup` on a member's row. Six screens watched at once
+is a difference on purpose: its row says why.)
+
 Not counting what is in work (listed after), most missed first. The tables
 below have each of these with where it is in both clients. S is under about
 fifty lines and certain; the ones that are S and not built here are still
 open because they touch what other sessions are changing, or need a look
 at Rune.
 
-1. **A card's place.** Rune flips a card to the left of its person and
-   no further: where neither side has room the web puts it below or
-   above. S.
-2. **The desktop.** A share's sound on Windows, the Windows toasts (now
+1. **The desktop.** A share's sound on Windows, the Windows toasts (now
    with a tag and group, so that one replaces another), the tray and the
    updater were written and never run on a real Windows. S and M.
-3. **Looks.** No `aria-haspopup` on a member's row (`aria-expanded` is
-   there). S.
-4. **Films of other formats.** A film plays when its pictures are H.264;
+2. **Films of other formats.** A film plays when its pictures are H.264;
    VP8, VP9, AV1, HEVC and MP4 in fragments are a download, a film's
    sound in AC-3, Vorbis, FLAC or PCM is left out, a sound of the chat
    plays up to 16 MiB (the web up to 64), and one file plays at a time.
@@ -551,7 +551,7 @@ Sizes: S = under about 50 lines and certain; M; L.
 | `avatar` | srv:3153 | net.rs:1556, 1907 | present | | |
 | `react`, `edit`, `reply`, `mention`, `eph`, `files`, `sound`, `poke`, `dm`, `table`, `table_switch` | Chat / Sidebar / PersonCard / GameMenu | ui/chat.rs:482-484, 852-868, 1907; ui/sidebar.rs:166, 591, 754; ui/members.rs:238-239; ui/game.rs:51-430 | present | | |
 | `voice_text`, `archive`, `card`, `cases`, `cases_switch`, `regular` | srv:674, 1869, 1579, 1552, 1557, 857 | ui.rs:546 (`voice_text`), ui/inbox.rs:285 (`archive`), ui/cases.rs:586, 764, 908 (`cases`, `cases_switch`, `card`), ui/members.rs:62 (`regular`) | present | - |  |
-| `codecs` | voice:971, 1538 | — | absent | Voice slice | M |
+| `codecs` | voice:971, 1538 | net.rs (`share_codec`, `screen_codecs`), core voice.rs (`first_video`, `ScreenReady::first`) | present | with `codecs` a share starts in H.264 and follows `screen_codecs`, as the web client's choice put first in the offer; without it, in the first codec of the server's offer that this client sends (VP8 there), as a browser sends where the web client leaves the order to it. Only constrained baseline is sent, so there is no ranking of H.264 profiles to do; tests `a_share_starts_in_the_offers_first_codec_where_the_server_ranks_none`, core `the_first_codec_of_a_screen_line_is_one_that_can_be_sent` |  |
 | Limits the server states (`limits.*`) with fallbacks for older servers | proto:604-617 (`limitOf`), srv:804, 1571 | core/wire.rs:513-570, net.rs:1634 | present | | |
 | Games switched off while at a table / a game: said and ended | app:123-133 | net.rs:1637-1650 | present | `games.ended.off` and the other `games.ended.*` (net.rs `games_off`, `table_gone`) |  |
 | **Versions and updates** | | | | | |
@@ -839,7 +839,7 @@ Native today: `Dialog::Picture` (dialogs.rs:2917-2946): the name as title, a clo
 ## Inventory: sidebar, rail, connection states, voice, screens, soundboard
 
 Electron = Svelte client (`client/src/...`), Native = `native/src/...` (and `core/src`). Verified in code, not in README/RELEASE.
-Status: **present**, **partial**, **absent**, **in work** (another session builds it; current state described), **n/a** (only makes sense in a browser).
+Status: **present**, **partial**, **absent**, **differs** (otherwise on purpose; the line says why), **in work** (another session builds it; current state described), **n/a** (only makes sense in a browser).
 Size: S (< ~50 lines, certain), M, L. Paths are relative to the repository's root.
 
 Things the task asked about that do **not exist in the Electron client either** (grep `ondrag|ondrop|draggable|contextmenu|PictureInPicture|window.open` over `client/src`): drag and drop of channels, of servers, of people between voice channels (no `voice_move` action in `client/src/lib/protocol.ts:256-257`, only `voice_mute`/`voice_kick`); a context menu on a channel or on a server icon; pop-out and picture-in-picture of a screen; soundboard search and favourites; collapsing the Text/Voice sections (only the DM lists and the banner fold); a noise-suppression toggle in the sidebar (it is in the settings). The only drop target is files onto the chat (`Chat.svelte:1018`), the only context menu is the person menu (`lib/people.svelte.ts:168-179`).
@@ -905,7 +905,7 @@ Things the task asked about that do **not exist in the Electron client either** 
 | Moderator: mute in voice / disconnect from voice | PersonCard.svelte:669-672 | ui/members.rs:1032-1061 (menu and card of the occupant) | present |  |  |
 | Watch / stop watching a screen (button on the occupant, only in the same call) | Sidebar.svelte:505-524; voice.svelte.ts:623-638 | ui/sidebar.rs:583-608; ui.rs:3159 | present |  |  |
 | "Sharing a screen" mark where one cannot watch (not in the call, or oneself) | Sidebar.svelte:525-529 | ui/sidebar.rs:609-619 | present |  |  |
-| At most N screens watched | no limit (64 streams, voice.svelte.ts:1926) | ui.rs:721, 3184-3193 (6, notice `native.watch.most`) | partial | the limit of 6 stays, where the web has none; watching costs less now (a picture made at the size it is drawn, none made the window has not caught up with: six screens 120 % of a core, from 209 %; `native/RELEASE.md` → measured) | M |
+| At most N screens watched | no limit (64 streams, voice.svelte.ts:1926) | ui.rs (`MAX_WATCHED`, 6, notice `native.watch.most`), net.rs `MAX_DECODERS` | differs | deliberate: each watched screen is a decoder thread of its own that decodes every frame, and six of 1280 × 720 at 30 take 120 % of a core and the window draws 54 frames a second with them (`RELEASE.md` → What it costs); a call holds up to 50 others who may all share, and `docs/ARCHITECTURE.md` → The native client names six decoders as the most a server can make this client run. The browser decodes on the graphics card and has its own end | - |
 
 ### Sidebar.svelte: voice panel
 
@@ -1176,7 +1176,7 @@ Things the brief asked about that the Svelte client itself does **not** have (so
 | Click opens the card pinned; click again closes | Mem:73; ppl:89-98 | native/src/ui/members.rs:285-296, 311-338 | present | Card floats beside the row (`CardAnchor::Key`, members.rs:698), as the web's | - |
 | Right click / menu key / long press opens the person menu at the pointer | ppl:168-173 | native/src/ui/members.rs:297-299, 342-367 (`open_person_menu`) | present | No "menu key" / long press (touch) | - |
 | Enter/Space on a focused row opens the card (row is a button, tab-reachable) | ppl:133-166 | native/src/ui/members.rs:242 (`.reachable()`, `native/src/ui/parts.rs:135-146`) | present | - | - |
-| `aria-expanded`/`aria-haspopup` on the row | ppl:138-150, 183-187 | native/src/ui/members.rs:257 (`expanded`), sidebar.rs:639, members.rs:1268 (poke sender) | partial | `aria-expanded` (card or menu open on the row); no `aria-haspopup` (Rune has no such state) | S |
+| `aria-expanded`/`aria-haspopup` on the row | ppl:138-150, 183-187 | native/src/ui/members.rs (`expanded`, `has_popup(Dialog)`), sidebar.rs, members.rs (poke sender), chat.rs (authors), inbox.rs (`has_popup(Menu)`: the DM row and the inbox entry, where a press does something else) | present | Rune's `has_popup` reaches AccessKit; test `ui::card::tests::a_persons_row_says_that_it_opens_a_card` reads it from the tree | |
 | Presence asked from the server when a card opens (`presence_get`) | PC:63-74; srv:3183 | native/src/ui/members.rs:318-337 | present | - | - |
 
 ### PersonCard.svelte — the card (with UserCard.svelte)
@@ -1184,7 +1184,7 @@ Things the brief asked about that the Svelte client itself does **not** have (so
 | Feature | Electron (file:line) | Native (file:line) | Status | What is missing | Size |
 |---|---|---|---|---|---|
 | Where a card can be opened from: members list, message author name (click), author face, @mention in text, DM row (hover; menu on right click), voice occupant, poke avatar, inbox entry (hover), ephemeral author | Mem:73; Chat.svelte:776, 784; Rich.svelte:34; Sidebar.svelte:157, 487; Pk:51; Inb:91; Ephemeral.svelte:39, 45 | members list members.rs:285-324; message author and face native/src/ui/chat.rs (`card_from_chat`); @mention native/src/ui/rich.rs; voice occupant native/src/ui/sidebar.rs:626-657; screen viewers native/src/ui/screens.rs; poke avatar members.rs:1262-1296; DM row inbox.rs:345, inbox entry inbox.rs:780 (rest) | present | the DM row and the inbox entry open the card on a rest and the person menu on a right click (a press opens the conversation or the entry), as on the web | |
-| Card placement: beside the person (right, else left, else below/above), follows scroll/resize, arrow pointing at the person | PC:142-198, 476-483 | native/src/ui/members.rs (`anchored(.., Side::Right, ..)`), ui/card.rs:623 (`reach`), 676 (`dress_card`: the arrow, and the way for the pointer) | partial | the arrow points at the person's middle and keeps off the corners, as on the web; Rune flips to the left only, never below or above (a card too wide for either side is kept inside the window) | S |
+| Card placement: beside the person (right, else left, else below/above), follows scroll/resize, arrow pointing at the person | PC:142-198, 476-483 | native/src/ui/members.rs (`anchored(.., Side::Right, ..)`), ui/card.rs:623 (`reach`), 676 (`dress_card`: the arrow, and the way for the pointer) | present | the side is chosen as `placeCard` chooses it (`card::card_side`: right, else left, else below), Rune turns below into above where there is no room below and keeps it inside the window's sides; the arrow points at the person's middle and keeps off the corners, as on the web; test `a_card_stands_beside_its_person_else_below` |  |
 | Card header picture band: uploaded card picture, else worn skin, else the key's own pattern | UC:57-63; PC:361, 382-385 | native/src/ui/members.rs:447-454; native/src/ui/cases.rs:898-930 (`card_picture`) | present | - | - |
 | Avatar 64 px in the card, speaking ring, dimmed when away | UC:65-67 | native/src/ui/members.rs:485-510 | present | - | - |
 | Name; "(you)" suffix on one's own card | PC:378 (`people.nameYou`); UC:69 | native/src/ui/members.rs:460-468 | present | - | - |
@@ -1355,7 +1355,7 @@ Things the brief asked about that the Svelte client itself does **not** have (so
 | Upload progress rows "{name} … NN%" | FB:38-43, 306-311 | native/src/ui/dialogs.rs:3365-3382 | present | - | - |
 | Upload goes into the open folder: one message per batch of `files_per_msg` with `dir` | FB:155-191 | native/src/ui/chat.rs:2104-2144 (`upload_into`), 2148-2210 (`folder_uploads_done`) | present | Native caps 50 queued at once (`chat.filesMost`) | - |
 | Upload notices: "{name} is empty.", "{name} is larger than the {max} this server takes.", "That file is already attached.", "The upload failed.", "The message could not be sent." | FB:163-164, 175, 178, 188 (`files.fileEmpty`, `files.tooLarge`, `files.duplicate`, `files.uploadFailed`, `files.sendFailed`) | only `files.duplicate` (native/src/ui/chat.rs:2176); failures as "{name}: {why}" from the network thread (chat.rs:2178) | present | the folder upload refuses an empty or too large file as the composer does (`file_refusal`); the other words are the failures from the network thread | |
-| Notice shown inside the dialog | FB:288 | global notice only (native/src/ui.rs:4188-4189 draws it in the main column) | partial | Not verified that the global notice is visible above an open dialog | S/M |
+| Notice shown inside the dialog | FB:288 | native/src/ui/dialogs.rs (`dlg-files-notice`, `parts::status_text`) | present | under the bar, a `status` read out when it comes; test `a_notice_in_a_dialog_is_a_status` | |
 | Row "⋯" menu per file ("Actions for {name}") | FB:98-106, 319, 329-344 | native/src/ui/dialogs.rs:3406-3420, 3496-3570 | present | - | - |
 | Download (saves under the file's name) | FB:334 (`files.download`) | native/src/ui/dialogs.rs:3510-3516; native/src/ui/rich.rs (save dialog, default ~/Downloads) | present | - | - |
 | Rename → prompt prefilled with the name; error `files.badName`; action `file_move` (same folder, new name) | FB:111, 119-121, 336; srv:2708 | native/src/ui/dialogs.rs:3519-3526, 846-858 | present | - | - |
@@ -1475,7 +1475,7 @@ Things asked about that **neither** client has (so no row): delete account/ident
 | Feature | Electron (file:line) | Native (file:line) | Status | What is missing | Size |
 |---|---|---|---|---|---|
 | Six pages: Profile, Voice, Screen, Messages, Look, About (`settings.tab.*`) | E components/SettingsDialog.svelte:54-67, 349-364 | N ui/settings.rs:17-25, 368-375 | present |  |  |
-| Screen page only where sharing is possible (`voice.canShare`) | SettingsDialog.svelte:65 | settings.rs:368-375 (always listed) | partial | Page always shown (native can always share on a desktop; fine unless capture is unavailable) | S |
+| Screen page only where sharing is possible (`voice.canShare`) | SettingsDialog.svelte:65 | settings.rs (always listed) | present | in the desktop app `getDisplayMedia` is always there, so its page is always listed too | |
 | Reopening lands on the page left last (until restart) | SettingsDialog.svelte:4, 69, 72-73 | native/src/ui/settings.rs (`SettingsDialog::new`, tab `on_press`); `Client::last_settings_tab` | present | built with this inventory | |
 | Opened on Profile from one's own card (`open: 'profile'`) | SettingsDialog.svelte:27; Dialogs.svelte:171; PersonCard.svelte:395 | members.rs:519-525 (`card-profile`, `people.editProfile`, opens `SettingsDialog::new`) | present |  |  |
 | Arrow keys / Home / End move between tabs; roving tabindex; `role=tablist/tab/tabpanel` | SettingsDialog.svelte:82-98, 349-366 | settings.rs:359-399 (`focus_group`, role `tablist` / `tab`, `focus_selected`) | present | Arrow/Home/End movement is Rune's `focus_group`; not verified in a run here |  |
@@ -1658,7 +1658,7 @@ Things asked about that **neither** client has (so no row): delete account/ident
 | Feature | Electron (file:line) | Native (file:line) | Status | What is missing | Size |
 |---|---|---|---|---|---|
 | Gate: owner only | Sidebar.svelte:287-292 | sidebar.rs | present |  |  |
-| Server picture: preview, Choose (PNG/JPEG/GIF, shape kept), Remove (only when there is one), error under it; feature `avatar`; `set_icon` | Dialogs.svelte:99-112, 280-306 | dialogs.rs:3018 (`server_icon_preview`, ui/card.rs:339: at most 120 × 64, in its shape), `choose_picture` settings.rs | partial | the error is a notice, not a line under it | S |
+| Server picture: preview, Choose (PNG/JPEG/GIF, shape kept), Remove (only when there is one), error under it; feature `avatar`; `set_icon` | Dialogs.svelte:99-112, 280-306 | dialogs.rs:3018 (`server_icon_preview`, ui/card.rs:339: at most 120 × 64, in its shape), `choose_picture` settings.rs | present | the error stands under the picture (`dlg-icon-error`, an alert) until another is chosen, a notice only where the dialog was closed meanwhile; the file dialog lists PNG, JPEG and GIF; tests `a_server_pictures_error_is_said_under_it`, `the_file_dialog_for_a_picture_lists_pictures` | |
 | Name field (focused, max `limits.server_name`), Save disabled when empty/invalid, closes the dialog; `act server_update {name}` | Dialogs.svelte:90-97, 307-325 | dialogs.rs:2996-3027, 749-776 (`rename_server_go`: `names::sendable`, same name not sent, closes; Return saves via `default_button`) | present |  |  |
 | Tables for games on/off + note; admins/owner where `table_switch`; `act tables {on}` | Dialogs.svelte:326-342; server.svelte.ts:3327-3334 | dialogs.rs:3028-3048 | present |  |  |
 | Cases on/off + note; owner where `cases_switch`; `act cases {on}` | Dialogs.svelte:343-360; server.svelte.ts:1556-1620 | ui/cases.rs:1083-1114 (`cases_settings`: switch `act cases`, note) | present |  |  |

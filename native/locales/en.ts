@@ -29,6 +29,7 @@ export default {
     'What was chosen to share is not there any more. Choose again: right click on “Share your screen”.',
   'native.share.windowNote':
     'A window is shared as the part of the screen it covers: whatever lies over it is shared too.',
+  'native.file.pictures': 'Pictures (PNG, JPEG, GIF)',
   'native.share.more': 'Screen, pointer and sound',
   'native.keyName.leftSuper': 'Left Super',
   'native.keyName.rightSuper': 'Right Super',
@@ -51,7 +52,6 @@ export default {
   'native.game.noteMine': 'Your invitation.',
   'native.game.noteHere': 'You are at this table.',
   'native.game.noGame': 'No game to join in this channel.',
-  'native.audit.serverWord': 'not signed: only the server says so',
   'native.about.changesHint':
     'Each version of the desktop app, newest first. This program counts its own versions: the one running is {version}, and none of these is it. The web client gets the same changes when its server is updated.',
   'native.moved.taken': 'Taken over from the desktop app: {what}. The desktop app keeps its own and goes on working.',

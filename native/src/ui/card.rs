@@ -219,7 +219,7 @@ impl Client {
             return;
         };
         tx.open_file(
-            rune::FileDialogOptions::default(),
+            super::settings::picture_files(),
             move |this: &mut Client, picked, _tx| {
                 let Ok(Some(path)) = picked else {
                     return;
@@ -603,6 +603,34 @@ pub enum Edge {
     Bottom,
 }
 
+/// How far a card stands from its person (`GAP` of `PersonCard`), the
+/// arrow in between.
+pub const CARD_GAP: f32 = 12.0;
+/// How wide a card is.
+pub const CARD_WIDTH: f32 = 300.0;
+/// How far a card stays from the window's sides (`EDGE`).
+const CARD_EDGE: f32 = 8.0;
+
+/// Which side of its person `a` (`[x, y, w, h]` in the window) a card
+/// `width` wide stands on in a window `window_w` wide, as `placeCard` of
+/// `PersonCard` places it: to the right where there is room, else to the
+/// left, else below. Below is Rune's to turn into above where there is no
+/// room below and there is above, as the web client does, and Rune keeps
+/// it inside the window's sides as the web's `fit` does.
+pub fn card_side(a: [f32; 4], width: f32, window_w: f32) -> rune::Side {
+    let [ax, _, aw, _] = a;
+    if !(ax.is_finite() && aw.is_finite() && width.is_finite() && window_w.is_finite()) {
+        return rune::Side::Right;
+    }
+    if ax + aw + CARD_GAP + width + CARD_EDGE <= window_w {
+        rune::Side::Right
+    } else if ax - CARD_GAP - width - CARD_EDGE >= 0.0 {
+        rune::Side::Left
+    } else {
+        rune::Side::Bottom
+    }
+}
+
 /// What lies between a card and its person (`reach` of `PersonCard`): the
 /// edge of the card that faces them, how far off they are, where along
 /// that edge they are and for how long, and where the arrow stands, if
@@ -894,6 +922,75 @@ mod tests {
         rest.leave(8.0, false);
         assert_eq!(rest.due(9.0), None);
         assert_eq!(rest.wake(9.0), None);
+    }
+
+    /// Right where there is room, else left, else below: the web's order.
+    #[test]
+    fn a_card_stands_beside_its_person_else_below() {
+        use rune::Side;
+        let w = 1280.0;
+        // A member of the list on the right: to their left.
+        assert_eq!(
+            card_side([1000.0, 100.0, 240.0, 40.0], 300.0, w),
+            Side::Left
+        );
+        // A row on the left: to its right.
+        assert_eq!(card_side([10.0, 100.0, 200.0, 40.0], 300.0, w), Side::Right);
+        // Just room on the right (12 + 300 + 8).
+        assert_eq!(card_side([320.0, 0.0, 640.0, 40.0], 300.0, w), Side::Right);
+        // None on the right, just room on the left (300 + 12 + 8).
+        assert_eq!(card_side([320.0, 0.0, 641.0, 40.0], 300.0, w), Side::Left);
+        assert_eq!(card_side([319.0, 0.0, 642.0, 40.0], 300.0, w), Side::Bottom);
+        // The width of the window taken by the person (a message's
+        // author in a narrow window): below.
+        assert_eq!(
+            card_side([200.0, 300.0, 500.0, 20.0], 300.0, 720.0),
+            Side::Bottom
+        );
+        assert_eq!(card_side([f32::NAN, 0.0, 1.0, 1.0], 300.0, w), Side::Right);
+    }
+
+    /// A person's row says to a screen reader, as the web's `person` does,
+    /// that it opens something (`aria-haspopup`): a card where a press
+    /// opens it, a menu where a press does something else; and whether it
+    /// is open (`aria-expanded`). Read from the tree Rune hands AccessKit.
+    #[test]
+    fn a_persons_row_says_that_it_opens_a_card() {
+        use crate::ui::parts::Reach as _;
+        fn view(_: &(), _: &mut rune::Cx<()>) -> El {
+            col()
+                .child(
+                    row()
+                        .key("member-row")
+                        .reachable()
+                        .expanded(true)
+                        .has_popup(rune::HasPopup::Dialog)
+                        .child(rune::text("Olivia")),
+                )
+                .child(
+                    row()
+                        .key("dm-row")
+                        .reachable()
+                        .has_popup(rune::HasPopup::Menu)
+                        .child(rune::text("Gus")),
+                )
+        }
+        let spec = rune::AppSpec::new("person", (400.0, 200.0), || (), view);
+        let mut rt = rune::App::new(spec).headless_runtime((400.0, 200.0), rune::Env::default());
+        rt.frame(0.0);
+        let tree = rt.accessibility_json();
+        fn find<'a>(v: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
+            if v["key"] == key {
+                return Some(v);
+            }
+            v["children"].as_array()?.iter().find_map(|c| find(c, key))
+        }
+        let member = find(&tree, "member-row").expect("the row in the tree");
+        assert_eq!(member["hasPopup"], "dialog", "{member}");
+        let states = member["states"].as_array().cloned().unwrap_or_default();
+        assert!(states.contains(&"expanded".into()), "{member}");
+        let dm = find(&tree, "dm-row").expect("the row in the tree");
+        assert_eq!(dm["hasPopup"], "menu", "{dm}");
     }
 
     #[test]
