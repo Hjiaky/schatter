@@ -112,6 +112,8 @@ pub enum Then {
         file: String,
         name: String,
     },
+    /// A notice with a button to close it.
+    Nothing,
 }
 
 pub struct Confirm {
@@ -638,6 +640,7 @@ impl Client {
             Then::DeleteFile { server, file, name } => {
                 self.act(&server, Action::FileDelete { file, name }, Acting::Other);
             }
+            Then::Nothing => {}
         }
         self.focused = false;
     }
@@ -1604,6 +1607,8 @@ impl Client {
         if let Dialog::Film(v) = dialog {
             return Some(self.film_view(v, cx));
         }
+        self.dialog_label.take();
+        let name = dialog.name();
         let (body, width) = match dialog {
             Dialog::AddServer(d) => (self.add_server_view(d, cx), 416.),
             Dialog::Confirm(c) => (self.confirm_view(c, cx), 416.),
@@ -1644,6 +1649,11 @@ impl Client {
         // press beside it close it; what is behind takes nothing.
         let panel = panel
             .key(format!("dlg-{}", dialog.name()))
+            .label(cut(&self.dialog_label.take(), 120))
+            // Where the keys are, said for the test that Tab stays in it.
+            .on_focus_within_change(move |s: &mut Client, within, _tx| {
+                s.trace(|| format!("dialog-focus {name} {within}"));
+            })
             .modal_tx(true, |s: &mut Client, tx| s.close(tx));
         let veil = row()
             .key("veil")
@@ -1662,6 +1672,9 @@ impl Client {
     /// the edge where the writing keeps 24.
     pub(super) fn title(&self, label: impl Into<String>, _cx: &mut Cx<Client>) -> El {
         let th = &self.th;
+        // The panel is named by it (`aria-labelledby` on the web).
+        let label: String = label.into();
+        self.dialog_label.replace(label.clone());
         row()
             .center_y()
             .mr(-S2)
@@ -1678,6 +1691,20 @@ impl Client {
                     .named(t("common.close"))
                     .on_press_tx(|s: &mut Client, tx| s.close(tx)),
             )
+    }
+
+    /// A dialog whose head stays and whose rest scrolls once the dialog
+    /// is taller than the window lets it be (the web's `.panel` has
+    /// `overflow: auto`); a dropdown stands over it, not inside it.
+    fn scrolled(&self, key: &'static str, head: El, rest: El) -> El {
+        col().gap(S4).shrink().min_h(0.0).child(head).child(
+            col()
+                .key(key)
+                .shrink()
+                .min_h(0.0)
+                .scroll(ScrollSpec::default())
+                .child(rest),
+        )
     }
 
     fn add_server_view(&self, d: &AddServer, cx: &mut Cx<Client>) -> El {
@@ -1888,7 +1915,11 @@ impl Client {
             .on_press(|s: &mut Client| s.make_invite()),
         };
         let shown = match &link {
-            Some(link) => text(link.clone()).font(TEXT_M.mono()).color(th.text),
+            // Selectable, to be copied by hand as well (`user-select`).
+            Some(link) => text(link.clone())
+                .font(TEXT_M.mono())
+                .color(th.text)
+                .selectable(true),
             None => text(if creating {
                 t("dialogs.invite.creating")
             } else {
@@ -2148,10 +2179,8 @@ impl Client {
                 "dialogs.moderate.actionBan",
             ),
         };
-        let mut body = col()
-            .gap(S4)
-            .child(self.title(tp(title, &[("name", &d.name)]), cx))
-            .child(parts::words(t(lead), th.text_2).wrap());
+        let head = self.title(tp(title, &[("name", &d.name)]), cx);
+        let mut body = col().gap(S4).child(parts::words(t(lead), th.text_2).wrap());
         if let Some(joined) = d.joined.clone().filter(|j| !j.is_empty()) {
             body = body.child(parts::hint(joined, th));
         }
@@ -2219,36 +2248,49 @@ impl Client {
                     }),
                 );
         }
-        body.child(parts::field(
-            t("dialogs.moderate.reasonLabel"),
-            boxed(
-                &d.reason,
-                "dlg-moderate-reason",
-                "",
-                200,
-                |s| match &mut s.dialog {
-                    Some(Dialog::Moderate(d)) => Some(&mut d.reason),
-                    _ => None,
-                },
-                th,
-            ),
-            th,
-        ))
-        .child(
-            row()
-                .justify_end()
-                .gap(S2)
-                .child(
-                    parts::btn("dlg-moderate-cancel", t("common.cancel"), Kind::Quiet, th)
-                        .on_press_tx(|s: &mut Client, tx| s.close(tx)),
-                )
-                .child(
-                    // Return in the reason's field does it, as the web's form.
-                    parts::btn("dlg-moderate-go", t(action), Kind::Danger, th)
-                        .default_button()
-                        .on_press_tx(|s: &mut Client, tx| s.moderate_go(tx)),
+        let page = body
+            .child(parts::field(
+                t("dialogs.moderate.reasonLabel"),
+                boxed(
+                    &d.reason,
+                    "dlg-moderate-reason",
+                    "",
+                    self.reason_limit(&d.server),
+                    |s| match &mut s.dialog {
+                        Some(Dialog::Moderate(d)) => Some(&mut d.reason),
+                        _ => None,
+                    },
+                    th,
                 ),
-        )
+                th,
+            ))
+            .child(
+                row()
+                    .justify_end()
+                    .gap(S2)
+                    .child(
+                        parts::btn("dlg-moderate-cancel", t("common.cancel"), Kind::Quiet, th)
+                            .on_press_tx(|s: &mut Client, tx| s.close(tx)),
+                    )
+                    .child(
+                        // Return in the reason's field does it, as the web's form.
+                        parts::btn("dlg-moderate-go", t(action), Kind::Danger, th)
+                            .default_button()
+                            .on_press_tx(|s: &mut Client, tx| s.moderate_go(tx)),
+                    ),
+            );
+        self.scrolled("dlg-moderate-page", head, page)
+    }
+
+    /// How long a reason may be on this server: what it says, or what
+    /// servers allowed before they said (`limitOf(info, 'reason')`), and
+    /// never past what a field takes at most.
+    fn reason_limit(&self, key: &str) -> usize {
+        let told = self
+            .server(key)
+            .and_then(|s| s.state.as_ref())
+            .map_or(0, |st| st.server.limits.reason);
+        crate::names::limit(told, 200)
     }
 
     /// Does what the moderation dialog was opened for, with its reason.
@@ -2331,6 +2373,8 @@ impl Client {
         let mut list = col()
             .key("dlg-mod-list")
             .gap(S2)
+            .shrink()
+            .min_h(0.0)
             .max_h(480.0)
             .scroll(ScrollSpec::default());
         match d.tab {
@@ -2549,8 +2593,11 @@ impl Client {
                 }
             }
         }
+        // The tabs stay and the list scrolls, in a window of any height.
         col()
             .gap(S4)
+            .shrink()
+            .min_h(0.0)
             .child(self.title(t("dialogs.moderation.title"), cx))
             .child(tabs)
             .child(list)
@@ -2629,9 +2676,8 @@ impl Client {
                 },
             )
         });
-        col()
+        let page = col()
             .gap(S4)
-            .child(self.title(t("dialogs.groups.title"), cx))
             .child(parts::words(t("dialogs.groups.lead"), th.text_2).wrap())
             .child(list)
             // `.copy-row`: the colour, the name and Create, as one form.
@@ -2700,7 +2746,12 @@ impl Client {
                         s.open(Dialog::ChannelSettings(d), tx);
                     }),
                 ),
-            )
+            );
+        self.scrolled(
+            "dlg-groups-page",
+            self.title(t("dialogs.groups.title"), cx),
+            page,
+        )
     }
 
     fn channel_settings_view(&self, d: &ChannelSettings, cx: &mut Cx<Client>) -> El {
@@ -3012,9 +3063,7 @@ impl Client {
             .and_then(|s| s.state.as_ref())
             .is_some_and(|st| st.server.icon.is_some());
         let (k1, k2) = (key.clone(), key.clone());
-        let mut body = col()
-            .gap(S4)
-            .child(self.title(t("dialogs.serverSettings.title"), cx));
+        let mut body = col().gap(S4);
         if has_avatar {
             body = body.child(parts::field(
                 t("dialogs.serverSettings.picture"),
@@ -3145,7 +3194,11 @@ impl Client {
                 .child(parts::field(t("dialogs.sound.lead"), slots, th))
                 .child(parts::hint(t("dialogs.sound.note"), th));
         }
-        body
+        self.scrolled(
+            "dlg-server-settings-page",
+            self.title(t("dialogs.serverSettings.title"), cx),
+            body,
+        )
     }
 
     fn slot(&mut self, i: usize, by: i32, _tx: &mut Tx) {
@@ -3702,6 +3755,7 @@ impl Client {
                 center.child(parts::words(t("sidebar.conn.noChannels"), th.text_2))
             }
             ConnStatus::Connecting | ConnStatus::Reconnecting => center
+                .child(parts::breath(self.system_calm.get(), th))
                 .child(parts::words(
                     tp("sidebar.conn.connecting", &[("name", &name)]),
                     th.text_2,

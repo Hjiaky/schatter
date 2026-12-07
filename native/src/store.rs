@@ -453,6 +453,17 @@ pub fn canonical(address: &str) -> Result<String, String> {
     Ok(format!("{scheme}://{}", parsed.host_header()))
 }
 
+/// An identity file that could not be read, and what was done about it
+/// (`Store::identity_or_aside`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SetAside {
+    /// The file it was put in, in the program's folder; where it could
+    /// not be moved, `identity.json`.
+    pub file: String,
+    /// It was not moved, and no new identity was kept over it.
+    pub kept: bool,
+}
+
 pub struct Store {
     dir: PathBuf,
     /// Held across every read, change and write of `server.json`: the
@@ -570,6 +581,53 @@ impl Store {
                 write(&path, &identity.export())?;
                 Ok(identity)
             }
+        }
+    }
+
+    /// The identity kept here, as [`Self::identity`], except that a file
+    /// there that cannot be read is not the end: it is moved aside as it
+    /// is (`identity.unreadable.<time>.json`, never over another) and a
+    /// new identity is made and kept, as the web client does. Where it
+    /// cannot be moved the new one is not kept, and the file stays: this
+    /// run is another person than the one the file holds, and says so.
+    pub fn identity_or_aside(&self, name: &str) -> Result<(Identity, Option<SetAside>), String> {
+        let path = self.dir.join("identity.json");
+        let why = match self.identity(name) {
+            Ok(identity) => return Ok((identity, None)),
+            Err(why) => why,
+        };
+        log::warn!("{why}");
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis());
+        let mut moved = None;
+        for n in 0..100u32 {
+            let file = if n == 0 {
+                format!("identity.unreadable.{now}.json")
+            } else {
+                format!("identity.unreadable.{now}-{n}.json")
+            };
+            let to = self.dir.join(&file);
+            // `rename` takes over what is there on Unix: look first.
+            if to.symlink_metadata().is_ok() {
+                continue;
+            }
+            moved = std::fs::rename(&path, &to).ok().map(|()| file);
+            break;
+        }
+        let identity = Identity::generate(name).map_err(|e| e.to_string())?;
+        match moved {
+            Some(file) => {
+                self.save_identity(&identity)?;
+                Ok((identity, Some(SetAside { file, kept: false })))
+            }
+            None => Ok((
+                identity,
+                Some(SetAside {
+                    file: "identity.json".to_owned(),
+                    kept: true,
+                }),
+            )),
         }
     }
 
@@ -1408,6 +1466,49 @@ mod tests {
         );
         // Neither is kept.
         assert!(store.own_sounds().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A file that cannot be read is put aside as it is, never over
+    /// another, and a new identity is made and kept: as the web client
+    /// does. Where it cannot be moved, the new one is not kept.
+    #[test]
+    fn an_identity_file_that_cannot_be_read_is_put_aside() {
+        let dir = scratch("identity-aside");
+        let store = Store::at(&dir).unwrap();
+        let (first, none) = store.identity_or_aside("Olivia").unwrap();
+        assert!(none.is_none());
+        std::fs::write(dir.join("identity.json"), "not an identity").unwrap();
+        let (second, aside) = store.identity_or_aside("Olivia").unwrap();
+        let aside = aside.unwrap();
+        assert!(!aside.kept);
+        assert_ne!(first.id(), second.id());
+        assert_eq!(
+            std::fs::read_to_string(dir.join(&aside.file)).unwrap(),
+            "not an identity"
+        );
+        // The new one is kept: the next start reads it, and says nothing.
+        let (third, none) = store.identity_or_aside("x").unwrap();
+        assert_eq!(second.id(), third.id());
+        assert!(none.is_none());
+        // Bytes that are no text, and a file too large, are put aside too.
+        std::fs::write(dir.join("identity.json"), [0xffu8, 0xfe, 0x00]).unwrap();
+        let (_, aside) = store.identity_or_aside("x").unwrap();
+        assert!(aside.is_some());
+        std::fs::write(dir.join("identity.json"), vec![b' '; MAX_FILE as usize + 1]).unwrap();
+        let (_, aside) = store.identity_or_aside("x").unwrap();
+        assert!(aside.is_some());
+        let aside_files = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter(|e| {
+                e.as_ref().is_ok_and(|e| {
+                    e.file_name()
+                        .to_string_lossy()
+                        .starts_with("identity.unreadable.")
+                })
+            })
+            .count();
+        assert_eq!(aside_files, 3, "each is kept, none written over another");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

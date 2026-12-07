@@ -70,6 +70,8 @@ pub struct Start {
     pub gate: schatter_gate::Settings,
     /// What this first start took over from the desktop app.
     pub moved: Option<crate::migrate::Report>,
+    /// An identity file that could not be read, and where it went.
+    pub set_aside: Option<crate::store::SetAside>,
 }
 
 /// This program's update, being loaded or loaded (`update.rs`): the web
@@ -198,6 +200,9 @@ pub struct Server {
     pub acting: HashMap<String, Acting>,
     /// A message to mark when it comes into view, and until when.
     pub marked: Option<(String, Instant)>,
+    /// A jump to this message of this channel is waited for: its page, or
+    /// the refusal that names the message (`jumpTarget`).
+    pub jumping: Option<(String, String)>,
     /// Ephemeral messages, in the order they came.
     pub ephemeral: Vec<EphItem>,
     /// Those that came, while a server could still hand them out again:
@@ -298,6 +303,7 @@ impl Server {
             asked_names: HashSet::new(),
             acting: HashMap::new(),
             marked: None,
+            jumping: None,
             ephemeral: Vec::new(),
             eph_seen: schatter_core::ephemeral::Seen::new(),
             eph_unseen: HashMap::new(),
@@ -1061,6 +1067,10 @@ pub struct Client {
     /// call or a test takes it; whether a test runs; whether it is heard.
     mic: Option<(f32, bool)>,
     mic_testing: bool,
+    /// The title of the dialog being built, which names its panel.
+    dialog_label: std::cell::RefCell<String>,
+    /// Why the microphone test did not start, under it in the settings.
+    mic_test_error: Option<String>,
     /// The page of the settings left last: where they open again.
     pub last_settings_tab: settings::Tab,
     monitoring: bool,
@@ -1302,6 +1312,8 @@ impl Client {
             next_note: 0,
             mic: None,
             mic_testing: false,
+            dialog_label: Default::default(),
+            mic_test_error: None,
             last_settings_tab: settings::Tab::Profile,
             monitoring: false,
             desk,
@@ -1391,6 +1403,27 @@ impl Client {
                     r.taken, r.failed, r.sounds_left, r.sounds_failed
                 )
             });
+        }
+        if let Some(aside) = &start.set_aside {
+            self.trace(|| format!("set aside {}", aside.file));
+            let (title, body) = if aside.kept {
+                (t("native.identity.keptTitle"), t("native.identity.kept"))
+            } else {
+                (
+                    t("core.identity.setAsideTitle"),
+                    tp("native.identity.setAside", &[("file", &aside.file)]),
+                )
+            };
+            self.open(
+                Dialog::Confirm(dialogs::Confirm {
+                    title,
+                    body,
+                    action: t("common.close"),
+                    danger: false,
+                    then: dialogs::Then::Nothing,
+                }),
+                tx,
+            );
         }
         if self.my_name.trim().is_empty() {
             self.welcome.focused = true;
@@ -1805,6 +1838,14 @@ impl Client {
                 }
             }
             Update::Notice(text) => self.say_notice(text),
+            Update::TestError(why) => {
+                self.trace(|| format!("test-error {why:?}"));
+                self.mic_test_error = why.map(|w| cut(&w, 300));
+                // A test that did not start is not one that runs.
+                if self.mic_test_error.is_some() {
+                    self.mic_testing = false;
+                }
+            }
             Update::Waiting(waiting) => {
                 if self.waiting == waiting {
                     return false;
@@ -2054,7 +2095,10 @@ impl Client {
     fn frame(&mut self, key: Key, frame: Frame, tx: &mut Tx) {
         let active = self.active.as_deref() == Some(key.as_str());
         let selected = self.server(&key).and_then(|s| s.selected.clone());
-        let viewing = active && tx.window_visible();
+        // What the web client calls viewing (`isViewing`), for counting and
+        // for reading alike: the window in front and focused, this server
+        // and channel open, and no dialog over them.
+        let viewing = active && self.window_active && self.dialog.is_none();
         let me = self.me.clone();
         let trace = self.trace;
         let dm_view = self.dm_view;
@@ -2079,6 +2123,15 @@ impl Client {
             _ => None,
         };
         let changed = state.apply(&frame);
+        // The page a jump asked for has come, or the connection has been
+        // made again and nothing is waited for.
+        if s.jumping.as_ref().is_some_and(|(channel, _)| match &frame {
+            Frame::History { channel: c, .. } => c == channel,
+            Frame::Ready(_) => true,
+            _ => false,
+        }) {
+            s.jumping = None;
+        }
         if let Some(id) = &new_channel {
             settle_new_channel(&store, state, id);
         }
@@ -2131,12 +2184,12 @@ impl Client {
         let mut reacted: Option<inbox::Reacted> = None;
         // A conversation that was asked for, to open.
         let mut asked_dm: Option<String> = None;
-        let mut notify: Option<(String, String, String)> = None;
+        let mut notify: Option<(String, String, String, String)> = None;
         // A direct message that came, and whether its conversation is set
         // to notify about nothing.
         let mut dm_came: Option<bool> = None;
         // A poke that came (who, their line), and what to say of one sent.
-        let mut poked: Option<(String, String)> = None;
+        let mut poked: Option<(String, String, String)> = None;
         let mut said: Option<String> = None;
         match &frame {
             // Signed by whoever it says, for this client: the core saw to
@@ -2160,7 +2213,7 @@ impl Client {
                         at: now,
                         read: false,
                     });
-                    poked = Some((cut(&name, 32), line));
+                    poked = Some((cut(&name, 32), line, cut(id, 64)));
                 }
             }
             Frame::Poked { id } => {
@@ -2271,6 +2324,7 @@ impl Client {
                             ),
                             cut(&body, 200),
                             m.channel.clone(),
+                            m.id.clone(),
                         ));
                     }
                 }
@@ -2416,6 +2470,7 @@ impl Client {
                         ),
                         t("core.notify.ephemeral"),
                         e.channel.clone(),
+                        e.id.clone(),
                     ));
                 }
                 if trace {
@@ -2480,7 +2535,7 @@ impl Client {
                 if s.previews.contains_key(id) {
                     s.previews.insert(id.clone(), None);
                 }
-                s.reacted.forget(id);
+                s.reacted.deleted(id);
             }
             Frame::Notify { scope, level } => match level {
                 Some(level) => {
@@ -2588,6 +2643,28 @@ impl Client {
                 reference,
             } => {
                 self.trace(|| format!("error {code} {message}"));
+                // The refusal of a fetch of who reacted names nothing. One
+                // for a message that was deleted meanwhile is quiet, as on
+                // the web (`reactJob.gone`).
+                let quiet = reference.is_none()
+                    && self
+                        .server_mut(&key)
+                        .is_some_and(|s| s.reacted.refused(code, Instant::now()));
+                // The message to jump to is gone (or not there for this
+                // person): back to the present, as the web client does.
+                let refused_jump = reference.as_deref().and_then(|r| {
+                    let s = self.server_mut(&key)?;
+                    let (channel, id) = s.jumping.take_if(|(_, id)| id == r)?;
+                    s.marked = None;
+                    if s.previews.len() < MAX_PREVIEWS || s.previews.contains_key(&id) {
+                        s.previews.insert(id, None);
+                    }
+                    (s.selected.as_deref() == Some(channel.as_str())).then_some(channel)
+                });
+                if let Some(channel) = refused_jump {
+                    self.trace(|| format!("jump refused {channel}"));
+                    self.jump_present(&key, &channel, tx);
+                }
                 // A link that was asked for and refused can be asked for again.
                 if let Some(Dialog::Invite(d)) = &mut self.dialog
                     && d.server == key
@@ -2648,6 +2725,7 @@ impl Client {
                 // A refused join is said until it is put away, by the
                 // voice panel, not here.
                 if !known
+                    && !quiet
                     && reference.as_deref() != Some("voice_join")
                     && !matches!(code.as_str(), "kicked" | "banned")
                 {
@@ -2693,7 +2771,7 @@ impl Client {
         if let Some(text) = said {
             self.say_notice(text);
         }
-        if let Some((name, line)) = poked {
+        if let Some((name, line, poke_id)) = poked {
             self.trace(|| format!("poke from {name} {line}"));
             // Shown each; heard and notified of at most every other second,
             // however many a server passes on.
@@ -2721,6 +2799,7 @@ impl Client {
                             line
                         },
                         tag,
+                        &poke_id,
                     );
                 }
             }
@@ -2728,7 +2807,7 @@ impl Client {
         if let Some(muted) = dm_came {
             self.attend(Trigger::Dm, muted);
         }
-        if let Some((title, body, channel)) = notify
+        if let Some((title, body, channel, replaces)) = notify
             && self.prefs.notifications
         {
             let body = if self.prefs.notify_preview {
@@ -2736,19 +2815,16 @@ impl Client {
             } else {
                 t("core.notify.newMessage")
             };
-            let focused = self.window_active;
-            if !focused
-                || !viewing
-                || selected.as_deref() != Some(channel.as_str())
-                || !self.in_view(&key, &channel)
-            {
+            // As the web client's `notify`: none while the window is in
+            // front, whatever channel is open; the bell lists it.
+            if !self.window_active {
                 let tag = self.next_note;
                 self.next_note = self.next_note.wrapping_add(1);
                 if self.notes.len() >= 32 {
                     self.notes.pop_front();
                 }
                 self.notes.push_back((tag, key.clone(), channel.clone()));
-                crate::desktop::notify(&title, &body, tag);
+                crate::desktop::notify(&title, &body, tag, &replaces);
             }
         }
         if changed.all
@@ -3404,11 +3480,19 @@ impl Client {
         }
     }
 
-    pub fn close(&mut self, _tx: &mut Tx) {
+    pub fn close(&mut self, tx: &mut Tx) {
         // An explanation open in it goes with it.
         self.term_hover = None;
         self.end_mic_test();
         self.cases_closing();
+        // The viewer gives the keys back to the picture it was opened from
+        // (the web's `previous?.focus()`), with the ring only if the keys
+        // were what was last used.
+        if let Some(Dialog::Picture(v)) = &self.dialog
+            && let Some(opener) = &v.opener
+        {
+            tx.focus_when_shown(opener.clone(), tx.focus_visible());
+        }
         if self.dialog.take().is_some() {
             self.trace(|| "dialog closed".to_owned());
         }
@@ -4114,7 +4198,7 @@ impl Client {
             if !self.told_tray {
                 self.told_tray = true;
                 // Its number is no message's: a click on it shows the window.
-                crate::desktop::notify("Schatter", &t("core.desktop.tray"), u32::MAX);
+                crate::desktop::notify("Schatter", &t("core.desktop.tray"), u32::MAX, "");
             }
             self.trace(|| "closed to the tray".into());
             CloseResponse::Defer
@@ -4835,12 +4919,7 @@ pub(crate) fn share_detail(stats: &crate::net::ShareStats) -> String {
 /// A number with one place after the point, or after the comma in German.
 fn one_decimal(n: f32) -> String {
     let n = if n.is_finite() { n.max(0.0) } else { 0.0 };
-    let written = format!("{n:.1}");
-    if i18n::language() == "de" {
-        written.replace('.', ",")
-    } else {
-        written
-    }
+    i18n::decimal(f64::from(n), 1)
 }
 
 #[cfg(test)]

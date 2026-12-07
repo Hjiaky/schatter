@@ -706,9 +706,12 @@ pub fn files(m: &MsgRow, th: &Theme) -> El {
             };
             let hash = f.hash.clone();
             let pictures = pictures.clone();
+            let tile_key = format!("pic-{}-{i}", m.id);
+            let opener = tile_key.clone();
             let mut tile = el()
-                .key(format!("pic-{}-{i}", m.id))
+                .key(tile_key)
                 .role("button")
+                .focusable(true)
                 .size(w, h)
                 .radius(RADIUS)
                 .clip_rounded(RADIUS)
@@ -752,7 +755,7 @@ pub fn files(m: &MsgRow, th: &Theme) -> El {
                 let shown = pictures.iter().map(|p| p.of(&server)).collect();
                 if let Some(viewer) = Viewer::new(shown, at) {
                     s.trace(|| format!("viewer {at} of {}", pictures.len()));
-                    s.open(Dialog::Picture(viewer), tx);
+                    s.open(Dialog::Picture(viewer.from(opener.clone())), tx);
                 }
             }));
         } else {

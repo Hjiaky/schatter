@@ -17,7 +17,6 @@ mod cases;
 mod changelog;
 mod desktop;
 mod effects;
-mod fault;
 mod fetch;
 mod film;
 mod icon;
@@ -179,19 +178,18 @@ fn main() {
     } else {
         migrate::first_start(&store)
     };
-    let (store, identity, moved) = match store.identity(args.name.as_deref().unwrap_or("")) {
-        Ok(identity) => (Arc::new(store), identity, moved),
-        Err(why) => {
-            // An identity file that cannot be read is left as it is, and
-            // said so in a window: not by ending without one.
-            eprintln!("{why}");
-            if args.trace {
-                println!("TRACE fault {why}");
+    // An identity file that cannot be read is put aside and a new one
+    // made, as the web client does, and the person is told in the window.
+    let (store, identity, set_aside) =
+        match store.identity_or_aside(args.name.as_deref().unwrap_or("")) {
+            Ok((identity, set_aside)) => (Arc::new(store), identity, set_aside),
+            Err(why) => {
+                // No identity can be made or kept at all (no folder to write
+                // to): nothing to show a window over.
+                eprintln!("{why}");
+                std::process::exit(1);
             }
-            fault::show(why, &store.prefs().language);
-            std::process::exit(1);
-        }
-    };
+        };
 
     // A server asked for now; every server of the rail is connected to
     // in any case.
@@ -207,6 +205,7 @@ fn main() {
         address: args.address.clone().unwrap_or_default(),
         invite: code,
         moved,
+        set_aside,
     };
     let me = identity.id().to_owned();
     let trace = args.trace;

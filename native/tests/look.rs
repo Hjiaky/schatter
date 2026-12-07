@@ -69,6 +69,16 @@ impl App {
         Self { child, lines }
     }
 
+    /// What the program said so far (it is given a moment first) holds no
+    /// line that `never` names.
+    async fn said_nothing(&mut self, what: &str, never: impl Fn(&str) -> bool) {
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        while let Ok(line) = self.lines.try_recv() {
+            println!("  app: {line}");
+            assert!(!never(&line), "{what}: {line}");
+        }
+    }
+
     async fn expect(&mut self, what: &str, fits: impl Fn(&str) -> bool) {
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
@@ -313,6 +323,31 @@ async fn the_window_with_something_in_it() {
         l.contains("Mo signed two lines: ``` let x = 1; ```")
     })
     .await;
+
+    // Tab and Shift+Tab stay inside a dialog: a hundred presses each way
+    // (the settings have more stops than a few, and a ring of them to go
+    // round) and the keys are never anywhere but in it.
+    xdotool(&["key", "ctrl+comma"]);
+    app.expect("the settings, for the Tab", |l| {
+        l == "TRACE dialog settings"
+    })
+    .await;
+    app.expect("the keys in the dialog", |l| {
+        l == "TRACE dialog-focus settings true"
+    })
+    .await;
+    for key in ["Tab", "shift+Tab"] {
+        let mut args = vec!["key", "--delay", "15"];
+        args.extend(std::iter::repeat_n(key, 100));
+        xdotool(&args);
+    }
+    app.said_nothing("the keys left the dialog", |l| {
+        l == "TRACE dialog-focus settings false"
+    })
+    .await;
+    xdotool(&["key", "Escape"]);
+    app.expect("the dialog closed", |l| l == "TRACE dialog closed")
+        .await;
 
     // The settings.
     xdotool(&["key", "ctrl+comma"]);

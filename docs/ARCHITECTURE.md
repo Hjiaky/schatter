@@ -987,7 +987,9 @@ bot or a command line: no window, no microphone, no codec.
   nobody signed is dropped, a deletion says whether whoever is named
   deleted. The server's nonce is 64 lowercase hex digits, as a server
   makes it, or the handshake ends. A `server` frame that names another id
-  is reported as forged, as a `ready` that does is. An edit does not name
+  is reported as forged, as a `ready` that does is, and ends the
+  connection: a server that says so after it proved a key is not the one
+  that was let in (`a_server_that_names_another_id_later_is_hung_up_on`). An edit does not name
   its author; whoever keeps the messages checks it with the same functions
   (`State` does). The list of who reacted to a message (`reactions`) does
   not name its channel: the session remembers the channel of the last
@@ -1974,7 +1976,10 @@ versions the server does not (`native/README.md`). It runs on Linux
   release marked as this one; the first start after an update says the
   version and opens them.
 - **What is kept.** `identity.json` (the web client's format, readable by
-  its owner only on Unix; on Windows the profile's own permissions);
+  its owner only on Unix; on Windows the profile's own permissions; one
+  that cannot be read is moved as it is to `identity.unreadable.<ms>.json`,
+  never over another, and a new identity is made, as the web client does,
+  and said in a dialog);
   `server.json`: the servers in the rail (32 at most) and the key of
   every server that was reached (64 at most, each name cut to 64
   characters), under one spelling of its address, changed under one lock

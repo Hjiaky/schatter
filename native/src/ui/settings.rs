@@ -381,7 +381,7 @@ impl Client {
                         ));
                         this.send(Cmd::SetIdentity(identity));
                     }
-                    Err(_) => this.say_notice(t("core.identity.damaged")),
+                    Err(e) => this.say_notice(import_failure(&e)),
                 }
             },
         );
@@ -868,12 +868,7 @@ impl Client {
             let live = self
                 .mic
                 .filter(|_| self.mic_testing || self.voice.connected);
-            let seconds = format!("{:.2}", f32::from(gate.hold_ms) / 1000.0);
-            let seconds = if super::i18n::language() == "de" {
-                seconds.replace('.', ",")
-            } else {
-                seconds
-            };
+            let seconds = super::i18n::decimal(f64::from(gate.hold_ms) / 1000.0, 2);
             // `<term>Keep it open after speech</term> for <value>0.30 s</value>`:
             // the term, and what stands in `value` in the other face.
             let words = tp("settings.voice.hold", &[("seconds", &seconds)]);
@@ -1205,13 +1200,14 @@ impl Client {
                 parts::btn("set-mic-test", t("settings.voice.test"), Kind::Plain, th).on_press(
                     |this: &mut Client| {
                         this.mic_testing = true;
+                        this.mic_test_error = None;
                         this.send(Cmd::MicTest(true));
                     },
                 ),
             );
         }
         let (key, label) = ("set-mic-monitor", t("settings.voice.monitor"));
-        controls.child(
+        let controls = controls.child(
             if self.mic_testing || in_call {
                 parts::check(key, label, self.monitoring, th).on_press(|this: &mut Client| {
                     this.monitoring = !this.monitoring;
@@ -1222,7 +1218,16 @@ impl Client {
             }
             .grow(1.0)
             .min_w(0.0),
-        )
+        );
+        // Why the test did not start stays under it until the next try
+        // (`voice.error && !voice.active`).
+        match self.mic_test_error.as_ref().filter(|_| !in_call) {
+            Some(why) => col()
+                .gap(S2)
+                .child(controls)
+                .child(parts::error_text(why.clone(), th)),
+            None => col().child(controls),
+        }
     }
 
     /// Keys that work while another program has the focus: mute, deafen.
@@ -2483,10 +2488,42 @@ fn theme_key(id: &str) -> &'static str {
     }
 }
 
+/// Why a file is not taken as an identity, in the web client's words
+/// (`importIdentity`): "not a Schatter identity file" for what is no such
+/// file (not JSON, another kind, no secret), "damaged" for one that is,
+/// whose secret is not 64 hex digits.
+fn import_failure(e: &schatter_core::Error) -> String {
+    match e {
+        schatter_core::Error::Identity("the secret is not 64 hex digits") => {
+            t("core.identity.damaged")
+        }
+        _ => t("core.identity.notFile"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use rune::Key;
+
+    /// A file that is no identity says so; one that is, with a secret
+    /// that does not read, is damaged (the web client's two words).
+    #[test]
+    fn a_file_that_is_no_identity_says_so() {
+        super::super::i18n::use_language("en");
+        let said = |text: &str| import_failure(&schatter_core::Identity::import(text).unwrap_err());
+        assert_eq!(said("hello"), t("core.identity.notFile"));
+        assert_eq!(said("{}"), t("core.identity.notFile"));
+        assert_eq!(
+            said(r#"{"type":"other","v":1,"secret":"00","name":""}"#),
+            t("core.identity.notFile")
+        );
+        assert_eq!(
+            said(r#"{"type":"schatter-identity","v":1,"secret":"zz","name":""}"#),
+            t("core.identity.damaged")
+        );
+        assert_ne!(t("core.identity.notFile"), t("core.identity.damaged"));
+    }
 
     #[test]
     fn a_key_held_with_shift_is_named_by_what_it_types_alone() {

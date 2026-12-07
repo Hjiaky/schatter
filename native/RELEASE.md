@@ -172,8 +172,13 @@
   not a fixed 32 and 48: one's own at first and later, a channel's, a
   server's, a group's. A name that would be refused is said under the
   field and not sent.
-- **An identity file that cannot be read** shows a window that says so
-  (and leaves the file as it is) instead of ending without one.
+- **An identity file that cannot be read** is put aside as it is
+  (`identity.unreadable.<ms>.json` in the program's folder, never over
+  another), a new identity is made and kept, and a dialog says so, as the
+  web client does with its stored identity; where the file cannot be moved,
+  it stays, the new identity is not kept and the dialog says that. A file
+  chosen to import that is no identity says "This is not a Schatter
+  identity file", and one whose secret does not read says it is damaged.
 - Tried by unit tests (the schedule, the states, kicks, ban, the giving
   up and the call that goes with it, the words of each failure, invites,
   the marks, the names) and by steps in `tests/e2e.rs` against a real
@@ -315,6 +320,31 @@
   which has no such encoder, and the rest tested on Linux against a
   stand-in. `docs/ARCHITECTURE.md` → Known gaps says what to try on a
   machine with each of the three cards.
+
+- **Small things of the web client, closed.** The voice error stays under
+  the microphone test; the dialogs for the server's settings, groups and
+  moderation scroll under their head on a small window, and every dialog's
+  panel is named by its title; numbers take the mark of the language from
+  one table. A jump the server refuses returns to the present; the error
+  of a reactions fetch is taken as the web takes it (quiet for a message
+  that was deleted, a rest after "slow down"); a later `server` frame naming
+  another id than the one proved ends the connection (in the core, tried in
+  `core/tests/hostile.rs`); the first name entered tries again the servers
+  that refused without one. "Viewing" is one thing, the web's (window in
+  front and focused, this server and channel, no dialog), for counting, for
+  reading and for notifying: nothing is notified while the window is in
+  front. A notification takes the place of the one before with the same
+  key, as the web's tag does (a message's id; the notification server's
+  `replaces_id` on Linux, 50 remembered; the toast's tag and group on
+  Windows, not run there). A reaction chip is dashed and faint until who
+  reacted is checked; "Connecting to …" has the breathing mark (still under
+  less motion); the viewer gives the keys back to the picture; a screen's
+  sound has a slider (0 to 200 % in steps of 5); the server banner is as
+  high as its picture is in its shape (at most 45 % of the window); the
+  link in the invite dialog can be selected; a moderation's reason has the
+  server's limit (`reason`, now in the core's `Limits`). Tab and Shift+Tab
+  staying inside a dialog is tried in `tests/look.rs`. Not tried: the
+  Windows toast's tag and group.
 
 # 0.1.0
 
@@ -620,9 +650,10 @@ tried", and that list is what stands between this and 0.1.0.
 thing whether this program does it, with the place in both. It was
 made true again for the tree after the merges of the day, films and
 the smaller items included, and since then channel permissions, settings,
-terms, the cards, VP8 and the cost of watching screens: 1143 lines,
-1081 of them present, 30 partial, 1 absent, none in work and 31 that
-only a browser needs. This list is its "What is missing", shortened;
+terms, the cards, VP8, the cost of watching screens and the small items
+of dialogs, errors, the desktop and looks: 1143 lines, 1104 of them
+present, 7 partial, 1 absent, none in work and 31 that only a browser
+needs. This list is its "What is missing", shortened;
 where the two differ, the inventory has the detail. What is missing,
 what a person would miss most first:
 
@@ -650,10 +681,8 @@ Smaller, in the parts that are there:
    that lets the newest go and pages them in again on the way down,
    where the web client keeps all it loaded. Both reach the first
    message.
-5. **Small things** (a dialog's accessible name, scrolling in the tall
-   ones, the voice error in the dialog, a refused jump, the focus
-   returned to a picture, a dashed chip for an unchecked reaction and
-   some more) are one line each in the inventory.
+5. **Small things**: a member's row has no `aria-haspopup`, which says
+   that it opens a card; one line in the inventory.
 
 ## Where it differs
 

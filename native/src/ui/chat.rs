@@ -113,6 +113,9 @@ pub struct MsgRow {
     /// Each emoji with how many gave it (the server's count), whether
     /// this person did, and who did, in words (`reacted_by`).
     pub reactions: Vec<(String, u32, bool, String)>,
+    /// Who reacted was checked: until then the chips are drawn dashed and
+    /// faint (`.chip.unchecked`).
+    pub reactions_checked: bool,
     pub quote: Option<Quote>,
     pub files: Vec<FileView>,
     pub ping: bool,
@@ -1285,6 +1288,7 @@ impl Client {
                         (cut(&r.e, 16), r.n, r.me, who)
                     })
                     .collect(),
+                reactions_checked: s.reacted.checked(&m.id),
                 quote,
                 files,
                 ping: !mine && super::pings_in(m.ping, &meta, &me),
@@ -1982,6 +1986,9 @@ impl Client {
             }
         }
         if !in_log {
+            if let Some(s) = self.server_mut(key) {
+                s.jumping = Some((channel.to_owned(), id.to_owned()));
+            }
             self.send(Cmd::Request {
                 server: key.to_owned(),
                 request: Request::History {
@@ -3182,6 +3189,7 @@ impl MsgRow {
         self.pending.hash(&mut h);
         self.failed.hash(&mut h);
         self.reactions.hash(&mut h);
+        self.reactions_checked.hash(&mut h);
         self.quote.as_ref().map(|q| &q.text).hash(&mut h);
         for f in &self.files {
             f.hash.hash(&mut h);
@@ -3277,6 +3285,7 @@ impl Client {
             pending: false,
             failed: None,
             reactions: Vec::new(),
+            reactions_checked: false,
             quote: None,
             files: Vec::new(),
             ping: false,
@@ -3686,7 +3695,8 @@ fn eph_message(e: Rc<EphRow>, th: &Theme) -> El {
                                 })
                                 .collect();
                             if let Some(v) = super::viewer::Viewer::new(pictures, at) {
-                                s.open(super::Dialog::Picture(v), tx);
+                                let opener = format!("chat-eph-pic-{id}-{i}");
+                                s.open(super::Dialog::Picture(v.from(opener)), tx);
                             }
                         }),
                 );
@@ -4068,15 +4078,30 @@ fn message(m: Rc<MsgRow>, th: &Theme) -> El {
         for (emoji, n, mine, who) in &m.reactions {
             let (id, e, mine) = (m.id.clone(), emoji.clone(), *mine);
             let can = m.can_react;
+            let checked = m.reactions_checked;
+            let chip = parts::chip(format!("chat-r-{}-{emoji}", m.id), mine, th);
+            // A count that is still the server's word has a broken edge and
+            // a fainter number, until it is checked.
+            let chip = if checked {
+                chip
+            } else {
+                chip.border(1.0, th.text_3).border_dash(4.0, 3.0)
+            };
             chips = chips.child(
-                parts::chip(format!("chat-r-{}-{emoji}", m.id), mine, th)
+                chip
                     // Named by its count; who gave it shows when pointed at.
                     .label(tn("chat.reactionCount", i64::from(*n), &[("emoji", emoji)]))
                     .help(who.clone())
                     .child(parts::words(emoji.clone(), th.text).nowrap())
                     .child(parts::small(
                         n.to_string(),
-                        if mine { th.text } else { th.text_2 },
+                        if !checked {
+                            th.text_3
+                        } else if mine {
+                            th.text
+                        } else {
+                            th.text_2
+                        },
                     ))
                     .on_press(move |s: &mut Client| {
                         if can {

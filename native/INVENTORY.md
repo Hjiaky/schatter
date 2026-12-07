@@ -30,19 +30,19 @@ The words in the tables:
 
 ## Summary
 
-1143 lines in all: 1081 present, 30 partial, 1 absent, none in work, 31 that only a browser needs. A line is one thing a person can see or do, or one frame of the protocol; some things stand in two tables (a request and the button that sends it), so the numbers say how much, not exactly how many. (Before the cost of watching screens was cut down: 1080 present, 29 partial, 2 in work. Before VP8, counted the same way as now: 1078 present, 31 partial, 1 absent. Before the cards: 1067 present, 35 partial, 8 absent. Before the channel permissions, the settings and the terms were closed, as counted then: 1054 present, 45 partial, 8 absent. Before films and the ten smaller items were merged: 1027 present, 44 partial, 30 in work. This morning: 1136 lines, 726 present, 156 partial, 68 absent, 152 in work.)
+1143 lines in all: 1104 present, 7 partial, 1 absent, none in work, 31 that only a browser needs. A line is one thing a person can see or do, or one frame of the protocol; some things stand in two tables (a request and the button that sends it), so the numbers say how much, not exactly how many. (Before the small items of dialogs, errors, the desktop and looks: 1081 present, 30 partial. Before the cost of watching screens was cut down: 1080 present, 29 partial, 2 in work. Before VP8, counted the same way as now: 1078 present, 31 partial, 1 absent. Before the cards: 1067 present, 35 partial, 8 absent. Before the channel permissions, the settings and the terms were closed, as counted then: 1054 present, 45 partial, 8 absent. Before films and the ten smaller items were merged: 1027 present, 44 partial, 30 in work. This morning: 1136 lines, 726 present, 156 partial, 68 absent, 152 in work.)
 
 | | present | partial | absent | in work | n/a | lines |
 |---|---|---|---|---|---|---|
-| The Electron shell | 28 | 2 | 0 | 0 | 7 | 37 |
-| The app and the protocol | 265 | 10 | 1 | 0 | 16 | 292 |
-| The chat | 187 | 2 | 0 | 0 | 0 | 189 |
-| Sidebar, voice, screens, soundboard | 191 | 2 | 0 | 0 | 4 | 197 |
-| People, files, games | 224 | 4 | 0 | 0 | 0 | 228 |
-| Settings and dialogs | 186 | 10 | 0 | 0 | 4 | 200 |
-| **In all** | **1081** | **30** | **1** | **0** | **31** | **1143** |
+| The Electron shell | 29 | 1 | 0 | 0 | 7 | 37 |
+| The app and the protocol | 275 | 0 | 1 | 0 | 16 | 292 |
+| The chat | 189 | 0 | 0 | 0 | 0 | 189 |
+| Sidebar, voice, screens, soundboard | 192 | 1 | 0 | 0 | 4 | 197 |
+| People, files, games | 225 | 3 | 0 | 0 | 0 | 228 |
+| Settings and dialogs | 194 | 2 | 0 | 0 | 4 | 200 |
+| **In all** | **1104** | **7** | **1** | **0** | **31** | **1143** |
 
-How it was counted: the first word of the status cell of every table row (`in work (…)` counts as in work), by a script over the tables after the merge of the cards, the channel permissions, the settings, VP8 and the cost of watching screens. Not counted: the rows that only head a group of the app's table, and four rows with no one status (the spoiler row, the helpers of `util.ts`, and two that neither client has). A few rows were added where the web client had something the tables lacked; the counts include them.
+How it was counted: the first word of the status cell of every table row (`in work (…)` counts as in work), by a script over the tables after the merge of the cards, the channel permissions, the settings, VP8, the cost of watching screens and the small items. Not counted: the rows that only head a group of the app's table, and four rows with no one status (the spoiler row, the helpers of `util.ts`, and two that neither client has). A few rows were added where the web client had something the tables lacked; the counts include them.
 
 Nothing was found that a merge lost: where two sessions had built the same
 feature, the one that is in the tree is whole and wired (taskbar attention
@@ -51,10 +51,11 @@ Windows; the patch notes in About; the notification for reactions and its
 bell entry; the eight permission lists of a channel; the soundboard with
 its lit pads and its name checks; the person card and its menu; name
 checks in the welcome field, the settings, channels, servers and groups;
-read marks; the invite dialog). Two things stand on code that no test or
+read marks; the invite dialog). One thing stands on code that no test or
 tool here could run: the arrow keys between the settings' tabs rest on
-Rune's `focus_group`, and Tab kept inside a dialog on its `.modal`; the
-Windows toasts, tray and updater have never run on a real Windows.
+Rune's `focus_group` (Tab kept inside a dialog on its `.modal` is tried
+now, in `tests/look.rs`); the Windows toasts, tray and updater have never
+run on a real Windows.
 
 ### Built with this inventory
 
@@ -152,34 +153,12 @@ at Rune.
 1. **A card's place.** Rune flips a card to the left of its person and
    no further: where neither side has room the web puts it below or
    above. S.
-2. **Dialogs, small.** The voice error under the microphone test is a
-   passing notice; the dialogs for the server's settings, groups and
-   moderation do not scroll on a small window; the panel has no accessible
-   name; a file that is no identity says "damaged", not "not an identity
-   file"; an identity file that cannot be read ends the program with a
-   window where the web client sets it aside and makes a new one; decimal
-   commas are written by hand in two places. S each.
-3. **Errors and states, small.** A jump the server refuses does not return
-   to the present; an error for a reactions fetch is said as a notice; a
-   later `server` frame naming another id is logged, not a reason to end
-   the connection; the first name entered does not try again the servers
-   that refused without one; "viewing" is the window visible for counting
-   and the window active for reading; a message also notifies while the
-   window is in front if another channel is in view; Tab kept inside a
-   dialog is not verified. S each.
-4. **The desktop.** A notification does not replace the one before with
-   the same tag (every one is new); a share's sound on Windows, the
-   Windows toasts, the tray and the updater were written and never run on
-   a real Windows. S and M.
-5. **Looks.** A reaction chip is not dashed while who reacted is
-   unchecked; "Connecting to …" has no moving mark; the viewer does not
-   give the focus back to the picture; the sound of a screen has − and +
-   where the web has a slider; the banner of a server is a fixed height;
-   no `aria-haspopup` on a member's row (`aria-expanded` is there); a
-   link in the invite dialog cannot be selected; the reason of a
-   moderation is cut at 200 characters, not at the server's limit (the
-   core has no such limit). S each.
-6. **Films of other formats.** A film plays when its pictures are H.264;
+2. **The desktop.** A share's sound on Windows, the Windows toasts (now
+   with a tag and group, so that one replaces another), the tray and the
+   updater were written and never run on a real Windows. S and M.
+3. **Looks.** No `aria-haspopup` on a member's row (`aria-expanded` is
+   there). S.
+4. **Films of other formats.** A film plays when its pictures are H.264;
    VP8, VP9, AV1, HEVC and MP4 in fragments are a download, a film's
    sound in AC-3, Vorbis, FLAC or PCM is left out, a sound of the chat
    plays up to 16 MiB (the web up to 64), and one file plays at a time.
@@ -204,6 +183,21 @@ H.264 (`crates/video/src/vp8.rs`, `screen_codecs` in `net.rs`; a screen a
 browser sends in VP8 is shown, where the server had it sent again in
 H.264 before).
 
+Built since, from the lists above (small dialogs, errors and states, the
+notification that replaces one, looks): the voice error under the
+microphone test; dialogs that scroll under their head and a panel named by
+its title; "not an identity file" and an unreadable identity file put aside
+(`identity.unreadable.<ms>.json`) with a new one made; the language's
+decimal mark in one place; a refused jump back to the present; the error
+of a reactions fetch as the web takes it; a later `server` frame of another
+id ending the connection (in the core); the first name entered trying again
+the servers that refused without one; "viewing" as the web defines it for
+counting, reading and notifying; Tab kept in a dialog, tried; a
+notification that replaces the one before with the same tag; chips dashed
+until checked; the breathing mark; the focus back to the picture; a slider
+for a screen's sound; the banner's height; the invite link selectable; the
+reason at the server's limit (`reason` in the core's `Limits`).
+
 
 ## The Electron shell (`desktop/main.js`, `preload.js`, `update.js`)
 
@@ -222,7 +216,7 @@ Function by function. "n/a" is what only a browser in a window needs.
 | A share's sound on Windows: the system's loopback without the app's own sound | desktop/main.js:531-535 | native/crates/audio/src/loopback.rs:46, process_loopback.rs (WASAPI process loopback without own sound), tests/loopback.rs | partial | written, never run on a real Windows (`docs/ARCHITECTURE.md` Known gaps) |  |
 | The page's own origin, CSP, the bridge held to the page's frame (`isOurs`, `fromApp`, `ipc`) | desktop/main.js:197-232, 506-518 | — | n/a | no page | |
 | Permissions: microphone, screen, notifications, full screen, clipboard; never a camera | desktop/main.js:234-239, 520-521 | — | n/a | native opens what it uses; it has no camera code | |
-| A notification replaces the one before with the same tag; 50 kept for their click | desktop/main.js:241-248, 613-633 | native/src/desktop.rs:73-115 (`show`; 32 kept for their click) | partial | every notification is a new one (`replaces_id` 0): the same message is never notified twice here, so only the order on the desktop differs | S |
+| A notification replaces the one before with the same tag; 50 kept for their click | desktop/main.js:241-248, 613-633 | native/src/desktop.rs (`notify`, `Replaceable`, `show`; 32 kept for their click), desktop/windows.rs (`show`, `toast_tag`) | present | the key is the web's tag (a message's id, `{id} {user} {emoji}` for a reaction, a poke's id, an ephemeral message's id), cut at 100; on Linux it is sent as `replaces_id` and 50 are remembered by key (`REPLACEABLE`), on Windows it is the toast's tag (16 hex digits of a hash, as Windows holds 64 characters of one) and group `schatter`; the Windows half was not run | |
 | Notification shown with title (200) and body (500), strings only | desktop/main.js:612-633 | native/src/desktop.rs:62-70 (`notify`), toast.rs (`bounded`: 200, 400), desktop.rs:116 (`escape`) | present | Linux only; see next row |  |
 | Notifications on Windows | desktop/main.js:626 (Electron's `Notification`) | native/src/desktop/windows.rs:70-150 (`register`, `post`: toasts under an AppUserModelID), desktop.rs:166 | present | never run on a real Windows (Known gaps) |  |
 | A click on a notification shows the window and opens the server and channel | desktop/main.js:620-624; preload.js:33 | native/src/desktop.rs:124-158, desktop/windows.rs:57, ui.rs:1373 (`Ask::Open`) | present | Linux |  |
@@ -372,11 +366,11 @@ Sizes: S = under about 50 lines and certain; M; L.
 | `error` ref = leave act | srv:1438 | — | ui.rs:1886 (`acting.remove`) | present | | |
 | `error` ref = table | srv:1439-1443 | net.rs:1682-1693 | game panel | present | | |
 | `error` ref = poke | srv:1444-1449 (`people.poke.failed`) | — | ui.rs:1851-1866 | present | | |
-| `error` for a reactions fetch (`not_found`, `rate_limited`) | srv:1453-1459 | — | ui.rs:2489 has no case for it | partial | The reactions fetch has no `ref` handling: a `not_found` or `rate_limited` for it is said as a notice (the web is quiet, srv:1453-1459); ui/reacted.rs only waits ten seconds and asks again | S |
+| `error` for a reactions fetch (`not_found`, `rate_limited`) | srv:1453-1459 | — | ui.rs (`Frame::Error`: `reacted.refused`) | present | `not_found` for a message that was deleted meanwhile is quiet and ends the fetch (`Reacted::deleted`, `refused`); `rate_limited` gives the fetch up for now (counted, a rest of five seconds) and is said like any refusal, as the web does | |
 | `error` code `kicked` / `banned` | srv:1462-1465: fatal, no reconnect, the server's words stay on the screen | net.rs:2050 (`removed`), 2112 (`removed_why` words) | `ConnStatus::Failed` with the server's words, no retry (`conn.retry_at = None`); the error screen ui/dialogs.rs:3728 | present | - |  |
-| `error` ref = jump target | srv:1466-1471 (back to the present) | — | ui.rs:2359 clears `paging` only on `history`; ui/chat.rs:1993 (`jump_present`) is only the "back to the present" button | partial | A jump the server refuses leaves the notice only and the channel as it was (the web returns to the present, srv:1466-1471) | S |
+| `error` ref = jump target | srv:1466-1471 (back to the present) | — | ui.rs (`Frame::Error`, `Server::jumping`), ui/chat.rs (`jump`, `jump_present`) | present | A jump asks for a page around the message and notes it (`jumping`); an `error` that names that message returns the channel to the present and puts the mark away, and says the refusal as a notice, as the web does; a page that came, or a new `ready`, ends the wait | |
 | `error` ref = edit | srv:1473-1479 | — | ui/chat.rs:1772 (`edit_refused`: the text comes back into the composer) | present | - |  |
-| `error` ref = invite act | srv:1480-1486 (`inviteError` in the dialog) | — | ui.rs:2489-2500: the notice, and the invite dialog may ask again (`d.asked = false`) | partial | Shown as a passing notice, not in the invite dialog (web `inviteError`) | S |
+| `error` ref = invite act | srv:1480-1486 (`inviteError` in the dialog) | — | ui.rs:2489-2500: the notice, and the invite dialog may ask again (`d.asked = false`) | present | said in the invite dialog, where the link would have been, in the server's words (ui.rs, `d.error`) |  |
 | `error` `rate_limited` without ref | srv:1488-1490 (pages stop "loading") | — | native/src/ui.rs (`Frame::Error`: clears `paging`) | present | built with this inventory | |
 | `error` ref = `voice_join` / `screen_start` | srv:1493-1497 | net.rs:1699-1721 | voice panel | present | | |
 | `error` otherwise → toast | srv:1498 | — | ui.rs:1889 (`say_notice`) | present | | |
@@ -399,7 +393,7 @@ Sizes: S = under about 50 lines and certain; M; L.
 | `members` | srv:1292-1294 | core/state.rs:310 | names | present | | |
 | `channel` | srv:1355-1373 | core/state.rs:318-337 | sidebar | present | | |
 | `channel_deleted` | srv:1374-1390 | core/state.rs:338 | sidebar; ui.rs:1444-1452 picks another channel | present | | |
-| `server` | srv:1391-1396 (other id → connection ended, `core.conn.identityMismatch`) | core/session.rs:258 (first `ready` of another id: the connection ends, `core.conn.identityMismatch` net.rs:5223), 1086 (`Event::Forged` for a later `server`) | name, features | partial | Only a later `server` frame naming another id is dropped and logged (net.rs:2066); the web ends the connection then | S |
+| `server` | srv:1391-1396 (other id → connection ended, `core.conn.identityMismatch`) | core/session.rs (first `ready` of another id: the connection ends, `core.conn.identityMismatch`; a later `server` of another id: `Event::Forged`, then `Closed::Remote`, `core/tests/hostile.rs`) | name, features | present | A later `server` frame naming another id than the one proved is not passed on and ends the connection (the web ignores such a frame; the core holds the server to what it proved) | |
 | `invite` | srv:1397-1402 | — | ui.rs:1816-1822 | present | | |
 | `acted` | srv:1295-1302 (leave confirmed; file lists refreshed) | — | ui.rs:1808-1815, ui/dialogs.rs:836, 858 | present | | |
 | `invites` | srv:1330 | — | ui/dialogs.rs:817 | present | | |
@@ -431,7 +425,7 @@ Sizes: S = under about 50 lines and certain; M; L.
 | **Keyboard** | | | | | |
 | Any key or pointer press counts as "active" | App.svelte:69 → app:835 | ui.rs:3962 (`note_active`), called at ui.rs:3983 (key) and 3615 (pointer) | present | - |  |
 | Escape closes the open dialog / menu / card | components/Modal.svelte:48, lib/actions.ts:19-28, PersonCard.svelte:346 | ui.rs:2815, 3042-3058 (`cancel`) | present | | |
-| Tab kept inside an open dialog | Modal.svelte:25-40 | Rune's focus order; dialogs are overlays (not verified to trap) | partial | Verify in the dialogs slice | |
+| Tab kept inside an open dialog | Modal.svelte:25-40 | Rune's focus order; dialogs are overlays (not verified to trap) | present | tried in tests/look.rs (a hundred Tab and Shift+Tab presses stay inside) |  |
 | Push-to-talk key (key down / up in the window, released on blur) | voice:367-369, 1697 | ui.rs:2805, 2868-2882, 2784 | present | | |
 | Global mute / deafen keys outside the window | app:311-315, 345, 355-361 (Electron `setKeys`, `onKey`) | desktop.rs:497 (`keys`), ui.rs:1398 (`take_keys`), ui.rs:1388-1389 (only in a call) | present | - |  |
 | Keys refused by the system are shown | app:249, 313 | desktop.rs:497 returns the refused keys; ui.rs:1402 keeps them only in the open settings dialog (`d.refused`) | present | a refused key is named and not kept; the one before stays |  |
@@ -446,7 +440,7 @@ Sizes: S = under about 50 lines and certain; M; L.
 | Tray words in the language in use | app:329-343 (`core.desktop.*`) | ui.rs:3304 (`tray_words`); the note at the first close to the tray ui.rs:3950 (`close_asked`, `core.desktop.tray`) | present | - |  |
 | Favicon gets a red dot while the microphone or screen is sent | App.svelte:55-59 | — | n/a | The tray carries it | |
 | **Notifications** | | | | | |
-| Message notification: level `all` → every message, `mentions` → pings and DMs, `none` → nothing; only when notifications are on and the window is not focused | app:402-427 | ui.rs:2085-2200, 2622-2644 | partial | A message of files alone names them. Native also notifies while the window is focused if another channel or server is in view; the web never does while focused (app:406) |  |
+| Message notification: level `all` → every message, `mentions` → pings and DMs, `none` → nothing; only when notifications are on and the window is not focused | app:402-427 | ui.rs (`frame`: `Frame::Message`, notify) | present | A message of files alone names them. None while the window is focused, whatever channel or server is in view, as the web does (app:406); the bell lists it | |
 | Notification title `{author} in {where}`, `#channel · server` / `a direct message · server` | app:410-414 | ui.rs:1576-1594 | present | | |
 | Body is the text (200 chars) or, with previews off, "New message" | app:415-417 (`notifyPreview`) | ui.rs:1589-1595, 1932-1936 | present | | |
 | Ephemeral message: notified without its text | app:543-565 | ui.rs:1692-1722 | present | | |
@@ -467,7 +461,7 @@ Sizes: S = under about 50 lines and certain; M; L.
 | Own soundboard sounds kept on this device (5 MB each) | sounds.svelte.ts:13-86 (IndexedDB) | store.rs:905-987 (`own_sounds`, `add_own_sound`, `remove_own_sound`), ui/soundboard.rs:672 | present |  |  |
 | **Presence and focus** | | | | | |
 | Activity told to the servers (keys, clicks, speaking), at most every 30 s, only with feature `presence` | app:835-840, App.svelte:49-52, srv:3188 | ui.rs:3962 (`note_active`) | present | keys, clicks and speaking (ui.rs `speaking_is_activity`) |  |
-| Focus tracking: focus / blur / visibility; "viewing" = focused, this server, this channel, no dialog | app:73, 108-109, 189-201 | ui.rs:2092 (`viewing = active && tx.window_visible()`), ui/chat.rs:866 (`mark_read`: only what is in view) | partial | The mention count uses "window visible", reading uses "window active and no dialog": a message arriving in the open channel while the window is visible but not in front is neither counted as a mention nor read until focus comes back | S |
+| Focus tracking: focus / blur / visibility; "viewing" = focused, this server, this channel, no dialog | app:73, 108-109, 189-201 | ui.rs (`frame`: `viewing = active && window_active && dialog.is_none()`), ui/chat.rs (`mark_read`: only what is in view, window in front, no dialog) | present | The same for counting and for reading, as the web's `isViewing` | |
 | Mark as read on focus, on selecting a channel, on closing a dialog, on a message arriving in the viewed channel | app:192, 572-575, 671-674; srv:1978, 3144 | ui.rs:2781, ui/chat.rs:405-446, 458 | present | | |
 | Not read while looking at an older place after a jump (`moreAfter`) | srv:1978, 2151 | ui/chat.rs:414, 437 (`newer_missing`) | present | | |
 | Read position told to the server and to my other devices (`read` both ways) | srv:3114-3136, 1182 | ui/chat.rs:437-445, ui.rs:1622 | present | | |
@@ -494,7 +488,7 @@ Sizes: S = under about 50 lines and certain; M; L.
 | Server proof failed: `core.conn.serverProof` | srv:1701-1703 | net.rs:5214 (`why_failed` → `core.conn.serverProof`) | present | - |  |
 | Protocol version: `core.conn.protocolVersion` (server v, client v) | srv:1695-1697 | net.rs:5215-5221 (`core.conn.protocolVersion` with the server's and this client's version) | present | - |  |
 | Server key changed: `core.conn.identityChanged` + "Trust the new identity" (danger) | srv:1705-1712, 930-935; ConnState.svelte:51-52 | net.rs:1605-1608, 1835-1843 (`trust`), ui/dialogs.rs:3043-3067 | present | Native also offers "Try again" beside it | |
-| Server names another id after the proof: `core.conn.identityMismatch`, connection ended | srv:1731-1736 | core/session.rs:258 (the first `ready`: connection ends with `core.conn.identityMismatch`, net.rs:5223); a later `server` frame: core/session.rs:1086 (`Event::Forged`), net.rs:2066 (log) | partial | As A3 `server`: only a later `server` frame of another id is dropped and logged, not ended | S |
+| Server names another id after the proof: `core.conn.identityMismatch`, connection ended | srv:1731-1736 | core/session.rs (the first `ready`: connection ends with `core.conn.identityMismatch`; a later `server` frame of another id: `Event::Forged`, then the connection ends with `Closed::Remote`) | present | As A3 `server`: tried by `a_server_that_names_another_id_later_is_hung_up_on` in `core/tests/hostile.rs` | |
 | Bad address / plain HTTP refused: `core.conn.badAddress`, `core.conn.httpsOnly`, `core.conn.httpsOnlyApp`, `core.add.httpsOnly(App)` | srv:867-877, app:680-681, address.ts:54-72 | core/address.rs:97 (`Address::parse` refuses plain HTTP outside the own network, `private_host` :40), 109 (`plain_http_refused`), store.rs:450, ui/dialogs.rs:530 (`core.add.httpsOnlyApp`), net.rs:5213 (`core.conn.badAddress`) | present | - |  |
 | Login refused: the server's message, else `core.conn.rejectedLogin` | srv:1100-1102 | net.rs:5229-5237 (`why_failed`, `removed_why`: the server's words, else `core.conn.rejectedLogin`) | present | - |  |
 | Invite only / invite invalid | srv:1085-1092; ConnState.svelte:34-47 | net.rs:1868 (`NeedsInvite { invalid }`); ui/dialogs.rs:3690-3705 (`core.conn.inviteInvalid` / `sidebar.conn.inviteOnly`) | present | - |  |
@@ -567,10 +561,10 @@ Sizes: S = under about 50 lines and certain; M; L.
 | Browser: offer of the server's desktop package (`homeOffer`) | app:303-308 | — | n/a | | |
 | Changelog | lib/changelog.ts, components/Changelog.svelte (settings) | changelog.rs, ui/settings.rs:2086-2161 (`notes_view`), ui.rs:1037 (the notes open after an update) | present | - |  |
 | **Onboarding and identity** | | | | | |
-| First run: ask for a name; nothing connects before there is one | App.svelte:71-72, components/Welcome.svelte, app:213, 369-373, 849-860 | ui.rs:1325-1340 (`started`), 4084 (`welcome_view`), names.rs | partial | (1) done: `core.name.*` checks in the welcome field (ui.rs:4116) and the least any server allows (ui/dialogs.rs:702). (2) Native connects to saved / given servers at once, also without a name (net.rs:1548); entering the name does not try again | S |
+| First run: ask for a name; nothing connects before there is one | App.svelte:71-72, components/Welcome.svelte, app:213, 369-373, 849-860 | ui.rs (`started`, `welcome_view`), names.rs, net.rs (`refused_nameless`, `Cmd::SetName`) | present | `core.name.*` checks in the welcome field and the least any server allows. Native connects to saved / given servers at once, also without a name; a server that refused for want of one (`Conn::refused_nameless`) is tried again by the first name entered (tried by `the_first_name_tries_again_the_servers_that_refused_without_one`) | |
 | Identity made on first start | identity.ts:26-30, 76-78 | store.rs:416-420 | present | | |
 | Rename everywhere | app:849-860 | ui/settings.rs:226, 462, names.rs; net.rs:2187 | present | - |  |
-| Import identity: every server reconnected, voice left, name kept if the file has none | app:1064-1089, identity.ts:89-104 | ui/settings.rs:345, net.rs:2203 (`Cmd::SetIdentity`) | partial | The picture kept for the old identity is not dropped (web app:1068-1071): `self.avatar` stays and is sent under the new key to any server that has none (net.rs:1556-1568) | S |
+| Import identity: every server reconnected, voice left, name kept if the file has none | app:1064-1089, identity.ts:89-104 | ui/settings.rs:345, net.rs:2203 (`Cmd::SetIdentity`) | present | the old identity's picture is dropped (net.rs, `SetIdentity`: another key is another person) |  |
 | Export identity | identity.ts:84-87 | ui/settings.rs:213-237 | present | | |
 | Migration from the Electron app | — | migrate.rs, main.rs:173 (`first_start`), ui.rs:1325 | present | identity, servers, settings, picture, and the soundboard sounds (`idb.rs` reads Chromium's IndexedDB; what does not read is counted and said) |  |
 | **Layout and look** | | | | | |
@@ -639,7 +633,7 @@ Not in the Svelte slice at all (so no rows): typing indicators, an unread divide
 | Game invitation in a message | Chat.svelte:819 | chat.rs:675-679, 2727-2729 | present | (other slice) | - |
 | Reaction chips: emoji and count, own ones pressed, click toggles (`react` frame) | Chat.svelte:820-836 | chat.rs:653-658, 2739-2757, 2893-2905 | present | | - |
 | Reaction chips inert without `react` permission, when timed out or offline | Chat.svelte:289, 830 | chat.rs:481-482, 2753-2755 | present | | - |
-| Reaction tooltip: who reacted (names, `chat.reactionMore`), `chat.reactionUnchecked` and dashed look until checked; `reactions_get` for the rows on screen | Chat.svelte:143-184, 825-826, 1267-1275 | native/src/ui/chat.rs:429-450 (`reacted_by`: names, `chat.reactionMore`, `chat.reactionUnchecked`), 2587-2615 (`ReactionsGet`, asked for the rows on screen), native/src/ui/reacted.rs; native/src/ui.rs:2475 | partial | The dashed look of a chip that is not checked yet is not drawn (the tooltip says it) | S |
+| Reaction tooltip: who reacted (names, `chat.reactionMore`), `chat.reactionUnchecked` and dashed look until checked; `reactions_get` for the rows on screen | Chat.svelte:143-184, 825-826, 1267-1275 | native/src/ui/chat.rs (`reacted_by`, the chips: dashed and faint while `reactions_checked` is false), native/src/ui/reacted.rs (`checked`) | present | | |
 | "Add reaction" chip at the end of the reactions | Chat.svelte:837-841 | chat.rs:2759-2767 | present | | - |
 | Bad-signature flag `chat.signature.bad` with tooltip `chat.signature.badTitle` | Chat.svelte:844-848 | chat.rs:2771-2781 | present | | - |
 | Hover toolbar: add reaction (permission `react`, feature `react`) | Chat.svelte:851-855 | chat.rs:2818-2826 | present | | - |
@@ -785,7 +779,7 @@ Native today: `Dialog::Picture` (dialogs.rs:2917-2946): the name as title, a clo
 | Drag moves a zoomed picture; two fingers pinch | Lightbox.svelte:143-168 | native/src/ui/viewer.rs:536-584 (`on_drag`, pan only when zoomed in) | present | A touch pinch with two fingers is not there (a desktop has the wheel and Ctrl) | - |
 | Double click/tap toggles zoom; a tap beside the picture closes | Lightbox.svelte:170-187 | native/src/ui/viewer.rs:569-583 (`on_double_press_tx`), 516 (press beside closes) | present | - | - |
 | Thumbnail shown while the original loads; "Loading" / error text | Lightbox.svelte:60-90, 321-325 | native/src/ui/viewer.rs:398-420 (preview shown while the original comes), 586-600 (`chat.loading` / `core.picture.notRead`) | present | - | - |
-| Focus goes back to where it was | Lightbox.svelte:243-250 | native/src/ui.rs:3273-3282 (`close` sets `focused = false`; nothing remembers the opener) | partial | Focus is not given back to the picture that opened it; not tested whether Rune does it | M |
+| Focus goes back to where it was | Lightbox.svelte:243-250 | native/src/ui.rs (`close`: `focus_when_shown` on the picture's key), ui/viewer.rs (`Viewer::opener`), ui/rich.rs (the picture is a tab stop now) | present | A picture of a message and of an ephemeral one; the ring only if the keys were last used | |
 
 ### EmojiPicker.svelte
 
@@ -868,7 +862,7 @@ Things the task asked about that do **not exist in the Electron client either** 
 | Menu: Remove from list (confirm) | Sidebar.svelte:112-114, 305-307 | ui/sidebar.rs:1146-1160; ui/dialogs.rs:599 | present |  |  |
 | Title "Schatter" when there is no server | Sidebar.svelte:311 | ui/sidebar.rs:32-54 | present |  |  |
 | Header in the DM view: title + "New direct message" plus | Sidebar.svelte:192-204 | ui/inbox.rs:372-402; ui/sidebar.rs:25-31 | present |  |  |
-| Server picture (banner) above the channels, click folds/unfolds, tooltip show/hide, kept in settings | Sidebar.svelte:315-335 | ui/sidebar.rs:127-158 | present | native: fixed 120 px height instead of the picture's own shape |  |
+| Server picture (banner) above the channels, click folds/unfolds, tooltip show/hide, kept in settings | Sidebar.svelte:315-335 | ui/sidebar.rs (`banner`, `banner_height`) | present | As wide as the list, as high as the picture is in its own shape, at most 45 % of the window; folded, a bar of 16 points with a chevron. No `aria-expanded` | |
 
 ### Sidebar.svelte: direct messages
 
@@ -966,7 +960,7 @@ Things the task asked about that do **not exist in the Electron client either** 
 | Identity changed: "Trust the new identity" | ConnState.svelte:50-51 | ui/dialogs.rs:3731-3749 | present | native shows Try again beside it |  |
 | Offline: "{name} cannot be reached. Trying again (attempt {tries} of {limit})." + Try now | ConnState.svelte:55-57 | ui/dialogs.rs:3624-3660; ui/sidebar.rs:173-192; retry.rs:8 | present | after 8 failures it says "Unreachable" (`core.conn.unreachable`) with Try again, ui/dialogs.rs:3662-3678 |  |
 | Ready without channels: "No text channels here yet." | ConnState.svelte:58-59 | ui/dialogs.rs:3611 | present |  |  |
-| Connecting: breathing mark + "Connecting to {name}" | ConnState.svelte:60-63 | ui/dialogs.rs:3614-3620 | partial | no moving mark, text only | S |
+| Connecting: breathing mark + "Connecting to {name}" | ConnState.svelte:60-63 | ui/dialogs.rs (`conn_view`), ui/parts.rs (`breath`) | present | A dot of 8 points that fades to a quarter and back in 1.8 s; still where less motion is wanted (the setting or the system's) | |
 | "Remove from list" under every state that is not ready | ConnState.svelte:65-69 | ui/dialogs.rs:3571-3588 (used in each state but ready) | present |  |  |
 | Tries again at once when the network returns (`online` event) | lib/app.svelte.ts:204 | none (retry.rs waits out its own delays) | present | `online.rs` (a route out back again, looked at every 2 s) |  |
 | Reconnecting note above the channels | none (state page) | ui/sidebar.rs:173-192 | present | native extra |  |
@@ -1000,7 +994,7 @@ Things the task asked about that do **not exist in the Electron client either** 
 | "Waiting for the screen" until pictures come | ScreenTile.svelte:81-83 | ui/screens.rs:72 | present |  |  |
 | Name of whose screen it is | ScreenTile.svelte:86 | ui/screens.rs:146-150 | present |  |  |
 | Viewer count (eye) top right, names on hover/focus | Viewers.svelte:9-29 | ui/screens.rs:156-165, 246-266 | present | names as a tooltip |  |
-| Screen sound volume 0-200 % (slider, step 5), percent shown, saved per user | ScreenTile.svelte:88-104; voice.svelte.ts:640-681 | ui/screens.rs:170-244; net.rs:2476 | present | steps of 10 % instead of a slider |  |
+| Screen sound volume 0-200 % (slider, step 5), percent shown, saved per user | ScreenTile.svelte:88-104; voice.svelte.ts:640-681 | ui/screens.rs (`sound_controls`, `set_screen_volume`); net.rs:2476 | present | A slider from 0 to 200 % in steps of 5, 88 points wide, with the number beside it; moving it takes the mute away |  |
 | Mute / unmute a screen's sound (not kept) | ScreenTile.svelte:105-114 | ui/screens.rs:181-209 | present |  |  |
 | Sound controls only where the screen has sound | ScreenTile.svelte:24, 88 | ui/screens.rs:75-78 | present |  |  |
 | Deafen silences screen sound too | voice.svelte.ts:652-653 | net.rs:3830-3850 (`capture`/mixer); crates/audio/src/mixer.rs | present |  |  |
@@ -1267,7 +1261,7 @@ Things the brief asked about that the Svelte client itself does **not** have (so
 | Ban durations: until lifted (default), 1 h, 1 day, 1 week | Dlg:539-544 | native/src/ui/dialogs.rs:2095-2100 | present | - | - |
 | Ban: purge messages (nothing / hour / day / week / all) | Dlg:548-558 | native/src/ui/dialogs.rs:2117-2136 | present | - | - |
 | Ban: checkbox "block address" | Dlg:559-562 | native/src/ui/dialogs.rs:2137-2149 | present | - | - |
-| Reason field, max length = server limit `reason`, autofocus | Dlg:564-574 | native/src/ui/dialogs.rs:2151-2165 | partial | Fixed cap of 200 characters instead of the server's `limits.reason`; core `Limits` (core/src/wire.rs) still has no `reason` field | M: add `reason` to core `Limits` (with a line in core/tests/damaged.rs) and use it for the `200` at dialogs.rs:2157 |
+| Reason field, max length = server limit `reason`, autofocus | Dlg:564-574 | native/src/ui/dialogs.rs (`reason_limit`), core/src/wire.rs (`Limits::reason`) | present | The server's `limits.reason`, 200 where it says none, and at most 256 whatever it says | |
 | Cancel button | Dlg:576 | native/src/ui/dialogs.rs:2170-2173 | present | - | - |
 | Submit (danger) → action `timeout` / `kick` / `ban {until,reason,purge,block_addr}` | Dlg:577-584; srv:3286-3302 | native/src/ui/dialogs.rs:2174-2213 | present | Web also re-asks `bans_get` after a ban (srv:3301); native does so only inside the Moderation dialog | - |
 
@@ -1470,11 +1464,11 @@ Things asked about that **neither** client has (so no row): delete account/ident
 | Escape closes | E components/Modal.svelte:18-22 | N ui.rs:4566 (`cancel`); N ui/dialogs.rs:1581 (`modal_tx`) | present |  |  |
 | Press beside the panel closes | Modal.svelte:50 | dialogs.rs:1581 (`modal_tx(true, …)`) | present |  |  |
 | Close button (x) with label `common.close` | Modal.svelte:54 | dialogs.rs:1597-1615 (`title`) | present |  |  |
-| Tab / Shift+Tab kept inside the dialog (focus trap) | Modal.svelte:23-38 | dialogs.rs:1581; Rune `El::modal` traps focus (rune/src/el/focus.rs:581-603) | present |  |  |
+| Tab / Shift+Tab kept inside the dialog (focus trap) | Modal.svelte:23-38 | dialogs.rs (`dialog_view`: `modal_tx`; Rune `El::modal` traps focus), tests/look.rs (a hundred Tab and a hundred Shift+Tab in the settings: `dialog-focus settings false` is never said) | present | Tried | |
 | Focus goes into the dialog on open, back to where it was on close | Modal.svelte:41-45 | Rune modal (first text field, else first Tab stop; focus returns) | present | Native opens on the first text field; where there is none (confirm, moderation) the first Tab stop gets it, not the panel | |
 | Background inert, veil | Modal.svelte:50, 63-74 | dialogs.rs:1582-1591 (`material::veil`) | present |  |  |
-| Sizes: default 416, `wide` 520, `large` 720, `huge` 920; max height 720; content scrolls | Modal.svelte:76-100, 115 | dialogs.rs:1541-1560, 1568-1574 | partial | Widths now follow the web (416 / 520 / 720 / 920; moderation and channel settings 520; files 920; collection 960). The panel itself does not scroll; notifications, moderation, channel settings and files have a scroll of their own, but server settings (tables, cases, sound slots, picture), moderate and groups do not and are cut at 720 on a small window | S: `.scroll(ScrollSpec::default())` on the bodies of `server_settings_view` (dialogs.rs:2951), `moderate_view` (2061), `groups_view` (2488) |
-| Dialog is `role=dialog aria-modal`, named by its title | Modal.svelte:51 | dialogs.rs:1579-1581 (modal `group` → dialog in Rune) | partial | No accessible name (`.label(title)`) set on the panel; only the close button is named | S: `.label(...)` on the panel in `dialog_view` (needs the title text, which is built inside each view) |
+| Sizes: default 416, `wide` 520, `large` 720, `huge` 920; max height 720; content scrolls | Modal.svelte:76-100, 115 | dialogs.rs (`dialog_view`, `scrolled`) | present | Widths follow the web (416 / 520 / 720 / 920; moderation and channel settings 520; files 920; collection 960). The head stays and the rest scrolls once the dialog is taller than the window lets it be: server settings, groups, moderate (`scrolled`), notifications, channel settings and files; the moderation list scrolls under its tabs | |
+| Dialog is `role=dialog aria-modal`, named by its title | Modal.svelte:51 | dialogs.rs (`dialog_view`: the panel's `.label` is the title, which `title()` hands over) | present | | |
 
 ### SettingsDialog.svelte — frame and navigation
 
@@ -1507,7 +1501,7 @@ Things asked about that **neither** client has (so no row): delete account/ident
 | Public key shown short (`shortId`), full key as tooltip, term tip `pubKeyTip` | SettingsDialog.svelte:432-437 | native/src/ui/settings.rs (`set-id-short`, tooltip: the whole key) | present | built with this inventory | |
 | Copy key to clipboard, button turns to "Copied" | SettingsDialog.svelte:226-228, 438 | settings.rs:572-578 (`tx.copy`, notice `common.copied`) | present | Feedback is a notice instead of the button's label |  |
 | Export identity: file `schatter-identity-<8 hex>.json`, `{type:'schatter-identity', v:1, secret, name}` | SettingsDialog.svelte:230-240, 441; identity.ts:83-86 | settings.rs:288-312, 580-604; core/src/identity.rs:111-122 | present | Native writes the file private (0600) and shows where `identity.json` is kept (`native.identity.file`) |  |
-| Import identity from file (.json filter); error `core.identity.notFile` (not JSON / wrong type) or `core.identity.damaged` (bad secret); name kept if file has none or an unusable one; status line `settings.identity.imported` | SettingsDialog.svelte:242-256, 442-453; identity.ts:88-104; app.svelte.ts:1064-1081 | settings.rs:316-351; core/src/identity.rs:124-149; net.rs:2203-2222 | partial | A file that is no identity says `damaged`, not `notFile`; (the old picture is let go with the old key: built with this inventory) | S |
+| Import identity from file (.json filter); error `core.identity.notFile` (not JSON / wrong type) or `core.identity.damaged` (bad secret); name kept if file has none or an unusable one; status line `settings.identity.imported` | SettingsDialog.svelte:242-256, 442-453; identity.ts:88-104; app.svelte.ts:1064-1081 | settings.rs (`import_identity`, `import_failure`); core/src/identity.rs; net.rs | present | `notFile` for what is no identity file, `damaged` for one whose secret is not 64 hex digits (`a_file_that_is_no_identity_says_so`); the old picture is let go with the old key | |
 | Leaves voice on import, reconnects everywhere as the new identity | app.svelte.ts:1067 | net.rs:2203-2222 (`forget_voice`, `end_call`, reconnect of every server) | present |  |  |
 
 ### SettingsDialog — Voice
@@ -1527,7 +1521,7 @@ Things asked about that **neither** client has (so no row): delete account/ident
 | Hold after speech: 100…1500 ms, step 50, default 300; label with value and tip | SettingsDialog.svelte:560-576; settings.svelte.ts:106 | settings.rs:184-197, 802-891; gate lib.rs | present |  |  |
 | Microphone test start/stop (hidden while in a call) | SettingsDialog.svelte:580-585 | settings.rs:1104-1127 (`Cmd::MicTest`) | present |  |  |
 | "Hear myself" checkbox, disabled unless testing or in a call | SettingsDialog.svelte:586-595 | settings.rs:1128-1140 (`Cmd::Monitor`) | present |  |  |
-| Voice error under the test (`voice.error`) | SettingsDialog.svelte:597 | notices (`native.device.*`), ui.rs | partial | Shown as a passing notice, not in the dialog | S |
+| Voice error under the test (`voice.error`) | SettingsDialog.svelte:597 | ui/settings.rs (`mic_test`), net.rs (`Update::TestError`), ui.rs (`mic_test_error`) | present | Under the test row until the next try or while a call runs; no microphone, or none that opens, is said there and no test runs | |
 | Join voice muted (default off) | SettingsDialog.svelte:599-602; settings.svelte.ts:122 | settings.rs:893-904 | present |  |  |
 | Noise suppression (default on, tip) | SettingsDialog.svelte:607-612 | settings.rs:920-937 (`gate.clean`) | present |  |  |
 | Echo cancellation (default on, tip) | SettingsDialog.svelte:613-618 | settings.rs:938-952 (`Cmd::EchoCancellation`) | present |  |  |
@@ -1618,9 +1612,9 @@ Things asked about that **neither** client has (so no row): delete account/ident
 | Words in English and German, English as fallback, `{name}` filled in | i18n.svelte.ts:12-58 | i18n.rs; native/build.rs | present |  |  |
 | Plurals (`_one`/`_other` by `Intl.PluralRules`) | i18n.svelte.ts:60-76 | i18n.rs:92-98 | present | English/German rule only | |
 | Marked parts of a text (`<tag>…</tag>`) | i18n.svelte.ts:78-98 | i18n.rs:133-; settings.rs:1623-1636 | present | | |
-| Numbers and dates as the language writes them | i18n.svelte.ts:100-113 | settings.rs:795-799, 1379-1387; ui/time.rs | partial | Decimal comma done by hand in two places; count in `tn` not grouped | S |
+| Numbers and dates as the language writes them | i18n.svelte.ts:100-113 | ui/i18n.rs (`decimal_mark`, `localized`, `decimal`); ui/time.rs | present | The mark of a language is one table (a comma in German); no replace at the places that show a number. Count in `tn` not grouped | |
 | Identity made on first start, kept, signed with | identity.ts:26-30, 41-81 | core/src/identity.rs:61-109; store.rs:410-424; main.rs:138-141 | present | | |
-| Stored identity that cannot be read is set aside, a new one made, and the person told (confirm dialog `core.identity.setAsideTitle`) | identity.ts:32-73; app.svelte.ts:214-223 | store.rs:563 (`identity`); main.rs:178-190; fault.rs (own window `native.fault.identity.*`) | partial | The unreadable file is left as it is and said in a window (no stderr only), but native does not set it aside and make a new identity as the web does: the program ends until the file is fixed (safer, other wording) |  |
+| Stored identity that cannot be read is set aside, a new one made, and the person told (confirm dialog `core.identity.setAsideTitle`) | identity.ts:32-73; app.svelte.ts:214-223 | store.rs (`identity_or_aside`, `SetAside`); main.rs; ui.rs (`started`: the dialog) | present | The file is moved as it is to `identity.unreadable.<ms>.json` (never over another), a new identity is made and kept, and a dialog says so (`native.identity.setAside`); where the file cannot be moved it stays, the new identity is not kept and the dialog says that (`native.identity.kept`). Tried by `an_identity_file_that_cannot_be_read_is_put_aside` and the unreadable identity in `tests/e2e.rs` | |
 | `lookOf`/`cardLook`/`factsOf`: a worn item's picture | look.ts:16-32 | skin.rs:63-101 (`Look::of_item`, `card`, `facts`) | present |  |  |
 | `cardCut`/`fitsCard`: shape of a card picture | look.ts:34-68 | native/src/ui/card.rs:44 (`card_cut`), 81 (`fits_card`), 116 (`make_card`: the web's five tries, decoded within `fetch.rs`'s bounds) | present | test `ui::card::tests` | |
 | `cssColour`: only `#rrggbb` from a server is drawn | colour.ts:74-79 | dialogs.rs (`chosen(..)` parses the colour); ui/colour.rs | present |  |  |
@@ -1642,7 +1636,7 @@ Things asked about that **neither** client has (so no row): delete account/ident
 |---|---|---|---|---|---|
 | Gate: mods and up, or members where the owner allows and one is not timed out (`canInvite`) | Sidebar.svelte:219-224; server.svelte.ts:701-705 | sidebar.rs; ui.rs:377 (`can_invite`) | present | built with this inventory |  |
 | No link is made by opening or by changing options: "Create link" button makes it (`act invite_create`); a link made earlier in the session for the same options is shown again (`madeInvite`) | Dialogs.svelte:28-31, 45-51, 144-158, 214-221; server.svelte.ts:3233-3257 | dialogs.rs:607-682, 1731-1878 | present | built with this inventory: a link is made by "Create link" only; other terms let go of the link there is |  |
-| Link field read-only, mono, selected on focus; placeholder "No link"/"Creating a link" | Dialogs.svelte:204-212 | dialogs.rs:1838-1870 | partial | The text cannot be selected (shown in a read-only box) |  |
+| Link field read-only, mono, selected on focus; placeholder "No link"/"Creating a link" | Dialogs.svelte:204-212 | dialogs.rs (`invite_view`) | present | The link is selectable text | |
 | Copy link, button turns to "Copied" | Dialogs.svelte:165-167, 220 | dialogs.rs:1786-1803 (`tx.copy`, label "Copied") | present |  |  |
 | Refusal shown under the field (`inviteError`, e.g. rate limit); button disabled while creating or offline | Dialogs.svelte:160-163, 196-197, 217, 223-225 | native/src/ui.rs (`Frame::Error` fills `InviteDialog.error`); native/src/ui/dialogs.rs (`invite_view`, `dlg-invite-error`) | present | built with this inventory | |
 | Expires: 1 hour / 1 day / 7 days (default) / never | Dialogs.svelte:26, 228-236 | dialogs.rs:607-610 (default week), 1757-1772 | present | Segmented control instead of select |  |
@@ -1701,7 +1695,7 @@ Things asked about that **neither** client has (so no row): delete account/ident
 | Ban for: until lifted (default) / 1 h / 1 day / 7 days | Dialogs.svelte:53, 538-542 | dialogs.rs:2061-2120 | present |  |  |
 | Ban: delete their messages of nothing / hour / day / week / all | Dialogs.svelte:547-557 | dialogs.rs:2118-2137 | present |  |  |
 | Ban: block the address too | Dialogs.svelte:558-561 | dialogs.rs:2061-2183 | present |  |  |
-| Reason (focused, max `limits.reason`); Enter submits | Dialogs.svelte:563-573 | dialogs.rs:2150-2165, 2184-2213 (`moderate_go`; Return via `default_button`) | present | Reason capped at 200 fixed, not `limits.reason` |  |
+| Reason (focused, max `limits.reason`); Enter submits | Dialogs.svelte:563-573 | dialogs.rs (`moderate_go`; Return via `default_button`; `reason_limit`) | present | | |
 | Cancel button | Dialogs.svelte:575 | dialogs.rs:2176-2181 (`dlg-moderate-cancel`) | present |  |  |
 | Frames: `act kick`, `act ban {until, reason, purge, block_addr}` | Dialogs.svelte:114-124 | dialogs.rs:2184-2213 | present |  |  |
 
@@ -1716,7 +1710,7 @@ Things asked about that **neither** client has (so no row): delete account/ident
 | Leave server (`act leave`; not the owner; feature `act`) | Sidebar.svelte:98-109; server.svelte.ts:3487-3494 | sidebar.rs:1129 (`has("act")` hides it on a server without `act`); dialogs.rs | present | hidden without `act`, as in the web client (sidebar.rs `has("act")`); channels, name, invites and roles go there as the older unsigned frames (`act_unsigned`) |  |
 | Remove server from the list | app.svelte.ts:698-707 | sidebar.rs; dialogs.rs | present |  |  |
 | Delete file | (FileBrowser) | dialogs.rs (`Confirm`) | present | (files slice) |  |
-| Identity set aside notice | app.svelte.ts:214-223 | main.rs:178-190; fault.rs | partial | see identity row (a window, not a notice after the fact) |  |
+| Identity set aside notice | app.svelte.ts:214-223 | ui.rs (`started`, `Dialog::Confirm` with `Then::Nothing`) | present | A dialog with Close, as the web's | |
 
 ### ChannelSettings.svelte (one channel, or the access defaults)
 

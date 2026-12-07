@@ -10,8 +10,8 @@
 //! an [`El`] to put `.on_press(..)` on.
 
 use rune::{
-    Align, Color, Cursor, El, Pixels, ScrollSpec, Shadow, Side, SurfaceFit, TextStyle, col, el,
-    row, text,
+    Align, Color, Cursor, Cycle, El, Pixels, ScrollSpec, Shadow, Side, SurfaceFit, TextStyle, col,
+    el, row, text,
 };
 
 use super::icons::{icon, icon_hover};
@@ -629,6 +629,36 @@ pub fn initials(name: &str) -> String {
         .flat_map(char::to_uppercase)
         .collect();
     if out.is_empty() { "?".into() } else { out }
+}
+
+/// `.breath`: a dot that fades to a quarter and back in 1.8 seconds, the
+/// one thing that loops, slowly, while something is waited for. The stops
+/// are `ease-in-out` over each half of `@keyframes breathe`. Where less
+/// motion is wanted (`calm`: the setting, or the system's) it stands still.
+pub fn breath(calm: bool, th: &Theme) -> El {
+    const BREATHE: Cycle = Cycle {
+        period: 1.8,
+        phase: 0.0,
+        stops: &[
+            (0.0, 1.0),
+            (0.125, 0.903),
+            (0.25, 0.625),
+            (0.375, 0.347),
+            (0.5, 0.25),
+            (0.625, 0.347),
+            (0.75, 0.625),
+            (0.875, 0.903),
+            (1.0, 1.0),
+        ],
+        still: 1.0,
+        fps: Cycle::DISPLAY_RATE,
+    };
+    let dot = el()
+        .key("breath")
+        .size(8.0, 8.0)
+        .radius(4.0)
+        .fill(th.text_3);
+    if calm { dot } else { dot.cycle(BREATHE) }
 }
 
 #[cfg(test)]
