@@ -40,7 +40,11 @@
     if (words.length === 0) return null;
     return groups
       .flatMap((g) => g.items)
-      .filter(([, name]) => words.every((w) => name.includes(w)))
+      // The names have capitals ("Santa Claus", "flag: Germany"); the words do not.
+      .filter(([, name]) => {
+        const low = name.toLowerCase();
+        return words.every((w) => low.includes(w));
+      })
       .slice(0, 120);
   });
 

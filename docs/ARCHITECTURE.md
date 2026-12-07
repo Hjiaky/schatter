@@ -1367,9 +1367,12 @@ versions the server does not (`native/README.md`). It runs on Linux
   the parse is linear in the text; at most 100 formatted pieces a
   message, the rest plain text. An address ends at whitespace, at one of
   `` <>"'` `` or at a direction control, and only a host a URL parser
-  takes makes it a link. A link is drawn isolated, left to right; a host
-  of other than ASCII is shown in Punycode; it opens with what a browser
-  would write as `%xx` written so. A long message, ephemeral or not, is
+  takes makes it a link (the `url` crate, the parse the web client's
+  `new URL` follows). A link is drawn isolated, left to right, and so is
+  a mention's name; a host of other than ASCII is shown in Punycode as
+  the browser goes to it; it opens with what a browser would write as
+  `%xx` written so. Both clients read the texts of
+  `client/scripts/markup.vectors.json` to the same tree. A long message, ephemeral or not, is
   cut until it is opened. A mention goes to whom was picked in the list
   of members; a name typed and not picked stays text.
 - **Pokes** are shown and sent as in the web client, only where the

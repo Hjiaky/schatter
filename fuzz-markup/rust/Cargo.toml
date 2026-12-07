@@ -2,7 +2,7 @@
 # workspace: nothing here touches native/Cargo.lock. The parser is compiled
 # from its own file in native/ (`#[path]` in src/lib.rs), not copied: the
 # native crate is a binary with no library target, and it does not build
-# without the desktop libraries, while markup.rs needs nothing but std.
+# without the desktop libraries, while markup.rs needs nothing but std and `url`.
 [package]
 name = "markup-fuzz"
 version = "0.0.0"
@@ -21,6 +21,7 @@ path = "src/lib.rs"
 [dependencies]
 libfuzzer-sys = { version = "0.4", optional = true }
 serde_json = "1"
+url = "2"
 
 [features]
 fuzz = ["dep:libfuzzer-sys"]
