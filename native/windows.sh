@@ -83,6 +83,9 @@ installer() {
   (
     export WINEPREFIX=$PWD/target/$target/wine/prefix
     rm -rf "$WINEPREFIX"
+    # The 32-bit half of Wine does not start with the 64-bit libraries in its path.
+    unset WINEPATH
+    trap 'wineserver -k 2>/dev/null || true' EXIT
     key='HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\SchatterNative'
     xvfb-run -a bash -c "
       set -e
@@ -96,7 +99,6 @@ installer() {
       test ! -e \"\$WINEPREFIX/$dir\"
       ! wine reg query '$key' >/dev/null 2>&1
       ! find \"\$WINEPREFIX/drive_c\" -name 'Schatter (native).lnk' | grep -q .
-      wineserver -k || true
     " && echo "installed and taken away again"
   )
 }
@@ -112,6 +114,9 @@ export XDG_CONFIG_HOME=$(mktemp -d)
 mkdir -p "$XDG_CONFIG_HOME/wireplumber/bluetooth.lua.d"
 : > "$XDG_CONFIG_HOME/wireplumber/bluetooth.lua.d/90-enable-all.lua"
 run dbus-run-session -- bash -c "
+  # What is started here ends here: a sound server left over takes the
+  # next run's devices.
+  trap 'kill \$(jobs -p) 2>/dev/null' EXIT
   pipewire >/dev/null 2>&1 &
   sleep 1
   pipewire-pulse >/dev/null 2>&1 &

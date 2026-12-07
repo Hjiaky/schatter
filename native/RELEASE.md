@@ -711,7 +711,8 @@ On Linux, with the real system services and no person:
   seconds with 2 and left the old program as it was; the uninstaller took
   everything away.
 - `windows.sh`: the Windows build under Wine.
-  - Every crate's tests and the program's own pass.
+  - Every crate's tests and the program's own pass, the games' among
+    them; the window is drawn; the installer installs and uninstalls.
   - GDI captures a painted window as the whole screen and as that window.
   - The sound devices through WASAPI, in the PipeWire room, have the echo
     taken out.
@@ -850,9 +851,13 @@ both measured by the same script.
 - **On a real desktop, by a person:** a GPU (everything was drawn by
   Vulkan on the CPU), a compositor's own screen-cast backend (it needs a
   GPU), input methods, and keyboards other than the one `xdotool` types.
-- **Windows itself.** The window as Rune draws it was not built for
-  Windows nor started under Wine since the rewrite (the GPUI window was
-  not drawn there). None of the capture made since 0.1.0 has run on a
+- **Windows itself.** Under Wine 9 the Windows build starts and draws
+  its window (the welcome screen, as on Linux), and the installer made
+  with the real program installs without questions and is taken away
+  again by its uninstaller (`windows.sh` does both); nothing beyond the
+  first screen was used there. That run found two faults of the Windows
+  build, both mended: two writes of one file at once were refused, and
+  the game host read a wrong pointer in a build that is not optimised. None of the capture made since 0.1.0 has run on a
   real Windows: Windows.Graphics.Capture, DXGI desktop duplication, the
   pointer drawn from DXGI's shapes, several monitors in one picture, a
   capture made again after a display change, sleep or the lock screen,
