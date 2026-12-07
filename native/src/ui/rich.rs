@@ -29,6 +29,8 @@ struct Look {
     italic: bool,
     code: bool,
     mention: Option<bool>,
+    /// Whom a mention names: a press on it opens their card.
+    user: Option<String>,
     link: Option<String>,
     /// The key of a spoiler, and whether it was revealed.
     spoiler: Option<(String, bool)>,
@@ -97,6 +99,7 @@ fn flatten(
                     &format!("@{name}"),
                     Look {
                         mention: Some(*id == m.me),
+                        user: Some(id.clone()),
                         ..look.clone()
                     },
                     out,
@@ -202,6 +205,9 @@ fn paragraph(id: String, nodes: &[Inline], m: &MsgRow, prefix: &str, th: &Theme)
             if let Some(background) = background {
                 span = span.bg(background, 0.0);
             }
+            if let Some(user) = &look.user {
+                links.push((range.clone(), format!("u{user}"), None));
+            }
             if let Some(url) = &look.link {
                 span = span.color(th.accent).underline(th.accent);
                 // Opened as a browser would take it, so that the window
@@ -237,17 +243,39 @@ fn paragraph(id: String, nodes: &[Inline], m: &MsgRow, prefix: &str, th: &Theme)
         });
     }
     if pressable {
-        out = out.on_link(
-            |s: &mut Client, id: &str, tx| match id.split_at_checked(1) {
-                Some(("o", url)) => {
-                    let _ = tx.open_url(url);
+        out = out.on_link(|s: &mut Client, id: &str, tx| match pressed(id) {
+            Some(Pressed::Open(url)) => {
+                let _ = tx.open_url(url);
+            }
+            Some(Pressed::Reveal(key)) => {
+                if s.revealed.insert(key.to_owned()) {
+                    s.rebuild();
                 }
-                Some(("r", key)) if s.revealed.insert(key.to_owned()) => s.rebuild(),
-                _ => {}
-            },
-        );
+            }
+            Some(Pressed::Card(user)) => s.card_from_chat(user, tx),
+            None => {}
+        });
     }
     out
+}
+
+/// What a press on a stretch of a text does, by the id the stretch was
+/// given: an address is opened, a spoiler shown, and a mention opens the
+/// card of whom it names.
+#[derive(Debug, PartialEq)]
+enum Pressed<'a> {
+    Open(&'a str),
+    Reveal(&'a str),
+    Card(&'a str),
+}
+
+fn pressed(id: &str) -> Option<Pressed<'_>> {
+    match id.split_at_checked(1)? {
+        ("o", url) => Some(Pressed::Open(url)),
+        ("r", key) => Some(Pressed::Reveal(key)),
+        ("u", user) => Some(Pressed::Card(user)),
+        _ => None,
+    }
 }
 
 /// The term whose explanation is open (`Term.svelte`): where its box goes
@@ -580,7 +608,23 @@ impl Client {
 
 #[cfg(test)]
 mod term_tests {
-    use super::marked;
+    use super::{Pressed, marked, pressed};
+
+    #[test]
+    fn a_press_on_a_mention_opens_the_card_of_whom_it_names() {
+        let user = "ab".repeat(32);
+        assert_eq!(pressed(&format!("u{user}")), Some(Pressed::Card(&user)));
+        // An address that starts like one is still an address, a spoiler
+        // a spoiler, and anything else nothing.
+        assert_eq!(
+            pressed("ohttps://u.example/"),
+            Some(Pressed::Open("https://u.example/"))
+        );
+        assert_eq!(pressed("rm1:0:1"), Some(Pressed::Reveal("m1:0:1")));
+        assert_eq!(pressed(""), None);
+        assert_eq!(pressed("x"), None);
+        assert_eq!(pressed("é"), None);
+    }
 
     #[test]
     fn a_term_is_found_by_its_mark() {

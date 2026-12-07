@@ -298,6 +298,39 @@ impl Client {
         column
     }
 
+    /// Opens someone's card at a place of the window: from their name or
+    /// picture on a message, or from a mention of them (`use:person` on
+    /// the web). Only of a member: of anyone else there is nothing to say
+    /// and nothing to do.
+    pub(super) fn open_card(&mut self, key: &str, user: &str, at: (f32, f32)) {
+        let Some(s) = self.server(key) else {
+            return;
+        };
+        let Some(member) = s.state.as_ref().and_then(|st| st.members.get(user)) else {
+            return;
+        };
+        let presence = s.has("presence");
+        let name = cut(&member.name, 32);
+        self.trace(|| format!("card {name}"));
+        self.menu = Some(Menu {
+            at: Some(at),
+            kind: MenuKind::Member {
+                server: key.to_owned(),
+                user: user.to_owned(),
+            },
+        });
+        self.card_details = false;
+        self.card_poke = None;
+        if presence {
+            self.send(Cmd::Request {
+                server: key.to_owned(),
+                request: Request::PresenceGet {
+                    user: user.to_owned(),
+                },
+            });
+        }
+    }
+
     /// A member's card: who they are, how they are connected, and what one
     /// may do about them.
     pub(super) fn member_card(&self, key: &str, user: &str, _cx: &mut Cx<Client>) -> Vec<El> {

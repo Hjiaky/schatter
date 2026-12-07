@@ -18,6 +18,7 @@ pub mod material;
 pub mod members;
 pub mod parts;
 pub mod rail;
+pub mod reacted;
 pub mod rich;
 pub mod screens;
 pub mod settings;
@@ -175,6 +176,9 @@ pub struct Server {
     pub pokes: Vec<Poke>,
     pub pokes_seen: HashSet<String>,
     pub pokes_sent: std::collections::VecDeque<(String, String)>,
+    /// Who reacted to the messages on screen, as far as it was asked for
+    /// and came signed (`reacted`).
+    pub reacted: reacted::Reacted,
 }
 
 /// A poke that reached this client: who wants attention, and their line.
@@ -250,6 +254,7 @@ impl Server {
             pokes: Vec::new(),
             pokes_seen: HashSet::new(),
             pokes_sent: std::collections::VecDeque::new(),
+            reacted: reacted::Reacted::default(),
         }
     }
 
@@ -304,6 +309,11 @@ impl Server {
 
     pub fn can_moderate(&self) -> bool {
         self.role() >= Role::Mod && self.has("mod")
+    }
+
+    /// Characters a message may have here, as the server says.
+    pub fn content_limit(&self) -> usize {
+        content_limit(self.state.as_ref().map_or(0, |s| s.server.limits.content))
     }
 
     pub fn timed_out(&self) -> bool {
@@ -658,6 +668,8 @@ pub struct Client {
     composer: TextEdit,
     /// What a field that is gone is given to write to (`Client::edit`).
     spare: TextEdit,
+    /// The rows of the channel that were last on screen.
+    seen_rows: std::ops::Range<usize>,
     replying: Option<(String, bool)>,
     editing: Option<String>,
     attachments: Vec<Attachment>,
@@ -859,6 +871,7 @@ impl Client {
             rows_for: None,
             composer: TextEdit::new(""),
             spare: TextEdit::new(""),
+            seen_rows: 0..0,
             replying: None,
             editing: None,
             attachments: Vec::new(),
@@ -1183,6 +1196,9 @@ impl Client {
                     s.asked_previews.clear();
                     // And names: a set that was full would ask for no more.
                     s.asked_names.clear();
+                    // Who reacted is asked again: what was given and taken
+                    // back meanwhile did not arrive.
+                    s.reacted = reacted::Reacted::default();
                     // The same server again after a lost connection: what
                     // was read stays. Another one: from nothing.
                     match &mut s.state {
@@ -1785,6 +1801,7 @@ impl Client {
                 if s.previews.contains_key(id) {
                     s.previews.insert(id.clone(), None);
                 }
+                s.reacted.forget(id);
             }
             Frame::Notify { scope, level } => match level {
                 Some(level) => {
@@ -1827,14 +1844,25 @@ impl Client {
             Frame::Edited { id, content, .. } if trace => {
                 println!("TRACE edited {id} {}", content.replace('\n', " "));
             }
+            // Signed by who gave it or took it back: the core passes on
+            // no other.
             Frame::Reaction {
                 id,
                 emoji,
                 on,
                 user,
                 ..
-            } if trace => {
-                println!("TRACE reaction {id} {emoji} {on} {}", state.name_of(user));
+            } => {
+                s.reacted.live(id, user, emoji, *on);
+                if trace {
+                    println!("TRACE reaction {id} {emoji} {on} {}", state.name_of(user));
+                }
+            }
+            // Who reacted to a message that was asked about, each signed.
+            Frame::Reactions { id, items } => {
+                if s.reacted.answer(id, items) && trace {
+                    println!("TRACE reacted {id} {}", items.len());
+                }
             }
             Frame::VoiceState { state: v } if trace => {
                 println!(
@@ -1968,6 +1996,7 @@ impl Client {
                 || matches!(
                     frame,
                     Frame::Messages { .. }
+                        | Frame::Reactions { .. }
                         | Frame::Error { .. }
                         | Frame::Eph { .. }
                         | Frame::EphSent { .. }
@@ -1980,6 +2009,10 @@ impl Client {
         }
         if changed.voice {
             self.voice_changed(&key, &frame);
+        }
+        // One answer came: the next message on screen is asked about.
+        if active && matches!(frame, Frame::Reactions { .. }) {
+            self.watch_reactions();
         }
     }
 
@@ -2176,6 +2209,7 @@ impl Client {
         if changed {
             self.rebuild();
         }
+        self.watch_reactions();
         if self
             .notice
             .as_ref()
@@ -2514,6 +2548,21 @@ pub fn split_code(code: &str) -> (Option<String>, Option<String>) {
         None => code,
     };
     ((!invite.is_empty()).then(|| invite.to_owned()), None)
+}
+
+/// The characters of a message where a server does not say how many it
+/// takes.
+const CONTENT_LIMIT: usize = 4000;
+
+/// How long a message may be written, from what a server says of itself
+/// (`limitOf(info, 'content')` on the web): its word where it says one,
+/// followed up to sixteen times what servers allow, so that no server
+/// makes the line take text without end.
+pub fn content_limit(told: usize) -> usize {
+    match told {
+        0 => CONTENT_LIMIT,
+        told => told.min(16 * CONTENT_LIMIT),
+    }
 }
 
 /// Between two tellings that the person is active.
@@ -3141,6 +3190,15 @@ fn one_decimal(n: f32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_message_is_as_long_as_the_server_says_within_reason() {
+        assert_eq!(content_limit(0), 4000);
+        assert_eq!(content_limit(4000), 4000);
+        assert_eq!(content_limit(500), 500);
+        assert_eq!(content_limit(10_000), 10_000);
+        assert_eq!(content_limit(usize::MAX), 64_000);
+    }
 
     #[test]
     fn the_servers_are_told_of_activity_at_most_twice_a_minute() {
