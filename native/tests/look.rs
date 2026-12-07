@@ -125,9 +125,13 @@ async fn wait<T>(
     }
 }
 
+/// One window on the display at a time: the clicks are where it is.
+static ONE_WINDOW: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs a display with a window manager and xdotool: run ./e2e.sh"]
 async fn the_window_with_something_in_it() {
+    let _alone = ONE_WINDOW.lock().await;
     let scratch = std::env::temp_dir().join(format!("schatter-look-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&scratch);
     std::fs::create_dir_all(&scratch).unwrap();
@@ -290,7 +294,7 @@ async fn the_window_with_something_in_it() {
     tokio::time::sleep(Duration::from_millis(800)).await;
     screenshot("look-6-card");
     // "Poke" in it opens a line for why; Enter sends it, signed, to Olivia.
-    click(1321, 362);
+    click(1321, 426);
     tokio::time::sleep(Duration::from_millis(400)).await;
     xdotool(&["type", "--delay", "10", "Are you there?"]);
     tokio::time::sleep(Duration::from_millis(400)).await;
@@ -565,6 +569,7 @@ async fn the_window_with_something_in_it() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs a display with a window manager and xdotool: run ./e2e.sh"]
 async fn the_collection() {
+    let _alone = ONE_WINDOW.lock().await;
     let scratch = std::env::temp_dir().join(format!("schatter-cases-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&scratch);
     std::fs::create_dir_all(&scratch).unwrap();
