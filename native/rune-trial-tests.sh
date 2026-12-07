@@ -22,3 +22,24 @@ export RUSTUP_TOOLCHAIN=${RUSTUP_TOOLCHAIN:-stable}
 # the image atlas.
 cargo test --locked -p rune --lib "$@" -- render::cpu_boot platform::cpu_frames
 cargo test --locked -p rune-image --lib "$@"
+# X11 frames on real servers, where Xvfb is installed: one with MIT-SHM (frames
+# go through shared memory), one without it, one reached over TCP (a remote
+# display: no descriptors pass), and RUNE_X11_SHM=0 (all three through the socket).
+if command -v Xvfb >/dev/null; then
+  x11() {
+    local display=:$((150 + RANDOM % 100)) expect=$1 name status=0; shift
+    Xvfb $display -screen 0 640x480x24 "$@" >/dev/null 2>&1 &
+    local xvfb=$!
+    sleep 1
+    name=$display
+    [[ " $* " == *" -listen tcp "* ]] && name=127.0.0.1$display
+    DISPLAY=$name RUNE_TRIAL_EXPECT_SHM=$expect cargo test --locked -p rune --lib -- --nocapture display_tests >x11.log 2>&1 || status=$?
+    grep -E "test result|frames went|panicked" x11.log || cat x11.log
+    kill $xvfb; wait $xvfb 2>/dev/null || true
+    return $status
+  }
+  echo "X11, MIT-SHM:"; x11 1
+  echo "X11, no MIT-SHM:"; x11 0 -extension MIT-SHM
+  echo "X11, over TCP:"; x11 0 -listen tcp
+  echo "X11, RUNE_X11_SHM=0:"; RUNE_X11_SHM=0 x11 0
+fi
