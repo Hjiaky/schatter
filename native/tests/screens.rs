@@ -26,7 +26,8 @@ fn screen() -> image::RgbaImage {
     image::load_from_memory(&png.stdout).unwrap().to_rgba8()
 }
 
-/// The pixels of the welcome form's button, in the default theme's green:
+/// The pixels of the welcome form's button, in the default theme's green
+/// (once there is a name in the field):
 /// they scale with the content, where the window's own size may be held
 /// to the monitor.
 fn drawn(shot: &image::RgbaImage) -> usize {
@@ -105,7 +106,10 @@ fn two_monitors_and_twice_the_scale() {
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        std::thread::sleep(Duration::from_secs(8));
+        // The button is faded until a name is typed, as on the web.
+        std::thread::sleep(Duration::from_secs(6));
+        sh("xdotool", &["type", "M"]);
+        std::thread::sleep(Duration::from_secs(2));
         let shot = screen();
         let _ = program.kill();
         let _ = program.wait();

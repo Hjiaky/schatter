@@ -594,14 +594,16 @@ pub fn files(m: &MsgRow, th: &Theme) -> El {
             }));
         } else {
             let (hash, name, fsize) = (f.hash.clone(), f.name.clone(), f.size);
+            // The web's `.tile`: on the surface, the size beside the name.
             out = out.child(
                 row()
                     .center_y()
-                    .gap(S3)
-                    .padding(S3)
-                    .w(320.0)
-                    .radius(RADIUS)
-                    .fill(th.fill)
+                    .gap(S2)
+                    .px(S3)
+                    .py(S2)
+                    .max_w(360.0)
+                    .radius(RADIUS_S)
+                    .fill(th.surface)
                     .child(icon(
                         if f.mime.starts_with("audio/") {
                             "music"
@@ -612,21 +614,18 @@ pub fn files(m: &MsgRow, th: &Theme) -> El {
                         th.text_3,
                     ))
                     .child(
-                        col()
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .child(
-                                text(if covered {
-                                    t("chat.spoiler")
-                                } else {
-                                    f.name.clone()
-                                })
-                                .font(TEXT_M.lh(LINE_M))
-                                .color(th.text)
-                                .truncate(),
-                            )
-                            .child(parts::hint(size(f.size), th)),
+                        text(if covered {
+                            t("chat.spoiler")
+                        } else {
+                            f.name.clone()
+                        })
+                        .font(TEXT_M.lh(LINE_M))
+                        .color(th.text)
+                        .shrink()
+                        .min_w(0.0)
+                        .truncate(),
                     )
+                    .child(parts::small(size(f.size), th.text_3))
                     .child(
                         parts::icon_btn(format!("dl-{}-{i}", m.id), "download", false, th)
                             .named(tp("chat.file.download", &[("name", &f.name)]))

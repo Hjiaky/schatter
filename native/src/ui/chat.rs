@@ -1972,9 +1972,7 @@ impl Client {
         } else if self.editing.is_some() {
             Some(
                 mode_bar(t("chat.editing"), None, th).child(
-                    parts::icon_btn("chat-stop-edit", "x", false, th)
-                        .named(t("common.cancel"))
-                        .size(24.0, 24.0)
+                    cancel_link("chat-stop-edit", th)
                         .on_press_tx(|s: &mut Client, tx| s.stop_editing(tx)),
                 ),
             )
@@ -1994,21 +1992,22 @@ impl Client {
                 mode_bar(
                     tp("chat.replying", &[("name", &name)]),
                     offer_notify.then(|| {
-                        parts::check("chat-reply-notify", t("chat.notify"), notify, th).on_press(
-                            |s: &mut Client| {
-                                if let Some((_, n)) = &mut s.replying {
-                                    *n = !*n;
-                                }
-                            },
+                        parts::check_with(
+                            "chat-reply-notify",
+                            parts::small(t("chat.notify"), th.text_2),
+                            notify,
+                            th,
                         )
+                        .on_press(|s: &mut Client| {
+                            if let Some((_, n)) = &mut s.replying {
+                                *n = !*n;
+                            }
+                        })
                     }),
                     th,
                 )
                 .child(
-                    parts::icon_btn("chat-stop-reply", "x", false, th)
-                        .named(t("common.cancel"))
-                        .size(24.0, 24.0)
-                        .on_press(|s: &mut Client| s.replying = None),
+                    cancel_link("chat-stop-reply", th).on_press(|s: &mut Client| s.replying = None),
                 ),
             )
         } else {
@@ -2099,20 +2098,23 @@ impl Client {
         if let Some(mention) = &self.mention {
             let mut pop = parts::popover(th).pin(Some(S5), None, Some(S5), Some(80.0));
             for (i, (id, name)) in mention.candidates.iter().enumerate() {
-                // Namesakes are told apart by the start of their key.
-                let namesake = mention
-                    .candidates
-                    .iter()
-                    .filter(|(_, other)| other == name)
-                    .count()
-                    > 1;
-                let label = if namesake {
-                    format!("@{name}  ·  {}", super::cut_id(id))
-                } else {
-                    format!("@{name}")
+                // As the web's list: a person with the start of their key,
+                // which also tells namesakes apart; `@everyone` and `@here`
+                // with whom they reach.
+                let hint = match id.as_str() {
+                    "@everyone" => text(t("chat.mention.all")).font(TEXT_S),
+                    "@here" => text(t("chat.mention.here")).font(TEXT_S),
+                    _ => text(id.chars().take(6).collect::<String>()).font(TEXT_S.mono()),
                 };
-                let mut item =
-                    parts::menu_item(format!("chat-mention-{i}"), None, label, false, th);
+                let mut item = parts::menu_item(
+                    format!("chat-mention-{i}"),
+                    None,
+                    format!("@{name}"),
+                    false,
+                    th,
+                )
+                .child(row().grow(1.0))
+                .child(hint.color(th.text_3));
                 if i == mention.index {
                     item = item.fill(th.fill_hover);
                 }
@@ -2943,16 +2945,37 @@ fn mode_bar(label: String, extra: Option<El>, th: &Theme) -> El {
         .children(extra)
 }
 
-/// Bytes as people read them.
+/// Bytes as people read them: as the web's `formatBytes`, with one
+/// decimal past a kilobyte.
 pub fn size(n: u64) -> String {
     match n {
         0..1024 => format!("{n} B"),
-        1024..1_048_576 => format!("{:.0} KB", n as f64 / 1024.0),
-        _ => format!("{:.1} MB", n as f64 / 1_048_576.0),
+        1024..1_048_576 => format!("{} KB", super::one_decimal(n as f32 / 1024.0)),
+        _ => format!("{} MB", super::one_decimal(n as f32 / 1_048_576.0)),
+    }
+}
+
+/// `size`, and past a thousand million bytes in GB, as the web's file
+/// browser says how much is used of how much.
+pub fn size_gb(n: u64) -> String {
+    if n >= 1_000_000_000 {
+        format!("{} GB", super::one_decimal(n as f32 / 1e9))
+    } else {
+        size(n)
     }
 }
 
 /// Words with a line under them: something to press, said in the text.
+/// The web's `.link` "Cancel" at the end of a line that says one replies
+/// or edits.
+fn cancel_link(key: &'static str, th: &Theme) -> El {
+    underlined(t("common.cancel"), th.text)
+        .key(key)
+        .role("button")
+        .focusable(true)
+        .cursor(Cursor::Pointer)
+}
+
 fn underlined(label: impl Into<String>, colour: Color) -> El {
     let label = label.into();
     let line = Span::new(0, label.len()).underline(colour);

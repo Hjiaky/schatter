@@ -810,6 +810,9 @@ pub struct Client {
     /// came into view.
     focused: bool,
     welcome: TextEdit,
+    /// The server asked for at the start, with its invite or claim, held
+    /// until there is a name to go in with: a server refuses one without.
+    welcome_to: Option<(String, String)>,
     /// The invite typed where a server asks for one.
     join: TextEdit,
     /// When the clock of [`Client::second`] last struck, and when the wake
@@ -1032,6 +1035,7 @@ impl Client {
             board_edit: false,
             board_pad: None,
             welcome: TextEdit::new(start.name.clone()),
+            welcome_to: None,
             join: TextEdit::new(""),
             ticked: Instant::now(),
             wake_due: 0.0,
@@ -1101,22 +1105,29 @@ impl Client {
                 )
             });
         }
-        if !start.address.is_empty() {
-            let (invite, claim) = split_code(&start.invite);
-            self.send(Cmd::Connect {
-                address: start.address.clone(),
-                invite,
-                claim,
-            });
-            if let Ok(key) = crate::store::canonical(&start.address) {
-                self.add_server(key.clone(), String::new());
-                self.go_to(key, tx);
-            }
-        }
         if self.my_name.trim().is_empty() {
             self.welcome.focused = true;
+            if !start.address.is_empty() {
+                self.welcome_to = Some((start.address, start.invite));
+            }
+        } else if !start.address.is_empty() {
+            self.go_in(&start.address, &start.invite, tx);
         }
         self.rebuild();
+    }
+
+    /// To the server asked for at the start.
+    fn go_in(&mut self, address: &str, code: &str, tx: &mut Tx) {
+        let (invite, claim) = split_code(code);
+        self.send(Cmd::Connect {
+            address: address.to_owned(),
+            invite,
+            claim,
+        });
+        if let Ok(key) = crate::store::canonical(address) {
+            self.add_server(key.clone(), String::new());
+            self.go_to(key, tx);
+        }
     }
 
     /// What the tray or a key outside the window asked for.
@@ -3266,51 +3277,75 @@ impl Client {
 
     fn welcome_view(&self, _cx: &mut Cx<Client>) -> El {
         let th = &self.th;
-        let go = |this: &mut Client| {
+        let go = |this: &mut Client, tx: &mut Tx| {
             let name = this.welcome.text.trim().to_owned();
             if !name.is_empty() {
                 this.my_name = name.clone();
                 this.send(Cmd::SetName(name));
                 this.welcome.clear();
                 this.welcome.focused = false;
+                if let Some((address, code)) = this.welcome_to.take() {
+                    this.go_in(&address, &code, tx);
+                }
             }
         };
-        row().w_full().h_full().center().child(
-            parts::float(true, th)
-                .w(420.0)
-                .padding(theme::S6)
-                .gap(theme::S4)
-                .child(
-                    text(t("sidebar.welcome.name"))
-                        .font(theme::TEXT_L)
-                        .color(th.text),
-                )
-                .child(parts::words(t("sidebar.welcome.hint"), th.text_2).wrap())
-                .child(parts::field(
-                    t("common.name"),
-                    parts::input(
-                        text_input(&self.welcome, theme::TEXT_M)
-                            .key("welcome-name")
-                            .single_line()
-                            .placeholder(t("sidebar.welcome.name"), th.text_3)
-                            .on_edit(|s: &mut Client| &mut s.welcome)
-                            .on_input_change(|s: &mut Client, _tx| {
-                                parts::cap(&mut s.welcome, 32);
-                            })
-                            .on_submit(move |s: &mut Client, _tx| go(s)),
-                        th,
-                    ),
+        // As the web client's `Welcome.svelte`: on the surface, the mark
+        // and the name, the question over its field, and the hint last.
+        thread_local! {
+            static MARK: Option<Pixels> = crate::icon::mark(96);
+        }
+        let mark = MARK.with(|m| m.clone());
+        let mut form = col().w(320.0).gap(theme::S4);
+        if let Some(mark) = mark {
+            form = form.child(
+                rune::el()
+                    .size(48.0, 48.0)
+                    .pixels_fit(&mark, rune::SurfaceFit::Fit),
+            );
+        }
+        let empty = self.welcome.text.trim().is_empty();
+        row().w_full().h_full().center().fill(th.surface).child(
+            form.child(
+                text("Schatter")
+                    .font(theme::TEXT_L)
+                    .color(th.text)
+                    .mb(theme::S5),
+            )
+            .child(parts::field(
+                t("sidebar.welcome.name"),
+                parts::input(
+                    text_input(&self.welcome, theme::TEXT_M)
+                        .key("welcome-name")
+                        .label(t("sidebar.welcome.name"))
+                        .single_line()
+                        .on_edit(|s: &mut Client| &mut s.welcome)
+                        .on_input_change(|s: &mut Client, _tx| {
+                            parts::cap(&mut s.welcome, 32);
+                        })
+                        .on_submit(move |s: &mut Client, tx| go(s, tx)),
                     th,
-                ))
-                .child(
-                    parts::btn(
-                        "welcome-go",
-                        t("sidebar.welcome.continue"),
-                        parts::Kind::Primary,
-                        th,
-                    )
-                    .on_press(go),
                 ),
+                th,
+            ))
+            .child({
+                let go_on = parts::btn(
+                    "welcome-go",
+                    t("sidebar.welcome.continue"),
+                    parts::Kind::Primary,
+                    th,
+                );
+                // `button:disabled`: faded, and nothing to press.
+                if empty {
+                    go_on
+                        .disabled(true)
+                        .opacity(0.5)
+                        .hover_fill(th.accent)
+                        .cursor(rune::Cursor::Default)
+                } else {
+                    go_on.on_press_tx(go)
+                }
+            })
+            .child(parts::hint(t("sidebar.welcome.hint"), th).mt(theme::S2)),
         )
     }
 
