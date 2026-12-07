@@ -36,7 +36,7 @@ use schatter_game::sound::{Bank, Sound};
 use schatter_game::{GameHandle, Inlet, Link, Setup};
 use schatter_gate::{Gate, Settings};
 use schatter_video::capture::Capturer;
-use schatter_video::{Decoder, Encoder};
+use schatter_video::{Decoder, Encode};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::fetch::{self, Fetcher, MetaFile, Progress, Upload, Wanted};
@@ -339,6 +339,8 @@ pub struct ShareOptions {
     /// The programs whose sound that is, by name (Linux); `None` for
     /// every program.
     pub programs: Option<Vec<String>>,
+    /// Encoded by the graphics card, where it can.
+    pub gpu: bool,
 }
 
 impl Default for ShareOptions {
@@ -352,6 +354,7 @@ impl Default for ShareOptions {
             motion: false,
             sound: false,
             programs: None,
+            gpu: false,
         }
     }
 }
@@ -428,6 +431,8 @@ pub struct ShareStats {
     pub mbit: f32,
     /// What keeps it below what was asked for, if anything does.
     pub limit: Option<ShareLimit>,
+    /// Whether the graphics card encodes it, not the processor.
+    pub hardware: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -455,6 +460,8 @@ struct Sent {
     encode_us: u64,
     /// Pictures a second it was to send.
     fps: u32,
+    /// Whether the graphics card encoded them.
+    hardware: bool,
 }
 
 impl Sent {
@@ -482,6 +489,7 @@ impl Sent {
             fps: self.pictures,
             mbit: self.bytes as f32 * 8.0 / 1e6,
             limit,
+            hardware: self.hardware,
         }
     }
 }
@@ -859,6 +867,8 @@ struct Share {
     size: Arc<AtomicU64>,
     /// Set while no call takes its pictures: it looks at nothing then.
     paused: Arc<AtomicBool>,
+    /// Whether the graphics card is to encode, where its thread reads that.
+    gpu: Arc<AtomicBool>,
     /// What it looks at, and how: what a share has to be made again for.
     options: ShareOptions,
     /// The screen's sound, while it is shared with it.
@@ -884,6 +894,7 @@ impl Share {
         self.ceiling = ceiling;
         self.fps = options.fps.clamp(1, 60);
         self.size.store(pack_size(options.max), Ordering::Relaxed);
+        self.gpu.store(options.gpu, Ordering::Relaxed);
         self.steer.set(self.rate.tick(Instant::now()));
         self.hear(options);
         self.options = options.clone();
@@ -4288,6 +4299,7 @@ fn share_on_a_thread(
     let steer = Arc::new(Steer::new(rate.tick(Instant::now())));
     let size = Arc::new(AtomicU64::new(pack_size(options.max)));
     let paused = Arc::new(AtomicBool::new(false));
+    let gpu = Arc::new(AtomicBool::new(options.gpu));
     #[allow(unused_mut)]
     let mut share = Share {
         stop: stop.clone(),
@@ -4298,6 +4310,7 @@ fn share_on_a_thread(
         fps: options.fps.clamp(1, 60),
         size: size.clone(),
         paused: paused.clone(),
+        gpu: gpu.clone(),
         options: options.clone(),
         #[cfg(any(target_os = "linux", windows))]
         sound: None,
@@ -4363,7 +4376,11 @@ fn share_on_a_thread(
             // A small picture of what is shared, for the window, once a second.
             let live = AtomicBool::new(true);
             let mut previewed: Option<Instant> = None;
-            let mut encoder: Option<Encoder> = None;
+            let mut encoder: Option<Box<dyn Encode + Send>> = None;
+            // The graphics card is asked while the settings say so, and
+            // not again once it had no encoder or stopped encoding: not
+            // in this share, unless the person asks anew.
+            let (mut card_asked, mut card_gave_up) = (false, false);
             let mut due = Instant::now();
             let mut second = Instant::now();
             let mut sent = Sent::default();
@@ -4409,14 +4426,31 @@ fn share_on_a_thread(
                     );
                 }
                 let size = (picture.width, picture.height);
-                if encoder.as_ref().map(Encoder::size) != Some(size) {
-                    // The screen changed its size, or the share is held
-                    // or let go: a new encoder, which starts with a whole
-                    // picture.
-                    encoder = match Encoder::new(size.0, size.1, plan.fps as f32, plan.bitrate) {
-                        Ok(encoder) => Some(encoder),
+                let card_wanted = gpu.load(Ordering::Relaxed);
+                card_gave_up &= card_asked || !card_wanted;
+                card_asked = card_wanted;
+                let card = card_wanted && !card_gave_up;
+                if encoder
+                    .as_ref()
+                    .is_none_or(|e| e.size() != size || e.hardware() != card)
+                {
+                    // The screen changed its size, the share is held or
+                    // let go, or who encodes was chosen otherwise: a new
+                    // encoder, which starts with a whole picture. Without
+                    // a card that encodes it is the software one.
+                    let made = schatter_video::encoder(
+                        size.0,
+                        size.1,
+                        plan.fps as f32,
+                        plan.bitrate,
+                        card,
+                    );
+                    let made = match made {
+                        Ok(encoder) => encoder,
                         Err(why) => return fail(why),
                     };
+                    card_gave_up |= card && !made.hardware();
+                    encoder = Some(made);
                     keyframe.store(true, Ordering::Relaxed);
                 }
                 if let Some(encoder) = &mut encoder {
@@ -4434,8 +4468,16 @@ fn share_on_a_thread(
                         log::debug!("the share keeps its frame rate: {why}");
                     }
                     let began = Instant::now();
-                    let encoded =
-                        encoder.encode_i420(&picture, keyframe.swap(false, Ordering::Relaxed));
+                    // A card that stops encoding is not the end of the
+                    // share: software takes over, from a whole picture.
+                    let on_card = encoder.hardware();
+                    let encoded = schatter_video::encode_or_fall_back(
+                        encoder,
+                        &picture,
+                        keyframe.swap(false, Ordering::Relaxed),
+                    );
+                    card_gave_up |= on_card && !encoder.hardware();
+                    sent.hardware = encoder.hardware();
                     sent.encode_us += micros(began.elapsed());
                     match encoded {
                         Ok(frame) if !frame.is_empty() => {

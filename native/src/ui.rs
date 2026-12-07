@@ -2085,6 +2085,7 @@ impl Client {
             motion,
             sound: p.share_sound,
             programs: p.share_programs.clone(),
+            gpu: p.screen_gpu,
         }
     }
 
@@ -3074,7 +3075,11 @@ pub(crate) fn share_detail(stats: &crate::net::ShareStats) -> String {
     let (width, height) = (stats.width.to_string(), stats.height.to_string());
     let (fps, mbit) = (stats.fps.to_string(), one_decimal(stats.mbit));
     let base = i18n::tp(
-        "voice.share.detailCpu",
+        if stats.hardware {
+            "voice.share.detailGpu"
+        } else {
+            "voice.share.detailCpu"
+        },
         &[
             ("width", &width),
             ("height", &height),

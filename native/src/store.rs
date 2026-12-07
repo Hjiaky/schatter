@@ -140,6 +140,9 @@ pub struct Prefs {
     pub screen_game_fps: u32,
     /// Megabits a second; 0 is chosen from size and pictures a second.
     pub screen_mbit: u32,
+    /// Shares are encoded by the graphics card, where it can (Linux:
+    /// VA-API); by the processor otherwise.
+    pub screen_gpu: bool,
     /// What to share: `screen`, `monitor:<n>` or `window:<id>`.
     pub share_target: String,
     pub share_pointer: bool,
@@ -190,6 +193,7 @@ impl Default for Prefs {
             screen_fps: 30,
             screen_game_fps: 60,
             screen_mbit: 0,
+            screen_gpu: false,
             share_target: "screen".into(),
             share_pointer: true,
             share_sound: false,

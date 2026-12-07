@@ -1326,6 +1326,28 @@ impl Client {
                 tp("settings.screen.upTo", &[("mbit", &up_to)]),
                 th,
             ))
+            .children(self.gpu_setting())
+    }
+
+    /// Who encodes a share: the web client's "GPU encoding", where there
+    /// is an encoder for a graphics card (Linux). A share that runs
+    /// follows it at once.
+    fn gpu_setting(&self) -> Vec<El> {
+        if !cfg!(target_os = "linux") {
+            return Vec::new();
+        }
+        let th = &self.th;
+        let check = parts::check(
+            "set-gpu",
+            t("settings.screen.gpu"),
+            self.prefs.screen_gpu,
+            th,
+        )
+        .on_press(|this: &mut Client| {
+            this.prefs.screen_gpu = !this.prefs.screen_gpu;
+            this.save_prefs();
+        });
+        vec![check, parts::hint(t("settings.screen.gpuHint"), th)]
     }
 
     fn messages_tab(&self, _cx: &mut Cx<Client>) -> El {

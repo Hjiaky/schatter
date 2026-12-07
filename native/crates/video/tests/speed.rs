@@ -6,7 +6,9 @@
 
 use std::time::{Duration, Instant};
 
-use schatter_video::{Encoder, I420, Picture, bgra_to_i420, fit, threads_for, to_i420};
+use schatter_video::{
+    Encoder, I420, Picture, bgra_to_i420, fit, hardware_encoder, threads_for, to_i420,
+};
 
 /// A desktop of sorts: lines of "text" on a ground, a part of which moves
 /// from picture to picture like something scrolled, and a part like video.
@@ -103,6 +105,39 @@ fn the_steps_of_a_share() {
             1000.0 / encoded,
             bytes as f64 * 8.0 / 1_000_000.0,
         );
+        // The same on the graphics card, where there is one that encodes.
+        match hardware_encoder(width, height, 60.0, mbit * 1_000_000) {
+            Ok(mut card) => {
+                let (mut bytes, mut skipped, mut failed) = (0usize, 0u32, None);
+                let began = Instant::now();
+                for n in 0..N {
+                    match card.encode(&pictures[n as usize % 8], n == 0) {
+                        Ok(frame) => {
+                            bytes += frame.len();
+                            skipped += u32::from(frame.is_empty());
+                        }
+                        Err(why) => {
+                            failed = Some((n, why));
+                            break;
+                        }
+                    }
+                }
+                let encoded = ms(began.elapsed(), N);
+                match failed {
+                    Some((n, why)) => println!(
+                        "{width}x{height}: {} failed at picture {n}: {why}",
+                        card.name()
+                    ),
+                    None => println!(
+                        "{width}x{height}: {} with colours {encoded:.1} ms ({:.0} pictures a second), {:.1} Mbit/s at 60, {skipped} skipped",
+                        card.name(),
+                        1000.0 / encoded,
+                        bytes as f64 * 8.0 / 1_000_000.0,
+                    ),
+                }
+            }
+            Err(why) => println!("{width}x{height}: no encoder on a graphics card ({why})"),
+        }
     }
 }
 

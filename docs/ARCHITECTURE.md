@@ -1305,10 +1305,38 @@ versions the server does not (`native/README.md`). It runs on Linux
   1.5 s, not in its first five seconds; held,
   it gives up pictures, and it is let go after ten seconds with half its
   bit rate or more, 30 s after it was held at the earliest and twice as
-  long each time it fell again (four minutes at most). Once a second the
+  long each time it fell again (four minutes at most). Who encodes is
+  behind one interface (`crates/video/src/encode.rs`): OpenH264 on one
+  thread, or the graphics card where the settings ask for it (off unless
+  switched on, as in the desktop app; a share that runs follows the
+  switch). On Linux that is VA-API, on Intel's and AMD's cards
+  (`vaapi.rs`); Windows has none yet. libva is not linked: it is opened
+  when a share asks for the card (`libva.so.2`, `libva-drm.so.2`, on a
+  render node, so neither X11 nor Wayland has a part in it), and without
+  it, without a card, or with a driver that does not encode constrained
+  baseline to a bit rate, the share is encoded in software and the log
+  says why, once. The stream is the same whoever makes it: constrained
+  baseline, the parameter sets in front of every keyframe, keyframes
+  first and when asked and at no other time, BT.601 said in the stream.
+  So the parameter sets and the slice headers are written here
+  (`headers.rs`) and handed to the driver, and what the driver gives
+  back is taken apart before it is sent on: slices and parameter sets
+  are passed, anything else (filler, delimiters) is left out, and a
+  keyframe that was not asked for, none where one was, one without its
+  parameter sets, a parameter set of the driver's own that names another
+  profile, size or colours, or a frame above 4 MiB fails the picture, as
+  does a card that has not encoded it after two seconds (where libva can
+  be given an end). A card that fails a picture does not end the share:
+  the software encoder takes over at that picture, with a whole one, and
+  the card is not asked again in that share unless the setting is
+  switched again. For a share the card holds three surfaces of the
+  picture's size, one buffer for the encoded picture and at most one
+  image to fill a surface through; a picture's parameters are destroyed
+  with it. Once a second the
   share's thread says what it sent, and the voice panel shows it as the
-  web client does (`1080p · 60 fps · 7.8 Mbit/s`, and on hover whether
-  the processor or the connection keeps it below what was asked). A
+  web client does (`1080p · 60 fps · 7.8 Mbit/s`, and on hover who
+  encodes it, and whether the processor or the connection keeps it below
+  what was asked). A
   viewer's request makes the next picture a whole one. A stream the desktop ends (its own "stop sharing",
   a closed window) ends the share; its last picture is not sent on. On
   Linux the screen's sound comes from a sink of its
@@ -2405,6 +2433,32 @@ numbers:
     1440p at sixty a second, or is not; the share's line says "the
     processor cannot keep up" then, and nothing lowers the size for it.
     What a watched screen receives is not shown, only what a share sends.
+
+    The encoder on the graphics card (VA-API, `native/crates/video/src/vaapi.rs`)
+    was never run on a graphics card by its author: the machine it was
+    written on has none. It is written from libva's headers and from how
+    FFmpeg and libva-utils call it, and is tried against a stand-in for
+    libva (`tests/libva_stand_in.c`) that holds every call against those
+    headers and answers with a stream a decoder takes. That says that
+    libva is called as it is declared, and nothing about a driver. What
+    depends on the driver and was not seen: whether Intel's (iHD, i965)
+    and Mesa's take the packed parameter sets and slice header as they
+    are and write their own quantiser into the header; whether Mesa
+    hands out its surfaces or has the picture copied in; what each does
+    with a bit rate or frame rate that changes between keyframes; whether
+    a keyframe distance of 32767 suits their rate control; whether the
+    low-power encoder of Intel's cards holds a bit rate without firmware
+    it may lack; and how large a keyframe gets, since only the rate
+    control keeps a frame under 4 MiB. A driver that writes its own
+    parameter sets and leaves the colours out loses every share of 720
+    lines and more to software. With a libva before 2.9, or a driver
+    without `vaSyncBuffer`, a card that never answers holds the share's
+    thread for good (not the window's). The driver runs in the program's
+    own process and is trusted as any library is. The render nodes tried
+    are `/dev/dri/renderD128` to `135`, the first that makes an encoder;
+    `SCHATTER_RENDER_NODE` names another. `cargo test -p schatter-video
+    --test encoders -- --nocapture` holds the stream against a real card
+    where there is one and says so where there is none.
 
 ## Encryption
 

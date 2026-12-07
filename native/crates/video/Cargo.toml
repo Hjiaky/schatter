@@ -19,6 +19,9 @@ memmap2 = "0.9"
 ashpd = { version = "0.11", default-features = false, features = ["async-std"] }
 pipewire = "0.9"
 pollster = "0.2"
+# The graphics card's encoder (VA-API), looked for when a share asks for it:
+# libva is opened then, and a machine without it starts all the same.
+libloading = "0.8"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_System_LibraryLoader"] }

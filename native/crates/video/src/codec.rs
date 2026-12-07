@@ -1,4 +1,5 @@
-//! H.264 in and out, by way of OpenH264.
+//! H.264 in and out, by way of OpenH264. (The encoders of a graphics card
+//! are beside it: see [`crate::Encode`].)
 
 use std::os::raw::c_int;
 
@@ -152,8 +153,31 @@ impl Decoder {
 }
 
 /// The bit rates an encoder is held to.
-const MIN_BITRATE: u32 = 50_000;
-const MAX_BITRATE: u32 = 50_000_000;
+pub(crate) const MIN_BITRATE: u32 = 50_000;
+pub(crate) const MAX_BITRATE: u32 = 50_000_000;
+
+/// The sizes and frame rates every encoder is held to: `Err` when the
+/// size is odd, empty or more than OpenH264 encodes (3840×2160, or
+/// 2160×3840 upright), or the rate is not a number; otherwise the rate,
+/// brought into 1..=60. An encoder on a graphics card may do more, but a
+/// share has to be able to go on in software.
+pub(crate) fn checked_size(width: u32, height: u32, fps: f32) -> Result<f32, String> {
+    if width == 0 || height == 0 || !width.is_multiple_of(2) || !height.is_multiple_of(2) {
+        return Err(format!("cannot encode {width}x{height}: not even"));
+    }
+    if width > MAX_DIMENSION || height > MAX_DIMENSION {
+        return Err(format!("cannot encode {width}x{height}: too large"));
+    }
+    if width.max(height) > 3840 || width.min(height) > 2160 {
+        return Err(format!(
+            "cannot encode {width}x{height}: the encoder stops at 3840x2160"
+        ));
+    }
+    if !fps.is_finite() {
+        return Err("frame rate is not a number".into());
+    }
+    Ok(fps.clamp(1.0, 60.0))
+}
 
 // What `Encoder::set_bitrate` hands to OpenH264's `SetOption`. The crate that
 // has these (`openh264-sys2`) is not one this one depends on, so they are
@@ -204,21 +228,7 @@ impl Encoder {
     /// much. `fps` is held to 1..=60, the bit rate to 50 kbit/s..=50 Mbit/s.
     /// Keyframes come first and when asked for, not at intervals.
     pub fn new(width: u32, height: u32, fps: f32, bitrate_bps: u32) -> Result<Self, String> {
-        if width == 0 || height == 0 || !width.is_multiple_of(2) || !height.is_multiple_of(2) {
-            return Err(format!("cannot encode {width}x{height}: not even"));
-        }
-        if width > MAX_DIMENSION || height > MAX_DIMENSION {
-            return Err(format!("cannot encode {width}x{height}: too large"));
-        }
-        if width.max(height) > 3840 || width.min(height) > 2160 {
-            return Err(format!(
-                "cannot encode {width}x{height}: the encoder stops at 3840x2160"
-            ));
-        }
-        if !fps.is_finite() {
-            return Err("frame rate is not a number".into());
-        }
-        let fps = fps.clamp(1.0, 60.0);
+        let fps = checked_size(width, height, fps)?;
         let bitrate = bitrate_bps.clamp(MIN_BITRATE, MAX_BITRATE);
         let config = EncoderConfig::new()
             .usage_type(UsageType::ScreenContentRealTime)
