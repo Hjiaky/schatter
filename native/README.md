@@ -66,10 +66,89 @@ heard, or the ones ticked there (kept as `share_programs` in
 that runs takes a new choice within a moment, without starting again. On
 Windows it is all that is played, or nothing.
 
-Packages: `native.yml` makes an AppImage
-(`packaging/appimage.sh`) and a Windows installer for the current user
-(`packaging/windows/schatter.nsi`, NSIS). The AppImage holds the program
-only; the libraries above are the desktop's.
+## Packages
+
+The desktop app (Electron) is released as an AppImage for Linux and an
+installer for Windows, both for x86_64, unsigned, with no package for
+macOS, no link of its own (`schatter:`) and no start with the desktop.
+This program is released as the same two, under the names a server lists
+them by, and as three more for Linux. `native.yml` makes them all:
+
+| | | made by |
+|---|---|---|
+| `schatter-native-<v>-x86_64.AppImage` | one file to start; what a server hands out and a running program replaces itself with | `packaging/linux.sh` |
+| `schatter-native-<v>-linux-x86_64.tar.gz` | `bin/` and `share/` under `schatter-native-<v>/`: start `bin/schatter-native` where it lies, or unpack it into a prefix (`tar -C ~/.local --strip-components=1 -xzf …`) | the same |
+| `schatter-native-<v>-amd64.deb` | Debian 13, Ubuntu 24.04 and later | the same |
+| `schatter-native-<v>-x86_64.rpm` | Fedora, openSUSE | the same |
+| `schatter-native-<v>-windows-x86_64-setup.exe` | the installer: for the current user, no administrator; an entry in the Start menu and on the desktop, an uninstaller, listed under the installed programs | `packaging/windows/installer.sh` (NSIS, `schatter.nsi`) |
+| `schatter-native-<v>-windows-x86_64.exe` | the program alone, to put anywhere and start | `cargo build --release` |
+| `SHA256SUMS`, `schatter-native-<v>.json` | what the files are checked against | `packaging/manifest.sh` |
+
+```bash
+cargo build --release --locked
+packaging/linux.sh 0.1.0 out [appimagetool]   # the four for Linux; needs dpkg-dev, rpm, imagemagick
+packaging/manifest.sh 0.1.0 out
+packaging/try-linux.sh out [dir for screenshots]
+```
+
+Every Linux package holds the same tree: the program, its desktop entry
+(`packaging/linux/schatter-native.desktop`), the icon in eight sizes from
+16 to 512 (`desktop/icons/app.png`, made smaller), what a software centre
+shows (`packaging/linux/schatter-native.metainfo.xml`, as
+`de.schatter.native`) and the licence. Only the program goes in, some 25 MB
+packed; the libraries are the system's. The deb and the rpm name them:
+glibc 2.39 (the build machine's, Ubuntu 24.04: an older system starts
+none of the four), libstdc++, ALSA, PipeWire's library, and what the
+program opens by name once it runs: Vulkan, fontconfig, xkbcommon, and
+X11 (libX11, libxcb, libXcursor, libXi) and Wayland, one of which it
+uses. The deb recommends what sharing a screen's sound and sharing under
+Wayland need. A program started from the AppImage, or from the tarball
+where no desktop looks, writes its own entry and icon under
+`~/.local/share` at its first start; one a package or a prefix brought an
+entry for writes none.
+
+`try-linux.sh` unpacks each of the four into a root of its own, validates
+the entry (`desktop-file-validate`) and the metainfo (`appstreamcli`),
+measures the icons, checks that the deb's libraries are packages this
+system knows, starts each program on a virtual display with a home of its
+own, waits for its window, and looks whether it wrote an entry where it
+should and none where it should not.
+
+On Windows the program carries its icon and a version in its resources
+(`build.rs`: what its properties and the task manager show), and so does
+the installer. `setup.exe /S` installs without a window; with `/RUN` it
+then starts the program. If the program runs, the installer waits for it
+to end, 30 seconds at most without a window (then it ends with 2 and
+has changed nothing), and asks with one. What the program keeps stays in
+`%APPDATA%\Schatter\native`, also for the program alone, and on uninstall.
+
+**For a program that updates itself.** A server lists the AppImage and the
+installer under `native` in `/api/info`, each as `{url, sha256, size}`
+with the hash it took itself (`docs/ARCHITECTURE.md` → "Desktop app
+download"): that is what an update is checked against, as in
+`desktop/update.js`, and the names above are the ones the server and that
+check go by. A release carries the same beside the files:
+`SHA256SUMS` for all of them, and `schatter-native-<v>.json`,
+
+```json
+{"version": "0.1.0",
+ "linux":   {"file": "schatter-native-0.1.0-x86_64.AppImage", "sha256": "…", "size": 24795640},
+ "windows": {"file": "schatter-native-0.1.0-windows-x86_64-setup.exe", "sha256": "…", "size": …},
+ "files":   [{"file": "…", "sha256": "…", "size": …}, …]}
+```
+
+which is the server's `native` with the file's name where the server has
+an address, and `files` for every file of the release. On Linux the new
+AppImage takes the place of the running one; on Windows `setup.exe /S
+/RUN` is started and the program ends itself.
+
+**Signing.** Nothing is signed with a key of the project's, as the
+desktop app is not. On a tag GitHub attests where the files were built
+(`gh attestation verify`). The Windows program and installer are signed
+(`packaging/windows/sign.ps1`) where the repository has the secrets
+`NATIVE_WINDOWS_CERTIFICATE` (a `.pfx`, base64) and
+`NATIVE_WINDOWS_CERTIFICATE_PASSWORD`, and left as they are where it has
+not; the uninstaller inside the installer stays unsigned either way.
 
 | Key | |
 |---|---|

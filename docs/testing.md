@@ -80,9 +80,10 @@ names the version. They also need the client and the server built (`pnpm --dir c
   run only unpacked.
 - `.github/workflows/native.yml`, by hand or on a tag `native-v*`: the native block of
   `CLAUDE.md` but `interop.sh` (fmt, clippy, the MSRV 1.95, `cargo test`, `e2e.sh`), and
-  `share-sound.sh`, `wayland.sh` and `screens.sh`, then the AppImage; on Windows (on a tag, or
-  when asked) its tests, a window captured with GDI, the program drawing its window, and the
-  installer installed, started and removed.
+  `share-sound.sh`, `wayland.sh` and `screens.sh`, then the Linux packages (tarball, deb, rpm,
+  AppImage), each unpacked and started once (`native/packaging/try-linux.sh`); on Windows (on a
+  tag, or when asked) its tests, a window captured with GDI, the program drawing its window, and
+  the installer installed, started, run again over the running program and removed.
 
 Not in CI: `e2e/hostile.mjs`, `render.mjs` and `voice-local.mjs`; `desktop/check.mjs
 --packaged`; `native/interop.sh`; the fuzz and attack crates below.
@@ -651,6 +652,14 @@ desktop:
   list there: sound, sharing with the screen's sound, keys outside the window. What is
   kept lands in `%APPDATA%\Schatter\native`. Uninstall.
 - [ ] **The AppImage** starts on another distribution than the one it was built on.
+- [ ] **The deb and the rpm.** `apt install ./schatter-native-…-amd64.deb` on Debian or Ubuntu,
+  `dnf install ./schatter-native-…-x86_64.rpm` on Fedora: Schatter is in the desktop's menu with
+  its icon, starts from there, its window has the icon in the dock, and the software centre
+  shows it with its description. Removing the package leaves no entry behind.
+- [ ] **The Windows installer.** Its pages in English and German; the entries in the Start menu
+  and on the desktop have the icon; the program's properties show name and version; "Installed
+  apps" lists it with version and size and uninstalls it. Run the installer while Schatter
+  runs: it asks to quit it first.
 - [ ] **Speed.** With a graphics card, a channel of a few thousand messages scrolls without
   stutter while a screen is watched.
 - [ ] **Coming back.** Network off for a minute, then on: "Connection lost" shows, then it is

@@ -139,8 +139,16 @@ tried", and that list is what stands between this and 0.1.0.
   them off; deafened, they are silent too).
 - **With the web client.** Both in one voice channel hear each other and
   watch each other's screens (`interop.sh`, against Chromium, 20 checks).
-- **Packages.** An AppImage, and a Windows installer for the current user
-  (`native.yml`).
+- **Packages.** What the desktop app is released as, an AppImage and a
+  Windows installer for the current user, and beside them a tarball, a
+  deb and an rpm for Linux and the Windows program alone (`native.yml`,
+  README → "Packages"). Each Linux package brings the desktop entry, the
+  icon in eight sizes and the metainfo; the deb and the rpm name the
+  libraries. The Windows program and installer carry icon and version;
+  the installer makes an entry in the Start menu and on the desktop,
+  uninstalls, and can be run without a window over a running program
+  (`/S /RUN`), which an update needs. With them come `SHA256SUMS` and
+  `schatter-native-<version>.json`.
 
 ## What it does not do yet
 
@@ -159,6 +167,14 @@ Nothing the web client does is missing. Where they differ:
   arrives after them, and stops at the first gap; no result posted; pool
   has no clock per turn, and Schrottdrift's is the players' own. The web client plays the same pool at the same tables,
   and switches them on and off.
+
+- Packages: none for macOS (the desktop app has none either, and the
+  program was never built there); x86_64 only; nothing is signed unless
+  a Windows certificate is given to the workflow; no `schatter:` link
+  and no start with the desktop (the desktop app has neither). The
+  Linux packages are built on Ubuntu 24.04 and need its glibc (2.39) or
+  a later one, where the desktop app's AppImage runs on older systems.
+  The deb names its libraries as Debian 13 and Ubuntu 24.04 do.
 
 ## Known to be wrong
 
@@ -214,6 +230,23 @@ On Linux, with the real system services and no person:
     portal a screen.
   - its window is drawn as a native Wayland client (no X) into a headless
     Sway, read back with grim.
+- `packaging/try-linux.sh`: the tarball, the deb, the rpm and the AppImage,
+  made from a release build here. Each was unpacked into a root of its
+  own; its entry and metainfo validated; its program started on a virtual
+  display until the window was there (the form that asks for a name, with
+  the icon in the title bar). The AppImage and the tarball wrote their
+  entry under the home they were given, the others none. The deb was also
+  installed into an empty root with `dpkg --root`, listed and removed, and
+  `apt-get install -s` found every library it names. The rpm was only
+  read (`rpm -qpR`) and unpacked, on Ubuntu: no system with rpm installed
+  it.
+- The installer, under Wine 9 with a stand-in for the program (made by
+  NSIS 3.09; the workflow uses 3.11): `/S` put the program, the
+  uninstaller, both entries and the registry's lines in place; run again
+  with `/S /RUN` while the stand-in ran, it waited for it to end, wrote
+  over it and started it; with one that did not end it gave up after 30
+  seconds with 2 and left the old program as it was; the uninstaller took
+  everything away.
 - `windows.sh`: the Windows build under Wine.
   - Every crate's tests and the program's own pass.
   - GDI captures a painted window as the whole screen and as that window.
@@ -254,6 +287,16 @@ On Linux, with the real system services and no person:
   such pauses in an hour's call was not measured.
 - **A bad network both ways.** The loss and lateness were made on the
   other side's way in; the program's own sending only ran without loss.
+- **The packages on Windows.** On a real Windows, by the workflow's
+  Windows job or by hand: that the program's properties show its name,
+  version and icon (the resources are compiled by `rc.exe` there, here by
+  `windres`); the installer with its pages, in English and in German,
+  and what it says when the program runs; the entries in the Start menu
+  and on the desktop with their icon; "Installed apps" listing it with
+  version, size and publisher, and uninstalling from there; `/S /RUN`
+  over the real program (the job does this); SmartScreen's warning for an
+  unsigned installer; `sign.ps1` with a real certificate.
+- **The rpm on a system with rpm**, and the deb on Debian 13.
 - **The workflow** `.github/workflows/native.yml` has never run: GitHub
   starts it by hand only once it is on the default branch, or with a tag
   `native-v0.1.0-rc.2`. Everything it runs on Linux ran here; its Windows

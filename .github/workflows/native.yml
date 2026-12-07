@@ -1,10 +1,17 @@
 name: native
 
 # The native client: its tests, the whole program on a virtual display, and
-# the program as an AppImage and a Windows installer. Started by hand or by
+# its packages: for Linux a tarball, a deb, an rpm and an AppImage, each
+# unpacked and started once; for Windows the program alone and an
+# installer, installed, started and removed. Started by hand or by
 # a tag `native-v<version>`; the tag must match native/Cargo.toml. Windows
 # minutes cost more: by hand it builds only when asked to, by a tag always.
-# A tag also publishes both as a GitHub release.
+# A tag also publishes them as a GitHub release, with SHA256SUMS and
+# schatter-native-<version>.json (native/packaging/manifest.sh).
+#
+# Signing: the Windows program and installer are signed where the secrets
+# NATIVE_WINDOWS_CERTIFICATE (a .pfx, base64) and
+# NATIVE_WINDOWS_CERTIFICATE_PASSWORD are set, and left unsigned where not.
 
 on:
   workflow_dispatch:
@@ -38,7 +45,8 @@ jobs:
             libwayland-dev libvulkan-dev libfontconfig-dev libxcb1-dev libasound2-dev \
             libpipewire-0.3-dev clang dbus pipewire pipewire-pulse pipewire-alsa wireplumber pulseaudio-utils \
             xdg-desktop-portal gstreamer1.0-pipewire gstreamer1.0-plugins-base gstreamer1.0-tools \
-            sway grim xserver-xorg-core xserver-xorg-video-dummy x11-xserver-utils xvfb openbox xdotool imagemagick mesa-vulkan-drivers
+            sway grim xserver-xorg-core xserver-xorg-video-dummy x11-xserver-utils xvfb openbox xdotool imagemagick mesa-vulkan-drivers \
+            rpm cpio desktop-file-utils appstream
       - run: cargo fmt --all -- --check
         working-directory: native
       # --locked everywhere: Rune builds only with the versions in native/Cargo.lock.
@@ -72,16 +80,19 @@ jobs:
           SUDO: sudo
       - run: cargo build --release --locked
         working-directory: native
-      - name: AppImage
+      - name: Packages
         run: |
           v=$(sed -n 's/^version = "\(.*\)"$/\1/p' native/Cargo.toml | head -1)
           curl -fsSL -o "$RUNNER_TEMP/appimagetool" \
             https://github.com/AppImage/appimagetool/releases/download/1.9.0/appimagetool-x86_64.AppImage
           echo "46fdd785094c7f6e545b61afcfb0f3d98d8eab243f644b4b17698c01d06083d1  $RUNNER_TEMP/appimagetool" | sha256sum -c
           chmod +x "$RUNNER_TEMP/appimagetool"
-          mkdir out && cp native/target/release/schatter-native "out/schatter-native-$v-linux-x86_64"
-          native/packaging/appimage.sh "$RUNNER_TEMP/appimagetool" "$v" "$PWD/out"
-          (cd out && sha256sum -- * > SHA256SUMS)
+          native/packaging/linux.sh "$v" "$PWD/out" "$RUNNER_TEMP/appimagetool"
+          # All four, or none: a tool that is missing here is a mistake here.
+          test "$(ls out | wc -l)" = 4
+          native/packaging/manifest.sh "$v" out
+      # Each package unpacked into a root of its own and started.
+      - run: native/packaging/try-linux.sh "$PWD/out" "$RUNNER_TEMP/shots/packages"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-linux
@@ -114,11 +125,18 @@ jobs:
         working-directory: native
       - run: cargo build --release --locked
         working-directory: native
+      - name: Sign the program
+        shell: pwsh
+        run: native/packaging/windows/sign.ps1 native/target/release/schatter-native.exe
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.NATIVE_WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.NATIVE_WINDOWS_CERTIFICATE_PASSWORD }}
       - name: Installer
         shell: bash
         run: |
           v=$(sed -n 's/^version = "\(.*\)"$/\1/p' native/Cargo.toml | head -1)
           mkdir out
+          # The program alone, to be put anywhere and started.
           cp native/target/release/schatter-native.exe "out/schatter-native-$v-windows-x86_64.exe"
           # NSIS at one version: the runner's if it is that one, else from Chocolatey.
           want=3.11
@@ -128,30 +146,66 @@ jobs:
             nsis="/c/Program Files (x86)/NSIS/makensis.exe"
           fi
           test "$("$nsis" -VERSION)" = "v$want" || { echo "::error::makensis is $("$nsis" -VERSION), not v$want"; exit 1; }
-          "$nsis" -DVERSION="$v" -DBIN="$(cygpath -w "$PWD/native/target/release/schatter-native.exe")" \
-            -DOUT="$(cygpath -w "$PWD/out/schatter-native-$v-windows-x86_64-setup.exe")" \
-            "$(cygpath -w native/packaging/windows/schatter.nsi)"
-          (cd out && sha256sum -- * > SHA256SUMS)
+          native/packaging/windows/installer.sh "$nsis" "$v" "$PWD/native/target/release/schatter-native.exe" \
+            "$PWD/out/schatter-native-$v-windows-x86_64-setup.exe"
+      - name: Sign the installer
+        shell: pwsh
+        run: native/packaging/windows/sign.ps1 (Get-ChildItem out -Filter *-setup.exe).FullName
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.NATIVE_WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.NATIVE_WINDOWS_CERTIFICATE_PASSWORD }}
+      - name: Sums
+        shell: bash
+        run: |
+          v=$(sed -n 's/^version = "\(.*\)"$/\1/p' native/Cargo.toml | head -1)
+          native/packaging/manifest.sh "$v" out
       # The installer installs for this user, the installed program starts
       # and keeps its identity under %APPDATA%, the uninstaller takes it away.
-      - name: Install, start, uninstall
+      # A newer installer run without a window while the program runs, as
+      # a program that replaces itself would: it waits for it to end, puts
+      # the new one in place and starts it.
+      - name: Install, start, install over it, uninstall
         shell: pwsh
         run: |
           $setup = Get-ChildItem out -Filter *-setup.exe | Select-Object -First 1
+          $v = $setup.Name -replace '^schatter-native-(.*)-windows-x86_64-setup\.exe$', '$1'
           Start-Process $setup.FullName -ArgumentList '/S' -Wait
           $dir = Join-Path $env:LOCALAPPDATA 'Programs\Schatter Native'
           $exe = Join-Path $dir 'schatter-native.exe'
           if (-not (Test-Path $exe)) { throw "not installed: $exe" }
           if (-not (Test-Path (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Schatter (native).lnk'))) { throw 'no Start menu entry' }
+          if (-not (Test-Path (Join-Path ([Environment]::GetFolderPath('Desktop')) 'Schatter (native).lnk'))) { throw 'no entry on the desktop' }
+          $key = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\SchatterNative'
+          if ($key.DisplayVersion -ne $v) { throw "installed as version $($key.DisplayVersion), not $v" }
+          # The program's own properties: its name, its version, its icon.
+          $info = (Get-Item $exe).VersionInfo
+          if ($info.ProductName -ne 'Schatter' -or $info.ProductVersion -ne $v) { throw "the program says it is $($info.ProductName) $($info.ProductVersion)" }
+          Add-Type -AssemblyName System.Drawing
+          if (-not [System.Drawing.Icon]::ExtractAssociatedIcon($exe)) { throw 'the program has no icon' }
+          if ((Get-Item $setup.FullName).VersionInfo.ProductVersion -ne $v) { throw 'the installer has no version' }
           $env:SCHATTER_AUDIO = 'null'
           $p = Start-Process $exe -ArgumentList '--trace' -PassThru
           Start-Sleep -Seconds 15
           if ($p.HasExited) { throw "the installed program ended: $($p.ExitCode)" }
-          Stop-Process -Id $p.Id
           if (-not (Test-Path (Join-Path $env:APPDATA 'Schatter\native\identity.json'))) { throw 'no identity under %APPDATA%' }
+          # Over the running program: the installer waits, the program is
+          # ended as one that updates itself would end, and the new one starts.
+          $again = Start-Process $setup.FullName -ArgumentList '/S', '/RUN' -PassThru
+          Start-Sleep -Seconds 3
+          if ($again.HasExited) { throw 'the installer did not wait for the running program' }
+          Stop-Process -Id $p.Id
+          $again.WaitForExit(60000) | Out-Null
+          if (-not $again.HasExited -or $again.ExitCode -ne 0) { throw "installing over it ended with $($again.ExitCode)" }
+          Start-Sleep -Seconds 10
+          $started = Get-Process schatter-native -ErrorAction SilentlyContinue
+          if (-not $started) { throw 'the installer did not start the program' }
+          $started | Stop-Process
+          Start-Sleep -Seconds 2
           Start-Process (Join-Path $dir 'uninstall.exe') -ArgumentList '/S' -Wait
           Start-Sleep -Seconds 5
           if (Test-Path $exe) { throw 'still installed' }
+          if (Test-Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\SchatterNative') { throw 'still listed as installed' }
+          if (-not (Test-Path (Join-Path $env:APPDATA 'Schatter\native\identity.json'))) { throw 'the identity went with the program' }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-windows
@@ -161,6 +215,8 @@ jobs:
   # A tag publishes what the two jobs built, as release.yml does for the
   # desktop app, so that operators can take schatter-native files for
   # {data_dir}/desktop from a release rather than a workflow's artifacts.
+  # Beside them: SHA256SUMS, and schatter-native-<version>.json, which
+  # says of the AppImage and the installer what a server says of them.
   release:
     if: startsWith(github.ref, 'refs/tags/native-v')
     needs: [linux, windows]
@@ -175,11 +231,16 @@ jobs:
         with:
           pattern: native-*
           path: in
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: native/packaging
+          path: src
       # Each job summed its own files; the release sums them all at once.
       - run: |
           mkdir out
-          find in -type f ! -name SHA256SUMS -exec mv -t out {} +
-          cd out && sha256sum schatter-native-* > SHA256SUMS
+          find in -type f ! -name SHA256SUMS ! -name '*.json' -exec mv -t out {} +
+          src/native/packaging/manifest.sh "${GITHUB_REF_NAME#native-v}" out
       # Signed by GitHub: built by this workflow from this commit
       # (`gh attestation verify <file> --repo <owner>/<repo>`). Offered to
       # public repositories (and private ones on Enterprise Cloud only).

@@ -230,6 +230,9 @@ The native client (`native/`) is offered the same way: its workflow
 `schatter-native-<version>-windows-x86_64-setup.exe`, and publishes them as a
 GitHub release with `SHA256SUMS` (and provenance, as above); put them in the
 same directory. Only releases (`n.n.n`) are offered, not release candidates.
+The release also has a tarball, a deb and an rpm for Linux and the Windows
+program alone (`native/README.md` → "Packages"); a server lists none of
+those.
 
 Distributions that forbid unprivileged user namespaces (Ubuntu 24.04 and
 later) may refuse to start the AppImage, because Electron's sandbox needs
