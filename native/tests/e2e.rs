@@ -911,11 +911,12 @@ async fn the_program_from_the_outside() {
     }
     std::thread::sleep(Duration::from_millis(500));
     // The wheel's turns are taken one by one; on a busy machine the last
-    // may come after half a second. Its box, ticked, where the page ends.
+    // may come after half a second. Its box, ticked, where the page ends
+    // (the hint under the tones makes the page 63 pixels longer).
     until_shown(
         "the settings scrolled to their end",
         656,
-        288,
+        225,
         16,
         |(r, g, b)| g >= r + 20 && g >= b + 30,
     );
@@ -923,14 +924,14 @@ async fn the_program_from_the_outside() {
     // Echo cancellation off and on again, as the web client's settings
     // have it; the automatic level on and off again.
     for on in [false, true] {
-        click(664, 306);
+        click(664, 243);
         app.expect(&mut bot, "echo cancellation switched", |l| {
             l == format!("TRACE echo-cancellation {on}")
         })
         .await;
     }
     for on in [true, false] {
-        click(664, 350);
+        click(664, 287);
         app.expect(&mut bot, "the automatic level switched", |l| {
             l.starts_with("TRACE gate ") && l.contains(&format!("level: {on}"))
         })

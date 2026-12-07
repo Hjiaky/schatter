@@ -290,6 +290,7 @@ impl Client {
             let active = selected.as_deref() == Some(r.channel.as_str());
             let (k, c) = (s.key.clone(), r.channel.clone());
             let face = self.face(&s.key, &r.peer);
+            let (menu_k, menu_peer) = (s.key.clone(), r.peer.clone());
             let mut line = row()
                 .key(format!("dm-{}", r.peer))
                 .hover_group()
@@ -299,7 +300,11 @@ impl Client {
                 .px(S2)
                 .radius(RADIUS_S)
                 .cursor(Cursor::Pointer)
-                .on_press_tx(move |s: &mut Client, tx| s.open_dm_row(k.clone(), c.clone(), tx));
+                .on_press_tx(move |s: &mut Client, tx| s.open_dm_row(k.clone(), c.clone(), tx))
+                // A right click on someone's row opens their menu, as on the web.
+                .on_secondary_press(move |s: &mut Client, p, _tx| {
+                    s.open_person_menu(&menu_k, &menu_peer, (p.x, p.y));
+                });
             line = if active {
                 line.fill(th.fill)
             } else {
@@ -733,6 +738,7 @@ impl Client {
             words = words.child(parts::small(e.text.clone(), colour).max_lines(2).w_full());
         }
         let key = e.key();
+        let (menu_k, menu_from) = (e.server.clone(), e.from.clone());
         let mut entry = row()
             .key(format!("inbox-entry-{i}"))
             .role("button")
@@ -754,7 +760,10 @@ impl Client {
                 th,
             ))
             .child(words)
-            .on_press_tx(move |s: &mut Client, tx| s.open_entry(&key, tx));
+            .on_press_tx(move |s: &mut Client, tx| s.open_entry(&key, tx))
+            .on_secondary_press(move |s: &mut Client, p, _tx| {
+                s.open_person_menu(&menu_k, &menu_from, (p.x, p.y));
+            });
         if !e.read {
             entry = entry.child(
                 el().mt(S2)
