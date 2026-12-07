@@ -58,5 +58,10 @@ export default {
   'native.moved.failed':
     'What the desktop app keeps could not be read ({why}). To be the same person here, export your identity there (Settings → Profile → Export to a file) and import it here (Settings → Profile → Import from a file).',
   'native.moved.sounds': 'Your own sounds of the soundboard stay in the desktop app: add them here again.',
+  'native.share.noH264':
+    'Someone watching cannot show this share. This program sends H.264 only, and their connection takes something else, so they see no picture.',
+  'native.sound.hexColour': 'Any colour: #rrggbb',
+  'native.sound.tooMany': 'That is as many sounds as this program keeps.',
+  'native.sound.notStored': 'The sound could not be kept: {why}',
   'native.updated': 'Schatter is now version {version}.',
 };

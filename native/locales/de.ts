@@ -57,5 +57,10 @@ export default {
   'native.moved.failed':
     'Was die Desktop-App aufbewahrt, ließ sich nicht lesen ({why}). Um hier dieselbe Person zu sein, exportiere dort deine Identität (Einstellungen → Profil → In eine Datei exportieren) und importiere sie hier (Einstellungen → Profil → Aus einer Datei importieren).',
   'native.moved.sounds': 'Deine eigenen Sounds des Soundboards bleiben in der Desktop-App: Füge sie hier neu hinzu.',
+  'native.share.noH264':
+    'Jemand, der zuschaut, kann diese Übertragung nicht zeigen. Dieses Programm sendet nur H.264, und seine Verbindung nimmt etwas anderes, also sieht die Person kein Bild.',
+  'native.sound.hexColour': 'Jede Farbe: #rrggbb',
+  'native.sound.tooMany': 'Mehr Sounds hebt dieses Programm nicht auf.',
+  'native.sound.notStored': 'Der Sound ließ sich nicht aufbewahren: {why}',
   'native.updated': 'Schatter ist jetzt Version {version}.',
 };

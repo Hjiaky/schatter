@@ -1293,7 +1293,14 @@ impl Client {
                         this.hear_programs();
                     }),
                 )
-                .children(from.map(|from| parts::field(t("voice.sound.label"), from, th))),
+                // What the label means, to the pointer that rests on it
+                // (`ShareSound.svelte`'s `Term`).
+                .children(from.map(|from| {
+                    parts::field_with(
+                        parts::small(t("voice.sound.label"), th.text_3).help(t("voice.sound.tip")),
+                        from,
+                    )
+                })),
         ]
     }
 

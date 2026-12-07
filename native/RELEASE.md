@@ -1,5 +1,44 @@
 # Not released yet
 
+- **The voice panel, the screens and the soundboard, as on the web.**
+  While one is silenced (a moderator's mute, or a channel one may only
+  listen in) the mute button shows the microphone off and does nothing,
+  and the microphone is not taken, nor does a sound play; a sound that
+  played stops. The Share button follows the channel's `share` right and
+  says `sidebar.voice.noShare` where there is none, and waits for the
+  call. A right click on someone in a voice channel opens their card (a
+  click does, too, where there is no volume to set); a click on the
+  channel one is in does nothing. The watch button is in the accent while
+  a screen is watched, with the web's short tooltips. Voice that did not
+  come stays in the panel as "Voice unavailable" with its reason until
+  dismissed, and a call that ended on purpose (moved, kicked, a server that
+  gave up) leaves a note a click puts away. Without a server the column
+  says "Schatter". Screens: one button puts all watched screens on the full
+  screen, the controls of a tile fade when the pointer has rested 2.5 s,
+  a screen's mute icon follows deafen, and one's own share opens large and
+  live (its picture in the panel, or Escape to close) and counts who
+  watches it, names on hover. The soundboard's button and the pad of a
+  sound that plays are lit, the board says why nothing can be played (join
+  first, or silenced) and its pads wait, its volume goes down to nothing
+  on its slider and reaches a sound that plays, a pad beyond what the
+  role keeps says so, the add button goes where the places are taken, a
+  sound that cannot be added says which of too many, too large, no sound
+  or not kept, and a sound has any colour (a palette of 44, and a field for
+  `#rrggbb`). A dialog that opens puts the board away. The
+  words the voice code said in English (no microphone, could not join,
+  could not share, a server that gave up) are the web client's. Where a
+  viewer's connection cannot show H.264, the one codec this program
+  encodes, the sharer is told so once per share (`screen_codecs`) rather
+  than sending a picture nobody sees; the viewer's tile says "Waiting for
+  the screen" as the web client's does. **Not done**: a card after a rest on someone's name (only the right
+  click and the click where there is no volume to set); the pointer is not
+  hidden on a screen that fills the screen; a press beside the soundboard
+  does not close it (the x, Escape and a dialog do). Tried: unit tests (the
+  microphone and sounds while silenced, the volume, the notices' words, the
+  codec rule, the palette), and in `e2e.sh` the right click on a person.
+  Not tried against a real moderator's mute or a viewer that cannot show
+  H.264.
+
 - **Moving from the desktop app.** The first start takes over what the
   desktop app left on this machine: the identity, the servers with their
   keys, the settings that mean the same here, and one's picture, read
@@ -215,7 +254,9 @@ tried", and that list is what stands between this and 0.1.0.
   loading when another was pressed does not come in late); nothing plays,
   and the board says why, while one is not in the call or is silenced (muted
   by a moderator, or listening only), and a sound that plays when one is
-  silenced ends. The volume is a slider from 0 to 100 %. One's own sounds
+  silenced ends. The volume is a slider from 0 to 100 %, and a sound that
+  plays takes it at once. The soundboard's button is lit while one plays.
+  One's own sounds
   are as many as the role keeps (the add button goes when they are all
   used, the ones past that are dimmed and say why). A file that is no sound
   and one that is too large are told apart, and a name for a server's sound
@@ -332,10 +373,10 @@ Whole parts:
 
 1. **Sound and film in the messages.** Audio and video attached to a
    message are files to download; they are not played in the chat.
-2. **A person's card opens from the list of members, a message's author
-   and a mention only**, not from a voice channel or a poke, not by right
-   click or on hover. It has no role, group colours or line of what the
-   person does now.
+2. **A person's card opens from the list of members, a message's author,
+   a mention and (by a right click) someone in a voice channel only**,
+   not from a poke, not on hover. It has no role, group colours or line
+   of what the person does now.
 3. **Windows itself**: the program, its capture (Windows.Graphics.Capture,
    DXGI, GDI), the screen's sound, toasts, the tray, the keys and the
    taskbar's flash are built and compile-checked for Windows, and the
@@ -354,8 +395,8 @@ Smaller, in the parts that are there:
    only a server that is connected can be taken off the list from where
    its state is shown. A refused invite is not said to be invalid. What
    goes wrong when connecting is said in English.
-6. **Notices show only under an open channel.** Without one, why a call
-   ended is not seen; there is no lasting "Voice unavailable".
+6. **Notices show only under an open channel**, other than why voice is
+   not there, which stays in the voice panel.
 7. **A server without `read`** has every channel unread after each
    start. **A server from before signed actions** cannot be
    administered from here.
@@ -371,11 +412,9 @@ Smaller, in the parts that are there:
     gap; no result posted; pool has no clock per turn, and
     Schrottdrift's is the players' own. Why a game was switched off is
     said in English.
-11. **Screens.** What the watchers can show is not followed: someone
-    who cannot show H.264 sees nothing. The Share button does not look
-    at the permission to share, and the mute button still switches while
-    one is silenced. One's own share cannot be opened large and does not
-    say who watches. No one button puts all screens on the full screen.
+11. **Screens.** Only H.264 is sent: someone who cannot show it sees
+    nothing (the sharer is told). The pointer is not hidden on a screen
+    that fills the screen.
 12. **The chat.** "Jump to present" shows after a jump, not when only
     scrolled up. A selection does not span messages. Two people of one
     name are not told apart. `@everyone` and `@here` count when typed,
@@ -461,9 +500,6 @@ And where they differ otherwise:
   compositor's to say) and by `FlashWindowEx` on Windows (not run there);
   the desktop app blinks its icon. The title does not blink as the web
   client's tab does.
-- A sound of the soundboard that plays keeps the volume it began with; the
-  slider's new value is taken by the next one (the web client changes it
-  at once).
 - Deafened, a game's sounds are silent (the web client plays them all the
   same).
 - Games: pool and Schrottdrift (what is missing of them is under 10

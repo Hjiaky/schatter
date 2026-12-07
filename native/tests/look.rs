@@ -662,14 +662,14 @@ async fn the_window_with_something_in_it() {
         l == "TRACE sounds Bell ring:Member:#44689c"
     })
     .await;
-    click(200, 426);
+    click(200, 623);
     app.expect("the sound for moderators", |l| {
         l == "TRACE sounds Bell ring:Mod:#44689c"
     })
     .await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     screenshot("look-19-sound-changed");
-    click(367, 500);
+    click(367, 696);
     app.expect("the sound gone", |l| l.trim_end() == "TRACE sounds")
         .await;
 

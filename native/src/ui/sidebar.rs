@@ -31,7 +31,24 @@ impl Client {
                 .child(self.me_bar(cx));
         }
         let Some(key) = self.active.clone() else {
+            // No server: the program's own name where the server's is.
             return column
+                .child(
+                    row().h(56.0).px(S2).center_y().child(
+                        row()
+                            .key("title")
+                            .w_full()
+                            .h(H_CONTROL)
+                            .px(S2)
+                            .center_y()
+                            .child(
+                                text("Schatter")
+                                    .font(weight(TEXT_M, MEDIUM))
+                                    .color(th.text)
+                                    .truncate(),
+                            ),
+                    ),
+                )
                 .child(el().grow(1.0))
                 .children(self.soundboard(cx))
                 .children(self.voice_panel(cx))
@@ -323,7 +340,11 @@ impl Client {
                 row.help(t("sidebar.channel.joinHint"))
                     .on_press_tx(move |s: &mut Client, tx| {
                         if tx.press_point().is_none() || tx.touch_tap() {
-                            s.toggle_voice(Some((k.clone(), c.clone())));
+                            // The channel one is in: nothing, as on the web
+                            // (the hang-up button leaves).
+                            if !here {
+                                s.toggle_voice(Some((k.clone(), c.clone())));
+                            }
                         } else {
                             s.open_channel(c.clone(), tx);
                         }
@@ -337,7 +358,9 @@ impl Client {
                     })
             } else {
                 row.on_press(move |s: &mut Client| {
-                    s.toggle_voice(Some((k.clone(), c.clone())));
+                    if !here {
+                        s.toggle_voice(Some((k.clone(), c.clone())));
+                    }
                 })
             };
             if let Some((mentions, unread)) = chat {
@@ -553,15 +576,28 @@ impl Client {
             if v.screen {
                 if here && !mine {
                     let u = user.clone();
+                    // The name is the long words, the tooltip the short
+                    // ones; the accent while it is watched.
                     row = row.child(
-                        parts::icon_btn(format!("watch-{user}"), "screen", false, th)
-                            .size(24.0, 24.0)
-                            .named(if watching {
-                                tp("sidebar.screen.stopWatching", &[("name", &name)])
-                            } else {
-                                tp("sidebar.screen.watch", &[("name", &name)])
-                            })
-                            .on_press(move |s: &mut Client| s.toggle_watch(Some(u.clone()))),
+                        parts::icon_btn_c(
+                            format!("watch-{user}"),
+                            "screen",
+                            if watching { th.accent } else { th.text_3 },
+                            th,
+                        )
+                        .size(24.0, 24.0)
+                        .label(if watching {
+                            tp("sidebar.screen.stopWatching", &[("name", &name)])
+                        } else {
+                            tp("sidebar.screen.watch", &[("name", &name)])
+                        })
+                        .help(if watching {
+                            t("sidebar.screen.stopWatchingShort")
+                        } else {
+                            t("sidebar.screen.watchShort")
+                        })
+                        .checked(watching)
+                        .on_press(move |s: &mut Client| s.toggle_watch(Some(u.clone()))),
                     );
                 } else {
                     let label = match v.viewers.len() {
@@ -574,6 +610,14 @@ impl Client {
                             .child(icon("screen", 14.0, th.live)),
                     );
                 }
+            }
+            // A right click opens the person's card, whoever they are and
+            // wherever they are (`use:person`).
+            {
+                let (k, u) = (key.to_owned(), user.clone());
+                row = row.on_secondary_press(move |s: &mut Client, p, _tx| {
+                    s.open_card(&k, &u, Some((p.x, p.y)));
+                });
             }
             if here && !mine {
                 let u = user.clone();
@@ -593,31 +637,117 @@ impl Client {
                         });
                     })
                     .children(popover);
+            } else {
+                // Oneself, or someone in another channel: nothing to set
+                // for their sound here, so a click opens their card.
+                let (k, u) = (key.to_owned(), user.clone());
+                row = row
+                    .cursor(Cursor::Pointer)
+                    .hover_fill(th.surface)
+                    .on_press_tx(move |s: &mut Client, tx| {
+                        let at = tx.press_point().map(|p| (p.window_x, p.window_y));
+                        s.open_card(&k, &u, at);
+                    });
             }
             out.push(row);
         }
         out
     }
 
+    /// Voice that did not come, or ended: a panel that says "Voice
+    /// unavailable" with the reason and a way to dismiss it where the call
+    /// failed, a note that a click puts away where it ended on purpose
+    /// (`Sidebar.svelte`).
+    fn voice_failure_panel(&self) -> Option<El> {
+        let th = &self.th;
+        let (text, failed) = self.voice_failure.clone()?;
+        if !failed {
+            return Some(
+                col()
+                    .key("voice-note")
+                    .mx(S2)
+                    .padding(S3)
+                    .radius(RADIUS)
+                    .fill(th.surface)
+                    .cursor(Cursor::Pointer)
+                    .role("button")
+                    .focusable(true)
+                    .label(t("sidebar.dismiss"))
+                    .help(t("sidebar.dismiss"))
+                    .child(parts::hint(text, th))
+                    .on_press(|s: &mut Client| s.voice_failure = None),
+            );
+        }
+        Some(
+            col()
+                .key("voice-failed")
+                .mx(S2)
+                .pt(S3)
+                .px(S2)
+                .pb(S2)
+                .radius(RADIUS)
+                .fill(th.surface)
+                .gap(S1)
+                .child(
+                    col()
+                        .px(S2)
+                        .child(small(t("sidebar.voice.unavailable"), th.danger))
+                        .child(parts::hint(text, th)),
+                )
+                .child(
+                    row().justify_end().child(
+                        parts::icon_btn("voice-dismiss", "x", false, th)
+                            .named(t("sidebar.dismiss"))
+                            .on_press(|s: &mut Client| s.voice_failure = None),
+                    ),
+                ),
+        )
+    }
+
+    /// Why the server passes on nothing of this person in the call, if so
+    /// (`silenced` of the web client): a moderator's mute, or a channel
+    /// one may only listen in, which an older server says as the first.
+    pub(super) fn silenced(&self) -> Option<String> {
+        let server = self.voice.server.as_deref()?;
+        let channel = self.voice.channel.as_deref()?;
+        let st = self.server(server)?.state.as_ref()?;
+        let v = st.voice.get(&self.me)?;
+        if v.channel.as_deref() != Some(channel) {
+            return None;
+        }
+        let may_speak = st.channel(channel).is_none_or(|c| c.can("speak"));
+        if v.listen_only || !may_speak {
+            Some(t("sidebar.voice.listenOnly"))
+        } else if v.gagged {
+            Some(t("sidebar.occupant.mutedByModerator"))
+        } else {
+            None
+        }
+    }
+
+    /// The channel lets one share a screen, and what is sent is passed on.
+    pub(super) fn may_share(&self) -> bool {
+        let (Some(server), Some(channel)) =
+            (self.voice.server.as_deref(), self.voice.channel.as_deref())
+        else {
+            return false;
+        };
+        self.server(server)
+            .and_then(|s| s.state.as_ref())
+            .and_then(|st| st.channel(channel))
+            .is_some_and(|c| c.can("share"))
+            && self.silenced().is_none()
+    }
+
     /// The call: how it is, where it is, and its buttons.
     fn voice_panel(&self, cx: &mut Cx<Client>) -> Option<El> {
-        let channel = self.voice.channel.clone()?;
+        let Some(channel) = self.voice.channel.clone() else {
+            return self.voice_failure_panel();
+        };
         let server = self.voice.server.clone()?;
         let th = &self.th;
         // Whether the server passes on nothing of this person, and why.
-        let silenced = self
-            .server(&server)
-            .and_then(|s| s.state.as_ref())
-            .and_then(|st| st.voice.get(&self.me))
-            .and_then(|v| {
-                if v.gagged {
-                    Some(t("sidebar.occupant.mutedByModerator"))
-                } else if v.listen_only {
-                    Some(t("sidebar.voice.listenOnly"))
-                } else {
-                    None
-                }
-            });
+        let silenced = self.silenced();
         let (status, live) = if self.voice.sharing {
             (t("sidebar.voice.sharing"), true)
         } else if self.voice.connected
@@ -655,60 +785,95 @@ impl Client {
         let deafened = self.deafened;
         let board = self.server(&server).is_some_and(|s| s.has("sound"));
         let sharing = self.voice.sharing;
-        let mut buttons = row()
-            .justify_between()
-            .child(
-                parts::icon_btn("mute", if muted { "mic-off" } else { "mic" }, muted, th)
-                    .named(match &silenced {
-                        // While nobody can hear us the button says so.
-                        Some(why) => why.clone(),
-                        None if muted => t("sidebar.voice.unmute"),
-                        None => t("sidebar.voice.mute"),
-                    })
-                    .on_press(|s: &mut Client| s.toggle_mute()),
-            )
-            .child(
-                parts::icon_btn(
-                    "deafen",
-                    if deafened {
-                        "headphones-off"
-                    } else {
-                        "headphones"
-                    },
-                    deafened,
-                    th,
-                )
-                .named(if deafened {
-                    t("sidebar.voice.undeafen")
+        let quiet = silenced.is_some();
+        // Not a switch while nobody can hear us: it says why, shows the
+        // microphone off, and the microphone is not taken either.
+        let mic_button = parts::icon_btn(
+            "mute",
+            if muted || quiet { "mic-off" } else { "mic" },
+            muted,
+            th,
+        )
+        .named(match &silenced {
+            Some(why) => why.clone(),
+            None if muted => t("sidebar.voice.unmute"),
+            None => t("sidebar.voice.mute"),
+        });
+        let mic_button = if quiet {
+            mic_button
+                .disabled(true)
+                .opacity(0.5)
+                .cursor(Cursor::Default)
+        } else {
+            mic_button.on_press(|s: &mut Client| s.toggle_mute())
+        };
+        // Where the channel does not let one share, or what is sent is not
+        // passed on, and while the call is not made.
+        let no_share = !sharing && !self.may_share();
+        let share_off = !self.voice.connected || no_share;
+        let mut buttons = row().justify_between().child(mic_button).child(
+            parts::icon_btn(
+                "deafen",
+                if deafened {
+                    "headphones-off"
                 } else {
-                    t("sidebar.voice.deafen")
-                })
-                .on_press(|s: &mut Client| s.toggle_deafen()),
-            );
+                    "headphones"
+                },
+                deafened,
+                th,
+            )
+            .named(if deafened {
+                t("sidebar.voice.undeafen")
+            } else {
+                t("sidebar.voice.deafen")
+            })
+            .on_press(|s: &mut Client| s.toggle_deafen()),
+        );
         if board {
             buttons = buttons.child(
-                parts::icon_btn("soundboard", "music", self.board_open, th)
-                    .named(t("sidebar.voice.soundboard"))
-                    .on_press(|s: &mut Client| s.board_open = !s.board_open),
-            );
-        }
-        buttons = buttons
-            .child(
                 parts::icon_btn_c(
-                    "share",
-                    "screen",
-                    if sharing { th.live } else { th.text_3 },
+                    "soundboard",
+                    "music",
+                    // Lit in the accent while a sound plays, as the web's
+                    // `.sharing`; red as `.on` while it is open.
+                    if self.board_playing.is_some() {
+                        th.accent
+                    } else if self.board_open {
+                        th.danger
+                    } else {
+                        th.text_3
+                    },
                     th,
                 )
-                .named(if sharing {
-                    t("sidebar.voice.stopShare")
-                } else {
-                    format!(
-                        "{} ({})",
-                        t("sidebar.voice.share"),
-                        t("native.share.choose")
-                    )
-                })
+                .named(t("sidebar.voice.soundboard"))
+                .on_press(|s: &mut Client| s.board_open = !s.board_open),
+            );
+        }
+        let share_button = parts::icon_btn_c(
+            "share",
+            "screen",
+            if sharing { th.live } else { th.text_3 },
+            th,
+        )
+        .named(if sharing {
+            t("sidebar.voice.stopShare")
+        } else if no_share {
+            t("sidebar.voice.noShare")
+        } else {
+            format!(
+                "{} ({})",
+                t("sidebar.voice.share"),
+                t("native.share.choose")
+            )
+        });
+        // A share that runs can always be stopped.
+        let share_button = if share_off && !sharing {
+            share_button
+                .disabled(true)
+                .opacity(0.5)
+                .cursor(Cursor::Default)
+        } else {
+            share_button
                 // What a browser asks when a share starts is chosen here.
                 .on_secondary_press(|s: &mut Client, p, _tx| {
                     s.menu = Some(Menu {
@@ -718,13 +883,13 @@ impl Client {
                     s.hear_programs();
                 })
                 // As the key for it does (`ui.rs`).
-                .on_press(|s: &mut Client| s.toggle_share()),
-            )
-            .child(
-                parts::icon_btn("leave", "hangup", false, th)
-                    .named(t("sidebar.voice.leave"))
-                    .on_press(|s: &mut Client| s.send(Cmd::LeaveVoice)),
-            );
+                .on_press(|s: &mut Client| s.toggle_share())
+        };
+        buttons = buttons.child(share_button).child(
+            parts::icon_btn("leave", "hangup", false, th)
+                .named(t("sidebar.voice.leave"))
+                .on_press(|s: &mut Client| s.send(Cmd::LeaveVoice)),
+        );
         let mut panel = col()
             .mx(S2)
             .pt(S3)
