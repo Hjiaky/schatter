@@ -716,7 +716,14 @@ pub fn files(m: &MsgRow, th: &Theme) -> El {
                     .named(tp("chat.file.download", &[("name", &f.name)]))
                     .on_press_tx(move |s: &mut Client, tx| {
                         if let Some((server, _)) = s.rows_for.clone() {
-                            s.save_file_of(server, hash.clone(), name.clone(), fsize, at.clone(), tx);
+                            s.save_file_of(
+                                server,
+                                hash.clone(),
+                                name.clone(),
+                                fsize,
+                                at.clone(),
+                                tx,
+                            );
                         }
                     }),
             );

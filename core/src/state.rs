@@ -259,7 +259,9 @@ impl State {
     /// message's author was called. With the members' they tell people of
     /// one name apart.
     pub fn former_names(&self) -> impl Iterator<Item = (&str, &str)> {
-        self.former.iter().map(|(id, name)| (id.as_str(), name.as_str()))
+        self.former
+            .iter()
+            .map(|(id, name)| (id.as_str(), name.as_str()))
     }
 
     /// Forgets the messages of a channel, to read it again from another

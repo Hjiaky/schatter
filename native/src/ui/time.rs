@@ -199,13 +199,13 @@ mod tests {
     #[test]
     fn a_span_is_written_as_the_web_writes_it() {
         assert_eq!(span(40_000), "40 s");
-        assert_eq!(span(2 * 3600_000 + 5 * 60_000), "2 h 5 min");
+        assert_eq!(span(2 * 3_600_000 + 5 * 60_000), "2 h 5 min");
         // No "0 min" after a whole hour.
-        assert_eq!(span(3600_000), "1 h");
-        assert_eq!(span(47 * 3600_000), "47 h");
+        assert_eq!(span(3_600_000), "1 h");
+        assert_eq!(span(47 * 3_600_000), "47 h");
         // From two days on: days and hours.
-        assert_eq!(span(48 * 3600_000), "2 d 0 h");
-        assert_eq!(span(3 * 86_400_000 + 4 * 3600_000), "3 d 4 h");
+        assert_eq!(span(48 * 3_600_000), "2 d 0 h");
+        assert_eq!(span(3 * 86_400_000 + 4 * 3_600_000), "3 d 4 h");
     }
 
     #[test]

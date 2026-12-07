@@ -258,7 +258,7 @@ pub struct PlayFile {
 pub enum Playing {
     /// Being fetched and checked, then decoded.
     Checking,
-    Playing,
+    Sounding,
     /// Over, or stopped.
     Done,
     Failed(String),
@@ -2751,12 +2751,16 @@ impl Worker {
         let (side, tasks) = (self.side_tx.clone(), self.file_tasks.clone());
         tasks.fetch_add(1, Ordering::Relaxed);
         tokio::spawn(async move {
-            let limits =
-                schatter_core::http::Limits::new(crate::sounds::CHAT_BYTES, Duration::from_secs(60));
+            let limits = schatter_core::http::Limits::new(
+                crate::sounds::CHAT_BYTES,
+                Duration::from_secs(60),
+            );
             let got = schatter_core::http::get(&file.server, &path, &limits).await;
             let result = match got {
                 Ok(r) if r.ok() && fetch::sha256_hex(&r.body) == file.hash.to_ascii_lowercase() => {
-                    match tokio::task::spawn_blocking(move || crate::sounds::decode_chat(&r.body)).await {
+                    match tokio::task::spawn_blocking(move || crate::sounds::decode_chat(&r.body))
+                        .await
+                    {
                         Ok(decoded) => decoded.map(Arc::new),
                         Err(_) => Err("not a sound".to_string()),
                     }
@@ -2766,9 +2770,7 @@ impl Worker {
                 Err(e) => Err(e.to_string()),
             };
             tasks.fetch_sub(1, Ordering::Relaxed);
-            let _ = side
-                .send(Side::FileDecoded(gen_, file.id, result))
-                .await;
+            let _ = side.send(Side::FileDecoded(gen_, file.id, result)).await;
         });
     }
 
@@ -4164,7 +4166,7 @@ impl Worker {
                         self.open_playback().await;
                         self.tell(Update::FilePlay {
                             id,
-                            how: Playing::Playing,
+                            how: Playing::Sounding,
                         });
                     }
                     Err(why) => self.tell(Update::FilePlay {

@@ -3164,14 +3164,24 @@ pub fn view(s: &Client, cx: &mut Cx<Client>) -> El {
     if let Some(stage) = s.stage_full.then(|| s.stage_view(cx)).flatten() {
         return root.child(stage);
     }
+    // How wide the window is, before anything is drawn that depends on it.
+    let width = cx.window_layout("schatter").map_or(f32::MAX, |r| r[2]);
+    s.more.width.set(width);
     let main = s.main_view(cx);
     // As narrow as the web client folds its layout at: the members lie
     // over the window up to 1040 points, and the rail with the sidebar
     // too up to 760 (`App.svelte`).
-    let width = cx.window_layout("schatter").map_or(f32::MAX, |r| r[2]);
-    s.more.width.set(width);
     let narrow_nav = width <= chat::NARROW_NAV;
     let narrow_members = width <= chat::NARROW_MEMBERS;
+    let layout = u8::from(narrow_members) + u8::from(narrow_nav);
+    if s.more.layout.replace(layout) != layout {
+        s.trace(|| {
+            format!(
+                "layout {}",
+                ["wide", "narrow-members", "narrow-nav"][usize::from(layout)]
+            )
+        });
+    }
     let can_members = !s.dm_view
         && s.active_server()
             .is_some_and(|s| s.state.is_some() && s.status == ConnStatus::Online);
@@ -3203,13 +3213,14 @@ pub fn view(s: &Client, cx: &mut Cx<Client>) -> El {
     if let Some(panel) = panel {
         root = root
             .child(
-                rune::el().key("drawer-veil")
+                rune::el()
+                    .key("drawer-veil")
                     .role("button")
                     .label(t("sidebar.app.closePanel"))
                     .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
                     .fill(s.th.veil)
                     .cursor(rune::Cursor::Pointer)
-                    .on_press(|s: &mut Client| s.more.drawer = chat::Drawer::None),
+                    .on_press(|s: &mut Client| s.set_drawer(chat::Drawer::None)),
             )
             .child(panel);
     }
@@ -4028,7 +4039,7 @@ impl Client {
         }
         // A panel that lies over the window in a narrow one.
         if self.more.drawer != chat::Drawer::None && self.dialog.is_none() {
-            self.more.drawer = chat::Drawer::None;
+            self.set_drawer(chat::Drawer::None);
             return true;
         }
         if self.stage_full {

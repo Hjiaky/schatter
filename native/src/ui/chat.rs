@@ -188,9 +188,7 @@ pub fn name_key(name: &str) -> String {
 /// bears as well (`sharedNames`): members and people who left, a member
 /// by their present name. A name is not bound to a key, so where two
 /// are one, each is shown with the start of its key.
-pub fn shared_names<'a>(
-    people: impl IntoIterator<Item = (&'a str, &'a str)>,
-) -> HashSet<String> {
+pub fn shared_names<'a>(people: impl IntoIterator<Item = (&'a str, &'a str)>) -> HashSet<String> {
     let mut by_name: HashMap<String, Vec<&str>> = HashMap::new();
     // One name for a key: the last given.
     let mut named: HashMap<&str, &str> = HashMap::new();
@@ -234,12 +232,15 @@ pub struct More {
     /// How wide the window was when it was last drawn, in points of the
     /// web's pixels; 0 before that.
     pub width: Cell<f32>,
+    /// Which layout the window was last drawn in: 0 wide, 1 and 2 as
+    /// much of it folded away as the width says.
+    pub layout: Cell<u8>,
     /// The names that are shared, as of the members and former names
     /// whose hash is the first.
     pub shared: RefCell<(u64, Rc<HashSet<String>>)>,
     /// What an ephemeral message that was sent held, until it is known
     /// to have gone: text, files and the channel, by its id.
-    pub eph_sent: Vec<(String, String, String, Vec<(crate::net::EphPick, u64)>)>,
+    pub eph_sent: Vec<EphSent>,
     /// A file of a message that is being played, and how it stands.
     pub played: HashMap<String, Played>,
     /// The list of how long an ephemeral message is shown for is open.
@@ -251,7 +252,13 @@ pub struct More {
     /// is due (Rune's clock), and when the wake asked for them is due.
     pub anim: HashMap<crate::fetch::Wanted, (usize, f64)>,
     pub anim_due: f64,
+    /// That a GIF that moves was said so, once, to the trace.
+    pub anim_said: bool,
 }
+
+/// What an ephemeral message held when it was sent: its id, channel, text
+/// and files with their sizes.
+pub type EphSent = (String, String, String, Vec<(crate::net::EphPick, u64)>);
 
 /// A panel that lies over the window where it is narrow.
 #[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
@@ -273,6 +280,25 @@ pub enum Played {
     Playing,
     /// Could not be played: why.
     Failed(String),
+}
+
+impl Client {
+    /// Opens or closes the panel that lies over a narrow window.
+    pub(super) fn set_drawer(&mut self, drawer: Drawer) {
+        if self.more.drawer != drawer {
+            self.trace(|| {
+                format!(
+                    "drawer {}",
+                    match drawer {
+                        Drawer::None => "none",
+                        Drawer::Nav => "nav",
+                        Drawer::Members => "members",
+                    }
+                )
+            });
+            self.more.drawer = drawer;
+        }
+    }
 }
 
 /// The widths below which the web client's layout folds: the members
@@ -505,10 +531,16 @@ impl Client {
         let stamp = h.finish();
         let mut kept = self.more.shared.borrow_mut();
         if kept.0 != stamp {
-            let people = state
-                .former_names()
-                .chain(state.members.values().map(|m| (m.id.as_str(), m.name.as_str())));
+            let people = state.former_names().chain(
+                state
+                    .members
+                    .values()
+                    .map(|m| (m.id.as_str(), m.name.as_str())),
+            );
             *kept = (stamp, Rc::new(shared_names(people)));
+            if !kept.1.is_empty() {
+                self.trace(|| format!("namesakes {}", kept.1.len()));
+            }
         }
         kept.1.clone()
     }
@@ -529,7 +561,7 @@ impl Client {
         }
         self.menu = None;
         // A channel chosen from the panel of a narrow window closes it.
-        self.more.drawer = Drawer::None;
+        self.set_drawer(Drawer::None);
         // A conversation shows in the direct messages, a channel in its
         // server's view.
         self.dm_view = self
@@ -653,6 +685,17 @@ impl Client {
     /// fetched, plays, ends or does not play.
     pub(super) fn file_play(&mut self, id: String, how: crate::net::Playing) {
         use crate::net::Playing;
+        self.trace(|| {
+            format!(
+                "play {}",
+                match &how {
+                    Playing::Checking => "checking".to_owned(),
+                    Playing::Sounding => "playing".to_owned(),
+                    Playing::Done => "done".to_owned(),
+                    Playing::Failed(why) => format!("failed {why}"),
+                }
+            )
+        });
         match how {
             Playing::Done => {
                 self.more.played.remove(&id);
@@ -660,10 +703,12 @@ impl Client {
             // Only ever what was asked for, and one at a time: the map
             // holds a handful.
             Playing::Checking => {
-                self.more.played.retain(|_, p| matches!(p, Played::Failed(_)));
+                self.more
+                    .played
+                    .retain(|_, p| matches!(p, Played::Failed(_)));
                 self.more.played.insert(id, Played::Checking);
             }
-            Playing::Playing => {
+            Playing::Sounding => {
                 self.more.played.insert(id, Played::Playing);
             }
             Playing::Failed(why) => {
@@ -1586,6 +1631,8 @@ impl Client {
         shown.truncate(ANIMATED);
         let mut next: Option<f64> = None;
         let mut moved = false;
+        let mut said = self.more.anim_said;
+        let mut println_trace: Option<usize> = None;
         self.more.anim.retain(|w, _| shown.contains(w));
         let pictures = self.pictures.borrow();
         for w in shown {
@@ -1599,6 +1646,10 @@ impl Client {
                 .entry(w)
                 .or_insert((0, clock + f64::from(frames.delays[0]) / 1000.0));
             if clock + 0.001 >= *due {
+                if *frame == 0 && !said {
+                    said = true;
+                    println_trace = Some(frames.rgba.len());
+                }
                 *frame = (*frame + 1) % frames.rgba.len();
                 p.pixels
                     .set(frames.width, frames.height, frames.rgba[*frame].clone());
@@ -1608,6 +1659,10 @@ impl Client {
             next = Some(next.map_or(*due, |n: f64| n.min(*due)));
         }
         drop(pictures);
+        self.more.anim_said = said;
+        if let Some(n) = println_trace {
+            self.trace(|| format!("gif moves {n} frames"));
+        }
         // Woken once for the next picture, asked for when none is due
         // already (Rune keeps every wake asked for).
         if let Some(due) = next
@@ -1622,12 +1677,7 @@ impl Client {
     /// The files of an ephemeral message of ours, as they were read to be
     /// sent: kept like those that arrive (and held to the same room), so
     /// that a picture of ours is shown from them.
-    pub(super) fn eph_own(
-        &mut self,
-        server: &Key,
-        id: &str,
-        files: Vec<std::sync::Arc<Vec<u8>>>,
-    ) {
+    pub(super) fn eph_own(&mut self, server: &Key, id: &str, files: Vec<std::sync::Arc<Vec<u8>>>) {
         let held: usize = self
             .servers
             .iter()
@@ -2080,7 +2130,7 @@ impl Client {
             .children((self.more.width.get() <= NARROW_NAV).then(|| {
                 parts::icon_btn("chat-nav-toggle", "menu", false, th)
                     .named(t("chat.nav.open"))
-                    .on_press(|s: &mut Client| s.more.drawer = Drawer::Nav)
+                    .on_press(|s: &mut Client| s.set_drawer(Drawer::Nav))
             }))
             // `h1`: "#general" (or "@name"), the sign quiet and close.
             .child(
@@ -2124,11 +2174,12 @@ impl Client {
                         // Where the window is narrow the members are a
                         // panel over it; else they fold away, and stay so.
                         if s.more.width.get() <= NARROW_MEMBERS {
-                            s.more.drawer = if s.more.drawer == Drawer::Members {
+                            let to = if s.more.drawer == Drawer::Members {
                                 Drawer::None
                             } else {
                                 Drawer::Members
                             };
+                            s.set_drawer(to);
                         } else {
                             s.prefs.members_open = !s.prefs.members_open;
                             s.save_prefs();
@@ -2175,19 +2226,17 @@ impl Client {
             )
             // The end of the rows: 64 points or more below the room's end
             // is a reader who scrolled away from the newest message.
-            .child(
-                el().key("chat-foot")
-                    .w_full()
-                    .h(1.0)
-                    .on_layout_tx(|s: &mut Client, [_, y, _, _], tx| {
-                        let away = y - s.more.foot >= AWAY;
-                        if away == s.more.away {
-                            tx.live_only();
-                        } else {
-                            s.more.away = away;
-                        }
-                    }),
-            );
+            .child(el().key("chat-foot").w_full().h(1.0).on_layout_tx(
+                |s: &mut Client, [_, y, _, _], tx| {
+                    let away = y - s.more.foot >= AWAY;
+                    if away == s.more.away {
+                        tx.live_only();
+                    } else {
+                        s.more.away = away;
+                        s.trace(|| format!("away {away}"));
+                    }
+                },
+            ));
         // Who is in a voice channel, around its fire (`VoiceStage`), then
         // watched screens and a game, under the header and above the
         // messages, as on the web (`ScreenStage`).
@@ -2450,6 +2499,7 @@ impl Client {
                         } else {
                             // All of it is loaded: the list goes to its end.
                             s.more.away = false;
+                            s.trace(|| "away false".into());
                             tx.scroll_to_bottom(LIST);
                         }
                     }),
@@ -3144,9 +3194,10 @@ impl Client {
         // Until it is known to have gone: should it be refused, it comes
         // back into the line.
         self.more.eph_sent.truncate(7);
-        self.more
-            .eph_sent
-            .insert(0, (id.clone(), channel.to_owned(), text.clone(), picks.clone()));
+        self.more.eph_sent.insert(
+            0,
+            (id.clone(), channel.to_owned(), text.clone(), picks.clone()),
+        );
         let me = self.me.clone();
         let Some(s) = self.server_mut(key) else {
             return false;

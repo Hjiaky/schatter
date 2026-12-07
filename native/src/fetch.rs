@@ -398,13 +398,16 @@ pub fn decode(bytes: &[u8], side: u32) -> Option<Picture> {
 /// with them (see [`ANIM_FRAMES`]).
 pub fn decode_for(bytes: &[u8], side: u32, moves: bool) -> Option<Picture> {
     let mut still = decode_still(bytes, side)?;
-    if moves && picture_format(bytes) == Some(image::ImageFormat::Gif) {
-        if let Some(frames) = animation(bytes, side.min(ANIM_SIDE)) {
-            // The first picture of it is what stands until the next is set.
-            still.pixels.set(frames.width, frames.height, frames.rgba[0].clone());
-            (still.width, still.height) = (frames.width, frames.height);
-            still.frames = Some(Arc::new(frames));
-        }
+    if moves
+        && picture_format(bytes) == Some(image::ImageFormat::Gif)
+        && let Some(frames) = animation(bytes, side.min(ANIM_SIDE))
+    {
+        // The first picture of it is what stands until the next is set.
+        still
+            .pixels
+            .set(frames.width, frames.height, frames.rgba[0].clone());
+        (still.width, still.height) = (frames.width, frames.height);
+        still.frames = Some(Arc::new(frames));
     }
     Some(still)
 }
@@ -932,7 +935,12 @@ mod tests {
         // As a thumbnail it stands still, at its first picture.
         assert!(decode_for(&moving, 4096, false).unwrap().frames.is_none());
         // One picture is no animation.
-        assert!(decode_for(&gif(1, 8, 6, 50), 4096, true).unwrap().frames.is_none());
+        assert!(
+            decode_for(&gif(1, 8, 6, 50), 4096, true)
+                .unwrap()
+                .frames
+                .is_none()
+        );
         // A frame asked to be there for no time is kept as a browser keeps it.
         let quick = decode_for(&gif(2, 4, 4, 0), 4096, true).unwrap();
         assert_eq!(quick.frames.unwrap().delays, [100, 100]);
