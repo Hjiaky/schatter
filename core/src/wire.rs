@@ -1322,6 +1322,14 @@ pub enum Frame {
         entries: Vec<AuditEntry>,
         #[serde(default)]
         more: bool,
+        /// Where to ask on from for older entries (`audit_get`'s
+        /// `before`): the last entry the server read, which the reader
+        /// may not have been shown. Servers from before it say nothing,
+        /// and a client goes on from the last entry it has. The server's
+        /// word, and only a place a log can have: the session leaves out
+        /// one that is not above zero.
+        #[serde(default)]
+        next: Option<i64>,
     },
     MemberInfo {
         info: MemberInfo,

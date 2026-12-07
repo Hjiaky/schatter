@@ -12,8 +12,8 @@ use std::time::Duration;
 
 use common::{Client, channel, join, wait, with_owner};
 use schatter_core::Event;
-use schatter_core::voice::{Call, Source, TrackId, TrackKind, VideoCodec, VoiceEvent};
-use schatter_core::wire::{Action, ChannelKind, Frame};
+use schatter_core::voice::{Call, Link, Source, TrackId, TrackKind, VideoCodec, VoiceEvent};
+use schatter_core::wire::{Action, ChannelKind, Frame, Request};
 
 const RATE: u32 = 48_000;
 const FRAME: usize = 960;
@@ -40,6 +40,12 @@ struct Party {
     screen_ended: bool,
     sharing: bool,
     keyframes_wanted: usize,
+    estimates: Vec<u64>,
+    links: Vec<Link>,
+    /// Bytes each picture of the screen is padded to.
+    picture: usize,
+    /// Whether the pictures are as large as the last estimate allows.
+    follow: bool,
     closed: Option<String>,
 }
 
@@ -62,6 +68,10 @@ impl Party {
             screen_ended: false,
             sharing: false,
             keyframes_wanted: 0,
+            estimates: Vec::new(),
+            links: Vec::new(),
+            picture: 3000,
+            follow: false,
             closed: None,
         }
     }
@@ -94,6 +104,14 @@ impl Party {
                     Some(VoiceEvent::ScreenReady { audio }) => self.screen = Some(audio),
                     Some(VoiceEvent::ScreenEnded) => self.screen_ended = true,
                     Some(VoiceEvent::KeyframeWanted) => self.keyframes_wanted += 1,
+                    Some(VoiceEvent::Estimate(bits)) => {
+                        self.estimates.push(bits);
+                        if self.follow {
+                            // Fifty pictures a second, nine tenths of it.
+                            self.picture = (bits as usize * 9 / 10 / 8 / 50).clamp(200, 20_000);
+                        }
+                    }
+                    Some(VoiceEvent::Link(link)) => self.links.push(link),
                     Some(VoiceEvent::Closed(why)) => self.closed = Some(why),
                     None => panic!("the call ended without saying so"),
                 },
@@ -127,7 +145,7 @@ impl Party {
             // zero for a keyframe), numbered, and larger than one packet.
             let mut frame = vec![if n.is_multiple_of(25) { 0x10 } else { 0x11 }, 0x02, 0x00];
             frame.extend(format!("screen {n} ").as_bytes());
-            frame.resize(frame.len() + 3000, 0x5a);
+            frame.resize(frame.len() + self.picture, 0x5a);
             self.call.send_screen_video(VideoCodec::Vp8, &frame);
             self.call
                 .send_screen_audio(format!("sound {n}").as_bytes(), FRAME as u32);
@@ -412,4 +430,287 @@ async fn a_pause_arrives_as_a_pause() {
         [51 * FRAME as u64],
         "steps between frames: {steps:?}"
     );
+}
+
+/// A share is told what the way to the server carries, and how the
+/// connection does. On one machine that is far more than it began with,
+/// found within seconds of asking for it; a call with voice alone is told
+/// where it starts and nothing is sent to find more.
+#[tokio::test]
+async fn a_share_is_told_what_the_way_carries() {
+    let (server, olivia_id, mut owner, ready) = with_owner().await;
+    let lounge = channel(&ready, ChannelKind::Voice);
+    let (_mo_id, mo_client, _) = join(&server, &mut owner, "Mo").await;
+    let mut olivia = Party::new(owner, &lounge, 400.0).await;
+    let mut mo = Party::new(mo_client, &lounge, 1300.0).await;
+    until(&mut olivia, &mut mo, "a second of voice", |o, m| {
+        !o.links.is_empty() && !m.links.is_empty()
+    })
+    .await;
+    let voice = olivia.links[0];
+    assert!(voice.sent > 0 && voice.sent < 20_000, "{voice:?}");
+    assert!(voice.rtt_ms.is_some_and(|ms| ms < 1000), "{voice:?}");
+    assert!(olivia.estimates.iter().all(|&bits| bits <= 1_500_000));
+
+    olivia.call.start_screen(false).await.unwrap();
+    olivia.sharing = true;
+    olivia.picture = 20_000; // fifty a second: 8 Mbit/s
+    olivia.call.want_bitrate(8_000_000);
+    until(&mut olivia, &mut mo, "the screen slots", |o, _| {
+        o.screen.is_some()
+    })
+    .await;
+    mo.call.watch(olivia_id.id(), true).await.unwrap();
+    until(&mut olivia, &mut mo, "room for the share", |o, m| {
+        o.estimates.last().is_some_and(|&bits| bits > 3_000_000)
+            && m.links.last().is_some_and(|l| l.received > 1_000_000)
+    })
+    .await;
+    let last = olivia.links.last().unwrap();
+    assert!(last.sent > 1_000_000, "{last:?}");
+    assert!(last.lost_out.is_some_and(|lost| lost < 50), "{last:?}");
+    // Told when it changed, not with every acknowledgement.
+    assert!(olivia.estimates.len() < 200, "{}", olivia.estimates.len());
+    assert_eq!(olivia.closed, None);
+}
+
+/// A share that sends no more than the estimate allows still finds the
+/// room there is: what it asked for is looked for with more than it sends.
+#[tokio::test]
+async fn a_share_that_follows_the_estimate_finds_room() {
+    let (server, olivia_id, mut owner, ready) = with_owner().await;
+    let lounge = channel(&ready, ChannelKind::Voice);
+    let (_mo_id, mo_client, _) = join(&server, &mut owner, "Mo").await;
+    let mut olivia = Party::new(owner, &lounge, 400.0).await;
+    let mut mo = Party::new(mo_client, &lounge, 1300.0).await;
+    until(&mut olivia, &mut mo, "both up", |o, m| {
+        o.connected && m.connected
+    })
+    .await;
+    olivia.call.start_screen(false).await.unwrap();
+    olivia.sharing = true;
+    olivia.follow = true;
+    olivia.picture = 3375; // what the first estimate allows
+    olivia.call.want_bitrate(8_000_000);
+    until(&mut olivia, &mut mo, "the screen slots", |o, _| {
+        o.screen.is_some()
+    })
+    .await;
+    mo.call.watch(olivia_id.id(), true).await.unwrap();
+    let began = std::time::Instant::now();
+    until(&mut olivia, &mut mo, "room for the share", |o, _| {
+        o.estimates.last().is_some_and(|&bits| bits > 4_000_000)
+    })
+    .await;
+    eprintln!("found in {:?}: {:?}", began.elapsed(), olivia.estimates);
+}
+
+/// A sharer whose way to the server is narrow: the connection by hand
+/// ([`Voice`] on a socket of the test's), with every datagram it sends
+/// put through a line that carries so many bits a second, holds a fifth
+/// of a second of them and drops what comes after. It sends fifty
+/// pictures a second, as large as nine tenths of the last estimate allow.
+struct Narrow {
+    client: Client,
+    voice: schatter_core::voice::Voice,
+    socket: tokio::net::UdpSocket,
+    /// Bits a second the line carries; `None`: all of them.
+    line: Option<u64>,
+    /// When the line is free again, and what waits on it.
+    free: std::time::Instant,
+    waiting: std::collections::VecDeque<(std::time::Instant, std::net::SocketAddr, Vec<u8>)>,
+    dropped: usize,
+    connected: bool,
+    screen: bool,
+    picture: usize,
+    estimates: Vec<(std::time::Instant, u64)>,
+    n: u32,
+}
+
+impl Narrow {
+    async fn new(client: Client, lounge: &str) -> Narrow {
+        use schatter_core::voice::Voice;
+        let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let now = std::time::Instant::now();
+        let mut voice = Voice::new(socket.local_addr().unwrap(), now).unwrap();
+        let sdp = voice.join_offer().unwrap();
+        let join = Request::VoiceJoin {
+            channel: lounge.to_owned(),
+            sdp,
+        };
+        client.handle().request(join).await.unwrap();
+        Narrow {
+            client,
+            voice,
+            socket,
+            line: None,
+            free: now,
+            waiting: Default::default(),
+            dropped: 0,
+            connected: false,
+            screen: false,
+            picture: 3375,
+            estimates: Vec::new(),
+            n: 0,
+        }
+    }
+
+    /// Everything the engine has to say; returns when it next wants time.
+    fn drain(&mut self) -> std::time::Instant {
+        use schatter_core::voice::Output;
+        loop {
+            match self.voice.poll() {
+                Output::Wait(at) => return at,
+                Output::Transmit { to, data } => {
+                    let now = std::time::Instant::now();
+                    let Some(line) = self.line else {
+                        self.waiting.push_back((now, to, data));
+                        continue;
+                    };
+                    let takes = Duration::from_micros(data.len() as u64 * 8_000_000 / line);
+                    let leaves = self.free.max(now) + takes;
+                    if leaves - now > Duration::from_millis(200) {
+                        self.dropped += 1;
+                    } else {
+                        self.free = leaves;
+                        self.waiting.push_back((leaves, to, data));
+                    }
+                }
+                Output::Event(VoiceEvent::Connected) => self.connected = true,
+                Output::Event(VoiceEvent::ScreenReady { .. }) => self.screen = true,
+                Output::Event(VoiceEvent::Estimate(bits)) => {
+                    self.estimates.push((std::time::Instant::now(), bits));
+                    self.picture = (bits as usize * 9 / 10 / 8 / 50).clamp(200, 20_000);
+                }
+                Output::Event(VoiceEvent::Closed(why)) => panic!("closed: {why}"),
+                Output::Event(_) => {}
+            }
+        }
+    }
+
+    async fn run(&mut self, time: Duration) {
+        let end = tokio::time::Instant::now() + time;
+        let mut tick = tokio::time::interval(Duration::from_millis(20));
+        let mut buf = vec![0u8; 2000];
+        loop {
+            let wake = self.drain();
+            // What has come to the end of the line leaves it.
+            let now = std::time::Instant::now();
+            while self.waiting.front().is_some_and(|(at, ..)| *at <= now) {
+                let (_, to, data) = self.waiting.pop_front().unwrap();
+                let _ = self.socket.try_send_to(&data, to);
+            }
+            let next = self.waiting.front().map_or(wake, |(at, ..)| wake.min(*at));
+            tokio::select! {
+                _ = tokio::time::sleep_until(end) => return,
+                event = self.client.session.next() => match event {
+                    Some(Event::Frame(Frame::VoiceAnswer { sdp })) => {
+                        self.voice.answer(&sdp).unwrap();
+                    }
+                    Some(Event::Frame(Frame::VoiceOffer { sdp, screen })) => {
+                        let sdp = self.voice.offer(&sdp, screen.as_ref()).unwrap();
+                        let answer = Request::VoiceSdp { sdp };
+                        self.client.handle().request(answer).await.unwrap();
+                    }
+                    Some(Event::Frame(frame)) => self.client.keep(frame),
+                    other => panic!("{other:?}"),
+                },
+                got = self.socket.recv_from(&mut buf) => {
+                    if let Ok((len, from)) = got {
+                        self.voice.receive(std::time::Instant::now(), from, &buf[..len]);
+                    }
+                }
+                _ = tokio::time::sleep_until(tokio::time::Instant::from_std(next)) => {
+                    self.voice.tick(std::time::Instant::now());
+                }
+                _ = tick.tick() => {
+                    if !self.connected {
+                        continue;
+                    }
+                    let now = std::time::Instant::now();
+                    self.n += 1;
+                    let _ = self.voice.send_voice(now, &[0x5a; 80], FRAME as u32);
+                    if self.screen {
+                        let mut frame = vec![if self.n.is_multiple_of(25) { 0x10 } else { 0x11 }, 2, 0];
+                        frame.resize(self.picture, 0x5a);
+                        let _ = self.voice.send_screen_video(now, VideoCodec::Vp8, &frame);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The largest estimate of the last `time`.
+    fn most_of_late(&self, time: Duration) -> u64 {
+        let since = std::time::Instant::now() - time;
+        self.estimates
+            .iter()
+            .filter(|(at, _)| *at >= since)
+            .map(|(_, bits)| *bits)
+            .max()
+            .or(self.estimates.last().map(|(_, bits)| *bits))
+            .unwrap_or(0)
+    }
+}
+
+/// The estimate is of the connection there is: on a way that carries two
+/// megabits a share is told about that much, not what it asked for and
+/// not next to nothing, and when the way widens it is told so.
+#[tokio::test]
+async fn the_estimate_follows_a_narrow_way_and_a_wider_one() {
+    let (server, olivia_id, mut owner, ready) = with_owner().await;
+    let lounge = channel(&ready, ChannelKind::Voice);
+    let (_mo_id, mo_client, _) = join(&server, &mut owner, "Mo").await;
+    let mut olivia = Narrow::new(owner, &lounge).await;
+    let mut mo = Party::new(mo_client, &lounge, 1300.0).await;
+    let both = async |o: &mut Narrow, m: &mut Party, time: Duration| {
+        tokio::join!(o.run(time), m.run(time));
+    };
+    for _ in 0..50 {
+        if olivia.connected && mo.connected {
+            break;
+        }
+        both(&mut olivia, &mut mo, Duration::from_millis(100)).await;
+    }
+    assert!(olivia.connected && mo.connected);
+
+    olivia.line = Some(2_000_000);
+    let start = Request::ScreenStart { audio: false };
+    olivia.client.handle().request(start).await.unwrap();
+    olivia.voice.want_bitrate(8_000_000).unwrap();
+    for _ in 0..50 {
+        if olivia.screen {
+            break;
+        }
+        both(&mut olivia, &mut mo, Duration::from_millis(100)).await;
+    }
+    assert!(olivia.screen);
+    mo.call.watch(olivia_id.id(), true).await.unwrap();
+
+    both(&mut olivia, &mut mo, Duration::from_secs(15)).await;
+    let narrow = olivia.most_of_late(Duration::from_secs(5));
+    eprintln!(
+        "narrow: {narrow} (dropped {}), {:?}",
+        olivia.dropped,
+        olivia
+            .estimates
+            .iter()
+            .map(|(_, b)| b / 1000)
+            .collect::<Vec<_>>()
+    );
+    assert!((700_000..=2_600_000).contains(&narrow), "{narrow}");
+    let pictures = mo.heard.values().map(Vec::len).max().unwrap_or(0);
+    assert!(pictures > 300, "the screen still arrives: {pictures}");
+
+    olivia.line = None;
+    let mut wide = 0;
+    for _ in 0..20 {
+        both(&mut olivia, &mut mo, Duration::from_secs(1)).await;
+        wide = olivia.most_of_late(Duration::from_secs(1));
+        if wide > 4_000_000 {
+            break;
+        }
+    }
+    eprintln!("wide: {wide}");
+    assert!(wide > 4_000_000, "{wide}");
 }

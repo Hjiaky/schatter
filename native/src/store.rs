@@ -144,8 +144,13 @@ pub struct Prefs {
     pub share_target: String,
     pub share_pointer: bool,
     pub share_sound: bool,
+    /// The programs a share carries the sound of, by the names the sound
+    /// system lists them under (Linux); `None` for every program.
+    pub share_programs: Option<Vec<String>>,
     pub strip_location: bool,
     pub members_open: bool,
+    /// The guests at the foot of the members are listed, not only counted.
+    pub guests_open: bool,
     /// Emoji used last, newest first.
     pub emoji: Vec<String>,
     /// Closing the window keeps the program in the tray.
@@ -190,8 +195,10 @@ impl Default for Prefs {
             share_target: "screen".into(),
             share_pointer: true,
             share_sound: false,
+            share_programs: None,
             strip_location: true,
             members_open: true,
+            guests_open: false,
             emoji: Vec::new(),
             tray: true,
         }
@@ -214,6 +221,12 @@ pub const MAX_OWN_SOUNDS: usize = 64;
 
 /// Voices whose volume is kept, at most.
 const MAX_VOLUMES: usize = 512;
+
+/// Programs whose sound a share is asked to carry, at most, and the
+/// characters of a program's name: longer ones are not listed
+/// (`share_sound.rs`), so none could be meant.
+pub const MAX_SHARE_PROGRAMS: usize = 32;
+pub const MAX_PROGRAM_NAME: usize = 80;
 
 impl Prefs {
     /// The same settings, held to what they may be.
@@ -276,6 +289,18 @@ impl Prefs {
             self.screen_mbit = 0;
         }
         self.share_target = short(&self.share_target, 64);
+        if let Some(programs) = &mut self.share_programs {
+            // The newest are at the end: those stay.
+            let mut seen = std::collections::BTreeSet::new();
+            programs.retain(|name| {
+                !name.is_empty()
+                    && name.chars().count() <= MAX_PROGRAM_NAME
+                    && !name.chars().any(char::is_control)
+                    && seen.insert(name.clone())
+            });
+            let over = programs.len().saturating_sub(MAX_SHARE_PROGRAMS);
+            programs.drain(..over);
+        }
         self.emoji.retain(|e| !e.is_empty() && e.len() <= 32);
         self.emoji.truncate(16);
         self
@@ -1097,6 +1122,30 @@ mod tests {
         assert!(read.volumes.is_empty());
         let accent = read.accent.unwrap();
         assert!((accent.hue - 330.0).abs() < 0.01 && accent.chroma <= 0.15);
+        assert_eq!(read.share_programs, None);
+        // The programs a share is to carry the sound of: 32 names at
+        // most, the newest, each once, none longer than a name can be.
+        let mut names: Vec<String> = (0..500).map(|n| format!("program {n}")).collect();
+        names.extend([
+            "".into(),
+            "x".repeat(81),
+            "a\nb".into(),
+            "program 499".into(),
+        ]);
+        names.push("é".repeat(80));
+        std::fs::write(
+            dir.join("settings.json"),
+            serde_json::json!({ "share_programs": names }).to_string(),
+        )
+        .unwrap();
+        let kept = store.prefs().share_programs.unwrap();
+        assert_eq!(kept.len(), MAX_SHARE_PROGRAMS);
+        assert_eq!(kept[0], "program 469");
+        assert_eq!(kept[30], "program 499");
+        assert_eq!(kept[31], "é".repeat(80));
+        // Nothing picked is not every program.
+        std::fs::write(dir.join("settings.json"), r#"{"share_programs":[]}"#).unwrap();
+        assert_eq!(store.prefs().share_programs, Some(Vec::new()));
         std::fs::write(dir.join("settings.json"), "{").unwrap();
         assert_eq!(store.prefs(), Prefs::default());
         store.save_avatar(Some(b"png")).unwrap();
