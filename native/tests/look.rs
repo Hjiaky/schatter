@@ -591,16 +591,17 @@ async fn the_window_with_something_in_it() {
     click(1000, 190);
     app.expect("the entry opened", |l| l == "TRACE inbox opened Dm")
         .await;
-    tokio::time::sleep(Duration::from_millis(800)).await;
+    tokio::time::sleep(Duration::from_millis(2000)).await;
     screenshot("look-26-dm");
     // Kept, for this identity.
     tokio::time::sleep(Duration::from_millis(1500)).await;
     let kept = std::fs::read_to_string(app_dir.join("inbox.json")).unwrap();
     assert!(kept.contains("Do you have a minute?"), "{kept}");
     // Put away from its row, and back with the next message.
-    xdotool(&["mousemove", "300", "176"]);
-    tokio::time::sleep(Duration::from_millis(400)).await;
-    click(396, 176);
+    xdotool(&["mousemove", "300", "189"]);
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    screenshot("look-26b-dm-row");
+    click(390, 189);
     app.expect("archived", |l| l == "TRACE dm Olivia archived=true")
         .await;
     tokio::time::sleep(Duration::from_millis(600)).await;
