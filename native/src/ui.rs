@@ -766,6 +766,14 @@ pub struct Client {
     /// asked for it is due.
     ticked: Instant,
     wake_due: f64,
+    /// When a server was last told how far a channel is read, and the
+    /// mark that waits to be told (`chat.rs`, `mark_read`).
+    read_told: Option<Instant>,
+    read_owed: Option<(Key, String, i64)>,
+    /// Seconds until what was freed is handed back to the system
+    /// ([`hand_back`]): after the start, a share, a call, a channel that
+    /// was left. 0 while nothing waits.
+    hand_back_in: u8,
     /// The microphone's level and whether the gate lets it through, while a
     /// call or a test takes it; whether a test runs; whether it is heard.
     mic: Option<(f32, bool)>,
@@ -942,6 +950,10 @@ impl Client {
             welcome: TextEdit::new(start.name.clone()),
             join: TextEdit::new(""),
             ticked: Instant::now(),
+            read_told: None,
+            read_owed: None,
+            // Once after the start, which frees much of what it took.
+            hand_back_in: 5,
             wake_due: 0.0,
         };
         if this.prefs.push_to_talk {
@@ -1311,6 +1323,13 @@ impl Client {
                 }
                 if voice.channel.is_none() {
                     self.heard.clear();
+                }
+                // A share or a call ended: its threads free what they held
+                // in a moment, and then it is handed back.
+                if (self.voice.sharing && !voice.sharing)
+                    || (self.voice.channel.is_some() && voice.channel.is_none())
+                {
+                    self.hand_back_in = 3;
                 }
                 if !voice.connected && self.voice.connected && voice.channel.is_none() {
                     self.cue(Cue::Leave);
@@ -1946,7 +1965,11 @@ impl Client {
                 if !known {
                     self.say_notice(message.clone());
                 }
-                self.rebuild();
+                // Only an error about a message of ours changes a row: any
+                // other is said above, and the rows stay.
+                if known {
+                    self.rebuild();
+                }
             }
             _ => {}
         }
@@ -2022,7 +2045,6 @@ impl Client {
                 || matches!(
                     frame,
                     Frame::Messages { .. }
-                        | Frame::Error { .. }
                         | Frame::Eph { .. }
                         | Frame::EphSent { .. }
                         | Frame::EphEnd { .. }
@@ -2195,6 +2217,13 @@ impl Client {
     /// that were read, marks that faded.
     fn second(&mut self, _tx: &mut Tx) -> bool {
         let mut changed = false;
+        self.tell_read();
+        if self.hand_back_in > 0 {
+            self.hand_back_in -= 1;
+            if self.hand_back_in == 0 {
+                hand_back();
+            }
+        }
         self.trace(|| {
             let log = self
                 .rows_for
@@ -2602,6 +2631,8 @@ pub(crate) struct Counts {
     views: AtomicU64,
     view_us: AtomicU64,
     rebuilds: AtomicU64,
+    /// Of those, the ones that made every row and not the newest alone.
+    whole: AtomicU64,
     rebuild_us: AtomicU64,
 }
 
@@ -2610,6 +2641,7 @@ pub(crate) static COUNTS: Counts = Counts {
     views: AtomicU64::new(0),
     view_us: AtomicU64::new(0),
     rebuilds: AtomicU64::new(0),
+    whole: AtomicU64::new(0),
     rebuild_us: AtomicU64::new(0),
 };
 
@@ -2620,19 +2652,21 @@ impl Counts {
             .fetch_add(took.as_micros() as u64, Ordering::Relaxed);
     }
 
-    pub(crate) fn rebuild(&self, took: Duration) {
+    pub(crate) fn rebuild(&self, took: Duration, whole: bool) {
         self.rebuilds.fetch_add(1, Ordering::Relaxed);
+        self.whole.fetch_add(u64::from(whole), Ordering::Relaxed);
         self.rebuild_us
             .fetch_add(took.as_micros() as u64, Ordering::Relaxed);
     }
 
     fn line(&self) -> String {
         format!(
-            "frames={} views={} view_us={} rebuilds={} rebuild_us={}",
+            "frames={} views={} view_us={} rebuilds={} whole={} rebuild_us={}",
             self.frames.load(Ordering::Relaxed),
             self.views.load(Ordering::Relaxed),
             self.view_us.load(Ordering::Relaxed),
             self.rebuilds.load(Ordering::Relaxed),
+            self.whole.load(Ordering::Relaxed),
             self.rebuild_us.load(Ordering::Relaxed),
         )
     }
@@ -2647,6 +2681,29 @@ fn wake_in(clock: f64, due: f64, since_tick: Duration) -> Option<Duration> {
     // A thousandth of slack for the sum of two floats.
     (clock + 0.001 >= due).then(|| Duration::from_secs(1).saturating_sub(since_tick))
 }
+
+/// Hands the memory that was freed back to the system. A share holds a few
+/// pictures of the screen at a time, megabytes each; glibc keeps what a
+/// thread freed for that thread's next use, the thread ends with the
+/// share, and the next share's thread fills another such heap: after two
+/// shares the program held 90 MB more than before them, and with others in
+/// the call more with every share (`measure.sh`). The start leaves 35 MB
+/// of the kind, and a long channel that was left its rows. Asked a few
+/// seconds after each of these, glibc gives the free pages back; it takes
+/// a few milliseconds of the window's thread. Elsewhere the allocator does
+/// that by itself, or there is no asking it.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn hand_back() {
+    unsafe extern "C" {
+        // Takes no pointer and touches nothing that is in use: it may be
+        // called at any time, from any thread.
+        safe fn malloc_trim(pad: usize) -> i32;
+    }
+    malloc_trim(0);
+}
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+fn hand_back() {}
 
 /// Above this a voice is drawn as speaking (the voice panel and the
 /// members list). One's own is 1 or 0.

@@ -719,6 +719,7 @@ struct Drawn {
     views: u64,
     view_us: u64,
     rebuilds: u64,
+    whole: u64,
     rebuild_us: u64,
     kept: u64,
     older: bool,
@@ -789,6 +790,7 @@ impl App {
                     views: n("views"),
                     view_us: n("view_us"),
                     rebuilds: n("rebuilds"),
+                    whole: n("whole"),
                     rebuild_us: n("rebuild_us"),
                     kept: n("kept"),
                     older: of("older") == "true",
@@ -993,14 +995,6 @@ impl Numbers {
     }
 }
 
-/// The processor a client uses over `secs`, in per cent of one core.
-async fn processor_of(root: u32, secs: u64) -> f64 {
-    let before = cpu_secs(root);
-    let began = Instant::now();
-    tokio::time::sleep(Duration::from_secs(secs)).await;
-    (cpu_secs(root) - before) / began.elapsed().as_secs_f64() * 100.0
-}
-
 /// The processor a client uses over `secs`, in per cent of one core. Which
 /// of the main process's threads used it is printed beside.
 async fn processor(root: u32, secs: u64) -> f64 {
@@ -1190,49 +1184,6 @@ async fn native(
         );
     }
 
-    // ---- an hour's worth of traffic in three minutes, in thirds
-    out.put("memory before the hour", pss_mb(pid), "MB");
-    for third in 0..3 {
-        let before = app.count().await;
-        let cpu = cpu_secs(pid);
-        let began = Instant::now();
-        traffic(
-            main,
-            &sides[0],
-            10_000 + third * scale.third,
-            scale.third,
-            scale.third_secs,
-        )
-        .await;
-        let used = (cpu_secs(pid) - cpu) / began.elapsed().as_secs_f64() * 100.0;
-        let after = app.count().await;
-        let minutes = (third + 1) * 20;
-        out.put(
-            &format!("the hour: processor, to {minutes} minutes"),
-            used,
-            "%",
-        );
-        out.put(
-            &format!("the hour: making the rows, each time, to {minutes} minutes"),
-            (after.rebuild_us - before.rebuild_us) as f64
-                / (after.rebuilds - before.rebuilds).max(1) as f64
-                / 1000.0,
-            "ms",
-        );
-        tokio::time::sleep(Duration::from_secs(scale.dwell.min(10))).await;
-        out.put(
-            &format!("memory after {minutes} minutes"),
-            pss_mb(pid),
-            "MB",
-        );
-        app.read();
-        out.put(
-            &format!("messages kept after {minutes} minutes"),
-            app.drawn.kept as f64,
-            "",
-        );
-    }
-
     // ---- a call
     call_begins(main);
     key("ctrl+j");
@@ -1339,6 +1290,57 @@ async fn native(
         );
     }
     call_ends(main);
+    tokio::time::sleep(Duration::from_secs(3)).await;
+
+    // ---- an hour's worth of traffic in three minutes, in thirds
+    out.put("memory before the hour", pss_mb(pid), "MB");
+    for third in 0..3 {
+        let before = app.count().await;
+        let cpu = cpu_secs(pid);
+        let began = Instant::now();
+        traffic(
+            main,
+            &sides[0],
+            10_000 + third * scale.third,
+            scale.third,
+            scale.third_secs,
+        )
+        .await;
+        let used = (cpu_secs(pid) - cpu) / began.elapsed().as_secs_f64() * 100.0;
+        let after = app.count().await;
+        let minutes = (third + 1) * 20;
+        out.put(
+            &format!("the hour: processor, to {minutes} minutes"),
+            used,
+            "%",
+        );
+        out.put(
+            &format!("the hour: making the rows, each time, to {minutes} minutes"),
+            (after.rebuild_us - before.rebuild_us) as f64
+                / (after.rebuilds - before.rebuilds).max(1) as f64
+                / 1000.0,
+            "ms",
+        );
+        out.put(
+            &format!("the hour: all rows made anew, to {minutes} minutes"),
+            (after.whole - before.whole) as f64 / (after.rebuilds - before.rebuilds).max(1) as f64
+                * 100.0,
+            "% of times",
+        );
+        tokio::time::sleep(Duration::from_secs(scale.dwell.min(10))).await;
+        out.put(
+            &format!("memory after {minutes} minutes"),
+            pss_mb(pid),
+            "MB",
+        );
+        app.read();
+        out.put(
+            &format!("messages kept after {minutes} minutes"),
+            app.drawn.kept as f64,
+            "",
+        );
+    }
+
     app.stop();
     out
 }
@@ -1436,38 +1438,7 @@ async fn web_steps(
         );
     }
 
-    // ---- an hour's worth of traffic in three minutes, in thirds
-    out.put("memory before the hour", pss_mb(pid), "MB");
-    for third in 0..3 {
-        let cpu = cpu_secs(pid);
-        let began = Instant::now();
-        traffic(
-            main,
-            &sides[0],
-            20_000 + third * scale.third,
-            scale.third,
-            scale.third_secs,
-        )
-        .await;
-        let minutes = (third + 1) * 20;
-        out.put(
-            &format!("the hour: processor, to {minutes} minutes"),
-            (cpu_secs(pid) - cpu) / began.elapsed().as_secs_f64() * 100.0,
-            "%",
-        );
-        tokio::time::sleep(Duration::from_secs(scale.dwell.min(10))).await;
-        out.put(
-            &format!("memory after {minutes} minutes"),
-            pss_mb(pid),
-            "MB",
-        );
-        let kept: f64 = b.ask("web-rows").await?.parse().ok()?;
-        out.put(&format!("messages kept after {minutes} minutes"), kept, "");
-    }
-
-    // ---- a call, once the page has drawn what the hour brought
-    let waited = Instant::now();
-    while processor_of(pid, 3).await > 15.0 && waited.elapsed() < Duration::from_secs(120) {}
+    // ---- a call
     call_begins(main);
     b.ask(&format!("web-voice {}", main.voice.1)).await?;
     tokio::time::sleep(Duration::from_secs(3)).await;
@@ -1512,6 +1483,35 @@ async fn web_steps(
     call_ends(main);
     tokio::time::sleep(Duration::from_secs(scale.dwell)).await;
     out.put("memory after the call", pss_mb(pid), "MB");
+
+    // ---- an hour's worth of traffic in three minutes, in thirds
+    out.put("memory before the hour", pss_mb(pid), "MB");
+    for third in 0..3 {
+        let cpu = cpu_secs(pid);
+        let began = Instant::now();
+        traffic(
+            main,
+            &sides[0],
+            20_000 + third * scale.third,
+            scale.third,
+            scale.third_secs,
+        )
+        .await;
+        let minutes = (third + 1) * 20;
+        out.put(
+            &format!("the hour: processor, to {minutes} minutes"),
+            (cpu_secs(pid) - cpu) / began.elapsed().as_secs_f64() * 100.0,
+            "%",
+        );
+        tokio::time::sleep(Duration::from_secs(scale.dwell.min(10))).await;
+        out.put(
+            &format!("memory after {minutes} minutes"),
+            pss_mb(pid),
+            "MB",
+        );
+        let kept: f64 = b.ask("web-rows").await?.parse().ok()?;
+        out.put(&format!("messages kept after {minutes} minutes"), kept, "");
+    }
     Some(())
 }
 

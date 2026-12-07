@@ -194,6 +194,8 @@ const ASKED_MOST: usize = 5000;
 /// A message jumped to stays marked this long once its row is there, and is
 /// waited for this long at most.
 const MARK: Duration = Duration::from_millis(2500);
+/// How long after a read mark was told the next one waits.
+const READ_EVERY: Duration = Duration::from_secs(1);
 const MARK_WAIT: Duration = Duration::from_secs(30);
 /// A message longer than this is folded until it is asked for.
 const LONG_CHARS: usize = 1200;
@@ -397,6 +399,8 @@ impl Client {
             if switched {
                 self.eph_off(tx);
             }
+            // The rows of the channel that is left are let go of.
+            self.hand_back_in = 3;
             self.rows = Rc::new(Vec::new());
             // The list of another channel begins at its foot.
             tx.scroll_to_bottom_instant(LIST);
@@ -493,12 +497,35 @@ impl Client {
             send = true;
         }
         if send && has_read && !newer_missing {
+            // A mark for another channel that still waits goes first.
+            if self
+                .read_owed
+                .as_ref()
+                .is_some_and(|(k, c, _)| (k, c) != (&key, &channel))
+            {
+                self.read_told = None;
+                self.tell_read();
+            }
+            self.read_owed = Some((key, channel, newest));
+            self.tell_read();
+        }
+    }
+
+    /// Tells the server how far the channel is read, once a second at
+    /// most ([`READ_EVERY`]): a mark that comes sooner waits, and the
+    /// newest one is told when the second is over (`Client::second`). In a
+    /// busy channel every message moves the mark; told each time, the
+    /// server refuses most of them (it takes eight requests of this kind a
+    /// second), and each refusal came back as an error to show.
+    pub(super) fn tell_read(&mut self) {
+        if self.read_told.is_some_and(|at| at.elapsed() < READ_EVERY) {
+            return;
+        }
+        if let Some((server, channel, seq)) = self.read_owed.take() {
+            self.read_told = Some(Instant::now());
             self.send(Cmd::Request {
-                server: key,
-                request: Request::Read {
-                    channel,
-                    seq: newest,
-                },
+                server,
+                request: Request::Read { channel, seq },
             });
         }
     }
@@ -568,7 +595,7 @@ impl Client {
                 }
             }
         }
-        super::COUNTS.rebuild(began.elapsed());
+        super::COUNTS.rebuild(began.elapsed(), whole);
         if *self.rows != rows {
             self.rows = Rc::new(rows);
         }
