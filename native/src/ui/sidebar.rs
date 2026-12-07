@@ -152,7 +152,7 @@ impl Client {
             list = list.child(
                 col().px(S2).py(S1).child(
                     small(
-                        tp("sidebar.conn.offline", &[("name", &cut(&s.name(), 48))]),
+                        tp("native.conn.offline", &[("name", &cut(&s.name(), 48))]),
                         th.danger,
                     )
                     .wrap(),
@@ -399,7 +399,9 @@ impl Client {
         voice: bool,
         _cx: &mut Cx<Client>,
     ) -> El {
-        let (k, c, n) = (key.to_owned(), id.to_owned(), name.to_owned());
+        // "#general" for a text channel, as the web client asks.
+        let n = format!("{}{name}", if voice { "" } else { "#" });
+        let (k, c) = (key.to_owned(), id.to_owned());
         parts::icon_btn(format!("del-{id}"), "trash", false, &self.th)
             .w(28.0)
             .h(H_SMALL)

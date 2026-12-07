@@ -3122,7 +3122,7 @@ impl Client {
             )),
             ConnStatus::Offline(why) => center
                 .child(parts::words(
-                    tp("sidebar.conn.offline", &[("name", &name)]),
+                    tp("native.conn.offline", &[("name", &name)]),
                     th.text_2,
                 ))
                 .child(parts::hint(cut(&why, 300), th))

@@ -347,9 +347,14 @@ impl Invitation {
 
     /// The text of that message, for clients without games.
     pub fn text(&self, from: &str) -> String {
-        format!(
-            "{from} invites you to a game of {} ({} players). Join it from Schatter, on the web or the desktop program.",
-            self.name, self.seats
+        // In the sender's language, as the web client writes it.
+        crate::ui::i18n::tp(
+            "games.invitationText",
+            &[
+                ("name", from),
+                ("game", &self.name),
+                ("seats", &self.seats.to_string()),
+            ],
         )
     }
 

@@ -319,6 +319,10 @@ impl Server {
         let Some(state) = &self.state else {
             return false;
         };
+        // A server from before moderators: whoever manages it invites.
+        if !self.has("mod") {
+            return self.can_manage();
+        }
         state.me.role >= Role::Mod || (state.server.member_invites && !self.timed_out())
     }
 
@@ -683,6 +687,8 @@ pub struct Client {
     voice: VoiceStatus,
     muted: bool,
     deafened: bool,
+    /// Whether one was muted before one deafened: so again after.
+    muted_before_deafen: bool,
     gate: schatter_gate::Settings,
     talk_held: bool,
     want_share: bool,
@@ -888,6 +894,7 @@ impl Client {
             voice: VoiceStatus::default(),
             muted: false,
             deafened: false,
+            muted_before_deafen: false,
             gate: start.gate,
             talk_held: false,
             want_share: false,
@@ -907,6 +914,7 @@ impl Client {
             poke_rang: None,
             term_hover: None,
             notice: None,
+            active_told: None,
             focused: false,
             window_active: true,
             waiting: None,
@@ -925,7 +933,6 @@ impl Client {
             game_pick: crate::play::GAMES[0].id,
             game_seats: HashMap::new(),
             game_held: Vec::new(),
-            active_told: None,
             screen_muted: Default::default(),
             notes: std::collections::VecDeque::new(),
             next_note: 0,
@@ -1166,7 +1173,7 @@ impl Client {
         pick(self).unwrap_or_else(|| Box::leak(Box::new(TextEdit::new(""))))
     }
 
-    fn say_notice(&mut self, text: impl Into<String>) {
+    pub(crate) fn say_notice(&mut self, text: impl Into<String>) {
         let text = text.into();
         self.trace(|| format!("notice {text}"));
         self.notice = Some((cut(&text, 300), Instant::now()));
@@ -1193,6 +1200,7 @@ impl Client {
                     self.active = Some(server.clone());
                 }
                 let me = ready.me.id.clone();
+                let mut first_seen = Vec::new();
                 if let Some(s) = self.server_mut(&server) {
                     s.prefs = ready.prefs.clone();
                     s.blocked = ready.blocked.clone();
@@ -1214,6 +1222,15 @@ impl Client {
                         }
                         _ => s.state = Some(State::new(*ready)),
                     }
+                    // A channel seen for the first time starts as read,
+                    // and the server is told where: the web client's rule.
+                    // Where the server keeps no positions it would start
+                    // so at every start, and nothing is done.
+                    if s.has("read")
+                        && let Some(state) = &mut s.state
+                    {
+                        first_seen = first_sight(&mut state.channels);
+                    }
                     // Messages that were waiting for the connection.
                     for p in &mut s.pending {
                         if p.failed.is_none() {
@@ -1222,6 +1239,12 @@ impl Client {
                     }
                 }
                 self.me = me;
+                for (channel, seq) in first_seen {
+                    self.send(Cmd::Request {
+                        server: server.clone(),
+                        request: Request::Read { channel, seq },
+                    });
+                }
                 if let Some(s) = self.server(&server)
                     && let Some(state) = &s.state
                 {
@@ -1684,7 +1707,9 @@ impl Client {
                                 &[("server", &cut(&state.server.name, 48))],
                             ),
                         };
-                        let body = markup::plain(&m.content, &|id| state.name_of(id));
+                        let files: Vec<String> = m.files.iter().map(|f| f.n.clone()).collect();
+                        let body =
+                            note_body(markup::plain(&m.content, &|id| state.name_of(id)), &files);
                         notify = Some((
                             tp(
                                 "core.notify.title",
@@ -2533,27 +2558,29 @@ impl Client {
     }
 
     fn toggle_mute(&mut self) {
-        // Unmuting while deafened also undeafens, as in the web client.
-        if self.deafened && self.muted {
-            self.deafened = false;
-            self.send(Cmd::SetDeafened(false));
-            // Its own tone says that one hears and is heard again.
-            self.cue(Cue::Undeafen);
-        } else {
-            self.cue(if self.muted { Cue::Unmute } else { Cue::Mute });
-        }
-        self.muted = !self.muted;
-        self.send(Cmd::SetMuted(self.muted));
+        let now = mute_pressed((self.muted, self.deafened, self.muted_before_deafen));
+        self.set_ears(now);
     }
 
     fn toggle_deafen(&mut self) {
-        self.deafened = !self.deafened;
-        self.cue(if self.deafened {
-            Cue::Deafen
-        } else {
-            Cue::Undeafen
-        });
-        self.send(Cmd::SetDeafened(self.deafened));
+        let now = deafen_pressed((self.muted, self.deafened, self.muted_before_deafen));
+        self.set_ears(now);
+    }
+
+    /// Takes how one is in voice now, tells the call what changed, and
+    /// plays the tone for it while in a call.
+    fn set_ears(&mut self, ((muted, deafened, before), cue): (Ears, Cue)) {
+        self.muted_before_deafen = before;
+        if deafened != self.deafened {
+            self.deafened = deafened;
+            self.send(Cmd::SetDeafened(deafened));
+        }
+        if muted != self.muted {
+            self.muted = muted;
+            self.send(Cmd::SetMuted(muted));
+        }
+        // Heard also outside a call, as the web client's.
+        self.cue(cue);
     }
 
     /// The push-to-talk key went down or up.
@@ -2634,7 +2661,7 @@ fn tray_words() -> crate::desktop::Words {
 }
 
 /// The tones of voice (`voice.svelte.ts`).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Cue {
     Join,
     Leave,
@@ -2644,6 +2671,32 @@ pub enum Cue {
     Unmute,
     Deafen,
     Undeafen,
+}
+
+/// How one is in voice: muted, deafened, and whether one was muted before
+/// one deafened.
+type Ears = (bool, bool, bool);
+
+/// The mute button or key, by the web client's rules: unmuting while
+/// deafened undeafens, with that tone alone.
+fn mute_pressed((muted, deafened, before): Ears) -> (Ears, Cue) {
+    if deafened {
+        ((false, false, before), Cue::Undeafen)
+    } else if muted {
+        ((false, false, before), Cue::Unmute)
+    } else {
+        ((true, false, before), Cue::Mute)
+    }
+}
+
+/// The deafen button or key: who deafens is muted too, and who hears again
+/// is muted only if they were before.
+fn deafen_pressed((muted, deafened, before): Ears) -> (Ears, Cue) {
+    if deafened {
+        ((before, false, before), Cue::Undeafen)
+    } else {
+        ((true, true, muted), Cue::Deafen)
+    }
 }
 
 /// Whether a message mentions `me`.
@@ -3306,6 +3359,33 @@ impl Client {
     }
 }
 
+/// The text channels the server has no reading position for, each set as
+/// read up to its newest message: what was written before one first saw
+/// a channel is not unread. Gives what the server is to be told.
+fn first_sight(channels: &mut [schatter_core::wire::Channel]) -> Vec<(String, i64)> {
+    channels
+        .iter_mut()
+        .filter(|c| c.kind == ChannelKind::Text && c.read_seq.is_none())
+        .map(|c| {
+            c.read_seq = Some(c.last_seq);
+            (c.id.clone(), c.last_seq)
+        })
+        .collect()
+}
+
+/// What a notification says of a message: its text, or for one of files
+/// alone the file's name or how many there are.
+fn note_body(text: String, files: &[String]) -> String {
+    if !text.trim().is_empty() {
+        return text;
+    }
+    match files {
+        [] => text,
+        [one] => format!("📎 {}", crate::fetch::safe_name(one)),
+        many => format!("📎 {}", i18n::tn("files.count", many.len() as i64, &[])),
+    }
+}
+
 /// `1080p · 60 fps · 7.8 Mbit/s`, as the web client writes it.
 pub(crate) fn share_line(stats: &crate::net::ShareStats) -> String {
     format!(
@@ -3362,6 +3442,64 @@ mod tests {
         assert!(active_due(Some(start), start + Duration::from_secs(30)));
         // A clock that went back owes nothing, and does not panic.
         assert!(!active_due(Some(start + Duration::from_secs(5)), start));
+    }
+
+    // What was written before a channel was first seen is not unread; a
+    // channel that was read before keeps its place, and voice is left.
+    #[test]
+    fn a_channel_seen_for_the_first_time_starts_as_read() {
+        let channel = |id: &str, kind: &str, last: i64, read: Option<i64>| {
+            serde_json::from_value::<schatter_core::wire::Channel>(serde_json::json!({
+                "id": id, "name": id, "kind": kind, "last_seq": last, "read_seq": read,
+            }))
+            .unwrap()
+        };
+        let mut channels = vec![
+            channel("new", "text", 40, None),
+            channel("known", "text", 40, Some(12)),
+            channel("empty", "text", 0, None),
+            channel("talk", "voice", 7, None),
+        ];
+        let told = first_sight(&mut channels);
+        assert_eq!(told, vec![("new".to_owned(), 40), ("empty".to_owned(), 0)]);
+        assert_eq!(channels[0].read_seq, Some(40));
+        assert_eq!(channels[1].read_seq, Some(12));
+        assert_eq!(channels[3].read_seq, None);
+        // Asked again, there is nothing more to tell.
+        assert!(first_sight(&mut channels).is_empty());
+    }
+
+    // Mute and deafen go by the web client's rules (`voice.svelte.ts`).
+    #[test]
+    fn deafening_mutes_and_hearing_again_gives_back_what_was() {
+        // Deafened from unmuted, and back: unmuted again.
+        let (deaf, cue) = deafen_pressed((false, false, false));
+        assert_eq!((deaf, cue), ((true, true, false), Cue::Deafen));
+        assert_eq!(deafen_pressed(deaf), ((false, false, false), Cue::Undeafen));
+        // Deafened while muted, and back: still muted.
+        let (deaf, _) = deafen_pressed((true, false, false));
+        assert_eq!(deaf, (true, true, true));
+        assert_eq!(deafen_pressed(deaf).0, (true, false, true));
+        // Unmuting while deafened hears and is heard again, with one tone.
+        assert_eq!(mute_pressed(deaf), ((false, false, true), Cue::Undeafen));
+        assert_eq!(mute_pressed((false, false, false)).1, Cue::Mute);
+        assert_eq!(
+            mute_pressed((true, false, false)),
+            ((false, false, false), Cue::Unmute)
+        );
+    }
+
+    // A message of files alone is not notified with nothing in it.
+    #[test]
+    fn a_notification_names_the_files_of_a_message_without_text() {
+        let files = |n: usize| (0..n).map(|i| format!("f{i}.png")).collect::<Vec<_>>();
+        assert_eq!(note_body("hello".into(), &files(2)), "hello");
+        assert_eq!(note_body(String::new(), &[]), "");
+        assert_eq!(note_body("  ".into(), &files(1)), "📎 f0.png");
+        assert_eq!(note_body(String::new(), &files(3)), "📎 3 files");
+        // A name that would turn its ending around is shown as it is saved.
+        let turned = note_body(String::new(), &["a\u{202e}gnp.exe".to_owned()]);
+        assert!(!turned.contains('\u{202e}'));
     }
 
     // fix-09: R15-10, a name from a server is cut before it is shown.

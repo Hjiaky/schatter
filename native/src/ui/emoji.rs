@@ -124,6 +124,7 @@ impl Client {
                 .radius(RADIUS_XS)
                 .cursor(Cursor::Pointer)
                 .hover_fill(th.fill)
+                .help(name.to_owned())
                 .child(text(e).font(text_of(EMOJI)).color(th.text).nowrap())
                 .on_press_tx(move |s: &mut Client, tx| s.picked(emoji.clone(), tx))
         };

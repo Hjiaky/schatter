@@ -348,7 +348,14 @@ impl Client {
                     )
                     .truncate(),
                 )
-                .child(text(short).font(TEXT_S.mono()).color(th.text_3)),
+                // The whole key on hover, as the web client's card has it.
+                .child(
+                    text(short)
+                        .key("card-key")
+                        .font(TEXT_S.mono())
+                        .color(th.text_3)
+                        .help(m.id.clone()),
+                ),
         );
         // How they are connected (`.facts`), and more behind "Details".
         if presence_on && let Some(p) = &presence {
@@ -487,6 +494,7 @@ impl Client {
                 item("card-copy", "copy", t("people.copyIdentity"), false).on_press_tx(
                     move |this: &mut Client, tx| {
                         tx.copy(u2.clone());
+                        this.say_notice(t("common.copied"));
                         this.menu = None;
                     },
                 ),
