@@ -1009,7 +1009,12 @@ It holds the server to what the server holds clients to:
    that is left out, one by one; the rest of its frame is read. Only a
    server that describes itself larger than any server does (in
    `challenge`, `ready` or `server`) is not read at all, since a client
-   keeps that description. What a server says in an error is quoted in a
+   keeps that description. The frames that are only passed on (files,
+   invites, bans, access lists, the blocked, who read what, the pieces of
+   ephemeral files and the rest, `Frame::bounded`) are unreadable if one of
+   their ids or texts is larger than that, or a list of them has more than
+   4096 entries (a server lists a thousand invites or bans, two thousand
+   files), or an upload address is longer than 2 kB. What a server says in an error is quoted in a
    few hundred bytes (its code in 64, its message in 300), and what it
    refers to only if that is an id or a word of at most 64 letters,
    digits, `_` and `-`.
@@ -2383,9 +2388,20 @@ numbers:
     seed unless `SCHATTER_FUZZ_SEED` names another, and CI names none;
     `core/tests/damaged.rs` draws from a fixed seed; the libFuzzer targets
     in `fuzz/`, `fuzz-core/` and `fuzz-markup/` are neither built nor run
-    by CI. Nineteen of the 47 kinds of frame have no case in
-    `core/tests/hostile.rs` (among them `eph_piece`, `eph_end`, `files`,
-    `file_ticket`, `presence` and `acl`). That a server cannot make more
+    by CI. Every kind of frame has a line in `core/tests/damaged.rs`, and
+    a case in `core/tests/hostile.rs`, most of them together for the
+    eighteen that had none (`file_ticket`, `eph_sent`, `eph_piece`,
+    `eph_ack`, `eph_end`, `files`, `file_changed`, `dm_settings`, `poked`,
+    `acl`, `read`, `notify`, `channel_deleted`, `invites`, `bans`,
+    `member_info`, `presence`, `screen_codecs`): wrong types, missing
+    fields, sizes beyond the bound, the same frame ten thousand times, for
+    what is not there, and pieces of a file that do not fit. Not tested:
+    what a consumer does with such a frame once it is passed on (the
+    native client's own cases), and these frames *in the wrong order of a
+    conversation* (an `eph_end` before an `eph_sent`), since the core keeps
+    no conversation for them: they are passed on as they come, and the
+    pieces are put together by `ephemeral::Incoming`, whose cases are in
+    `hostile.rs` as well. That a server cannot make more
     estimates of a connection than ten a second, or one out of range, is
     tested on the engine's events in `core/src/voice.rs`, not through a
     server that acknowledges without end: `hostile.rs` has no such server.

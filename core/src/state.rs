@@ -336,19 +336,21 @@ impl State {
                 changed.channels = true;
             }
             Frame::ChannelDeleted { id } => {
+                // One nobody here has changes nothing, and says so.
+                let known = self.channels.len();
                 self.channels.retain(|c| c.id != *id);
-                self.logs.remove(id);
+                let had_log = self.logs.remove(id).is_some();
                 let gone: Vec<String> = self
                     .voice
                     .values()
                     .filter(|v| v.channel.as_deref() == Some(id))
                     .map(|v| v.user.clone())
                     .collect();
+                changed.voice = !gone.is_empty();
                 for user in gone {
                     self.take_voice(&user);
                 }
-                changed.channels = true;
-                changed.voice = true;
+                changed.channels = self.channels.len() != known || had_log;
             }
             Frame::Dm { dm } if !dm.fits() => {}
             Frame::Dm { dm } => {

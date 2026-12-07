@@ -2977,3 +2977,544 @@ mod fix07 {
         );
     }
 }
+
+// The frames below were the ones without a case of their own: what a server
+// says of files, of ephemeral files on their way, of who may see a channel,
+// of what was read, and of whom. Nothing in them is signed, so what holds
+// them is their shape, their size and when they come.
+
+/// Every kind of frame that had no case here, as an honest server sends it.
+fn honest_of_each() -> Vec<Value> {
+    let u = "ab".repeat(32);
+    vec![
+        json!({"t": "file_ticket", "id": "f", "url": "/api/upload/x"}),
+        json!({"t": "eph_sent", "id": "e", "to": 2, "relay": true}),
+        json!({"t": "eph_piece", "id": "e", "file": 0, "at": 0, "data": "YWJj"}),
+        json!({"t": "eph_ack", "id": "e"}),
+        json!({"t": "eph_end", "id": "e", "reason": "stalled"}),
+        json!({"t": "files", "channel": "c", "entries": [{"id": "f", "folder": "/",
+               "name": "n", "hash": "h", "size": 5, "mime": "image/png",
+               "uploader": u, "ts": 5, "msg": "m"}]}),
+        json!({"t": "file_changed", "channel": "c", "msg": "m",
+               "files": [{"id": "f", "h": "h", "n": "n"}]}),
+        json!({"t": "dm_settings", "blocked": [u], "dm_open": false}),
+        json!({"t": "poked", "id": "pok0000000000000001"}),
+        json!({"t": "acl", "channel": "c", "lists": {"view": ["r:mod", "u:x"]}}),
+        json!({"t": "read", "channel": "c", "seq": 4}),
+        json!({"t": "notify", "scope": "server", "level": null}),
+        json!({"t": "channel_deleted", "id": "c"}),
+        json!({"t": "invites", "invites": [{"code": "c", "created_by": u,
+               "created_at": 1, "max_uses": 2, "uses": 1, "expires_at": null}]}),
+        json!({"t": "bans", "bans": [{"user": u, "name": "n", "by": u, "at": 1,
+               "until": null, "reason": "r"}]}),
+        json!({"t": "member_info", "info": {"user": u, "name": "n", "status": "member",
+               "joined_at": 1, "invite": "c", "invited_by": null}}),
+        json!({"t": "presence", "presence": {"user": u, "joined_at": 1, "online_since": 2,
+               "active_at": 3, "devices": 2}}),
+        json!({"t": "screen_codecs", "accepts": ["VP8", "H264 42e01f 1"]}),
+    ]
+}
+
+/// The server sends `bad`, one frame after the other, each followed by a
+/// frame that is fine. Every bad one is said to be unreadable, none is
+/// passed on, and the session goes on.
+async fn all_refused(bad: Vec<Value>) {
+    assert!(
+        bad.len() < 60,
+        "{} are too many to follow one another",
+        bad.len()
+    );
+    let mut frames = Vec::new();
+    for b in &bad {
+        frames.push(b.clone());
+        frames.push(json!({"t": "invite", "code": "ok"}));
+    }
+    let mut options = saying(me(), frames).await;
+    options.timeouts.idle = Duration::from_secs(5);
+    let (mut session, _) = connect(&options).await.unwrap();
+    for b in bad {
+        match next(&mut session).await {
+            Event::Unreadable(why) => assert!(why.len() < 300, "{why}"),
+            other => panic!("{} was passed on as {other:?}", brief_of(&b)),
+        }
+        assert_eq!(
+            next(&mut session).await,
+            Event::Frame(Frame::Invite { code: "ok".into() })
+        );
+    }
+}
+
+fn brief_of(frame: &Value) -> String {
+    frame.to_string().chars().take(120).collect()
+}
+
+/// `frame` with `field` of it set to `value` (a dotted way into it).
+fn with(frame: &Value, way: &str, value: Value) -> Value {
+    let mut out = frame.clone();
+    let mut at = &mut out;
+    let parts: Vec<&str> = way.split('.').collect();
+    for (i, p) in parts.iter().enumerate() {
+        let key: Option<usize> = p.parse().ok();
+        let next = match key {
+            Some(n) => &mut at[n],
+            None => &mut at[*p],
+        };
+        if i + 1 == parts.len() {
+            *next = value;
+            return out;
+        }
+        at = next;
+    }
+    out
+}
+
+fn without(frame: &Value, way: &str) -> Value {
+    let mut out = frame.clone();
+    let (parent, last) = way.rsplit_once('.').map_or(("", way), |(a, b)| (a, b));
+    let mut at = &mut out;
+    for p in parent.split('.').filter(|p| !p.is_empty()) {
+        at = match p.parse::<usize>() {
+            Ok(n) => &mut at[n],
+            Err(_) => &mut at[p],
+        };
+    }
+    at.as_object_mut().unwrap().remove(last);
+    out
+}
+
+fn honest(kind: &str) -> Value {
+    honest_of_each()
+        .into_iter()
+        .find(|f| f["t"] == kind)
+        .unwrap()
+}
+
+#[tokio::test]
+async fn every_frame_of_these_kinds_is_passed_on_when_it_is_honest() {
+    let kinds = honest_of_each();
+    let mut frames = kinds.clone();
+    frames.push(json!({"t": "invite", "code": "end"}));
+    let mut options = saying(me(), frames).await;
+    options.timeouts.idle = Duration::from_secs(5);
+    let (mut session, _) = connect(&options).await.unwrap();
+    for sent in kinds {
+        match next(&mut session).await {
+            Event::Frame(f) => assert_ne!(f, Frame::Unknown, "{}", brief_of(&sent)),
+            other => panic!("{} came as {other:?}", brief_of(&sent)),
+        }
+    }
+}
+
+#[tokio::test]
+async fn these_frames_with_the_wrong_types_or_without_what_they_need_are_refused() {
+    let mut bad = Vec::new();
+    for (kind, ways) in [
+        // (field, wrong value) pairs; `None` drops the field.
+        (
+            "file_ticket",
+            vec![
+                ("id", Some(json!(5))),
+                ("url", None),
+                ("url", Some(json!(null))),
+                ("id", None),
+            ],
+        ),
+        (
+            "eph_sent",
+            vec![
+                ("to", Some(json!(-1))),
+                ("to", Some(json!("2"))),
+                ("relay", None),
+                ("id", None),
+                ("to", Some(json!(1e30))),
+            ],
+        ),
+        (
+            "eph_piece",
+            vec![
+                ("file", Some(json!(-1))),
+                ("file", Some(json!(4_294_967_296u64))),
+                ("at", Some(json!(-1))),
+                ("at", Some(json!(1.5))),
+                ("data", Some(json!(null))),
+                ("id", None),
+                ("data", None),
+            ],
+        ),
+        ("eph_ack", vec![("id", Some(json!(5))), ("id", None)]),
+        (
+            "eph_end",
+            vec![
+                ("id", None),
+                ("reason", Some(json!(5))),
+                ("id", Some(json!([]))),
+            ],
+        ),
+        (
+            "files",
+            vec![
+                ("entries", Some(json!("x"))),
+                ("entries", Some(json!([{}]))),
+                ("entries.0.size", Some(json!("big"))),
+                ("entries.0.size", Some(json!(1e30))),
+                ("channel", Some(json!(1))),
+                ("entries.0.msg", None),
+                ("entries", None),
+            ],
+        ),
+        (
+            "file_changed",
+            vec![
+                ("files", Some(json!([{"id": 1}]))),
+                ("msg", Some(json!(null))),
+                ("files", Some(json!("x"))),
+                ("files.0.h", None),
+                ("channel", None),
+            ],
+        ),
+        (
+            "dm_settings",
+            vec![
+                ("blocked", Some(json!([1]))),
+                ("dm_open", Some(json!("yes"))),
+                ("dm_open", None),
+                ("blocked", Some(json!({}))),
+            ],
+        ),
+        (
+            "poked",
+            vec![
+                ("id", None),
+                ("id", Some(json!([]))),
+                ("id", Some(json!(null))),
+            ],
+        ),
+        (
+            "acl",
+            vec![
+                ("lists", Some(json!({"view": "x"}))),
+                ("lists", Some(json!(["view"]))),
+                ("lists", Some(json!({"view": [1]}))),
+                ("lists", None),
+                ("channel", Some(json!({}))),
+            ],
+        ),
+        (
+            "read",
+            vec![
+                ("seq", Some(json!("4"))),
+                ("seq", Some(json!(1e30))),
+                ("channel", None),
+                ("seq", Some(json!(null))),
+                ("seq", Some(json!(1.5))),
+            ],
+        ),
+        (
+            "notify",
+            vec![
+                ("scope", None),
+                ("scope", Some(json!(5))),
+                ("level", Some(json!(5))),
+                ("level", Some(json!([]))),
+            ],
+        ),
+        (
+            "channel_deleted",
+            vec![
+                ("id", Some(json!(null))),
+                ("id", None),
+                ("id", Some(json!({}))),
+            ],
+        ),
+        (
+            "invites",
+            vec![
+                ("invites", Some(json!([{"code": "c"}]))),
+                ("invites", Some(json!({}))),
+                ("invites.0.created_at", Some(json!("x"))),
+                ("invites.0.uses", Some(json!(-1))),
+                ("invites.0.max_uses", Some(json!(-1))),
+                ("invites.0.code", Some(json!(7))),
+            ],
+        ),
+        (
+            "bans",
+            vec![
+                ("bans", Some(json!([{"user": "u"}]))),
+                ("bans.0.at", Some(json!("x"))),
+                ("bans.0.by", None),
+                ("bans", Some(json!(5))),
+            ],
+        ),
+        (
+            "member_info",
+            vec![
+                ("info", Some(json!(null))),
+                ("info", Some(json!({}))),
+                ("info.joined_at", Some(json!(1e30))),
+                ("info.status", None),
+                ("info.name", Some(json!(1))),
+            ],
+        ),
+        (
+            "presence",
+            vec![
+                ("presence.user", Some(json!(1))),
+                ("presence.devices", Some(json!(-1))),
+                ("presence.voice", Some(json!({"since": "x"}))),
+                ("presence.joined_at", None),
+                ("presence", Some(json!([]))),
+            ],
+        ),
+        (
+            "screen_codecs",
+            vec![
+                ("accepts", Some(json!("VP8"))),
+                ("accepts", Some(json!([1]))),
+                ("accepts", None),
+                ("accepts", Some(json!(null))),
+            ],
+        ),
+    ] {
+        let good = honest(kind);
+        for (way, value) in ways {
+            bad.push(match value {
+                Some(v) => with(&good, way, v),
+                None => without(&good, way),
+            });
+        }
+    }
+    // Each is followed by a good frame, which ends the count of nonsense,
+    // so the many of them do not end the session.
+    for chunk in bad.chunks(50) {
+        all_refused(chunk.to_vec()).await;
+    }
+}
+
+/// A text of `n` bytes.
+fn long(n: usize) -> Value {
+    json!("x".repeat(n))
+}
+
+#[tokio::test]
+async fn these_frames_larger_than_any_server_sends_are_not_passed_on() {
+    let big = 100_000;
+    let many = |n: usize, one: Value| Value::Array(vec![one; n]);
+    let entry = honest("files")["entries"][0].clone();
+    let invite = honest("invites")["invites"][0].clone();
+    let ban = honest("bans")["bans"][0].clone();
+    let bad = vec![
+        with(&honest("file_ticket"), "id", long(big)),
+        with(&honest("file_ticket"), "url", long(big)),
+        with(&honest("eph_sent"), "id", long(big)),
+        with(&honest("eph_piece"), "id", long(big)),
+        // More than a piece can be (192 kB of bytes, a third more as text).
+        with(&honest("eph_piece"), "data", long(300_000)),
+        with(&honest("eph_ack"), "id", long(big)),
+        with(&honest("eph_end"), "id", long(big)),
+        with(&honest("eph_end"), "reason", long(big)),
+        with(&honest("files"), "channel", long(big)),
+        with(&honest("files"), "entries", many(5000, entry.clone())),
+        with(&honest("files"), "entries.0.name", long(big)),
+        with(&honest("files"), "entries.0.hash", long(big)),
+        with(&honest("files"), "entries.0.folder", long(big)),
+        with(&honest("file_changed"), "msg", long(big)),
+        with(
+            &honest("file_changed"),
+            "files",
+            many(100, json!({"id": "f", "h": "h", "n": "n"})),
+        ),
+        with(&honest("dm_settings"), "blocked", many(5000, json!("u"))),
+        with(&honest("dm_settings"), "blocked", many(1, long(big))),
+        with(&honest("poked"), "id", long(big)),
+        with(&honest("acl"), "channel", long(big)),
+        with(
+            &honest("acl"),
+            "lists",
+            json!({"view": many(5000, json!("u:x"))}),
+        ),
+        with(&honest("acl"), "lists", json!({"view": [long(big)]})),
+        with(
+            &honest("acl"),
+            "lists",
+            Value::Object((0..5000).map(|n| (format!("k{n}"), json!([]))).collect()),
+        ),
+        with(&honest("read"), "channel", long(big)),
+        with(&honest("notify"), "scope", long(big)),
+        with(&honest("notify"), "level", long(big)),
+        with(&honest("channel_deleted"), "id", long(big)),
+        with(&honest("invites"), "invites", many(5000, invite.clone())),
+        with(&honest("invites"), "invites.0.code", long(big)),
+        with(&honest("bans"), "bans", many(5000, ban.clone())),
+        with(&honest("bans"), "bans.0.reason", long(big)),
+        with(&honest("bans"), "bans.0.name", long(big)),
+        with(&honest("member_info"), "info.name", long(big)),
+        with(&honest("member_info"), "info.invite", long(big)),
+        with(&honest("presence"), "presence.user", long(big)),
+        with(
+            &honest("screen_codecs"),
+            "accepts",
+            many(5000, json!("VP8")),
+        ),
+        with(&honest("screen_codecs"), "accepts", many(1, long(big))),
+    ];
+    all_refused(bad).await;
+}
+
+#[tokio::test]
+async fn these_frames_for_what_is_not_there_change_nothing_held() {
+    use schatter_core::state::State;
+    let user = me();
+    let Ok(Frame::Ready(ready)) = Frame::parse(&ready(user.id(), user.id()).to_string()) else {
+        panic!("the ready")
+    };
+    let mut state = State::new(*ready);
+    let before = format!("{:?}", state.channels);
+    for kind in [
+        "read",
+        "channel_deleted",
+        "file_changed",
+        "files",
+        "acl",
+        "notify",
+        "dm_settings",
+        "eph_sent",
+        "eph_piece",
+        "eph_ack",
+        "eph_end",
+        "poked",
+        "file_ticket",
+        "invites",
+        "bans",
+        "member_info",
+        "presence",
+        "screen_codecs",
+    ] {
+        // Again and again, for a channel and a message nobody has.
+        let frame = Frame::parse(&honest(kind).to_string()).unwrap();
+        for _ in 0..10_000 {
+            assert!(!state.apply(&frame).any(), "{kind} changed what is held");
+        }
+    }
+    assert_eq!(format!("{:?}", state.channels), before);
+    assert!(state.members.is_empty() && state.dms.is_empty());
+}
+
+#[tokio::test]
+async fn pieces_of_files_a_server_makes_up_are_not_put_together() {
+    use schatter_core::ephemeral::{Broken, File, Incoming, MAX_PIECE, Piece, encode, hash};
+    let data = b"hello world".to_vec();
+    let file = File {
+        name: "a.txt".into(),
+        size: data.len() as u64,
+        hash: hash(&data),
+        mime: "text/plain".into(),
+        spoiler: false,
+    };
+    let piece = |file: u64, at: u64, data: &str| {
+        let f = Frame::parse(
+            &json!({"t": "eph_piece", "id": "e", "file": file, "at": at, "data": data}).to_string(),
+        )
+        .unwrap();
+        let Frame::EphPiece { file, at, data, .. } = f else {
+            panic!("a piece")
+        };
+        (file, at, data)
+    };
+    let give = |incoming: &mut Incoming, file: u64, at: u64, data: &str| {
+        let (file, at, data) = piece(file, at, data);
+        incoming.take(file, at, &data)
+    };
+    // A file that was never announced, one far out of range.
+    let mut i = Incoming::new(std::slice::from_ref(&file));
+    assert_eq!(give(&mut i, 1, 0, "YWJj"), Err((1, Broken::OutOfOrder)));
+    assert_eq!(
+        give(&mut i, 4_000_000_000, 0, "YWJj"),
+        Err((4_000_000_000, Broken::OutOfOrder))
+    );
+    // Not base64, empty, and out of place: each ends the file, which then
+    // takes nothing more.
+    for (at, data) in [(0, "***"), (0, ""), (3, "YWJj"), (0, &*encode(&[1; 100]))] {
+        let mut i = Incoming::new(std::slice::from_ref(&file));
+        assert_eq!(
+            give(&mut i, 0, at, data),
+            Err((0, Broken::OutOfOrder)),
+            "{at} {data}"
+        );
+        assert!(i.over());
+        assert_eq!(
+            give(&mut i, 0, 0, &encode(&data_bytes())),
+            Err((0, Broken::OutOfOrder))
+        );
+        assert_eq!(i.got(0), 0);
+    }
+    // More than a piece can be.
+    let mut i = Incoming::new(std::slice::from_ref(&file));
+    let huge = "A".repeat(MAX_PIECE * 2);
+    assert_eq!(give(&mut i, 0, 0, &huge), Err((0, Broken::OutOfOrder)));
+    // The same piece twice: the second is out of place.
+    let mut i = Incoming::new(std::slice::from_ref(&file));
+    assert_eq!(give(&mut i, 0, 0, &encode(&data[..4])), Ok(Piece::More));
+    assert_eq!(
+        give(&mut i, 0, 0, &encode(&data[..4])),
+        Err((0, Broken::OutOfOrder))
+    );
+    // Whole, but not what was signed.
+    let mut i = Incoming::new(std::slice::from_ref(&file));
+    assert_eq!(
+        give(&mut i, 0, 0, &encode(b"HELLO WORLD")),
+        Err((0, Broken::NotSigned))
+    );
+    // Pieces for a file that is over, repeated without end: nothing is kept.
+    for _ in 0..10_000 {
+        assert!(give(&mut i, 0, 0, &encode(&data)).is_err());
+    }
+    assert_eq!(i.got(0), 0);
+    // The honest ones still make the file.
+    let mut i = Incoming::new(&[file]);
+    assert_eq!(give(&mut i, 0, 0, &encode(&data[..4])), Ok(Piece::More));
+    assert_eq!(
+        give(&mut i, 0, 4, &encode(&data[4..])),
+        Ok(Piece::Whole { file: 0, data })
+    );
+}
+
+fn data_bytes() -> Vec<u8> {
+    b"hello world".to_vec()
+}
+
+#[tokio::test]
+async fn a_flood_of_these_frames_is_taken_in_order_and_ends_at_the_bytes_waiting() {
+    // Every kind, again and again, much more than the queue holds, to a
+    // consumer that takes nothing at first.
+    let kinds = honest_of_each();
+    let mut frames = Vec::new();
+    for round in 0..40 {
+        for k in &kinds {
+            // Only the piece carries something large.
+            let mut f = k.clone();
+            if f["t"] == "eph_piece" {
+                f["data"] = json!("A".repeat(256 * 1024));
+            }
+            frames.push(with(&f, "x", json!(round)));
+        }
+    }
+    let n = frames.len();
+    let mut options = saying(me(), frames).await;
+    options.timeouts.idle = Duration::from_secs(5);
+    let (mut session, _) = connect(&options).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(
+        session.waiting() <= 16 * 1024 * 1024 + 512 * 1024,
+        "{}",
+        session.waiting()
+    );
+    let mut got = 0;
+    while got < n {
+        match next(&mut session).await {
+            Event::Frame(_) | Event::Unreadable(_) => got += 1,
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!(session.waiting(), 0);
+}

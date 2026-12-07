@@ -1429,6 +1429,73 @@ impl Frame {
         Ok(frame)
     }
 
+    /// Whether a frame that is only passed on, and holds nothing in the
+    /// state, is within the bounds of what a server sends: every id and
+    /// text, and every list of it. The other kinds are held to theirs by
+    /// [`Frame::fits`], one by one. A server lists no more than a thousand
+    /// invites or bans, two thousand files or a thousand blocked, so what
+    /// has more than [`MAX_LISTING`] is not what any sends.
+    pub fn bounded(&self) -> bool {
+        match self {
+            Frame::FileTicket { id, url } => id_fits(id) && url.len() <= MAX_URL,
+            Frame::EphSent { id, .. } | Frame::EphAck { id } | Frame::Poked { id } => id_fits(id),
+            Frame::EphPiece { id, data, .. } => {
+                id_fits(id) && data.len() <= crate::ephemeral::MAX_PIECE.div_ceil(3) * 4
+            }
+            Frame::EphEnd { id, reason } => id_fits(id) && id_fits(reason),
+            Frame::Files { channel, entries } => {
+                id_fits(channel)
+                    && entries.len() <= MAX_LISTING
+                    && entries.iter().all(|e| {
+                        [&e.id, &e.hash, &e.mime, &e.uploader, &e.msg]
+                            .into_iter()
+                            .all(|t| id_fits(t))
+                            && e.thumb.as_deref().is_none_or(id_fits)
+                            && e.folder.len() <= MAX_FILE_NAME
+                            && e.name.len() <= MAX_FILE_NAME
+                    })
+            }
+            Frame::FileChanged { .. } => self.fits(),
+            Frame::DmSettings { blocked, .. } => list_fits(blocked, MAX_LISTING, MAX_ID),
+            Frame::Acl { channel, lists } => {
+                id_fits(channel)
+                    && lists.len() <= MAX_LIST
+                    && lists
+                        .iter()
+                        .all(|(k, v)| id_fits(k) && list_fits(v, MAX_LISTING, MAX_ID))
+            }
+            Frame::Read { channel, .. } | Frame::ChannelDeleted { id: channel } => id_fits(channel),
+            Frame::Notify { scope, level } => {
+                id_fits(scope) && level.as_deref().is_none_or(id_fits)
+            }
+            Frame::Invites { invites } => {
+                invites.len() <= MAX_LISTING
+                    && invites
+                        .iter()
+                        .all(|i| id_fits(&i.code) && id_fits(&i.created_by))
+            }
+            Frame::Bans { bans } => {
+                bans.len() <= MAX_LISTING
+                    && bans.iter().all(|b| {
+                        id_fits(&b.user)
+                            && id_fits(&b.by)
+                            && b.name.as_ref().is_none_or(|n| n.len() <= MAX_NAME)
+                            && b.reason.as_ref().is_none_or(|r| r.len() <= MAX_TOPIC)
+                    })
+            }
+            Frame::MemberInfo { info } => {
+                id_fits(&info.user)
+                    && info.name.len() <= MAX_NAME
+                    && id_fits(&info.status)
+                    && info.invite.as_deref().is_none_or(id_fits)
+                    && info.invited_by.as_deref().is_none_or(id_fits)
+            }
+            Frame::Presence { presence } => id_fits(&presence.user),
+            Frame::ScreenCodecs { accepts } => list_fits(accepts, MAX_LIST, MAX_NAME),
+            _ => true,
+        }
+    }
+
     /// Whether what this frame carries for a client to keep is within the
     /// bounds below: every text, list and message of it.
     pub fn fits(&self) -> bool {
@@ -1498,6 +1565,10 @@ pub const MAX_FILE_NAME: usize = 1024;
 pub const MAX_LIST: usize = 256;
 /// Who may watch one screen: everyone in a voice channel.
 pub const MAX_VIEWERS: usize = 1024;
+/// Entries of a listing a server sends whole: files, invites, bans, blocks.
+pub const MAX_LISTING: usize = 4096;
+/// Bytes of an address a server gives for an upload.
+pub const MAX_URL: usize = 2048;
 /// Groups of a server.
 pub const MAX_GROUPS: usize = 1024;
 /// Bytes of how a server describes the packages of its apps.
