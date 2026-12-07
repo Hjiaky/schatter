@@ -25,8 +25,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use rune::{
-    Anim, Cursor, Cx, El, GrowthSpec, Pixels, Shadow, Spring, SurfaceFit, TextStyle, Tx, col,
-    el, row, text,
+    Anim, Cursor, Cx, El, GrowthSpec, Pixels, Shadow, Spring, SurfaceFit, TextStyle, Tx, col, el,
+    row, text,
 };
 use schatter_core::State;
 use schatter_core::wire::{Action, AuditEntry, CaseState, Frame, Request, Role};
@@ -63,6 +63,10 @@ const UNDER: f32 = 44.0;
 /// it starts full; a tile and the gap after it.
 const LEAD: usize = 4;
 const PITCH: f32 = 158.0;
+/// The tiles given pictures, before and after where the strip stops: what
+/// is in view (the stage is under 600 wide) while it slows. Those that fly
+/// past before are their tier's colour on the ground of the rail.
+const PICTURED: (f64, f64) = (6.0, 3.0);
 
 /// The right-hand column of the collection.
 const SIDE: f32 = 300.0;
@@ -552,7 +556,9 @@ impl Client {
                     }
                     return true;
                 }
-                if self.cases.gift.server == key && self.cases.gift.act.as_deref() == Some(r.as_str()) {
+                if self.cases.gift.server == key
+                    && self.cases.gift.act.as_deref() == Some(r.as_str())
+                {
                     let why = if message.is_empty() { code } else { message };
                     self.cases.gift.refused = Some(cut(why, 200));
                     self.cases.gift.given = None;
@@ -620,7 +626,9 @@ impl Client {
         };
         let key = d.server.clone();
         let mut changed = false;
-        if d.asking.is_some_and(|at| now.duration_since(at) >= PATIENCE) {
+        if d.asking
+            .is_some_and(|at| now.duration_since(at) >= PATIENCE)
+        {
             d.asking = None;
             d.refusal = Some("cases.refused.silent");
             d.before = None;
@@ -841,7 +849,7 @@ impl Client {
         let id = self.act(key, Action::CaseGift { user: to, n }, Acting::Other);
         self.trace(|| format!("gift {name} {n}"));
         let gift = self.gift_for(key);
-        gift.given = id.is_some().then(|| (name, n));
+        gift.given = id.is_some().then_some((name, n));
         gift.refused = None;
         gift.act = id;
     }
@@ -892,7 +900,11 @@ impl Client {
         let member = self
             .server(key)
             .and_then(|s| s.state.as_ref())
-            .and_then(|st| st.members.get(user).or((st.me.id == user).then_some(&st.me)));
+            .and_then(|st| {
+                st.members
+                    .get(user)
+                    .or((st.me.id == user).then_some(&st.me))
+            });
         let has_card = self.server(key).is_some_and(|s| s.has("card"));
         if has_card
             && let Some(hash) = member.and_then(|m| m.card.clone())
@@ -954,10 +966,13 @@ impl Client {
             )
             .on_press_tx(move |c: &mut Client, tx| c.open_collection(k.clone(), tx));
             if waiting > 0 {
-                item = item.child(el().grow(1.0)).child(
-                    parts::count(waiting, th)
-                        .label(tn("cases.waiting", i64::from(waiting), &[])),
-                );
+                item = item
+                    .child(el().grow(1.0))
+                    .child(parts::count(waiting, th).label(tn(
+                        "cases.waiting",
+                        i64::from(waiting),
+                        &[],
+                    )));
             }
             out.push(item);
         }
@@ -1038,33 +1053,40 @@ impl Client {
             };
             let (k1, k2) = (s.key.clone(), s.key.clone());
             out.push(
-                parts::float(true, th).key(format!("case-news-{}", s.key)).child(
-                    row()
-                        .center_y()
-                        .gap(S3)
-                        .py(S3)
-                        .pr(S3)
-                        .pl(S4)
-                        .child(icon("case", 20.0, th.text_2))
-                        .child(
-                            text(words)
-                                .font(weight(TEXT_M, MEDIUM))
-                                .color(th.text)
-                                .wrap()
-                                .grow(1.0)
-                                .min_w(0.0),
-                        )
-                        .child(
-                            parts::btn("case-news-show", t("cases.news.show"), Kind::Plain, th)
-                                .on_press_tx(move |c: &mut Client, tx| {
-                                    c.open_collection(k1.clone(), tx)
-                                }),
-                        )
-                        .child(
-                            parts::btn("case-news-dismiss", t("sidebar.dismiss"), Kind::Quiet, th)
+                parts::float(true, th)
+                    .key(format!("case-news-{}", s.key))
+                    .child(
+                        row()
+                            .center_y()
+                            .gap(S3)
+                            .py(S3)
+                            .pr(S3)
+                            .pl(S4)
+                            .child(icon("case", 20.0, th.text_2))
+                            .child(
+                                text(words)
+                                    .font(weight(TEXT_M, MEDIUM))
+                                    .color(th.text)
+                                    .wrap()
+                                    .grow(1.0)
+                                    .min_w(0.0),
+                            )
+                            .child(
+                                parts::btn("case-news-show", t("cases.news.show"), Kind::Plain, th)
+                                    .on_press_tx(move |c: &mut Client, tx| {
+                                        c.open_collection(k1.clone(), tx)
+                                    }),
+                            )
+                            .child(
+                                parts::btn(
+                                    "case-news-dismiss",
+                                    t("sidebar.dismiss"),
+                                    Kind::Quiet,
+                                    th,
+                                )
                                 .on_press(move |c: &mut Client| c.held_mut(&k2).saw()),
-                        ),
-                ),
+                            ),
+                    ),
             );
         }
         out
@@ -1146,7 +1168,7 @@ impl Client {
                             .collect()
                     })
                     .unwrap_or_default();
-                people.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
+                people.sort_by_key(|p| p.1.to_lowercase());
                 let k = key.to_owned();
                 let options = people
                     .into_iter()
@@ -1154,19 +1176,20 @@ impl Client {
                     .map(|(i, (id, name))| {
                         let k = k.clone();
                         let chosen = picked.as_deref() == Some(id.as_str());
-                        parts::select_option(format!("gift-member-{i}"), name, chosen, th)
-                            .on_press(move |c: &mut Client| {
+                        parts::select_option(format!("gift-member-{i}"), name, chosen, th).on_press(
+                            move |c: &mut Client| {
                                 let gift = c.gift_for(&k);
                                 gift.picked = Some(id.clone());
                                 gift.choosing = false;
-                            })
+                            },
+                        )
                     })
                     .collect();
                 let k = key.to_owned();
-                list = Some(parts::select_list("gift-member", options, th).modal(
-                    true,
-                    move |c: &mut Client| c.gift_for(&k).choosing = false,
-                ));
+                list = Some(
+                    parts::select_list("gift-member", options, th)
+                        .modal(true, move |c: &mut Client| c.gift_for(&k).choosing = false),
+                );
             }
             let k = key.to_owned();
             line = line.child(
@@ -1233,11 +1256,8 @@ impl Client {
         } else if let Some(why) = gift.refused.as_ref().filter(|_| same) {
             parts::error_text(why.clone(), th).key("gift-refused")
         } else if let Some((name, n)) = gift.given.as_ref().filter(|_| same) {
-            parts::hint(
-                tn("cases.gift.given", i64::from(*n), &[("name", name)]),
-                th,
-            )
-            .key("gift-given")
+            parts::hint(tn("cases.gift.given", i64::from(*n), &[("name", name)]), th)
+                .key("gift-given")
         } else {
             parts::hint(t("cases.gift.note"), th)
         };
@@ -1255,7 +1275,11 @@ impl Client {
         };
         let none = Held::default();
         let held = self.held(&key).unwrap_or(&none);
-        let limits = s.state.as_ref().map(|st| st.server.limits.clone()).unwrap_or_default();
+        let limits = s
+            .state
+            .as_ref()
+            .map(|st| st.server.limits)
+            .unwrap_or_default();
         let on = s.has("cases");
         let room = limits.items;
         let blocked = self.blocked(&key);
@@ -1307,7 +1331,12 @@ impl Client {
             .clip_rounded(RADIUS_S)
             .motion(Spring::NONE)
             .child(self.scene_view(d, now));
-        let mut foot = row().key("case-foot").w_full().center_y().gap(S3).flex_wrap();
+        let mut foot = row()
+            .key("case-foot")
+            .w_full()
+            .center_y()
+            .gap(S3)
+            .flex_wrap();
         if on {
             let label = if d.asking.is_some() {
                 t("cases.asking")
@@ -1354,11 +1383,12 @@ impl Client {
         let max = room.to_string();
         let mut stage_part = col().gap(S3).child(stage).child(foot);
         if let Some(r) = d.refusal {
-            stage_part =
-                stage_part.child(parts::error_text(tp(r, &[("max", &max)]), th).key("case-refused"));
-        } else if blocked == Some("cases.refused.full") {
             stage_part = stage_part
-                .child(parts::hint(tp("cases.refused.full", &[("max", &max)]), th).key("case-full"));
+                .child(parts::error_text(tp(r, &[("max", &max)]), th).key("case-refused"));
+        } else if blocked == Some("cases.refused.full") {
+            stage_part = stage_part.child(
+                parts::hint(tp("cases.refused.full", &[("max", &max)]), th).key("case-full"),
+            );
         }
         if on {
             let mut odds = row()
@@ -1389,18 +1419,14 @@ impl Client {
         } else {
             tp("cases.items.title", &[("count", &items.len().to_string())])
         };
-        let mut header = row()
-            .center_y()
-            .flex_wrap()
-            .gap(S3)
-            .child(
-                text(title)
-                    .font(weight(TEXT_M, BOLD))
-                    .color(th.text)
-                    .key("items-count")
-                    .grow(1.0)
-                    .min_w(0.0),
-            );
+        let mut header = row().center_y().flex_wrap().gap(S3).child(
+            text(title)
+                .font(weight(TEXT_M, BOLD))
+                .color(th.text)
+                .key("items-count")
+                .grow(1.0)
+                .min_w(0.0),
+        );
         let mut list = None;
         if items.len() > 1 {
             let tier_label = only.map_or_else(|| t("cases.items.all"), tier_name);
@@ -1443,13 +1469,18 @@ impl Client {
             list = match d.choosing {
                 Some("items-tier") => {
                     let mut options = vec![
-                        parts::select_option("items-tier-all", t("cases.items.all"), only.is_none(), th)
-                            .on_press(|c: &mut Client| {
-                                if let Some(d) = c.collection_mut() {
-                                    d.only = None;
-                                    d.choosing = None;
-                                }
-                            }),
+                        parts::select_option(
+                            "items-tier-all",
+                            t("cases.items.all"),
+                            only.is_none(),
+                            th,
+                        )
+                        .on_press(|c: &mut Client| {
+                            if let Some(d) = c.collection_mut() {
+                                d.only = None;
+                                d.choosing = None;
+                            }
+                        }),
                     ];
                     for tier in tiers_held.iter().copied() {
                         options.push(
@@ -1470,23 +1501,26 @@ impl Client {
                     Some(parts::select_list("items-tier", options, th).modal(true, close))
                 }
                 Some("items-order") => {
-                    let options = [(false, t("cases.items.newest")), (true, t("cases.items.rarest"))]
-                        .into_iter()
-                        .map(|(rare, label)| {
-                            parts::select_option(
-                                format!("items-order-{rare}"),
-                                label,
-                                d.rare == rare,
-                                th,
-                            )
-                            .on_press(move |c: &mut Client| {
-                                if let Some(d) = c.collection_mut() {
-                                    d.rare = rare;
-                                    d.choosing = None;
-                                }
-                            })
+                    let options = [
+                        (false, t("cases.items.newest")),
+                        (true, t("cases.items.rarest")),
+                    ]
+                    .into_iter()
+                    .map(|(rare, label)| {
+                        parts::select_option(
+                            format!("items-order-{rare}"),
+                            label,
+                            d.rare == rare,
+                            th,
+                        )
+                        .on_press(move |c: &mut Client| {
+                            if let Some(d) = c.collection_mut() {
+                                d.rare = rare;
+                                d.choosing = None;
+                            }
                         })
-                        .collect();
+                    })
+                    .collect();
                     Some(parts::select_list("items-order", options, th).modal(true, close))
                 }
                 _ => None,
@@ -1569,6 +1603,21 @@ impl Client {
         let Some(scene) = &d.scene else {
             return crate_of(CLOSED).key("crate");
         };
+        // Pictures are made one after another, and slowly on a slow
+        // machine: only what is shown long enough to be seen, asked for
+        // from the start, and what was in the case.
+        let tiles: Vec<&Look> = scene.lead.iter().chain(scene.plan.tiles.iter()).collect();
+        let end = scene.plan.travel + LEAD as f64;
+        let pictured = |i: usize| {
+            let i = i as f64;
+            i >= end - PICTURED.0 && i <= end + PICTURED.1
+        };
+        for (i, look) in tiles.iter().enumerate() {
+            if pictured(i) {
+                self.skin_pixels(look, STRIP_PX);
+            }
+        }
+        self.skin_pixels(&scene.won, LARGE_PX);
         match scene.phase(now) {
             Phase::Opening(t) => {
                 let u = 1.0 - (1.0 - t / JOLT).powi(2);
@@ -1586,9 +1635,9 @@ impl Client {
                     .scale_motion(Anim::INSTANT)
             }
             Phase::Rolling(at) => {
-                let tiles: Vec<&Look> = scene.lead.iter().chain(scene.plan.tiles.iter()).collect();
                 let width = tiles.len() as f32 * PITCH - S2;
-                let shift = width / 2.0 - (at as f32 + LEAD as f32) * PITCH;
+                let here = at + LEAD as f64;
+                let shift = width / 2.0 - here as f32 * PITCH;
                 let strip = row()
                     .key("case-strip")
                     .gap(S2)
@@ -1601,7 +1650,11 @@ impl Client {
                             .h(56.0)
                             .radius(RADIUS_XS)
                             .clip_rounded(RADIUS_XS)
-                            .child(self.band(look, STRIP_PX, (150.0, 52.0), true))
+                            .child(if pictured(i) {
+                                self.band(look, STRIP_PX, (150.0, 52.0), true)
+                            } else {
+                                el().w(150.0).h(52.0).fill(th.surface_rail)
+                            })
                             .child(el().w(150.0).h(S1).fill(colour(look.tier)))
                     }));
                 el().key("case-view")
@@ -1670,7 +1723,11 @@ impl Client {
                             continue;
                         }
                         let eased = 1.0 - (1.0 - u) * (1.0 - u);
-                        let alpha = if u < 0.2 { u / 0.2 } else { 1.0 - (u - 0.2) / 0.8 };
+                        let alpha = if u < 0.2 {
+                            u / 0.2
+                        } else {
+                            1.0 - (u - 0.2) / 0.8
+                        };
                         prize = prize.child(
                             text(s.sign.to_string())
                                 .font(TEXT_M.mono())
@@ -1710,10 +1767,7 @@ impl Client {
                                         ("heat", &heat_of(won)),
                                     ],
                                 ),
-                                tp(
-                                    "cases.odds.of",
-                                    &[("n", &ODDS[rank as usize].to_string())]
-                                ),
+                                tp("cases.odds.of", &[("n", &ODDS[rank as usize].to_string())]),
                             ),
                             th,
                         )
@@ -1784,17 +1838,18 @@ impl Client {
                 .min_w(0.0)
                 .radius(RADIUS_S)
                 .clip_rounded(RADIUS_S)
-                .fill(if picked { th.fill_hover } else { th.surface_side })
+                .fill(if picked {
+                    th.fill_hover
+                } else {
+                    th.surface_side
+                })
                 .hover_fill(if picked { th.fill_hover } else { th.fill })
                 .cursor(Cursor::Pointer)
                 .child(
-                    el().w_full()
-                        .h(TILE_BAND)
-                        .fill(th.surface_rail)
-                        .children(
-                            self.skin_pixels(&item.look, TILE_PX)
-                                .map(|p| el().w_full().h(TILE_BAND).pixels_fit(&p, SurfaceFit::Fill)),
-                        ),
+                    el().w_full().h(TILE_BAND).fill(th.surface_rail).children(
+                        self.skin_pixels(&item.look, TILE_PX)
+                            .map(|p| el().w_full().h(TILE_BAND).pixels_fit(&p, SurfaceFit::Fill)),
+                    ),
                 )
                 .child(el().w_full().h(S1).fill(colour(item.look.tier)))
                 .child(
@@ -1887,16 +1942,26 @@ impl Client {
                         .gap(S2)
                         .flex_wrap()
                         .child(
-                            parts::btn("item-discard-confirm", t("cases.discard.do"), Kind::Danger, th)
-                                .on_press(move |c: &mut Client| c.discard(&k1, id1.clone())),
+                            parts::btn(
+                                "item-discard-confirm",
+                                t("cases.discard.do"),
+                                Kind::Danger,
+                                th,
+                            )
+                            .on_press(move |c: &mut Client| c.discard(&k1, id1.clone())),
                         )
                         .child(
-                            parts::btn("item-discard-keep", t("cases.discard.keep"), Kind::Quiet, th)
-                                .on_press(|c: &mut Client| {
-                                    if let Some(d) = c.collection_mut() {
-                                        d.discarding = false;
-                                    }
-                                }),
+                            parts::btn(
+                                "item-discard-keep",
+                                t("cases.discard.keep"),
+                                Kind::Quiet,
+                                th,
+                            )
+                            .on_press(|c: &mut Client| {
+                                if let Some(d) = c.collection_mut() {
+                                    d.discarding = false;
+                                }
+                            }),
                         ),
                 );
         } else {
@@ -1907,17 +1972,15 @@ impl Client {
                 parts::btn("item-wear", t("cases.wear"), Kind::Primary, th)
                     .on_press(move |c: &mut Client| c.wear(&k2, Some(id2.clone())))
             };
-            panel = panel.child(
-                row().gap(S2).flex_wrap().child(wear).child(
-                    parts::btn("item-discard", t("cases.discard"), Kind::Quiet, th).on_press(
-                        |c: &mut Client| {
-                            if let Some(d) = c.collection_mut() {
-                                d.discarding = true;
-                            }
-                        },
-                    ),
+            panel = panel.child(row().gap(S2).flex_wrap().child(wear).child(
+                parts::btn("item-discard", t("cases.discard"), Kind::Quiet, th).on_press(
+                    |c: &mut Client| {
+                        if let Some(d) = c.collection_mut() {
+                            d.discarding = true;
+                        }
+                    },
                 ),
-            );
+            ));
         }
         panel
     }
@@ -1938,51 +2001,52 @@ impl Client {
             me.chars().take(4).collect::<String>(),
             me.chars().skip(4).take(4).collect::<String>()
         );
-        let card = parts::float(true, th)
-            .key("collection-card")
-            .w(SIDE)
-            .clip_rounded(RADIUS)
-            .child(self.card_picture(key, &me, (SIDE, 96.0)))
-            .child(
-                row()
-                    .px(S4)
-                    .gap(S3)
-                    .mt(-32.0)
-                    .items_start()
-                    .child(
-                        el().radius(36.0).padding(4.0).fill(th.surface).child(parts::avatar(
-                            parts::Face {
-                                user: &me,
-                                name: &name,
-                                picture: self.face(key, &me),
-                                size: 64.0,
-                                online: true,
-                                speaking: false,
-                            },
-                            th,
-                        )),
-                    )
-                    .child(
-                        col()
-                            .mt(36.0)
-                            .min_w(0.0)
-                            .grow(1.0)
-                            .child(
-                                text(name.clone())
-                                    .font(weight(TEXT_L, BOLD))
-                                    .color(th.text)
-                                    .truncate(),
-                            )
-                            .child(text(short).font(TEXT_S.mono()).color(th.text_3)),
-                    ),
-            )
-            .child(
-                row()
-                    .px(S4)
-                    .pt(S2)
-                    .pb(S4)
-                    .child(parts::words(t("people.status.online"), th.text_2)),
-            );
+        let card =
+            parts::float(true, th)
+                .key("collection-card")
+                .w(SIDE)
+                .clip_rounded(RADIUS)
+                .child(self.card_picture(key, &me, (SIDE, 96.0)))
+                .child(
+                    row()
+                        .px(S4)
+                        .gap(S3)
+                        .mt(-32.0)
+                        .items_start()
+                        .child(el().radius(36.0).padding(4.0).fill(th.surface).child(
+                            parts::avatar(
+                                parts::Face {
+                                    user: &me,
+                                    name: &name,
+                                    picture: self.face(key, &me),
+                                    size: 64.0,
+                                    online: true,
+                                    speaking: false,
+                                },
+                                th,
+                            ),
+                        ))
+                        .child(
+                            col()
+                                .mt(36.0)
+                                .min_w(0.0)
+                                .grow(1.0)
+                                .child(
+                                    text(name.clone())
+                                        .font(weight(TEXT_L, BOLD))
+                                        .color(th.text)
+                                        .truncate(),
+                                )
+                                .child(text(short).font(TEXT_S.mono()).color(th.text_3)),
+                        ),
+                )
+                .child(
+                    row()
+                        .px(S4)
+                        .pt(S2)
+                        .pb(S4)
+                        .child(parts::words(t("people.status.online"), th.text_2)),
+                );
         let hint = match (has_picture, wearing) {
             (true, true) => t("cases.card.covered"),
             (true, false) => t("cases.card.picture"),
@@ -1991,7 +2055,11 @@ impl Client {
         };
         let mut part = col()
             .gap(S3)
-            .child(text(t("cases.card.title")).font(weight(TEXT_M, BOLD)).color(th.text))
+            .child(
+                text(t("cases.card.title"))
+                    .font(weight(TEXT_M, BOLD))
+                    .color(th.text),
+            )
             .child(card)
             .child(parts::hint(hint, th));
         if wearing && !picking {
@@ -2015,10 +2083,11 @@ impl Client {
         on: bool,
     ) -> El {
         let th = &self.th;
-        let mut part = col()
-            .key("cases-how")
-            .gap(S3)
-            .child(text(t("cases.how.title")).font(weight(TEXT_M, BOLD)).color(th.text));
+        let mut part = col().key("cases-how").gap(S3).child(
+            text(t("cases.how.title"))
+                .font(weight(TEXT_M, BOLD))
+                .color(th.text),
+        );
         let line = |words: String| parts::small(words, th.text_2).wrap();
         if !on {
             return part.child(line(t("cases.off")).key("cases-off"));
@@ -2047,9 +2116,7 @@ impl Client {
             );
         }
         part = part.child(line(how));
-        let earning = self
-            .server(key)
-            .is_some_and(|s| s.role() >= Role::Regular);
+        let earning = self.server(key).is_some_and(|s| s.role() >= Role::Regular);
         part = part.child(line(if earning {
             t("cases.group.in")
         } else {
@@ -2139,7 +2206,10 @@ mod tests {
     #[test]
     fn every_finish_and_tier_has_words() {
         for tier in 0..=skin::MAX_TIER {
-            assert_ne!(tier_name(tier), format!("cases.tier.{}", TIERS[tier as usize]));
+            assert_ne!(
+                tier_name(tier),
+                format!("cases.tier.{}", TIERS[tier as usize])
+            );
         }
         for seed in 0..64u32 {
             for tier in 0..=skin::MAX_TIER {

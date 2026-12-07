@@ -17,8 +17,11 @@
 //! ([`Painter`]), a few at a time, and the window keeps
 //! [`MAX_KEPT`] of them.
 
+// The web client writes 3.1416 and 6.283 where it means π and τ, and the
+// pictures have to come out as its do.
+#![allow(clippy::approx_constant)]
+
 use std::collections::{HashMap, VecDeque};
-use std::f64::consts::PI;
 use std::fmt::Write as _;
 use std::sync::mpsc;
 
@@ -454,7 +457,8 @@ fn body(skin: &Skin, id: &str) -> String {
         }
         "meteors" => {
             let lean = 0.3 + next.next() * 0.35;
-            let mut out = sky.clone() + &lights(&mut next, 46)
+            let mut out = sky.clone()
+                + &lights(&mut next, 46)
                 + "<linearGradient id=\"t\"><stop offset=\"0\" stop-color=\"#fff\" stop-opacity=\"0\"/><stop offset=\"0.8\" stop-color=\"#f0c24a\" stop-opacity=\"0.8\"/><stop offset=\"1\" stop-color=\"#fff\"/></linearGradient>";
             let count = 5 + (heat * 9.0).round() as usize;
             let turn = lean.atan() * 57.3 + 180.0 - 2.0 * lean.atan() * 57.3;
@@ -861,7 +865,8 @@ pub fn paint(look: &Look, w: u32, h: u32) -> Option<Vec<u8>> {
     let tree = usvg::Tree::from_str(&svg, &usvg::Options::default()).ok()?;
     let mut pixmap = tiny_skia::Pixmap::new(w, h)?;
     let (scale, tx, ty) = cover(w, h);
-    let at = tiny_skia::Transform::from_row(scale as f32, 0.0, 0.0, scale as f32, tx as f32, ty as f32);
+    let at =
+        tiny_skia::Transform::from_row(scale as f32, 0.0, 0.0, scale as f32, tx as f32, ty as f32);
     resvg::render(&tree, at, &mut pixmap.as_mut());
     let mut rgba = pixmap.take();
     // tiny-skia keeps its colours premultiplied; Rune takes them straight.
@@ -942,7 +947,8 @@ impl Painter {
                 .spawn(move || {
                     while let Ok((wanted, pixels)) = rx.recv() {
                         if let Some(rgba) = paint(&wanted.look, wanted.w, wanted.h) {
-                            let (w, h) = (wanted.w.clamp(1, MAX_SIDE.0), wanted.h.clamp(1, MAX_SIDE.1));
+                            let (w, h) =
+                                (wanted.w.clamp(1, MAX_SIDE.0), wanted.h.clamp(1, MAX_SIDE.1));
                             pixels.set(w, h, rgba);
                         }
                     }
@@ -959,6 +965,7 @@ impl Painter {
     }
 
     /// How many pictures are kept.
+    #[cfg(test)]
     pub fn kept(&self) -> usize {
         self.known.len()
     }
@@ -972,13 +979,62 @@ mod tests {
     /// `client/src/lib/skin.ts`): the same to the last bit.
     #[test]
     fn a_seed_gives_what_it_gives_in_the_web_client() {
+        #[allow(clippy::type_complexity)]
         let cases: [(&str, usize, f64, &str, u32, u32, [f64; 3]); 6] = [
-            ("abc", 0, 0.5, "smoke", 659, 0, [0.16705, 0.09295, 0.13769900166192092]),
-            ("ffffffff", 1, 0.25, "scales", 984, 79, [0.190125, 0.13105043769266922, 0.069875]),
-            ("1a2b", 2, 1.0, "tempered", 887, 11, [0.06927826482523233, 0.05525000000000001, 0.20475]),
-            ("0", 3, 0.0, "crystal", 878, 5, [0.18525, 0.07475000000000001, 0.1505566263042856]),
-            ("deadbeef", 4, 0.731, "sunrise", 997, 255, [0.06049550000000001, 0.18051142119820648, 0.1995045]),
-            ("Kx9-_identityKEY", 0, 0.5, "blocks", 914, 162, [0.16705, 0.09295, 0.1038921596937813]),
+            (
+                "abc",
+                0,
+                0.5,
+                "smoke",
+                659,
+                0,
+                [0.16705, 0.09295, 0.13769900166192092],
+            ),
+            (
+                "ffffffff",
+                1,
+                0.25,
+                "scales",
+                984,
+                79,
+                [0.190125, 0.13105043769266922, 0.069875],
+            ),
+            (
+                "1a2b",
+                2,
+                1.0,
+                "tempered",
+                887,
+                11,
+                [0.06927826482523233, 0.05525000000000001, 0.20475],
+            ),
+            (
+                "0",
+                3,
+                0.0,
+                "crystal",
+                878,
+                5,
+                [0.18525, 0.07475000000000001, 0.1505566263042856],
+            ),
+            (
+                "deadbeef",
+                4,
+                0.731,
+                "sunrise",
+                997,
+                255,
+                [0.06049550000000001, 0.18051142119820648, 0.1995045],
+            ),
+            (
+                "Kx9-_identityKEY",
+                0,
+                0.5,
+                "blocks",
+                914,
+                162,
+                [0.16705, 0.09295, 0.1038921596937813],
+            ),
         ];
         for (seed, tier, heat, finish, pattern, angle, first) in cases {
             let skin = skin_of(seed, tier, heat);
@@ -988,16 +1044,33 @@ mod tests {
             assert_eq!(skin.colours[0], first, "{seed}");
         }
         let last = skin_of("deadbeef", 4, 0.731).colours[3];
-        assert_eq!(last, [0.915412445056, 0.4118963549440002, 0.41555239810717326]);
-        let gold: Vec<&str> = (0..12).map(|i| skin_of(&format!("{i:x}"), 4, 0.5).finish).collect();
+        assert_eq!(
+            last,
+            [0.915412445056, 0.4118963549440002, 0.41555239810717326]
+        );
+        let gold: Vec<&str> = (0..12)
+            .map(|i| skin_of(&format!("{i:x}"), 4, 0.5).finish)
+            .collect();
         assert_eq!(
             gold,
             [
-                "liquid metal", "sunrise", "sunrise", "meteors", "eclipse", "meteors", "sunrise",
-                "liquid metal", "sunrise", "meteors", "liquid metal", "liquid metal"
+                "liquid metal",
+                "sunrise",
+                "sunrise",
+                "meteors",
+                "eclipse",
+                "meteors",
+                "sunrise",
+                "liquid metal",
+                "sunrise",
+                "meteors",
+                "liquid metal",
+                "liquid metal"
             ]
         );
-        let blue: Vec<&str> = (0..12).map(|i| skin_of(&format!("{i:x}"), 2, 0.5).finish).collect();
+        let blue: Vec<&str> = (0..12)
+            .map(|i| skin_of(&format!("{i:x}"), 2, 0.5).finish)
+            .collect();
         assert_eq!(
             blue,
             [
@@ -1006,7 +1079,10 @@ mod tests {
             ]
         );
         let stars = stars("deadbeef", 3);
-        assert_eq!(stars, [(51.0, 21.0, '+'), (90.0, 20.0, '*'), (71.0, 69.0, '*')]);
+        assert_eq!(
+            stars,
+            [(51.0, 21.0, '+'), (90.0, 20.0, '*'), (71.0, 69.0, '*')]
+        );
     }
 
     #[test]
@@ -1049,7 +1125,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(seen.len(), 15);
+        assert_eq!(seen.len(), 16);
     }
 
     #[test]

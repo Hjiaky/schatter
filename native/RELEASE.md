@@ -161,8 +161,10 @@ Nothing the web client does is missing. Where they differ:
 - Cases: the pictures stand still. No gloss follows the pointer, foil
   does not drift and the stars of gold items do not twinkle; the mark of
   the strip does not jump at each tile, and the crate does not squash
-  unevenly. The number of cases to give is set with − and +. One's own
-  card picture is not chosen here (the web client's profile does it).
+  unevenly. The tiles that fly past before the strip slows show only
+  their tier's colour. The number of cases to give is set with − and +.
+  One's own card picture is not chosen here (the web client's profile
+  does it).
 - Neither updates itself. As the desktop app does, it says when a server
   it is on hands out a newer release of it (servers list the native
   client's packages beside the desktop app's), and the link opens in the

@@ -606,7 +606,8 @@ async fn the_collection() {
         })
         .await
         .unwrap();
-    app.expect("the news", |l| l == "TRACE case news 3 gift").await;
+    app.expect("the news", |l| l == "TRACE case news 3 gift")
+        .await;
     tokio::time::sleep(Duration::from_millis(500)).await;
     screenshot("cases-1-news");
 
@@ -614,7 +615,7 @@ async fn the_collection() {
     click(NEWS_SHOW.0, NEWS_SHOW.1);
     app.expect("the collection", |l| l == "TRACE dialog collection")
         .await;
-    tokio::time::sleep(Duration::from_millis(800)).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
     screenshot("cases-2-collection");
 
     // Opened: the server's answer starts the strip, which stops on it.
@@ -633,7 +634,8 @@ async fn the_collection() {
 
     // Put on the card, as everyone on the server sees it.
     click(WEAR.0, WEAR.1);
-    app.expect("worn", |l| l.starts_with("TRACE case wear ")).await;
+    app.expect("worn", |l| l.starts_with("TRACE case wear "))
+        .await;
     app.expect("on the card", |l| {
         l.starts_with("TRACE cases n=2 ") && l.contains(" items=1 ") && !l.ends_with("worn=-")
     })
@@ -648,9 +650,9 @@ async fn the_collection() {
 }
 
 /// Where the collection's buttons are, in the window as it opens.
-const NEWS_SHOW: (u32, u32) = (0, 0);
-const OPEN_CASE: (u32, u32) = (0, 0);
-const WEAR: (u32, u32) = (0, 0);
+const NEWS_SHOW: (u32, u32) = (826, 128);
+const OPEN_CASE: (u32, u32) = (404, 545);
+const WEAR: (u32, u32) = (604, 458);
 
 /// Half a second of a tone, as a WAV: a sound for the soundboard.
 fn wav() -> Vec<u8> {

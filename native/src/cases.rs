@@ -69,7 +69,8 @@ impl Held {
     pub fn ready(&mut self, cases: Option<&CaseState>) {
         let read = cases.and_then(|c| {
             let (n, today, ms) = counts(c.n, c.today, c.ms)?;
-            c.sound().then(|| (n, today, ms, c.worn.clone(), c.items.clone()))
+            c.sound()
+                .then(|| (n, today, ms, c.worn.clone(), c.items.clone()))
         });
         let (n, today, ms, worn, items) = read.unwrap_or_default();
         self.n = n;
@@ -104,7 +105,8 @@ impl Held {
             }
         }
         if let Some(add) = add {
-            if !add.sound() || items.len() >= MAX_ITEMS || self.items.iter().any(|i| i.id == add.id) {
+            if !add.sound() || items.len() >= MAX_ITEMS || self.items.iter().any(|i| i.id == add.id)
+            {
                 return false;
             }
             items.push(add.clone());
@@ -233,7 +235,10 @@ mod tests {
             items: vec![item("a", 0), item("b", 4)],
         };
         held.ready(Some(&state));
-        assert_eq!((held.n, held.items.len(), held.worn.as_deref()), (2, 2, Some("a")));
+        assert_eq!(
+            (held.n, held.items.len(), held.worn.as_deref()),
+            (2, 2, Some("a"))
+        );
         // Wearing what is not there: nothing of it.
         let bad = CaseState {
             worn: Some("zz".into()),
@@ -274,7 +279,13 @@ mod tests {
         assert!(!held.change(&counts_of(MAX_CASES + 1, None), None, None, None, None));
         assert_eq!(held, before);
         // What can be is taken: one out, one in, worn.
-        assert!(held.change(&counts_of(0, Some("b")), Some(&item("b", 2)), Some("a"), None, None));
+        assert!(held.change(
+            &counts_of(0, Some("b")),
+            Some(&item("b", 2)),
+            Some("a"),
+            None,
+            None
+        ));
         assert_eq!(held.items, vec![item("b", 2)]);
         assert_eq!(held.worn.as_deref(), Some("b"));
     }
@@ -283,7 +294,13 @@ mod tests {
     fn no_more_items_than_kept() {
         let mut held = Held::default();
         for i in 0..MAX_ITEMS + 10 {
-            held.change(&counts_of(0, None), Some(&item(&format!("i{i}"), 0)), None, None, None);
+            held.change(
+                &counts_of(0, None),
+                Some(&item(&format!("i{i}"), 0)),
+                None,
+                None,
+                None,
+            );
         }
         assert_eq!(held.items.len(), MAX_ITEMS);
     }

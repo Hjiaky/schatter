@@ -1917,8 +1917,8 @@ impl Client {
                     list = list.child(parts::hint(t("dialogs.audit.empty"), th));
                 }
                 for (i, e) in d.audit.iter().enumerate() {
-                    let what = super::cases::audit(e, state)
-                        .unwrap_or_else(|| describe(e, &name_of));
+                    let what =
+                        super::cases::audit(e, state).unwrap_or_else(|| describe(e, &name_of));
                     let (mark, warn) = audit_mark(e.verified);
                     let (mark, colour) = (t(mark), if warn { th.danger } else { th.text_3 });
                     list = list.child(

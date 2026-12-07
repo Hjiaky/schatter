@@ -130,6 +130,15 @@ opt-level = 3
 [profile.dev.package.wasmparser]
 opt-level = 3
 
+# The pictures out of cases: unoptimised, a large one with a filter takes
+# seconds, and an opening shows empty tiles.
+[profile.dev.package.resvg]
+opt-level = 3
+[profile.dev.package.tiny-skia]
+opt-level = 3
+[profile.dev.package.tiny-skia-path]
+opt-level = 3
+
 [dev-dependencies]
 schatter-server = { path = "../server" }
 clap = { version = "4", features = ["derive", "env"] }

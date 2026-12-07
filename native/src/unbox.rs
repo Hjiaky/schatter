@@ -13,7 +13,7 @@
 //! convolution (a few combs and all-passes), so it rings a little
 //! differently. It is played on this machine only and never sent.
 
-use crate::skin::{Dice, Look, ODDS};
+use crate::skin::{Look, ODDS};
 
 /// Seconds, from the press of the button.
 pub const JOLT: f64 = 0.55;
@@ -126,9 +126,29 @@ const C5: f64 = 523.25;
 const STRIKES: [&[(f64, f64, f64)]; 5] = [
     &[(0.0, C3, 0.16), (0.0, C4, 0.26)],
     &[(0.0, C3, 0.15), (0.0, C4, 0.24), (0.12, G4, 0.22)],
-    &[(0.02, C3, 0.2), (0.065, G3, 0.19), (0.11, C4, 0.2), (0.155, E4, 0.2), (0.2, G4, 0.2)],
-    &[(0.02, C4, 0.18), (0.1, E4, 0.17), (0.18, G4, 0.17), (0.76, G3, 0.09), (0.86, C4, 0.1), (0.96, E4, 0.1)],
-    &[(0.02, C3, 0.18), (0.08, G3, 0.18), (0.14, C4, 0.22), (0.2, E4, 0.22), (0.26, G4, 0.2), (0.32, C5, 0.15)],
+    &[
+        (0.02, C3, 0.2),
+        (0.065, G3, 0.19),
+        (0.11, C4, 0.2),
+        (0.155, E4, 0.2),
+        (0.2, G4, 0.2),
+    ],
+    &[
+        (0.02, C4, 0.18),
+        (0.1, E4, 0.17),
+        (0.18, G4, 0.17),
+        (0.76, G3, 0.09),
+        (0.86, C4, 0.1),
+        (0.96, E4, 0.1),
+    ],
+    &[
+        (0.02, C3, 0.18),
+        (0.08, G3, 0.18),
+        (0.14, C4, 0.22),
+        (0.2, E4, 0.22),
+        (0.26, G4, 0.2),
+        (0.32, C5, 0.15),
+    ],
 ];
 const STARS: [f64; 7] = [G3, C4, E4, G4, C4, E4, G4];
 const RING: [f64; 5] = [1.9, 2.3, 2.7, 2.8, 2.8];
@@ -241,7 +261,7 @@ impl Mix {
         Mix {
             dry: vec![0.0; (seconds * RATE) as usize],
             rooms: Vec::new(),
-            hiss: Noise::new(0x2f6e_2b1),
+            hiss: Noise::new(0x02f6_e2b1),
         }
     }
 
@@ -269,7 +289,17 @@ impl Mix {
     /// A tone that rises in `attack` and falls to nothing in `decay`, its
     /// pitch falling from `from` to `hz` within `fall` if it was struck.
     #[allow(clippy::too_many_arguments)]
-    fn tone(&mut self, at: f64, hz: f64, peak: f64, decay: f64, to: &[To], wave: Wave, from: Option<(f64, f64)>, attack: f64) {
+    fn tone(
+        &mut self,
+        at: f64,
+        hz: f64,
+        peak: f64,
+        decay: f64,
+        to: &[To],
+        wave: Wave,
+        from: Option<(f64, f64)>,
+        attack: f64,
+    ) {
         let start = (at.max(0.0) * RATE) as usize;
         let end = (((at + decay + 0.05) * RATE) as usize).min(self.dry.len());
         let mut phase = 0.0f64;
@@ -325,10 +355,16 @@ impl Mix {
             let t = i as f64 / RATE - at;
             let (hz, g) = if t < rise {
                 let u = t / rise;
-                (hz[0] * (hz[1] / hz[0]).powf(u), 0.0001 * (peak / 0.0001).powf(u))
+                (
+                    hz[0] * (hz[1] / hz[0]).powf(u),
+                    0.0001 * (peak / 0.0001).powf(u),
+                )
             } else {
                 let u = ((t - rise) / fade).min(1.0);
-                (hz[1] * (hz[2] / hz[1]).powf(u), peak * (0.0001 / peak).powf(u))
+                (
+                    hz[1] * (hz[2] / hz[1]).powf(u),
+                    peak * (0.0001 / peak).powf(u),
+                )
             };
             if i % 64 == 0 {
                 band.tune(Pass::Band, hz, q);
@@ -346,7 +382,11 @@ impl Mix {
                 *d += r;
             }
         }
-        let volume = if volume.is_finite() { volume.clamp(0.0, 1.0) } else { 0.0 };
+        let volume = if volume.is_finite() {
+            volume.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         self.dry
             .iter()
             .map(|&x| {
@@ -401,24 +441,69 @@ pub fn roll_sound(p: &Plan, volume: f64) -> Vec<f32> {
     let mut mix = Mix::new(length);
     let won = &p.tiles[WON.min(p.tiles.len() - 1)];
     let rank = won.tier.min(4) as usize;
-    let out = To { dry: 1.0, room: None };
+    let out = To {
+        dry: 1.0,
+        room: None,
+    };
     let box_room = mix.room(0.55);
-    let near = |share: f64| To { dry: 0.0, room: Some((box_room, share)) };
+    let near = |share: f64| To {
+        dry: 0.0,
+        room: Some((box_room, share)),
+    };
 
     for (after, hz, peak) in [(0.02, C5, 0.26), (0.16, G4, 0.3)] {
         mix.burst(after, 1800.0, 1.5, 0.1, 0.012, Pass::Band, &[out]);
-        mix.tone(after, hz, peak, 0.045, &[out, near(0.3)], Wave::Triangle, None, 0.004);
-        mix.tone(after, hz * 2.7, peak * 0.2, 0.02, &[out], Wave::Sine, None, 0.004);
+        mix.tone(
+            after,
+            hz,
+            peak,
+            0.045,
+            &[out, near(0.3)],
+            Wave::Triangle,
+            None,
+            0.004,
+        );
+        mix.tone(
+            after,
+            hz * 2.7,
+            peak * 0.2,
+            0.02,
+            &[out],
+            Wave::Sine,
+            None,
+            0.004,
+        );
     }
     let lid = JOLT - 0.12;
-    mix.tone(lid, 58.0, 0.5, 0.24, &[out], Wave::Sine, Some((150.0, 0.07)), 0.004);
-    mix.tone(lid, G3, 0.2, 0.1, &[out, near(0.3)], Wave::Sine, None, 0.004);
+    mix.tone(
+        lid,
+        58.0,
+        0.5,
+        0.24,
+        &[out],
+        Wave::Sine,
+        Some((150.0, 0.07)),
+        0.004,
+    );
+    mix.tone(
+        lid,
+        G3,
+        0.2,
+        0.1,
+        &[out, near(0.3)],
+        Wave::Sine,
+        None,
+        0.004,
+    );
     mix.tone(lid, 318.0, 0.08, 0.06, &[out], Wave::Sine, None, 0.004);
     mix.burst(lid, 650.0, 0.8, 0.34, 0.1, Pass::Low, &[out, near(0.3)]);
 
     // The strip running past: air, loud and bright while it is fast.
     let start = JOLT;
-    let strip = To { dry: STRIP, room: None };
+    let strip = To {
+        dry: STRIP,
+        room: None,
+    };
     {
         let from = (start * RATE) as usize;
         let to = (((start + ROLL) * RATE) as usize).min(mix.dry.len());
@@ -444,19 +529,69 @@ pub fn roll_sound(p: &Plan, volume: f64) -> Vec<f32> {
         let tune = 1.0 + vary.next() * 0.02;
         let hit = 1.0 + vary.next() * 0.1;
         let thick = (0.5 + (gap - 0.035) * 10.0).min(1.0);
-        mix.burst(at, (3400.0 - 900.0 * slow) * tune, 5.0, 0.34 * hit * thick, 0.018, Pass::Band, &[strip]);
+        mix.burst(
+            at,
+            (3400.0 - 900.0 * slow) * tune,
+            5.0,
+            0.34 * hit * thick,
+            0.018,
+            Pass::Band,
+            &[strip],
+        );
         let peak = (0.16 + 0.05 * (slow * 1.4).min(1.0)) * hit;
         let decay = 0.03 + 0.05 * slow;
         if heavy > 0.0 {
-            mix.tone(at, (1250.0 - 380.0 * slow) * tune, peak, decay, &[strip, near(0.3 * heavy)], Wave::Triangle, None, 0.004);
-            mix.tone(at, 120.0, 0.25 * heavy, 0.07 + 0.03 * heavy, &[strip], Wave::Sine, Some((190.0, 0.07 + 0.03 * heavy)), 0.004);
+            mix.tone(
+                at,
+                (1250.0 - 380.0 * slow) * tune,
+                peak,
+                decay,
+                &[strip, near(0.3 * heavy)],
+                Wave::Triangle,
+                None,
+                0.004,
+            );
+            mix.tone(
+                at,
+                120.0,
+                0.25 * heavy,
+                0.07 + 0.03 * heavy,
+                &[strip],
+                Wave::Sine,
+                Some((190.0, 0.07 + 0.03 * heavy)),
+                0.004,
+            );
         } else {
-            mix.tone(at, (1250.0 - 380.0 * slow) * tune, peak, decay, &[strip], Wave::Triangle, None, 0.004);
+            mix.tone(
+                at,
+                (1250.0 - 380.0 * slow) * tune,
+                peak,
+                decay,
+                &[strip],
+                Wave::Triangle,
+                None,
+                0.004,
+            );
         }
         let passing = tier.min(4) as usize;
         if passing >= 2 {
-            let ring = [To { dry: 0.3, room: None }, near(0.5)];
-            mix.tone(at, [E4, G4, C4][passing - 2], 0.05 + 0.02 * passing as f64, 0.3, &ring, Wave::Sine, None, 0.006);
+            let ring = [
+                To {
+                    dry: 0.3,
+                    room: None,
+                },
+                near(0.5),
+            ];
+            mix.tone(
+                at,
+                [E4, G4, C4][passing - 2],
+                0.05 + 0.02 * passing as f64,
+                0.3,
+                &ring,
+                Wave::Sine,
+                None,
+                0.006,
+            );
             if passing == 4 {
                 mix.tone(at, G4, 0.09, 0.3, &ring, Wave::Sine, None, 0.006);
             }
@@ -489,7 +624,15 @@ pub fn roll_sound(p: &Plan, volume: f64) -> Vec<f32> {
             dry: PRIZE[rank],
             room: Some((hall, 0.3 * PRIZE[rank])),
         };
-        mix.swell(reveal - 0.34, 0.34, 0.06 + 0.03 * rank as f64, 0.03, [220.0, 520.0, 520.0], 0.9, &[stage]);
+        mix.swell(
+            reveal - 0.34,
+            0.34,
+            0.06 + 0.03 * rank as f64,
+            0.03,
+            [220.0, 520.0, 520.0],
+            0.9,
+            &[stage],
+        );
     }
     mix.done(volume)
 }
@@ -501,7 +644,10 @@ pub fn reveal_sound(won: &Look, volume: f64) -> Vec<f32> {
     let mut mix = Mix::new(STINGER[rank]);
     let hall = mix.room(HALL[rank]);
     let prize = PRIZE[rank];
-    let stage = To { dry: prize, room: None };
+    let stage = To {
+        dry: prize,
+        room: None,
+    };
     let staged = |dry: f64, wet: f64| To {
         dry: dry * prize,
         room: Some((hall, wet * prize)),
@@ -509,32 +655,138 @@ pub fn reveal_sound(won: &Look, volume: f64) -> Vec<f32> {
     let mut dice = Noise::new(hash(&won.seed));
     let knock = 1.0 + 0.2 * rank as f64;
     let r = rank as f64;
-    mix.burst(0.0, 1400.0, 2.5, 0.5 * knock, 0.014, Pass::Band, &[staged(1.0, 0.2)]);
-    mix.tone(0.0, C5, 0.26 * knock, 0.06, &[staged(1.0, 0.2)], Wave::Sine, None, 0.002);
-    mix.tone(0.0, 2.0 * C5, 0.17 * knock, 0.025, &[stage], Wave::Sine, None, 0.002);
+    mix.burst(
+        0.0,
+        1400.0,
+        2.5,
+        0.5 * knock,
+        0.014,
+        Pass::Band,
+        &[staged(1.0, 0.2)],
+    );
+    mix.tone(
+        0.0,
+        C5,
+        0.26 * knock,
+        0.06,
+        &[staged(1.0, 0.2)],
+        Wave::Sine,
+        None,
+        0.002,
+    );
+    mix.tone(
+        0.0,
+        2.0 * C5,
+        0.17 * knock,
+        0.025,
+        &[stage],
+        Wave::Sine,
+        None,
+        0.002,
+    );
     let (deep, boom, long, above) = DRUM[rank];
-    mix.tone(0.0, deep, boom, long, &[stage], Wave::Sine, Some((deep * above, 0.05)), 0.008);
-    mix.tone(0.0, deep * 2.0, boom * 0.45, long * 0.6, &[stage], Wave::Sine, Some((deep * 2.0 * above.sqrt(), 0.04)), 0.008);
-    mix.burst(0.0, 480.0 + 40.0 * r, 0.8, 0.14 + 0.02 * r, 0.09, Pass::Low, &[stage]);
+    mix.tone(
+        0.0,
+        deep,
+        boom,
+        long,
+        &[stage],
+        Wave::Sine,
+        Some((deep * above, 0.05)),
+        0.008,
+    );
+    mix.tone(
+        0.0,
+        deep * 2.0,
+        boom * 0.45,
+        long * 0.6,
+        &[stage],
+        Wave::Sine,
+        Some((deep * 2.0 * above.sqrt(), 0.04)),
+        0.008,
+    );
+    mix.burst(
+        0.0,
+        480.0 + 40.0 * r,
+        0.8,
+        0.14 + 0.02 * r,
+        0.09,
+        Pass::Low,
+        &[stage],
+    );
 
     let mallet = |mix: &mut Mix, at: f64, hz: f64, peak: f64, ring: f64, side: bool| {
-        mix.tone(at, hz, peak, ring, &[staged(1.0, 0.2 + 0.04 * r)], Wave::Sine, None, 0.006);
+        mix.tone(
+            at,
+            hz,
+            peak,
+            ring,
+            &[staged(1.0, 0.2 + 0.04 * r)],
+            Wave::Sine,
+            None,
+            0.006,
+        );
         if hz > C4 || side {
             return;
         }
-        mix.tone(at, hz * 2.0, peak * 0.14, ring * 0.5, &[stage], Wave::Sine, None, 0.006);
-        mix.tone(at, hz * 4.0, peak * 0.1, (ring * 0.15).min(0.2), &[stage], Wave::Sine, None, 0.003);
+        mix.tone(
+            at,
+            hz * 2.0,
+            peak * 0.14,
+            ring * 0.5,
+            &[stage],
+            Wave::Sine,
+            None,
+            0.006,
+        );
+        mix.tone(
+            at,
+            hz * 4.0,
+            peak * 0.1,
+            (ring * 0.15).min(0.2),
+            &[stage],
+            Wave::Sine,
+            None,
+            0.003,
+        );
     };
     for &(after, hz, peak) in STRIKES[rank] {
         mallet(&mut mix, after, hz, peak, RING[rank], false);
     }
     // A bowl, struck: each tone two a little apart, swelling and sinking.
     if rank >= 3 {
-        for (at, hz, peak, ring, tones) in [(0.0, C3, 0.19, 1.2 + r, 3usize), (0.03, G3, 0.13, r, 2)] {
-            for &(n, level, life, apart) in [(1.0, 1.0, 1.0, 0.8), (2.0, 0.5, 0.6, 1.3), (3.0, 0.4, 0.45, 2.1)].iter().take(tones) {
+        for (at, hz, peak, ring, tones) in
+            [(0.0, C3, 0.19, 1.2 + r, 3usize), (0.03, G3, 0.13, r, 2)]
+        {
+            for &(n, level, life, apart) in [
+                (1.0, 1.0, 1.0, 0.8),
+                (2.0, 0.5, 0.6, 1.3),
+                (3.0, 0.4, 0.45, 2.1),
+            ]
+            .iter()
+            .take(tones)
+            {
                 let length = ring * life;
-                mix.tone(at, hz * n, peak * level, length, &[staged(1.0, 0.3)], Wave::Sine, None, 0.025);
-                mix.tone(at, hz * n + apart, peak * level * 0.35, length, &[staged(1.0, 0.3)], Wave::Sine, None, 0.025);
+                mix.tone(
+                    at,
+                    hz * n,
+                    peak * level,
+                    length,
+                    &[staged(1.0, 0.3)],
+                    Wave::Sine,
+                    None,
+                    0.025,
+                );
+                mix.tone(
+                    at,
+                    hz * n + apart,
+                    peak * level * 0.35,
+                    length,
+                    &[staged(1.0, 0.3)],
+                    Wave::Sine,
+                    None,
+                    0.025,
+                );
             }
         }
     }
@@ -559,7 +811,8 @@ pub fn reveal_sound(won: &Look, volume: f64) -> Vec<f32> {
     if rank == 4 {
         let mut last = 0.0;
         for i in 0..14 {
-            let mut hz = STARS[((dice.next().abs() * STARS.len() as f64) as usize).min(STARS.len() - 1)];
+            let mut hz =
+                STARS[((dice.next().abs() * STARS.len() as f64) as usize).min(STARS.len() - 1)];
             if hz == last {
                 let at = STARS.iter().position(|&s| s == hz).unwrap_or(0);
                 hz = STARS[(at + 1) % STARS.len()];
@@ -585,8 +838,9 @@ pub fn chance() -> impl FnMut() -> f64 {
 }
 
 /// The same throws again and again, for tests.
+#[cfg(test)]
 pub fn dice(seed: &str) -> impl FnMut() -> f64 {
-    let mut dice = Dice::new(seed);
+    let mut dice = crate::skin::Dice::new(seed);
     move || dice.next()
 }
 
@@ -635,7 +889,10 @@ mod tests {
             for s in roll.iter().chain(&reveal) {
                 assert!(s.is_finite() && s.abs() <= 1.0);
             }
-            assert!(reveal.iter().any(|s| s.abs() > 0.05), "tier {tier} is silent");
+            assert!(
+                reveal.iter().any(|s| s.abs() > 0.05),
+                "tier {tier} is silent"
+            );
             assert!(roll_sound(&p, 0.0).iter().all(|s| *s == 0.0));
         }
     }
