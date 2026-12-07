@@ -414,7 +414,13 @@ impl Client {
                 .and_then(|s| s.soundboard.sounds.iter().find(|s| s.id == *id))
                 .and_then(|s| s.color.clone()),
         };
-        self.board_hex = TextEdit::new(colour.unwrap_or_default().chars().take(7).collect::<String>());
+        self.board_hex = TextEdit::new(
+            colour
+                .unwrap_or_default()
+                .chars()
+                .take(7)
+                .collect::<String>(),
+        );
         let mut field = TextEdit::new(cut(name, 32));
         field.focused = true;
         tx.focus("board-pad-name", false);

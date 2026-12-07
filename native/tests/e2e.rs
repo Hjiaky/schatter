@@ -928,6 +928,16 @@ async fn the_program_from_the_outside() {
     })
     .await;
     screenshot("3-voice");
+    // A right click on someone in the channel opens their card.
+    app.forget();
+    xdotool(&["mousemove", "253", "341"]);
+    xdotool(&["click", "3"]);
+    app.expect(&mut bot, "Olivia's card", |l| l == "TRACE card Olivia")
+        .await;
+    std::thread::sleep(Duration::from_millis(400));
+    screenshot("3b-occupant-card");
+    xdotool(&["key", "Escape"]);
+    std::thread::sleep(Duration::from_millis(300));
 
     // Muted, nothing of Mo arrives, and everyone is told.
     xdotool(&["key", "ctrl+m"]);
@@ -1274,7 +1284,7 @@ async fn the_program_from_the_outside() {
     })
     .await;
     app.expect(&mut bot, "being told why", |l| {
-        l == "TRACE notice Voice was taken over by another of your devices."
+        l == "TRACE voice-error false Voice was taken over by another of your devices."
     })
     .await;
     // It must not take the call back: for three seconds the other device

@@ -1665,12 +1665,15 @@ impl Worker {
         if self.want_voice.as_ref().is_some_and(|(s, _)| *s == server) {
             self.forget_voice();
             // As the web client says it: waiting would never end.
-            let name = crate::ui::cut(&self
+            let name = crate::ui::cut(
+                &self
                     .conns
                     .get(&server)
                     .map(|c| c.name.clone())
                     .filter(|n| !n.is_empty())
-                    .unwrap_or_else(|| server.clone()), 64);
+                    .unwrap_or_else(|| server.clone()),
+                64,
+            );
             self.voice_error(
                 crate::ui::i18n::tp("voice.closed.gaveUp", &[("server", &name)]),
                 false,
@@ -4233,9 +4236,7 @@ fn shows_h264(accepts: &[String]) -> bool {
 fn join_notice(e: &Error) -> String {
     use crate::ui::i18n::t;
     match e {
-        Error::Refused { message, .. } if !message.is_empty() => {
-            crate::ui::cut(message, 200)
-        }
+        Error::Refused { message, .. } if !message.is_empty() => crate::ui::cut(message, 200),
         Error::Closed => t("voice.err.notConnected"),
         Error::Network(_) | Error::Timeout(_) => t("voice.err.connectFailed"),
         _ => t("voice.err.setup"),

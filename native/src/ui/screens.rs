@@ -377,10 +377,7 @@ impl Client {
                             .gap(S1)
                             .help(tip)
                             .child(icon("eye", 14.0, th.text_3))
-                            .child(small(
-                                self.viewers_of(&me).0.len().to_string(),
-                                th.text_3,
-                            )),
+                            .child(small(self.viewers_of(&me).0.len().to_string(), th.text_3)),
                     )
                     .child(
                         parts::icon_btn("own-large-close", "x", false, th)

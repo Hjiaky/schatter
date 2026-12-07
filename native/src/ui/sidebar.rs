@@ -35,12 +35,18 @@ impl Client {
             return column
                 .child(
                     row().h(56.0).px(S2).center_y().child(
-                        row().key("title").w_full().h(H_CONTROL).px(S2).center_y().child(
-                            text("Schatter")
-                                .font(weight(TEXT_M, MEDIUM))
-                                .color(th.text)
-                                .truncate(),
-                        ),
+                        row()
+                            .key("title")
+                            .w_full()
+                            .h(H_CONTROL)
+                            .px(S2)
+                            .center_y()
+                            .child(
+                                text("Schatter")
+                                    .font(weight(TEXT_M, MEDIUM))
+                                    .color(th.text)
+                                    .truncate(),
+                            ),
                     ),
                 )
                 .child(el().grow(1.0))
@@ -801,27 +807,24 @@ impl Client {
         // passed on, and while the call is not made.
         let no_share = !sharing && !self.may_share();
         let share_off = !self.voice.connected || no_share;
-        let mut buttons = row()
-            .justify_between()
-            .child(mic_button)
-            .child(
-                parts::icon_btn(
-                    "deafen",
-                    if deafened {
-                        "headphones-off"
-                    } else {
-                        "headphones"
-                    },
-                    deafened,
-                    th,
-                )
-                .named(if deafened {
-                    t("sidebar.voice.undeafen")
+        let mut buttons = row().justify_between().child(mic_button).child(
+            parts::icon_btn(
+                "deafen",
+                if deafened {
+                    "headphones-off"
                 } else {
-                    t("sidebar.voice.deafen")
-                })
-                .on_press(|s: &mut Client| s.toggle_deafen()),
-            );
+                    "headphones"
+                },
+                deafened,
+                th,
+            )
+            .named(if deafened {
+                t("sidebar.voice.undeafen")
+            } else {
+                t("sidebar.voice.deafen")
+            })
+            .on_press(|s: &mut Client| s.toggle_deafen()),
+        );
         if board {
             buttons = buttons.child(
                 parts::icon_btn_c(
@@ -839,7 +842,7 @@ impl Client {
                     th,
                 )
                 .named(t("sidebar.voice.soundboard"))
-                    .on_press(|s: &mut Client| s.board_open = !s.board_open),
+                .on_press(|s: &mut Client| s.board_open = !s.board_open),
             );
         }
         let share_button = parts::icon_btn_c(
@@ -878,13 +881,11 @@ impl Client {
                 // As the key for it does (`ui.rs`).
                 .on_press(|s: &mut Client| s.toggle_share())
         };
-        buttons = buttons
-            .child(share_button)
-            .child(
-                parts::icon_btn("leave", "hangup", false, th)
-                    .named(t("sidebar.voice.leave"))
-                    .on_press(|s: &mut Client| s.send(Cmd::LeaveVoice)),
-            );
+        buttons = buttons.child(share_button).child(
+            parts::icon_btn("leave", "hangup", false, th)
+                .named(t("sidebar.voice.leave"))
+                .on_press(|s: &mut Client| s.send(Cmd::LeaveVoice)),
+        );
         let mut panel = col()
             .mx(S2)
             .pt(S3)

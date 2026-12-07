@@ -1244,8 +1244,7 @@ impl Client {
                 // (`ShareSound.svelte`'s `Term`).
                 .children(from.map(|from| {
                     parts::field_with(
-                        parts::small(t("voice.sound.label"), th.text_3)
-                            .help(t("voice.sound.tip")),
+                        parts::small(t("voice.sound.label"), th.text_3).help(t("voice.sound.tip")),
                         from,
                     )
                 })),

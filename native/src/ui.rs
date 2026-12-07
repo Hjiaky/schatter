@@ -1466,6 +1466,7 @@ impl Client {
                 self.sound_playing = key;
             }
             Update::VoiceError { text, failed } => {
+                self.trace(|| format!("voice-error {failed} {text}"));
                 self.voice_failure = Some((cut(&text, 300), failed));
             }
             Update::Voice(voice) => {
