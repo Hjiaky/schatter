@@ -1052,8 +1052,8 @@ On Linux, with the real system services and no person:
     (`tests/windows_shell.rs`), which until now ran only on Windows.
 - `windows-use.sh`: the Windows build in use under Wine 9, with the real
   server, a participant made of the core and the Linux build on a second
-  display, in some 80 seconds and an update in four minutes (most of it
-  NSIS packing):
+  display, in about a minute, and an update in four (most of it NSIS
+  packing):
   - a name typed into the welcome screen, the server joined with an
     invite, messages both ways, signed;
   - a file attached through Wine's Open dialog, arriving whole; one
@@ -1062,8 +1062,10 @@ On Linux, with the real system services and no person:
     played into the room reads −12 dB through WASAPI; the devices list
     PipeWire's;
   - a call of three: what the others say is played through WASAPI into
-    the room (600 Hz and 1000 Hz recorded there), and the tone in the
-    room goes through WASAPI's microphone to both, a clean 440 Hz;
+    the room, recorded there (the core's 600 Hz whole, 98 % of its 20 ms
+    frames clean; the Linux build's 1000 Hz as clean as it arrives from
+    it, which is not always), and a tone of 440 Hz in the room goes
+    through WASAPI's microphone to both;
   - its screen captured with GDI (1600 × 1000, the window on it) and
     watched by the core and by the Linux build; the Linux build's screen
     watched in it;
@@ -1076,6 +1078,12 @@ On Linux, with the real system services and no person:
     it to the installer (`/S --updated`), which waits for the program to
     end, writes over it, starts it again, and the registry says 9.9.9;
     the new start removes what was loaded.
+  Seen and not explained: under the script each start of the Windows
+  program takes some ten seconds before its `main` (which reaches its
+  window in a hundredth of a second, measured), where a start outside it
+  takes half a second; once in seven runs a start of the installed
+  program said nothing past its identity for a minute and the update
+  test failed. Neither came back when tried alone.
 
 ## What it costs
 
