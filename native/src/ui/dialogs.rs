@@ -1107,6 +1107,29 @@ impl Client {
         if windows && !schatter_video::capture::window_alone() {
             targets_list = targets_list.child(parts::hint(t("native.share.windowNote"), th));
         }
+        // Where the desktop chooses, and remembers the choice: how to have
+        // it asked again, by letting go of what was kept.
+        #[cfg(target_os = "linux")]
+        if schatter_video::capture::targets()
+            .iter()
+            .any(|t| matches!(t, schatter_video::capture::Target::Portal))
+        {
+            targets_list = targets_list.child(
+                parts::small_btn(
+                    "forget-portal",
+                    t("native.share.portalAsk"),
+                    parts::Kind::Plain,
+                    th,
+                )
+                .on_press(|this: &mut Client| {
+                    if let Err(why) = this.store.set_portal_token(None) {
+                        log::info!("the screen's token is not let go: {why}");
+                    }
+                    this.trace(|| "share asks again".into());
+                }),
+            );
+            targets_list = targets_list.child(parts::hint(t("native.share.portalAskNote"), th));
+        }
         // Text or a game: asked where sharing starts, as the web client
         // asks it, and taken by a share that runs.
         let mut kinds = col().gap(S1);

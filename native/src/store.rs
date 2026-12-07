@@ -705,6 +705,37 @@ impl Store {
         }
     }
 
+    /// What the desktop gave to be asked with the next time a screen is
+    /// shared under Wayland, so that the person is not asked which screen
+    /// again. A file that is not a token is no token.
+    #[cfg(target_os = "linux")]
+    pub fn portal_token(&self) -> Option<String> {
+        let data = read_up_to(&self.dir.join("screencast-token"), 256).ok()??;
+        let text = String::from_utf8(data).ok()?;
+        let token = text.trim();
+        schatter_video::wayland::valid_token(token).then(|| token.to_owned())
+    }
+
+    /// Keeps the token the desktop gave, or, with `None`, forgets it. Only
+    /// a change is written.
+    #[cfg(target_os = "linux")]
+    pub fn set_portal_token(&self, token: Option<&str>) -> Result<(), String> {
+        let token = token.filter(|t| schatter_video::wayland::valid_token(t));
+        if self.portal_token().as_deref() == token {
+            return Ok(());
+        }
+        let path = self.dir.join("screencast-token");
+        match token {
+            Some(token) => write_bytes(&path, token.as_bytes()),
+            None => match std::fs::remove_file(&path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    Err(format!("{}: {e}", path.display()))
+                }
+                _ => Ok(()),
+            },
+        }
+    }
+
     /// The voice gate as it was left, or as it comes. A file that cannot
     /// be read gives the defaults: nothing is at stake in it.
     pub fn gate(&self) -> Settings {
@@ -877,6 +908,40 @@ fn private(path: &Path, mode: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_desktops_token_is_kept_let_go_and_never_believed_when_odd() {
+        let dir = scratch("portal-token");
+        let store = Store::at(&dir).unwrap();
+        assert_eq!(store.portal_token(), None);
+        store.set_portal_token(Some("0a1b-2c3d")).unwrap();
+        assert_eq!(store.portal_token().as_deref(), Some("0a1b-2c3d"));
+        // Only the owner reads it.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(dir.join("screencast-token"))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o077, 0);
+        }
+        // A token that is not one is not kept, and the file is not read
+        // past its small size or as anything but a token.
+        store.set_portal_token(Some("not a token")).unwrap();
+        assert_eq!(store.portal_token(), None);
+        std::fs::write(dir.join("screencast-token"), "has space\n").unwrap();
+        assert_eq!(store.portal_token(), None);
+        std::fs::write(dir.join("screencast-token"), "x".repeat(10_000)).unwrap();
+        assert_eq!(store.portal_token(), None);
+        store.set_portal_token(Some("kept")).unwrap();
+        store.set_portal_token(None).unwrap();
+        assert_eq!(store.portal_token(), None);
+        assert!(!dir.join("screencast-token").exists());
+        // Letting go of what is not there is nothing.
+        store.set_portal_token(None).unwrap();
+    }
 
     #[test]
     fn a_chosen_file_is_read_up_to_its_limit_and_no_further() {

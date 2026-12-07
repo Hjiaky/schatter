@@ -48,6 +48,7 @@ dbus-run-session -- bash -c '
     ! pipewiresink mode=provide \
       stream-properties="properties,media.class=Video/Source,node.name=schatter-test-screen" \
     >"$WORK/gst.log" 2>&1 &
+  export SCHATTER_STREAM_PID=$!
   sleep 2
   SCHATTER_PAINTED=336699 SCHATTER_PORTAL_BIN=/usr/libexec/xdg-desktop-portal \
     cargo test -p schatter-video --test portal -- --ignored --nocapture || {

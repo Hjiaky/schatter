@@ -119,7 +119,14 @@ tried", and that list is what stands between this and 0.1.0.
   client's settings ("text and code" or "games and video"); which of them,
   the pointer and the sound are chosen with a right click on the Share
   button. Under Wayland
-  the desktop's own dialog chooses. The screen's sound goes with it: on
+  the desktop's own dialog chooses, once: the desktop's token for that
+  choice is kept (`screencast-token`), and the next share is asked with it,
+  so that a desktop that remembers does not ask again ("Ask me which screen
+  again" in the share menu lets it go). The dialog can be left by stopping
+  the share. A desktop with no portal, one that refuses, one that
+  does not answer (20 s; the person's choice has 5 minutes) and one that
+  ends the stream (the desktop's own "stop sharing", the screen gone) say
+  so in words and end the share. The screen's sound goes with it: on
   Linux and Windows without one's own (PipeWire; WASAPI's process
   loopback, on Windows 10 2004 and later, and all that is played before). On Linux the
   share menu lists the programs that play sound (32 at most): every one
@@ -268,10 +275,40 @@ On Linux, with the real system services and no person:
 - `wayland.sh`:
   - the program asks the real `xdg-desktop-portal` for a screen and reads
     the PipeWire stream it is handed, every pixel as sent. A stand-in takes
-    the compositor's place, since a compositor needs a GPU to hand the
-    portal a screen.
+    the compositor's place, for what a compositor never does: the person
+    cancels, the desktop fails, never answers, or ends its stream; the
+    share is stopped while the dialog is open; there is no portal at all;
+    a token is handed back and a bad one is not passed on.
   - its window is drawn as a native Wayland client (no X) into a headless
     Sway, read back with grim.
+- `wayland-share.sh`, on **Sway 1.9 (wlroots, headless, software
+  rendering) with the real `xdg-desktop-portal` 1.18, `xdg-desktop-portal-wlr`
+  0.7.1, PipeWire 1.0.5 and WirePlumber**, no GPU:
+  - the whole screen is shared through the portal at its size (1280x800),
+    in the colours the compositor draws, and follows what changes on it;
+  - the portal's token comes with the choice, and the second share is
+    asked with it and the backend is handed the choice ("restore data
+    available");
+  - the pointer is asked for as embedded and left out as hidden;
+  - the screen's size changes from 1280x800 to 1024x768 while it is
+    shared, and the pictures follow;
+  - the compositor takes the screen away (`output disable`) and the share
+    ends, in words, within seconds, and does not hang;
+  - without a session bus the share fails in words;
+  - the program's own share (`net.rs`, a real server, a call): sent at the
+    screen's size, 1024x768 after the change, a second look at the screen
+    with the token for the pointer being left out, stop and start again, and
+    the screen going away ends the share with "The screen cannot be shared:
+    the desktop ended the share".
+  It needs one change to the portal backend: Debian's and Ubuntu's
+  `xdg-desktop-portal-wlr` 0.7.1 refuses a compositor that has screen copies
+  in memory only (no DMA-BUF format, which Sway has none of without a
+  graphics card), so `./wayland-share.sh build-xdpw` builds the same
+  program from the distribution's source with that one condition removed.
+  The stock one was seen to refuse Sway here ("unable to receive a valid
+  format from wlr_screencopy"); with a graphics card it does not, and was
+  not tried. Where the script finds only the stock backend and it refuses,
+  it says so and skips.
 - `windows.sh`: the Windows build under Wine.
   - Every crate's tests and the program's own pass.
   - GDI captures a painted window as the whole screen and as that window.
@@ -279,6 +316,20 @@ On Linux, with the real system services and no person:
     taken out.
 
 ## Not tried
+
+- **Sharing a window under Wayland**, and the backends of GNOME and KDE
+  (their own dialogs, which are asked by a person, and their sources:
+  monitors and windows, windows that change size, and a stream that
+  starts only when its window is shown). `xdg-desktop-portal-wlr` offers
+  monitors only (`AvailableSourceTypes` is 1), so no window was shared
+  anywhere; the code asks for both and takes what is offered. GNOME's shell
+  headless with `xdg-desktop-portal-gnome` was considered (437 packages, and
+  a dialog only a click answers) and not tried. The same goes for a DMA-BUF
+  (the buffers asked for are memory that is shared, plain or by file
+  descriptor, so a desktop is meant to give those), the pointer drawn
+  into the picture (Sway headless has no pointer image; only that the
+  portal was asked for it was seen), and a restore token a real desktop
+  has expired (the portal asks again, as for no token).
 
 - **On a real desktop, by a person:** a GPU (everything was drawn by
   Vulkan on the CPU), a compositor's own screen-cast backend (it needs a

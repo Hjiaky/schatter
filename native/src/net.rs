@@ -3495,6 +3495,7 @@ impl Worker {
                 ceiling,
                 options,
                 self.stage.clone(),
+                self.store.clone(),
             ),
         });
     }
@@ -4285,6 +4286,7 @@ fn share_on_a_thread(
     ceiling: u32,
     options: ShareOptions,
     stage: Stage,
+    store: Arc<Store>,
 ) -> Share {
     #[cfg(test)]
     SHARES.fetch_add(1, Ordering::SeqCst);
@@ -4347,9 +4349,23 @@ fn share_on_a_thread(
             let wayland = false;
             let mut screen = if wayland {
                 #[cfg(target_os = "linux")]
-                match schatter_video::wayland::Portal::start(options.pointer) {
-                    Ok(portal) => Screen::Portal(portal),
-                    Err(why) => return fail(why),
+                {
+                    // What the desktop gave the last time: asked with
+                    // again, so that nobody is asked for the screen twice.
+                    let mut request =
+                        schatter_video::wayland::Request::new(options.pointer, stop.clone());
+                    request.restore = store.portal_token();
+                    match schatter_video::wayland::Portal::start(request) {
+                        Ok(portal) => {
+                            // What it gives now is kept; where it gives
+                            // none, what was kept is let go.
+                            if let Err(why) = store.set_portal_token(portal.restore_token()) {
+                                log::info!("the screen's token is not kept: {why}");
+                            }
+                            Screen::Portal(portal)
+                        }
+                        Err(why) => return fail(why),
+                    }
                 }
                 #[cfg(not(target_os = "linux"))]
                 unreachable!("no portal here")
@@ -5528,6 +5544,141 @@ mod fix_08 {
         }
         shared(&mut updates, 400).await.expect("no share after it");
         cmds.send(Cmd::Share(false)).unwrap();
+    }
+
+    /// A share under Wayland, through the desktop's portal and its
+    /// compositor, as `wayland-share.sh` sets them up: the whole of the
+    /// worker's share, from the portal to the pictures sent into a call.
+    /// What the compositor does meanwhile (its screen's size, the screen
+    /// going away) is done with `swaymsg`.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs a Wayland compositor and its portal: wayland-share.sh runs it"]
+    async fn a_share_under_wayland_follows_the_screen_and_ends_with_it() {
+        use schatter_core::wire::ChannelKind;
+        let sway = |args: &[&str]| {
+            let out = std::process::Command::new("swaymsg").args(args).output();
+            assert!(out.is_ok_and(|o| o.status.success()), "swaymsg {args:?}");
+        };
+        let dir = scratch("share-wayland");
+        let (a, claim) = server(&dir.join("a")).await;
+        let (cmds, mut updates) = thread(&dir.join("me"));
+        let key = format!("http://{a}");
+        cmds.send(Cmd::Connect {
+            address: key.clone(),
+            invite: None,
+            claim,
+        })
+        .unwrap();
+        let ready = online(&mut updates, Duration::from_secs(20)).await;
+        let voice = ready
+            .channels
+            .iter()
+            .find(|c| c.kind == ChannelKind::Voice)
+            .unwrap()
+            .id
+            .clone();
+        cmds.send(Cmd::JoinVoice {
+            server: key.clone(),
+            channel: voice,
+        })
+        .unwrap();
+        assert!(connected(&mut updates, &key).await, "no call");
+        // Pictures of the width (and height) the screen has, within 30 s.
+        async fn shared(
+            updates: &mut mpsc::Receiver<Update>,
+            size: (u32, u32),
+        ) -> Result<ShareStats, String> {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+            loop {
+                match tokio::time::timeout_at(deadline, updates.recv()).await {
+                    Ok(Some(Update::Share(Some(stats))))
+                        if (stats.width, stats.height) == size && stats.mbit > 0.0 =>
+                    {
+                        return Ok(stats);
+                    }
+                    Ok(Some(Update::Notice(why))) => return Err(why),
+                    Ok(Some(_)) => {}
+                    _ => return Err("nothing came".into()),
+                }
+            }
+        }
+        // The screen as the script made it, and what it is nudged to
+        // (what changes on it is what makes the compositor send a frame).
+        let (w, h) = (1280, 800);
+        let store = Store::at(&dir.join("me")).unwrap();
+        assert_eq!(store.portal_token(), None);
+        let before = SHARES.load(Ordering::SeqCst);
+        cmds.send(Cmd::ShareOptions(ShareOptions {
+            target: "portal".into(),
+            fps: 15,
+            max: (1920, 1080),
+            ..ShareOptions::default()
+        }))
+        .unwrap();
+        cmds.send(Cmd::Share(true)).unwrap();
+        let nudge = std::thread::spawn(|| {
+            for c in ["112233", "445566", "778899", "aabbcc"]
+                .iter()
+                .cycle()
+                .take(40)
+            {
+                std::thread::sleep(Duration::from_millis(500));
+                let _ = std::process::Command::new("swaymsg")
+                    .args([
+                        "output",
+                        "HEADLESS-1",
+                        "bg",
+                        &format!("#{c}"),
+                        "solid_color",
+                    ])
+                    .output();
+            }
+        });
+        let first = shared(&mut updates, (w, h)).await.expect("no share");
+        println!("shared {}x{}", first.width, first.height);
+        assert_eq!(SHARES.load(Ordering::SeqCst), before + 1);
+        // The desktop's token is kept, for the next share to be asked with.
+        assert!(store.portal_token().is_some(), "no token was kept");
+        // The screen changes its size: the same share sends pictures of it.
+        sway(&["output", "HEADLESS-1", "mode", "1024x768"]);
+        shared(&mut updates, (1024, 768))
+            .await
+            .expect("the new size was not followed");
+        assert_eq!(SHARES.load(Ordering::SeqCst), before + 1);
+        // Without the pointer: looked at afresh, with the token, which the
+        // desktop took without asking.
+        cmds.send(Cmd::ShareOptions(ShareOptions {
+            target: "portal".into(),
+            fps: 15,
+            max: (1920, 1080),
+            pointer: false,
+            ..ShareOptions::default()
+        }))
+        .unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while SHARES.load(Ordering::SeqCst) == before + 1 {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "not looked at afresh"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        shared(&mut updates, (1024, 768))
+            .await
+            .expect("no share after it");
+        // Stopped while it is being asked for the screen: nothing is left.
+        cmds.send(Cmd::Share(false)).unwrap();
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        while updates.try_recv().is_ok() {}
+        cmds.send(Cmd::Share(true)).unwrap();
+        shared(&mut updates, (1024, 768)).await.expect("again");
+        // The compositor takes the screen away: the share ends, said in
+        // words, and the next one is the person's to start.
+        sway(&["output", "HEADLESS-1", "disable"]);
+        let why = shared(&mut updates, (0, 0)).await.expect_err("it went on");
+        println!("ended: {why}");
+        assert!(why.starts_with("The screen cannot be shared"), "{why}");
+        nudge.join().unwrap();
     }
 
     /// What a call and a table ask of a server that stops reading holds
