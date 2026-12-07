@@ -370,7 +370,11 @@ signed" in the same quiet style as "signed".
 
 Clients from before `act` sent unsigned frames for the same things
 (`channel_create`, `channel_delete`, `server_rename`, `invite_create`,
-`set_role`); the server knows them and refuses them. One part of the server
+`set_role`); the server knows them and refuses them. A client sends them
+only to a server whose features lack `act`, and only for these five things
+(`act()` in the web client; `Handle::act_unsigned` in the Rust core, which
+sends nothing for any other action); a server that has `act` is told by
+`act` alone. One part of the server
 is still changed without a signature: its picture and the sound slots
 (owner, `set_icon`, `sound_slots`) and the soundboard (admin, `sound_add`,
 `sound_update`, `sound_delete`). The server writes each such change to the
@@ -1214,7 +1218,10 @@ versions the server does not (`native/README.md`). It runs on Linux
   cannot be reached is tried after 1, 2, 4 … 30 seconds and given up on
   after eight tries in a row, on the same timer as every connection and no
   thread of its own; one that kicked or banned someone is not tried again
-  by itself. What a failure says to the person is the web client's words
+  by itself. One given up on for not being reached is tried again, with
+  the count started over, when the network comes back (`online.rs`: a
+  route out that was gone is there again, looked at every two seconds,
+  as the web client acts on the browser's `online`). What a failure says to the person is the web client's words
   for it. Where reading stopped, for a server without `read`, is kept in
   `read.json` (at most 64 servers of 2048 channels each, 4 MB). Names are
   checked before they are sent by the web client's rule and the server's
@@ -2847,8 +2854,14 @@ numbers:
 32. Moving from the desktop app to the native client
     (`native/src/migrate.rs`) takes over what the desktop app keeps in
     the page's `localStorage`, read from outside from Chromium's LevelDB
-    files. Not taken: one's own sounds of the soundboard (in IndexedDB,
-    whose values V8 serializes; the program says they stay there), the
+    files. One's own sounds of the soundboard, which are in IndexedDB
+    (`idb.rs`: records and file references of Chromium's own, values that
+    V8 serializes, files one each in a folder beside the database), are
+    read from outside as bounded as the rest (at most 8192 keys, 1 MiB a
+    value, 1024 records; a file only if it is a plain file of the size
+    the database names and at most what a sound here may be) and kept as
+    sounds of one's own like any added by hand: what does not read or
+    decode is counted and said. Not taken: the
     web client's voice threshold (its scale is not the voice gate's), and
     what only a page keeps (drafts, read marks, the inbox). Chromium has
     begun to keep `localStorage` in SQLite instead (the Chromium of

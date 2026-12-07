@@ -47,6 +47,8 @@ export default {
   'native.game.noteHere': 'You are at this table.',
   'native.game.noGame': 'No game to join in this channel.',
   'native.audit.serverWord': 'not signed: only the server says so',
+  'native.about.changesHint':
+    'Each version of the desktop app, newest first. This program counts its own versions: the one running is {version}, and none of these is it. The web client gets the same changes when its server is updated.',
   'native.moved.taken': 'Taken over from the desktop app: {what}. The desktop app keeps its own and goes on working.',
   'native.moved.identity': 'your identity',
   'native.moved.servers_one': 'one server',
@@ -55,7 +57,14 @@ export default {
   'native.moved.picture': 'your picture',
   'native.moved.failed':
     'What the desktop app keeps could not be read ({why}). To be the same person here, export your identity there (Settings → Profile → Export to a file) and import it here (Settings → Profile → Import from a file).',
-  'native.moved.sounds': 'Your own sounds of the soundboard stay in the desktop app: add them here again.',
+  'native.moved.soundsTaken_one': 'one of your sounds',
+  'native.moved.soundsTaken_other': '{count} of your sounds',
+  'native.moved.sounds_one':
+    'One of your sounds of the soundboard could not be taken over from the desktop app: add it here again.',
+  'native.moved.sounds_other':
+    '{count} of your sounds of the soundboard could not be taken over from the desktop app: add them here again.',
+  'native.moved.soundsFailed':
+    'Your own sounds of the soundboard could not be read from the desktop app ({why}): add them here again.',
   'native.share.noH264':
     'Someone watching cannot show this share. This program sends H.264 only, and their connection takes something else, so they see no picture.',
   'native.sound.hexColour': 'Any colour: #rrggbb',

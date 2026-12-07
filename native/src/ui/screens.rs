@@ -130,6 +130,7 @@ impl Client {
             .clip_rounded(RADIUS)
             .fill(th.media)
             .center()
+            .cursor(tile_cursor(full, awake))
             .on_pointer_move_local(|s: &mut Client, _p, tx| s.wake_stage(tx))
             .on_hover_change(|s: &mut Client, over, _tx| {
                 if !over {
@@ -410,6 +411,16 @@ impl Client {
 }
 
 /// How long the pointer rests on a screen before its controls go.
+/// The pointer over a screen: on the full screen it is hidden once it has
+/// rested, with the controls (`.tile.full:not(.active)`, `ScreenTile.svelte`).
+fn tile_cursor(full: bool, awake: bool) -> Cursor {
+    if full && !awake {
+        Cursor::Hidden
+    } else {
+        Cursor::Default
+    }
+}
+
 const STAGE_REST: Duration = Duration::from_millis(2500);
 
 // ------------------------------------------------------- the voice stage
@@ -953,5 +964,14 @@ mod stage_tests {
         }
         assert_eq!(Fire::Embers.period(), None);
         assert!(Fire::High.period() < Fire::Low.period());
+    }
+
+    #[test]
+    fn the_pointer_is_hidden_on_a_screen_that_fills_the_screen_once_it_rests() {
+        assert_eq!(tile_cursor(true, false), Cursor::Hidden);
+        // Moving, or not on the full screen: the pointer is there.
+        assert_eq!(tile_cursor(true, true), Cursor::Default);
+        assert_eq!(tile_cursor(false, false), Cursor::Default);
+        assert_eq!(tile_cursor(false, true), Cursor::Default);
     }
 }

@@ -2409,6 +2409,24 @@ impl Client {
                     // one into another, and a copy reads as the web's does
                     // (`rich::blocks`).
                     .selection_group(true)
+                    .selection_copy({
+                        let rows = self.rows.clone();
+                        move |sel| {
+                            let pieces: Vec<super::copy::Piece<'_>> = sel
+                                .texts()
+                                .iter()
+                                .filter(|t| t.is_selected())
+                                .filter_map(|t| {
+                                    Some(super::copy::Piece {
+                                        key: t.key()?,
+                                        whole: t.is_whole(),
+                                        text: t.text(),
+                                    })
+                                })
+                                .collect();
+                            super::copy::copied(&rows, &pieces)
+                        }
+                    })
                     .growth(GrowthSpec::default())
                     .virtual_rows(
                         self.rows.len(),
@@ -2935,7 +2953,14 @@ impl Client {
         }
         // Whom to mention.
         if let Some(mention) = &self.mention {
-            let mut pop = parts::popover(th).pin(Some(S5), None, Some(S5), Some(80.0));
+            // A list of options the line chooses from, as the web's is: a
+            // press on one leaves the keys in the line, and the entries
+            // are not reached by Tab (Tab takes the one that is lit).
+            let mut pop = parts::popover(th)
+                .role("listbox")
+                .label(t("chat.mention.label"))
+                .preserve_focus_on_press(true)
+                .pin(Some(S5), None, Some(S5), Some(80.0));
             for (i, (id, name)) in mention.candidates.iter().enumerate() {
                 // As the web's list: a person with the start of their key,
                 // which also tells namesakes apart; `@everyone` and `@here`
@@ -2952,6 +2977,8 @@ impl Client {
                     false,
                     th,
                 )
+                .role("option")
+                .focusable(false)
                 .child(row().grow(1.0))
                 .child(hint.color(th.text_3));
                 if i == mention.index {
@@ -2978,49 +3005,59 @@ impl Client {
         let can_eph = self.editing.is_none() && self.server(key).is_some_and(|s| s.has("eph"));
         // The line itself: up to eight lines tall, then it scrolls. Enter
         // sends, Shift+Enter breaks the line (the field's own doing).
-        let field = rune::auto_grow(
-            text_input(&self.composer, TEXT_M)
-                .key(COMPOSER)
-                .color(th.text)
-                .selection_color(th.accent_soft)
-                .placeholder(placeholder.trim(), th.text_3)
-                .on_edit(|s: &mut Client| &mut s.composer)
-                .on_input_change(|s: &mut Client, tx| {
-                    // As long as the server takes a message, and no longer.
-                    let limit = s.active_server().map_or(0, |sv| sv.content_limit());
-                    parts::cap(&mut s.composer, limit);
-                    s.composer_changed(tx);
-                })
-                // The list follows the caret: a click, the arrows, Home and
-                // End ask again whom it is for.
-                .on_input_selection(|s: &mut Client, tx| s.composer_changed(tx))
-                // Files and a picture on the clipboard are attached.
-                .on_input_paste(|s: &mut Client, content, tx| s.pasted(content, tx))
-                .on_submit(|s: &mut Client, tx| {
-                    if !s.mention_pick(tx) {
-                        s.send_line(tx);
-                    }
-                })
-                .on_input_key(|s: &mut Client, e: &KeyEvent, tx| match e.key {
-                    // Up in an empty line edits the last message; with the
-                    // list of mentions open, Up and Down move in it and Tab
-                    // takes from it.
-                    rune::Key::Up if s.mention.is_some() || s.composer.text.is_empty() => {
-                        s.edit_last(tx);
-                        true
-                    }
-                    rune::Key::Down if s.mention.is_some() => {
-                        s.mention_down(tx);
-                        true
-                    }
-                    rune::Key::Tab => s.mention_pick(tx),
-                    _ => false,
-                }),
-            1,
-            8,
-        )
-        // `auto_grow` names its room "scroll"; keys are the window's.
-        .key("chat-composer-scroll");
+        let field = text_input(&self.composer, TEXT_M)
+            .key(COMPOSER)
+            .color(th.text)
+            .selection_color(th.accent_soft)
+            .placeholder(placeholder.trim(), th.text_3)
+            .on_edit(|s: &mut Client| &mut s.composer)
+            .on_input_change(|s: &mut Client, tx| {
+                // As long as the server takes a message, and no longer.
+                let limit = s.active_server().map_or(0, |sv| sv.content_limit());
+                parts::cap(&mut s.composer, limit);
+                s.composer_changed(tx);
+            })
+            // The list follows the caret: a click, the arrows, Home and
+            // End ask again whom it is for.
+            .on_input_selection(|s: &mut Client, tx| s.composer_changed(tx))
+            // Files and a picture on the clipboard are attached.
+            .on_input_paste(|s: &mut Client, content, tx| s.pasted(content, tx))
+            .on_submit(|s: &mut Client, tx| {
+                if !s.mention_pick(tx) {
+                    s.send_line(tx);
+                }
+            })
+            .on_input_key(|s: &mut Client, e: &KeyEvent, tx| match e.key {
+                // Up in an empty line edits the last message; with the
+                // list of mentions open, Up and Down move in it and Tab
+                // takes from it.
+                rune::Key::Up if s.mention.is_some() || s.composer.text.is_empty() => {
+                    s.edit_last(tx);
+                    true
+                }
+                rune::Key::Down if s.mention.is_some() => {
+                    s.mention_down(tx);
+                    true
+                }
+                rune::Key::Tab => s.mention_pick(tx),
+                _ => false,
+            })
+            // The list is for as long as the line has the keys
+            // (`onblur` in `Chat.svelte`).
+            .on_focus_change(|s: &mut Client, focused, _tx| {
+                if !focused {
+                    s.mention = None;
+                }
+            });
+        // The entry that is lit is the one the line's keys are on, for
+        // whoever listens (`aria-selected` there).
+        let field = match &self.mention {
+            Some(m) => field.active_descendant(format!("chat-mention-{}", m.index)),
+            None => field,
+        };
+        let field = rune::auto_grow(field, 1, 8)
+            // `auto_grow` names its room "scroll"; keys are the window's.
+            .key("chat-composer-scroll");
         let mut bar = row()
             .key("chat-composer-bar")
             .items_end()

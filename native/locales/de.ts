@@ -46,6 +46,8 @@ export default {
   'native.game.noteHere': 'Du sitzt an diesem Tisch.',
   'native.game.noGame': 'In diesem Kanal gibt es kein Spiel zum Mitspielen.',
   'native.audit.serverWord': 'nicht signiert: nur der Server sagt das',
+  'native.about.changesHint':
+    'Jede Version der Desktop-App, die neueste zuerst. Dieses Programm zählt seine eigenen Versionen: Hier läuft {version}, und keine von diesen ist sie. Der Web-Client bekommt dieselben Änderungen, wenn sein Server aktualisiert wird.',
   'native.moved.taken': 'Aus der Desktop-App übernommen: {what}. Die Desktop-App behält ihre eigenen und läuft weiter wie bisher.',
   'native.moved.identity': 'deine Identität',
   'native.moved.servers_one': 'einen Server',
@@ -54,7 +56,14 @@ export default {
   'native.moved.picture': 'dein Bild',
   'native.moved.failed':
     'Was die Desktop-App aufbewahrt, ließ sich nicht lesen ({why}). Um hier dieselbe Person zu sein, exportiere dort deine Identität (Einstellungen → Profil → In eine Datei exportieren) und importiere sie hier (Einstellungen → Profil → Aus einer Datei importieren).',
-  'native.moved.sounds': 'Deine eigenen Sounds des Soundboards bleiben in der Desktop-App: Füge sie hier neu hinzu.',
+  'native.moved.soundsTaken_one': 'einen deiner Sounds',
+  'native.moved.soundsTaken_other': '{count} deiner Sounds',
+  'native.moved.sounds_one':
+    'Einer deiner Sounds des Soundboards konnte nicht aus der Desktop-App übernommen werden: Füge ihn hier neu hinzu.',
+  'native.moved.sounds_other':
+    '{count} deiner Sounds des Soundboards konnten nicht aus der Desktop-App übernommen werden: Füge sie hier neu hinzu.',
+  'native.moved.soundsFailed':
+    'Deine eigenen Sounds des Soundboards konnten nicht aus der Desktop-App gelesen werden ({why}): Füge sie hier neu hinzu.',
   'native.share.noH264':
     'Jemand, der zuschaut, kann diese Übertragung nicht zeigen. Dieses Programm sendet nur H.264, und seine Verbindung nimmt etwas anderes, also sieht die Person kein Bild.',
   'native.sound.hexColour': 'Jede Farbe: #rrggbb',

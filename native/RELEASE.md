@@ -31,8 +31,7 @@
   encodes, the sharer is told so once per share (`screen_codecs`) rather
   than sending a picture nobody sees; the viewer's tile says "Waiting for
   the screen" as the web client's does. **Not done**: a card after a rest
-  on someone's name (a press opens it); the pointer is not hidden on a
-  screen that fills the screen. Tried: unit tests (the
+  on someone's name (a press opens it). Tried: unit tests (the
   microphone and sounds while silenced, the volume, the notices' words, the
   codec rule, the palette), and in `e2e.sh` the right click on a person.
   Not tried against a real moderator's mute or a viewer that cannot show
@@ -41,7 +40,11 @@
   tried again after 1, 2, 4 … 30 seconds (a quarter more or less, the web
   client's numbers), the state says "attempt n of 8" with a "Try now",
   and after the eighth it is given up on, as the web client does: it says
-  so and offers "Try again". Someone who was kicked or banned is not
+  so and offers "Try again". A server given up on for not being reached
+  is tried again, with the count started over, when the network comes
+  back (a route out that was gone is there again, looked at every two
+  seconds: `online.rs`), as the web client does when the browser is online
+  again; one that refused (kicked, banned, another key) is not. Someone who was kicked or banned is not
   connected again by itself, and the state says why in the server's own
   words. "Remove from list" is on every state but the online one. An
   invite the server did not take is called invalid. What goes wrong when
@@ -90,14 +93,19 @@
   - A selection runs from one message into another and copies as the web
     client copies: one line a message, "Name (time): text", where more
     than one message or a whole one is taken; a part of one message is
-    copied as it is. A quote copies without its `> `, a message of files
-    alone without its "📎 name" (the web client's copy has both).
+    copied as it is. A message taken whole reads as it was written (a
+    quote with its `> `, code as typed, a mention as `@Name`), a message
+    of files alone as "📎 name" or "📎 3 files", and a message with
+    nothing selected in it is left out (`ui/copy.rs`, which is the web
+    client's `copy.ts` over what Rune says is selected).
   - `@everyone` and `@here` reach everyone only when picked from the list,
     and the list offers them as the web client decides (the channel's own
     `mention_everyone` where the server has access lists, else whoever
     moderates). The list follows the caret (a click, the arrows, Home,
-    End); it does not close when the line loses the keys, as a press on
-    one of its entries takes them.
+    End). It is a list of options for the line, whose keys stay in the
+    line: a press on an entry leaves them there, the entries are not
+    reached by Tab (Tab takes the one that is lit), and the list closes
+    when the line loses the keys, as the web's does.
   - An edit the server refuses comes back into the line with what was
     typed, and so does an ephemeral message that was refused before it
     went anywhere (with its files), never into an ordinary message.
@@ -130,8 +138,13 @@
   keys, the settings that mean the same here, and one's picture, read
   from its folder and never written there. What cannot be read is said,
   with the way by hand (export there, import here). One's own sounds of
-  the soundboard are not taken. Tried against folders Electron 44 wrote,
-  and the same damaged at random; not against a desktop app a person used.
+  the soundboard are taken too, from the desktop app's IndexedDB (a
+  LevelDB of Chromium's own, read by `idb.rs` with the bounds of
+  `leveldb.rs`: at most 64 of them, 5 MB each, one that does not read
+  or does not decode is counted and said, the rest taken). Tried against
+  folders Electron 44 wrote, a real IndexedDB of Chromium's for the
+  sounds, and the same damaged at random; not against a desktop app a
+  person used.
 - **It updates itself**, as the desktop app does, on the person's word: an
   AppImage in a folder it may write to, and a copy the Windows installer
   put in place. The package is checked for its size and SHA-256 (as the
@@ -487,28 +500,12 @@ Whole parts:
    taskbar's flash are built and compile-checked for Windows, and the
    installer was tried under Wine; none of it has run on Windows, nor has
    updating itself there.
-3. **One's own sounds of the soundboard** are not taken over from the
-   desktop app (the identity, the servers, the settings and the picture
-   are): they are added here again.
 
 Smaller, in the parts that are there:
 
-4. **A server from before signed actions** cannot be administered from
-   here.
-5. **Being active** is told for a key or a click, not for speaking, which
-   the web client counts too.
-6. **Games.** A lost connection or a missed message ends the game
-   (nothing catches up yet); someone who joins after the players
-   watches only from what arrives after them, and stops at the first
-   gap; no result posted; pool has no clock per turn, and
-   Schrottdrift's is the players' own. Why a game was switched off is
-   said in English.
-7. **Screens.** Only H.264 is sent: someone who cannot show it sees
-   nothing (the sharer is told). The pointer is not hidden on a screen
-   that fills the screen.
-8. **The settings.** A key the desktop refuses for mute or deafen is
-   said to be refused, and kept, and the one before is lost.
-9. **A channel is held 2000 messages at a time**: scrolling back past
+3. **Screens.** Only H.264 is sent: someone who cannot show it sees
+   nothing (the sharer is told).
+4. **A channel is held 2000 messages at a time**: scrolling back past
    that lets the newest go and pages them in again on the way down,
    where the web client keeps all it loaded. Both reach the first
    message.
@@ -589,13 +586,15 @@ And where they differ otherwise:
   client's tab does.
 - Deafened, a game's sounds are silent (the web client plays them all the
   same).
-- Games: pool and Schrottdrift (what is missing of them is under 6
-  above). The web client plays the same pool at the same tables, and
-  switches them on and off.
-
-- Connecting: the web client tries the servers it gave up on again when
-  the browser says it is back online; this program has no such word from
-  the system and waits for "Try again".
+- Games: pool and Schrottdrift. The web client plays the same pool at
+  the same tables, and switches them on and off. What it does not do
+  either is not done here: a lost connection or a gap in a sender's
+  numbers ends the game (nothing catches up from a log), someone who comes
+  after the players watches only from what arrives after them, no result
+  is posted, and pool has no clock per turn (Schrottdrift's is the
+  players' own). Why a game ended (the connection, tables switched off,
+  the table closed, the server taken out) is said in the window's
+  language, in the web client's words.
 
 - Packages: none for macOS (the desktop app has none either, and the
   program was never built there); x86_64 only; nothing is signed unless

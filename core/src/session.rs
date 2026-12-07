@@ -596,6 +596,60 @@ impl Handle {
         })
         .await
     }
+
+    /// States an action to a server from before signed actions (one whose
+    /// features lack `act`), the way the web client does: as the older
+    /// unsigned frame, for the five things those servers have one for
+    /// (making and deleting a channel, renaming the server, making an
+    /// invite, setting a role). Nothing else can be said to such a server:
+    /// it is [`Error::Invalid`], and nothing is sent. The server answers
+    /// without an id: there is no `acted` for these, and an error does not
+    /// refer to the request. Not for a server that has `act`, which refuses
+    /// these frames.
+    pub async fn act_unsigned(&self, action: &Action) -> Result<()> {
+        let request = match action {
+            Action::ChannelCreate {
+                name,
+                kind,
+                view: None,
+            } => {
+                check_line(name)?;
+                Request::ChannelCreate {
+                    name: name.clone(),
+                    kind: *kind,
+                }
+            }
+            Action::ChannelDelete { id } => {
+                check_id(id)?;
+                Request::ChannelDelete { id: id.clone() }
+            }
+            Action::ServerUpdate {
+                name: Some(name),
+                invites_by: None,
+            } => {
+                check_line(name)?;
+                Request::ServerRename { name: name.clone() }
+            }
+            Action::InviteCreate {
+                max_uses,
+                expires_in,
+            } => Request::InviteCreate {
+                max_uses: *max_uses,
+                expires_in: *expires_in,
+            },
+            Action::Role { user, role } => {
+                if !proto::is_hex(user, 64) {
+                    return Err(Error::Invalid("not a user"));
+                }
+                Request::SetRole {
+                    user: user.clone(),
+                    role: *role,
+                }
+            }
+            _ => return Err(Error::Invalid("an action this server has no frame for")),
+        };
+        self.request(request).await
+    }
 }
 
 impl Handle {

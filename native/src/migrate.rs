@@ -10,10 +10,10 @@
 //!
 //! Taken: the identity, the servers (in their order, with the keys they
 //! had on the first visit, and the one looked at last), the settings that
-//! mean the same here, and one's picture. Not taken: one's own sounds of
-//! the soundboard, which are in IndexedDB (a format of Chromium's own,
-//! with values serialized by V8), and what only a page keeps (drafts,
-//! what was read, the inbox). Nothing of the desktop app's is changed or
+//! mean the same here, one's picture, and one's own sounds of the
+//! soundboard, which are in IndexedDB (a format of Chromium's own, with
+//! values serialized by V8: `idb.rs`). Not taken: what only a page keeps
+//! (drafts, what was read, the inbox). Nothing of the desktop app's is changed or
 //! removed: its folder is only read, and it goes on working as before.
 
 use std::path::{Path, PathBuf};
@@ -33,6 +33,8 @@ pub enum Taken {
     Servers(usize),
     Settings,
     Picture,
+    /// One's own sounds of the soundboard, as many as were kept here.
+    Sounds(usize),
 }
 
 /// What the first start found of the desktop app, for the window to say.
@@ -44,8 +46,11 @@ pub struct Report {
     /// What could not be read, and why; the identity is then to be moved
     /// by hand (exported there, imported here).
     pub failed: Option<String>,
-    /// The desktop app has sounds of its own that stay there.
-    pub sounds_left: bool,
+    /// Sounds of the desktop app's that were not taken: more than fit
+    /// here, or files that did not read.
+    pub sounds_left: usize,
+    /// Why its sounds could not be read at all.
+    pub sounds_failed: Option<String>,
 }
 
 /// What the desktop app keeps, read and checked.
@@ -61,7 +66,9 @@ pub struct Found {
     pub active: Option<String>,
     pub settings: Option<Value>,
     pub avatar: Option<Vec<u8>>,
-    pub sounds: bool,
+    /// One's own sounds of the soundboard (IndexedDB); an error where
+    /// that database does not read.
+    pub sounds: Option<Result<crate::idb::Found, String>>,
 }
 
 /// Where the desktop app keeps its things on this machine. With
@@ -102,7 +109,8 @@ pub fn first_start(store: &Store) -> Option<Report> {
             from: from.clone(),
             taken: Vec::new(),
             failed: Some(why),
-            sounds_left: false,
+            sounds_left: 0,
+            sounds_failed: None,
         },
     };
     Some(report)
@@ -166,12 +174,7 @@ pub fn find(dir: &Path) -> Result<Found, String> {
         found.avatar = picture(&url);
     }
     // The web client's sounds live in IndexedDB, under the origin's name.
-    found.sounds = std::fs::read_dir(dir.join("IndexedDB")).is_ok_and(|entries| {
-        entries
-            .take(1024)
-            .flatten()
-            .any(|e| e.file_name().to_string_lossy().starts_with("app_schatter_"))
-    });
+    found.sounds = Some(crate::idb::read(dir));
     Ok(found)
 }
 
@@ -225,12 +228,57 @@ pub fn take_over(store: &Store, found: &Found, from: &Path) -> Report {
             taken.push(Taken::Settings);
         }
     }
+    let (sounds_left, sounds_failed) = take_sounds(store, found, &mut taken);
     Report {
         from: from.to_owned(),
         taken,
         failed,
-        sounds_left: found.sounds,
+        sounds_left,
+        sounds_failed,
     }
+}
+
+/// Keeps one's own sounds of the desktop app among those kept here, as
+/// many as fit and as each reads. Returns how many were not taken, and
+/// why the database could not be read, if it could not.
+fn take_sounds(store: &Store, found: &Found, taken: &mut Vec<Taken>) -> (usize, Option<String>) {
+    let sounds = match &found.sounds {
+        None => return (0, None),
+        Some(Err(why)) => return (0, Some(why.clone())),
+        Some(Ok(sounds)) => sounds,
+    };
+    let mut left = sounds.unreadable;
+    let mut kept = 0usize;
+    for sound in &sounds.sounds {
+        let name = if sound.name.is_empty() {
+            crate::ui::i18n::t("people.sound.defaultName")
+        } else {
+            sound.name.clone()
+        };
+        let colour = if is_colour(&sound.color) {
+            sound.color.as_str()
+        } else {
+            DEFAULT_COLOUR
+        };
+        // The store holds at most what it holds, takes what it takes of
+        // a file and decodes it as it does any other sound.
+        match store.add_own_sound(&sound.file, &name, colour) {
+            Ok(_) => kept += 1,
+            Err(_) => left += 1,
+        }
+    }
+    if kept > 0 {
+        taken.push(Taken::Sounds(kept));
+    }
+    (left, None)
+}
+
+/// The colour a sound gets when the desktop app's is not one.
+const DEFAULT_COLOUR: &str = "#b4553d";
+
+/// `#rrggbb`, as a sound's colour is written.
+fn is_colour(s: &str) -> bool {
+    s.len() == 7 && s.starts_with('#') && s[1..].bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 /// A value of Chromium's `localStorage`: a byte that says how it is
@@ -601,6 +649,125 @@ mod tests {
         assert_eq!(prefs.cue_volume, 0.25);
         assert_eq!(prefs.accent.map(|a| a.hue), Some(200.0));
         assert!(store.avatar().is_some());
+        let _ = std::fs::remove_dir_all(&here);
+        let _ = std::fs::remove_dir_all(&from);
+    }
+
+    /// A copy of a folder, to damage or to read from.
+    fn copy_tree(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let target = to.join(entry.file_name());
+            if entry.path().is_dir() {
+                copy_tree(&entry.path(), &target);
+            } else {
+                std::fs::copy(entry.path(), target).unwrap();
+            }
+        }
+    }
+
+    /// What a desktop app that kept sounds left: `fresh`, and the
+    /// IndexedDB Chromium wrote for four sounds put into the page's store
+    /// (two of sound, one whose file is no sound, one deleted again).
+    fn with_sounds(name: &str) -> PathBuf {
+        let from = scratch(name);
+        copy_tree(&fixture("fresh"), &from);
+        copy_tree(&fixture("idb"), &from);
+        from
+    }
+
+    #[test]
+    fn the_sounds_of_the_soundboard_are_taken_over_and_what_is_no_sound_is_said() {
+        let here = scratch("sounds-here");
+        let from = with_sounds("sounds-from");
+        let before = files(&from);
+        let store = Store::at(&here.join("native")).unwrap();
+        let found = find(&from).unwrap();
+        let report = take_over(&store, &found, &from);
+        assert!(
+            report.taken.contains(&Taken::Sounds(2)),
+            "{:?}",
+            report.taken
+        );
+        // The one whose file was no sound is left, and said; the deleted
+        // one never was there.
+        assert_eq!(report.sounds_left, 1);
+        assert_eq!(report.sounds_failed, None);
+        assert_eq!(files(&from), before, "the desktop app's folder changed");
+        let own = store.own_sounds();
+        assert_eq!(
+            own.iter()
+                .map(|s| (s.name.as_str(), s.color.as_str()))
+                .collect::<Vec<_>>(),
+            [("Ping", "#e5484d"), ("Dönk ✓", "#30a46c")]
+        );
+        // They are files of this program's own, the bytes the web client
+        // had kept.
+        let kept = std::fs::read(store.own_sound_path(&own[0])).unwrap();
+        let theirs =
+            std::fs::read(from.join("IndexedDB/app_schatter_0.indexeddb.blob/1/00/2")).unwrap();
+        assert_eq!(kept, theirs);
+        assert!(crate::sounds::decode(&kept).is_ok());
+        let _ = std::fs::remove_dir_all(&here);
+        let _ = std::fs::remove_dir_all(&from);
+    }
+
+    #[test]
+    fn no_more_sounds_are_taken_than_fit_and_the_rest_is_counted() {
+        let here = scratch("sounds-full");
+        let from = with_sounds("sounds-full-from");
+        let store = Store::at(&here.join("native")).unwrap();
+        // Room for one only.
+        let wav =
+            std::fs::read(from.join("IndexedDB/app_schatter_0.indexeddb.blob/1/00/2")).unwrap();
+        let tmp = here.join("one.wav");
+        std::fs::write(&tmp, wav).unwrap();
+        for n in 0..crate::store::MAX_OWN_SOUNDS - 1 {
+            store
+                .add_own_sound(&tmp, &format!("s{n}"), "#b4553d")
+                .unwrap();
+        }
+        let found = find(&from).unwrap();
+        let report = take_over(&store, &found, &from);
+        assert!(report.taken.contains(&Taken::Sounds(1)));
+        assert_eq!(report.sounds_left, 2, "one that did not fit, one no sound");
+        assert_eq!(store.own_sounds().len(), crate::store::MAX_OWN_SOUNDS);
+        let _ = std::fs::remove_dir_all(&here);
+        let _ = std::fs::remove_dir_all(&from);
+    }
+
+    #[test]
+    fn sounds_that_do_not_read_are_said_and_the_rest_is_taken_all_the_same() {
+        let here = scratch("sounds-damaged");
+        let from = with_sounds("sounds-damaged-from");
+        // The database is damaged: the sounds are not taken, and why is
+        // said; the identity and the rest still are.
+        let log = from.join("IndexedDB/app_schatter_0.indexeddb.leveldb/000003.log");
+        let mut bytes = std::fs::read(&log).unwrap();
+        let at = bytes.len() / 2;
+        bytes[at] ^= 0xff;
+        std::fs::write(&log, bytes).unwrap();
+        let store = Store::at(&here.join("native")).unwrap();
+        let found = find(&from).unwrap();
+        let report = take_over(&store, &found, &from);
+        assert!(report.sounds_failed.is_some());
+        assert!(report.taken.contains(&Taken::Identity));
+        assert!(store.own_sounds().is_empty());
+        let _ = std::fs::remove_dir_all(&here);
+        let _ = std::fs::remove_dir_all(&from);
+    }
+
+    #[test]
+    fn a_desktop_app_with_no_sounds_has_nothing_to_say_of_them() {
+        let here = scratch("sounds-none");
+        let from = scratch("sounds-none-from");
+        copy("fresh", &from);
+        let store = Store::at(&here.join("native")).unwrap();
+        let report = take_over(&store, &find(&from).unwrap(), &from);
+        assert_eq!(report.sounds_left, 0);
+        assert_eq!(report.sounds_failed, None);
+        assert!(!report.taken.iter().any(|t| matches!(t, Taken::Sounds(_))));
         let _ = std::fs::remove_dir_all(&here);
         let _ = std::fs::remove_dir_all(&from);
     }

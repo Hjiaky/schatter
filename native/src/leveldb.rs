@@ -30,6 +30,11 @@ pub struct Limits {
     pub value: usize,
     /// Bytes a block may say it decompresses to.
     pub block: usize,
+    /// The name of the comparator the manifest has to name: what the
+    /// database was ordered by. Keys are only read here, never looked up
+    /// by order, so a database ordered another way reads the same;
+    /// anything else than the one named is not Chromium's.
+    pub comparator: &'static str,
 }
 
 impl Default for Limits {
@@ -41,6 +46,7 @@ impl Default for Limits {
             keys: 10_000,
             value: 16 << 20,
             block: 32 << 20,
+            comparator: "leveldb.BytewiseComparator",
         }
     }
 }
@@ -162,7 +168,7 @@ impl Reader<'_> {
             while !r.0.is_empty() {
                 match r.varint32()? {
                     1 => {
-                        comparator_ok = r.prefixed()? == b"leveldb.BytewiseComparator";
+                        comparator_ok = r.prefixed()? == self.limits.comparator.as_bytes();
                     }
                     2 => log = r.varint64()?,
                     // Next file number, last sequence, previous log: not needed.

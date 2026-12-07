@@ -182,7 +182,7 @@ impl Play {
                     changed = true;
                 }
                 Event::Stopped(why) => {
-                    self.status = Some(why.clone());
+                    self.status = Some(stopped_words(why));
                     self.over = true;
                     changed = true;
                 }
@@ -609,9 +609,53 @@ pub fn paint(picture: &Picture, size: [f32; 2]) -> El {
     view
 }
 
+/// Why a game stopped, in the window's language where the web client has
+/// words for it (`games.ended.stuck`, `games.ended.failed`); the other
+/// reasons are said as the game thread says them, as there.
+fn stopped_words(why: &str) -> String {
+    if why == schatter_game::runtime::STUCK {
+        crate::ui::i18n::t("games.ended.stuck")
+    } else if why == schatter_game::runtime::FAILED {
+        crate::ui::i18n::t("games.ended.failed")
+    } else {
+        why.to_owned()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_game_that_ran_out_of_fuel_or_failed_is_said_in_the_windows_words() {
+        use crate::ui::i18n::t;
+        assert_eq!(
+            stopped_words(schatter_game::runtime::STUCK),
+            t("games.ended.stuck")
+        );
+        assert_eq!(
+            stopped_words(schatter_game::runtime::FAILED),
+            t("games.ended.failed")
+        );
+        // What the web client has no words for is said as it comes.
+        assert_eq!(
+            stopped_words("The game was stopped: it went too deep."),
+            "The game was stopped: it went too deep."
+        );
+        assert_ne!(t("games.ended.stuck"), "games.ended.stuck");
+    }
+
+    #[test]
+    fn why_a_table_ended_is_the_web_clients_text() {
+        use crate::ui::i18n::t;
+        assert_eq!(crate::net::games_off(), t("games.ended.off"));
+        for key in ["lost", "off", "closed", "removed", "failed", "stuck"] {
+            assert!(
+                crate::ui::i18n::exists(&format!("games.ended.{key}")),
+                "{key}"
+            );
+        }
+    }
 
     #[test]
     fn a_point_of_the_panel_is_one_of_the_game() {
