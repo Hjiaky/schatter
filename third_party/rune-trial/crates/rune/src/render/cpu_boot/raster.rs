@@ -521,22 +521,120 @@ impl Painter<'_, '_> {
     /// A `KIND_IMAGE` from its image page.
     fn image(&mut self, i: &Instance, r: [u32; 4], clip: &Clip) {
         let Some(page) = self.scene.images.get(i.params[0] as usize) else { return };
+        // Drawn straight into the window, nearest, untinted and whole: where an opaque texel
+        // lands well inside the box and the clip, its bytes are a table's (`Opaque`).
+        let fast = if self.depth == 0 && !slow_images() { Opaque::of(i) } else { None };
         let segs = self.segments(r, None, clip);
         let mut k = 0;
         for y in r[1]..r[3] {
             let py = y as f32 + 0.5;
             while segs[k].y1 <= y { k += 1; }
             let (whole, vis) = (segs[k].whole, segs[k].vis);
-            for x in vis.iter().flat_map(|(a, b)| a..b) {
-                let p = [x as f32 + 0.5, py];
-                let c = shade::image(i, page, p);
-                if c == [0.0; 4] { continue; }
-                let a = if p[0] >= whole.0 && p[0] <= whole.1 { 1.0 } else { clip.alpha(p) };
-                self.stats.shaded_px += 1;
-                self.put(x, y, c.map(|v| v * a));
+            let row = fast.as_ref().and_then(|f| f.row(i, page, py).map(|at| (f, at)));
+            for (va, vb) in vis.iter() {
+                let (mut a, mut b) = (va, va);
+                if let Some((f, _)) = row {
+                    let inside = |x: u32| { let px = x as f32 + 0.5; px >= whole.0 && px <= whole.1 && px >= f.sure[0] && px <= f.sure[1] };
+                    // The pixels inside are one run (both ranges are intervals).
+                    a = (va..vb).find(|&x| inside(x)).unwrap_or(vb);
+                    b = (a..vb).rev().find(|&x| inside(x)).map_or(a, |x| x + 1);
+                }
+                for x in (va..a).chain(b..vb) {
+                    let p = [x as f32 + 0.5, py];
+                    let c = shade::image(i, page, p);
+                    if c == [0.0; 4] { continue; }
+                    let alpha = if p[0] >= whole.0 && p[0] <= whole.1 { 1.0 } else { clip.alpha(p) };
+                    self.stats.shaded_px += 1;
+                    self.put(x, y, c.map(|v| v * alpha));
+                }
+                if let Some((f, at)) = row && b > a {
+                    self.stats.shaded_px += u64::from(b - a);
+                    #[cfg(test)]
+                    WHOLE_PIXELS.fetch_add((b - a) as usize, Ordering::Relaxed);
+                    f.run(i, page, at, py, a, self.surface.row(a, y, b - a));
+                }
             }
         }
         self.segs = segs;
+    }
+}
+
+/// Tests paint with `Opaque` off to compare (`opaque_tests.rs`), and count the pixels it drew.
+#[cfg(test)]
+pub(super) static SLOW_IMAGES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[cfg(test)]
+pub(super) static WHOLE_PIXELS: AtomicUsize = AtomicUsize::new(0);
+
+#[inline]
+fn slow_images() -> bool {
+    #[cfg(test)]
+    { SLOW_IMAGES.load(Ordering::Relaxed) }
+    #[cfg(not(test))]
+    { false }
+}
+
+/// An image instance that may be drawn a row at a time: nearest, untinted, at full opacity,
+/// clamped to its own texels, into the window. Inside `sure` (pixel centres at least two pixels
+/// and its corners' reach from its edges) its coverage is whole, so an opaque texel writes the
+/// bytes `put` would blend from it over anything: each channel through `shade::opaque_bytes`.
+/// Every other texel takes `shade::image` and the same blend, so the bytes are the same.
+struct Opaque {
+    /// x0, x1 of the pixel centres whose coverage is surely whole; the rows' are checked by `row`.
+    sure: [f32; 2],
+    sure_y: [f32; 2],
+    lo: [i32; 2],
+    hi: [i32; 2],
+}
+
+impl Opaque {
+    fn of(i: &Instance) -> Option<Opaque> {
+        let finite = i.rect.iter().chain(&i.uv).chain(&i.radii).all(|v| v.is_finite());
+        if !finite || !(i.rect[2] > 0.0 && i.rect[3] > 0.0 && i.uv[2] > 0.0 && i.uv[3] > 0.0) || i.fill[3] != 1.0 { return None; }
+        let flags = if i.params[2].is_finite() { (i.params[2].max(0.0) + 0.5) as u32 } else { 0 };
+        let wrap = if i.params[3].is_finite() { (i.params[3].max(0.0) + 0.5) as u32 } else { 0 };
+        if flags & shader_consts::IMAGE_FLAG_NEAREST == 0 || flags & shader_consts::IMAGE_FLAG_TINT != 0 || wrap > 1 { return None; }
+        let reach = i.radii.iter().fold(0.0f32, |m, r| m.max(r.abs())) * crate::render::CONTINUOUS_K.max(1.0) + 2.0;
+        let sure = [i.rect[0] + reach, i.rect[0] + i.rect[2] - reach];
+        let sure_y = [i.rect[1] + reach, i.rect[1] + i.rect[3] - reach];
+        if sure[0] > sure[1] || sure_y[0] > sure_y[1] { return None; }
+        let lo = [i.uv[0] as i32, i.uv[1] as i32];
+        let hi = [
+            lo[0].saturating_add((i.uv[2] as i32).saturating_sub(1).max(0)),
+            lo[1].saturating_add((i.uv[3] as i32).saturating_sub(1).max(0)),
+        ];
+        Some(Opaque { sure, sure_y, lo, hi })
+    }
+
+    /// The byte offset of the texel row that row centre `py` samples, as `shade::image` finds
+    /// it; None outside `sure_y`, where it isn't finite, or off the page.
+    fn row(&self, i: &Instance, page: &super::Image<'_>, py: f32) -> Option<usize> {
+        if py < self.sure_y[0] || py > self.sure_y[1] { return None; }
+        let v = (py - i.rect[1]) * i.uv[3] / i.rect[3];
+        if !v.is_finite() { return None; }
+        let t = self.lo[1].saturating_add(v.floor() as i32).clamp(self.lo[1], self.hi[1]);
+        if t < 0 { return None; }
+        (t as usize).checked_mul(page.width as usize)?.checked_mul(4)
+    }
+
+    /// Pixels `x0..` of row centre `py`, `out` their B, G, R, A bytes in the window.
+    fn run(&self, i: &Instance, page: &super::Image<'_>, at: usize, py: f32, x0: u32, out: &mut [u8]) {
+        let table = shade::opaque_bytes();
+        let (w, data) = (page.width, &*page.data);
+        for (n, px) in out.chunks_exact_mut(4).enumerate() {
+            let x = x0 + n as u32;
+            let p = [x as f32 + 0.5, py];
+            let u = (p[0] - i.rect[0]) * i.uv[2] / i.rect[2];
+            let t = self.lo[0].saturating_add(u.floor() as i32).clamp(self.lo[0], self.hi[0]);
+            let c = (t >= 0 && (t as u32) < w).then(|| at.checked_add(t as usize * 4)).flatten().and_then(|o| data.get(o..o.checked_add(4)?));
+            match c {
+                Some(c) if c[3] == 255 && u.is_finite() => px.copy_from_slice(&[table[c[2] as usize], table[c[1] as usize], table[c[0] as usize], 255]),
+                _ => {
+                    // What `put` does with the shaded texel, into the window.
+                    let c = shade::image(i, page, p);
+                    if c != [0.0; 4] && c[0].max(c[1]).max(c[2]).max(c[3]) * 255.0 > 0.5 { blend::over_rgba(px, c); }
+                }
+            }
+        }
     }
 }
 

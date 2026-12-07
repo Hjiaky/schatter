@@ -591,6 +591,14 @@ fn srgb_tables() -> &'static ([f32; 256], [f32; 256]) {
     })
 }
 
+/// The byte an opaque texel's channel `v` puts into the window when drawn whole: its round trip
+/// through sRGB (`image_texel`) in the target's 8-bit steps, as `blend::over_rgba` stores it
+/// over anything.
+pub(super) fn opaque_bytes() -> &'static [u8; 256] {
+    static BYTES: std::sync::OnceLock<[u8; 256]> = std::sync::OnceLock::new();
+    BYTES.get_or_init(|| { let (_, round_trip) = srgb_tables(); round_trip.map(|v| super::blend::q(v * 255.0)) })
+}
+
 /// Wraps integer texel index `k` into `[0, n)` (`n >= 1`), mirroring `shader.wgsl` `wrap_texel`.
 fn wrap_texel(k: i32, n: i32, mode: u32) -> i32 {
     if mode == shader_consts::IMAGE_WRAP_REPEAT {
