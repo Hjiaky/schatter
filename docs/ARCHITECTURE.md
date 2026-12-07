@@ -2400,10 +2400,16 @@ numbers:
     was until it has grown, some seconds; and on a line that carries
     less than the 1.5 Mbit/s an estimate starts with, the first second
     or two of a share are late or lost. A
-    share that is told to send less does so within a few pictures, but
-    OpenH264 at one thread is still what a fast processor encodes of
-    1440p at sixty a second, or is not; the share's line says "the
-    processor cannot keep up" then, and nothing lowers the size for it.
+    share that is told to send less does so within a few pictures. A
+    processor that cannot keep up is given less to do: when reading,
+    fitting and encoding a picture took more than nine tenths of the
+    time a picture has for three seconds, *games and video* is held at
+    the floor's size first, and either kind then gives up pictures (30,
+    20, 15, 10, 5 a second); it gets them back, and then its size, after
+    ten seconds in which the work took half the time the next step has,
+    twice as long each time it fell again. This was tried with numbers
+    (`rate.rs`), not on a slow machine. OpenH264 is one thread, and that
+    is 1080p at sixty a second on a fast processor and no more.
     What a watched screen receives is not shown, only what a share sends.
 
 ## Encryption

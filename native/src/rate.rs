@@ -117,7 +117,30 @@ pub struct Rate {
     /// in a row it did not.
     tight: bool,
     slack: u32,
+    /// What the processor manages: pictures a second at most, whether the
+    /// size is at the floor for its sake, and the seconds in a row it
+    /// fell short or had room to spare.
+    cpu_fps: u32,
+    cpu_held: bool,
+    busy: u32,
+    spare: u32,
+    /// How often it gave way to the processor: each time it waits twice
+    /// as long before it tries more again.
+    gave_way: u32,
 }
+
+/// The processor falls short when the work on a picture takes this part
+/// of the time there is for one, for [`BUSY_FOR`] seconds running; it has
+/// room when the work would take no more than [`SPARE`] of the time at
+/// the next step up, for [`SPARE_FOR`] seconds, doubled for each time it
+/// gave way, up to [`SPARE_MOST`].
+pub const BUSY: f64 = 0.9;
+pub const BUSY_FOR: u32 = 3;
+pub const SPARE: f64 = 0.5;
+pub const SPARE_FOR: u32 = 10;
+pub const SPARE_MOST: u32 = 160;
+/// Pictures a second a processor that falls short is brought to.
+const CPU_STEPS: [u32; 6] = [60, 30, 20, 15, 10, 5];
 
 impl Rate {
     /// A share that begins at `now`. `estimate`: the last one the call
@@ -144,7 +167,84 @@ impl Rate {
             good_since: None,
             tight: false,
             slack: 0,
+            cpu_fps: fps.clamp(1, 60),
+            cpu_held: false,
+            busy: 0,
+            spare: 0,
+            gave_way: 0,
         }
+    }
+
+    /// What the share's thread did in the second that ended: the work on
+    /// one picture (reading the screen, its size and colours, the
+    /// encoder) took `each_us` microseconds on average, at the size and
+    /// rate of the plan it had. A processor that cannot keep up gets less
+    /// to do: a share for games is made smaller first and then slower, a
+    /// share for text only slower; one with room to spare gets it back,
+    /// step by step.
+    pub fn worked(&mut self, each_us: u64) {
+        if each_us == 0 {
+            return;
+        }
+        let now = self.cpu_fps.min(self.fps).max(1);
+        let time = |fps: u32| 1_000_000.0 / f64::from(fps.max(1));
+        let each = each_us as f64;
+        if each > time(now) * BUSY {
+            self.spare = 0;
+            self.busy += 1;
+            if self.busy < BUSY_FOR {
+                return;
+            }
+            self.busy = 0;
+            self.gave_way = self.gave_way.saturating_add(1);
+            if self.motion && !self.cpu_held && !self.held {
+                // Smaller: 4/9 of the pixels, about that much of the work.
+                self.cpu_held = true;
+                return;
+            }
+            // The first step down at which the work has room.
+            self.cpu_fps = CPU_STEPS
+                .iter()
+                .copied()
+                .find(|&step| step < now && each <= time(step) * BUSY)
+                .unwrap_or(5);
+            return;
+        }
+        self.busy = 0;
+        // More again: pictures first, then the size.
+        let more = CPU_STEPS
+            .iter()
+            .rev()
+            .copied()
+            .find(|&step| step > now)
+            .map(|step| step.min(self.fps));
+        let room = match more {
+            Some(step) if now < self.fps => each <= time(step) * SPARE,
+            // At its full rate: the size, which is 9/4 of the work.
+            _ if self.cpu_held => each * 2.25 <= time(now) * SPARE,
+            _ => false,
+        };
+        if !room {
+            self.spare = 0;
+            return;
+        }
+        self.spare += 1;
+        let wait = SPARE_FOR
+            .saturating_mul(1 << self.gave_way.saturating_sub(1).min(8))
+            .min(SPARE_MOST);
+        if self.spare < wait {
+            return;
+        }
+        self.spare = 0;
+        match more {
+            Some(step) if now < self.fps => self.cpu_fps = step,
+            _ => self.cpu_held = false,
+        }
+    }
+
+    /// Whether the processor, not the connection, holds the share back.
+    pub fn processor_short(&self) -> bool {
+        self.cpu_held || self.cpu_fps < self.fps
     }
 
     /// What the share sent in the second that ended: so many bits of
@@ -206,8 +306,8 @@ impl Rate {
         };
         Plan {
             bitrate,
-            fps,
-            held: self.held,
+            fps: fps.min(self.cpu_fps).max(1),
+            held: self.held || self.cpu_held,
         }
     }
 
@@ -276,6 +376,84 @@ fn fewer(fps: u32, part: f64) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_processor_that_falls_short_gets_less_to_do_and_more_again() {
+        let start = Instant::now();
+        // Text at 60: the work on a picture takes 31 ms.
+        let mut rate = Rate::new(start, 8_000_000, 60, false, false, None);
+        rate.worked(31_000);
+        rate.worked(31_000);
+        assert_eq!(rate.tick(start).fps, 60, "not on two seconds");
+        rate.worked(31_000);
+        let plan = rate.tick(start);
+        // 30 a second has 33 ms for each: 31 ms is too near. 20 it is.
+        assert_eq!((plan.fps, plan.held), (20, false));
+        assert!(rate.processor_short());
+        // One good second is no reason; nor is work that would not fit.
+        rate.worked(10_000);
+        rate.worked(20_000);
+        assert_eq!(rate.tick(start).fps, 20);
+        // Ten seconds with room for 30 (half of 33 ms): 30.
+        for _ in 0..SPARE_FOR {
+            rate.worked(15_000);
+        }
+        assert_eq!(rate.tick(start).fps, 30);
+        // And back down: the next way up takes twice as long.
+        for _ in 0..BUSY_FOR {
+            rate.worked(32_000);
+        }
+        assert_eq!(rate.tick(start).fps, 20);
+        for _ in 0..SPARE_FOR {
+            rate.worked(15_000);
+        }
+        assert_eq!(rate.tick(start).fps, 20, "not as soon as the first time");
+        for _ in 0..SPARE_FOR {
+            rate.worked(15_000);
+        }
+        assert_eq!(rate.tick(start).fps, 30);
+        // Never past what was asked, never to nothing, whatever is said.
+        let mut rate = Rate::new(start, 8_000_000, 30, false, false, None);
+        for _ in 0..1000 {
+            rate.worked(1);
+        }
+        assert_eq!(rate.tick(start).fps, 30);
+        for _ in 0..1000 {
+            rate.worked(u64::MAX);
+        }
+        assert_eq!(rate.tick(start).fps, 5);
+        rate.worked(0);
+        assert_eq!(rate.tick(start).fps, 5);
+    }
+
+    #[test]
+    fn a_game_is_made_smaller_before_it_is_made_slower() {
+        let start = Instant::now();
+        let mut rate = Rate::new(start, 8_000_000, 60, true, false, None);
+        for _ in 0..BUSY_FOR {
+            rate.worked(25_000);
+        }
+        let plan = rate.tick(start);
+        assert_eq!((plan.fps, plan.held), (60, true));
+        // Smaller, and still too much: slower.
+        for _ in 0..BUSY_FOR {
+            rate.worked(20_000);
+        }
+        let plan = rate.tick(start);
+        assert_eq!((plan.fps, plan.held), (30, true));
+        // Room: the pictures come back first, then the size.
+        for _ in 0..SPARE_FOR * 2 {
+            rate.worked(3_000);
+        }
+        let plan = rate.tick(start);
+        assert_eq!((plan.fps, plan.held), (60, true));
+        for _ in 0..SPARE_FOR * 2 {
+            rate.worked(3_000);
+        }
+        let plan = rate.tick(start);
+        assert_eq!((plan.fps, plan.held), (60, false));
+        assert!(!rate.processor_short());
+    }
 
     const MBIT: u64 = 1_000_000;
 

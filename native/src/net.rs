@@ -3946,13 +3946,18 @@ impl Worker {
                 // Once a second: whether it uses what it may, and a share
                 // that was held may be let go.
                 share.rate.sent(sent.bytes.saturating_mul(8), sent.skipped);
+                // And whether its processor keeps up with it.
+                let looked = u64::from(sent.pictures + sent.skipped).max(1);
+                share
+                    .rate
+                    .worked((sent.grab_us + sent.fit_us + sent.encode_us) / looked);
                 let plan = share.rate.tick(Instant::now());
                 share.steer.set(plan);
                 let short = u64::from(plan.bitrate) * 10 < u64::from(share.ceiling) * 9;
                 let stats = sent.stats(share.fps, plan, short);
                 if self.trace {
                     println!(
-                        "TRACE share {}x{} pictures={} skipped={} kbit={} plan_kbit={} plan_fps={} held={} grab_us={} fit_us={} encode_us={}",
+                        "TRACE share {}x{} pictures={} skipped={} kbit={} plan_kbit={} plan_fps={} held={} grab_us={} fit_us={} encode_us={} processor_short={}",
                         sent.width,
                         sent.height,
                         sent.pictures,
@@ -3964,6 +3969,7 @@ impl Worker {
                         sent.grab_us / u64::from(sent.pictures + sent.skipped).max(1),
                         sent.fit_us / u64::from(sent.pictures + sent.skipped).max(1),
                         sent.encode_us / u64::from(sent.pictures + sent.skipped).max(1),
+                        share.rate.processor_short(),
                     );
                 }
                 self.tell(Update::Share(Some(stats)));

@@ -446,13 +446,10 @@ impl Capturer {
             .and_then(|c| c.reply().ok());
             match (read, &self.shared) {
                 (Some(reply), Some(Ok(shared))) if reply.size as usize == len => {
-                    // Copied out with alpha set, in one go.
-                    bgra = shared.map[..len]
-                        .as_chunks::<4>()
-                        .0
-                        .iter()
-                        .flat_map(|px| [px[0], px[1], px[2], 255])
-                        .collect();
+                    bgra.extend_from_slice(&shared.map[..len]);
+                    for pixel in bgra.as_chunks_mut::<4>().0 {
+                        pixel[3] = 255;
+                    }
                 }
                 _ => {
                     // It was there and does not answer as it should: the
