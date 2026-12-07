@@ -343,6 +343,7 @@ cargo test --workspace          # crates and store; no display needed
 ./wayland.sh                    # sharing through the portal, and the window, under Wayland
 ./wayland-share.sh              # sharing a screen through a real compositor (headless Sway) and its portal; skips where it cannot
 ./windows.sh                    # the Windows build under Wine
+./windows-use.sh [dir]          # the Windows build in use under Wine: text, files, settings, a call, screens, a game, the tray, an update
 # on Windows itself: the shell (the identity of toasts, the tray, one instance per directory)
 cargo test --bin schatter-native -- --ignored --nocapture desktop::windows
 cargo test --test windows_shell -- --ignored --nocapture

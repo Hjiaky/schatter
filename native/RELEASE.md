@@ -208,6 +208,32 @@
   which has no such encoder, and the rest tested on Linux against a
   stand-in. `docs/ARCHITECTURE.md` → Known gaps says what to try on a
   machine with each of the three cards.
+- **The Windows build in use, under Wine** (`windows-use.sh`,
+  `tests/wine.rs`): the program built for Windows, driven past its first
+  screen as `e2e.sh` drives the Linux build. It found three faults,
+  mended:
+  - **No file dialog opened, on any system.** Rune's system dialogs are
+    a feature this program never asked for, so the paperclip, saving a
+    file, choosing a picture and exporting or importing the identity each
+    got an error back that nothing showed. The feature is on now: Windows
+    shows its own dialogs (rfd, the one crate added to `Cargo.lock`),
+    Linux the desktop portal's.
+  - **A file saved on Windows was offered the temporary folder**: the
+    dialog started in `$HOME\Downloads`, and Windows has no `HOME`. It
+    starts in the Downloads folder the shell knows now
+    (`SHGetKnownFolderPath`), and the identity is exported from the
+    person's own folder (`%USERPROFILE%`), not the temporary one.
+  - **`windows.sh` ran nothing on a machine new to Wine**: it made its
+    Wine directory with the mingw libraries in `WINEPATH`, whose 32-bit
+    half then loaded mingw's 64-bit `zlib1.dll`, and every program after
+    it failed with "could not load kernel32.dll". It makes a directory of
+    its own, before those libraries are named; its window step set a
+    variable the program does not read (now `SCHATTER_NATIVE_DIR`), and
+    its installer took the 1.2 GB debug build (now stripped).
+  Also: a server that cannot be reached says why with `--trace`
+  (`TRACE unreached …`). Not tried: Linux's portal dialog on a real
+  desktop (no portal under Xvfb, where it answers with an error as
+  before).
 
 # 0.1.0
 
@@ -757,6 +783,35 @@ On Linux, with the real system services and no person:
   - GDI captures a painted window as the whole screen and as that window.
   - The sound devices through WASAPI, in the PipeWire room, have the echo
     taken out.
+  - The program's window read back with GDI (`tests/windows_window.rs`),
+    and its identity in the registry with its picture
+    (`tests/windows_shell.rs`), which until now ran only on Windows.
+- `windows-use.sh`: the Windows build in use under Wine 9, with the real
+  server, a participant made of the core and the Linux build on a second
+  display, in some 80 seconds and an update in four minutes (most of it
+  NSIS packing):
+  - a name typed into the welcome screen, the server joined with an
+    invite, messages both ways, signed;
+  - a file attached through Wine's Open dialog, arriving whole; one
+    saved through its Save dialog, which starts in Downloads;
+  - the settings, and the microphone tested there: a tone of 440 Hz
+    played into the room reads −12 dB through WASAPI; the devices list
+    PipeWire's;
+  - a call of three: what the others say is played through WASAPI into
+    the room (600 Hz and 1000 Hz recorded there), and the tone in the
+    room goes through WASAPI's microphone to both, a clean 440 Hz;
+  - its screen captured with GDI (1600 × 1000, the window on it) and
+    watched by the core and by the Linux build; the Linux build's screen
+    watched in it;
+  - pool for two at the window, both games at one hash after the break;
+  - the window closed to the tray (a tray Wine can put its icon in:
+    stalonetray), shown again by a click on the icon; its menu shows;
+  - an update: 0.1.0 installed with the real installer, a server over
+    HTTPS (a certificate from an authority in the Wine directory's
+    root store) offers 9.9.9, Update loads and checks it, Restart hands
+    it to the installer (`/S --updated`), which waits for the program to
+    end, writes over it, starts it again, and the registry says 9.9.9;
+    the new start removes what was loaded.
 
 ## What it costs
 
@@ -892,20 +947,37 @@ both measured by the same script.
 - **On a real desktop, by a person:** a GPU (everything was drawn by
   Vulkan on the CPU), a compositor's own screen-cast backend (it needs a
   GPU), input methods, and keyboards other than the one `xdotool` types.
-- **Windows itself.** Under Wine 9 the Windows build starts and draws
-  its window (the welcome screen, as on Linux), and the installer made
-  with the real program installs without questions and is taken away
-  again by its uninstaller (`windows.sh` does both); nothing beyond the
-  first screen was used there. That run found two faults of the Windows
-  build, both mended: two writes of one file at once were refused, and
-  the game host read a wrong pointer in a build that is not optimised. None of the capture made since 0.1.0 has run on a
+- **Windows itself.** Under Wine 9 the Windows build is used as a
+  person uses it (`windows-use.sh`, under "How it was tried"): text,
+  files both ways through the system's dialogs, settings, a call through
+  WASAPI, its screen shared with GDI and another watched, a game, the
+  tray, an update through the installer. The runs found five faults of
+  the Windows build, all mended (two writes of one file at once refused,
+  the game host unoptimised, no file dialog at all, a save offered the
+  temporary folder, `windows.sh` itself). What Wine cannot show, and so
+  still needs a real Windows:
+  - **one copy per directory**: Wine 9 makes a second named pipe with
+    `FILE_FLAG_FIRST_PIPE_INSTANCE` where Windows refuses it
+    (`ERROR_ACCESS_DENIED`, as documented), so a second start under Wine
+    runs beside the first; `packaging/wine/first-pipe.c` shows it, and
+    the hand-over is skipped there only where it finds that;
+  - **the window on the graphics card**: Wine has no DirectComposition
+    (`DCompositionCreateDevice2` is not implemented), and Rune draws on
+    the processor there;
+  - **the tray without help**: Wine shows an icon only where an XEmbed
+    tray runs (stalonetray in the script); Windows always has one;
+  - **symbols beyond the program's fonts**: Wine's fonts have no "▸"
+    (U+25B8, before "Guests"), which Windows' Segoe UI Symbol has; it is
+    drawn as a box there;
+  - **toasts**: Wine has no class for Windows' XML parser;
+  - the screen's sound, Windows.Graphics.Capture and DXGI (below).
+  None of the capture made since 0.1.0 has run on a
   real Windows: Windows.Graphics.Capture, DXGI desktop duplication, the
   pointer drawn from DXGI's shapes, several monitors in one picture, a
   capture made again after a display change, sleep or the lock screen,
   and the fall from one way to the next were checked by the compiler and
-  by tests of their arithmetic on Linux only. Wine has neither way, so
-  under it every share should fall to GDI; `windows.sh` was not run
-  since. The yellow border is asked away and
+  by tests of their arithmetic on Linux only. Wine has neither way, and
+  under it every share fell to GDI, as it should. The yellow border is asked away and
   has no setting yet. The
   screen's sound (WASAPI's process loopback, and the loopback of the
   whole output it falls back to) is refused by Wine; `tests/loopback.rs`

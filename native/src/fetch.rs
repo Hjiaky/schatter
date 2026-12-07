@@ -11,7 +11,7 @@
 //! [`SERVER_AT_ONCE`] and [`SERVER_QUEUED`]: one that is slow holds up
 //! only its own. What finds its queue full is not fetched now.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
@@ -628,6 +628,55 @@ pub fn safe_name(name: &str) -> String {
     out
 }
 
+/// The person's own folder: `%USERPROFILE%` on Windows, which has no
+/// `HOME`; `$HOME` elsewhere.
+pub fn home() -> Option<PathBuf> {
+    home_from(cfg!(windows), |name| std::env::var_os(name))
+}
+
+fn home_from(windows: bool, var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
+    let name = if windows { "USERPROFILE" } else { "HOME" };
+    var(name).filter(|v| !v.is_empty()).map(PathBuf::from)
+}
+
+/// Where a file the person saves is offered to go: their Downloads
+/// folder, else their own folder, else the temporary one. On Windows the
+/// Downloads folder is the one the shell knows, wherever it was moved.
+pub fn downloads() -> PathBuf {
+    let known = known_downloads().or_else(|| home().map(|h| h.join("Downloads")));
+    downloads_from(known, home(), |d| d.is_dir())
+}
+
+fn downloads_from(
+    downloads: Option<PathBuf>,
+    home: Option<PathBuf>,
+    is_dir: impl Fn(&Path) -> bool,
+) -> PathBuf {
+    downloads
+        .filter(|d| is_dir(d))
+        .or(home.filter(|h| is_dir(h)))
+        .unwrap_or_else(std::env::temp_dir)
+}
+
+#[cfg(windows)]
+fn known_downloads() -> Option<PathBuf> {
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{FOLDERID_Downloads, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
+    // SAFETY: the path the shell hands back is read once and freed once,
+    // as its documentation asks.
+    unsafe {
+        let path = SHGetKnownFolderPath(&FOLDERID_Downloads, KF_FLAG_DEFAULT, None).ok()?;
+        let read = path.to_string();
+        CoTaskMemFree(Some(path.0 as *const _));
+        read.ok().filter(|p| !p.is_empty()).map(PathBuf::from)
+    }
+}
+
+#[cfg(not(windows))]
+fn known_downloads() -> Option<PathBuf> {
+    None
+}
+
 /// What a file is, by its first bytes, else by its name.
 pub fn mime_of(data: &[u8], name: &str) -> String {
     let starts = |magic: &[u8]| data.starts_with(magic);
@@ -901,6 +950,49 @@ pub async fn send_pieces(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Windows has no `HOME` (Wine passes none on either), so a save
+    /// offered from `$HOME` went to the temporary folder there.
+    #[test]
+    fn home_is_the_systems_own() {
+        let env = |name: &str| match name {
+            "HOME" => Some("/home/mo".into()),
+            "USERPROFILE" => Some(r"C:\Users\Mo".into()),
+            _ => None,
+        };
+        assert_eq!(home_from(false, env), Some(PathBuf::from("/home/mo")));
+        assert_eq!(home_from(true, env), Some(PathBuf::from(r"C:\Users\Mo")));
+        let only_home = |name: &str| (name == "HOME").then(|| "/home/mo".into());
+        assert_eq!(home_from(true, only_home), None);
+        assert_eq!(home_from(false, |_| Some("".into())), None);
+    }
+
+    #[test]
+    fn a_save_goes_to_downloads_else_home_else_temp() {
+        let (down, home) = (PathBuf::from("/h/Downloads"), PathBuf::from("/h"));
+        let both = |_: &Path| true;
+        let only_home = |d: &Path| d == Path::new("/h");
+        let neither = |_: &Path| false;
+        let pick = |is_dir: &dyn Fn(&Path) -> bool| {
+            downloads_from(Some(down.clone()), Some(home.clone()), is_dir)
+        };
+        assert_eq!(pick(&both), down);
+        assert_eq!(pick(&only_home), home);
+        assert_eq!(pick(&neither), std::env::temp_dir());
+        assert_eq!(downloads_from(None, None, both), std::env::temp_dir());
+    }
+
+    /// The Downloads folder Windows' shell names, there and under Wine:
+    /// a folder that is there, in the person's own.
+    #[cfg(windows)]
+    #[test]
+    fn windows_offers_the_shells_downloads_folder() {
+        let known = known_downloads().expect("the shell names a Downloads folder");
+        let home = home().expect("USERPROFILE");
+        assert!(known.starts_with(&home), "{known:?} is not in {home:?}");
+        assert_eq!(downloads(), known);
+        assert!(known.is_dir());
+    }
 
     /// A GIF of `n` frames of `w` by `h`, each `ms` long, each a colour.
     fn gif(n: usize, w: u32, h: u32, ms: u32) -> Vec<u8> {

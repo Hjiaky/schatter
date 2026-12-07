@@ -296,9 +296,7 @@ impl Client {
             return;
         };
         let name = format!("schatter-identity-{}.json", &identity.id()[..8]);
-        let dir = std::env::var_os("HOME")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(std::env::temp_dir);
+        let dir = crate::fetch::home().unwrap_or_else(std::env::temp_dir);
         let text = identity.export();
         tx.save_file(
             FileDialogOptions {

@@ -6,7 +6,10 @@
 //! and menu, the flashing taskbar button, keys while another program is in
 //! front) is listed in `RELEASE.md`. Linux's counterpart is `shell.rs`.
 //!
-//! Run by the Windows CI job; not under Wine.
+//! Run by the Windows CI job, and under Wine by `windows.sh`. Wine 9
+//! makes a second "first instance" of a named pipe where Windows refuses
+//! it, and Rune's one instance rests on that refusal: there, and only
+//! where a probe finds exactly that, the hand-over is skipped.
 #![cfg(windows)]
 
 use std::io::BufRead;
@@ -88,6 +91,66 @@ fn registry(args: &[&str]) -> (bool, String) {
 
 const KEY: &str = "HKCU\\Software\\Classes\\AppUserModelId\\de.schatter.native";
 
+/// Whether this system refuses a second pipe made with
+/// `FILE_FLAG_FIRST_PIPE_INSTANCE` while the first is open, as Windows
+/// documents (`ERROR_ACCESS_DENIED`) and Rune's `single_instance` needs.
+fn first_pipe_instance_is_kept() -> bool {
+    use std::ffi::c_void;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateNamedPipeW(
+            name: *const u16,
+            open_mode: u32,
+            pipe_mode: u32,
+            instances: u32,
+            out_size: u32,
+            in_size: u32,
+            timeout: u32,
+            security: *const c_void,
+        ) -> isize;
+        fn CloseHandle(handle: isize) -> i32;
+        fn GetLastError() -> u32;
+    }
+    const PIPE_ACCESS_DUPLEX: u32 = 3;
+    const FILE_FLAG_FIRST_PIPE_INSTANCE: u32 = 0x0008_0000;
+    const PIPE_UNLIMITED_INSTANCES: u32 = 255;
+    const INVALID: isize = -1;
+    const ERROR_ACCESS_DENIED: u32 = 5;
+    let name: Vec<u16> = format!(r"\\.\pipe\schatter-first-instance-{}", std::process::id())
+        .encode_utf16()
+        .chain(Some(0))
+        .collect();
+    let make = || {
+        // SAFETY: a NUL-terminated name that outlives the call, and no
+        // security attributes.
+        unsafe {
+            CreateNamedPipeW(
+                name.as_ptr(),
+                PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                0,
+                PIPE_UNLIMITED_INSTANCES,
+                16,
+                16,
+                0,
+                std::ptr::null(),
+            )
+        }
+    };
+    let first = make();
+    assert_ne!(first, INVALID, "no named pipe could be made at all");
+    let second = make();
+    // SAFETY: reads this thread's last error, right after the call.
+    let refused = second == INVALID && unsafe { GetLastError() } == ERROR_ACCESS_DENIED;
+    // SAFETY: handles made above, each closed once.
+    unsafe {
+        if second != INVALID {
+            CloseHandle(second);
+        }
+        CloseHandle(first);
+    }
+    refused
+}
+
 #[test]
 #[ignore = "needs a Windows desktop and a graphics adapter (WARP will do)"]
 fn the_program_has_an_identity_and_one_instance_per_directory() {
@@ -113,22 +176,29 @@ fn the_program_has_an_identity_and_one_instance_per_directory() {
 
     // A second start on the same directory hands over and ends; the first
     // goes on.
-    let mut second = App::start(&dir);
-    assert!(
-        second.wait_for("TRACE second", 30).is_some(),
-        "the second start did not hand over: {:?}",
-        second.seen
-    );
-    assert!(second.ended(15), "the second start did not end");
-    assert!(
-        matches!(first.child.try_wait(), Ok(None)),
-        "the first start went with it"
-    );
-    assert!(
-        first.wait_for("TRACE reopened", 15).is_some(),
-        "the first start was not told: {:?}",
-        first.seen
-    );
+    if first_pipe_instance_is_kept() {
+        let mut second = App::start(&dir);
+        assert!(
+            second.wait_for("TRACE second", 30).is_some(),
+            "the second start did not hand over: {:?}",
+            second.seen
+        );
+        assert!(second.ended(15), "the second start did not end");
+        assert!(
+            matches!(first.child.try_wait(), Ok(None)),
+            "the first start went with it"
+        );
+        assert!(
+            first.wait_for("TRACE reopened", 15).is_some(),
+            "the first start was not told: {:?}",
+            first.seen
+        );
+    } else {
+        println!(
+            "SKIPPED: the hand-over to the first start: this system makes a second \
+             FILE_FLAG_FIRST_PIPE_INSTANCE pipe of one name (Wine), which Windows refuses"
+        );
+    }
 
     // Another directory is another program, beside it.
     let mut beside = App::start(&other);

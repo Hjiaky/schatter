@@ -844,11 +844,7 @@ impl Client {
         at: String,
         tx: &mut Tx,
     ) {
-        let dir = std::env::var_os("HOME")
-            .map(std::path::PathBuf::from)
-            .map(|h| h.join("Downloads"))
-            .filter(|d| d.is_dir())
-            .unwrap_or_else(std::env::temp_dir);
+        let dir = crate::fetch::downloads();
         let options = FileDialogOptions {
             directory: Some(dir),
             file_name: Some(crate::fetch::safe_name(&name)),
