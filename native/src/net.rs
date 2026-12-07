@@ -2309,6 +2309,8 @@ impl Worker {
                 if let Err(e) = self.store.remove(&server) {
                     self.tell(Update::Notice(e));
                 }
+                // What a browser had put away for it goes with it.
+                self.store.forget_old_archive("", &server);
                 // What was kept of how far it was read goes with it,
                 // unless another entry of the list is the same server.
                 if let Some(id) = id
@@ -2318,6 +2320,7 @@ impl Worker {
                         .any(|c| c.pin.as_deref() == Some(id.as_str()))
                 {
                     let _ = self.store.forget_read_marks(&id);
+                    self.store.forget_old_archive(&id, &server);
                 }
             }
             Cmd::SetName(name) => {

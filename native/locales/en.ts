@@ -1,8 +1,6 @@
 // English: words only the native client needs. Keys start with `native.`.
 // The rest come from client/src/locales (build.rs).
 export default {
-  'native.mic.level':
-    'Speak: the bar should move and turn to the accent colour. Stay quiet, or type: it should stay grey, as only a voice opens the microphone.',
   'native.saved': '{name} is saved.',
   'native.theme.glass': 'Glass',
   'native.theme.glassClear': 'Clear glass',

@@ -644,6 +644,7 @@ impl Client {
                     .and_then(|_| self.card_by(&anchor));
                 let (open, pinned) = (by.is_some(), by == Some(true));
                 let (k, u, k2, u2) = (key.to_owned(), user.clone(), key.to_owned(), user.clone());
+                let anchor2 = anchor.clone();
                 row = row
                     .cursor(Cursor::Pointer)
                     .hover_fill(th.surface)
@@ -660,7 +661,7 @@ impl Client {
                         }
                     })
                     .on_secondary_press(move |s: &mut Client, p, _tx| {
-                        s.open_person_menu(&k2, &u2, (p.x, p.y));
+                        s.open_person_menu(&k2, &u2, (p.x, p.y), Some(&anchor2));
                     });
                 if open {
                     row = row.fill(th.surface);

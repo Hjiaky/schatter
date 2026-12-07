@@ -68,6 +68,32 @@ fn boxed(
     )
 }
 
+/// A dialog's field of a number (`<input type="number">`): one line of
+/// digits, at most `max_digits` of them, narrow. What is done with the
+/// number is for the caller to say (`on_submit`, `on_focus_change`).
+pub(super) fn number_box(
+    field: &TextEdit,
+    key: &str,
+    label: impl Into<String>,
+    max_digits: usize,
+    pick: Pick,
+    th: &Theme,
+) -> El {
+    parts::input(
+        text_input(field, TEXT_M)
+            .key(key)
+            .role("spinbutton")
+            .label(label)
+            .single_line()
+            .on_edit(rune::edit_access(move |s: &mut Client| s.edit(pick)))
+            .on_input_change(move |s: &mut Client, _tx| {
+                parts::digits(s.edit(pick), max_digits);
+            }),
+        th,
+    )
+    .w(72.0)
+}
+
 // ---------------------------------------------------------------- state
 
 /// Whose name it is, for how long it may be.
@@ -327,6 +353,9 @@ pub struct ServerSettings {
     pub server: Key,
     pub name: TextEdit,
     pub slots: [u32; 3],
+    /// What is typed in each slot's field, kept as a number when it is
+    /// let go of or Return is pressed.
+    pub slot_text: [TextEdit; 3],
     /// Why the picture chosen last could not be used: said under the
     /// picture, as on the web, until another is chosen.
     pub icon_error: Option<String>,
@@ -349,6 +378,7 @@ impl ServerSettings {
             server,
             name,
             slots,
+            slot_text: slots.map(|n| TextEdit::new(n.to_string())),
             icon_error: None,
         }
     }
@@ -540,9 +570,21 @@ fn add_folders(folders: &mut Vec<String>, folder: &str) {
     }
 }
 
-/// A number of sounds one more or less, between none and 64.
-fn stepped(slots: u32, by: i32) -> u32 {
-    (slots.min(64) as i32).saturating_add(by).clamp(0, 64) as u32
+/// Where a server's settings hold what is typed in a slot's field.
+fn slot_text(c: &mut Client, i: usize) -> Option<&mut TextEdit> {
+    match &mut c.dialog {
+        Some(Dialog::ServerSettings(d)) => d.slot_text.get_mut(i),
+        _ => None,
+    }
+}
+
+/// The most sounds a role may be given room for.
+const MOST_SLOTS: u32 = 64;
+
+/// The number of sounds that is typed: none where there is nothing, at
+/// most 64 (`Dialogs.svelte`).
+fn typed_slots(text: &str) -> u32 {
+    parts::number_in(text, MOST_SLOTS)
 }
 
 /// Where a file is, as the server names it in a move or a delete.
@@ -1286,7 +1328,7 @@ impl Client {
     fn menu_items(&self, kind: &MenuKind, cx: &mut Cx<Client>) -> Vec<El> {
         match kind {
             MenuKind::Server(key) => self.server_menu(key, cx),
-            MenuKind::Member { server, user } => self.person_menu(
+            MenuKind::Member { server, user, .. } => self.person_menu(
                 server,
                 user,
                 self.menu.as_ref().is_some_and(|m| m.at.is_none()),
@@ -3178,26 +3220,23 @@ impl Client {
             .into_iter()
             .enumerate()
             {
-                let value = d.slots.get(i).copied().unwrap_or(0);
+                const PICKS: [Pick; 3] = [
+                    |c| slot_text(c, 0),
+                    |c| slot_text(c, 1),
+                    |c| slot_text(c, 2),
+                ];
+                let Some(text) = d.slot_text.get(i) else {
+                    continue;
+                };
                 slots = slots.child(parts::field(
-                    label,
-                    row()
-                        .center_y()
-                        .gap(S1)
-                        .child(
-                            parts::small_btn(format!("dlg-slot-{i}-less"), "−", Kind::Plain, th)
-                                .on_press_tx(move |s: &mut Client, tx| s.slot(i, -1, tx)),
-                        )
-                        .child(
-                            row()
-                                .w(28.0)
-                                .justify_center()
-                                .child(parts::words(value.to_string(), th.text)),
-                        )
-                        .child(
-                            parts::small_btn(format!("dlg-slot-{i}-more"), "+", Kind::Plain, th)
-                                .on_press_tx(move |s: &mut Client, tx| s.slot(i, 1, tx)),
-                        ),
+                    label.clone(),
+                    number_box(text, &format!("dlg-slot-{i}"), label, 2, PICKS[i], th)
+                        .on_submit(move |s: &mut Client, tx| s.slot(i, tx))
+                        .on_focus_change(move |s: &mut Client, focused, tx| {
+                            if !focused {
+                                s.slot(i, tx);
+                            }
+                        }),
                     th,
                 ));
             }
@@ -3212,14 +3251,25 @@ impl Client {
         )
     }
 
-    fn slot(&mut self, i: usize, by: i32, _tx: &mut Tx) {
+    /// Takes the number typed in a slot's field (`setSoundSlots`): held to
+    /// 0 to 64, put in the field as it is kept, and asked of the server
+    /// only where it is not what was kept.
+    fn slot(&mut self, i: usize, _tx: &mut Tx) {
         let Some(Dialog::ServerSettings(d)) = &mut self.dialog else {
             return;
         };
-        let Some(slot) = d.slots.get_mut(i) else {
+        let (Some(slot), Some(text)) = (d.slots.get_mut(i), d.slot_text.get_mut(i)) else {
             return;
         };
-        *slot = stepped(*slot, by);
+        let typed = typed_slots(&text.text);
+        if text.text != typed.to_string() {
+            text.replace_text(typed.to_string());
+            text.set_caret(text.text.len());
+        }
+        if *slot == typed {
+            return;
+        }
+        *slot = typed;
         let [member, moderator, admin] = d.slots;
         let server = d.server.clone();
         self.send(Cmd::Request {
@@ -4859,12 +4909,27 @@ mod tests {
     }
 
     #[test]
-    fn a_number_of_sounds_steps_within_its_bounds_whatever_a_server_said() {
-        assert_eq!(stepped(3, 1), 4);
-        assert_eq!(stepped(0, -1), 0);
-        assert_eq!(stepped(64, 1), 64);
-        assert_eq!(stepped(i32::MAX as u32, 1), 64);
-        assert_eq!(stepped(u32::MAX, -1), 63);
+    fn a_number_of_sounds_is_typed_within_its_bounds_whatever_is_typed() {
+        // As the web's field: nothing is none, too many are the most.
+        assert_eq!(typed_slots("3"), 3);
+        assert_eq!(typed_slots("0"), 0);
+        assert_eq!(typed_slots(""), 0);
+        assert_eq!(typed_slots(" 12 "), 12);
+        assert_eq!(typed_slots("064"), 64);
+        assert_eq!(typed_slots("65"), 64);
+        assert_eq!(typed_slots("99999999999999999999"), 64);
+        assert_eq!(typed_slots("-3"), 0);
+        assert_eq!(typed_slots("1.5"), 0);
+        assert_eq!(typed_slots("abc"), 0);
+        // What is typed is held to digits, as many as a number of sounds has.
+        let mut field = TextEdit::new("1a-2.3");
+        assert!(parts::digits(&mut field, 2));
+        assert_eq!(field.text, "12");
+        let mut field = TextEdit::new("é٣9");
+        assert!(parts::digits(&mut field, 2));
+        assert_eq!(field.text, "9");
+        let mut field = TextEdit::new("64");
+        assert!(!parts::digits(&mut field, 2));
     }
 
     #[test]

@@ -31,6 +31,17 @@ pub enum CardAnchor {
     Rect([f32; 4]),
 }
 
+/// What a card opened from a person's menu stands beside: the element the
+/// menu was opened on, as the web's does (`showCard` of `PersonCard`), or,
+/// where there is none (a mention inside a message's text is a run of text
+/// and no element), the place the menu was opened at.
+fn menu_card_anchor(by: Option<&str>, at: (f32, f32)) -> CardAnchor {
+    match by {
+        Some(k) => CardAnchor::Key(k.to_owned()),
+        None => CardAnchor::Rect([at.0, at.1, 1.0, 1.0]),
+    }
+}
+
 /// The most members drawn in the list; a server can have more, and the
 /// rest are not drawn rather than the window standing still.
 const MAX_SHOWN: usize = 500;
@@ -177,7 +188,7 @@ impl Client {
         let menu_of = match &self.menu {
             Some(Menu {
                 at: Some(_),
-                kind: MenuKind::Member { server, user },
+                kind: MenuKind::Member { server, user, .. },
             }) if *server == key => Some(user.as_str()),
             _ => None,
         };
@@ -318,9 +329,9 @@ impl Client {
                         }
                     })
                     .on_secondary_press({
-                        let (k, u) = (k.clone(), u.clone());
+                        let (k, u, row_key) = (k.clone(), u.clone(), row_key.clone());
                         move |s: &mut Client, p, _tx| {
-                            s.open_person_menu(&k, &u, (p.x, p.y));
+                            s.open_person_menu(&k, &u, (p.x, p.y), Some(&row_key));
                         }
                     });
                 column = column.child(super::card::rests(line, &k, &u, &row_key));
@@ -392,7 +403,13 @@ impl Client {
 
     /// Opens someone's menu (`people.openMenu`) at the point of a right
     /// click; a card of someone else does not stay under it.
-    pub(super) fn open_person_menu(&mut self, key: &str, user: &str, at: (f32, f32)) {
+    pub(super) fn open_person_menu(
+        &mut self,
+        key: &str,
+        user: &str,
+        at: (f32, f32),
+        anchor: Option<&str>,
+    ) {
         let Some(state) = self.server(key).and_then(|s| s.state.as_ref()) else {
             return;
         };
@@ -416,6 +433,7 @@ impl Client {
             kind: MenuKind::Member {
                 server: key.to_owned(),
                 user: user.to_owned(),
+                anchor: anchor.map(str::to_owned),
             },
         });
         self.card_details = false;
@@ -664,6 +682,7 @@ impl Client {
                     kind: MenuKind::Member {
                         server: k.clone(),
                         user: u.clone(),
+                        anchor: None,
                     },
                 });
                 c.card_details = false;
@@ -823,9 +842,16 @@ impl Client {
             let (k, u2) = (k.clone(), u.clone());
             out.push(item("card-show", t("people.showCard"), false).on_press(
                 move |c: &mut Client| {
-                    // Where the menu was opened.
-                    let (x, y) = c.menu.as_ref().and_then(|m| m.at).unwrap_or((0.0, 0.0));
-                    c.open_card(&k, &u2, CardAnchor::Rect([x, y, 1.0, 1.0]));
+                    // Beside the element the menu was opened on; where
+                    // there is none (a mention inside a message), where
+                    // the pointer was.
+                    let at = c.menu.as_ref().and_then(|m| m.at).unwrap_or((0.0, 0.0));
+                    let by = c.menu.as_ref().and_then(|m| match &m.kind {
+                        MenuKind::Member { anchor, .. } => anchor.as_deref(),
+                        _ => None,
+                    });
+                    let anchor = menu_card_anchor(by, at);
+                    c.open_card(&k, &u2, anchor);
                 },
             ));
         }
@@ -1275,6 +1301,7 @@ impl Client {
                             let (k, u, k2, u2) =
                                 (s.key.clone(), p.from.clone(), s.key.clone(), p.from.clone());
                             let anchor = face.clone();
+                            let anchor2 = face.clone();
                             let held = self.card_by(&face);
                             let face_el = el()
                                 .key(face.clone())
@@ -1305,7 +1332,7 @@ impl Client {
                                 .on_secondary_press({
                                     let (k2, u2) = (k2.clone(), u2.clone());
                                     move |c: &mut Client, p, _tx| {
-                                        c.open_person_menu(&k2, &u2, (p.x, p.y));
+                                        c.open_person_menu(&k2, &u2, (p.x, p.y), Some(&anchor2));
                                     }
                                 });
                             super::card::rests(face_el, &k2, &u2, &face)
@@ -1418,6 +1445,19 @@ mod tests {
             avatar: None,
             card: None,
             skin: None,
+        }
+    }
+
+    #[test]
+    fn a_card_from_a_menu_stands_by_the_element_the_menu_was_opened_on() {
+        match menu_card_anchor(Some("member-ab"), (10.0, 20.0)) {
+            CardAnchor::Key(k) => assert_eq!(k, "member-ab"),
+            CardAnchor::Rect(_) => panic!("stood where the pointer was"),
+        }
+        // A mention in a message's text has no element: the pointer's place.
+        match menu_card_anchor(None, (10.0, 20.0)) {
+            CardAnchor::Rect(r) => assert_eq!(r, [10.0, 20.0, 1.0, 1.0]),
+            CardAnchor::Key(_) => panic!("no element to stand by"),
         }
     }
 

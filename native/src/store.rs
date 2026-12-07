@@ -423,8 +423,15 @@ impl Prefs {
 struct Voice {
     /// `voice` (when I speak) or `always`.
     send: String,
-    /// -5 to 10; a number outside is held to it.
-    sensitivity: i32,
+    /// The level that opens the gate, in dB, -70 to -10; a number outside
+    /// is held to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    threshold: Option<i32>,
+    /// What an older version kept instead: one of the steps of 4 dB, -5
+    /// to 10, more being more sensitive. Read where there is no
+    /// `threshold`, and not written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sensitivity: Option<i32>,
     clean: bool,
     /// Missing in what an older version kept: on, as it was then.
     #[serde(default = "yes")]
@@ -484,6 +491,8 @@ const MAX_MEND: u64 = 32 * 1024 * 1024;
 const MAX_READ_FILE: u64 = 4 * 1024 * 1024;
 const MAX_READ_SERVERS: usize = 64;
 const MAX_READ_CHANNELS: usize = 2048;
+/// The longest id of a channel that is kept (a server's own are shorter).
+const MAX_CHANNEL_ID: usize = 128;
 
 /// A server's key as the file holds it: 64 hex digits.
 fn safe_server_id(id: &str) -> bool {
@@ -922,6 +931,90 @@ impl Store {
         self.write_read_marks(&all)
     }
 
+    /// Keeps the conversations a browser had put away before the server
+    /// kept the archive (`schatter.archived.<server>` of the desktop
+    /// app's storage, see `migrate.rs`), by the key of the server or its
+    /// address, until that server's first `ready` puts them away. What is
+    /// kept already for a key stays, and the lists are joined; no more
+    /// servers, conversations or letters are kept than a server may have.
+    pub fn save_old_archive(&self, lists: &[(String, Vec<String>)]) -> Result<(), String> {
+        if lists.is_empty() {
+            return Ok(());
+        }
+        let _held = self.lock_servers();
+        let mut all = self.all_old_archive();
+        for (key, ids) in lists {
+            if key.len() > MAX_SAVED_FIELD
+                || (!all.contains_key(key) && all.len() >= MAX_READ_SERVERS)
+            {
+                continue;
+            }
+            let list = all.entry(key.clone()).or_default();
+            for id in ids {
+                if list.len() >= MAX_READ_CHANNELS {
+                    break;
+                }
+                if id.len() <= MAX_CHANNEL_ID && !list.contains(id) {
+                    list.push(id.clone());
+                }
+            }
+        }
+        self.write_old_archive(&all)
+    }
+
+    /// The conversations kept for a server (by its key and by its
+    /// address), which are not kept after this: they are put away once.
+    pub fn take_old_archive(&self, server_id: &str, address: &str) -> Vec<String> {
+        let _held = self.lock_servers();
+        let mut all = self.all_old_archive();
+        let mut out: Vec<String> = Vec::new();
+        for key in [server_id, address] {
+            for id in all.remove(key).unwrap_or_default() {
+                if !out.contains(&id) {
+                    out.push(id);
+                }
+            }
+        }
+        if !out.is_empty() {
+            let _ = self.write_old_archive(&all);
+        }
+        out
+    }
+
+    /// A server was taken out of the list: what was kept for it goes.
+    pub fn forget_old_archive(&self, server_id: &str, address: &str) {
+        let _ = self.take_old_archive(server_id, address);
+    }
+
+    fn all_old_archive(&self) -> BTreeMap<String, Vec<String>> {
+        read_up_to(&self.dir.join("archived.json"), MAX_READ_FILE)
+            .ok()
+            .flatten()
+            .and_then(|data| serde_json::from_slice(&data).ok())
+            .map(|mut all: BTreeMap<String, Vec<String>>| {
+                all.retain(|k, _| k.len() <= MAX_SAVED_FIELD);
+                all.truncate_to(MAX_READ_SERVERS);
+                for list in all.values_mut() {
+                    list.retain(|id| id.len() <= MAX_CHANNEL_ID);
+                    list.truncate(MAX_READ_CHANNELS);
+                }
+                all
+            })
+            .unwrap_or_default()
+    }
+
+    fn write_old_archive(&self, all: &BTreeMap<String, Vec<String>>) -> Result<(), String> {
+        if all.is_empty() {
+            let _ = std::fs::remove_file(self.dir.join("archived.json"));
+            return Ok(());
+        }
+        let text = serde_json::to_string(all).map_err(|e| e.to_string())?;
+        if text.len() as u64 > MAX_READ_FILE {
+            return Err("archived.json: too large".into());
+        }
+        write(&self.dir.join("archived.json"), &text)
+    }
+
     /// A server was taken out of the list: what was kept of it goes.
     pub fn forget_read_marks(&self, server_id: &str) -> Result<(), String> {
         let _held = self.lock_servers();
@@ -1138,9 +1231,14 @@ impl Store {
             } else {
                 Mode::Voice
             },
-            sensitivity: voice.sensitivity.clamp(
-                i32::from(schatter_gate::MIN_SENSITIVITY),
-                i32::from(schatter_gate::MAX_SENSITIVITY),
+            threshold_db: match (voice.threshold, voice.sensitivity) {
+                (Some(db), _) => db,
+                (None, Some(step)) => i32::from(schatter_gate::step_db(step.clamp(-5, 10) as i8)),
+                (None, None) => i32::from(schatter_gate::DEFAULT_THRESHOLD_DB),
+            }
+            .clamp(
+                i32::from(schatter_gate::MIN_THRESHOLD_DB),
+                i32::from(schatter_gate::MAX_THRESHOLD_DB),
             ) as i8,
             clean: voice.clean,
             level: voice.level,
@@ -1161,7 +1259,8 @@ impl Store {
                 Mode::Voice => "voice",
             }
             .into(),
-            sensitivity: i32::from(settings.sensitivity),
+            threshold: Some(i32::from(settings.threshold_db)),
+            sensitivity: None,
             clean: settings.clean,
             level: settings.level,
             hold: u32::from(settings.hold_ms),
@@ -1666,20 +1765,47 @@ mod tests {
         assert_eq!(store.gate(), Settings::default());
         let chosen = Settings {
             mode: Mode::Always,
-            sensitivity: 9,
+            threshold_db: -61,
             clean: false,
             level: false,
             hold_ms: 850,
         };
         store.save_gate(chosen).unwrap();
         assert_eq!(Store::at(&dir).unwrap().gate(), chosen);
-        // The loudest level, -10 dB, is kept too.
-        let loudest = Settings {
-            sensitivity: schatter_gate::MIN_SENSITIVITY,
-            ..chosen
-        };
-        store.save_gate(loudest).unwrap();
-        assert_eq!(Store::at(&dir).unwrap().gate(), loudest);
+        // The loudest level, -10 dB, and the quietest, -70, are kept too.
+        for db in [
+            schatter_gate::MAX_THRESHOLD_DB,
+            schatter_gate::MIN_THRESHOLD_DB,
+        ] {
+            let edge = Settings {
+                threshold_db: db,
+                ..chosen
+            };
+            store.save_gate(edge).unwrap();
+            assert_eq!(Store::at(&dir).unwrap().gate(), edge);
+        }
+        // Decibels are kept, and what an older version kept as a step
+        // (4 dB each) is read as its level, held to the range.
+        store.save_gate(chosen).unwrap();
+        let kept = std::fs::read_to_string(dir.join("voice.json")).unwrap();
+        assert!(kept.contains(r#""threshold": -61"#) && !kept.contains("sensitivity"));
+        for (text, db) in [
+            (r#"{"send":"voice","sensitivity":9,"clean":true}"#, -66),
+            (r#"{"send":"voice","sensitivity":-5,"clean":true}"#, -10),
+            (r#"{"send":"voice","sensitivity":250,"clean":true}"#, -70),
+            (r#"{"send":"voice","sensitivity":-250,"clean":true}"#, -10),
+            (r#"{"send":"voice","threshold":-47,"clean":true}"#, -47),
+            (
+                r#"{"send":"voice","threshold":-47,"sensitivity":2,"clean":true}"#,
+                -47,
+            ),
+            (r#"{"send":"voice","threshold":99999,"clean":true}"#, -10),
+            (r#"{"send":"voice","threshold":-99999,"clean":true}"#, -70),
+            (r#"{"send":"voice","clean":true}"#, -54),
+        ] {
+            std::fs::write(dir.join("voice.json"), text).unwrap();
+            assert_eq!(i32::from(store.gate().threshold_db), db, "{text}");
+        }
         // Whatever is in the file, the settings are valid ones.
         for text in [
             "{",
@@ -1692,8 +1818,8 @@ mod tests {
             std::fs::write(dir.join("voice.json"), text).unwrap();
             let read = store.gate();
             assert!(
-                (schatter_gate::MIN_SENSITIVITY..=schatter_gate::MAX_SENSITIVITY)
-                    .contains(&read.sensitivity),
+                (schatter_gate::MIN_THRESHOLD_DB..=schatter_gate::MAX_THRESHOLD_DB)
+                    .contains(&read.threshold_db),
                 "{text}"
             );
             assert_eq!(read.hold_ms, schatter_gate::HOLD_MS, "{text}");

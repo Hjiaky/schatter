@@ -235,8 +235,8 @@
   list of its own and the server's defaults have one (the dialog asks for
   the defaults' list as well, as the web client's does), and moving a
   channel up or down is one `channel_update`, one entry in the audit log.
-  The voice gate's level goes the web's whole range, -70 to -10 dB (sixteen
-  steps of 4 dB). Shift, Ctrl, Alt or Super alone, either side, can be the
+  The voice gate's level goes the web's whole range, -70 to -10 dB, in steps
+  of 1 dB. Shift, Ctrl, Alt or Super alone, either side, can be the
   key to talk, as the web's `e.code` allows (the desktop app's choice is
   taken over); so can Caps Lock where the system can be asked what it
   does: on X11 and on Windows, while the window is in front. A Wayland
@@ -832,22 +832,6 @@ On purpose:
 
 Not done yet, and what it would take:
 
-- **A person's card opened from their menu** stands where the menu was
-  opened; the web's stands by the person the menu is of. It would take
-  the key of the element a menu was opened on, kept with the menu
-  (`open_person_menu` and its seven callers in `ui/members.rs`,
-  `sidebar.rs`, `screens.rs`, `inbox.rs`, `chat.rs`), and "Show card"
-  opening `CardAnchor::Key` with it; a mention inside a message's text is
-  drawn as a run of its text, with no element of its own, so it would
-  keep the place of the pointer.
-- **Conversations put away in a browser before the server kept the
-  archive** are not taken over (the web client moves what that browser
-  kept). It would take reading `schatter.archived.<server>` of the
-  desktop app's local storage in `migrate.rs` (where the servers and
-  settings are read already), keeping those lists in a file of their
-  own, and putting each of them away once with `dm_archive` on the
-  first `ready` of that server, unread ones left out, as `moveArchive`
-  does: about 150 lines with their tests.
 - **The viewer** is zoomed with two fingers only where a trackpad sends a
   pinch as the wheel with Ctrl; the web client also takes a touchscreen.
   It would take Rune's touch events in `ui/viewer.rs`, two points
@@ -856,22 +840,10 @@ Not done yet, and what it would take:
   does not drift and the stars of gold items do not twinkle; the mark of
   the strip does not jump at each tile, and the crate does not squash
   unevenly. The tiles that fly past before the strip slows show only
-  their tier's colour. The number of cases to give is set with − and +.
-  It would take the web's CSS animations drawn again with Rune's motion
-  (`ui/cases.rs`, `effects.rs` for the gloss and foil), each tile's
-  picture fetched for the strip, and a number field: several hundred
+  their tier's colour. It would take the web's CSS animations drawn
+  again with Rune's motion (`ui/cases.rs`, `effects.rs` for the gloss and
+  foil) and each tile's picture fetched for the strip: several hundred
   lines.
-- **The voice gate's level** is one of sixteen (-70 to -10 dB in steps
-  of 4 dB, where the web's slider steps 1 dB), and its hint says what to
-  look for, where the web says what the gate hears (LOOK.md). It would
-  take `voice.json` keeping decibels instead of the step (`sensitivity`,
-  -5 to 10, read as before and written anew), the gate taking any of
-  them (`crates/gate`), and a slider of 61 steps in `ui/settings.rs`.
-- **A group's colour** is one of eight, where the web has the browser's
-  colour field; **a server's sound slots** are stepped with − and +,
-  where the web types them. It would take a colour field (a hue and a
-  shade, or a hex field checked as the server checks it) in
-  `ui/dialogs.rs`, and number fields for the slots, bounded as now.
 
 Neither client has, and so not a difference: strike-through, headings,
 lists, emoji codes (`:name:`), channel or role mentions, big emoji-only
