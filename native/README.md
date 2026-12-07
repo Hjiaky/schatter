@@ -85,10 +85,12 @@ only. The screen's sound there is what every other program plays
 voices are not sent back; on an older Windows it is all that the output
 device plays, the call's voices included. On Linux, sharing the screen's sound needs PipeWire with `pactl`,
 `pw-link`, `pw-dump` and `parec` (`pipewire-pulse`, `pulseaudio-utils`);
-without them the screen is shared without sound. What is shown (the whole
-screen, a monitor, a window), whether it is text or a game, the pointer and
-the sound are chosen with a right click on the Share button of the voice
-panel, also while the screen is shared: the share follows. Under Wayland the screen
+without them the screen is shared without sound. Whether it is text or a
+game is asked when a share starts, as on the web; what is shown (the whole
+screen, a monitor, a window), the pointer and the sound are in the same
+menu, under "Screen, pointer and sound", and on a right click on the Share
+button of the voice panel, also while the screen is shared: the share
+follows. Under Wayland the screen
 is chosen in the desktop's own dialog (the portal), which remembers the
 choice where the desktop can (the menu has "Ask me which screen again"). On Linux the same menu
 lists, under the sound, the programs that play some: every program is

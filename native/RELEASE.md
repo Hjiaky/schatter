@@ -19,6 +19,28 @@
   was not built here.
 - **The patch notes** (`CHANGELOG.md`), under Settings → About as in the
   web client, and offered once after an update.
+- **More of the web client's look** (`LOOK.md`): a person's card floats
+  beside whoever it is of (from the members, a message, a mention, a
+  voice channel's occupant, a screen and a poke), with their picture on a
+  band, role, groups, what they do and Message, Poke or Edit profile; a
+  right click on someone opens their menu (their card, key, connection,
+  blocking, roles, groups, moderation). Someone's volume is in their card
+  now, in a call with them. Invite and Notifications take dropdowns, and
+  Notifications lists the voice channels written in; the groups a colour
+  picker; the file browser the web's table, sorted either way, with a
+  menu per file, files dropped on it, the lock of a private channel and
+  the rule for deleting messages; the soundboard floats beside the voice
+  panel with a slider and "+" tiles, and Escape or a press beside it puts
+  it away. The Share button asks what is shared, as on the web, with what
+  is shown, the pointer and the sound behind one entry (and a right
+  click). Settings → Appearance has the quick picks, the colour and the
+  strength as sliders, and "Show less motion", which stills every
+  animation of the program (`less_motion` in `settings.json`, taken over
+  from the desktop app). An accent of one's own is worn as on the web: up
+  to the web's strength, its lightness moved where writing would no
+  longer be readable. Enter confirms a question and saves a channel, the
+  server's name and a moderation; a channel sends only what changed; an
+  invite link still good for these options is shown again.
 - **Shares encoded by the graphics card** (Linux, VA-API; Intel and AMD),
   where Settings → Screen sharing asks for it; off unless switched on.
   The processor's encoder stays near 1080p at 60 pictures a second. libva
@@ -110,7 +132,8 @@ tried", and that list is what stands between this and 0.1.0.
   are saved. Notifications for them never carry their text.
 - **People.** The members list with roles and who is online, guests
   folded at its foot where the server tells them from members, a card for
-  each (from the list, from a message's author and from a mention), direct
+  each (from the list, a message's author, a mention, a voice channel, a
+  screen and a poke) and a menu on a right click, direct
   messages (and who may start one), blocking, a picture of
   one's own. A server is told that one does something (a key, a click),
   twice a minute at most, so that others see for how long one has been
@@ -180,9 +203,10 @@ tried", and that list is what stands between this and 0.1.0.
   coloured, given a role that may play them, and taken away.
 - **Screen sharing.** The whole screen, a monitor or a window, with or
   without the pointer, at the resolution, rate and bit rate of the web
-  client's settings ("text and code" or "games and video"); which of them,
-  the pointer and the sound are chosen with a right click on the Share
-  button. Under Wayland
+  client's settings ("text and code" or "games and video", asked when a
+  share starts, as on the web); what is shown, the pointer and the sound
+  are in the same menu, and on a right click on the Share button, also
+  while a share runs. Under Wayland
   the desktop's own dialog chooses, once: the desktop's token for that
   choice is kept (`screencast-token`), and the next share is asked with it,
   so that a desktop that remembers does not ask again ("Ask me which screen
@@ -263,9 +287,10 @@ Smaller things, where what is there differs:
   stays the server's count; the web client counts the signed reactions
   itself and shows that. Of a message with more than 1000 reactions, those
   past the first 1000 are not named.
-- **A person's card opens from a message** by a press on its author's name
-  or picture or on a mention, with the pointer. Of someone who is no
-  longer a member it does not open.
+- **A person's card opens** by a press on someone, with the pointer, not
+  when it rests on them, and has no arrow pointing at them. Of someone who
+  is no longer a member it does not open. Opened from their menu, it
+  stands where the menu was opened.
 - A picture pasted from the clipboard is written to `pasted/` in the
   program's folder to be sent from, and cleared away a day later.
 - **Access lists**: where a channel has no list of its own, the dialog
