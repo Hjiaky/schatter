@@ -33,8 +33,13 @@ tried", and that list is what stands between this and 0.1.0.
   One that answers with another key is shown as such, and is trusted
   again only when asked to.
 - **Text.** Formatting as on the web (bold, italics, code, code blocks,
-  quotes, spoilers, links). Replies, mentions with a list to pick from
-  (`@everyone`, `@here` where allowed), reactions with an emoji picker,
+  quotes, spoilers, links), held to it by one list of 829 texts that both
+  clients read (`client/scripts/markup.vectors.json`, written from the web
+  parser; the web check fails where the file is stale, and the native
+  tests where the two read a text differently). Replies, mentions with a list to pick from
+  (`@everyone`, `@here` where allowed), reactions with an emoji picker
+  (its search, the ones used last and the quick ones, and every group, as
+  on the web, each with its name as its tooltip and its accessible name),
   editing (Up in an empty line), deleting, several lines (Shift+Enter).
   Unread marks, days, local times, a draft per channel, and older messages
   as one scrolls. Jumping to a message, and back to the present. Every
@@ -145,6 +150,21 @@ tried", and that list is what stands between this and 0.1.0.
 ## What it does not do yet
 
 Nothing the web client does is missing. Where they differ:
+
+- A link's host is read by the `url` crate (the WHATWG parse a browser's
+  `new URL` follows) and shown as the browser goes to it, as before; the
+  two can still disagree on a host that a newer or older Unicode table
+  maps differently. The one-line preview of a message (notifications) says
+  such an address as it is shown, where the web client's says it as typed.
+- The text of a message has no strike-through, headings, lists, emoji
+  codes (`:name:`), channel or role mentions, big emoji-only messages,
+  skin tones or custom emoji in either client: the web client has none of
+  them, and the server and the core have no custom emoji, so there is
+  nothing to match. What they would need is a change of the protocol and
+  of `client/src/lib/markup.ts` first (their vectors then follow).
+- A mention's name is drawn isolated from the text around it, which the
+  web client does not do. A name that a server made up and that holds a
+  direction override cannot turn the words after it around.
 
 - A channel is held 2000 messages at a time: scrolling back past that
   lets the newest go and pages them in again on the way down, where the

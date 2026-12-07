@@ -5272,6 +5272,7 @@ dependencies = [
  "sha2 0.10.9",
  "symphonia",
  "tokio",
+ "url",
  "wayland-client",
  "wgpu",
  "x11rb",

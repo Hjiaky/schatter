@@ -93,6 +93,12 @@ fn flatten(
                     .get(id)
                     .cloned()
                     .unwrap_or_else(|| id.chars().take(8).collect());
+                // Isolated as an address is: a name a server made up may
+                // hold a direction override that is never ended, and it
+                // would turn the words after it around.
+                let start = out.text.len();
+                out.text.push('\u{2068}');
+                out.unwritten.push(start..out.text.len());
                 push(
                     &format!("@{name}"),
                     Look {
@@ -101,6 +107,9 @@ fn flatten(
                     },
                     out,
                 );
+                let start = out.text.len();
+                out.text.push('\u{2069}');
+                out.unwritten.push(start..out.text.len());
             }
             Inline::Bold(c) => flatten(
                 c,

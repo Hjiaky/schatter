@@ -90,51 +90,21 @@ fn scheme_at(text: &str) -> Option<usize> {
     }
 }
 
-/// Whether the address `url` names a host the way a browser's URL parser
-/// takes one (the web client checks with `new URL`): not empty, none of the
-/// characters a host may not hold, a port of digits, brackets only around
-/// an IPv6 address.
-fn host_ok(url: &str, scheme: usize) -> bool {
-    let after = &url[scheme..];
-    let authority = &after[..after.find(['/', '?', '#', '\\']).unwrap_or(after.len())];
-    let host_port = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
-    let (host, port) = if let Some(rest) = host_port.strip_prefix('[') {
-        let Some((v6, port)) = rest.split_once(']') else {
-            return false;
-        };
-        if v6.is_empty()
-            || !v6
-                .chars()
-                .all(|c| c.is_ascii_hexdigit() || matches!(c, ':' | '.'))
-        {
-            return false;
-        }
-        (
-            v6,
-            port.strip_prefix(':').or((!port.is_empty()).then_some("x")),
-        )
-    } else {
-        match host_port.split_once(':') {
-            Some((h, p)) => (h, Some(p)),
-            None => (host_port, None),
-        }
-    };
-    !host.is_empty()
-        && !host.chars().any(|c| {
-            matches!(
-                c,
-                '[' | ']' | '^' | '|' | '%' | '<' | '>' | '\\' | '@' | '#' | '?' | '/'
-            ) || ends_address(c)
-        })
-        && port.is_none_or(|p| p.is_empty() || p.parse::<u16>().is_ok())
+/// Whether a browser's URL parser takes the address `url` (the web client
+/// asks `new URL`): the same parse, the WHATWG one, by the `url` crate. Its
+/// scheme is `http` or `https`, as `scheme_at` found.
+fn parses(url: &str) -> Option<url::Url> {
+    url::Url::parse(url)
+        .ok()
+        .filter(|u| matches!(u.scheme(), "http" | "https"))
 }
 
 /// The length of a bare http(s) address at the start of `text`, before
 /// trailing punctuation, which is almost never part of it.
 fn url_at(text: &str) -> Option<usize> {
-    let scheme = scheme_at(text)?;
+    scheme_at(text)?;
     let len = address_at(text)?.1;
-    host_ok(&text[..len], scheme).then_some(len)
+    parses(&text[..len]).map(|_| len)
 }
 
 /// The address at the start of `text`: all of it up to what ends one, and
@@ -210,36 +180,37 @@ fn host_range(url: &str) -> Option<std::ops::Range<usize>> {
     Some(start..start + len)
 }
 
-/// The address as it is shown: a host of other than ASCII letters is
-/// shown as the browser is told it (`xn--…`), so that `аpple.com` with a
-/// Cyrillic `а` does not pass for `apple.com`.
+/// The address as it is shown (`linkLabel` of the web client): as typed,
+/// except a host that is not plain ASCII, which is shown as the browser
+/// goes to it (`xn--…`), so that `аpple.com` with a Cyrillic `а` does not
+/// pass for `apple.com`.
 pub fn shown(url: &str) -> String {
-    let Some(range) = host_range(url) else {
+    let Some(start) = scheme_at(url) else {
         return url.to_owned();
     };
-    let host = &url[range.clone()];
-    if host.is_ascii() {
+    let after = &url[start..];
+    let end = start + after.find(['/', '?', '#', '\\']).unwrap_or(after.len());
+    // Printable ASCII only: nothing to mistake.
+    if url[start..end].bytes().all(|b| (0x21..=0x7e).contains(&b)) {
         return url.to_owned();
     }
-    let labels: Option<Vec<String>> = host
-        .split('.')
-        .map(|label| {
-            if label.is_ascii() {
-                Some(label.to_ascii_lowercase())
-            } else {
-                punycode(&label.to_lowercase()).map(|p| format!("xn--{p}"))
-            }
-        })
-        .collect();
-    match labels {
-        Some(labels) => format!(
-            "{}{}{}",
-            &url[..range.start],
-            labels.join("."),
-            &url[range.end..]
-        ),
-        None => url.to_owned(),
-    }
+    let Some(parsed) = parses(url) else {
+        return url.to_owned();
+    };
+    let who = if parsed.username().is_empty() && parsed.password().is_none() {
+        String::new()
+    } else {
+        match parsed.password() {
+            Some(pass) => format!("{}:{pass}@", parsed.username()),
+            None => format!("{}@", parsed.username()),
+        }
+    };
+    let host = match (parsed.host_str(), parsed.port()) {
+        (Some(h), Some(port)) => format!("{h}:{port}"),
+        (Some(h), None) => h.to_owned(),
+        (None, _) => return url.to_owned(),
+    };
+    format!("{}{who}{host}{}", &url[..start], &url[end..])
 }
 
 /// What a link opens: the address shown, with what may not stand in an
@@ -267,75 +238,6 @@ pub fn target(url: &str) -> String {
         }
     }
     out
-}
-
-/// A label in Punycode (RFC 3492), without the `xn--`; `None` past what
-/// its arithmetic holds.
-fn punycode(label: &str) -> Option<String> {
-    const BASE: u32 = 36;
-    const T_MIN: u32 = 1;
-    const T_MAX: u32 = 26;
-    fn adapt(delta: u32, points: u32, first: bool) -> u32 {
-        let mut delta = if first { delta / 700 } else { delta / 2 };
-        delta += delta / points;
-        let mut k = 0;
-        while delta > ((BASE - T_MIN) * T_MAX) / 2 {
-            delta /= BASE - T_MIN;
-            k += BASE;
-        }
-        k + (BASE - T_MIN + 1) * delta / (delta + 38)
-    }
-    let digit = |d: u32| {
-        char::from(if d < 26 {
-            b'a' + d as u8
-        } else {
-            b'0' + (d - 26) as u8
-        })
-    };
-    let points: Vec<u32> = label.chars().map(u32::from).collect();
-    let mut out: String = label.chars().filter(char::is_ascii).collect();
-    let basic = out.len() as u32;
-    let mut handled = basic;
-    if basic > 0 {
-        out.push('-');
-    }
-    let (mut n, mut delta, mut bias) = (128u32, 0u32, 72u32);
-    while (handled as usize) < points.len() {
-        let m = points.iter().copied().filter(|&c| c >= n).min()?;
-        delta = delta.checked_add((m - n).checked_mul(handled + 1)?)?;
-        n = m;
-        for &c in &points {
-            if c < n {
-                delta = delta.checked_add(1)?;
-            }
-            if c == n {
-                let mut q = delta;
-                let mut k = BASE;
-                loop {
-                    let t = if k <= bias {
-                        T_MIN
-                    } else if k >= bias + T_MAX {
-                        T_MAX
-                    } else {
-                        k - bias
-                    };
-                    if q < t {
-                        break;
-                    }
-                    out.push(digit(t + (q - t) % (BASE - t)));
-                    q = (q - t) / (BASE - t);
-                    k += BASE;
-                }
-                out.push(digit(q));
-                bias = adapt(delta, handled + 1, handled == basic);
-                delta = 0;
-                handled += 1;
-            }
-        }
-        delta = delta.checked_add(1)?;
-        n = n.checked_add(1)?;
-    }
-    Some(out)
 }
 
 /// `<@` and 64 lowercase hex digits and `>`.
@@ -1006,6 +908,257 @@ mod tests {
                         );
                     }
                 }
+            }
+        }
+    }
+
+    // R24: one set of texts for both clients.
+
+    /// The tree as the web client's `parseMarkup` writes it (`type` names
+    /// are its), so that both can be compared as they are.
+    fn as_web(blocks: &[Block]) -> serde_json::Value {
+        use serde_json::{Value, json};
+        fn inl(nodes: &[Inline]) -> Value {
+            Value::Array(
+                nodes
+                    .iter()
+                    .map(|n| match n {
+                        Text(t) => json!({"t": "text", "text": t}),
+                        Link(_) => json!({"t": "link"}),
+                        Code(t) => json!({"t": "code", "text": t}),
+                        Mention(id) => json!({"t": "mention", "id": id}),
+                        Bold(c) => json!({"t": "b", "c": inl(c)}),
+                        Italic(c) => json!({"t": "i", "c": inl(c)}),
+                        Spoiler(c) => json!({"t": "spoiler", "c": inl(c)}),
+                    })
+                    .collect(),
+            )
+        }
+        Value::Array(
+            blocks
+                .iter()
+                .map(|b| match b {
+                    Paragraph(c) => json!({"t": "p", "c": inl(c)}),
+                    Quote(c) => json!({"t": "quote", "c": inl(c)}),
+                    Pre(t) => json!({"t": "pre", "text": t}),
+                })
+                .collect(),
+        )
+    }
+
+    /// The web tree with what only it holds taken out: a link's address (as
+    /// typed there; here it is shown as the browser goes to it, which the
+    /// vector's `links` say), and the empty text pieces and
+    /// split runs of text that both draw as one.
+    fn merged(v: &serde_json::Value) -> serde_json::Value {
+        use serde_json::{Value, json};
+        let Some(items) = v.as_array() else {
+            return v.clone();
+        };
+        let mut out: Vec<Value> = Vec::new();
+        for item in items {
+            let mut item = item.clone();
+            if let Some(c) = item.get("c") {
+                item["c"] = merged(c);
+            }
+            if item["t"] == "link" {
+                // Its address is compared as shown (`links`).
+                item.as_object_mut().map(|o| o.remove("href"));
+                item.as_object_mut().map(|o| o.remove("text"));
+            }
+            if item["t"] == "text" {
+                let t = item["text"].as_str().unwrap_or("").to_owned();
+                if t.is_empty() {
+                    continue;
+                }
+                if let Some(last) = out.last_mut().filter(|l| l["t"] == "text") {
+                    let both = format!("{}{t}", last["text"].as_str().unwrap_or(""));
+                    *last = json!({"t": "text", "text": both});
+                    continue;
+                }
+            }
+            out.push(item);
+        }
+        Value::Array(out)
+    }
+
+    fn links_of(nodes: &[Inline], out: &mut Vec<String>) {
+        for n in nodes {
+            match n {
+                Link(l) => out.push(l.clone()),
+                Bold(c) | Italic(c) | Spoiler(c) => links_of(c, out),
+                _ => {}
+            }
+        }
+    }
+
+    /// The addresses of a web tree, as typed.
+    fn web_links(v: &serde_json::Value, out: &mut Vec<String>) {
+        for n in v.as_array().into_iter().flatten() {
+            if n["t"] == "link" {
+                out.push(n["text"].as_str().unwrap_or("").to_owned());
+            }
+            web_links(&n["c"], out);
+        }
+    }
+
+    /// Every text of `client/scripts/markup.vectors.json`, which the web
+    /// client's check holds to what its parser makes (`markup.check.mjs`),
+    /// is read here to the same blocks, the same links as they are shown
+    /// and the same one-line preview.
+    #[test]
+    fn the_web_clients_vectors_read_the_same() {
+        let file = include_str!("../../../client/scripts/markup.vectors.json");
+        let vectors: Vec<serde_json::Value> = serde_json::from_str(file).expect("the vectors");
+        assert!(vectors.len() > 500);
+        let mut wrong = Vec::new();
+        for v in &vectors {
+            let input = v["input"].as_str().expect("an input");
+            let blocks = parse(input);
+            let want = merged(&v["blocks"]);
+            let got = merged(&as_web(&blocks));
+            let mut links = Vec::new();
+            for b in &blocks {
+                if let Paragraph(c) | Quote(c) = b {
+                    links_of(c, &mut links);
+                }
+            }
+            let want_links: Vec<String> = v["links"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|l| l.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let plain = plain_of(&blocks, &|id| id.chars().take(8).collect());
+            let want_plain = v["plain"].as_str().unwrap_or("");
+            // A preview here says an address as it is shown, the web
+            // client's as typed: they are compared where those are one.
+            let same_plain = !links.iter().eq(want_links.iter()) || {
+                let mut raw = Vec::new();
+                web_links(&v["blocks"], &mut raw);
+                raw != want_links || plain == want_plain
+            };
+            if got != want || links != want_links || !same_plain {
+                wrong.push(format!(
+                    "{input:?}\n  web    {want}\n  native {got}\n  links {want_links:?} / {links:?}\n  plain {want_plain:?} / {plain:?}"
+                ));
+            }
+        }
+        assert!(
+            wrong.is_empty(),
+            "{} of {} differ:\n{}",
+            wrong.len(),
+            vectors.len(),
+            wrong
+                .iter()
+                .take(12)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+    }
+
+    /// What odd Unicode and direction controls do to the parse: nothing
+    /// panics at any cut of a text, no control is ever inside a link, and
+    /// a long host of other than ASCII costs what its length does.
+    #[test]
+    fn odd_unicode_and_direction_controls_are_read_as_text() {
+        let id = "b".repeat(64);
+        let nasty = "**a\u{202E}b** ||\u{2067}x|| `\u{200F}c` <@ID> https://x.org/\u{202E}fdp \
+             e\u{301}\u{301}\u{301} 👨\u{200D}👩\u{200D}👧 🇩🇪 \u{FEFF}\u{0}\u{85}\u{2028}\n\
+             > \u{202B}q\n```\u{202E}\nx\u{202C}\n```\n\u{10FFFF}h\u{FFFD}"
+            .replace("ID", &id);
+        // Every prefix and every suffix of it, each at a char boundary.
+        for (at, _) in nasty.char_indices().chain([(nasty.len(), ' ')]) {
+            let _ = parse(&nasty[..at]);
+            let _ = parse(&nasty[at..]);
+            let _ = plain(&nasty[..at], &|id| id.into());
+        }
+        // No link holds a control that changes direction, whatever stands
+        // before or inside it.
+        for c in [
+            '\u{061C}', '\u{200E}', '\u{200F}', '\u{202A}', '\u{202B}', '\u{202C}', '\u{202D}',
+            '\u{202E}', '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}',
+        ] {
+            for text in [
+                format!("{c}https://a.example/x{c}y{c}"),
+                format!("**{c}https://a.example/x{c}**"),
+                format!("||https://a.example{c}.evil.example||"),
+                format!("https://{c}a.example"),
+            ] {
+                for l in links(&text) {
+                    assert!(!l.contains(c), "{text:?} gives {l:?}");
+                }
+            }
+        }
+        // A host of ten thousand letters that are not ASCII, and many that
+        // are short: read once, each.
+        let long = format!("https://{}.example/", "ü".repeat(MAX_TEXT - 40));
+        let many = "https://ü.example/ ".repeat(MAX_TEXT / 19);
+        let started = std::time::Instant::now();
+        let _ = parse(&long);
+        let _ = parse(&many);
+        let _ = parse(&format!(
+            "https://{}.example",
+            "ü.".repeat(MAX_TEXT / 2 - 10)
+        ));
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
+        // A link past the budget is text, and the rest is read.
+        assert_eq!(parse_inline("\u{202E}"), vec![text("\u{202E}")]);
+    }
+
+    /// What the web client does not read as marks is read as it is typed
+    /// here too: no strike-through, headings, lists, links in brackets,
+    /// emoji codes, channels or roles, and no escapes (a backslash is a
+    /// letter, and does not keep a `*` from opening a span).
+    #[test]
+    fn what_the_web_client_leaves_as_typed_is_left() {
+        assert_eq!(
+            parse_inline("\\*kept\\*"),
+            vec![text("\\"), Italic(vec![text("kept\\")])]
+        );
+        for typed in [
+            "~~strike~~",
+            "# heading",
+            "- item\n- item",
+            "1. one\n2. two",
+            "[label](https://a.example)",
+            ":smile: :custom_name:",
+            "#general @everyone @role",
+            "_under_ __under__",
+        ] {
+            let got = parse(typed);
+            let flat: String = got
+                .iter()
+                .map(|b| match b {
+                    Paragraph(c) | Quote(c) => c
+                        .iter()
+                        .map(|n| match n {
+                            Text(t) | Link(t) => t.clone(),
+                            other => format!("{other:?}"),
+                        })
+                        .collect::<String>(),
+                    Pre(t) => t.clone(),
+                })
+                .collect();
+            // The link in brackets is a link only where its address is bare.
+            if typed.starts_with('[') {
+                assert_eq!(
+                    got,
+                    vec![Paragraph(vec![
+                        text("[label]("),
+                        Link("https://a.example".into()),
+                        text(")")
+                    ])]
+                );
+            } else {
+                assert_eq!(flat, typed, "{typed:?}");
             }
         }
     }
