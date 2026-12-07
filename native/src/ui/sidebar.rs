@@ -650,6 +650,7 @@ impl Client {
                         at: Some((p.x, p.y)),
                         kind: MenuKind::Share,
                     });
+                    s.hear_programs();
                 })
                 // As the key for it does (`ui.rs`).
                 .on_press(|s: &mut Client| s.toggle_share()),

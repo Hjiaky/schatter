@@ -689,6 +689,10 @@ pub struct Client {
     /// The window chosen to share, for this run only: a window's id names
     /// another window once its program has started again.
     share_window: Option<String>,
+    /// The programs that play sound, by name, each with what it plays, as
+    /// last known while the share menu was open; `None` where they cannot
+    /// be told apart (`share_sound.rs`).
+    share_playing: Option<Vec<(String, String)>>,
     levels: HashMap<String, f32>,
     /// Who is in the voice channel this client is in, and whose screen is
     /// shared there, as last seen: to play a tone for what changes.
@@ -870,6 +874,7 @@ impl Client {
             want_share: false,
             share_stats: None,
             share_window: None,
+            share_playing: None,
             levels: HashMap::new(),
             heard: HashSet::new(),
             watching: Vec::new(),
@@ -2076,7 +2081,35 @@ impl Client {
             mbit: p.screen_mbit,
             motion,
             sound: p.share_sound,
+            programs: p.share_programs.clone(),
         }
+    }
+
+    /// Takes which programs play sound now, for the share menu, and says
+    /// whether that changed. Nothing is waited for: what is known is
+    /// taken, and asked again beside the window when it is old.
+    pub(crate) fn hear_programs(&mut self) -> bool {
+        #[cfg(target_os = "linux")]
+        let playing = crate::share_sound::playing()
+            .map(|list| list.into_iter().map(|p| (p.name, p.title)).collect());
+        #[cfg(not(target_os = "linux"))]
+        let playing = None;
+        let changed = self.share_playing != playing;
+        self.share_playing = playing;
+        changed
+    }
+
+    /// Picks a program for the sound of a share, or lets it go. A share
+    /// that runs follows.
+    pub(crate) fn pick_program(&mut self, name: &str, on: bool) {
+        let mut pick = self.prefs.share_programs.take().unwrap_or_default();
+        pick.retain(|n| n != name);
+        if on {
+            pick.push(name.to_owned());
+        }
+        self.prefs.share_programs = Some(pick);
+        self.save_prefs();
+        self.trace(|| format!("share hears {:?}", self.prefs.share_programs));
     }
 
     fn remove_server(&mut self, key: &str, tx: &mut Tx) {
@@ -2095,6 +2128,12 @@ impl Client {
     /// that were read, marks that faded.
     fn second(&mut self, _tx: &mut Tx) -> bool {
         let mut changed = false;
+        // Programs come and go while the share menu is open.
+        if self.prefs.share_sound
+            && matches!(&self.menu, Some(m) if matches!(m.kind, MenuKind::Share))
+        {
+            changed |= self.hear_programs();
+        }
         let now = Instant::now();
         let looking = self.rows_for.clone();
         for s in &mut self.servers {

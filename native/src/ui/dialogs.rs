@@ -1113,6 +1113,56 @@ impl Client {
                 }),
             );
         }
+        // Whose sound: only where the programs can be told apart (Linux
+        // with PipeWire), and under what is there without it.
+        let from = self
+            .share_playing
+            .as_ref()
+            .filter(|_| p.share_sound)
+            .map(|playing| {
+                let pick = p.share_programs.as_ref();
+                let mut from = col().gap(S1).child(
+                    parts::check(
+                        "set-sound-every",
+                        t("voice.sound.every"),
+                        pick.is_none(),
+                        th,
+                    )
+                    .on_press(|this: &mut Client| {
+                        this.prefs.share_programs = match this.prefs.share_programs {
+                            None => Some(Vec::new()),
+                            Some(_) => None,
+                        };
+                        this.save_prefs();
+                        this.trace(|| format!("share hears {:?}", this.prefs.share_programs));
+                    }),
+                );
+                let Some(pick) = pick else { return from };
+                // A program picked earlier stays in the list while it is
+                // quiet, so that it can be let go.
+                let quiet = pick
+                    .iter()
+                    .filter(|name| !playing.iter().any(|(n, _)| n == *name))
+                    .map(|name| (name.clone(), t("voice.sound.notPlaying")));
+                let rows: Vec<(String, String)> = playing.iter().cloned().chain(quiet).collect();
+                if rows.is_empty() {
+                    from = from.child(parts::hint(t("voice.sound.empty"), th));
+                }
+                for (name, title) in rows {
+                    let on = pick.contains(&name);
+                    let label = if title.is_empty() {
+                        name.clone()
+                    } else {
+                        format!("{name} · {title}")
+                    };
+                    // A long name is cut short, not let out of the menu.
+                    from = from.child(
+                        parts::check(format!("set-sound-{name}"), cut(&label, 32), on, th)
+                            .on_press(move |this: &mut Client| this.pick_program(&name, !on)),
+                    );
+                }
+                from
+            });
         vec![
             col()
                 .w(288.0)
@@ -1142,8 +1192,10 @@ impl Client {
                     .on_press(|this: &mut Client| {
                         this.prefs.share_sound = !this.prefs.share_sound;
                         this.save_prefs();
+                        this.hear_programs();
                     }),
-                ),
+                )
+                .children(from.map(|from| parts::field(t("voice.sound.label"), from, th))),
         ]
     }
 

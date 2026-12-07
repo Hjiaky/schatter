@@ -124,7 +124,13 @@ or does something the web client cannot:
 - **Screen sharing**: what is shown (screen, monitor, window), text or a
   game, the pointer and the screen's sound, which a browser asks or decides for itself when a
   share starts, are chosen with a right click on the Share button of the
-  voice panel; Settings → Screen sharing is the web client's page.
+  voice panel; Settings → Screen sharing is the web client's page. On
+  Linux the menu ends, while the sound is on, with the web client's "With
+  sound from": "Every program", and without it the programs that play
+  sound now, one to tick each (and those ticked earlier that are quiet,
+  "not playing now"). The web's desktop app shows that list in its share
+  menu and in Settings → Screen sharing; here it stands in the share menu
+  only, where the sound is switched on, before a share and during one. A name is cut after 32 characters.
 - **Unread dot** in the rail: to the left of a server here, at its top right
   on the web.
 - **Where the identity file is kept**, to carry it by hand, is said when

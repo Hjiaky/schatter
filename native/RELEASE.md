@@ -96,7 +96,10 @@ tried", and that list is what stands between this and 0.1.0.
   button. Under Wayland
   the desktop's own dialog chooses. The screen's sound goes with it: on
   Linux without one's own (PipeWire), on Windows all that is played
-  (WASAPI's loopback), as the desktop app does on each. One's own share
+  (WASAPI's loopback), as the desktop app does on each. On Linux the
+  share menu lists the programs that play sound (32 at most): every one
+  is heard, or those ticked, and a share that runs follows a new choice
+  without being started again. One's own share
   is shown small in the voice panel, and with it what it sends right now
   (`1080p · 60 fps · 7.8 Mbit/s`). A share follows its connection: it is
   told what the way to the server carries and sends that much, "text and
@@ -192,6 +195,9 @@ On Linux, with the real system services and no person:
     button covers 4.02 times the pixels).
 - `share-sound.sh`, in a real PipeWire session:
   - another program's tone comes out of the share's sink;
+  - with nothing picked that tone is not in it; the player is listed by
+    its name, is heard once it is picked in the share that runs, and
+    is silent again once let go;
   - the whole program shares its screen with that sound, and the other
     participant hears it as a clean tone;
   - in a "room" whose speakers play into the microphone, through ALSA as a

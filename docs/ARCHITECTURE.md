@@ -1286,8 +1286,18 @@ versions the server does not (`native/README.md`). It runs on Linux
   a closed window) ends the share; its last picture is not sent on. On
   Linux the screen's sound comes from a sink of its
   own that every other program is linked into (`pactl`, `pw-link`,
-  `parec`, and `pw-dump`, of which at most 64 MB is read), on Windows from WASAPI's loopback of the output device, as the
+  `parec`, and `pw-dump`, of which at most 64 MB is read, for five
+  seconds at most), on Windows from WASAPI's loopback of the output device, as the
   desktop app does on each, made 48 kHz stereo and sent as stereo Opus.
+  On Linux it need not be every program: the share menu lists the ones
+  that play sound, as the desktop app's `shareSources` does (by the name
+  each gave the sound system, else its file's; 32 at most, a name cut to
+  80 characters and held to what is drawn), and what is ticked there is
+  kept (`share_programs`, 32 names at most; none at all is "every
+  program"). The names are compared with the names of what plays and
+  never reach a command. The list is not read by the window's thread: it
+  takes what was last known, once a second while the menu is open, and
+  what is older than three seconds is asked again beside it.
 - **Messages** (`ui/markup.rs`) are read as the web client reads them. A
   message is parsed once for its id and text, not on every rebuild, and
   the parse is linear in the text; at most 100 formatted pieces a
@@ -1434,7 +1444,10 @@ versions the server does not (`native/README.md`). It runs on Linux
   picture on; another thing to show or the pointer switched makes a new
   look at the screen in the slots the share has; its sound is asked of the
   server again (`screen_stop`, then `screen_start`), since the slots are
-  the server's. Choosing other sound devices still makes the call again;
+  the server's. Which programs are heard is told to the links' thread
+  alone, which looks again at once: the server is asked nothing, the
+  pictures and their rate stay as they are, and the links of a program
+  let go are cut. Choosing other sound devices still makes the call again;
   the share is kept through it as through any other.
 - **What is kept.** `identity.json` (the web client's format, readable by
   its owner only on Unix; on Windows the profile's own permissions);
@@ -1455,7 +1468,9 @@ It holds to the rules of the core, with these ends of its own:
   thread per watched screen (4 at most, counted until they have ended,
   also after their track did); `share` while sharing, with `share-links`
   and `share-sound` on Linux, `share-sound` on Windows, and `portal` and
-  `pipewire` under Wayland; while the sound card is open (a call, a test
+  `pipewire` under Wayland; on Linux `share-list` while the share menu
+  asks which programs play sound, one at a time, and `share-dump` under
+  it and under `share-links` for as long as one `pw-dump` is read; while the sound card is open (a call, a test
   of the microphone, a tone or a game's sound),
   `schatter-audio-drain`, `schatter-audio-capture` when the microphone is
   taken, and `schatter-audio-card`, which holds the card's streams, with
@@ -2302,7 +2317,14 @@ numbers:
     signed (and 2 GB); it is not streamed to the file. Under Wayland a
     screen share's portal dialog cannot be cancelled while it is open, and
     switching a share's sound on or off while it runs asks for the screen
-    again there. Other sound devices are taken by making the call again,
+    again there. Which programs a share carries the sound of is chosen on
+    Linux only (on Windows it is all that is played), and by name: two
+    programs of one name are one, and a program that names itself as
+    another is heard in its place. The list in the share menu was looked
+    at once, with two programs playing, and is not clicked through by a
+    test: its parts are tested, and the sink with a program picked and
+    let go. With many programs the menu is higher than it may be and
+    scrolls. Other sound devices are taken by making the call again,
     not in the call that runs: the others hear a gap of about a second. On
     X11 and Windows a shared window is read from the screen where it
     stands, so whatever lies over it is shared too; the share menu says
