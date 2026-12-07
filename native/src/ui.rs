@@ -10,6 +10,7 @@
 pub mod cases;
 pub mod chat;
 pub mod colour;
+pub mod copy;
 pub mod dialogs;
 pub mod emoji;
 pub mod game;
@@ -563,6 +564,28 @@ fn settle_reads(
         .collect()
 }
 
+/// A channel that appears after `ready` (made, or opened to this person) is
+/// read as far as it goes, voice channels with chat included, so that its
+/// whole past is not unread (`channel` in `server.svelte.ts`). Nothing is
+/// told the server, as there; a server that keeps no positions has it
+/// kept here. Does nothing for a channel that was known, or one that has a
+/// position already.
+fn settle_new_channel(store: &Store, state: &mut State, id: &str) {
+    let Some(c) = state.channels.iter_mut().find(|c| c.id == id) else {
+        return;
+    };
+    if c.read_seq.is_some() || c.kind == ChannelKind::Dm {
+        return;
+    }
+    c.read_seq = Some(c.last_seq);
+    if !state.server.has("read") {
+        let _ = store.save_read_marks(
+            &state.server.id,
+            &crate::readmarks::positions(&state.channels),
+        );
+    }
+}
+
 /// Whether a channel is written in (`hasChat`): a text channel, and a
 /// voice channel where the server lists `voice_text`, which makes it a
 /// text channel that can also be joined.
@@ -1034,7 +1057,7 @@ pub struct Client {
     /// closes its notice.
     updated_from: Option<String>,
     /// The release of the patch notes opened in Settings → About, if not
-    /// the current one (`changelog::current`); `usize::MAX`: none open.
+    /// the newest (`changelog::newest`); `usize::MAX`: none open.
     pub notes_open: Option<usize>,
     /// A game, and which one it is (a new game ends the look at the one
     /// before).
@@ -1326,8 +1349,8 @@ impl Client {
         if let Some(r) = &self.moved {
             self.trace(|| {
                 format!(
-                    "moved {:?} {:?} sounds {}",
-                    r.taken, r.failed, r.sounds_left
+                    "moved {:?} {:?} sounds left {} {:?}",
+                    r.taken, r.failed, r.sounds_left, r.sounds_failed
                 )
             });
         }
@@ -1395,18 +1418,19 @@ impl Client {
     }
 
     /// Takes the keys of the settings; says which the desktop refused.
-    fn take_keys(&mut self) {
+    fn take_keys(&mut self) -> Vec<String> {
         let refused = self.desk.keys(
             self.prefs.global_mute.as_deref(),
             self.prefs.global_deafen.as_deref(),
         );
         if let Some(Dialog::Settings(d)) = &mut self.dialog {
-            d.refused = refused;
+            d.refused.clone_from(&refused);
         }
         self.keep_in_tray.store(
             self.prefs.tray && self.desk.has_tray(),
             std::sync::atomic::Ordering::Relaxed,
         );
+        refused
     }
 
     fn send(&self, cmd: Cmd) {
@@ -1727,6 +1751,11 @@ impl Client {
                 if mic.is_none() {
                     self.mic_testing = false;
                 }
+                // Speaking counts as being there, like typing and clicking
+                // do (`App.svelte`).
+                if speaking_is_activity(mic, self.voice.connected, self.muted) {
+                    self.note_active();
+                }
                 self.mic = mic;
                 if !shown {
                     return false;
@@ -1990,7 +2019,17 @@ impl Client {
         // The same server again after a gap: what was read since may not
         // have reached it.
         let reads_before = matches!(frame, Frame::Ready(_)).then(|| reads_of(Some(&*state)));
+        // A channel not known before, to be taken as read as far as it goes.
+        let new_channel = match &frame {
+            Frame::Channel { channel } if state.channel(&channel.id).is_none() => {
+                Some(channel.id.clone())
+            }
+            _ => None,
+        };
         let changed = state.apply(&frame);
+        if let Some(id) = &new_channel {
+            settle_new_channel(&store, state, id);
+        }
         let reads = reads_before
             .map(|before| settle_reads(&store, state, &before))
             .unwrap_or_default();
@@ -3289,7 +3328,11 @@ impl Client {
     ) -> Option<String> {
         let id = schatter_core::new_id().ok()?;
         if let Some(s) = self.server_mut(server) {
-            s.acting.insert(id.clone(), what);
+            // A server from before signed actions confirms nothing by an id
+            // (the web client keeps none for it either).
+            if s.has("act") {
+                s.acting.insert(id.clone(), what);
+            }
         }
         self.send(Cmd::Act {
             server: server.to_owned(),
@@ -3419,6 +3462,13 @@ const ACTIVE_EVERY: Duration = Duration::from_secs(30);
 /// they were never told, or not for [`ACTIVE_EVERY`].
 fn active_due(told: Option<Instant>, now: Instant) -> bool {
     told.is_none_or(|at| now.saturating_duration_since(at) >= ACTIVE_EVERY)
+}
+
+/// Whether what the microphone does (its level and whether the gate
+/// lets it through) is the person being there: the gate is open in a call
+/// that is up, and the microphone is not muted (`App.svelte`).
+fn speaking_is_activity(mic: Option<(f32, bool)>, connected: bool, muted: bool) -> bool {
+    connected && !muted && matches!(mic, Some((_, true)))
 }
 
 /// How often the window was drawn, built anew and its rows were made, and
@@ -4502,6 +4552,11 @@ impl Client {
                 ),
                 crate::migrate::Taken::Settings => t("native.moved.settings"),
                 crate::migrate::Taken::Picture => t("native.moved.picture"),
+                crate::migrate::Taken::Sounds(n) => tn(
+                    "native.moved.soundsTaken",
+                    i64::try_from(*n).unwrap_or(i64::MAX),
+                    &[],
+                ),
             })
             .collect();
         if !taken.is_empty() {
@@ -4510,8 +4565,14 @@ impl Client {
         if let Some(why) = &report.failed {
             words.push(tp("native.moved.failed", &[("why", &cut(why, 200))]));
         }
-        if report.sounds_left {
-            words.push(t("native.moved.sounds"));
+        if let Some(why) = &report.sounds_failed {
+            words.push(tp("native.moved.soundsFailed", &[("why", &cut(why, 200))]));
+        } else if report.sounds_left > 0 {
+            words.push(tn(
+                "native.moved.sounds",
+                i64::try_from(report.sounds_left).unwrap_or(i64::MAX),
+                &[],
+            ));
         }
         if words.is_empty() {
             return None;
@@ -4721,6 +4782,48 @@ mod tests {
     }
 
     #[test]
+    fn a_channel_that_appears_later_starts_as_read_voice_channels_with_chat_too() {
+        let dir = scratch("reads-new");
+        let store = Store::at(&dir).unwrap();
+        let id = "5e".repeat(32);
+        for (features, kind) in [(&["voice_text"][..], "voice"), (&[][..], "text")] {
+            let mut state = State::new(ready_with(features, 40, Some(40)));
+            let new: schatter_core::wire::Channel = serde_json::from_value(serde_json::json!({
+                "id": "later", "name": "later", "kind": kind, "last_seq": 12,
+            }))
+            .unwrap();
+            assert!(state.channel("later").is_none());
+            state.apply(&Frame::Channel { channel: new });
+            // Before: all twelve unread.
+            assert_eq!(state.channel("later").unwrap().read_seq, None);
+            settle_new_channel(&store, &mut state, "later");
+            assert_eq!(state.channel("later").unwrap().read_seq, Some(12), "{kind}");
+            // Kept here, for a server that keeps no positions.
+            assert_eq!(store.read_marks(&id).get("later"), Some(&12), "{kind}");
+            // Another position, or one that was set, is not overwritten.
+            state
+                .channels
+                .iter_mut()
+                .find(|c| c.id == "later")
+                .unwrap()
+                .last_seq = 20;
+            settle_new_channel(&store, &mut state, "later");
+            assert_eq!(state.channel("later").unwrap().read_seq, Some(12));
+        }
+        // A server with `read` keeps them itself: nothing is kept here.
+        let mut state = State::new(ready_with(&["read"], 40, Some(40)));
+        let new: schatter_core::wire::Channel = serde_json::from_value(serde_json::json!({
+            "id": "fresh", "name": "fresh", "kind": "text", "last_seq": 3,
+        }))
+        .unwrap();
+        state.apply(&Frame::Channel { channel: new });
+        settle_new_channel(&store, &mut state, "fresh");
+        assert_eq!(state.channel("fresh").unwrap().read_seq, Some(3));
+        assert_eq!(store.read_marks(&id).get("fresh"), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_server_with_read_is_told_where_reading_starts_for_a_channel_it_has_none_for() {
         let dir = scratch("reads-told");
         let store = Store::at(&dir).unwrap();
@@ -4767,6 +4870,16 @@ mod tests {
             }),
             "refused No."
         );
+    }
+
+    #[test]
+    fn speaking_in_a_call_is_being_there_and_silence_or_a_muted_microphone_is_not() {
+        assert!(speaking_is_activity(Some((-30.0, true)), true, false));
+        // The gate shut, the microphone muted, no call up, no microphone.
+        assert!(!speaking_is_activity(Some((-30.0, false)), true, false));
+        assert!(!speaking_is_activity(Some((-30.0, true)), true, true));
+        assert!(!speaking_is_activity(Some((-30.0, true)), false, false));
+        assert!(!speaking_is_activity(None, true, false));
     }
 
     #[test]

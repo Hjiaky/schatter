@@ -16,7 +16,7 @@ use super::i18n::{language, t, tn, tp};
 use super::parts::{self, Kind, Named};
 use super::theme::*;
 use super::{Acting, Client, Menu, MenuKind, cut};
-use crate::net::{Cmd, GAMES_OFF, Key, Started};
+use crate::net::{Cmd, Key, Started, games_off};
 use crate::play::{self, GameInfo, Invitation, Play};
 
 /// The height of a line of running text and of small text, as the window
@@ -97,9 +97,10 @@ impl Client {
             .as_ref()
             .is_some_and(|p| p.server() == Some(server));
         if !on && here {
-            self.trace(|| format!("game ended {GAMES_OFF}"));
+            let why = games_off();
+            self.trace(|| format!("game ended {why}"));
             if let Some(play) = &mut self.play {
-                play.end(GAMES_OFF);
+                play.end(&why);
             }
         }
         // Invitations say whether they can be taken up.

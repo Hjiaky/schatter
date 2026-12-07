@@ -122,6 +122,30 @@ pub enum Request {
         act: String,
         sig: String,
     },
+    /// The unsigned frames of servers from before `act` (no feature `act`
+    /// in the server's list), as the web client sends them to such a
+    /// server: [`crate::Handle::act_unsigned`]. A server that has `act`
+    /// refuses them.
+    ChannelCreate {
+        name: String,
+        kind: ChannelKind,
+    },
+    ChannelDelete {
+        id: String,
+    },
+    ServerRename {
+        name: String,
+    },
+    InviteCreate {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        max_uses: Option<u32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        expires_in: Option<i64>,
+    },
+    SetRole {
+        user: String,
+        role: Role,
+    },
     Delete {
         channel: String,
         id: String,

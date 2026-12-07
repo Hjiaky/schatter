@@ -191,11 +191,11 @@ fn item(line: &str) -> Option<&str> {
         .then(|| rest.trim_start())
 }
 
-/// Which release is shown as this one: the newest released one in the
-/// notes, as the web client marks the notes it was built with. The notes
-/// count the desktop app's versions, which are not this program's; they
-/// are the notes of the build this program is, as a page's are.
-pub fn current(releases: &[Release]) -> Option<usize> {
+/// Which release is opened first: the newest released one. It is not
+/// marked as this version: the notes count the desktop app's versions,
+/// and this program counts its own (`CARGO_PKG_VERSION`), so no entry of
+/// the notes is the one running here.
+pub fn newest(releases: &[Release]) -> Option<usize> {
     releases.iter().position(|r| !r.unreleased)
 }
 
@@ -219,7 +219,7 @@ mod tests {
         assert_eq!(r[1].groups[2].notes, ["Plain."]);
         // A group with nothing in it is left out.
         assert!(r[2].groups.is_empty());
-        assert_eq!(current(&r), Some(1));
+        assert_eq!(newest(&r), Some(1));
     }
 
     #[test]

@@ -34,6 +34,9 @@ pub struct SettingsDialog {
     pub capturing_global: Option<bool>,
     /// The keys the desktop did not give.
     pub refused: Vec<String>,
+    /// The key just pressed for mute (false) or deafen (true) was refused:
+    /// the one before is kept, and this is said.
+    pub taken: Option<bool>,
     /// The select whose list is open, by its key.
     pub open_select: Option<&'static str>,
     /// The key pressed for mute (false) or deafen (true) was one that
@@ -49,6 +52,7 @@ impl SettingsDialog {
             capturing: false,
             capturing_global: None,
             refused: Vec::new(),
+            taken: None,
             open_select: None,
             unusable: None,
         }
@@ -1174,7 +1178,8 @@ impl Client {
             } else {
                 value.clone().unwrap_or_else(|| t("settings.keys.none"))
             };
-            let taken = value.as_ref().is_some_and(|v| d.refused.contains(v));
+            let taken =
+                d.taken == Some(deafen) || value.as_ref().is_some_and(|v| d.refused.contains(v));
             let unusable = d.unusable == Some(deafen);
             let mut line = row()
                 .center_y()
@@ -1206,6 +1211,9 @@ impl Client {
                         }
                         this.save_prefs();
                         this.take_keys();
+                        if let Some(d) = settings(this) {
+                            d.taken = None;
+                        }
                     }),
                 );
             }
@@ -1266,13 +1274,26 @@ impl Client {
         };
         d.capturing_global = None;
         d.unusable = None;
+        d.taken = None;
+        // The desktop is asked first; a key it refuses is not kept, and the
+        // one before stays (`setDesktopKey` in `SettingsDialog.svelte`).
+        let before = (
+            self.prefs.global_mute.clone(),
+            self.prefs.global_deafen.clone(),
+        );
         if deafen {
-            self.prefs.global_deafen = Some(name);
+            self.prefs.global_deafen = Some(name.clone());
         } else {
-            self.prefs.global_mute = Some(name);
+            self.prefs.global_mute = Some(name.clone());
+        }
+        if self.take_keys().contains(&name) {
+            (self.prefs.global_mute, self.prefs.global_deafen) = before;
+            if let Some(d) = settings(self) {
+                d.taken = Some(deafen);
+            }
+            return true;
         }
         self.save_prefs();
-        self.take_keys();
         true
     }
 
@@ -1967,7 +1988,13 @@ impl Client {
             .child(
                 section()
                     .child(parts::words(t("settings.about.changes"), th.text))
-                    .child(parts::hint(t("settings.about.changesHint"), th))
+                    .child(parts::hint(
+                        tp(
+                            "native.about.changesHint",
+                            &[("version", env!("CARGO_PKG_VERSION"))],
+                        ),
+                        th,
+                    ))
                     .child(self.notes_view()),
             )
     }
@@ -2080,23 +2107,23 @@ impl Client {
             })
     }
 
-    /// The patch notes (`Changelog.svelte`), newest first: the release
-    /// shown as this one marked and open, the others folded; a click on a
-    /// release opens it and folds the one open.
+    /// The patch notes (`Changelog.svelte`), newest first: the newest
+    /// release open, the others folded; a click on a release opens it and
+    /// folds the one open. None is marked "This version": the notes count
+    /// the desktop app's versions, this program its own.
     fn notes_view(&self) -> El {
         let th = &self.th;
         let releases = notes();
-        let current = crate::changelog::current(releases);
+        let newest = crate::changelog::newest(releases);
         let open = match self.notes_open {
             Some(usize::MAX) => None,
             Some(i) => Some(i),
-            None => current,
+            None => newest,
         };
         let mut list = col().gap(S2).key("changelog");
         for (i, r) in releases.iter().enumerate() {
-            let is_current = Some(i) == current;
             let is_open = Some(i) == open;
-            let mut head = row()
+            let head = row()
                 .key(format!("changelog-{i}"))
                 .role("button")
                 .cursor(Cursor::Pointer)
@@ -2116,21 +2143,10 @@ impl Client {
                 .on_press(move |this: &mut Client| {
                     let now_open = this
                         .notes_open
-                        .map_or(current, |o| (o != usize::MAX).then_some(o));
+                        .map_or(newest, |o| (o != usize::MAX).then_some(o));
                     this.notes_open = Some(if now_open == Some(i) { usize::MAX } else { i });
                 });
-            if is_current {
-                head = head.child(
-                    el().px(S2)
-                        .radius(999.0)
-                        .fill(th.accent)
-                        .child(parts::small(t("settings.about.current"), th.on_accent)),
-                );
-            }
-            let mut release = col()
-                .radius(RADIUS_S)
-                .fill(if is_current { th.accent_soft } else { th.fill })
-                .child(head);
+            let mut release = col().radius(RADIUS_S).fill(th.fill).child(head);
             if is_open {
                 let mut body = col().gap(S2).px(S3).pb(S3);
                 for g in &r.groups {

@@ -492,27 +492,80 @@ impl Desk {
     }
 
     /// Takes these keys for mute and deafen (`ctrl+alt+KeyM`, as
-    /// `global-hotkey` reads them), in place of the ones before. Returns
-    /// the ones that could not be taken.
+    /// `global-hotkey` reads them), as the desktop app does: a new key is
+    /// tried first, and the one before is let go only if that worked. A key
+    /// that cannot be taken is in the list returned, and the one before it
+    /// stays as it was.
     pub fn keys(&mut self, mute: Option<&str>, deafen: Option<&str>) -> Vec<String> {
         let Some(manager) = &self.keys else {
             return mute.into_iter().chain(deafen).map(str::to_owned).collect();
         };
         let mut registered = self.registered.lock().unwrap_or_else(|e| e.into_inner());
-        for (_, (key, _)) in registered.drain() {
-            let _ = manager.unregister(key);
-        }
         let mut refused = Vec::new();
         for (text, ask) in [(mute, Ask::Mute), (deafen, Ask::Deafen)] {
-            let Some(text) = text else { continue };
-            match text.parse::<HotKey>() {
-                Ok(key) if manager.register(key).is_ok() => {
-                    registered.insert(key.id(), (key, ask));
+            let held = registered
+                .iter()
+                .find(|(_, (_, a))| *a == ask)
+                .map(|(id, (key, _))| (*id, *key));
+            let want = text.map(|t| t.parse::<HotKey>().ok());
+            let change = key_change(
+                held.map(|(id, _)| id),
+                want.map(|k| k.map(|k| k.id())),
+                |_| want.flatten().is_some_and(|k| manager.register(k).is_ok()),
+            );
+            match change {
+                KeyChange::Keep => {}
+                KeyChange::Take(_) => {
+                    if let Some((id, key)) = held {
+                        let _ = manager.unregister(key);
+                        registered.remove(&id);
+                    }
+                    if let Some(Some(new)) = want {
+                        registered.insert(new.id(), (new, ask));
+                    }
                 }
-                _ => refused.push(text.to_owned()),
+                KeyChange::Drop => {
+                    if let Some((id, key)) = held {
+                        let _ = manager.unregister(key);
+                        registered.remove(&id);
+                    }
+                }
+                KeyChange::Refuse => refused.extend(text.map(str::to_owned)),
             }
         }
         refused
+    }
+}
+
+/// What a change of one global key comes to.
+#[derive(Debug, PartialEq, Eq)]
+enum KeyChange {
+    /// What is asked for is what is held.
+    Keep,
+    /// The new key was taken: the one before is let go.
+    Take(u32),
+    /// No key is asked for: the one held is let go.
+    Drop,
+    /// The new key could not be taken: the one before stays held.
+    Refuse,
+}
+
+/// The rule of the desktop app (`keys` in `desktop/main.js`): the new key
+/// is tried first (`register`), and the old one is let go only if that
+/// worked. `want`: `None` for no key, `Some(None)` for one that cannot be
+/// read.
+fn key_change(
+    held: Option<u32>,
+    want: Option<Option<u32>>,
+    register: impl FnOnce(u32) -> bool,
+) -> KeyChange {
+    match want {
+        None if held.is_some() => KeyChange::Drop,
+        None => KeyChange::Keep,
+        Some(None) => KeyChange::Refuse,
+        Some(Some(id)) if held == Some(id) => KeyChange::Keep,
+        Some(Some(id)) if register(id) => KeyChange::Take(id),
+        Some(Some(_)) => KeyChange::Refuse,
     }
 }
 
@@ -703,6 +756,43 @@ mod tray {
             Voice::Off,
         );
         assert_eq!(labels(&long)[0].chars().count(), 80);
+    }
+
+    #[test]
+    fn a_new_global_key_is_tried_first_and_the_old_one_is_let_go_only_if_it_worked() {
+        // Nothing held, a key asked for and given.
+        assert_eq!(
+            key_change(None, Some(Some(7)), |_| true),
+            KeyChange::Take(7)
+        );
+        // Held, another asked for and given: the old one goes.
+        assert_eq!(
+            key_change(Some(7), Some(Some(8)), |_| true),
+            KeyChange::Take(8)
+        );
+        // Refused: the old one stays (the desktop app's rule).
+        assert_eq!(
+            key_change(Some(7), Some(Some(8)), |_| false),
+            KeyChange::Refuse
+        );
+        // A key that cannot be read is refused without asking the system.
+        assert_eq!(
+            key_change(Some(7), Some(None), |_| panic!("not asked")),
+            KeyChange::Refuse
+        );
+        // The same key again asks for nothing; none asked for lets go.
+        assert_eq!(
+            key_change(Some(7), Some(Some(7)), |_| panic!("not asked")),
+            KeyChange::Keep
+        );
+        assert_eq!(
+            key_change(Some(7), None, |_| panic!("not asked")),
+            KeyChange::Drop
+        );
+        assert_eq!(
+            key_change(None, None, |_| panic!("not asked")),
+            KeyChange::Keep
+        );
     }
 
     #[test]

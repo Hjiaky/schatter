@@ -64,9 +64,9 @@ settings that mean the same here, and one's picture. It reads them from
 the desktop app's folder (`~/.config/Schatter`, `%APPDATA%\Schatter`;
 `SCHATTER_DESKTOP_DIR` names another; with `SCHATTER_NATIVE_DIR` and
 without it, nothing is looked for) and never writes there: the desktop
-app goes on working as before. What was taken, and what was not (one's
-own sounds of the soundboard stay there), is said at the top of the
-window. Where the folder does not read, the window says why; the
+app goes on working as before. What was taken (also one's own sounds of
+the soundboard, from its IndexedDB), and what was not, is said at the top
+of the window. Where the folder does not read, the window says why; the
 identity then moves by hand: Settings → Profile → Export to a file in the
 desktop app, Settings → Profile → Import from a file here.
 

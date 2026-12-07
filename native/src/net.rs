@@ -670,8 +670,11 @@ impl Link for TableLink {
 /// Sealed messages waiting between the game thread and the connection.
 const SEALED: usize = 64;
 
-/// Why a game at a table ended when the server stopped listing tables.
-pub const GAMES_OFF: &str = "Games were switched off on this server. The game ended.";
+/// Why a game at a table ended when the server stopped listing tables, in
+/// the person's language (`games.ended.off`, as the web client says it).
+pub fn games_off() -> String {
+    crate::ui::i18n::t("games.ended.off")
+}
 
 /// What the window is told.
 #[derive(Debug)]
@@ -935,6 +938,9 @@ struct Conn {
     generation: u64,
     connecting: bool,
     retry_at: Option<tokio::time::Instant>,
+    /// It was given up on, for not reaching the server (`Unreachable`):
+    /// the network coming back is a reason to try again.
+    unreachable: bool,
     /// Attempts in a row that did not reach the server (`retry.rs`).
     failures: u32,
     /// What a moderator said when this connection was ended by a kick or a
@@ -970,6 +976,7 @@ impl Conn {
             generation: 0,
             connecting: false,
             retry_at: None,
+            unreachable: false,
             failures: 0,
             removed: None,
             up_at: None,
@@ -1554,6 +1561,9 @@ impl Worker {
         levels.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut tick = tokio::time::interval(Duration::from_secs(1));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut looking = tokio::time::interval(crate::online::EVERY);
+        looking.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut route = crate::online::Watch::new(crate::online::route());
         loop {
             let retry = self.conns.values().filter_map(|c| c.retry_at).min();
             tokio::select! {
@@ -1595,6 +1605,11 @@ impl Worker {
                 _ = levels.tick() => {
                     self.levels();
                     self.tend();
+                }
+                _ = looking.tick() => {
+                    if route.back(crate::online::route()) {
+                        self.network_back();
+                    }
                 }
                 _ = tick.tick() => {
                     self.uploads_due();
@@ -1670,6 +1685,28 @@ impl Worker {
         self.connect(&address);
     }
 
+    /// The network is back: the servers that were given up on for not
+    /// being reached get another try, with the count started over, as the
+    /// web client does when the browser is online again. A server that
+    /// refused (kicked, banned, another key) is not tried: that is not the
+    /// network's doing.
+    fn network_back(&mut self) {
+        let given_up: Vec<Key> = self
+            .conns
+            .iter()
+            .filter(|(_, c)| c.unreachable)
+            .map(|(k, _)| k.clone())
+            .collect();
+        for server in given_up {
+            self.trace(|| format!("network back, trying {server}"));
+            if let Some(conn) = self.conns.get_mut(&server) {
+                conn.failures = 0;
+                conn.connecting = false;
+            }
+            self.connect(&server);
+        }
+    }
+
     /// Connects to a server, in a task of its own: one that is slow to
     /// answer holds up nobody else.
     fn connect(&mut self, server: &str) {
@@ -1677,6 +1714,7 @@ impl Worker {
             return;
         };
         conn.retry_at = None;
+        conn.unreachable = false;
         if conn.connecting {
             return;
         }
@@ -1723,6 +1761,7 @@ impl Worker {
             }
             None => {
                 conn.retry_at = None;
+                conn.unreachable = true;
                 self.status(server, ConnStatus::Unreachable);
                 self.gave_up(server);
             }
@@ -1897,7 +1936,7 @@ impl Worker {
                             conn.features = ready.server.features.clone();
                         }
                         if !ready.server.has("table") {
-                            self.table_gone(&server, GAMES_OFF);
+                            self.table_gone(&server, &games_off());
                         }
                     }
                     Frame::Server { server: info } => {
@@ -1907,7 +1946,7 @@ impl Worker {
                             conn.limits = info.limits;
                             conn.features = info.features.clone();
                             if !info.has("table") {
-                                self.table_gone(&server, GAMES_OFF);
+                                self.table_gone(&server, &games_off());
                             }
                         }
                     }
@@ -1932,7 +1971,7 @@ impl Worker {
                             .is_some_and(|t| t.server == server && t.id == *id)
                         {
                             if users.is_empty() {
-                                self.table_gone(&server, "The table is closed.");
+                                self.table_gone(&server, &crate::ui::i18n::t("games.ended.closed"));
                             } else {
                                 if let Some(table) = &mut self.table {
                                     table.users.clone_from(users);
@@ -2084,7 +2123,7 @@ impl Worker {
         self.eph_forget(&server);
         // A table is forgotten with the connection: messages missed while
         // away cannot be caught up yet, and the game would stop at the gap.
-        self.table_gone(&server, "The connection was lost, and the game with it.");
+        self.table_gone(&server, &crate::ui::i18n::t("games.ended.lost"));
         if let Some(conn) = self.conns.get_mut(&server) {
             conn.close();
             // A server that lets one in and then closes is tried again
@@ -2163,7 +2202,7 @@ impl Worker {
                 self.connect(&server);
             }
             Cmd::Remove { server } => {
-                self.table_gone(&server, "The server was taken out of the list.");
+                self.table_gone(&server, &crate::ui::i18n::t("games.ended.removed"));
                 if self.want_voice.as_ref().is_some_and(|(s, _)| *s == server) {
                     self.forget_voice();
                     self.end_call().await;
@@ -2310,8 +2349,18 @@ impl Worker {
             }
             Cmd::Act { server, id, action } => {
                 let updates = self.updates.clone();
+                // A server from before signed actions gets the older unsigned
+                // frame, where it has one for this, as the web client does
+                // (`act` in `server.svelte.ts`); for what it has none for,
+                // nothing is sent.
+                let signed = self.conns.get(&server).is_none_or(|c| c.has("act"));
                 let sending = self.send_to(&server, |handle| async move {
-                    if let Err(e) = handle.act_as(&id, &action).await {
+                    let sent = if signed {
+                        handle.act_as(&id, &action).await
+                    } else {
+                        handle.act_unsigned(&action).await
+                    };
+                    if let Err(e) = sent {
                         let _ = updates.send(Update::Notice(e.to_string())).await;
                     }
                 });
@@ -7004,6 +7053,66 @@ mod connection_tests {
         })
         .await;
         assert_eq!(w.conns[SERVER].failures, 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_server_given_up_on_is_tried_again_when_the_network_comes_back() {
+        let (mut w, mut updates, dir) = worker("online");
+        with_server(&mut w);
+        for _ in 0..crate::retry::LIMIT {
+            w.refused(SERVER.into(), network());
+        }
+        let _ = statuses(&mut updates);
+        assert!(w.conns[SERVER].unreachable);
+        assert_eq!(w.conns[SERVER].failures, crate::retry::LIMIT);
+        w.network_back();
+        // The count is over, and it is trying.
+        assert_eq!(w.conns[SERVER].failures, 0);
+        assert!(!w.conns[SERVER].unreachable);
+        assert!(w.conns[SERVER].connecting);
+        let told = statuses(&mut updates);
+        assert!(
+            matches!(
+                told.last(),
+                Some(ConnStatus::Connecting | ConnStatus::Reconnecting)
+            ),
+            "{told:?}"
+        );
+        // Nothing is given up on now: the network coming back again asks
+        // for nothing more.
+        w.network_back();
+        assert!(statuses(&mut updates).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_server_that_refused_is_not_tried_when_the_network_comes_back() {
+        let (mut w, mut updates, dir) = worker("online-refused");
+        with_server(&mut w);
+        // Waiting between tries is not given up on either.
+        w.refused(SERVER.into(), network());
+        let _ = statuses(&mut updates);
+        assert!(!w.conns[SERVER].unreachable);
+        let at = w.conns[SERVER].retry_at;
+        w.network_back();
+        assert_eq!(w.conns[SERVER].retry_at, at);
+        assert!(statuses(&mut updates).is_empty());
+        // One a moderator removed from: its own word, no network's.
+        w.conns.get_mut(SERVER).unwrap().connecting = false;
+        w.event(
+            SERVER.into(),
+            Event::Frame(Frame::Error {
+                code: "banned".into(),
+                message: "Be nice next time.".into(),
+                reference: None,
+            }),
+        )
+        .await;
+        w.lost(SERVER.into(), Closed::Remote("closed".into())).await;
+        let _ = statuses(&mut updates);
+        w.network_back();
+        assert!(statuses(&mut updates).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

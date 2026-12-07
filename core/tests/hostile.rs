@@ -3788,3 +3788,119 @@ mod streamed {
         assert!(matches!(r, Err(Error::Invalid(_))), "{r:?}");
     }
 }
+
+/// A server from before signed actions is told as the web client tells it,
+/// by the older unsigned frames, and only for what it has one for; what is
+/// sent has its ends, and nothing is signed and sent for what has none.
+#[tokio::test]
+async fn a_server_from_before_signed_actions_is_told_by_the_older_frames() {
+    use schatter_core::wire::{Action, ChannelKind, Role};
+    let (told, heard) = tokio::sync::mpsc::unbounded_channel::<Value>();
+    let options = server(move |mut ws| async move {
+        let key = me();
+        handshake(&mut ws, &key).await;
+        loop {
+            let frame = hear(&mut ws).await;
+            if frame.is_null() {
+                break;
+            }
+            let _ = told.send(frame);
+        }
+    })
+    .await;
+    let mut heard = heard;
+    let (session, _) = connect(&options).await.unwrap();
+    let handle = session.handle();
+    let user = "ab".repeat(32);
+    let id = "c".repeat(26);
+    for action in [
+        Action::ChannelCreate {
+            name: "news".into(),
+            kind: ChannelKind::Voice,
+            view: None,
+        },
+        Action::ChannelDelete { id: id.clone() },
+        Action::ServerUpdate {
+            name: Some("Lounge".into()),
+            invites_by: None,
+        },
+        Action::InviteCreate {
+            max_uses: Some(3),
+            expires_in: Some(3600),
+        },
+        Action::InviteCreate {
+            max_uses: None,
+            expires_in: None,
+        },
+        Action::Role {
+            user: user.clone(),
+            role: Role::Mod,
+        },
+    ] {
+        handle.act_unsigned(&action).await.unwrap();
+    }
+    let mut frames = Vec::new();
+    for _ in 0..6 {
+        let frame = tokio::time::timeout(Duration::from_secs(2), heard.recv())
+            .await
+            .expect("the frame came")
+            .unwrap();
+        frames.push(frame);
+    }
+    assert_eq!(
+        frames,
+        [
+            json!({"t": "channel_create", "name": "news", "kind": "voice"}),
+            json!({"t": "channel_delete", "id": id}),
+            json!({"t": "server_rename", "name": "Lounge"}),
+            json!({"t": "invite_create", "max_uses": 3, "expires_in": 3600}),
+            json!({"t": "invite_create"}),
+            json!({"t": "set_role", "user": user, "role": "mod"}),
+        ]
+    );
+    // What there is no older frame for is not said, and is not signed and
+    // sent as something else; what would break a line, or is no id, is not
+    // sent either.
+    let refused = [
+        Action::Leave,
+        Action::Kick {
+            user: user.clone(),
+            reason: None,
+        },
+        Action::ServerUpdate {
+            name: None,
+            invites_by: Some("member".into()),
+        },
+        Action::ServerUpdate {
+            name: Some("both".into()),
+            invites_by: Some("member".into()),
+        },
+        Action::ChannelCreate {
+            name: "a\nb".into(),
+            kind: ChannelKind::Text,
+            view: None,
+        },
+        Action::ChannelCreate {
+            name: "private".into(),
+            kind: ChannelKind::Text,
+            view: Some(vec![user.clone()]),
+        },
+        Action::ChannelDelete { id: "no".into() },
+        Action::Role {
+            user: "x".into(),
+            role: Role::Admin,
+        },
+    ];
+    for action in &refused {
+        assert!(
+            matches!(handle.act_unsigned(action).await, Err(Error::Invalid(_))),
+            "{action:?}"
+        );
+    }
+    assert!(
+        tokio::time::timeout(Duration::from_millis(300), heard.recv())
+            .await
+            .is_err(),
+        "nothing more was sent"
+    );
+}
