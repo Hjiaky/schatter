@@ -57,4 +57,9 @@ export default {
     'Was die Desktop-App aufbewahrt, ließ sich nicht lesen ({why}). Um hier dieselbe Person zu sein, exportiere dort deine Identität (Einstellungen → Profil → In eine Datei exportieren) und importiere sie hier (Einstellungen → Profil → Aus einer Datei importieren).',
   'native.moved.sounds': 'Deine eigenen Sounds des Soundboards bleiben in der Desktop-App: Füge sie hier neu hinzu.',
   'native.updated': 'Schatter ist jetzt Version {version}.',
+  'native.file.stop': '{name} anhalten',
+  'native.file.failedLarge': 'Diese Datei ist zu groß, um hier abgespielt zu werden. Lade sie stattdessen herunter.',
+  'native.file.failedLong': 'Dieser Ton ist zu lang, um hier abgespielt zu werden. Lade ihn stattdessen herunter.',
+  'native.file.failedSound': 'Diese Datei lässt sich hier nicht abspielen. Lade sie stattdessen herunter.',
+  'native.file.failedFetch': 'Die Datei konnte nicht geladen werden, oder sie ist nicht die, die gesendet wurde.',
 };

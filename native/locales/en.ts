@@ -58,4 +58,9 @@ export default {
     'What the desktop app keeps could not be read ({why}). To be the same person here, export your identity there (Settings → Profile → Export to a file) and import it here (Settings → Profile → Import from a file).',
   'native.moved.sounds': 'Your own sounds of the soundboard stay in the desktop app: add them here again.',
   'native.updated': 'Schatter is now version {version}.',
+  'native.file.stop': 'Stop {name}',
+  'native.file.failedLarge': 'This file is too large to play here. Download it instead.',
+  'native.file.failedLong': 'This sound is too long to play here. Download it instead.',
+  'native.file.failedSound': 'This file cannot be played here. Download it instead.',
+  'native.file.failedFetch': 'The file could not be fetched, or it is not the one that was sent.',
 };

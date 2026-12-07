@@ -105,7 +105,40 @@ pub fn day_key(ms: i64) -> Option<(i32, u32)> {
     local(ms).map(|d| (d.year(), d.ordinal()))
 }
 
-/// `Today`, `Yesterday` or the date.
+const DAYS_EN: [&str; 7] = [
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+    "Sunday",
+];
+const DAYS_DE: [&str; 7] = [
+    "Montag",
+    "Dienstag",
+    "Mittwoch",
+    "Donnerstag",
+    "Freitag",
+    "Samstag",
+    "Sonntag",
+];
+
+/// A day with its weekday, as the web client's day separators write it
+/// (`formatDay`): `Tuesday, 24 November 2026`, `Dienstag, 24. November 2026`.
+pub fn date_with_weekday(ms: i64) -> String {
+    let Some(d) = local(ms) else {
+        return String::new();
+    };
+    let at = d.weekday().num_days_from_monday() as usize % 7;
+    if language() == "de" {
+        format!("{}, {}", DAYS_DE[at], date(ms))
+    } else {
+        format!("{}, {}", DAYS_EN[at], date(ms))
+    }
+}
+
+/// `Today`, `Yesterday` or the date with its weekday.
 pub fn day(ms: i64) -> String {
     let today = now_ms();
     let key = day_key(ms);
@@ -114,25 +147,28 @@ pub fn day(ms: i64) -> String {
     } else if key.is_some() && key == day_key(today - 86_400_000) {
         t("core.day.yesterday")
     } else {
-        date(ms)
+        date_with_weekday(ms)
     }
 }
 
-/// A span of time, as long as it is: `3 min`, `2 h`, `5 days`.
+/// A length of time in the two largest units that matter, as the web
+/// client's `formatSpan` writes it: `40 s`, `5 min`, `2 h 5 min`, `2 h`,
+/// `3 d 4 h`.
 pub fn span(ms: i64) -> String {
     let s = (ms / 1000).max(0);
-    match s {
-        0..60 => format!("{s} s"),
-        60..3600 => format!("{} min", s / 60),
-        3600..86400 => format!("{} h {} min", s / 3600, s % 3600 / 60),
-        _ => {
-            let days = s / 86400;
-            if language() == "de" {
-                format!("{days} {}", if days == 1 { "Tag" } else { "Tage" })
-            } else {
-                format!("{days} {}", if days == 1 { "day" } else { "days" })
-            }
+    let (m, h) = (s / 60, s / 3600);
+    if s < 60 {
+        format!("{s} s")
+    } else if m < 60 {
+        format!("{m} min")
+    } else if h < 48 {
+        if m % 60 > 0 {
+            format!("{h} h {} min", m % 60)
+        } else {
+            format!("{h} h")
         }
+    } else {
+        format!("{} d {} h", h / 24, h % 24)
     }
 }
 
@@ -158,5 +194,34 @@ mod tests {
         assert!(!clock(0).is_empty());
         assert_eq!(span(-5), "0 s");
         assert_eq!(span(90_000), "1 min");
+    }
+
+    #[test]
+    fn a_span_is_written_as_the_web_writes_it() {
+        assert_eq!(span(40_000), "40 s");
+        assert_eq!(span(2 * 3600_000 + 5 * 60_000), "2 h 5 min");
+        // No "0 min" after a whole hour.
+        assert_eq!(span(3600_000), "1 h");
+        assert_eq!(span(47 * 3600_000), "47 h");
+        // From two days on: days and hours.
+        assert_eq!(span(48 * 3600_000), "2 d 0 h");
+        assert_eq!(span(3 * 86_400_000 + 4 * 3600_000), "3 d 4 h");
+    }
+
+    #[test]
+    fn a_day_says_its_weekday() {
+        // 24 November 2026 is a Tuesday; the time zone moves it by hours,
+        // never by a day around noon.
+        let noon = chrono::NaiveDate::from_ymd_opt(2026, 11, 24)
+            .and_then(|d| d.and_hms_opt(12, 0, 0))
+            .and_then(|d| Local.from_local_datetime(&d).single())
+            .map(|d| d.timestamp_millis())
+            .unwrap_or(0);
+        let written = date_with_weekday(noon);
+        assert!(
+            written == "Tuesday, 24 November 2026" || written == "Dienstag, 24. November 2026",
+            "{written}"
+        );
+        assert_eq!(date_with_weekday(i64::MIN), "");
     }
 }

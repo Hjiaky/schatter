@@ -555,18 +555,22 @@ pub fn cap(edit: &mut rune::TextEdit, max: usize) -> bool {
     }
 }
 
-/// The first letters of the first two words of a name.
+/// The first letter of the first and of the last word of a name, as the
+/// web client's `initials` takes them: "Anna Maria Schmidt" is AS.
 pub fn initials(name: &str) -> String {
-    let mut out: String = name
-        .split_whitespace()
-        .take(2)
-        .filter_map(|w| w.chars().find(|c| c.is_alphanumeric()))
+    let words: Vec<&str> = name.split_whitespace().collect();
+    let first = words.first().and_then(|w| w.chars().next());
+    let second = if words.len() > 1 {
+        words.last().and_then(|w| w.chars().next())
+    } else {
+        None
+    };
+    let out: String = first
+        .into_iter()
+        .chain(second)
         .flat_map(char::to_uppercase)
         .collect();
-    if out.is_empty() {
-        out = "?".into();
-    }
-    out
+    if out.is_empty() { "?".into() } else { out }
 }
 
 #[cfg(test)]
@@ -671,6 +675,8 @@ mod tests {
         assert_eq!(initials("Mo Salah"), "MS");
         assert_eq!(initials("élise"), "É");
         assert_eq!(initials("   "), "?");
-        assert_eq!(initials("!!! ???"), "?");
+        // The first and the last word, whatever they start with.
+        assert_eq!(initials("Anna Maria Schmidt"), "AS");
+        assert_eq!(initials("!!! ???"), "!?");
     }
 }

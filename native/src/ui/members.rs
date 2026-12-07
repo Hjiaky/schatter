@@ -144,6 +144,7 @@ impl Client {
             return column;
         };
         let groups = &state.groups;
+        let shared = self.shared_of(state);
         let now = time::now_ms();
         let open = match &self.menu {
             Some(Menu {
@@ -265,6 +266,12 @@ impl Client {
                             .truncate()
                             .grow(1.0)
                             .min_w(0.0),
+                    )
+                    // Another person here has this name: the start of the key.
+                    .children(
+                        shared
+                            .contains(&m.id)
+                            .then(|| super::chat::name_tag(super::chat::short_id(&m.id), th)),
                     )
                     .children(swatches.into_iter().map(|c| parts::swatch(c, true, th)))
                     .children(label.map(|l| small(l, th.text_3).nowrap()))
