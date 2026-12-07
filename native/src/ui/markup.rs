@@ -402,7 +402,6 @@ fn closing(text: &str, which: usize, from: usize, known: &mut Closers) -> Option
     found
 }
 
-#[cfg(test)]
 pub fn parse_inline(text: &str) -> Vec<Inline> {
     let mut budget = MAX_PIECES;
     inline(text, 0, &mut budget)

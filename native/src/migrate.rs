@@ -576,11 +576,13 @@ mod tests {
         assert_eq!(files(&from), before, "the desktop app's folder changed");
         let id = store.identity("").unwrap();
         assert_eq!(id.name, "Mo");
+        // A name is kept with the server's key: the one without a pin is
+        // in the rail, and has its name again once it is reached.
         assert_eq!(
             store.list(),
             vec![
                 ("https://chat.example.org".to_owned(), "Ex".to_owned()),
-                ("http://127.0.0.1:4747".to_owned(), "Lokal ✓".to_owned()),
+                ("http://127.0.0.1:4747".to_owned(), String::new()),
             ]
         );
         assert_eq!(

@@ -178,6 +178,12 @@ pub fn load(
     std::thread::Builder::new()
         .name("update".into())
         .spawn(move || {
+            let tell = std::sync::Mutex::new(tell);
+            let say = |p: Progress| {
+                if let Ok(tell) = tell.lock() {
+                    tell(p);
+                }
+            };
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build();
@@ -188,11 +194,11 @@ pub fn load(
                     &to,
                     IDLE,
                     WHOLE,
-                    &mut |part| tell(Progress::Part(part)),
+                    &mut |part| say(Progress::Part(part)),
                 )),
                 Err(e) => Err(e.to_string()),
             };
-            tell(match ended {
+            say(match ended {
                 Ok(()) => Progress::Ready,
                 Err(why) => Progress::Failed(why),
             });
