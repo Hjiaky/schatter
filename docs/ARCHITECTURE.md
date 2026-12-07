@@ -3235,8 +3235,10 @@ numbers:
 35. What reads anyone's bytes in the native client was attacked in
     December 2026 (`native/src/attack.rs`: good samples damaged at random
     for a fixed time, with a watchdog and a count of memory, minutes a
-    target; `fuzz-native/`: libFuzzer on the film containers and the
-    LevelDB and IndexedDB readers, ten minutes each), which found and
+    target; `fuzz-native/`: libFuzzer on the MP4 and Matroska readers and
+    the LevelDB and IndexedDB readers, ten minutes each; its target for
+    every container of a sound, `film_sound`, came after and was not run
+    here: no nightly compiler), which found and
     mended a GIF whose frame was 8 GB, sounds whose MP4 tables asked for
     32 GB or whose one sample for 2 GB, and LevelDB tables that unpacked a block without end or made
     keys of hundreds of megabytes. Left open: symphonia's Ogg, FLAC, AIFF,

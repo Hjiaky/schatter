@@ -3,15 +3,39 @@
 //! program they lean on.
 
 // At the root, as siblings: they name each other as `super::`.
+#[path = "../../native/src/film/flac.rs"]
+pub mod flac;
+#[path = "../../native/src/film/heads.rs"]
+pub mod heads;
 #[path = "../../native/src/film/index.rs"]
 pub mod index;
 #[path = "../../native/src/film/mkv.rs"]
 pub mod mkv;
 #[path = "../../native/src/film/mp4.rs"]
 pub mod mp4;
+#[path = "../../native/src/film/mpa.rs"]
+pub mod mpa;
+#[path = "../../native/src/film/ogg.rs"]
+pub mod ogg;
+#[path = "../../native/src/film/wav.rs"]
+pub mod wav;
 
 pub mod film {
-    pub use crate::{index, mkv, mp4};
+    pub use crate::{flac, heads, index, mkv, mp4, mpa, ogg, wav};
+}
+
+// `index.rs` takes the name of a film's codec from the video crate, which
+// would bring OpenH264 and the screens' capture with it: this crate stands
+// in for it, with the same enum.
+extern crate self as schatter_video;
+
+/// `schatter_video::FilmCodec`, as `native/crates/video/src/film.rs` has it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FilmCodec {
+    /// H.264, with its `avcC` record.
+    H264(Vec<u8>),
+    Vp8,
+    Vp9,
 }
 
 #[path = "../../native/src/leveldb.rs"]

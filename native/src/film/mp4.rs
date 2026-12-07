@@ -672,7 +672,7 @@ pub fn streaminfo(blocks: &[u8]) -> Read<Sound> {
     let info = blocks
         .get(4..38)
         .ok_or_else(|| damaged("FLAC without its stream information"))?;
-    super::audio::flac_info(info)?;
+    super::heads::flac_info(info)?;
     Ok(Sound::Flac(info.to_vec()))
 }
 

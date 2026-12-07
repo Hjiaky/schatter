@@ -184,7 +184,7 @@ pub fn read(data: &[u8]) -> Read<Index> {
     let Some(Sound::Flac(info)) = info else {
         return Err(damaged("FLAC without its stream information"));
     };
-    let (rate, channels) = super::audio::flac_info(&info)?;
+    let (rate, channels) = super::heads::flac_info(&info)?;
     let stream = Stream {
         rate,
         channels,

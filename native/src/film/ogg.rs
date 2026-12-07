@@ -84,7 +84,7 @@ pub fn vorbis(ident: &[u8], setup: &[u8]) -> Read<Vec<u8>> {
     if !setup.starts_with(b"\x05vorbis") || setup.len() > MAX_PRIVATE {
         return Err(damaged("Vorbis without its setup"));
     }
-    super::audio::vorbis_setup(setup, channels)?;
+    super::heads::vorbis_setup(setup, channels)?;
     let mut out = ident.to_vec();
     out.extend_from_slice(setup);
     Ok(out)
@@ -365,7 +365,7 @@ fn packet(c: &mut Chosen, bytes: &[u8]) -> Read<bool> {
                 c.headers = u64::from(u16::from_be_bytes([bytes[7], bytes[8]]));
                 let sound = super::mp4::streaminfo(&bytes[13..])?;
                 if let Sound::Flac(info) = &sound {
-                    let (rate, channels) = super::audio::flac_info(info)?;
+                    let (rate, channels) = super::heads::flac_info(info)?;
                     (c.rate, c.channels) = (rate, channels);
                 }
                 c.sound = Some(sound);

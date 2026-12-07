@@ -23,6 +23,7 @@
 
 pub mod audio;
 pub mod flac;
+pub mod heads;
 pub mod index;
 pub mod mkv;
 pub mod mp4;

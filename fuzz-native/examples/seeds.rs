@@ -5,7 +5,16 @@ use std::path::Path;
 
 fn main() {
     let native = Path::new(env!("CARGO_MANIFEST_DIR")).join("../native/tests");
-    for (target, ext) in [("film_mp4", ["mp4", "mov"]), ("film_mkv", ["mkv", "webm"])] {
+    for (target, ext) in [
+        ("film_mp4", &["mp4", "mov"][..]),
+        ("film_mkv", &["mkv", "webm"]),
+        (
+            "film_sound",
+            &[
+                "mp4", "m4a", "mkv", "webm", "ogg", "opus", "oga", "wav", "flac", "mp3", "aac",
+            ],
+        ),
+    ] {
         let dir = Path::new("corpus").join(target);
         std::fs::create_dir_all(&dir).unwrap();
         for f in std::fs::read_dir(native.join("films")).unwrap().flatten() {

@@ -35,6 +35,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "film_sound"
+path = "fuzz_targets/film_sound.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "leveldb_dir"
 path = "fuzz_targets/leveldb_dir.rs"
 test = false
