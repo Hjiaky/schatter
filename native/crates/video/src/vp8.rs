@@ -143,6 +143,8 @@ pub struct Vp8Decoder {
     need_keyframe: bool,
     /// Whether a keyframe was decoded at some point.
     started: bool,
+    /// The most pixels a keyframe may announce.
+    max_pixels: u64,
 }
 
 impl Default for Vp8Decoder {
@@ -154,12 +156,20 @@ impl Default for Vp8Decoder {
 impl Vp8Decoder {
     /// A decoder for a new stream.
     pub fn new() -> Self {
+        Self::with_max_pixels(u64::from(MAX_DIMENSION) * u64::from(MAX_DIMENSION))
+    }
+
+    /// A decoder whose keyframes may announce at most `max_pixels` (and
+    /// [`MAX_DIMENSION`] a side): a film's are held to fewer than a
+    /// screen's.
+    pub fn with_max_pixels(max_pixels: u64) -> Self {
         let mut inner = vp8_decoder::Decoder::new();
-        inner.set_max_pixels(u64::from(MAX_DIMENSION) * u64::from(MAX_DIMENSION));
+        inner.set_max_pixels(max_pixels);
         Self {
             inner,
             need_keyframe: true,
             started: false,
+            max_pixels,
         }
     }
 
@@ -230,7 +240,10 @@ impl Vp8Decoder {
         let info = vp8_decoder::frame_info(frame).map_err(|e| format!("damaged frame: {e}"))?;
         if let Some(size) = info.dimensions {
             let (width, height) = (u32::from(size.width), u32::from(size.height));
-            if width > MAX_DIMENSION || height > MAX_DIMENSION {
+            if width > MAX_DIMENSION
+                || height > MAX_DIMENSION
+                || u64::from(width) * u64::from(height) > self.max_pixels
+            {
                 return Err(format!("picture of {width}x{height} is not accepted"));
             }
         } else if self.need_keyframe {

@@ -49,12 +49,13 @@ mod shown;
 #[cfg(target_os = "linux")]
 mod vaapi;
 mod vp8;
+mod vp9;
 #[cfg(target_os = "linux")]
 pub mod wayland;
 
 pub use codec::{Decoder, Encoder};
 pub use encode::{Encode, encode_or_fall_back, encoder, hardware_encoder};
-pub use film::{FilmDecoder, FilmPicture, MAX_FILM_PIXELS};
+pub use film::{FilmCodec, FilmDecoder, FilmPicture, MAX_FILM_PIXELS};
 pub use frame::{I420, fitted_size, threads_for, to_i420};
 pub use nal::is_keyframe;
 pub use shown::Yuv;

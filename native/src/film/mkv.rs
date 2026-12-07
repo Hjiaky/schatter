@@ -5,8 +5,8 @@
 //! never finished) reaches as far as the elements in it belong there.
 
 use super::index::{
-    Audio, Index, MAX_SAMPLE_BYTES, MAX_SAMPLES, MAX_SIDE, Read, Refused, Sample, Sound, Video,
-    micros,
+    Audio, FilmCodec, Index, MAX_PRIVATE, MAX_SAMPLE_BYTES, MAX_SAMPLES, MAX_SIDE, Pcm, Read,
+    Refused, Sample, Sound, Video, micros,
 };
 
 const EBML: u32 = 0x1A45_DFA3;
@@ -29,6 +29,7 @@ const PIXEL_HEIGHT: u32 = 0xBA;
 const AUDIO: u32 = 0xE1;
 const SAMPLING_FREQUENCY: u32 = 0xB5;
 const CHANNELS: u32 = 0x9F;
+const BIT_DEPTH: u32 = 0x6264;
 const CLUSTER: u32 = 0x1F43_B675;
 const CLUSTER_TIMESTAMP: u32 = 0xE7;
 const SIMPLE_BLOCK: u32 = 0xA3;
@@ -188,6 +189,7 @@ struct TrackEntry {
     height: u64,
     rate: f64,
     channels: u64,
+    bits: u64,
     encoded: bool,
 }
 
@@ -362,6 +364,7 @@ fn track_entry<'a>(
         height: 0,
         rate: 8000.0,
         channels: 1,
+        bits: 0,
         encoded: false,
     };
     for c in children(t.start, t.end) {
@@ -376,7 +379,7 @@ fn track_entry<'a>(
                     .to_string();
             }
             CODEC_PRIVATE => {
-                if c.end - c.start > 1 << 16 {
+                if c.end - c.start > MAX_PRIVATE {
                     return Err(damaged("a codec's private data is too large"));
                 }
                 entry.private = data[c.start..c.end].to_vec();
@@ -399,6 +402,7 @@ fn track_entry<'a>(
                     match a.id {
                         SAMPLING_FREQUENCY => entry.rate = float(data, &a).unwrap_or(8000.0),
                         CHANNELS => entry.channels = uint(data, &a)?,
+                        BIT_DEPTH => entry.bits = uint(data, &a)?,
                         _ => {}
                     }
                 }
@@ -413,10 +417,19 @@ fn track_entry<'a>(
 fn playable(t: &TrackEntry) -> bool {
     !t.encoded
         && match t.kind {
-            1 => t.codec == "V_MPEG4/ISO/AVC",
+            1 => matches!(t.codec.as_str(), "V_MPEG4/ISO/AVC" | "V_VP8" | "V_VP9"),
             2 => {
-                matches!(t.codec.as_str(), "A_AAC" | "A_OPUS" | "A_MPEG/L3")
-                    || t.codec.starts_with("A_AAC/")
+                matches!(
+                    t.codec.as_str(),
+                    "A_AAC"
+                        | "A_OPUS"
+                        | "A_MPEG/L3"
+                        | "A_VORBIS"
+                        | "A_FLAC"
+                        | "A_PCM/INT/LIT"
+                        | "A_PCM/INT/BIG"
+                        | "A_PCM/FLOAT/IEEE"
+                ) || t.codec.starts_with("A_AAC/")
             }
             _ => false,
         }
@@ -476,8 +489,13 @@ fn video_track(t: &TrackEntry, samples: Vec<Sample>) -> Read<Video> {
     {
         return Err(Refused::TooLarge);
     }
+    let codec = match t.codec.as_str() {
+        "V_VP8" => FilmCodec::Vp8,
+        "V_VP9" => FilmCodec::Vp9,
+        _ => FilmCodec::H264(t.private.clone()),
+    };
     Ok(Video {
-        avcc: t.private.clone(),
+        codec,
         width: t.width as u32,
         height: t.height as u32,
         turn: 0,
@@ -504,6 +522,21 @@ fn audio_track(t: &TrackEntry, samples: Vec<Sample>) -> Read<Audio> {
             super::mp4::opus(head[9], skip.max(delay))?
         }
         "A_MPEG/L3" => Sound::Mp3,
+        "A_VORBIS" => Sound::Vorbis(xiph_headers(&t.private)?),
+        "A_FLAC" => {
+            let blocks = t
+                .private
+                .strip_prefix(b"fLaC")
+                .ok_or_else(|| damaged("FLAC without its stream information"))?;
+            super::mp4::streaminfo(blocks)?
+        }
+        "A_PCM/INT/LIT" | "A_PCM/INT/BIG" | "A_PCM/FLOAT/IEEE" => {
+            let float = t.codec == "A_PCM/FLOAT/IEEE";
+            let big = t.codec == "A_PCM/INT/BIG";
+            let bits = u32::try_from(t.bits).unwrap_or(0);
+            let channels = u32::try_from(t.channels).unwrap_or(0);
+            Sound::Pcm(Pcm::new(bits, float, big, channels)?)
+        }
         _ => {
             if t.private.is_empty() || t.private.len() > 64 {
                 return Err(damaged("AAC without its configuration"));
@@ -517,6 +550,31 @@ fn audio_track(t: &TrackEntry, samples: Vec<Sample>) -> Read<Audio> {
         channels,
         samples,
     })
+}
+
+/// Vorbis' three headers as Matroska keeps them (laced as Xiph laces, the
+/// count less one first): its identification and its setup, one after the
+/// other, as the decoder takes them.
+fn xiph_headers(private: &[u8]) -> Read<Vec<u8>> {
+    let bad = || damaged("Vorbis without its headers");
+    if private.first() != Some(&2) {
+        return Err(bad());
+    }
+    let mut at = 1usize;
+    let mut sizes = [0usize; 2];
+    for size in &mut sizes {
+        loop {
+            let b = *private.get(at).ok_or_else(bad)?;
+            at += 1;
+            *size += usize::from(b);
+            if b != 255 {
+                break;
+            }
+        }
+    }
+    let ident = private.get(at..at + sizes[0]).ok_or_else(bad)?;
+    let setup = private.get(at + sizes[0] + sizes[1]..).ok_or_else(bad)?;
+    super::ogg::vorbis(ident, setup)
 }
 
 /// One block: its frames go to the picture's or the sound's samples.

@@ -9,7 +9,7 @@
 use std::io::Cursor;
 
 use symphonia::core::audio::SampleBuffer;
-use symphonia::core::codecs::{CODEC_TYPE_OPUS, DecoderOptions};
+use symphonia::core::codecs::{CODEC_TYPE_OPUS, CODEC_TYPE_VORBIS, DecoderOptions};
 use symphonia::core::formats::FormatOptions;
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
@@ -37,11 +37,9 @@ const MAX_DECODED: u64 = 1 << 26;
 /// bytes as a packet again and again.
 const MAX_PACKETS: usize = 1 << 18;
 
-/// The largest file played in the chat, and the most of it that is
-/// played: more than a sound of the soundboard, less than the web client's
-/// player takes. A longer one is not played, never played in part.
-pub const CHAT_BYTES: usize = 16 << 20;
-pub const CHAT_SECONDS: usize = 180;
+/// The largest file played in the chat: the web client's, read and
+/// decoded as it plays by the player of films (`film/`), not here.
+pub const CHAT_BYTES: usize = crate::film::SOUND_BYTES;
 
 /// The sound in `data` as mono samples at 48 kHz, or why not.
 pub fn decode(data: &[u8]) -> Result<Vec<f32>, String> {
@@ -51,24 +49,6 @@ pub fn decode(data: &[u8]) -> Result<Vec<f32>, String> {
     // catch_unwind: a decoder of somebody else's making meets anyone's file.
     std::panic::catch_unwind(|| decode_inner(data, MAX_SAMPLES))
         .unwrap_or_else(|_| Err("not a sound".into()))
-}
-
-/// The sound of a file of the chat, as [`decode`] makes it, for as long as
-/// [`CHAT_SECONDS`]: what is longer is refused, not cut. The same decoder,
-/// with the same guards.
-pub fn decode_chat(data: &[u8]) -> Result<Vec<f32>, String> {
-    if data.len() > CHAT_BYTES {
-        return Err("too large".into());
-    }
-    let most = RATE as usize * CHAT_SECONDS;
-    let samples = std::panic::catch_unwind(|| decode_inner(data, most))
-        .unwrap_or_else(|_| Err("not a sound".into()))?;
-    // A file cut at the end of its room is one that is longer (the cut may
-    // fall a few samples short once the rate is made 48 kHz).
-    if samples.len() >= most - most / 1000 {
-        return Err("too long".into());
-    }
-    Ok(samples)
 }
 
 fn decode_inner(data: &[u8], max_samples: usize) -> Result<Vec<f32>, String> {
@@ -129,7 +109,16 @@ fn decode_inner(data: &[u8], max_samples: usize) -> Result<Vec<f32>, String> {
         return Ok(mono);
     }
     // What the file says is checked before a decoder is made of it: the
-    // decoder allocates by it at once.
+    // decoder allocates by it at once (Vorbis: by its codebooks, which
+    // `film::ogg::vorbis` bounds).
+    if track.codec_params.codec == CODEC_TYPE_VORBIS {
+        let headers = track.codec_params.extra_data.as_deref().unwrap_or_default();
+        let ident = headers.get(..30).unwrap_or_default();
+        let setup = headers.get(30..).unwrap_or_default();
+        if crate::film::ogg::vorbis(ident, setup).is_err() {
+            return Err("a kind of sound that cannot be played".into());
+        }
+    }
     if track
         .codec_params
         .max_frames_per_packet
@@ -273,24 +262,17 @@ mod tests {
     }
 
     #[test]
-    fn a_sound_of_the_chat_is_played_up_to_three_minutes_and_never_in_part() {
-        // A minute is played, whole: more than the soundboard keeps.
-        let minute = decode_chat(&silence(60, 8_000)).unwrap();
-        assert!(minute.len() > MAX_SAMPLES);
-        assert_eq!(minute.len(), 60 * 48_000);
-        // The soundboard still keeps 30 seconds, and cuts there.
+    fn a_vorbis_sound_passes_the_check_of_its_codebooks() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/films/tone.ogg");
+        let sound = decode(&std::fs::read(path).unwrap()).unwrap();
+        assert!((90_000..=100_000).contains(&sound.len()), "{}", sound.len());
+    }
+
+    #[test]
+    fn the_soundboard_keeps_thirty_seconds_and_cuts_there() {
         assert_eq!(decode(&silence(60, 8_000)).unwrap().len(), MAX_SAMPLES);
-        // Beyond three minutes it is refused, not cut.
-        assert_eq!(
-            decode_chat(&silence(190, 8_000)).unwrap_err(),
-            "too long".to_string()
-        );
-        // And what is no sound is none, with no panic.
-        assert!(decode_chat(b"RIFFnot really").is_err());
-        assert_eq!(
-            decode_chat(&vec![0u8; CHAT_BYTES + 1]).unwrap_err(),
-            "too large"
-        );
+        assert!(decode(b"RIFFnot really").is_err());
+        assert_eq!(decode(&vec![0u8; MAX_BYTES + 1]).unwrap_err(), "too large");
     }
 
     #[test]

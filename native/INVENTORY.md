@@ -158,20 +158,25 @@ at Rune.
 1. **The desktop.** A share's sound on Windows, the Windows toasts (now
    with a tag and group, so that one replaces another), the tray and the
    updater were written and never run on a real Windows. S and M.
-2. **Films of other formats.** A film plays when its pictures are H.264;
-   VP8, VP9, AV1, HEVC and MP4 in fragments are a download, a film's
-   sound in AC-3, Vorbis, FLAC or PCM is left out, a sound of the chat
-   plays up to 16 MiB (the web up to 64), and one file plays at a time.
-   L.
+2. **Films of two more formats.** A film plays when its pictures are
+   H.264, VP8 or VP9 (in MP4, in fragments or not, QuickTime, Matroska
+   or WebM); AV1 and HEVC are a download (no decoder fits: RELEASE.md),
+   a film's sound in AC-3, E-AC-3 or ALAC is left out, and one file plays
+   at a time where the browser plays several. M for each of AV1 and the
+   files at a time; HEVC as the browser plays it needs the graphics
+   card's decoder. (Vorbis, FLAC and PCM in films and in the chat, and a
+   sound of the chat up to 64 MiB as on the web, are built.)
 
 ### In work, and what the tree holds now
 
 Nothing is in work now. Built and merged since this was counted, and
 present in the tables now: the cost of watching a screen (a picture made
 at the size it is drawn; the limit of six watched screens stays),
-films in messages (`film/`, `ui/film.rs`: H.264 in MP4, QuickTime,
-Matroska and WebM, sound in AAC, MP3 and Opus; other codecs are a
-download), the soundboard sounds of the desktop app (`idb.rs`), old
+films in messages (`film/`, `ui/film.rs`: H.264, VP8 and VP9 in MP4,
+in fragments or not, QuickTime, Matroska and WebM, sound in AAC, MP3,
+Opus, Vorbis, FLAC and PCM; AV1 and HEVC are a download), a sound of the
+chat up to 64 MiB, read as it plays (Ogg, FLAC, WAV, MP3, ADTS, MP4,
+Matroska and WebM), the soundboard sounds of the desktop app (`idb.rs`), old
 servers administered (`act_unsigned` in the core), being active while
 speaking, why a game ended and why an invitation was refused, both in the
 window's language, the pointer hidden on a full
@@ -346,7 +351,7 @@ Sizes: S = under about 50 lines and certain; M; L.
 | WebSocket `{base}/ws` | srv:632, 871 | core/session.rs:181 (`Session::connect`) | automatic | present | | |
 | `GET /api/info` (the page's own build changed → "reload") | app:241, at start, on every `ready`, every 5 minutes | — | — | n/a | Browser only: the native program is not served by a server | |
 | `GET /api/avatar/{hash}` (member pictures, server icon, card picture) | srv:792 (`pictureUrl`), 800, 1562 | fetch.rs:89 (`Wanted::Avatar`) | ui.rs:3055 (`face`), `Cmd::Fetch` ui.rs:2979; the picture behind a card ui/cases.rs:898 | present | - |  |
-| `GET /f/{hash}/{name}?k={file_key}` (thumbnails, originals, media; hashed against the signed hash) | srv:2626, 2635-2644, 2647-2673 | fetch.rs:91-95, net.rs:3028 | `Cmd::Fetch`, `Cmd::Download` ui/rich.rs:819; image viewer ui/viewer.rs | present | images, GIFs, sound and films (H.264 in MP4, QuickTime, Matroska, WebM: `film/`) play; other film codecs are a download |  |
+| `GET /f/{hash}/{name}?k={file_key}` (thumbnails, originals, media; hashed against the signed hash) | srv:2626, 2635-2644, 2647-2673 | fetch.rs:91-95, net.rs:3028 | `Cmd::Fetch`, `Cmd::Download` ui/rich.rs:819; image viewer ui/viewer.rs | present | images, GIFs, sound and films (H.264, VP8, VP9 in MP4, QuickTime, Matroska, WebM: `film/`) play; AV1 and HEVC are a download |  |
 | `PUT {ticket url}?at={offset}` (upload in pieces; 201/204/409/404/422 handled) | srv:2764-2786 | fetch.rs:634-673 (`ticket_path`, `send_pieces`) | `Cmd::Upload` | present | Upload error words are the slice of chat/files | |
 | `GET /api/file/{file}` (soundboard sound) | components/Soundboard.svelte:67 | net.rs:2510 | `Cmd::PlaySound` ui/soundboard.rs:214, 271 | present |  |  |
 | `/desktop/{file}` (the app's package: link in the notice; Electron loads it itself via `desktop.update`) | proto:85-98 (`desktopOffer`), app:281-296, App.svelte:119-153 | offer.rs:62 (reads `info.native`, same rules), update.rs (download, check, install) | ui.rs:4395 (`load_update`), 4428 (`update_progress`), ui/settings.rs:1977 (Settings → About), update.rs | present | Replaces itself only for an AppImage or the Windows installer; other builds keep the link to the browser |  |
@@ -759,7 +764,7 @@ Not in the Svelte slice at all (so no rows): typing indicators, an unread divide
 | File over 64 MB: marked `chat.file.unchecked` with tooltip, fetched straight from the server | Attachments.svelte:52, 143-145, 152-161 | net.rs:678, 4486 (always checked; nothing over 2 GiB) | present | Not needed: native checks every download | - |
 | "Checking…" on the tile while it is fetched | Attachments.svelte:141-142 | native/src/ui/rich.rs:704-710 (`chat.file.checking`), native/src/ui/chat.rs:706-714 (`saving`) | present | - | - |
 | Failure shown under the tile | Attachments.svelte:165 | native/src/ui/rich.rs:763-790 (`Played::Failed` under the tile), native/src/ui/chat.rs:716-745 (`saved`; known reasons in words, others cut) | present | Reasons not in the known list stay English | - |
-| Play button for sound and film up to 64 MB, checked, played inline (`chat.file.play`) | Attachments.svelte:53, 75-80, 128-133, 146-150; files.ts:230-232 | native/src/film/, native/src/ui/film.rs, native/src/ui/rich.rs (`files`) | present | films of H.264 only (VP8/VP9/AV1/HEVC are a download), a sound up to 16 MiB and 180 s, one file at a time | - |
+| Play button for sound and film up to 64 MB, checked, played inline (`chat.file.play`) | Attachments.svelte:53, 75-80, 128-133, 146-150; files.ts:230-232 | native/src/film/, native/src/ui/film.rs, native/src/ui/rich.rs (`files`) | present | films of H.264, VP8 and VP9 (AV1 and HEVC are a download), a sound up to 64 MiB of any length, one file at a time | - |
 
 ### Lightbox.svelte
 

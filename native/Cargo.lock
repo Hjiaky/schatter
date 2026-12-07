@@ -1850,6 +1850,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "af9673d8203fcb076b19dfd17e38b3d4ae9f44959416ea532ce72415a6020365"
 
 [[package]]
+name = "fabric_vp9"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "75fc3aeeb33351bfceae29b4e04c6d67cd4bbfa8f978760499bd2fcc2f1f303d"
+
+[[package]]
 name = "fallible-iterator"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5396,6 +5402,7 @@ name = "schatter-video"
 version = "0.1.0"
 dependencies = [
  "ashpd",
+ "fabric_vp9",
  "libloading",
  "log",
  "memmap2",

@@ -3169,9 +3169,9 @@ impl Worker {
     }
 
     /// Plays a sound or a film of a message: fetched whole, up to
-    /// [`sounds::CHAT_BYTES`] (a film [`film::FILM_BYTES`]), held to the
-    /// hash its author signed; a sound decoded by the soundboard's decoder,
-    /// a film read and decoded on the player's thread. One plays at a
+    /// [`film::SOUND_BYTES`] (a film [`film::FILM_BYTES`]), held to the
+    /// hash its author signed, then read and decoded on the player's
+    /// thread as it plays. One plays at a
     /// time, and another replaces it. Never the server's word for what it
     /// is: what its sender said (`film`) chooses the decoder, and the
     /// bytes have to be that.
@@ -3193,7 +3193,7 @@ impl Worker {
         let most = if file.film {
             crate::film::FILM_BYTES
         } else {
-            crate::sounds::CHAT_BYTES
+            crate::film::SOUND_BYTES
         };
         if file.size > most as u64 {
             return failed(self, "too large");
@@ -3224,14 +3224,7 @@ impl Worker {
                     if file.film {
                         Ok(crate::film::Media::Film(r.body))
                     } else {
-                        match tokio::task::spawn_blocking(move || {
-                            crate::sounds::decode_chat(&r.body)
-                        })
-                        .await
-                        {
-                            Ok(decoded) => decoded.map(|d| crate::film::Media::Sound(Arc::new(d))),
-                            Err(_) => Err("not a sound".to_string()),
-                        }
+                        Ok(crate::film::Media::Sound(r.body))
                     }
                 }
                 Ok(r) if r.ok() => Err("the file is not the one that was sent".to_string()),
