@@ -58,15 +58,21 @@ The list under "Not tried" still holds.
 
 The second release candidate of the native client. Since rc.1 it looks
 and works like the web client. It has the web client's themes, its layout
-and its words in English and German, and what the web client can do. It
+and its words in English and German, and most of what the web client can
+do (what it cannot is under "What it does not do yet"). It
 runs on Linux (X11 and Wayland) and is built for Windows. It is here to be
 tried on real desktops. What the tests could not reach is under "Not
 tried", and that list is what stands between this and 0.1.0.
 
 ## What it does
 
-- **The web client's design.** Its eight themes and an accent of one's
-  own, its spacing, type and icons. The server rail, the column of
+- **The web client's design.** Its nine themes, in the colours of its
+  style sheet (a test reads `themes.css` and holds every one to it), three
+  of this program's own, and an accent of one's own: eight quick picks,
+  any hue and a strength up to 0.3, worn as the web client wears it (the
+  theme keeps how light it is unless a strong colour cannot be shown
+  there; then it moves as far as writing stays readable). Its spacing,
+  type and icons. The server rail, the column of
   channels with voice at its foot, the chat, the members. Tone instead of
   lines, and controls that show on hover. The words are the web client's,
   read from `client/src/locales` when it is built. German or English
@@ -79,13 +85,18 @@ tried", and that list is what stands between this and 0.1.0.
   One that answers with another key is shown as such, and is trusted
   again only when asked to.
 - **Text.** Formatting as on the web (bold, italics, code, code blocks,
-  quotes, spoilers, links). Replies, mentions with a list to pick from
-  (`@everyone`, `@here` where allowed), reactions with an emoji picker
-  and, when one is pointed at, who gave it (asked of the server for the
-  messages on screen; only those who signed are named), editing (Up in an
-  empty line), deleting, several lines (Shift+Enter). A message may be as
-  long as the server says, and the line counts down its last 400
-  characters. Where a line will vanish is said by its placeholder.
+  quotes, spoilers, links), held to it by one list of 829 texts that both
+  clients read (`client/scripts/markup.vectors.json`, written from the web
+  parser; the web check fails where the file is stale, and the native
+  tests where the two read a text differently). Replies, mentions with a
+  list to pick from (`@everyone`, `@here` where allowed), reactions with an
+  emoji picker (its search, the ones used last and the quick ones, and
+  every group, as on the web, each with its name as its tooltip and its
+  accessible name) and, when one is pointed at, who gave it (asked of the
+  server for the messages on screen; only those who signed are named),
+  editing (Up in an empty line), deleting, several lines (Shift+Enter). A
+  message may be as long as the server says, and the line counts down its
+  last 400 characters. Where a line will vanish is said by its placeholder.
   Unread marks, days, local times, a draft per channel, and older messages
   as one scrolls. Jumping to a message, and back to the present. Every
   message says whether its author signed it.
@@ -128,11 +139,17 @@ tried", and that list is what stands between this and 0.1.0.
   what its member wears, the picture they chose, or their key's. The owner
   switches cases on and off and gives them, from the server's settings or
   a member's card; the audit log says so.
-- **Notifications.** On the desktop, per server and channel as on the web
-  (all, mentions, nothing), with or without the text, and for reactions
-  to one's messages if wanted. A click opens the channel. The window's
-  title counts mentions. The bell in the channel's header lists what was
-  said to one or done to what one wrote, on every server: mentions,
+- **Notifications.** On a Linux desktop, per server and channel as on the
+  web (all, mentions, nothing), with or without the text, and for
+  reactions to one's messages if wanted. A click opens the channel; on
+  Windows there are none yet. The window's title counts mentions. While
+  the window is in the background its taskbar entry asks to be looked at
+  (on X11; see below) for what the settings list under "Blink the taskbar
+  icon": someone joining one's voice channel, a direct message (not one
+  that is set to notify about nothing), a poke, someone sharing a screen
+  or leaving. The first three are on, as on the web, and it stops when the
+  window is in front again. The bell in the channel's header lists what
+  was said to one or done to what one wrote, on every server: mentions,
   direct messages, pokes and reactions. An entry opens its server, its
   channel and its message; they are read one by one, as their channel is
   read, or all at once, and cleared. The list is kept on this device.
@@ -160,8 +177,13 @@ tried", and that list is what stands between this and 0.1.0.
   device that is unplugged in a call is made up for by the system's
   default one, said once, and gone back to when it is there again. Push
   to talk on a key of one's choice, while the window is
-  in front, as in the web client. Tones for joining,
-  leaving, muting. A test of the microphone in the settings: its level,
+  in front, as in the web client. The web client's eight tones, with its
+  pitches, lengths and levels: someone joining, leaving or starting to
+  share, a poke (twice), and one's own microphone and headphones going off
+  (falling) and on (rising), each answering the key or button that did it.
+  The tones overlap as they do on the web, and are heard also when
+  deafened (the one that says so would not be otherwise); the sounds on
+  and the volume of the tones are the settings' as on the web. A test of the microphone in the settings: its level,
   whether the gate lets it through, and hearing oneself. A call that the
   server closes says why.
 - **Echo cancellation**, as a browser does it: WebRTC's AEC3 (the `aec3`
@@ -177,7 +199,18 @@ tried", and that list is what stands between this and 0.1.0.
   are kept.
 - **The soundboard.** The server's sounds and one's own (kept on this
   device), played into the call and here. Sounds are added, renamed,
-  coloured, given a role that may play them, and taken away.
+  coloured, given a role that may play them, and taken away. As on the
+  web: a sound plays with a line around its pad until it ends, the same
+  pad again stops it and another replaces it (a sound that was still
+  loading when another was pressed does not come in late); nothing plays,
+  and the board says why, while one is not in the call or is silenced (muted
+  by a moderator, or listening only), and a sound that plays when one is
+  silenced ends. The volume is a slider from 0 to 100 %. One's own sounds
+  are as many as the role keeps (the add button goes when they are all
+  used, the ones past that are dimmed and say why). A file that is no sound
+  and one that is too large are told apart, and a name for a server's sound
+  is cleaned and held to what the server takes (empty, longest, hidden
+  characters) before it is sent, in the web client's words.
 - **Screen sharing.** The whole screen, a monitor or a window, with or
   without the pointer, at the resolution, rate and bit rate of the web
   client's settings ("text and code" or "games and video"); which of them,
@@ -204,8 +237,32 @@ tried", and that list is what stands between this and 0.1.0.
   once, one large or beside each other in one or two rows. One of them, or
   all, fills the screen (its button, or a double click; Escape goes back). Each shows who watches. A screen's sound has a volume
   and can be muted. H.264 in both directions.
-- **The desktop.** A tray icon (show, mute, deafen, leave, quit) that the
-  window can be closed into. Keys that mute and deafen while another
+- **Settings.** The web client's pages, control for control: the name
+  (what a server would refuse is said before it is sent), the picture,
+  the identity; the microphone, its gate, the test, the tones, keys that
+  work in other programs (a key that cannot be used is said to be so);
+  screen sharing, with what a share sends right now; notifications, also
+  for reactions to one's own messages, and what makes the window ask to
+  be looked at while it is in the background (someone joining or leaving
+  the call, a direct message, a poke, a share starting: its taskbar
+  entry is marked, on X11); the language, themes and accent, faces,
+  less motion (faces stand still, nothing travels, liquid metal rests);
+  the version, where the source is, and the patch notes. A server's
+  settings, its audit log (every entry in a sentence, what is not
+  understood said to be that), invites (a link is made when asked for,
+  not by opening the dialog), groups and access lists (all eight, for
+  voice channels too) as on the web.
+- **The keyboard.** Tab reaches what the pointer does: channels,
+  servers, members, reactions, emoji, sounds, themes. Return and Space
+  press what has the keys; Return in a dialog's field does what its main
+  button does. The arrow keys, Home and End move in menus, in a select's
+  list and between the pages of the settings; a menu opened with the keys
+  has them. Escape closes what is open, innermost first: an explanation,
+  a menu, a dialog, the soundboard. A question (delete, leave) has its
+  answer under the keys when it is asked. The ring around what has the
+  keys is the web client's, two pixels of the accent.
+- **The desktop.** On Linux a tray icon (show, mute, deafen, leave, quit)
+  that the window can be closed into. Keys that mute and deafen while another
   program is in front.
 - **Coming back.** A lost connection is made again by itself, and the
   voice channel is joined again. A shared screen goes on in the call that
@@ -222,7 +279,9 @@ tried", and that list is what stands between this and 0.1.0.
   switched tables on (from the same button, or the server's settings):
   invite the channel on screen (Ctrl+Shift+O), and whoever has this program
   joins from the invitation (the button under it, the Games button, or
-  Ctrl+Shift+G). Only shots travel; both programs
+  Ctrl+Shift+G). Sitting at a table before the others have come, the
+  Games button is in the accent and its menu says "At your table: 1 of 2
+  are here" with a way to leave; the invitation says one is at the table. Only shots travel; both programs
   compute the same table and compare its hash after every shot. The game
   is a WebAssembly module run in a box that cannot reach files, the
   network or the identity; the program signs what it sends. Where tables
@@ -232,30 +291,94 @@ tried", and that list is what stands between this and 0.1.0.
   them off; deafened, they are silent too).
 - **With the web client.** Both in one voice channel hear each other and
   watch each other's screens (`interop.sh`, against Chromium, 20 checks).
-- **Packages.** An AppImage, and a Windows installer for the current user
-  (`native.yml`).
+- **Packages.** What the desktop app is released as, an AppImage and a
+  Windows installer for the current user, and beside them a tarball, a
+  deb and an rpm for Linux and the Windows program alone (`native.yml`,
+  README → "Packages"). Each Linux package brings the desktop entry, the
+  icon in eight sizes and the metainfo; the deb and the rpm name the
+  libraries. The Windows program and installer carry icon and version;
+  the installer makes an entry in the Start menu and on the desktop,
+  uninstalls, and can be run without a window over a running program
+  (`/S /RUN`, or `/S --updated` as the program updating itself runs it). With them come `SHA256SUMS` and
+  `schatter-native-<version>.json`.
 
 ## What it does not do yet
 
-The web client does these, and this program does not:
+`INVENTORY.md` goes through the Electron client, every component of
+`client/src` and every function of `desktop/*.js`, and says for each
+thing whether this program does it, with the place in both. It was
+written before the work on markup and emoji, tones and the soundboard,
+the settings and keys, packages, guests and the audit log, and Windows'
+capture was merged; where it says otherwise than this list, this list
+is the newer. What is missing, what a person would miss most first:
 
-- **Cases, the collection and skins**, and the picture behind a person's
-  card: none of it is shown, opened or set here.
-- **The inbox** (the bell) and notifications of reactions to one's
-  messages.
-- **Conversations of all servers in one view**, with its archive, and
-  the "New message" dialog: here a conversation is opened from a
-  person's card, on the server it is on.
-- **Sound and film played in the chat**: a sound or a film attached to
-  a message is a file to download.
-- **The changelog** ("What's new").
-- **Zoom** of the whole window, and the **taskbar's flash** for a
-  mention.
-- **On Windows: the tray and notifications.** Both are there on Linux.
-- **Updating itself**: see below.
-- **Bringing along** what a browser or the desktop app kept, other than
-  the identity (which is exported there and imported here): servers,
-  settings and one's own sounds are set up again.
+Whole parts:
+
+1. **Sound and film in the messages.** Audio and video attached to a
+   message are files to download; they are not played in the chat.
+2. **Notifications and the tray on Windows.** There are none.
+3. **A person's card opens from the list of members, a message's author
+   and a mention only**, not from a voice channel or a poke, not by right
+   click or on hover. It has no role, group colours or line of what the
+   person does now.
+4. **Windows itself**: the program, its capture (Windows.Graphics.Capture,
+   DXGI, GDI) and the screen's sound are built and compile-checked for
+   Windows, and the installer was tried under Wine; none of it has run on
+   Windows, nor has updating itself there.
+5. **One's own sounds of the soundboard** are not taken over from the
+   desktop app (the identity, the servers, the settings and the picture
+   are): they are added here again.
+
+Smaller, in the parts that are there:
+
+6. **Connecting.** A server that stays away is tried for ever, where
+   the web client stops after eight tries and says to check the
+   address. Someone kicked or banned is connected again by itself.
+   While a lost connection is tried again there is no "Try now", and
+   only a server that is connected can be taken off the list from where
+   its state is shown. A refused invite is not said to be invalid. What
+   goes wrong when connecting is said in English.
+7. **Notices show only under an open channel.** Without one, why a call
+   ended is not seen; there is no lasting "Voice unavailable".
+8. **A server without `read`** has every channel unread after each
+   start. **A server from before signed actions** cannot be
+   administered from here.
+9. **What the server refuses is lost:** an edit, an ephemeral message.
+   The names of a channel, a server and a group are not checked before
+   they are sent (one's own name and a sound's are), and are cut at 32
+   and 48 characters whatever the server allows.
+10. **Being active** is told for a key or a click, not for speaking, which
+    the web client counts too.
+11. **Games.** A lost connection or a missed message ends the game
+    (nothing catches up yet); someone who joins after the players
+    watches only from what arrives after them, and stops at the first
+    gap; no result posted; pool has no clock per turn, and
+    Schrottdrift's is the players' own. Why a game was switched off is
+    said in English.
+12. **Screens.** What the watchers can show is not followed: someone
+    who cannot show H.264 sees nothing. The Share button does not look
+    at the permission to share, and the mute button still switches while
+    one is silenced. One's own share cannot be opened large and does not
+    say who watches. No one button puts all screens on the full screen.
+13. **The chat.** "Jump to present" shows after a jump, not when only
+    scrolled up. A selection does not span messages. Two people of one
+    name are not told apart. `@everyone` and `@here` count when typed,
+    picked or not. The same file attached twice fails the message. No
+    narrow layout.
+14. **The settings.** A key the desktop refuses for mute or deafen is
+    said to be refused, and kept, and the one before is lost. An identity file that cannot be
+    read ends the program without a window.
+15. **The dialogs.** Saving a channel always sends its name and topic.
+    An invite link is not handed out again once the dialog is closed,
+    though it is still good.
+16. **The file browser** takes no dropped files and cannot turn its
+    order around; a guest cannot act on other guests' files.
+17. **A channel is held 2000 messages at a time**: scrolling back past
+    that lets the newest go and pages them in again on the way down,
+    where the web client keeps all it loaded. Both reach the first
+    message.
+
+## Where it differs
 
 Smaller things, where what is there differs:
 
@@ -287,9 +410,6 @@ And where they differ otherwise:
   entry or the conversation. Conversations put away in a browser before
   the server kept the archive are not taken over (the web client moves
   what that browser kept).
-- A channel is held 2000 messages at a time: scrolling back past that
-  lets the newest go and pages them in again on the way down, where the
-  web client keeps all it loaded. Both reach the first message.
 - Cases: the pictures stand still. No gloss follows the pointer, foil
   does not drift and the stars of gold items do not twinkle; the mark of
   the strip does not jump at each tile, and the crate does not squash
@@ -297,16 +417,50 @@ And where they differ otherwise:
   their tier's colour. The number of cases to give is set with − and +.
   One's own card picture is not chosen here (the web client's profile
   does it).
-- Neither updates itself. As the desktop app does, it says when a server
-  it is on hands out a newer release of it (servers list the native
-  client's packages beside the desktop app's), and the link opens in the
-  browser. (Since 0.1.0 it updates itself: see above.)
-- Games: pool and Schrottdrift; a
-  lost connection or a missed message ends the game (nothing catches up
-  yet); someone who joins after the players watches only from what
-  arrives after them, and stops at the first gap; no result posted; pool
-  has no clock per turn, and Schrottdrift's is the players' own. The web client plays the same pool at the same tables,
-  and switches them on and off.
+- A link's host is read by the `url` crate (the WHATWG parse a browser's
+  `new URL` follows) and shown as the browser goes to it, as before; the
+  two can still disagree on a host that a newer or older Unicode table
+  maps differently. The one-line preview of a message (notifications) says
+  such an address as it is shown, where the web client's says it as typed.
+- The text of a message has no strike-through, headings, lists, emoji
+  codes (`:name:`), channel or role mentions, big emoji-only messages,
+  skin tones or custom emoji in either client: the web client has none of
+  them, and the server and the core have no custom emoji, so there is
+  nothing to match. What they would need is a change of the protocol and
+  of `client/src/lib/markup.ts` first (their vectors then follow).
+- A mention's name is drawn isolated from the text around it, which the
+  web client does not do. A name that a server made up and that holds a
+  direction override cannot turn the words after it around.
+
+- Settings: the picture behind one's card is not chosen here (the web
+  client's profile does it); the gate's level is one of eleven and its
+  hint says what to look for, where the web says what the gate hears
+  (LOOK.md); the patch notes count by the desktop app's versions. A
+  group's colour is one of eight, a server's sound slots are stepped, not
+  typed.
+- Keys: the web client has no shortcuts of its own; the ones here
+  (README) are this program's.
+- The taskbar entry asks to be looked at only on X11
+  (`_NET_WM_STATE_DEMANDS_ATTENTION`, shown as the window manager sees
+  fit); on Wayland, which gives a program no such mark without a token,
+  and on Windows nothing asks, where the desktop app blinks its icon. The
+  title does not blink as the web client's tab does.
+- A sound of the soundboard that plays keeps the volume it began with; the
+  slider's new value is taken by the next one (the web client changes it
+  at once).
+- Deafened, a game's sounds are silent (the web client plays them all the
+  same).
+- Games: pool and Schrottdrift (what is missing of them is under 11
+  above). The web client plays the same pool at the same tables, and
+  switches them on and off.
+
+- Packages: none for macOS (the desktop app has none either, and the
+  program was never built there); x86_64 only; nothing is signed unless
+  a Windows certificate is given to the workflow; no `schatter:` link
+  and no start with the desktop (the desktop app has neither). The
+  Linux packages are built on Ubuntu 24.04 and need its glibc (2.39) or
+  a later one, where the desktop app's AppImage runs on older systems.
+  The deb names its libraries as Debian 13 and Ubuntu 24.04 do.
 
 ## Known to be wrong
 
@@ -331,8 +485,12 @@ On Linux, with the real system services and no person:
   echo and gain switches, mute from a key while another program is in
   front, screens watched (with their sound's volume) and shared, the
   server going away, and a second start. `look.rs` goes through the
-  window: formatting, replies, reactions, settings, a second server, an
-  update offered, the file browser and the soundboard. The tray is
+  window: formatting, replies, reactions, the settings (their pages with
+  the arrow keys, a switch with Space, an accent picked with Return and
+  moved with the arrows, all kept in `settings.json`), a second server, an
+  update offered, the file browser and the soundboard, the bell and the
+  direct messages, pictures and the viewer, a voice channel's chat; a
+  second test opens cases. The tray is
   registered with a stand-in StatusNotifierWatcher on D-Bus, its menu read
   and clicked. A notification is clicked through a stand-in daemon.
 - `interop.sh`: the same with the web client in Chromium (20 checks).
@@ -392,6 +550,23 @@ On Linux, with the real system services and no person:
   format from wlr_screencopy"); with a graphics card it does not, and was
   not tried. Where the script finds only the stock backend and it refuses,
   it says so and skips.
+- `packaging/try-linux.sh`: the tarball, the deb, the rpm and the AppImage,
+  made from a release build here. Each was unpacked into a root of its
+  own; its entry and metainfo validated; its program started on a virtual
+  display until the window was there (the form that asks for a name, with
+  the icon in the title bar). The AppImage and the tarball wrote their
+  entry under the home they were given, the others none. The deb was also
+  installed into an empty root with `dpkg --root`, listed and removed, and
+  `apt-get install -s` found every library it names. The rpm was only
+  read (`rpm -qpR`) and unpacked, on Ubuntu: no system with rpm installed
+  it.
+- The installer, under Wine 9 with a stand-in for the program (made by
+  NSIS 3.09; the workflow uses 3.11): `/S` put the program, the
+  uninstaller, both entries and the registry's lines in place; run again
+  with `/S /RUN` while the stand-in ran, it waited for it to end, wrote
+  over it and started it; with one that did not end it gave up after 30
+  seconds with 2 and left the old program as it was; the uninstaller took
+  everything away.
 - `windows.sh`: the Windows build under Wine.
   - Every crate's tests and the program's own pass.
   - GDI captures a painted window as the whole screen and as that window.
@@ -458,6 +633,16 @@ On Linux, with the real system services and no person:
   such pauses in an hour's call was not measured.
 - **A bad network both ways.** The loss and lateness were made on the
   other side's way in; the program's own sending only ran without loss.
+- **The packages on Windows.** On a real Windows, by the workflow's
+  Windows job or by hand: that the program's properties show its name,
+  version and icon (the resources are compiled by `rc.exe` there, here by
+  `windres`); the installer with its pages, in English and in German,
+  and what it says when the program runs; the entries in the Start menu
+  and on the desktop with their icon; "Installed apps" listing it with
+  version, size and publisher, and uninstalling from there; `/S /RUN`
+  over the real program (the job does this); SmartScreen's warning for an
+  unsigned installer; `sign.ps1` with a real certificate.
+- **The rpm on a system with rpm**, and the deb on Debian 13.
 - **The workflow** `.github/workflows/native.yml` has never run: GitHub
   starts it by hand only once it is on the default branch, or with a tag
   `native-v0.1.0-rc.2`. Everything it runs on Linux ran here; its Windows

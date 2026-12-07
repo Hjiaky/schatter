@@ -3,12 +3,13 @@
 //! chose; how loud; a way to add, change and take away.
 
 use rune::{
-    Cursor, Cx, El, FileDialogOptions, ScrollSpec, TextEdit, Tx, col, el, row, text, text_input,
+    Cursor, Cx, Drag, El, FileDialogOptions, Phase, ScrollSpec, TextEdit, Tx, col, el, row, text,
+    text_input,
 };
 use schatter_core::wire::{Request, Role};
 
 use super::i18n::{t, tp};
-use super::parts::{self, Kind, Named};
+use super::parts::{self, Kind, Named, Reach};
 use super::theme::*;
 use super::{Client, cut};
 use crate::net::{Cmd, SoundFrom};
@@ -25,7 +26,24 @@ pub const COLOURS: [&str; 8] = [
     "#b4553d", "#c08a2e", "#5f7a3a", "#3f7d74", "#44689c", "#7a5a9c", "#a14a78", "#6b6257",
 ];
 
+/// The soundboard's volume for a part of the slider: whole per cents.
+fn sound_volume(part: f32) -> f32 {
+    if !part.is_finite() {
+        return 0.0;
+    }
+    (part.clamp(0.0, 1.0) * 100.0).round() / 100.0
+}
+
 impl Client {
+    /// Whether the server passes on nothing of this person in their call:
+    /// muted by a moderator, or there to listen.
+    pub(super) fn silenced_in(&self, server: &str) -> bool {
+        self.server(server)
+            .and_then(|s| s.state.as_ref())
+            .and_then(|st| st.voice.get(&self.me))
+            .is_some_and(|v| v.gagged || v.listen_only)
+    }
+
     /// How many sounds of one's own the role keeps on the server the call
     /// is on.
     fn own_slots(&self) -> usize {
@@ -57,13 +75,24 @@ impl Client {
             .state
             .as_ref()
             .map_or(256 * 1024, |st| st.server.limits.avatar);
+        let name_limit = self.name_limit(&server);
         let server_sounds: Vec<_> = s.soundboard.sounds.iter().take(64).cloned().collect();
         let own = self.store.own_sounds();
         let slots = self.own_slots();
         let edit = self.board_edit;
         let volume = self.prefs.sound_volume;
+        // Nobody hears one who is silenced (muted by a moderator, or here
+        // to listen), so nothing is played then (`canPlay`).
+        let silenced = self.silenced_in(&server);
+        let can_play = self.voice.connected && !silenced;
+        let playing = self.board_playing.clone();
 
-        let pad = |id: String, name: &str, colour: Option<&str>, usable: bool, open: bool| {
+        let pad = |id: String,
+                   name: &str,
+                   help: String,
+                   colour: Option<&str>,
+                   usable: bool,
+                   open: bool| {
             // Without a colour of its own: the last of the colours, as on
             // the web.
             let colour = colour
@@ -72,6 +101,7 @@ impl Client {
                 .unwrap_or(th.fill_hover);
             let mut pad = row()
                 .key(id)
+                .reachable()
                 .h(36.0)
                 .min_w(72.0)
                 .px(S3)
@@ -81,61 +111,71 @@ impl Client {
                 .clip_rounded(RADIUS_S)
                 .cursor(Cursor::Pointer)
                 .child(text(cut(name, 20)).font(TEXT_S).color(th.on_media).nowrap())
-                .help(cut(name, 32));
+                .help(cut(&help, 80));
             if !usable {
-                pad = pad.opacity(0.4);
+                pad = pad.opacity(0.45);
             }
-            // The one being changed: a line around it, which takes room.
+            // The one being changed, or the one that plays: a line around it,
+            // which takes room.
             if open {
                 pad = pad.border(2.0, th.text).border_layout();
             }
             pad
         };
 
-        let mut volumes = row().center_y().gap(S2);
-        for (label, delta) in [("−", -0.1f32), ("+", 0.1)] {
-            volumes = volumes.child(
-                parts::small_btn(format!("board-sv{label}"), label, Kind::Plain, th).on_press(
-                    move |this: &mut Client| {
-                        let v = (this.prefs.sound_volume + delta).clamp(0.1, 1.0);
-                        this.prefs.sound_volume = (v * 10.0).round() / 10.0;
-                        this.save_prefs();
-                    },
-                ),
-            );
-            if delta < 0.0 {
-                volumes = volumes.child(
-                    row()
-                        .min_w(48.0)
-                        .justify_center()
-                        .child(parts::words(format!("{:.0} %", volume * 100.0), th.text)),
-                );
-            }
-        }
+        // 0 to 100 %, as the web client's slider; a sound that plays takes
+        // the new volume with the next press.
+        let volumes = parts::slider("board-volume", volume, th)
+            .label(t("people.soundboardVolume"))
+            .on_drag(move |this: &mut Client, drag: &mut Drag, _tx| {
+                if drag.phase == Phase::Down {
+                    drag.data = this.prefs.sound_volume;
+                }
+                if drag.phase == Phase::Up && drag.cancelled() {
+                    this.prefs.sound_volume = drag.data;
+                    return;
+                }
+                this.prefs.sound_volume = sound_volume(parts::slider_part(drag.x, drag.w));
+                if drag.phase == Phase::Up {
+                    this.save_prefs();
+                }
+            })
+            .on_step(move |this: &mut Client, by, _tx| {
+                let part = this.prefs.sound_volume + by as f32 / 20.0;
+                this.prefs.sound_volume = sound_volume(part.clamp(0.0, 1.0));
+                this.save_prefs();
+            });
 
         // One's own: kept here, as many played as the role has places.
         let mut mine = row().flex_wrap().gap(S1);
         for (i, sound) in own.iter().enumerate() {
-            let usable = i < slots;
+            let usable = i < slots && can_play;
             let s2 = sound.clone();
+            let path = self.store.own_sound_path(sound);
+            let on = playing.as_deref() == Some(SoundFrom::Own(path.clone()).key().as_str());
             let open = edit
                 && self
                     .board_pad
                     .as_ref()
                     .is_some_and(|(p, _)| *p == Pad::Own(s2.id.clone()));
+            let help = if i >= slots {
+                t("people.sound.fewerSlots")
+            } else {
+                sound.name.clone()
+            };
             let p = pad(
                 format!("board-own-{}", sound.id),
                 &sound.name,
+                help,
                 Some(&sound.color),
-                usable,
-                open,
+                usable || edit,
+                open || on,
             );
             mine = mine.child(if edit {
                 p.on_press_tx(move |this: &mut Client, tx| {
                     this.open_pad(Pad::Own(s2.id.clone()), &s2.name, tx)
                 })
             } else {
-                let path = self.store.own_sound_path(sound);
                 p.on_press(move |this: &mut Client| {
                     if usable {
                         this.send(Cmd::PlaySound {
@@ -163,12 +203,22 @@ impl Client {
                     .board_pad
                     .as_ref()
                     .is_some_and(|(p, _)| *p == Pad::Server(id.clone()));
+            let on = playing.as_deref()
+                == Some(
+                    SoundFrom::Server {
+                        server: server.clone(),
+                        file: sound.file.clone(),
+                    }
+                    .key()
+                    .as_str(),
+                );
             let p = pad(
                 format!("board-srv-{}", sound.id),
                 &sound.name,
+                sound.name.clone(),
                 sound.color.as_deref(),
-                true,
-                open,
+                if edit { admin } else { can_play },
+                open || on,
             );
             theirs = theirs.child(if edit && admin {
                 p.on_press_tx(move |this: &mut Client, tx| {
@@ -176,6 +226,9 @@ impl Client {
                 })
             } else {
                 p.on_press(move |this: &mut Client| {
+                    if !can_play {
+                        return;
+                    }
                     this.send(Cmd::PlaySound {
                         sound: SoundFrom::Server {
                             server: k.clone(),
@@ -248,6 +301,17 @@ impl Client {
             )
             // The sound being changed, where it is seen.
             .children(editor)
+            // Why nothing plays, where that is so.
+            .children((!can_play).then(|| {
+                parts::hint(
+                    if silenced {
+                        t("people.sound.silenced")
+                    } else {
+                        t("people.sound.join")
+                    },
+                    th,
+                )
+            }))
             .child(parts::field(t("people.soundboardVolume"), volumes, th))
             .child(parts::section(
                 format!(
@@ -268,13 +332,15 @@ impl Client {
             } else {
                 mine
             });
-        if slots > 0 {
-            board = board
-                .child(
-                    parts::small_btn("board-own-add", t("people.sound.addMine"), Kind::Plain, th)
-                        .on_press_tx(|this: &mut Client, tx| this.add_own_sound(tx)),
-                )
-                .child(parts::hint(t("native.sound.ownHere"), th));
+        // Only while the role has a place left, as on the web.
+        if own.len() < slots {
+            board = board.child(
+                parts::small_btn("board-own-add", t("people.sound.addMine"), Kind::Plain, th)
+                    .on_press_tx(|this: &mut Client, tx| this.add_own_sound(tx)),
+            );
+        }
+        if slots > 0 || !own.is_empty() {
+            board = board.child(parts::hint(t("native.sound.ownHere"), th));
         }
         board = board
             .child(parts::section(t("people.serverSounds"), th))
@@ -288,7 +354,7 @@ impl Client {
                     th,
                 )
                 .on_press_tx(move |this: &mut Client, tx| {
-                    this.add_server_sound(k.clone(), max_server, tx)
+                    this.add_server_sound(k.clone(), max_server, name_limit, tx)
                 }),
             );
         }
@@ -349,11 +415,18 @@ impl Client {
                 else {
                     return;
                 };
+                // What the server would refuse in a new name is said here
+                // and not sent.
+                let limit = self.name_limit(&server);
                 let name = if typed.is_empty() {
                     sound.name.clone()
                 } else {
-                    typed
+                    crate::sounds::clean_name(&typed)
                 };
+                if let Some(problem) = crate::sounds::name_problem(&name, limit) {
+                    self.say_notice(problem.say(limit));
+                    return;
+                }
                 self.send(Cmd::Request {
                     server,
                     request: Request::SoundUpdate {
@@ -482,14 +555,37 @@ impl Client {
                 // shortcut: taken in here, where the window waits for it (the
                 // store takes at most 5 MB); on a thread of its own once the
                 // window has a way to hear from one.
-                if store.add_own_sound(&path, &name, colour).is_err() {
-                    this.say_notice(tp("people.sound.localTooLarge", &[("mb", "5")]));
+                let name = crate::sounds::clean_name(&name);
+                let name = if name.is_empty() {
+                    t("people.sound.defaultName")
+                } else {
+                    name
+                };
+                match store.add_own_sound(&path, &name, colour) {
+                    Ok(_) => {}
+                    // What is said is what is wrong, as on the web: too
+                    // large, or no sound at all.
+                    Err(why) if why == crate::store::TOO_LARGE => {
+                        this.say_notice(tp("people.sound.localTooLarge", &[("mb", "5")]))
+                    }
+                    Err(why) if why == crate::store::NOT_A_SOUND => {
+                        this.say_notice(t("people.sound.notAudio"))
+                    }
+                    Err(why) => this.say_notice(why),
                 }
             },
         );
     }
 
-    fn add_server_sound(&mut self, server: String, max: usize, tx: &mut Tx) {
+    /// How many characters the name of a sound may have on `server`.
+    fn name_limit(&self, server: &str) -> usize {
+        self.server(server)
+            .and_then(|s| s.state.as_ref())
+            .map_or(32, |st| st.server.limits.name)
+            .clamp(1, 200)
+    }
+
+    fn add_server_sound(&mut self, server: String, max: usize, limit: usize, tx: &mut Tx) {
         let colour = COLOURS[self
             .server(&server)
             .map_or(0, |s| s.soundboard.sounds.len())
@@ -501,13 +597,23 @@ impl Client {
                     return;
                 };
                 let read = crate::store::read_up_to(&path, max as u64).ok().flatten();
-                let name: String = path
-                    .file_stem()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| t("people.sound.defaultName"))
-                    .chars()
-                    .take(32)
-                    .collect();
+                // Named after its file, as far as that is a name the server
+                // takes; it can be renamed.
+                let given: String = crate::sounds::clean_name(
+                    &path
+                        .file_stem()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default(),
+                )
+                .chars()
+                .take(limit)
+                .collect();
+                let given = crate::sounds::clean_name(&given);
+                let name = if crate::sounds::name_problem(&given, limit).is_some() {
+                    t("people.sound.defaultName")
+                } else {
+                    given
+                };
                 match read {
                     Some(data) if crate::sounds::decode(&data).is_ok() => {
                         use base64::Engine;

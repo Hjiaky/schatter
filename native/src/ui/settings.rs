@@ -3,12 +3,12 @@
 //! `settings.json`; the name and the picture go to every server.
 
 use rune::{
-    Align, Cursor, Cx, Drag, El, FileDialogOptions, KeyEvent, Phase, ScrollSpec, Shadow, Span,
-    TextEdit, TextStyle, Tx, col, el, rich, row, text, text_input,
+    Align, Cursor, Cx, Drag, El, FileDialogOptions, KeyEvent, Link, Phase, ScrollSpec, Shadow,
+    Span, TextEdit, TextStyle, Tx, col, el, rich, row, text, text_input,
 };
 
 use super::i18n::{LOCALES, t, tp};
-use super::parts::{self, Kind};
+use super::parts::{self, Kind, Named, Reach};
 use super::theme::*;
 use super::{Client, Dialog, cut};
 use crate::net::{Cmd, Key};
@@ -36,6 +36,9 @@ pub struct SettingsDialog {
     pub refused: Vec<String>,
     /// The select whose list is open, by its key.
     pub open_select: Option<&'static str>,
+    /// The key pressed for mute (false) or deafen (true) was one that
+    /// cannot be used.
+    pub unusable: Option<bool>,
 }
 
 impl SettingsDialog {
@@ -47,6 +50,7 @@ impl SettingsDialog {
             capturing_global: None,
             refused: Vec::new(),
             open_select: None,
+            unusable: None,
         }
     }
 }
@@ -109,6 +113,107 @@ fn based_name(base: Option<char>, key: &rune::Key) -> Option<String> {
     }
 }
 
+/// A key as its button names it (`keyLabel` on the web): a letter in
+/// capitals, `F8`, the space bar by its name.
+pub fn key_label(name: &str) -> String {
+    match name {
+        "space" => t("settings.keyName.space"),
+        "capslock" => t("settings.keyName.capsLock"),
+        _ => {
+            let mut chars = name.chars();
+            match (chars.next(), chars.next()) {
+                (Some(c), None) => c.to_uppercase().collect(),
+                (Some('f'), Some(d)) if d.is_ascii_digit() => name.to_uppercase(),
+                (Some(c), Some(_)) => c.to_uppercase().chain(name.chars().skip(1)).collect(),
+                _ => name.to_owned(),
+            }
+        }
+    }
+}
+
+/// Quick picks for an accent of one's own (`ACCENT_PICKS` in
+/// `client/src/lib/themes.ts`): what they are called, hue, chroma.
+pub const ACCENT_PICKS: [(&str, f32, f32); 8] = [
+    ("red", 27.0, 0.2),
+    ("orange", 55.0, 0.17),
+    ("yellow", 95.0, 0.17),
+    ("green", 140.0, 0.16),
+    ("teal", 190.0, 0.12),
+    ("blue", 255.0, 0.16),
+    ("violet", 300.0, 0.17),
+    ("pink", 350.0, 0.17),
+];
+
+/// The steps of the strength slider: 0 to the most in steps of 0.005.
+const CHROMA_STEPS: f32 = 60.0;
+
+/// The strength so many steps up, held to the range.
+fn chroma_at(steps: f32) -> f32 {
+    let steps = if steps.is_finite() { steps } else { 0.0 };
+    steps.clamp(0.0, CHROMA_STEPS).round() / CHROMA_STEPS * MAX_CHROMA
+}
+
+/// The hue a slider stands at, in whole degrees from 0 to 359.
+fn hue_at(degrees: f32) -> f32 {
+    if degrees.is_finite() {
+        degrees.clamp(0.0, 359.0).round()
+    } else {
+        0.0
+    }
+}
+
+/// A name as it is sent (`cleanName`): control characters are spaces, runs
+/// of white space one space, none at the ends.
+pub fn clean_name(raw: &str) -> String {
+    raw.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Characters that change how a name reads without being seen, which a
+/// server refuses in one (`NOT_IN_NAMES` in `client/src/lib/protocol.ts`,
+/// the server's `is_invisible`).
+const NOT_IN_NAMES: [(u32, u32); 16] = [
+    (0x00, 0x1f),
+    (0x7f, 0x9f),
+    (0xad, 0xad),
+    (0x61c, 0x61c),
+    (0x180e, 0x180e),
+    (0x200b, 0x200f),
+    (0x202a, 0x202e),
+    (0x2060, 0x2069),
+    (0xfeff, 0xfeff),
+    (0x2028, 0x2029),
+    (0x115f, 0x1160),
+    (0x2800, 0x2800),
+    (0x3164, 0x3164),
+    (0xffa0, 0xffa0),
+    (0xe0000, 0xe0fff),
+    (0xfff9, 0xfffb),
+];
+
+/// Why a server that allows `max` characters would refuse this name, in
+/// the window's words; `None` where it takes it (`nameError`).
+pub fn name_error(name: &str, max: usize) -> Option<String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Some(t("core.name.empty"));
+    }
+    if name.chars().count() > max {
+        return Some(tp("core.name.long", &[("max", &max.to_string())]));
+    }
+    name.chars()
+        .any(|c| {
+            NOT_IN_NAMES
+                .iter()
+                .any(|(from, to)| (*from..=*to).contains(&u32::from(c)))
+        })
+        .then(|| t("core.name.invisible"))
+}
+
 /// Where a level stands on the meter: -70 dB is the left end, -10 dB the
 /// right, as on the web.
 fn on_meter(db: f32) -> f32 {
@@ -152,10 +257,38 @@ fn settings(s: &mut Client) -> Option<&mut SettingsDialog> {
 }
 
 impl Client {
+    /// The longest name every server one is on takes; 32 where none says.
+    fn own_name_limit(&self) -> usize {
+        self.servers
+            .iter()
+            .filter_map(|s| s.state.as_ref().map(|st| st.server.limits.name))
+            .min()
+            .unwrap_or(32)
+            .clamp(1, 256)
+    }
+
+    /// Wears an accent of one's own, or the theme's; kept once `keep`
+    /// says so (a slider is let go of).
+    fn wear_accent(&mut self, accent: Option<Accent>, keep: bool, tx: &mut Tx) {
+        self.prefs.accent = accent;
+        if keep {
+            self.trace(|| match accent {
+                Some(a) => format!("accent {} {}", a.hue, a.chroma),
+                None => "accent none".to_owned(),
+            });
+            self.save_prefs();
+        }
+        self.apply_look(tx);
+    }
+
     fn rename(&mut self, name: String, _tx: &mut Tx) {
-        let name = name.trim().to_owned();
-        if name.is_empty() {
+        let name = clean_name(&name);
+        // What a server would refuse is not sent to any.
+        if name == self.my_name || name_error(&name, self.own_name_limit()).is_some() {
             return;
+        }
+        if let Some(d) = settings(self) {
+            d.name = TextEdit::new(name.clone());
         }
         self.my_name = name.clone();
         self.send(Cmd::SetName(name));
@@ -279,7 +412,17 @@ impl Client {
         let th = &self.th;
         // `.seg.nav`: the pages on one piece of ground, the open one on the
         // surface.
-        let mut tabs = col().padding(S1).radius(RADIUS_S).fill(th.fill).w(168.0);
+        // The arrow keys, Home and End move between them, and the one
+        // that has the keys is the one shown.
+        let mut tabs = col()
+            .key("set-tabs")
+            .role("tablist")
+            .label(t("settings.title"))
+            .focus_group()
+            .padding(S1)
+            .radius(RADIUS_S)
+            .fill(th.fill)
+            .w(168.0);
         for (tab, key) in [
             (Tab::Profile, "settings.tab.profile"),
             (Tab::Voice, "settings.tab.voice"),
@@ -291,11 +434,15 @@ impl Client {
             tabs = tabs.child(
                 // As high as an option is, where there is no room to share.
                 parts::seg_option(format!("set-stab-{key}"), t(key), d.tab == tab, th)
+                    .role("tab")
+                    .focus_selected(d.tab == tab)
                     .min_h(H_ICON)
                     .justify_start()
                     .on_press(move |this: &mut Client| {
+                        this.trace(|| format!("settings tab {key}"));
                         if let Some(d) = settings(this) {
                             d.tab = tab;
+                            d.unusable = None;
                             // A key waited for is not waited for elsewhere.
                             d.capturing = false;
                             d.capturing_global = None;
@@ -372,6 +519,11 @@ impl Client {
         // Save is offered once the name differs from the one in use.
         let typed = d.name.text.trim();
         let changed = !typed.is_empty() && typed != self.my_name;
+        // What a server would refuse is said here, before it is sent.
+        let limit = self.own_name_limit();
+        let problem = changed
+            .then(|| name_error(&clean_name(&d.name.text), limit))
+            .flatten();
         let name = cut(&self.my_name, 32);
         let picture = self.active.as_ref().and_then(|key| self.face(key, &id));
         let has_picture = picture.is_some();
@@ -387,8 +539,9 @@ impl Client {
                 .placeholder(t("common.name"), th.text_3)
                 .on_edit(|this: &mut Client| this.edit(|this| settings(this).map(|d| &mut d.name)))
                 .on_input_change(|this: &mut Client, _tx| {
+                    let limit = this.own_name_limit();
                     if let Some(d) = settings(this) {
-                        parts::cap(&mut d.name, 32);
+                        parts::cap(&mut d.name, limit);
                     }
                 })
                 .on_submit(rename),
@@ -400,9 +553,12 @@ impl Client {
                 .child(parts::field(t("common.name"), field, th).grow(1.0)),
         );
         if changed {
-            name_row = name_row.child(
-                parts::btn("set-rename", t("common.save"), Kind::Primary, th).on_press_tx(rename),
-            );
+            let save = parts::btn("set-rename", t("common.save"), Kind::Primary, th);
+            name_row = name_row.child(if problem.is_some() {
+                save.opacity(0.4).disabled(true)
+            } else {
+                save.on_press_tx(rename)
+            });
         }
         let mut face = row()
             .center_y()
@@ -439,6 +595,7 @@ impl Client {
             .child(
                 section()
                     .child(name_row)
+                    .children(problem.map(|why| parts::error_text(why, th).key("set-name-error")))
                     .child(face)
                     .child(parts::hint(t("settings.picture.hint"), th)),
             )
@@ -664,7 +821,7 @@ impl Client {
             let key_label = if d.capturing {
                 t("settings.pressKey")
             } else {
-                self.prefs.ptt_key.clone()
+                key_label(&self.prefs.ptt_key)
             };
             hear = hear.child(
                 row()
@@ -1081,6 +1238,7 @@ impl Client {
                 value.clone().unwrap_or_else(|| t("settings.keys.none"))
             };
             let taken = value.as_ref().is_some_and(|v| d.refused.contains(v));
+            let unusable = d.unusable == Some(deafen);
             let mut line = row()
                 .center_y()
                 .gap(S2)
@@ -1090,6 +1248,7 @@ impl Client {
                         .on_press(move |this: &mut Client| {
                             if let Some(d) = settings(this) {
                                 d.capturing_global = Some(deafen);
+                                d.unusable = None;
                             }
                         })
                         .on_key(|this: &mut Client, e, tx| this.captured(e, tx)),
@@ -1115,6 +1274,8 @@ impl Client {
             }
             if taken {
                 line = line.child(parts::error_text(t("settings.keys.taken"), th));
+            } else if unusable {
+                line = line.child(parts::hint(t("settings.keys.unusable"), th));
             }
             keys = keys.child(line);
         }
@@ -1156,10 +1317,18 @@ impl Client {
             return true;
         }
         let Some(name) = crate::desktop::global_name(e, tx) else {
-            // A key needs Ctrl, Alt or Super, or is F1 to F24: wait on.
+            // A modifier alone: the key it is held for is still to come.
+            if matches!(e.key, rune::Key::Modifier { .. }) {
+                return true;
+            }
+            // A key needs Ctrl, Alt or Super, or is F1 to F24: said, and
+            // no longer waited for, as on the web.
+            d.capturing_global = None;
+            d.unusable = Some(deafen);
             return true;
         };
         d.capturing_global = None;
+        d.unusable = None;
         if deafen {
             self.prefs.global_deafen = Some(name);
         } else {
@@ -1328,6 +1497,17 @@ impl Client {
                 th,
             ))
             .children(self.gpu_setting())
+            // What a share that runs sends right now.
+            .children(self.share_stats.as_ref().map(|stats| {
+                parts::hint(
+                    tp(
+                        "settings.screen.now",
+                        &[("detail", &super::share_detail(stats))],
+                    ),
+                    th,
+                )
+                .key("set-screen-now")
+            }))
     }
 
     /// Who encodes a share: the web client's "GPU encoding", where there
@@ -1358,6 +1538,7 @@ impl Client {
             |id: &'static str, label: String, on: bool, flip: fn(&mut crate::store::Prefs)| {
                 parts::check(id, label, on, th).on_press(move |this: &mut Client| {
                     flip(&mut this.prefs);
+                    this.trace(|| format!("setting {id}"));
                     this.save_prefs();
                 })
             };
@@ -1380,14 +1561,14 @@ impl Client {
         };
         let reactions = if p.notifications {
             toggle(
-                "set-reactions",
+                "set-notify-reactions",
                 t("settings.messages.reactions"),
                 p.notify_reactions,
                 |p| p.notify_reactions = !p.notify_reactions,
             )
         } else {
             parts::check_disabled(
-                "set-reactions",
+                "set-notify-reactions",
                 t("settings.messages.reactions"),
                 p.notify_reactions,
                 th,
@@ -1564,6 +1745,10 @@ impl Client {
             themes = themes.child(
                 col()
                     .key(format!("set-theme-{id}"))
+                    // One of several, reached and chosen with the keys too.
+                    .reachable()
+                    .role("radio")
+                    .checked(chosen)
                     .w(152.0)
                     .gap(S1)
                     .cursor(Cursor::Pointer)
@@ -1582,47 +1767,38 @@ impl Client {
             );
         }
         let own = p.accent;
-        let mut hues = row().flex_wrap().gap(S1);
-        if own.is_some() {
-            for step in 0..24 {
-                let hue = step as f32 * 15.0;
-                let chosen = own.is_some_and(|a| (a.hue - hue).abs() < 1.0);
-                let mut dot = el()
-                    .key(format!("set-hue-{step}"))
-                    .size(22.0, 22.0)
-                    .radius(11.0)
-                    .fill(oklch(0.7, 0.1, hue).colour())
+        // Each in the colour it would be in the theme worn now: a theme
+        // may move how light a strong colour is.
+        let colour = |hue: f32, chroma: f32| accent_colour(&p.theme, system_dark, hue, chroma);
+        // `.picks`: quick picks, the one worn ringed.
+        let mut picks = row()
+            .key("set-picks")
+            .role("group")
+            .label(t("settings.look.picks"))
+            .flex_wrap()
+            .gap(S2);
+        for (name, hue, chroma) in ACCENT_PICKS {
+            let pressed = own.is_some_and(|a| a.hue == hue && a.chroma == chroma);
+            picks = picks.child(
+                el().key(format!("set-pick-{name}"))
+                    .role("button")
+                    .focusable(true)
+                    .press_on_return()
+                    .named(t(&format!("settings.look.pick.{name}")))
+                    .size(H_SMALL, H_SMALL)
+                    .radius(H_SMALL / 2.0)
+                    .center()
                     .cursor(Cursor::Pointer)
-                    .on_press_tx(move |this: &mut Client, tx| {
-                        let chroma = this.prefs.accent.map_or(0.1, |a| a.chroma);
-                        this.prefs.accent = Some(Accent { hue, chroma });
-                        this.save_prefs();
-                        this.apply_look(tx);
-                    });
-                if chosen {
-                    dot = dot.border(2.0, th.text);
-                }
-                hues = hues.child(dot);
-            }
-        }
-        let mut strengths = parts::seg(th);
-        if let Some(a) = own {
-            for c in [0.03f32, 0.06, 0.09, 0.12, 0.15] {
-                strengths = strengths.child(
-                    parts::seg_option(
-                        format!("set-chroma-{c}"),
-                        format!("{:.0} %", c / MAX_CHROMA * 100.0),
-                        (a.chroma - c).abs() < 0.005,
-                        th,
+                    .border(2.0, if pressed { th.text } else { transparent() })
+                    .child(
+                        el().size(H_SMALL - 8.0, H_SMALL - 8.0)
+                            .radius(H_SMALL / 2.0)
+                            .fill(colour(hue, chroma)),
                     )
                     .on_press_tx(move |this: &mut Client, tx| {
-                        let hue = this.prefs.accent.map_or(130.0, |a| a.hue);
-                        this.prefs.accent = Some(Accent { hue, chroma: c });
-                        this.save_prefs();
-                        this.apply_look(tx);
+                        this.wear_accent(Some(Accent { hue, chroma }), true, tx);
                     }),
-                );
-            }
+            );
         }
         let mut page = col()
             .gap(S3)
@@ -1649,21 +1825,129 @@ impl Client {
                     th,
                 )
                 .on_press_tx(|this: &mut Client, tx| {
-                    this.prefs.accent = match this.prefs.accent {
+                    // One's own starts where the theme's is, so switching
+                    // it on changes nothing yet.
+                    let accent = match this.prefs.accent {
                         Some(_) => None,
-                        None => Some(Accent {
-                            hue: 130.0,
-                            chroma: 0.06,
-                        }),
+                        None => {
+                            let (hue, chroma) =
+                                theme_accent(&this.prefs.theme, this.system_dark.get());
+                            Some(Accent { hue, chroma })
+                        }
                     };
-                    this.save_prefs();
-                    this.apply_look(tx);
+                    this.wear_accent(accent, true, tx);
                 }),
+            )
+            .child(picks);
+        if let Some(a) = own {
+            // `.spectrum`: what the slider under it goes through.
+            let spectrum = |colours: Vec<rune::Color>| {
+                row()
+                    .h(8.0)
+                    .w_full()
+                    .radius(4.0)
+                    .clip_rounded(4.0)
+                    .children(colours.into_iter().map(|c| el().grow(1.0).h_full().fill(c)))
+            };
+            let hues = spectrum((0..13).map(|i| colour(i as f32 * 30.0, a.chroma)).collect());
+            let strengths = spectrum(
+                [0.0, 0.25, 0.5, 0.75, 1.0]
+                    .iter()
+                    .map(|part| colour(a.hue, part * MAX_CHROMA))
+                    .collect(),
             );
-        if own.is_some() {
+            fn moved(
+                this: &mut Client,
+                drag: &mut Drag,
+                tx: &mut Tx,
+                to: fn(Accent, f32) -> Accent,
+            ) {
+                let Some(now) = this.prefs.accent else {
+                    return;
+                };
+                if drag.phase == Phase::Down {
+                    // Hue and the strength's step in one number, to go back to.
+                    drag.data = now.hue.clamp(0.0, 359.9) + (now.chroma / 0.005).round() * 1000.0;
+                }
+                let up = drag.phase == Phase::Up;
+                let next = if up && drag.cancelled() {
+                    // Let go of beside the window: as it was.
+                    Accent {
+                        hue: drag.data.rem_euclid(1000.0).min(359.9),
+                        chroma: chroma_at((drag.data / 1000.0).floor()),
+                    }
+                } else {
+                    to(now, parts::slider_part(drag.x, drag.w))
+                };
+                this.wear_accent(Some(next), up, tx);
+            }
+            let hue = parts::slider("set-accent-hue", a.hue / 359.0, th)
+                .label(t("settings.look.colour"))
+                .on_drag(|this: &mut Client, drag: &mut Drag, tx| {
+                    moved(this, drag, tx, |a, part| Accent {
+                        hue: hue_at(part * 359.0),
+                        ..a
+                    });
+                })
+                .on_step(|this: &mut Client, by, tx| {
+                    if let Some(a) = this.prefs.accent {
+                        let hue = hue_at(a.hue + by as f32);
+                        this.wear_accent(Some(Accent { hue, ..a }), true, tx);
+                    }
+                });
+            let strength = parts::slider("set-accent-chroma", a.chroma / MAX_CHROMA, th)
+                .label(t("settings.look.strength"))
+                .on_drag(|this: &mut Client, drag: &mut Drag, tx| {
+                    moved(this, drag, tx, |a, part| Accent {
+                        chroma: chroma_at(part * CHROMA_STEPS),
+                        ..a
+                    });
+                })
+                .on_step(|this: &mut Client, by, tx| {
+                    if let Some(a) = this.prefs.accent {
+                        let chroma = chroma_at((a.chroma / 0.005).round() + by as f32);
+                        this.wear_accent(Some(Accent { chroma, ..a }), true, tx);
+                    }
+                });
+            let under = |spectrum: El, slider: El| col().gap(S1).child(spectrum).child(slider);
             page = page
-                .child(parts::field(t("settings.look.colour"), hues, th))
-                .child(parts::field(t("settings.look.strength"), strengths, th));
+                // `.preview`: the accent as a ground with writing on it,
+                // and as writing.
+                .child(
+                    row()
+                        .key("set-accent-preview")
+                        .center_y()
+                        .gap(S3)
+                        .child(
+                            row()
+                                .px(S3)
+                                .py(S1)
+                                .radius(RADIUS_S)
+                                .fill(th.accent)
+                                .child(parts::words(t("settings.look.preview"), th.on_accent)),
+                        )
+                        .child(parts::words(t("settings.look.preview"), th.accent)),
+                )
+                // `.pair`: the two sliders side by side.
+                .child(
+                    row()
+                        .gap(S4)
+                        .child(
+                            parts::field(t("settings.look.colour"), under(hues, hue), th)
+                                .grow(1.0)
+                                .min_w(0.0),
+                        )
+                        .child(
+                            parts::field(
+                                t("settings.look.strength"),
+                                under(strengths, strength),
+                                th,
+                            )
+                            .grow(1.0)
+                            .min_w(0.0),
+                        ),
+                )
+                .child(parts::hint(t("settings.look.accentHint"), th));
         }
         page.child(
             parts::check("set-faces", t("settings.look.faces"), p.faces, th).on_press(
@@ -1673,6 +1957,20 @@ impl Client {
                     this.restyle();
                 },
             ),
+        )
+        .child(
+            parts::check(
+                "set-less-motion",
+                t("settings.look.lessMotion"),
+                p.less_motion,
+                th,
+            )
+            .on_press(|this: &mut Client| {
+                this.prefs.less_motion = !this.prefs.less_motion;
+                this.trace(|| format!("less motion {}", this.prefs.less_motion));
+                this.save_prefs();
+                this.restyle();
+            }),
         )
     }
 
@@ -1687,10 +1985,47 @@ impl Client {
                 ("build", env!("SCHATTER_BUILD")),
             ],
         ));
+        // `<source>its source</source>`: a link to where it is kept.
+        let mut source = String::new();
+        let mut linked = None;
+        for (tag, part) in super::i18n::parts(&t("settings.about.source")) {
+            if tag.as_deref() == Some("source") {
+                linked = Some(source.len()..source.len() + part.len());
+            }
+            source.push_str(&part);
+        }
+        let mut source_line = rich(
+            source,
+            linked
+                .iter()
+                .map(|r| {
+                    Span::new(r.start, r.end)
+                        .color(th.accent)
+                        .underline(th.accent)
+                })
+                .collect::<Vec<_>>(),
+        )
+        .key("set-source")
+        .font(TEXT_S)
+        .color(th.text_3)
+        .wrap();
+        if let Some(range) = linked {
+            source_line = source_line
+                .link(Link::new(range, "source").href(SOURCE))
+                .on_link(|this: &mut Client, _: &str, tx| {
+                    if let Err(e) = tx.open_url(SOURCE) {
+                        this.say_notice(e.to_string());
+                    }
+                });
+        }
         let section = || col().gap(S3);
         col()
             .gap(S5)
-            .child(rich(line, mono).font(TEXT_S).color(th.text_3).wrap())
+            .child(
+                section()
+                    .child(rich(line, mono).font(TEXT_S).color(th.text_3).wrap())
+                    .child(source_line),
+            )
             .children(self.update_section(cx))
             .child(
                 section()
@@ -1969,6 +2304,9 @@ fn inline_text(line: &str, font: TextStyle, colour: rune::Color, th: &Theme) -> 
     out
 }
 
+/// Where the source is kept (`__APP_SOURCE__` on the web).
+const SOURCE: &str = env!("CARGO_PKG_REPOSITORY");
+
 /// `text` without its `<mono>` marks, and the spans that were between
 /// them, in the face of code.
 fn marked_mono(text: &str) -> (String, Vec<Span>) {
@@ -2133,6 +2471,62 @@ mod tests {
         // A mark that is not closed takes the rest.
         assert_eq!(marked_mono("a <mono>b").0, "a b");
         assert_eq!(marked_mono("</mono><mono>").0, "</mono>");
+    }
+
+    #[test]
+    fn a_name_is_held_to_what_a_server_takes() {
+        assert_eq!(clean_name("  Mo \t\n the\u{7}  Cat "), "Mo the Cat");
+        assert_eq!(clean_name("\u{0}\u{9f}"), "");
+        assert!(name_error("", 32).is_some());
+        assert!(name_error("   ", 32).is_some());
+        assert_eq!(name_error("Mo", 32), None);
+        // Characters, not bytes: an emoji is one.
+        assert_eq!(name_error("😀😀😀", 3), None);
+        assert!(name_error("😀😀😀😀", 3).is_some());
+        // What is not seen: a joiner, a direction mark, a tag.
+        for hidden in [
+            "a\u{200d}b",
+            "a\u{202e}b",
+            "a\u{e0041}",
+            "a\u{ad}b",
+            "\u{3164}x",
+        ] {
+            assert!(name_error(hidden, 32).is_some(), "{hidden:?}");
+        }
+        assert_eq!(name_error("Zoë Ωmega 猫", 32), None);
+    }
+
+    #[test]
+    fn an_accent_is_set_in_the_web_clients_steps() {
+        assert_eq!(CHROMA_STEPS, (MAX_CHROMA / 0.005).round());
+        assert_eq!(chroma_at(0.0), 0.0);
+        assert!((chroma_at(32.0) - 0.16).abs() < 1e-6);
+        assert_eq!(chroma_at(1e9), MAX_CHROMA);
+        assert_eq!(chroma_at(-5.0), 0.0);
+        assert_eq!(chroma_at(f32::NAN), 0.0);
+        assert_eq!(hue_at(359.4), 359.0);
+        assert_eq!(hue_at(400.0), 359.0);
+        assert_eq!(hue_at(-1.0), 0.0);
+        assert_eq!(hue_at(f32::NAN), 0.0);
+        // The quick picks are the web client's, by name, hue and strength.
+        let listed = include_str!("../../../client/src/lib/themes.ts");
+        for (name, hue, chroma) in ACCENT_PICKS {
+            let line = format!("{{ key: '{name}', hue: {hue}, chroma: {chroma} }}");
+            assert!(listed.contains(&line), "{line}");
+        }
+        assert_eq!(listed.matches("{ key: '").count(), ACCENT_PICKS.len());
+        assert!(listed.contains("ACCENT_MAX_CHROMA = 0.3;"));
+    }
+
+    #[test]
+    fn a_key_is_shown_as_the_web_client_shows_it() {
+        assert_eq!(key_label("a"), "A");
+        assert_eq!(key_label("`"), "`");
+        assert_eq!(key_label("f8"), "F8");
+        assert_eq!(key_label("f12"), "F12");
+        assert_eq!(key_label("pageup"), "Pageup");
+        assert_eq!(key_label(""), "");
+        assert_eq!(key_label("ß"), "SS");
     }
 
     #[test]

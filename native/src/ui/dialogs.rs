@@ -10,6 +10,8 @@ use schatter_core::wire::{
     Action, AuditEntry, Ban, ChannelKind, FileEntry, InviteInfo, Request, Role,
 };
 
+use schatter_core::State;
+
 use super::i18n::{t, tn, tp};
 use super::icons::icon;
 use super::parts::{self, Kind, Named};
@@ -99,6 +101,44 @@ pub struct InviteDialog {
     pub code: Option<String>,
     pub expires: Option<i64>,
     pub uses: Option<u32>,
+    /// A link was asked for and has not come.
+    pub creating: bool,
+    /// The link was copied: its button says so.
+    pub copied: bool,
+    /// The links made while the dialog is open, by what they were made
+    /// with: choosing the same again shows the one there is.
+    pub made: Vec<(InviteOptions, String)>,
+}
+
+/// What a link is made with: when it runs out, how often it works.
+type InviteOptions = (Option<i64>, Option<u32>);
+
+impl InviteDialog {
+    /// The link came that was asked for.
+    pub fn got(&mut self, code: String) {
+        if !self.creating {
+            return;
+        }
+        self.creating = false;
+        if self.made.len() >= 12 {
+            self.made.remove(0);
+        }
+        self.made.push(((self.expires, self.uses), code.clone()));
+        self.code = Some(code);
+    }
+
+    /// Other options were chosen: the link made with them, or none yet.
+    fn chose(&mut self) {
+        self.creating = false;
+        self.copied = false;
+        let with = (self.expires, self.uses);
+        self.code = self
+            .made
+            .iter()
+            .rev()
+            .find(|(options, _)| *options == with)
+            .map(|(_, code)| code.clone());
+    }
 }
 
 pub struct CreateChannel {
@@ -154,7 +194,12 @@ impl Moderate {
             user,
             name,
             kind,
-            reason: TextEdit::new(""),
+            // The reason has the keys when the dialog opens.
+            reason: {
+                let mut reason = TextEdit::new("");
+                reason.focused = true;
+                reason
+            },
             duration: match kind {
                 ModerateKind::Timeout => Some(3600),
                 _ => None,
@@ -269,10 +314,12 @@ pub struct ServerSettings {
 impl ServerSettings {
     pub fn new(client: &mut Client, server: Key) -> Self {
         let s = client.server(&server);
-        let name = TextEdit::new(
+        let mut name = TextEdit::new(
             s.and_then(|s| s.state.as_ref())
                 .map_or("", |state| state.server.name.as_str()),
         );
+        // The name has the keys when the dialog opens, as on the web.
+        name.focused = true;
         let slots = s.map_or([0; 3], |s| {
             let sl = s.soundboard.slots;
             [sl.member, sl.moderator, sl.admin]
@@ -548,9 +595,13 @@ impl Client {
             code: None,
             expires: Some(7 * 86400),
             uses: None,
+            creating: false,
+            copied: false,
+            made: Vec::new(),
         };
+        // Nothing is made by opening it: a link is one more way in, and
+        // one more line in the audit log.
         self.open(Dialog::Invite(d), tx);
-        self.make_invite();
     }
 
     fn make_invite(&mut self) {
@@ -558,6 +609,8 @@ impl Client {
             return;
         };
         d.code = None;
+        d.creating = true;
+        d.copied = false;
         let (server, expires, uses) = (d.server.clone(), d.expires, d.uses);
         self.act(
             &server,
@@ -1389,6 +1442,9 @@ impl Client {
                             },
                             th,
                         )
+                        // It has the keys when the question is asked, so
+                        // that Return answers it, as on the web.
+                        .autofocus()
                         .on_press_tx(|s: &mut Client, tx| s.confirmed(tx)),
                     ),
             )
@@ -1410,8 +1466,8 @@ impl Client {
                     .on_press(move |s: &mut Client| {
                         if let Some(Dialog::Invite(d)) = &mut s.dialog {
                             d.expires = value;
+                            d.chose();
                         }
-                        s.make_invite();
                     }),
             );
         }
@@ -1426,8 +1482,8 @@ impl Client {
                     .on_press(move |s: &mut Client| {
                         if let Some(Dialog::Invite(d)) = &mut s.dialog {
                             d.uses = value;
+                            d.chose();
                         }
-                        s.make_invite();
                     }),
             );
         }
@@ -1452,22 +1508,56 @@ impl Client {
                             .fill(th.fill)
                             .border(2.0, transparent())
                             .clip_rounded(RADIUS_S)
-                            .child(
-                                text(link.unwrap_or_else(|| t("dialogs.invite.creating")))
-                                    .font(TEXT_S.mono())
-                                    .color(th.text)
-                                    .nowrap(),
-                            ),
-                    )
-                    .child(
-                        parts::btn("dlg-copy-invite", t("common.copy"), Kind::Primary, th)
-                            .on_press_tx(move |s: &mut Client, tx| {
-                                if let Some(link) = &copy {
-                                    tx.copy(link.clone());
-                                    s.say_notice(t("common.copied"));
+                            .child(match link {
+                                Some(link) => {
+                                    text(link).font(TEXT_S.mono()).color(th.text).nowrap()
                                 }
+                                // No link yet: said as a field's placeholder.
+                                None => text(t(if d.creating {
+                                    "dialogs.invite.creating"
+                                } else {
+                                    "dialogs.invite.noLink"
+                                }))
+                                .font(TEXT_S.mono())
+                                .color(th.text_3)
+                                .nowrap(),
                             }),
-                    ),
+                    )
+                    .child(match copy {
+                        // The link there is is copied; without one, the
+                        // button makes it.
+                        Some(link) => parts::btn(
+                            "dlg-copy-invite",
+                            t(if d.copied {
+                                "common.copied"
+                            } else {
+                                "common.copy"
+                            }),
+                            Kind::Primary,
+                            th,
+                        )
+                        .autofocus()
+                        .on_press_tx(move |s: &mut Client, tx| {
+                            tx.copy(link.clone());
+                            if let Some(Dialog::Invite(d)) = &mut s.dialog {
+                                d.copied = true;
+                            }
+                        }),
+                        None => {
+                            let create = parts::btn(
+                                "dlg-create-invite",
+                                t("dialogs.invite.create"),
+                                Kind::Primary,
+                                th,
+                            )
+                            .autofocus();
+                            if d.creating {
+                                create.opacity(0.4).disabled(true)
+                            } else {
+                                create.on_press(|s: &mut Client| s.make_invite())
+                            }
+                        }
+                    }),
                 th,
             ))
             .child(parts::field(t("dialogs.invite.expiresLabel"), expires, th))
@@ -1740,39 +1830,49 @@ impl Client {
             ),
             th,
         ))
-        .child(row().justify_end().gap(S2).child(
-            parts::btn("dlg-moderate-go", t(action), Kind::Danger, th).on_press_tx(
-                |s: &mut Client, tx| {
-                    let Some(Dialog::Moderate(d)) = &s.dialog else {
-                        return;
-                    };
-                    let reason = Some(trimmed(&d.reason)).filter(|r| !r.is_empty());
-                    let now_s = time::now_ms();
-                    let until = d.duration.map(|s| now_s + s * 1000);
-                    let action = match d.kind {
-                        ModerateKind::Timeout => Action::Timeout {
-                            user: d.user.clone(),
-                            until,
-                            reason,
-                        },
-                        ModerateKind::Kick => Action::Kick {
-                            user: d.user.clone(),
-                            reason,
-                        },
-                        ModerateKind::Ban => Action::Ban {
-                            user: d.user.clone(),
-                            until,
-                            reason,
-                            purge: d.purge,
-                            block_addr: d.block_addr,
-                        },
-                    };
-                    let server = d.server.clone();
-                    s.act(&server, action, Acting::Other);
-                    s.close(tx);
-                },
-            ),
-        ))
+        .child(
+            row()
+                .justify_end()
+                .gap(S2)
+                .child(
+                    parts::btn("dlg-moderate-cancel", t("common.cancel"), Kind::Quiet, th)
+                        .on_press_tx(|s: &mut Client, tx| s.close(tx)),
+                )
+                .child(
+                    // Return in the reason's field does it, as the web's form.
+                    parts::btn("dlg-moderate-go", t(action), Kind::Danger, th)
+                        .default_button()
+                        .on_press_tx(|s: &mut Client, tx| {
+                            let Some(Dialog::Moderate(d)) = &s.dialog else {
+                                return;
+                            };
+                            let reason = Some(trimmed(&d.reason)).filter(|r| !r.is_empty());
+                            let now_s = time::now_ms();
+                            let until = d.duration.map(|s| now_s + s * 1000);
+                            let action = match d.kind {
+                                ModerateKind::Timeout => Action::Timeout {
+                                    user: d.user.clone(),
+                                    until,
+                                    reason,
+                                },
+                                ModerateKind::Kick => Action::Kick {
+                                    user: d.user.clone(),
+                                    reason,
+                                },
+                                ModerateKind::Ban => Action::Ban {
+                                    user: d.user.clone(),
+                                    until,
+                                    reason,
+                                    purge: d.purge,
+                                    block_addr: d.block_addr,
+                                },
+                            };
+                            let server = d.server.clone();
+                            s.act(&server, action, Acting::Other);
+                            s.close(tx);
+                        }),
+                ),
+        )
     }
 
     fn moderation_view(&self, d: &Moderation, cx: &mut Cx<Client>) -> El {
@@ -2135,7 +2235,10 @@ impl Client {
                         th,
                     )))
                     .child(
+                        // Return in the name's field makes the group, as
+                        // the web's form does.
                         parts::btn("dlg-group-add", t("common.create"), Kind::Primary, th)
+                            .default_button()
                             .on_press(move |s: &mut Client| {
                                 let Some(Dialog::Groups(d)) = &mut s.dialog else {
                                     return;
@@ -2175,30 +2278,14 @@ impl Client {
         };
         let defaults = d.channel.is_empty();
         let channel = state.channel(&d.channel);
+        let kind = channel.map_or(ChannelKind::Text, |c| c.kind);
         let title = match channel {
             Some(c) => tp("dialogs.channel.title", &[("name", &cut(&c.name, 48))]),
             None => t("dialogs.accessDefaults"),
         };
-        // A voice channel written in is a text channel as well.
-        let written = channel.is_some_and(|c| super::has_chat(state, c));
-        let perms = perms_of(channel.map(|c| c.kind), written);
-        let subject_name = |s: &str| -> String {
-            if s == "r:mod" {
-                t("dialogs.acl.modsAndUp")
-            } else if let Some(g) = s.strip_prefix("g:") {
-                let name = state
-                    .groups
-                    .iter()
-                    .find(|x| x.id == g)
-                    .map(|x| cut(&x.name, 32))
-                    .unwrap_or_else(|| t("core.acl.deletedGroup"));
-                tp("dialogs.acl.group", &[("name", &name)])
-            } else if let Some(u) = s.strip_prefix("u:") {
-                cut(&state.name_of(u), 32)
-            } else {
-                cut(s, 32)
-            }
-        };
+        let voice_text = self.server(&key).is_some_and(|s| s.has("voice_text"));
+        let perms = perms_for((!defaults).then_some(kind), voice_text);
+        let subject_name = |s: &str| subject_name(state, s);
         let mut body = col()
             .key("dlg-chan-settings")
             .gap(S4)
@@ -2262,6 +2349,8 @@ impl Client {
                         )
                         .child(
                             parts::btn("dlg-chan-save", t("common.save"), Kind::Primary, th)
+                                // Return in either field saves.
+                                .default_button()
                                 .on_press(move |s: &mut Client| {
                                     let Some(Dialog::ChannelSettings(d)) = &s.dialog else {
                                         return;
@@ -2286,7 +2375,7 @@ impl Client {
             .child(parts::hint(t("dialogs.acl.hint"), th));
         let no_lists = std::collections::BTreeMap::new();
         let lists = d.lists.as_ref().unwrap_or(&no_lists);
-        for (perm, label, everyone) in perms {
+        for (perm, label) in perms {
             let list = lists.get(perm);
             let summary = match list {
                 Some(subjects) => subjects
@@ -2294,8 +2383,16 @@ impl Client {
                     .map(|s| subject_name(s))
                     .collect::<Vec<_>>()
                     .join(", "),
-                None if everyone => t("dialogs.acl.everyone"),
-                None => t("dialogs.acl.modsAndUp"),
+                None => {
+                    let everyone = PERMS
+                        .iter()
+                        .any(|(p, .., everyone)| *p == perm && *everyone);
+                    if everyone {
+                        t("dialogs.acl.everyone")
+                    } else {
+                        t("dialogs.acl.modsAndUp")
+                    }
+                }
             };
             let editing = d
                 .editing
@@ -2541,7 +2638,8 @@ impl Client {
                     &d.name,
                     "dlg-server-name",
                     String::new(),
-                    32,
+                    // What a server takes where it does not say (`limitOf`).
+                    48,
                     |s| match &mut s.dialog {
                         Some(Dialog::ServerSettings(d)) => Some(&mut d.name),
                         _ => None,
@@ -2550,26 +2648,32 @@ impl Client {
                 ),
                 th,
             ))
-            .child(row().justify_end().child(
-                parts::btn("dlg-server-rename", t("common.save"), Kind::Primary, th).on_press(
-                    move |s: &mut Client| {
-                        let Some(Dialog::ServerSettings(d)) = &s.dialog else {
-                            return;
-                        };
-                        let name = trimmed(&d.name);
-                        if !name.is_empty() {
-                            s.act(
-                                &k3,
-                                Action::ServerUpdate {
-                                    name: Some(name),
-                                    invites_by: None,
-                                },
-                                Acting::Other,
-                            );
-                        }
-                    },
+            .child(
+                row().justify_end().child(
+                    parts::btn("dlg-server-rename", t("common.save"), Kind::Primary, th)
+                        // Return in the name's field saves, and the dialog
+                        // closes, as on the web.
+                        .default_button()
+                        .on_press_tx(move |s: &mut Client, tx| {
+                            let Some(Dialog::ServerSettings(d)) = &s.dialog else {
+                                return;
+                            };
+                            let name = trimmed(&d.name);
+                            if !name.is_empty() {
+                                s.trace(|| format!("server name {name}"));
+                                s.act(
+                                    &k3,
+                                    Action::ServerUpdate {
+                                        name: Some(name),
+                                        invites_by: None,
+                                    },
+                                    Acting::Other,
+                                );
+                                s.close(tx);
+                            }
+                        }),
                 ),
-            ));
+            );
         // Tables for games: the owner and admins, where the server lets them
         // be switched (`table_switch`), as in the web client.
         let tables = self
@@ -2629,7 +2733,9 @@ impl Client {
                     th,
                 ));
             }
-            body = body.child(parts::field(t("dialogs.sound.lead"), slots, th));
+            body = body
+                .child(parts::field(t("dialogs.sound.lead"), slots, th))
+                .child(parts::hint(t("dialogs.sound.note"), th));
         }
         body
     }
@@ -3017,7 +3123,7 @@ impl Client {
             )),
             ConnStatus::Offline(why) => center
                 .child(parts::words(
-                    tp("sidebar.conn.offline", &[("name", &name)]),
+                    tp("native.conn.offline", &[("name", &name)]),
                     th.text_2,
                 ))
                 .child(parts::hint(cut(&why, 300), th))
@@ -3153,46 +3259,69 @@ fn audit_from(next: Option<i64>, oldest: Option<i64>, asked: Option<i64>) -> Opt
     next.filter(back).or(oldest.filter(back))
 }
 
-/// What a list of who may do something is kept for (`PERMS` of
-/// `ChannelSettings.svelte`): its name in the protocol, its words, whether
-/// it is for a voice channel (else for one to write in), and whether
-/// everyone may where no list says otherwise (else moderators and up). The
-/// audit log names a changed list by the same words.
-pub(super) const PERMS: [(&str, &str, bool, bool); 8] = [
-    ("view", "dialogs.perm.view", false, true),
-    ("send", "dialogs.perm.send", false, true),
-    ("react", "dialogs.perm.react", false, true),
+/// The lists of who may do what (`PERMS` in `ChannelSettings.svelte`):
+/// the permission, its words, whether it is a text channel's, whether a
+/// voice channel's, and whether everyone may where nothing is set (else
+/// moderators and up). The audit log names a changed list by the same
+/// words.
+const PERMS: [(&str, &str, bool, bool, bool); 8] = [
+    ("view", "dialogs.perm.view", true, true, true),
+    ("send", "dialogs.perm.send", true, false, true),
+    ("react", "dialogs.perm.react", true, false, true),
     (
         "mention_everyone",
         "dialogs.perm.mentionEveryone",
+        true,
         false,
         false,
     ),
     (
         "manage_messages",
         "dialogs.perm.manageMessages",
+        true,
         false,
         false,
     ),
-    ("attach", "dialogs.perm.attach", false, true),
-    ("speak", "dialogs.perm.speak", true, true),
-    ("share", "dialogs.perm.share", true, true),
+    ("attach", "dialogs.perm.attach", true, false, true),
+    ("speak", "dialogs.perm.speak", false, true, true),
+    ("share", "dialogs.perm.share", false, true, true),
 ];
 
-/// The lists a channel of this kind has, each with its words and whether
-/// everyone may by default. Who may see a channel is asked of both kinds;
-/// the defaults for all channels (`None`) have every list.
-fn perms_of(kind: Option<ChannelKind>, written: bool) -> Vec<(&'static str, &'static str, bool)> {
-    let voice = kind.map(|kind| kind == ChannelKind::Voice);
+/// The lists a channel of this kind has; `None` for the lists of all
+/// channels, which are every one. A voice channel that is written in
+/// (`voice_text`) has a text channel's as well.
+fn perms_for(kind: Option<ChannelKind>, voice_text: bool) -> Vec<(&'static str, &'static str)> {
     PERMS
         .iter()
-        .filter(|(perm, _, for_voice, _)| {
-            *perm == "view"
-                || voice.is_none_or(|voice| *for_voice == voice)
-                || (written && !*for_voice)
+        .filter(|(_, _, text, voice, _)| match kind {
+            None => true,
+            Some(ChannelKind::Voice) => *voice || (voice_text && *text),
+            Some(_) => *text,
         })
-        .map(|(perm, label, _, everyone)| (*perm, *label, *everyone))
+        .map(|(perm, label, ..)| (*perm, *label))
         .collect()
+}
+
+/// Whom a list names (`subjectName` on the web): a member, a group, or
+/// a role and everyone above it. What is none of these is shown cut.
+fn subject_name(state: &State, subject: &str) -> String {
+    if let Some(user) = subject.strip_prefix("u:") {
+        return cut(&state.name_of(user), 32);
+    }
+    if let Some(group) = subject.strip_prefix("g:") {
+        return state
+            .groups
+            .iter()
+            .find(|g| g.id == group)
+            .map_or_else(|| t("core.acl.deletedGroup"), |g| cut(&g.name, 32));
+    }
+    match subject {
+        "r:member" => t("core.acl.everyone"),
+        "r:mod" => t("core.acl.modsUp"),
+        "r:admin" => t("core.acl.admins"),
+        "r:owner" => t("core.acl.owner"),
+        other => cut(other, 32),
+    }
 }
 
 /// The names an entry of the audit log is put into words with: of a
@@ -3348,7 +3477,7 @@ fn describe(act: &str, names: &Names<'_>) -> String {
         }
         "acl_set" => {
             let perm = s("perm");
-            let Some((_, label, _, everyone)) = PERMS.iter().find(|(p, ..)| *p == perm) else {
+            let Some((_, label, .., everyone)) = PERMS.iter().find(|(p, ..)| *p == perm) else {
                 return t("dialogs.audit.aclOther");
             };
             let subjects: Vec<String> = action
@@ -3787,11 +3916,145 @@ mod tests {
         assert_eq!(audit_from(Some(-3), Some(-9), None), None);
     }
 
+    fn a_server() -> State {
+        let ready: schatter_core::wire::Ready = serde_json::from_value(serde_json::json!({
+            "me": {"id": "a".repeat(64), "name": "Me", "role": "owner"},
+            "server": {"id": "s", "name": "S"},
+            "members": [{"id": "b".repeat(64), "name": "Ida", "role": "member"}],
+            "channels": [{"id": "c1", "name": "general", "kind": "text"}],
+            "groups": [{"id": "g1", "name": "Crew"}],
+        }))
+        .unwrap();
+        State::new(ready)
+    }
+
     #[test]
-    fn a_channel_has_the_lists_of_its_kind() {
-        let of = |kind| -> Vec<&str> { perms_of(kind, false).iter().map(|p| p.0).collect() };
+    fn an_audit_entry_is_said_in_words_and_never_shown_as_it_came() {
+        let state = a_server();
+        // The names as the audit log's page has them.
+        let member = |u: &str| cut(&state.name_of(u), 32);
+        let channel = |id: &str| {
+            state
+                .channel(id)
+                .filter(|c| c.kind != ChannelKind::Dm)
+                .map(|c| cut(&c.name, 48))
+        };
+        let group = |id: &str| {
+            state
+                .groups
+                .iter()
+                .find(|g| g.id == id)
+                .map(|g| cut(&g.name, 32))
+        };
+        let names = Names {
+            member: &member,
+            channel: &channel,
+            group: &group,
+        };
+        let say = |act: serde_json::Value| describe(&act.to_string(), &names);
+        let ida = "b".repeat(64);
+        let j = |v: serde_json::Value| v;
+        // Every sentence has words: none comes out as its key.
+        let entries = [
+            j(serde_json::json!({"k": "leave"})),
+            j(serde_json::json!({"k": "role", "user": ida, "role": "admin"})),
+            j(serde_json::json!({"k": "role", "user": ida, "role": "emperor"})),
+            j(
+                serde_json::json!({"k": "timeout", "user": ida, "until": 1_800_000_000_000i64, "reason": "x"}),
+            ),
+            j(serde_json::json!({"k": "timeout", "user": ida, "until": 0})),
+            j(serde_json::json!({"k": "ban", "user": ida, "purge": 0})),
+            j(serde_json::json!({"k": "channel_update", "id": "c1", "name": "n"})),
+            j(serde_json::json!({"k": "channel_update", "id": "c1", "name": "n", "topic": "t"})),
+            j(serde_json::json!({"k": "channel_update", "id": "c1", "topic": "t"})),
+            j(serde_json::json!({"k": "channel_update", "id": "gone", "position": 2})),
+            j(serde_json::json!({"k": "channel_update", "id": "c1", "name": "n", "position": 2})),
+            j(
+                serde_json::json!({"k": "acl_set", "channel": "c1", "perm": "send", "subjects": ["r:mod", "g:g1", 7]}),
+            ),
+            j(
+                serde_json::json!({"k": "acl_set", "channel": "", "perm": "manage_messages", "subjects": null}),
+            ),
+            j(serde_json::json!({"k": "acl_set", "channel": "gone", "perm": "view"})),
+            j(serde_json::json!({"k": "acl_set", "channel": "c1", "perm": "fly"})),
+            j(serde_json::json!({"k": "group_create", "name": "Crew"})),
+            j(serde_json::json!({"k": "group_update", "id": "g1", "color": "#fff"})),
+            j(serde_json::json!({"k": "group_update", "id": "g1"})),
+            j(serde_json::json!({"k": "group_delete", "id": "g1"})),
+            j(serde_json::json!({"k": "group_member", "group": "g1", "user": ida, "on": true})),
+            j(serde_json::json!({"k": "group_member", "group": "gone", "user": ida, "on": false})),
+            j(serde_json::json!({"k": "server_update", "name": "New"})),
+            j(serde_json::json!({"k": "server_update", "invites_by": "member"})),
+            j(serde_json::json!({"k": "server_update", "invites_by": "mod"})),
+            j(serde_json::json!({"k": "server_update", "name": "New", "invites_by": "mod"})),
+            j(serde_json::json!({"k": "tables", "on": true})),
+            j(serde_json::json!({"k": "tables", "on": false})),
+            j(serde_json::json!({"k": "cases", "on": true})),
+            j(serde_json::json!({"k": "cases", "group": ""})),
+            j(serde_json::json!({"k": "cases", "group": "g1"})),
+            j(serde_json::json!({"k": "cases", "on": true, "group": "g1"})),
+            j(serde_json::json!({"k": "case_gift", "user": ida, "n": 3})),
+            j(serde_json::json!({"k": "file_move", "from": "/a", "folder": "/", "name": "b"})),
+            j(serde_json::json!({"k": "message_delete"})),
+        ];
+        for act in entries {
+            let said = say(act.clone());
+            assert!(
+                !said.is_empty() && !said.starts_with("dialogs."),
+                "{act}: {said}"
+            );
+            assert!(!said.contains('{'), "{act}: {said}");
+            assert_ne!(said, t("dialogs.audit.unknown"), "{act}");
+        }
         assert_eq!(
-            of(Some(ChannelKind::Text)),
+            say(serde_json::json!({"k": "role", "user": ida, "role": "admin"})),
+            tp("dialogs.audit.roleAdmin", &[("name", "Ida")])
+        );
+        assert_eq!(
+            say(serde_json::json!({"k": "timeout", "user": ida, "until": 0})),
+            tp("dialogs.audit.timeoutEnded", &[("name", "Ida")])
+        );
+        assert_eq!(
+            say(serde_json::json!({"k": "channel_update", "id": "c1", "topic": "t"})),
+            tp("dialogs.audit.channelTopic", &[("channel", "general")])
+        );
+        assert!(
+            say(serde_json::json!({"k": "acl_set", "channel": "c1", "perm": "send", "subjects": ["r:mod", "g:g1"]}))
+                .ends_with(&format!("{}, Crew", t("core.acl.modsUp")))
+        );
+        assert_eq!(
+            say(serde_json::json!({"k": "file_move", "from": "/a", "folder": "/", "name": "b"})),
+            tp("dialogs.audit.fileMove", &[("from", "/a"), ("to", "/b")])
+        );
+        // What this program does not know, or what is no action at all.
+        let unknown = t("dialogs.audit.unknown");
+        assert_eq!(
+            say(serde_json::json!({"k": "teleport", "user": ida})),
+            unknown
+        );
+        assert_eq!(say(serde_json::json!({"k": 7})), unknown);
+        assert_eq!(say(serde_json::json!([1, 2])), unknown);
+        assert_eq!(say(serde_json::json!("leave")), unknown);
+        let raw = |act: &str| describe(act, &names);
+        assert_eq!(raw("{"), unknown);
+        assert_eq!(raw(""), unknown);
+        // A name of any length, and fields that are not what they should be.
+        let long = say(serde_json::json!({"k": "group_create", "name": "x".repeat(5000)}));
+        assert!(long.chars().count() < 200, "{}", long.len());
+        let _ = say(serde_json::json!({"k": "timeout", "user": 4, "until": 1e300, "reason": []}));
+        let _ = say(serde_json::json!({"k": "channel_create", "kind": {}, "name": [1]}));
+    }
+
+    #[test]
+    fn a_channel_has_the_lists_the_web_client_gives_it() {
+        let of = |kind, voice_text| {
+            perms_for(kind, voice_text)
+                .into_iter()
+                .map(|(perm, _)| perm)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            of(Some(ChannelKind::Text), false),
             [
                 "view",
                 "send",
@@ -3801,20 +4064,37 @@ mod tests {
                 "attach"
             ]
         );
-        assert_eq!(of(Some(ChannelKind::Voice)), ["view", "speak", "share"]);
-        // A voice channel written in has the lists of both kinds.
-        assert_eq!(perms_of(Some(ChannelKind::Voice), true).len(), PERMS.len());
-        assert_eq!(of(None).len(), PERMS.len());
-        // Mentioning everyone and deleting others' messages are for
-        // moderators and up where no list says otherwise.
-        for (perm, label, everyone) in perms_of(Some(ChannelKind::Text), false) {
-            assert_eq!(
-                everyone,
-                !matches!(perm, "mention_everyone" | "manage_messages"),
-                "{perm}"
+        assert_eq!(
+            of(Some(ChannelKind::Voice), false),
+            ["view", "speak", "share"]
+        );
+        assert_eq!(of(Some(ChannelKind::Voice), true).len(), 8);
+        assert_eq!(of(None, false).len(), 8);
+        // The same lists, in the same order, as the web client's.
+        let web = include_str!("../../../client/src/components/ChannelSettings.svelte");
+        let mut at = 0;
+        for (perm, label, text, voice, everyone) in PERMS {
+            let kinds = match (text, voice) {
+                (true, true) => "['text', 'voice']",
+                (true, false) => "['text']",
+                _ => "['voice']",
+            };
+            let line = format!(
+                "{{ perm: '{perm}', label: '{label}', kinds: {kinds}, everyone: {everyone} }}"
             );
-            assert!(super::super::i18n::exists(label), "{label}");
+            let found = web[at..].find(&line).unwrap_or_else(|| panic!("{line}"));
+            at += found;
+            assert_ne!(t(label), label);
         }
+        let state = a_server();
+        assert_eq!(subject_name(&state, "g:g1"), "Crew");
+        assert_eq!(subject_name(&state, "g:gone"), t("core.acl.deletedGroup"));
+        assert_eq!(subject_name(&state, "r:member"), t("core.acl.everyone"));
+        assert_eq!(
+            subject_name(&state, &format!("u:{}", "b".repeat(64))),
+            "Ida"
+        );
+        assert!(subject_name(&state, &"x".repeat(900)).chars().count() < 40);
     }
 
     #[test]

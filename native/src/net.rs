@@ -216,6 +216,8 @@ pub enum Cmd {
         sound: SoundFrom,
         volume: f32,
     },
+    /// Ends the sound of the soundboard that plays, if one does.
+    StopSound,
     /// Make a table in this channel, sit down at it and post an invitation
     /// there.
     Invite {
@@ -269,7 +271,8 @@ pub enum SoundFrom {
 }
 
 impl SoundFrom {
-    fn key(&self) -> String {
+    /// What the sound is known by while it plays (`Update::SoundPlaying`).
+    pub fn key(&self) -> String {
         match self {
             SoundFrom::Server { server, file } => format!("{server} {file}"),
             SoundFrom::Own(path) => path.display().to_string(),
@@ -280,7 +283,8 @@ impl SoundFrom {
 /// Sounds kept decoded at once.
 const DECODED: usize = 16;
 
-/// The tones of voice, as the web client plays them.
+/// The tones of voice, as the web client plays them (`cue` in
+/// `voice.svelte.ts`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tone {
     Join,
@@ -288,44 +292,90 @@ pub enum Tone {
     Stream,
     /// Someone asks for attention: it knocks twice.
     Poke,
+    /// One's own microphone goes off (falling) and on again (rising), and
+    /// the same for the headphones, so that a key pressed without looking
+    /// is answered.
+    Mute,
+    Unmute,
+    Deafen,
+    Undeafen,
 }
 
+/// The gain of a tone at full volume (the web client's `CUE_PEAK`).
+const CUE_PEAK: f32 = 0.5;
+
 impl Tone {
-    /// The tone at 48 kHz: a sweep with a soft start and end.
-    pub fn samples(self, volume: f32) -> Vec<f32> {
-        if self == Tone::Poke {
-            // The second knock 0.18 seconds after the first began.
-            let knock = sweep(880.0, 1175.0, 0.12, volume);
-            let mut twice = knock.clone();
-            twice.resize(48_000 * 18 / 100, 0.0);
-            twice.extend(knock);
-            return twice;
-        }
-        let (from, to, secs) = match self {
-            Tone::Join => (520.0f32, 780.0f32, 0.16f32),
+    /// The pitch it begins at and ends at, in Hz, and how long it lasts in
+    /// seconds: the web client's table.
+    fn shape(self) -> (f32, f32, f32) {
+        match self {
+            Tone::Join => (520.0, 780.0, 0.16),
             Tone::Leave => (600.0, 400.0, 0.16),
-            Tone::Stream | Tone::Poke => (440.0, 880.0, 0.26),
-        };
-        sweep(from, to, secs, volume)
+            Tone::Stream => (440.0, 880.0, 0.26),
+            Tone::Poke => (880.0, 1175.0, 0.12),
+            Tone::Mute => (480.0, 320.0, 0.11),
+            Tone::Unmute => (320.0, 480.0, 0.11),
+            Tone::Deafen => (400.0, 220.0, 0.16),
+            Tone::Undeafen => (220.0, 400.0, 0.16),
+        }
+    }
+
+    /// The tone at 48 kHz, as the web client's oscillator makes it: a sine
+    /// whose pitch glides exponentially to its end 50 ms before the tone
+    /// does, and a level that rises exponentially to the peak in 15 ms and
+    /// falls exponentially to nothing.
+    pub fn samples(self, volume: f32) -> Vec<f32> {
+        let (from, to, secs) = self.shape();
+        let one = sweep(from, to, secs, volume);
+        if self != Tone::Poke {
+            return one;
+        }
+        // The second knock 0.18 seconds after the first began.
+        let mut twice = one.clone();
+        twice.resize(48_000 * 18 / 100, 0.0);
+        twice.extend(one);
+        twice
     }
 }
 
 fn sweep(from: f32, to: f32, secs: f32, volume: f32) -> Vec<f32> {
-    let peak = 0.5
+    let peak = CUE_PEAK
         * if volume.is_finite() {
             volume.clamp(0.0, 1.0)
         } else {
             0.0
         };
-    let n = (48_000.0 * secs) as usize;
-    let mut phase = 0.0f32;
+    // Never quite silent, as a ramp to nothing cannot be an exponential.
+    let peak = peak.max(0.0002);
+    const FLOOR: f32 = 0.0001;
+    let rate = 48_000.0f32;
+    let n = (rate * secs) as usize;
+    let (rise, glide) = (0.015f32, secs - 0.05);
+    let mut phase = 0.0f64;
     (0..n)
         .map(|i| {
-            let t = i as f32 / n as f32;
-            let hz = from * (to / from).powf(t);
-            phase += std::f32::consts::TAU * hz / 48_000.0;
-            let envelope = (t * 20.0).min(1.0) * (1.0 - t).powf(1.5);
-            phase.sin() * peak * envelope
+            let t = i as f32 / rate;
+            let hz = if t >= glide {
+                to
+            } else {
+                from * (to / from).powf(t / glide)
+            };
+            phase += f64::from(std::f32::consts::TAU * hz / rate);
+            let gain = if t < rise {
+                FLOOR * (peak / FLOOR).powf(t / rise)
+            } else {
+                peak * (FLOOR / peak).powf((t - rise) / (secs - rise))
+            };
+            // Wrapped, so that a long run stays exact.
+            phase %= std::f64::consts::TAU;
+            // The web's tone ends at 0.0001 and a little after: the last
+            // samples are not worth keeping.
+            (phase.sin() as f32)
+                * if volume.is_finite() && volume > 0.0 {
+                    gain
+                } else {
+                    0.0
+                }
         })
         .collect()
 }
@@ -533,6 +583,19 @@ struct AtTable {
     inlet: Option<Inlet>,
 }
 
+/// A table this client sits at whose game has not begun: it waits for as
+/// many to sit down as the invitation said play.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Waiting {
+    pub server: Key,
+    pub table: String,
+    /// The game's id (`play::GAMES`).
+    pub game: &'static str,
+    /// How many sit there, and how many are asked for.
+    pub here: usize,
+    pub seats: usize,
+}
+
 /// What a game sends on its way to the table: handed from the game thread
 /// to this one, never waited for. A full queue drops it, and the others'
 /// games stop at the gap rather than go on without it.
@@ -653,6 +716,11 @@ pub enum Update {
         name: String,
         error: Option<String>,
     },
+    /// Which sound of the soundboard plays now, by [`SoundFrom::key`]; none
+    /// once it ended or was stopped.
+    SoundPlaying(Option<String>),
+    /// The table this client waits at, or none: it began, or it is over.
+    Waiting(Option<Waiting>),
     /// A game at a table started: the window draws it.
     Game(Box<Started>),
     /// The game at the table ended from outside, and why.
@@ -1708,6 +1776,7 @@ impl Worker {
                                     table.users.clone_from(users);
                                 }
                                 self.start_game();
+                                self.tell_waiting();
                             }
                         }
                     }
@@ -1968,7 +2037,7 @@ impl Worker {
                     self.tell(Update::NotSent {
                         server: to,
                         id: said,
-                        why: "not connected".into(),
+                        why: crate::ui::i18n::t("core.conn.notConnected"),
                     });
                 }
             }
@@ -2235,7 +2304,8 @@ impl Worker {
                 }
             }
             Cmd::Cue { tone, volume } => {
-                self.mixer.play_local(&tone.samples(volume));
+                let samples: Arc<[f32]> = tone.samples(volume).into();
+                self.mixer.play_cue(samples);
                 self.open_playback().await;
             }
             Cmd::Unbox(Some(sound)) => {
@@ -2244,6 +2314,7 @@ impl Worker {
             }
             Cmd::Unbox(None) => self.mixer.stop_local(),
             Cmd::PlaySound { sound, volume } => self.play_sound(sound, volume),
+            Cmd::StopSound => self.stop_sound(),
             Cmd::Invite {
                 server,
                 channel,
@@ -2278,7 +2349,7 @@ impl Worker {
                     }
                 });
                 if !sending {
-                    self.tell(Update::Notice("Not joined: not connected".into()));
+                    self.tell(Update::Notice(crate::ui::i18n::t("core.conn.notConnected")));
                     return;
                 }
                 self.trace(|| format!("table join {table}"));
@@ -2290,6 +2361,7 @@ impl Worker {
                     users: Vec::new(),
                     inlet: None,
                 });
+                self.tell_waiting();
             }
             Cmd::LeaveTable => self.leave_table().await,
             Cmd::GameSound(sound) => {
@@ -2398,7 +2470,7 @@ impl Worker {
             }
         });
         if !sending {
-            self.tell(Update::Notice("No game: not connected".into()));
+            self.tell(Update::Notice(crate::ui::i18n::t("core.conn.notConnected")));
             return;
         }
         self.trace(|| format!("table invite {id}"));
@@ -2410,6 +2482,7 @@ impl Worker {
             users: Vec::new(),
             inlet: None,
         });
+        self.tell_waiting();
     }
 
     async fn leave_table(&mut self) {
@@ -2419,7 +2492,25 @@ impl Worker {
                 let _ = handle.table_leave(&id).await;
             });
             self.trace(|| format!("table left {}", table.id));
+            self.tell(Update::Waiting(None));
         }
+    }
+
+    /// Tells the window whom the table waits for, or that it waits for
+    /// no one.
+    fn tell_waiting(&self) {
+        let waiting = self
+            .table
+            .as_ref()
+            .filter(|t| t.inlet.is_none())
+            .map(|t| Waiting {
+                server: t.server.clone(),
+                table: t.id.clone(),
+                game: t.game.id,
+                here: t.users.len(),
+                seats: t.seats,
+            });
+        self.tell(Update::Waiting(waiting));
     }
 
     /// The table on `server` is over for this client, from outside.
@@ -2428,6 +2519,7 @@ impl Worker {
             && let Some(table) = self.table.take()
         {
             self.trace(|| format!("table gone {}", table.id));
+            self.tell(Update::Waiting(None));
             self.tell(Update::GameOver {
                 server: table.server,
                 table: table.id,
@@ -2524,6 +2616,22 @@ impl Worker {
         }
     }
 
+    /// Which sound plays, and the window told when that changes.
+    fn set_playing(&mut self, key: Option<String>) {
+        if self.playing != key {
+            self.playing = key.clone();
+            self.tell(Update::SoundPlaying(key));
+        }
+    }
+
+    /// Ends the sound of the soundboard that plays, or is being loaded.
+    fn stop_sound(&mut self) {
+        self.board.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.mixer.stop_local();
+        self.set_playing(None);
+        self.capture();
+    }
+
     /// A sound of the soundboard: decoded once, then played from there.
     fn play_sound(&mut self, sound: SoundFrom, volume: f32) {
         if self.call.as_ref().is_none_or(|c| !c.connected) {
@@ -2533,13 +2641,10 @@ impl Worker {
         let key = sound.key();
         // The same pad again stops it.
         if self.board_playing() && self.playing.as_deref() == Some(key.as_str()) {
-            self.board.lock().unwrap_or_else(|e| e.into_inner()).clear();
-            self.mixer.stop_local();
-            self.playing = None;
-            self.capture();
+            self.stop_sound();
             return;
         }
-        self.playing = Some(key.clone());
+        self.set_playing(Some(key.clone()));
         if let Some((_, samples)) = self.decoded.iter().find(|(k, _)| *k == key) {
             let samples = samples.clone();
             self.play(samples, volume);
@@ -2596,7 +2701,7 @@ impl Worker {
         let Some(conn) = self.conns.get(&upload.server) else {
             self.tell(Update::Upload {
                 local,
-                progress: Progress::Failed("not connected".into()),
+                progress: Progress::Failed(crate::ui::i18n::t("core.conn.notConnected")),
             });
             return;
         };
@@ -2698,7 +2803,7 @@ impl Worker {
             s.file = Some((id, hash));
         }
         let Some(handle) = self.handle(&server) else {
-            return self.upload_failed(local, "not connected".into());
+            return self.upload_failed(local, crate::ui::i18n::t("core.conn.notConnected"));
         };
         tokio::spawn(async move {
             let _ = handle.request(request).await;
@@ -3615,6 +3720,10 @@ impl Worker {
                 }
             }
             self.mixer.clear();
+            // A sound that played ends with the call, and is not heard in
+            // the next.
+            self.board.lock().unwrap_or_else(|e| e.into_inner()).clear();
+            self.set_playing(None);
             self.speaking.store(false, Ordering::Relaxed);
             self.stage.remove(OWN_SCREEN);
             // A share still wanted waits for the call that follows.
@@ -3920,19 +4029,27 @@ impl Worker {
             }
             Side::PartDone(local, done) => return self.part_done(local, done),
             Side::Sound(key, decoded, volume) => {
+                let key_of = key.clone();
                 match decoded {
                     Ok(samples) => {
                         self.decoded.retain(|(k, _)| *k != key);
                         self.decoded.push((key, samples.clone()));
                         let over = self.decoded.len().saturating_sub(DECODED);
                         self.decoded.drain(..over);
-                        if self.call.is_some() {
+                        // Another press that came while this one loaded
+                        // has the say, as in the web client.
+                        if self.call.is_some() && self.playing.as_deref() == Some(key_of.as_str()) {
                             self.play(samples, volume);
                         }
                     }
-                    Err(_) => self.tell(Update::Notice(crate::ui::i18n::t(
-                        "voice.soundboard.failed",
-                    ))),
+                    Err(_) => {
+                        if self.playing.as_deref() == Some(key_of.as_str()) {
+                            self.set_playing(None);
+                        }
+                        self.tell(Update::Notice(crate::ui::i18n::t(
+                            "voice.soundboard.failed",
+                        )));
+                    }
                 }
                 return;
             }
@@ -4031,6 +4148,7 @@ impl Worker {
     fn levels(&mut self) {
         let playing = self.board_playing();
         if self.board_was_playing && !playing {
+            self.set_playing(None);
             self.capture();
         }
         self.board_was_playing = playing;

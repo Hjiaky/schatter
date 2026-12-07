@@ -320,6 +320,101 @@ async fn the_window_with_something_in_it() {
         .await;
     tokio::time::sleep(Duration::from_millis(500)).await;
     screenshot("look-5-settings");
+    // Its pages, with the keys: a click gives them to the list of pages,
+    // where the arrows, Home and End move and show.
+    let key = |name: &str| {
+        xdotool(&["key", name]);
+        std::thread::sleep(Duration::from_millis(120));
+    };
+    click(547, 251);
+    app.expect("the page clicked", |l| {
+        l == "TRACE settings tab settings.tab.profile"
+    })
+    .await;
+    key("Down");
+    app.expect("the voice page", |l| {
+        l == "TRACE settings tab settings.tab.voice"
+    })
+    .await;
+    key("End");
+    app.expect("the last page", |l| {
+        l == "TRACE settings tab settings.tab.about"
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    screenshot("look-5a-about");
+    key("Home");
+    app.expect("the first page", |l| {
+        l == "TRACE settings tab settings.tab.profile"
+    })
+    .await;
+    for _ in 0..3 {
+        key("Down");
+    }
+    app.expect("the messages page", |l| {
+        l == "TRACE settings tab settings.tab.messages"
+    })
+    .await;
+    // Notifications are off, so what they say cannot be switched and is
+    // passed over: the fifth stop is "when someone starts sharing".
+    for _ in 0..5 {
+        key("Tab");
+    }
+    key("space");
+    app.expect("the blink for a share", |l| {
+        l == "TRACE setting set-blink-stream"
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    screenshot("look-5b-messages");
+    for _ in 0..5 {
+        key("shift+Tab");
+    }
+    key("Down");
+    app.expect("the look page", |l| {
+        l == "TRACE settings tab settings.tab.look"
+    })
+    .await;
+    // The language, the system's theme and the twelve themes, an accent
+    // of one's own and the term explained in it, and then the quick
+    // picks: red is the first.
+    for _ in 0..17 {
+        key("Tab");
+    }
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    screenshot("look-5c-picks");
+    key("Return");
+    app.expect("an accent picked", |l| l == "TRACE accent 27 0.2")
+        .await;
+    // Past the other seven picks, the colour's slider: three degrees on.
+    for _ in 0..8 {
+        key("Tab");
+    }
+    for _ in 0..3 {
+        key("Right");
+    }
+    app.expect("the hue moved", |l| l == "TRACE accent 30 0.2")
+        .await;
+    // The strength's slider, the faces, and less motion.
+    for _ in 0..3 {
+        key("Tab");
+    }
+    key("space");
+    app.expect("less motion", |l| l == "TRACE less motion true")
+        .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    screenshot("look-5d-look");
+    let kept: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(app_dir.join("settings.json")).unwrap())
+            .unwrap();
+    assert_eq!(kept["attention"]["stream"], true, "{kept}");
+    assert_eq!(kept["attention"]["join"], true, "{kept}");
+    assert_eq!(kept["less_motion"], true, "{kept}");
+    assert_eq!(kept["accent"]["hue"], 30.0, "{kept}");
+    assert!(
+        (kept["accent"]["chroma"].as_f64().unwrap() - 0.2).abs() < 1e-6,
+        "{kept}"
+    );
     xdotool(&["key", "Escape"]);
 
     // A member's card, once the settings are gone.
@@ -386,6 +481,32 @@ async fn the_window_with_something_in_it() {
     tokio::time::sleep(Duration::from_millis(500)).await;
     screenshot("look-9-menu");
     xdotool(&["key", "Escape"]);
+    // Again, and with the keys from there: the eighth entry is the
+    // server's settings, Return opens them, and Return in the name's
+    // field saves the name and closes them.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    click(300, 104);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    for _ in 0..7 {
+        xdotool(&["key", "Down"]);
+        std::thread::sleep(Duration::from_millis(120));
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    screenshot("look-9b-menu-keys");
+    xdotool(&["key", "Return"]);
+    app.expect("the server's settings", |l| {
+        l == "TRACE dialog server-settings"
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    xdotool(&["key", "ctrl+a"]);
+    xdotool(&["type", "--delay", "10", "Beacon"]);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    screenshot("look-9c-server-settings");
+    xdotool(&["key", "Return"]);
+    app.expect("the server renamed", |l| l == "TRACE server name Beacon")
+        .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
 
     // Files: Mo is made a moderator of Harbour, Ines puts a file there,
     // and Mo makes a folder in the file browser and moves the file into it.
@@ -520,11 +641,11 @@ async fn the_window_with_something_in_it() {
     click(291, 849);
     tokio::time::sleep(Duration::from_millis(800)).await;
     screenshot("look-17-board");
-    click(339, 371);
+    click(339, 391);
     // Under load the board takes a while to turn to changing its sounds:
     // a pad pressed before that plays.
     tokio::time::sleep(Duration::from_millis(1200)).await;
-    click(220, 642);
+    click(220, 647);
     tokio::time::sleep(Duration::from_millis(500)).await;
     screenshot("look-17b-pad");
     xdotool(&["key", "End"]);

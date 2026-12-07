@@ -46,6 +46,7 @@ export default {
   'native.game.noteMine': 'Deine Einladung.',
   'native.game.noteHere': 'Du sitzt an diesem Tisch.',
   'native.game.noGame': 'In diesem Kanal gibt es kein Spiel zum Mitspielen.',
+  'native.conn.offline': '{name} ist nicht erreichbar. Es wird wieder versucht.',
   'native.audit.serverWord': 'nicht signiert: nur der Server sagt das',
   'native.moved.taken': 'Aus der Desktop-App übernommen: {what}. Die Desktop-App behält ihre eigenen und läuft weiter wie bisher.',
   'native.moved.identity': 'deine Identität',

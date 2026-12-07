@@ -47,6 +47,7 @@ export default {
   'native.game.noteMine': 'Your invitation.',
   'native.game.noteHere': 'You are at this table.',
   'native.game.noGame': 'No game to join in this channel.',
+  'native.conn.offline': '{name} cannot be reached. Trying again.',
   'native.audit.serverWord': 'not signed: only the server says so',
   'native.moved.taken': 'Taken over from the desktop app: {what}. The desktop app keeps its own and goes on working.',
   'native.moved.identity': 'your identity',

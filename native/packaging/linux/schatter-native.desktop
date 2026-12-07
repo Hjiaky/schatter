@@ -4,6 +4,6 @@ Name=Schatter
 Comment=Self-hosted voice and text chat
 Exec=schatter-native
 Icon=schatter-native
-Categories=Network;Chat;InstantMessaging;AudioVideo;
+Categories=Network;Chat;InstantMessaging;
 Terminal=false
 StartupWMClass=schatter-native

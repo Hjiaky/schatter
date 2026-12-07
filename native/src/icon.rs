@@ -3,7 +3,7 @@
 //! `desktop/icons.mjs`).
 //!
 //! Where a desktop finds it: on Windows in the program's own resources
-//! (`build.rs`, `packaging/windows/schatter.rc`), where the window's
+//! (`build.rs`, with `packaging/windows/schatter.ico`), where the window's
 //! icon is taken from. On Linux by the window's app id, which names a
 //! desktop entry (Wayland, and the docks of X11), and in the window's
 //! `_NET_WM_ICON` (other window managers of X11). An AppImage brings its
@@ -51,6 +51,14 @@ pub fn install() {
     else {
         return;
     };
+    // A package (deb, rpm, the tarball unpacked into a prefix) brought its
+    // own entry to where desktops look: nothing to write then, and nothing
+    // left behind once the package is taken away.
+    if std::env::var_os("APPIMAGE").is_none_or(|p| p.is_empty())
+        && packaged(&exec, &data, std::env::var_os("XDG_DATA_DIRS"))
+    {
+        return;
+    }
     let icon = data.join("icons").join(format!("{APP_ID}.png"));
     let file = data.join("applications").join(format!("{APP_ID}.desktop"));
     let want = entry(&exec.to_string_lossy(), &icon.to_string_lossy());
@@ -70,6 +78,35 @@ pub fn install() {
     }
 }
 
+/// Whether the program at `exec` lies in a prefix (`<prefix>/bin`) whose
+/// `share` desktops read (`dirs`, which is `$XDG_DATA_DIRS`, or `data`,
+/// the user's own) and which has the entry.
+#[cfg(target_os = "linux")]
+fn packaged(
+    exec: &std::path::Path,
+    data: &std::path::Path,
+    dirs: Option<std::ffi::OsString>,
+) -> bool {
+    let Some(share) = exec
+        .parent()
+        .and_then(|bin| bin.parent())
+        .map(|prefix| prefix.join("share"))
+    else {
+        return false;
+    };
+    let dirs = dirs
+        .filter(|d| !d.is_empty())
+        .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+    let read = std::env::split_paths(&dirs)
+        .take(64)
+        .chain([data.to_owned()])
+        .any(|dir| dir.components().eq(share.components()));
+    read && share
+        .join("applications")
+        .join(format!("{APP_ID}.desktop"))
+        .is_file()
+}
+
 /// The desktop entry: `packaging/linux/schatter-native.desktop`, with the
 /// program and the icon where they are.
 #[cfg(target_os = "linux")]
@@ -87,7 +124,7 @@ fn entry(exec: &str, icon: &str) -> String {
     let quoted = quoted.replace(['\n', '\r'], " ");
     let icon = icon.replace(['\n', '\r'], " ");
     format!(
-        "[Desktop Entry]\nType=Application\nName=Schatter\nComment=Self-hosted voice and text chat\nExec={quoted}\nIcon={icon}\nCategories=Network;Chat;InstantMessaging;AudioVideo;\nTerminal=false\nStartupWMClass={APP_ID}\n"
+        "[Desktop Entry]\nType=Application\nName=Schatter\nComment=Self-hosted voice and text chat\nExec={quoted}\nIcon={icon}\nCategories=Network;Chat;InstantMessaging;\nTerminal=false\nStartupWMClass={APP_ID}\n"
     )
 }
 
@@ -219,6 +256,30 @@ mod tests {
         );
         assert!(e.contains("StartupWMClass=schatter-native\n"));
         assert_eq!(e.lines().count(), 9);
+    }
+
+    #[test]
+    fn a_package_s_own_entry_is_found_only_where_desktops_read() {
+        let root = std::env::temp_dir().join(format!("schatter-icon-{}", std::process::id()));
+        let (usr, home) = (root.join("usr"), root.join("home/.local/share"));
+        let exec = usr.join("bin").join(APP_ID);
+        let dirs = |d: &std::path::Path| Some(d.as_os_str().to_owned());
+        std::fs::create_dir_all(usr.join("share/applications")).expect("a directory");
+        // No entry there yet.
+        assert!(!packaged(&exec, &home, dirs(&usr.join("share"))));
+        std::fs::write(
+            usr.join("share/applications/schatter-native.desktop"),
+            "[Desktop Entry]\n",
+        )
+        .expect("an entry");
+        assert!(packaged(&exec, &home, dirs(&usr.join("share"))));
+        // Unpacked into the user's own prefix.
+        assert!(packaged(&exec, &usr.join("share"), None));
+        // Unpacked somewhere no desktop reads: the program writes its own.
+        assert!(!packaged(&exec, &home, None));
+        assert!(!packaged(&exec, &home, dirs(&root.join("opt/share"))));
+        assert!(!packaged(std::path::Path::new("/"), &home, None));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

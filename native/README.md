@@ -2,9 +2,10 @@
 
 Schatter as a desktop program written in Rust: text, voice and screen
 sharing, without a browser inside. It looks and works like the web client
-(the same themes, layout, words in English and German, and features) and
-talks to the same servers. Version **0.1.0**. What it does and does not do yet is in
-[RELEASE.md](RELEASE.md); where it looks other than the web client, and why, in
+(the same themes, layout, words in English and German, and most of its
+features) and talks to the same servers. Version **0.1.0**. What it does and does not do yet is in
+[RELEASE.md](RELEASE.md), and thing by thing against the Electron client in
+[INVENTORY.md](INVENTORY.md); where it looks other than the web client, and why, in
 [LOOK.md](LOOK.md) (`./compare.sh` photographs both side by side).
 
 ![The native client watching a screen shared from a browser](screenshot.png)
@@ -47,7 +48,7 @@ elsewhere):
 |---|---|
 | `identity.json` | the key; the file the web client exports and imports, so the same person can be used from both (Settings → Profile exports and imports it too) |
 | `server.json` | the servers in the rail, in their order, each with the key it had on the first visit |
-| `settings.json` | the settings: theme, accent, language, sounds, notifications, devices, keys, screen sharing, volumes, whether the members list and its guests are open |
+| `settings.json` | the settings: theme, accent (`hue` 0 to 360, `chroma` 0 to 0.3), language, sounds, notifications (also for reactions: `notify_reactions`), what makes the window's title blink in the background (`attention`: `join`, `dm`, `poke`, `stream`, `leave`), less motion (`less_motion`), devices, keys, screen sharing, volumes, whether the members list and its guests are open |
 | `voice.json` | the voice gate: when the microphone is sent (`voice`, only while a voice is heard, the default; or `always`), its sensitivity (0 to 10, default 6), whether noise is taken out (`clean`), whether a quiet voice is raised (`level`), how long it stays open after the voice (`hold`, in ms: 100 to 1500 in steps of 50, default 300) |
 | `sounds.json`, `sounds/` | one's own sounds of the soundboard |
 | `avatar` | one's picture, as it is sent to servers |
@@ -128,22 +129,104 @@ the card against a stand-in for libva (`crates/video/tests/libva_stand_in.c`),
 for which it needs a C compiler and `libva-dev`; that part needs no card,
 and says when it could not be built.
 
-Packages: `native.yml` makes an AppImage
-(`packaging/appimage.sh`) and a Windows installer for the current user
-(`packaging/windows/schatter.nsi`, NSIS). The AppImage holds the program
-only; the libraries above are the desktop's.
+## Packages
+
+The desktop app (Electron) is released as an AppImage for Linux and an
+installer for Windows, both for x86_64, unsigned, with no package for
+macOS, no link of its own (`schatter:`) and no start with the desktop.
+This program is released as the same two, under the names a server lists
+them by, and as three more for Linux. `native.yml` makes them all:
+
+| | | made by |
+|---|---|---|
+| `schatter-native-<v>-x86_64.AppImage` | one file to start; what a server hands out and a running program replaces itself with | `packaging/linux.sh` |
+| `schatter-native-<v>-linux-x86_64.tar.gz` | `bin/` and `share/` under `schatter-native-<v>/`: start `bin/schatter-native` where it lies, or unpack it into a prefix (`tar -C ~/.local --strip-components=1 -xzf …`) | the same |
+| `schatter-native-<v>-amd64.deb` | Debian 13, Ubuntu 24.04 and later | the same |
+| `schatter-native-<v>-x86_64.rpm` | Fedora, openSUSE | the same |
+| `schatter-native-<v>-windows-x86_64-setup.exe` | the installer: for the current user, no administrator; an entry in the Start menu and on the desktop, an uninstaller, listed under the installed programs | `packaging/windows/installer.sh` (NSIS, `schatter.nsi`) |
+| `schatter-native-<v>-windows-x86_64.exe` | the program alone, to put anywhere and start | `cargo build --release` |
+| `SHA256SUMS`, `schatter-native-<v>.json` | what the files are checked against | `packaging/manifest.sh` |
+
+```bash
+cargo build --release --locked
+packaging/linux.sh 0.1.0 out [appimagetool]   # the four for Linux; needs dpkg-dev, rpm, imagemagick
+packaging/manifest.sh 0.1.0 out
+packaging/try-linux.sh out [dir for screenshots]
+```
+
+Every Linux package holds the same tree: the program, its desktop entry
+(`packaging/linux/schatter-native.desktop`), the icon in eight sizes from
+16 to 512 (`desktop/icons/app.png`, made smaller), what a software centre
+shows (`packaging/linux/schatter-native.metainfo.xml`, as
+`de.schatter.native`) and the licence. Only the program goes in, some 25 MB
+packed; the libraries are the system's. The deb and the rpm name them:
+glibc 2.39 (the build machine's, Ubuntu 24.04: an older system starts
+none of the four), libstdc++, ALSA, PipeWire's library, and what the
+program opens by name once it runs: Vulkan, fontconfig, xkbcommon, and
+X11 (libX11, libxcb, libXcursor, libXi) and Wayland, one of which it
+uses. The deb recommends what sharing a screen's sound and sharing under
+Wayland need. A program started from the AppImage, or from the tarball
+where no desktop looks, writes its own entry and icon under
+`~/.local/share` at its first start; one a package or a prefix brought an
+entry for writes none.
+
+`try-linux.sh` unpacks each of the four into a root of its own, validates
+the entry (`desktop-file-validate`) and the metainfo (`appstreamcli`),
+measures the icons, checks that the deb's libraries are packages this
+system knows, starts each program on a virtual display with a home of its
+own, waits for its window, and looks whether it wrote an entry where it
+should and none where it should not.
+
+On Windows the program carries its icon and a version in its resources
+(`build.rs`: what its properties and the task manager show), and so does
+the installer. `setup.exe /S` installs without a window; with `/RUN` it
+then starts the program. If the program runs, the installer waits for it
+to end, 30 seconds at most without a window (then it ends with 2 and
+has changed nothing), and asks with one. What the program keeps stays in
+`%APPDATA%\Schatter\native`, also for the program alone, and on uninstall.
+
+**For a program that updates itself.** A server lists the AppImage and the
+installer under `native` in `/api/info`, each as `{url, sha256, size}`
+with the hash it took itself (`docs/ARCHITECTURE.md` → "Desktop app
+download"): that is what an update is checked against, as in
+`desktop/update.js`, and the names above are the ones the server and that
+check go by. A release carries the same beside the files:
+`SHA256SUMS` for all of them, and `schatter-native-<v>.json`,
+
+```json
+{"version": "0.1.0",
+ "linux":   {"file": "schatter-native-0.1.0-x86_64.AppImage", "sha256": "…", "size": 24795640},
+ "windows": {"file": "schatter-native-0.1.0-windows-x86_64-setup.exe", "sha256": "…", "size": …},
+ "files":   [{"file": "…", "sha256": "…", "size": …}, …]}
+```
+
+which is the server's `native` with the file's name where the server has
+an address, and `files` for every file of the release. On Linux the new
+AppImage takes the place of the running one; on Windows `setup.exe /S
+--updated` (which does what `/RUN` does) is started and the program ends
+itself.
+
+**Signing.** Nothing is signed with a key of the project's, as the
+desktop app is not. On a tag GitHub attests where the files were built
+(`gh attestation verify`). The Windows program and installer are signed
+(`packaging/windows/sign.ps1`) where the repository has the secrets
+`NATIVE_WINDOWS_CERTIFICATE` (a `.pfx`, base64) and
+`NATIVE_WINDOWS_CERTIFICATE_PASSWORD`, and left as they are where it has
+not; the uninstaller inside the installer stays unsigned either way.
 
 | Key | |
 |---|---|
 | Enter | send what is written |
 | Shift+Enter | a new line |
 | Up (in an empty line) | edit one's last message |
-| Escape | close what is open; stop replying or editing |
+| Escape | close what is open (an explanation, a menu, a dialog, the soundboard); stop replying or editing |
+| Tab, Shift+Tab | the next and the previous thing that can be pressed or written in: channels, servers, members, reactions and the rest are among them |
+| Return or Space | press what has the keys; Return in a dialog's field does what its main button does |
+| ↑ ↓ Home End | move in a menu, in a select's list, between the pages of the settings (← → there too); on a slider, ← → move it |
 | ← → (in the picture viewer) | the message's picture before or after |
 | + − 0 (in the picture viewer) | zoom in, out, or fit the window |
 | Ctrl+J | join the voice channel, or leave it |
 | Ctrl+Shift+J | go to the next voice channel |
-| Tab | next field of the form |
 | Ctrl+M / Ctrl+D | mute / deafen |
 | Ctrl+G | send the microphone always, or only when I speak |
 | Ctrl+E | write an ephemeral message (to whoever is here now, kept by nobody), or stop |
@@ -161,8 +244,10 @@ only; the libraries above are the desktop's.
 | Ctrl+Q | quit |
 
 Push to talk takes a key of one's choice, and mute and deafen can have keys
-that work while another program is in front (Settings → Voice). Everything
-is also a button.
+that work while another program is in front (Settings → Voice): a letter,
+a digit or the space bar with Ctrl, Alt or Super, or F1 to F24; they act
+only while in a call, as the desktop app's do. Everything is also a
+button.
 
 **Games** are behind the Games button in the channel's header, here as in
 the web client: a row for each game (pool for two, and Schrottdrift, a

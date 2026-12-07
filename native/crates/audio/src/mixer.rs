@@ -75,6 +75,9 @@ const MAX_CLIP: usize = RATE as usize * 2;
 /// would belong to something long past (the sound card was still being
 /// opened, or nothing drains the mixer).
 const CLIP_LATE: Duration = Duration::from_millis(150);
+/// How long a tone may wait for the sound card to open before it is let
+/// go: a tone that comes late says something that is not so any more.
+const CUE_LATE: Duration = Duration::from_secs(2);
 
 /// A clip being played: mono samples, how far it is, how loud.
 struct Clip {
@@ -82,6 +85,8 @@ struct Clip {
     at: usize,
     gain: f32,
     given: Instant,
+    /// Heard also while deafened: a tone that says one is.
+    always: bool,
 }
 
 /// One source. Decoder and queue have a lock each, so that decoding never
@@ -227,12 +232,13 @@ impl Mixer {
             }
         }
         lock(&self.inner.clips).retain_mut(|clip| {
-            if clip.at == 0 && clip.given.elapsed() > CLIP_LATE {
+            let late = if clip.always { CUE_LATE } else { CLIP_LATE };
+            if clip.at == 0 && clip.given.elapsed() > late {
                 return false;
             }
             let left = clip.pcm.get(clip.at..).unwrap_or_default();
             let take = left.len().min(frames);
-            if !silent {
+            if !silent || clip.always {
                 for (frame, sample) in out.chunks_exact_mut(2).zip(&left[..take]) {
                     let sample = sample * clip.gain;
                     frame[0] += sample;
@@ -242,10 +248,9 @@ impl Mixer {
             clip.at += take;
             clip.at < clip.pcm.len()
         });
-        if !silent {
-            for sample in out.iter_mut() {
-                *sample = soften(*sample);
-            }
+        // (Silence stays silence under it.)
+        for sample in out.iter_mut() {
+            *sample = soften(*sample);
         }
         if self.inner.reference_on.load(Ordering::Relaxed) {
             let mut reference = lock(&self.inner.reference);
@@ -340,6 +345,17 @@ impl Mixer {
     /// played. At most 16 play at once; one that has not begun 150 ms
     /// after it was given is dropped.
     pub fn play(&self, pcm: Arc<[f32]>, gain: f32) {
+        self.push_clip(pcm, gain, false);
+    }
+
+    /// A tone of this side's own (`Tone` in the program), heard like a
+    /// clip but also while deafened: the tone that says one is deafened
+    /// would otherwise never be heard. Tones overlap as in the web client.
+    pub fn play_cue(&self, pcm: Arc<[f32]>) {
+        self.push_clip(pcm, 1.0, true);
+    }
+
+    fn push_clip(&self, pcm: Arc<[f32]>, gain: f32, always: bool) {
         let gain = if gain.is_finite() {
             gain.clamp(0.0, 1.0)
         } else {
@@ -357,6 +373,7 @@ impl Mixer {
             at: 0,
             gain,
             given: Instant::now(),
+            always,
         };
         let mut clips = lock(&self.inner.clips);
         if clips.len() >= MAX_CLIPS {
@@ -956,6 +973,31 @@ mod tests {
             let out = listen(&mixer);
             assert!(out.iter().all(|s| s.is_finite() && s.abs() <= 1.0));
         }
+    }
+
+    #[test]
+    fn a_tone_is_heard_deafened_and_overlaps_the_one_before() {
+        let mixer = Mixer::new();
+        let tone: Arc<[f32]> = (0..FRAME * 2)
+            .map(|i| if i % 2 == 0 { 0.4 } else { -0.4 })
+            .collect();
+        // Deafened, a game's clip is not heard; a tone that says so is.
+        mixer.set_silent(true);
+        mixer.play(tone.clone(), 1.0);
+        assert!(listen(&mixer).iter().all(|s| *s == 0.0));
+        mixer.play_cue(tone.clone());
+        assert!(listen(&mixer).iter().any(|s| s.abs() > 0.3));
+        // Two tones close together are both heard, one over the other.
+        mixer.set_silent(false);
+        mixer.play_cue(tone.clone());
+        mixer.play_cue(tone.clone());
+        let both = listen(&mixer);
+        assert!(both.iter().any(|s| s.abs() > 0.7), "overlapping");
+        assert!(both.iter().all(|s| s.abs() <= 1.0));
+        // One that is not made of numbers is not played at all.
+        let before = mixer.clips();
+        mixer.play_cue(vec![f32::NAN; 10].into());
+        assert_eq!(mixer.clips(), before);
     }
 
     #[test]

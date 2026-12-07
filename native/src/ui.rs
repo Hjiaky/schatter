@@ -46,6 +46,7 @@ use schatter_core::wire::{
 };
 use tokio::sync::mpsc;
 
+use crate::attention::Trigger;
 use crate::fetch::{self, Progress, Wanted};
 use crate::net::{Cmd, ConnStatus, Key, Update, VoiceStatus};
 use crate::stage::Stage;
@@ -366,6 +367,10 @@ impl Server {
         let Some(state) = &self.state else {
             return false;
         };
+        // A server from before moderators: whoever manages it invites.
+        if !self.has("mod") {
+            return self.can_manage();
+        }
         state.me.role >= Role::Mod || (state.server.member_invites && !self.timed_out())
     }
 
@@ -802,6 +807,8 @@ pub struct Client {
     voice: VoiceStatus,
     muted: bool,
     deafened: bool,
+    /// Whether one was muted before one deafened: so again after.
+    muted_before_deafen: bool,
     gate: schatter_gate::Settings,
     talk_held: bool,
     want_share: bool,
@@ -830,6 +837,9 @@ pub struct Client {
 
     dialog: Option<Dialog>,
     menu: Option<Menu>,
+    /// Whether the menu that is open was seen by `poll`: one that opens
+    /// while the keys drive is given them.
+    menu_seen: bool,
     /// A member's card shows the details of their connection.
     card_details: bool,
     /// The line of the poke being written in the card of this member.
@@ -850,6 +860,10 @@ pub struct Client {
     told_tray: bool,
     /// The mentions the window's title counts.
     title_count: u32,
+    /// The table this client sits at while its game waits for players.
+    waiting: Option<crate::net::Waiting>,
+    /// Which sound of the soundboard plays now (`SoundFrom::key`).
+    board_playing: Option<String>,
     /// Whether the soundboard is open, and in edit mode.
     board_open: bool,
     board_edit: bool,
@@ -962,6 +976,7 @@ impl Client {
         };
         let mut th = Theme::new(&look, true);
         th.faces = prefs.faces;
+        th.still = prefs.less_motion;
 
         // The tray, and what it and keys outside the window ask for: said
         // on a thread of its own, taken in on the window's.
@@ -1044,6 +1059,7 @@ impl Client {
             voice: VoiceStatus::default(),
             muted: false,
             deafened: false,
+            muted_before_deafen: false,
             gate: start.gate,
             talk_held: false,
             want_share: false,
@@ -1057,13 +1073,17 @@ impl Client {
             stage_full: false,
             dialog: None,
             menu: None,
+            menu_seen: false,
             card_details: false,
             card_poke: None,
             poke_rang: None,
             term_hover: None,
             notice: None,
+            active_told: None,
             focused: false,
             window_active: true,
+            waiting: None,
+            board_playing: None,
             board_open: false,
             title_count: 0,
             screen_sound: Default::default(),
@@ -1081,7 +1101,6 @@ impl Client {
             game_pick: crate::play::GAMES[0].id,
             game_seats: HashMap::new(),
             game_held: Vec::new(),
-            active_told: None,
             cases: cases::CasesUi::default(),
             screen_muted: Default::default(),
             notes: std::collections::VecDeque::new(),
@@ -1222,8 +1241,11 @@ impl Client {
                     }
                 }
             }
-            Ask::Mute => self.toggle_mute(),
-            Ask::Deafen => self.toggle_deafen(),
+            // From the tray or a key pressed in another program: only in
+            // a call, as the desktop app's (`app.svelte.ts`).
+            Ask::Mute if self.voice.channel.is_some() => self.toggle_mute(),
+            Ask::Deafen if self.voice.channel.is_some() => self.toggle_deafen(),
+            Ask::Mute | Ask::Deafen => {}
             Ask::Leave => self.send(Cmd::LeaveVoice),
             Ask::Quit => tx.quit(),
         }
@@ -1329,6 +1351,7 @@ impl Client {
     fn restyle(&mut self) {
         let mut th = Theme::with(&self.look, self.system_dark.get(), self.system_clear.get());
         th.faces = self.prefs.faces;
+        th.still = self.prefs.less_motion;
         if let Some(blurred) = self.window_through.get() {
             th = th.seen_through(blurred);
         }
@@ -1349,7 +1372,7 @@ impl Client {
         pick(self).unwrap_or_else(|| Box::leak(Box::new(TextEdit::new(""))))
     }
 
-    fn say_notice(&mut self, text: impl Into<String>) {
+    pub(crate) fn say_notice(&mut self, text: impl Into<String>) {
         let text = text.into();
         self.trace(|| format!("notice {text}"));
         self.notice = Some((cut(&text, 300), Instant::now()));
@@ -1377,6 +1400,7 @@ impl Client {
                 }
                 let me = ready.me.id.clone();
                 self.cases_ready(&server, ready.cases.as_ref());
+                let mut first_seen = Vec::new();
                 if let Some(s) = self.server_mut(&server) {
                     s.prefs = ready.prefs.clone();
                     s.blocked = ready.blocked.clone();
@@ -1401,6 +1425,15 @@ impl Client {
                         }
                         _ => s.state = Some(State::new(*ready)),
                     }
+                    // A channel seen for the first time starts as read,
+                    // and the server is told where: the web client's rule.
+                    // Where the server keeps no positions it would start
+                    // so at every start, and nothing is done.
+                    if s.has("read")
+                        && let Some(state) = &mut s.state
+                    {
+                        first_seen = first_sight(&mut state.channels);
+                    }
                     // Messages that were waiting for the connection.
                     for p in &mut s.pending {
                         if p.failed.is_none() {
@@ -1410,6 +1443,12 @@ impl Client {
                 }
                 self.inbox.set_user(&me);
                 self.me = me;
+                for (channel, seq) in first_seen {
+                    self.send(Cmd::Request {
+                        server: server.clone(),
+                        request: Request::Read { channel, seq },
+                    });
+                }
                 if let Some(s) = self.server(&server)
                     && let Some(state) = &s.state
                 {
@@ -1508,6 +1547,23 @@ impl Client {
                 }
             }
             Update::Notice(text) => self.say_notice(text),
+            Update::Waiting(waiting) => {
+                if self.waiting == waiting {
+                    return false;
+                }
+                self.trace(|| match &waiting {
+                    Some(w) => format!("waiting {} {} of {}", w.game, w.here, w.seats),
+                    None => "waiting none".to_owned(),
+                });
+                self.waiting = waiting;
+                self.rebuild();
+            }
+            Update::SoundPlaying(key) => {
+                self.board_playing = key;
+                if !self.board_open {
+                    return false;
+                }
+            }
             Update::Poking { server, id, to } => {
                 if let Some(s) = self.server_mut(&server) {
                     if s.pokes_sent.len() >= MAX_POKES_SENT {
@@ -1891,7 +1947,9 @@ impl Client {
                                 &[("server", &cut(&state.server.name, 48))],
                             ),
                         };
-                        let body = markup::plain(&m.content, &|id| state.name_of(id));
+                        let files: Vec<String> = m.files.iter().map(|f| f.n.clone()).collect();
+                        let body =
+                            note_body(markup::plain(&m.content, &|id| state.name_of(id)), &files);
                         notify = Some((
                             tp(
                                 "core.notify.title",
@@ -2018,6 +2076,9 @@ impl Client {
                     _ => false,
                 };
                 let Some(state) = &s.state else { return };
+                if e.author != me && dm {
+                    dm_came = Some(s.level(&e.channel) == "none");
+                }
                 if e.author != me && wanted {
                     let author = shown_name(state, &e.author);
                     let place = match state.channel(&e.channel) {
@@ -2149,7 +2210,7 @@ impl Client {
                 if let Some(Dialog::Invite(d)) = &mut self.dialog
                     && d.server == key
                 {
-                    d.code = Some(cut(code, 200));
+                    d.got(cut(code, 200));
                 }
             }
             Frame::Edited { id, content, .. } if trace => {
@@ -2207,6 +2268,12 @@ impl Client {
                 reference,
             } => {
                 self.trace(|| format!("error {code} {message}"));
+                // A link that was asked for and refused can be asked for again.
+                if let Some(Dialog::Invite(d)) = &mut self.dialog
+                    && d.server == key
+                {
+                    d.creating = false;
+                }
                 // A poke the server refused: said as such.
                 if let Some(r) = reference.as_deref()
                     && let Some(s) = self.server_mut(&key)
@@ -2289,6 +2356,7 @@ impl Client {
             {
                 self.poke_rang = Some(now);
                 self.cue(Cue::Poke);
+                self.attend(Trigger::Poke, false);
                 if self.prefs.notifications && !self.window_active {
                     let server = self.server(&key).map(|s| s.name()).unwrap_or_default();
                     let tag = self.next_note;
@@ -2310,7 +2378,7 @@ impl Client {
             }
         }
         if let Some(muted) = dm_came {
-            self.attend(crate::attention::Trigger::Dm, muted);
+            self.attend(Trigger::Dm, muted);
         }
         if let Some((title, body, channel)) = notify
             && self.prefs.notifications
@@ -2379,6 +2447,14 @@ impl Client {
         if self.voice.server.as_deref() != Some(key) {
             return;
         }
+        // Silenced while a sound plays: nobody hears it, so it ends.
+        if let Frame::VoiceState { state: v } = frame
+            && v.user == self.me
+            && (v.gagged || v.listen_only)
+            && self.board_playing.is_some()
+        {
+            self.send(Cmd::StopSound);
+        }
         if let Frame::VoiceState { state: v } = frame
             && v.user != self.me
         {
@@ -2388,12 +2464,15 @@ impl Client {
                 // Came, or changed what they do: a share that starts.
                 if v.screen && self.heard.insert(screen.clone()) {
                     self.cue(Cue::Stream);
+                    self.attend(Trigger::Stream, false);
                 }
                 if self.heard.insert(v.user.clone()) {
                     self.cue(Cue::Join);
+                    self.attend(Trigger::Join, false);
                 }
             } else if self.heard.remove(&v.user) {
                 self.cue(Cue::Leave);
+                self.attend(Trigger::Leave, false);
             }
             if !v.screen {
                 self.heard.remove(&screen);
@@ -2404,7 +2483,7 @@ impl Client {
 
     /// The window asks to be looked at, if this event is one chosen for
     /// it and the window is not in front; until it is in front again.
-    fn attend(&self, trigger: crate::attention::Trigger, muted: bool) {
+    fn attend(&self, trigger: Trigger, muted: bool) {
         if crate::attention::should_blink(trigger, &self.prefs.attention, self.window_active, muted)
         {
             self.asking.set(true);
@@ -2413,23 +2492,20 @@ impl Client {
         }
     }
 
+    /// A tone, where tones are on. Asking to be looked at is done where
+    /// someone else comes, goes or shares (`attend`), as the web client's
+    /// `onPeer`: not for one's own call.
     fn cue(&self, cue: Cue) {
-        use crate::attention::Trigger;
-        self.attend(
-            match cue {
-                Cue::Join => Trigger::Join,
-                Cue::Leave => Trigger::Leave,
-                Cue::Stream => Trigger::Stream,
-                Cue::Poke => Trigger::Poke,
-            },
-            false,
-        );
         if self.prefs.sounds {
             let tone = match cue {
                 Cue::Join => crate::net::Tone::Join,
                 Cue::Leave => crate::net::Tone::Leave,
                 Cue::Stream => crate::net::Tone::Stream,
                 Cue::Poke => crate::net::Tone::Poke,
+                Cue::Mute => crate::net::Tone::Mute,
+                Cue::Unmute => crate::net::Tone::Unmute,
+                Cue::Deafen => crate::net::Tone::Deafen,
+                Cue::Undeafen => crate::net::Tone::Undeafen,
             };
             self.send(Cmd::Cue {
                 tone,
@@ -2867,18 +2943,29 @@ impl Client {
     }
 
     fn toggle_mute(&mut self) {
-        // Unmuting while deafened also undeafens, as in the web client.
-        if self.deafened && self.muted {
-            self.deafened = false;
-            self.send(Cmd::SetDeafened(false));
-        }
-        self.muted = !self.muted;
-        self.send(Cmd::SetMuted(self.muted));
+        let now = mute_pressed((self.muted, self.deafened, self.muted_before_deafen));
+        self.set_ears(now);
     }
 
     fn toggle_deafen(&mut self) {
-        self.deafened = !self.deafened;
-        self.send(Cmd::SetDeafened(self.deafened));
+        let now = deafen_pressed((self.muted, self.deafened, self.muted_before_deafen));
+        self.set_ears(now);
+    }
+
+    /// Takes how one is in voice now, tells the call what changed, and
+    /// plays the tone for it while in a call.
+    fn set_ears(&mut self, ((muted, deafened, before), cue): (Ears, Cue)) {
+        self.muted_before_deafen = before;
+        if deafened != self.deafened {
+            self.deafened = deafened;
+            self.send(Cmd::SetDeafened(deafened));
+        }
+        if muted != self.muted {
+            self.muted = muted;
+            self.send(Cmd::SetMuted(muted));
+        }
+        // Heard also outside a call, as the web client's.
+        self.cue(cue);
     }
 
     /// The push-to-talk key went down or up.
@@ -2963,12 +3050,42 @@ fn tray_words() -> crate::desktop::Words {
 }
 
 /// The tones of voice (`voice.svelte.ts`).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Cue {
     Join,
     Leave,
     Stream,
     Poke,
+    Mute,
+    Unmute,
+    Deafen,
+    Undeafen,
+}
+
+/// How one is in voice: muted, deafened, and whether one was muted before
+/// one deafened.
+type Ears = (bool, bool, bool);
+
+/// The mute button or key, by the web client's rules: unmuting while
+/// deafened undeafens, with that tone alone.
+fn mute_pressed((muted, deafened, before): Ears) -> (Ears, Cue) {
+    if deafened {
+        ((false, false, before), Cue::Undeafen)
+    } else if muted {
+        ((false, false, before), Cue::Unmute)
+    } else {
+        ((true, false, before), Cue::Mute)
+    }
+}
+
+/// The deafen button or key: who deafens is muted too, and who hears again
+/// is muted only if they were before.
+fn deafen_pressed((muted, deafened, before): Ears) -> (Ears, Cue) {
+    if deafened {
+        ((before, false, before), Cue::Undeafen)
+    } else {
+        ((true, true, muted), Cue::Deafen)
+    }
 }
 
 /// Whether a message mentions `me`.
@@ -3110,7 +3227,12 @@ pub fn view(s: &Client, cx: &mut Cx<Client>) -> El {
     let through =
         (blur.is_active() && s.surface_clear.get() && (blurred || !blur_ok)).then_some(blurred);
     s.follow_system(cx.system_dark(), clear, through, blur_ok);
-    s.system_calm.set(cx.system_reduced_motion());
+    // Less motion: the system's wish, or this program's own setting.
+    s.system_calm
+        .set(cx.system_reduced_motion() || s.prefs.less_motion);
+    if s.prefs.less_motion {
+        cx.reduced_motion(true);
+    }
     cx.focus_ring(2.0, 2.0, s.th.accent);
     cx.zoom(crate::store::zoom_factor(s.prefs.zoom));
     let th = &s.th;
@@ -3218,6 +3340,20 @@ impl Client {
             self.fill_screen(None, false, tx);
             changed = true;
         }
+        // A menu that opens takes the keys: Up and Down move in it, Return
+        // presses, Tab goes on. Its first entry is ringed only where the
+        // keyboard opened it. The line to write in does not take them
+        // back while it is open.
+        let menu_open = self.menu.is_some();
+        if menu_open && !self.menu_seen {
+            tx.focus_when_shown("menu", tx.focus_visible());
+            self.focused = true;
+        }
+        // Closed again: the line to write in may have the keys back.
+        if !menu_open && self.menu_seen {
+            self.focused = false;
+        }
+        self.menu_seen = menu_open;
         // The title says how many mentions wait, as the web client's tab.
         let waiting = total(self.servers.iter().map(Server::mentions));
         if waiting != self.title_count {
@@ -3954,6 +4090,10 @@ impl Client {
     /// Escape: closes what is open, or stops a reply or an edit. Says
     /// whether there was anything to close.
     fn cancel(&mut self, tx: &mut Tx) -> bool {
+        // An explanation that is open, before what it stands in.
+        if self.term_hover.take_if(|h| h.on_term || h.on_box).is_some() {
+            return true;
+        }
         if self.mention.take().is_some() || self.menu.take().is_some() {
             return true;
         }
@@ -3963,12 +4103,42 @@ impl Client {
         }
         if self.dialog.is_some() {
             self.close(tx);
+        } else if self.board_open {
+            // The soundboard, as the web client's closes.
+            self.board_open = false;
         } else if self.editing.is_some() {
             self.stop_editing(tx);
         } else if self.replying.take().is_none() {
             return false;
         }
         true
+    }
+}
+
+/// The text channels the server has no reading position for, each set as
+/// read up to its newest message: what was written before one first saw
+/// a channel is not unread. Gives what the server is to be told.
+fn first_sight(channels: &mut [schatter_core::wire::Channel]) -> Vec<(String, i64)> {
+    channels
+        .iter_mut()
+        .filter(|c| c.kind == ChannelKind::Text && c.read_seq.is_none())
+        .map(|c| {
+            c.read_seq = Some(c.last_seq);
+            (c.id.clone(), c.last_seq)
+        })
+        .collect()
+}
+
+/// What a notification says of a message: its text, or for one of files
+/// alone the file's name or how many there are.
+fn note_body(text: String, files: &[String]) -> String {
+    if !text.trim().is_empty() {
+        return text;
+    }
+    match files {
+        [] => text,
+        [one] => format!("📎 {}", crate::fetch::safe_name(one)),
+        many => format!("📎 {}", i18n::tn("files.count", many.len() as i64, &[])),
     }
 }
 
@@ -4041,6 +4211,64 @@ mod tests {
         assert!(active_due(Some(start), start + Duration::from_secs(30)));
         // A clock that went back owes nothing, and does not panic.
         assert!(!active_due(Some(start + Duration::from_secs(5)), start));
+    }
+
+    // What was written before a channel was first seen is not unread; a
+    // channel that was read before keeps its place, and voice is left.
+    #[test]
+    fn a_channel_seen_for_the_first_time_starts_as_read() {
+        let channel = |id: &str, kind: &str, last: i64, read: Option<i64>| {
+            serde_json::from_value::<schatter_core::wire::Channel>(serde_json::json!({
+                "id": id, "name": id, "kind": kind, "last_seq": last, "read_seq": read,
+            }))
+            .unwrap()
+        };
+        let mut channels = vec![
+            channel("new", "text", 40, None),
+            channel("known", "text", 40, Some(12)),
+            channel("empty", "text", 0, None),
+            channel("talk", "voice", 7, None),
+        ];
+        let told = first_sight(&mut channels);
+        assert_eq!(told, vec![("new".to_owned(), 40), ("empty".to_owned(), 0)]);
+        assert_eq!(channels[0].read_seq, Some(40));
+        assert_eq!(channels[1].read_seq, Some(12));
+        assert_eq!(channels[3].read_seq, None);
+        // Asked again, there is nothing more to tell.
+        assert!(first_sight(&mut channels).is_empty());
+    }
+
+    // Mute and deafen go by the web client's rules (`voice.svelte.ts`).
+    #[test]
+    fn deafening_mutes_and_hearing_again_gives_back_what_was() {
+        // Deafened from unmuted, and back: unmuted again.
+        let (deaf, cue) = deafen_pressed((false, false, false));
+        assert_eq!((deaf, cue), ((true, true, false), Cue::Deafen));
+        assert_eq!(deafen_pressed(deaf), ((false, false, false), Cue::Undeafen));
+        // Deafened while muted, and back: still muted.
+        let (deaf, _) = deafen_pressed((true, false, false));
+        assert_eq!(deaf, (true, true, true));
+        assert_eq!(deafen_pressed(deaf).0, (true, false, true));
+        // Unmuting while deafened hears and is heard again, with one tone.
+        assert_eq!(mute_pressed(deaf), ((false, false, true), Cue::Undeafen));
+        assert_eq!(mute_pressed((false, false, false)).1, Cue::Mute);
+        assert_eq!(
+            mute_pressed((true, false, false)),
+            ((false, false, false), Cue::Unmute)
+        );
+    }
+
+    // A message of files alone is not notified with nothing in it.
+    #[test]
+    fn a_notification_names_the_files_of_a_message_without_text() {
+        let files = |n: usize| (0..n).map(|i| format!("f{i}.png")).collect::<Vec<_>>();
+        assert_eq!(note_body("hello".into(), &files(2)), "hello");
+        assert_eq!(note_body(String::new(), &[]), "");
+        assert_eq!(note_body("  ".into(), &files(1)), "📎 f0.png");
+        assert_eq!(note_body(String::new(), &files(3)), "📎 3 files");
+        // A name that would turn its ending around is shown as it is saved.
+        let turned = note_body(String::new(), &["a\u{202e}gnp.exe".to_owned()]);
+        assert!(!turned.contains('\u{202e}'));
     }
 
     // fix-09: R15-10, a name from a server is cut before it is shown.
@@ -4282,6 +4510,71 @@ mod tests {
                 .iter()
                 .any(|s| s.abs() > 0.1)
         );
+    }
+
+    #[test]
+    fn every_tone_is_the_webs_in_pitch_and_length() {
+        use crate::net::Tone;
+        // (tone, seconds, whether the pitch rises)
+        let tones = [
+            (Tone::Join, 0.16, Some(true)),
+            (Tone::Leave, 0.16, Some(false)),
+            (Tone::Stream, 0.26, Some(true)),
+            (Tone::Poke, 0.12 + 0.06, Some(true)),
+            (Tone::Mute, 0.11, Some(false)),
+            (Tone::Unmute, 0.11, Some(true)),
+            (Tone::Deafen, 0.16, Some(false)),
+            (Tone::Undeafen, 0.16, Some(true)),
+        ];
+        let crossings = |s: &[f32]| s.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count();
+        for (tone, secs, rises) in tones {
+            let samples = tone.samples(1.0);
+            let want = (48_000.0 * secs) as usize;
+            // The poke knocks twice: the second begins 0.18 s after the first.
+            let want = if tone == Tone::Poke {
+                48_000 * 18 / 100 + 5_760
+            } else {
+                want
+            };
+            assert_eq!(samples.len(), want, "{tone:?}");
+            assert!(
+                samples.iter().all(|s| s.is_finite() && s.abs() <= 0.5),
+                "{tone:?}"
+            );
+            // It is heard, and it dies away.
+            assert!(samples.iter().any(|s| s.abs() > 0.3), "{tone:?}");
+            assert!(samples.last().unwrap().abs() < 0.01, "{tone:?}");
+            // And it glides the way its name says.
+            let part = &samples[..if tone == Tone::Poke {
+                5_760
+            } else {
+                samples.len()
+            }];
+            let (a, b) = part.split_at(part.len() / 2);
+            let (first, second) = (crossings(a), crossings(b));
+            match rises {
+                Some(true) => assert!(second > first, "{tone:?} rises: {first} then {second}"),
+                Some(false) => assert!(second < first, "{tone:?} falls: {first} then {second}"),
+                None => {}
+            }
+            // No volume, no sound; a volume that is not one is none.
+            for volume in [0.0, f32::NAN, f32::INFINITY, -1.0] {
+                assert!(
+                    tone.samples(volume).iter().all(|s| *s == 0.0),
+                    "{tone:?} {volume}"
+                );
+            }
+        }
+        // Quieter at a lower volume, and never louder than at full.
+        let loud = Tone::Join
+            .samples(1.0)
+            .iter()
+            .fold(0f32, |m, s| m.max(s.abs()));
+        let soft = Tone::Join
+            .samples(0.3)
+            .iter()
+            .fold(0f32, |m, s| m.max(s.abs()));
+        assert!(soft < loud * 0.5);
     }
 
     #[test]

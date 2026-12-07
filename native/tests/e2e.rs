@@ -178,6 +178,37 @@ fn click(x: u32, y: u32) {
     xdotool(&["click", "1"]);
 }
 
+/// Waits until a pixel of the square at `x`, `y` of `size` on the screen
+/// `fits`.
+fn until_shown(what: &str, x: u32, y: u32, size: u32, fits: impl Fn((u8, u8, u8)) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let out = Command::new("import")
+            .args(["-window", "root", "-crop"])
+            .arg(format!("{size}x{size}+{x}+{y}"))
+            .args(["-depth", "8", "txt:-"])
+            .output()
+            .expect("ImageMagick is installed");
+        // Lines like "3,4: (74,85,63)  #4A553F  srgb(74,85,63)".
+        let shown = String::from_utf8_lossy(&out.stdout).lines().any(|line| {
+            let Some(rgb) = line.split_once('(').and_then(|(_, r)| r.split_once(')')) else {
+                return false;
+            };
+            let c: Vec<u8> = rgb
+                .0
+                .split(',')
+                .filter_map(|v| v.trim().parse().ok())
+                .collect();
+            c.len() >= 3 && fits((c[0], c[1], c[2]))
+        });
+        if shown {
+            return;
+        }
+        assert!(Instant::now() < deadline, "the window never showed: {what}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 fn xdotool(args: &[&str]) {
     let status = Command::new("xdotool")
         .args(args)
@@ -868,6 +899,15 @@ async fn the_program_from_the_outside() {
         xdotool(&["click", "5"]);
     }
     std::thread::sleep(Duration::from_millis(500));
+    // The wheel's turns are taken one by one; on a busy machine the last
+    // may come after half a second. Its box, ticked, where the page ends.
+    until_shown(
+        "the settings scrolled to their end",
+        656,
+        288,
+        16,
+        |(r, g, b)| g >= r + 20 && g >= b + 30,
+    );
     screenshot("2e-clean-up");
     // Echo cancellation off and on again, as the web client's settings
     // have it; the automatic level on and off again.
@@ -1586,6 +1626,11 @@ async fn pool_at_a_table(app: &mut App, bot: &mut Bot, olivia: &Identity, mo: &s
     app.expect(bot, "tables on again", |l| l == "TRACE tables on")
         .await;
     xdotool(&["key", "ctrl+shift+o"]);
+    // He sits at his table alone, and the program says who it waits for.
+    app.expect(bot, "Mo waiting at his table", |l| {
+        l == "TRACE waiting pool 1 of 2"
+    })
+    .await;
     let invitation = bot
         .wait("Mo's invitation", |f| match f {
             Frame::Message { m } if m.author == mo && m.meta.is_some() => Some(m.clone()),

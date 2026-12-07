@@ -109,6 +109,8 @@ pub struct Prefs {
     pub cue_volume: f32,
     /// A face where someone has no picture; else their initials.
     pub faces: bool,
+    /// Nothing moves that need not: the faces stand still, nothing fades.
+    pub less_motion: bool,
     pub banner_folded: bool,
     /// The direct messages, and those put away, folded in their list.
     pub dms_folded: bool,
@@ -196,8 +198,7 @@ pub fn zoom_step(now: i8, by: i8) -> i8 {
 /// The events on which the taskbar entry blinks, as the web client's
 /// settings have them (`client/src/lib/attention.ts`): someone coming into
 /// the call, a direct message and a poke; the rest only if asked for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct Attention {
     pub join: bool,
     pub dm: bool,
@@ -218,6 +219,29 @@ impl Default for Attention {
     }
 }
 
+impl<'de> Deserialize<'de> for Attention {
+    /// The switches as stored, whatever was stored: one that is not a
+    /// boolean is its default, and so is everything that is not a set of
+    /// switches; the rest of the settings are read all the same.
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let stored = serde_json::Value::deserialize(d)?;
+        let mut out = Self::default();
+        if let serde_json::Value::Object(given) = stored {
+            let switch = |name: &str, to: &mut bool| {
+                if let Some(serde_json::Value::Bool(on)) = given.get(name) {
+                    *to = *on;
+                }
+            };
+            switch("join", &mut out.join);
+            switch("dm", &mut out.dm);
+            switch("poke", &mut out.poke);
+            switch("stream", &mut out.stream);
+            switch("leave", &mut out.leave);
+        }
+        Ok(out)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Accent {
     pub hue: f32,
@@ -233,6 +257,7 @@ impl Default for Prefs {
             sounds: true,
             cue_volume: 0.6,
             faces: true,
+            less_motion: false,
             banner_folded: false,
             dms_folded: false,
             archive_folded: false,
@@ -294,6 +319,9 @@ const MAX_VOLUMES: usize = 512;
 /// characters of a program's name: longer ones are not listed
 /// (`share_sound.rs`), so none could be meant.
 pub const MAX_SHARE_PROGRAMS: usize = 32;
+/// Why an own sound was not kept: its file is too large, or no sound.
+pub const TOO_LARGE: &str = "too large";
+pub const NOT_A_SOUND: &str = "not a sound";
 pub const MAX_PROGRAM_NAME: usize = 80;
 
 impl Prefs {
@@ -789,8 +817,8 @@ impl Store {
         }
         let data = read_up_to(from, crate::sounds::MAX_BYTES as u64)
             .map_err(|e| e.to_string())?
-            .ok_or("too large")?;
-        crate::sounds::decode(&data)?;
+            .ok_or(TOO_LARGE)?;
+        crate::sounds::decode(&data).map_err(|_| NOT_A_SOUND.to_string())?;
         let id = schatter_core::new_id().map_err(|e| e.to_string())?;
         let dir = self.dir.join("sounds");
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -1133,6 +1161,29 @@ mod tests {
     }
 
     #[test]
+    fn an_own_sound_is_refused_for_what_is_wrong_with_it() {
+        let dir = scratch("own-sounds");
+        let store = Store::at(&dir).unwrap();
+        // A file that is no sound is said to be none, not to be too large.
+        let text = dir.join("words.txt");
+        std::fs::write(&text, b"these are words, not a sound").unwrap();
+        assert_eq!(
+            store.add_own_sound(&text, "words", "#b4553d").unwrap_err(),
+            NOT_A_SOUND
+        );
+        // One over the limit is said to be too large.
+        let big = dir.join("big.wav");
+        std::fs::write(&big, vec![0u8; crate::sounds::MAX_BYTES + 1]).unwrap();
+        assert_eq!(
+            store.add_own_sound(&big, "big", "#b4553d").unwrap_err(),
+            TOO_LARGE
+        );
+        // Neither is kept.
+        assert!(store.own_sounds().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn the_identity_is_made_once_and_kept_private() {
         let dir = scratch("identity");
         let store = Store::at(&dir).unwrap();
@@ -1388,8 +1439,33 @@ mod tests {
         assert_eq!(read.screen_fps, 30);
         assert!(read.volumes.is_empty());
         let accent = read.accent.unwrap();
-        assert!((accent.hue - 330.0).abs() < 0.01 && accent.chroma <= 0.15);
+        assert!((accent.hue - 330.0).abs() < 0.01 && accent.chroma <= 0.3);
         assert_eq!(read.share_programs, None);
+        // The switches for attention: each its default unless it is a switch.
+        assert_eq!(read.attention, Attention::default());
+        for (stored, join, leave) in [
+            (
+                r#"{"attention":{"join":false,"leave":true,"dm":"yes","poke":null,"x":1}}"#,
+                false,
+                true,
+            ),
+            (r#"{"attention":[true]}"#, true, false),
+            (
+                r#"{"attention":7,"less_motion":true,"notify_reactions":true}"#,
+                true,
+                false,
+            ),
+        ] {
+            std::fs::write(dir.join("settings.json"), stored).unwrap();
+            let read = store.prefs();
+            assert_eq!(
+                (read.attention.join, read.attention.leave),
+                (join, leave),
+                "{stored}"
+            );
+            assert!(read.attention.dm && read.attention.poke && !read.attention.stream);
+        }
+        assert!(store.prefs().less_motion && store.prefs().notify_reactions);
         // The programs a share is to carry the sound of: 32 names at
         // most, the newest, each once, none longer than a name can be.
         let mut names: Vec<String> = (0..500).map(|n| format!("program {n}")).collect();

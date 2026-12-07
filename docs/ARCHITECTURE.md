@@ -1450,9 +1450,12 @@ versions the server does not (`native/README.md`). It runs on Linux
   the parse is linear in the text; at most 100 formatted pieces a
   message, the rest plain text. An address ends at whitespace, at one of
   `` <>"'` `` or at a direction control, and only a host a URL parser
-  takes makes it a link. A link is drawn isolated, left to right; a host
-  of other than ASCII is shown in Punycode; it opens with what a browser
-  would write as `%xx` written so. A long message, ephemeral or not, is
+  takes makes it a link (the `url` crate, the parse the web client's
+  `new URL` follows). A link is drawn isolated, left to right, and so is
+  a mention's name; a host of other than ASCII is shown in Punycode as
+  the browser goes to it; it opens with what a browser would write as
+  `%xx` written so. Both clients read the texts of
+  `client/scripts/markup.vectors.json` to the same tree. A long message, ephemeral or not, is
   cut until it is opened. A mention goes to whom was picked in the list
   of members; a name typed and not picked stays text.
 - **The bell and the direct messages** are the web client's
@@ -1580,6 +1583,12 @@ versions the server does not (`native/README.md`). It runs on Linux
   level, a level being a fifth more, from -3 to 4. It is Rune's zoom of
   the view (`Cx::zoom`), kept in `settings.json` and held to those ends
   whatever the file says.
+- **The settings a file brings** are held to their ranges whatever it
+  says (`store::Prefs::sane`); a switch for attention that is not a
+  switch is its default, and an accent is a hue on the circle and a
+  strength from 0 to 0.3, worn by the rule of the web client's `theme.js`
+  (`theme::own_accent`: a search of at most 240 steps, whatever the
+  numbers).
 - **The screen is the person's.** Slots for a screen share that the server
   offers without having been asked are handed back, and nothing is
   captured. One share runs at a time, and one the server ends is started

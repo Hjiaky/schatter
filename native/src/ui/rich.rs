@@ -96,6 +96,12 @@ fn flatten(
                     .get(id)
                     .cloned()
                     .unwrap_or_else(|| id.chars().take(8).collect());
+                // Isolated as an address is: a name a server made up may
+                // hold a direction override that is never ended, and it
+                // would turn the words after it around.
+                let start = out.text.len();
+                out.text.push('\u{2068}');
+                out.unwritten.push(start..out.text.len());
                 push(
                     &format!("@{name}"),
                     Look {
@@ -105,6 +111,9 @@ fn flatten(
                     },
                     out,
                 );
+                let start = out.text.len();
+                out.text.push('\u{2069}');
+                out.unwritten.push(start..out.text.len());
             }
             Inline::Bold(c) => flatten(
                 c,
@@ -456,7 +465,10 @@ pub fn blocks(m: &MsgRow, th: &Theme) -> El {
                                         .color(th.text_2)
                                         .nowrap(),
                                 )
-                                .on_press_tx(move |_: &mut Client, tx| tx.copy(copy.clone())),
+                                .on_press_tx(move |s: &mut Client, tx| {
+                                    tx.copy(copy.clone());
+                                    s.say_notice(t("common.copied"));
+                                }),
                         ),
                 );
             }
@@ -594,10 +606,24 @@ pub fn files(m: &MsgRow, th: &Theme) -> El {
             }));
         } else {
             let (hash, name, fsize) = (f.hash.clone(), f.name.clone(), f.size);
+            // A covered file says its name once it is pressed, as a
+            // covered picture shows itself.
+            let tile = if covered {
+                row()
+                    .key(format!("file-{}-{i}", m.id))
+                    .cursor(Cursor::Pointer)
+                    .help(t("chat.spoiler.reveal"))
+                    .on_press(move |s: &mut Client| {
+                        if s.revealed.insert(key.clone()) {
+                            s.rebuild();
+                        }
+                    })
+            } else {
+                row()
+            };
             // The web's `.tile`: on the surface, the size beside the name.
             out = out.child(
-                row()
-                    .center_y()
+                tile.center_y()
                     .gap(S2)
                     .px(S3)
                     .py(S2)

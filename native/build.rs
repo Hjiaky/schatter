@@ -42,7 +42,7 @@ fn main() {
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("cargo sets this"));
     std::fs::write(out_dir.join("words.rs"), out).expect("words.rs written");
     icons(&here, &out_dir);
-    resources(&here);
+    resources(&here, &out_dir);
     build_id(&here);
     let emoji = here.join("../client/src/data/emoji.json");
     println!("cargo:rerun-if-changed={}", emoji.display());
@@ -77,20 +77,71 @@ fn build_id(here: &Path) {
     println!("cargo:rustc-env=SCHATTER_BUILD={id}");
 }
 
-/// On Windows, the program's resources: its icon, which the window and
-/// Explorer take from there (`src/icon.rs`).
-fn resources(here: &Path) {
-    let rc = here.join("packaging/windows/schatter.rc");
-    println!("cargo:rerun-if-changed={}", rc.display());
-    println!(
-        "cargo:rerun-if-changed={}",
-        here.join("packaging/windows/schatter.ico").display()
-    );
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
-        embed_resource::compile(&rc, embed_resource::NONE)
-            .manifest_optional()
-            .expect("the resources compile");
+/// On Windows, the program's resources: its icon as number 1, where the
+/// window and Explorer take it from (`src/icon.rs`), and what the file's
+/// properties and the task manager say of it (its name and version).
+/// `packaging/windows/schatter.ico` is `desktop/icons/app.png` in the
+/// sizes Windows asks for:
+///   convert ../desktop/icons/app.png -define icon:auto-resize=256,128,64,48,32,24,16 packaging/windows/schatter.ico
+fn resources(here: &Path, out_dir: &Path) {
+    let ico = here.join("packaging/windows/schatter.ico");
+    println!("cargo:rerun-if-changed={}", ico.display());
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return;
     }
+    let var = |name: &str| std::env::var(name).expect("cargo sets this");
+    let version = var("CARGO_PKG_VERSION");
+    let numbers = format!(
+        "{},{},{},0",
+        var("CARGO_PKG_VERSION_MAJOR"),
+        var("CARGO_PKG_VERSION_MINOR"),
+        var("CARGO_PKG_VERSION_PATCH")
+    );
+    // VS_FF_PRERELEASE where the version says so (`0.1.0-rc.2`).
+    let flags = if var("CARGO_PKG_VERSION_PRE").is_empty() {
+        "0x0L"
+    } else {
+        "0x2L"
+    };
+    // In a resource script a backslash in a string is doubled.
+    let ico = ico.to_string_lossy().replace('\\', "\\\\");
+    let rc = format!(
+        r#"1 ICON "{ico}"
+1 VERSIONINFO
+FILEVERSION {numbers}
+PRODUCTVERSION {numbers}
+FILEFLAGSMASK 0x3fL
+FILEFLAGS {flags}
+FILEOS 0x40004L
+FILETYPE 0x1L
+FILESUBTYPE 0x0L
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904b0"
+    BEGIN
+      VALUE "CompanyName", "Schatter"
+      VALUE "FileDescription", "Schatter"
+      VALUE "FileVersion", "{version}"
+      VALUE "InternalName", "schatter-native"
+      VALUE "LegalCopyright", "AGPL-3.0-or-later"
+      VALUE "OriginalFilename", "schatter-native.exe"
+      VALUE "ProductName", "Schatter"
+      VALUE "ProductVersion", "{version}"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END
+"#
+    );
+    let file = out_dir.join("schatter.rc");
+    std::fs::write(&file, rc).expect("schatter.rc written");
+    embed_resource::compile(&file, embed_resource::NONE)
+        .manifest_optional()
+        .expect("the resources compile");
 }
 
 /// The icons of the web client (`components/Icon.svelte`): one path each

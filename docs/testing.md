@@ -80,9 +80,11 @@ names the version. They also need the client and the server built (`pnpm --dir c
   run only unpacked.
 - `.github/workflows/native.yml`, by hand or on a tag `native-v*`: the native block of
   `CLAUDE.md` but `interop.sh` (fmt, clippy, the MSRV 1.95, `cargo test`, `e2e.sh`), and
-  `share-sound.sh`, `wayland.sh`, `wayland-share.sh` and `screens.sh`, then the AppImage; on Windows (on a tag, or
-  when asked) its tests, a window captured with GDI, the program drawing its window, and the
-  installer installed, started and removed.
+  `share-sound.sh`, `wayland.sh`, `wayland-share.sh` and `screens.sh`, then the Linux packages
+  (tarball, deb, rpm, AppImage), each unpacked and started once (`native/packaging/try-linux.sh`);
+  on Windows (on a tag, or when asked) its tests, a window captured the way the program does and
+  each way of capturing, the program drawing its window, and the installer installed, started,
+  run again over the running program and removed.
 
 Not in CI: `e2e/hostile.mjs`, `render.mjs` and `voice-local.mjs`; `desktop/check.mjs
 --packaged`; `native/interop.sh`; the fuzz and attack crates below.
@@ -595,6 +597,19 @@ desktop:
 
 - [ ] **It starts.** `cargo run --release` in `native/`: the form appears; name, address and invite
   can be typed, pasted and corrected; Connect goes to the server, a wrong address says why.
+- [ ] **Keys alone.** Without the mouse: Tab from the line to write in reaches the channels,
+  the servers, the members and the buttons, each ringed in the accent while it has the keys;
+  Return or Space presses it. A member's card opened so has the keys, ↑ ↓ move in it, Escape
+  closes it. In the settings ↑ ↓ Home End change the page; on Appearance the themes and quick
+  picks are reached and chosen, the two sliders move with ← →. Deleting a channel asks, and
+  Return answers yes, Escape no. With an input method and a keyboard other than a US one,
+  the key chosen for push to talk is the one that then works.
+- [ ] **Attention.** With the window behind another: B joins the voice channel, writes a
+  direct message, pokes. The title in the taskbar turns to "● New activity" every other
+  second and stops once the window is in front. With "Also notify me when someone reacts"
+  on, B's reaction to a message of A's is a notification; a click opens the channel.
+- [ ] **Less motion.** Settings → Appearance, "Show less motion": faces stop talking, a
+  dialog appears without travelling, liquid metal stands still. Off again: they move.
 - [ ] **Sound.** With B in the browser in the same voice channel: each hears the other without
   echo, crackling or a delay that grows. Mute: B hears nothing and sees it. Deafen: nothing is
   heard. Ten minutes: the delay is what it was at the start.
@@ -655,6 +670,14 @@ desktop:
   list there: sound, sharing with the screen's sound, keys outside the window. What is
   kept lands in `%APPDATA%\Schatter\native`. Uninstall.
 - [ ] **The AppImage** starts on another distribution than the one it was built on.
+- [ ] **The deb and the rpm.** `apt install ./schatter-native-…-amd64.deb` on Debian or Ubuntu,
+  `dnf install ./schatter-native-…-x86_64.rpm` on Fedora: Schatter is in the desktop's menu with
+  its icon, starts from there, its window has the icon in the dock, and the software centre
+  shows it with its description. Removing the package leaves no entry behind.
+- [ ] **The Windows installer.** Its pages in English and German; the entries in the Start menu
+  and on the desktop have the icon; the program's properties show name and version; "Installed
+  apps" lists it with version and size and uninstalls it. Run the installer while Schatter
+  runs: it asks to quit it first.
 - [ ] **Speed.** With a graphics card, a channel of a few thousand messages scrolls without
   stutter while a screen is watched.
 - [ ] **Coming back.** Network off for a minute, then on: "Connection lost" shows, then it is

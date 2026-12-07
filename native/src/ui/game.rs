@@ -56,7 +56,11 @@ impl Client {
             Some(t("native.game.noteMine"))
         } else if self.play.as_ref().is_some_and(|p| {
             !p.over && p.server() == Some(server) && p.table() == Some(invitation.table.as_str())
-        }) {
+        }) || self
+            .waiting
+            .as_ref()
+            .is_some_and(|w| w.server == server && w.table == invitation.table)
+        {
             Some(t("native.game.noteHere"))
         } else {
             None
@@ -120,6 +124,10 @@ impl Client {
             self.close_game(tx);
             return;
         }
+        // A game here takes the place of a table that waits.
+        if self.waiting.take().is_some() {
+            self.send(Cmd::LeaveTable);
+        }
         let game = self.picked_game();
         match Play::hot_seat(game, self.seats_for(game)) {
             Ok(play) => {
@@ -132,6 +140,12 @@ impl Client {
 
     /// Ends the game on screen; one at a table is left.
     pub(super) fn close_game(&mut self, _tx: &mut Tx) {
+        // A table whose game has not begun is left too.
+        if self.play.is_none() && self.waiting.take().is_some() {
+            self.send(Cmd::LeaveTable);
+            self.trace(|| "game closed".into());
+            self.rebuild();
+        }
         if let Some(play) = self.play.take() {
             if play.table().is_some() {
                 self.send(Cmd::LeaveTable);
@@ -203,7 +217,7 @@ impl Client {
     /// Invites the channel on screen to the game picked, at a table, or
     /// closes the game there is.
     pub(super) fn invite_game(&mut self, tx: &mut Tx) {
-        if self.play.is_some() {
+        if self.play.is_some() || self.waiting.is_some() {
             self.close_game(tx);
             return;
         }
@@ -333,7 +347,7 @@ impl Client {
             &self.menu,
             Some(Menu { at: None, kind: MenuKind::Games(k) }) if k == key
         );
-        let lit = open || self.play.is_some();
+        let lit = open || self.play.is_some() || self.waiting.is_some();
         let k = key.to_owned();
         let width = 320.0;
         let menu = self.menu_here(
@@ -386,6 +400,26 @@ impl Client {
                     .w_full(),
             )
         };
+        // Sitting at a table whose game has not begun: who is there, and
+        // a way to get up.
+        if self.play.is_none()
+            && let Some(w) = &self.waiting
+        {
+            return vec![
+                head(t(&format!("games.name.{}", w.game))),
+                hint(tp(
+                    "games.waitingJoin",
+                    &[
+                        ("here", &w.here.to_string()),
+                        ("seats", &w.seats.to_string()),
+                    ],
+                )),
+                item("game-close".into(), t("games.leave")).on_press_tx(|s: &mut Client, tx| {
+                    s.menu = None;
+                    s.close_game(tx);
+                }),
+            ];
+        }
         if let Some(play) = &self.play {
             return vec![
                 head(t(&format!("games.name.{}", play.game()))),

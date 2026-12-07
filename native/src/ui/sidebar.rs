@@ -8,7 +8,7 @@ use schatter_core::wire::{ChannelKind, Role};
 use super::dialogs::{ChannelSettings, Confirm, CreateChannel, FileBrowser, Then};
 use super::i18n::{t, tp};
 use super::icons::icon;
-use super::parts::{self, Face, Named, small};
+use super::parts::{self, Face, Named, Reach, small};
 use super::theme::*;
 use super::{Client, Dialog, Menu, MenuKind, cut};
 use crate::fetch::Wanted;
@@ -160,7 +160,7 @@ impl Client {
             list = list.child(
                 col().px(S2).py(S1).child(
                     small(
-                        tp("sidebar.conn.offline", &[("name", &cut(&s.name(), 48))]),
+                        tp("native.conn.offline", &[("name", &cut(&s.name(), 48))]),
                         th.danger,
                     )
                     .wrap(),
@@ -299,6 +299,7 @@ impl Client {
             let (k, c) = (key.to_owned(), id.clone());
             let mut row = rune::row()
                 .key(format!("voice-{id}"))
+                .reachable()
                 .hover_group()
                 .center_y()
                 .gap(S2)
@@ -418,6 +419,7 @@ impl Client {
         let channel = id.to_owned();
         let row = row()
             .key(format!("text-{id}"))
+            .reachable()
             .center_y()
             .gap(S2)
             .h(H_ROW)
@@ -440,7 +442,9 @@ impl Client {
         voice: bool,
         _cx: &mut Cx<Client>,
     ) -> El {
-        let (k, c, n) = (key.to_owned(), id.to_owned(), name.to_owned());
+        // "#general" for a text channel, as the web client asks.
+        let n = format!("{}{name}", if voice { "" } else { "#" });
+        let (k, c) = (key.to_owned(), id.to_owned());
         // A voice channel's messages go with it, where it has them.
         let written = self.server(key).is_some_and(|s| s.has("voice_text"));
         parts::icon_btn(format!("del-{id}"), "trash", false, &self.th)
