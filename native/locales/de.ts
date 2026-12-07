@@ -28,6 +28,7 @@ export default {
     'Was zum Teilen gewählt war, ist nicht mehr da. Wähle neu: Rechtsklick auf „Bildschirm teilen“.',
   'native.share.windowNote':
     'Ein Fenster wird als der Teil des Bildschirms geteilt, den es bedeckt: Was darüber liegt, wird ebenfalls geteilt.',
+  'native.file.pictures': 'Bilder (PNG, JPEG, GIF)',
   'native.share.more': 'Bildschirm, Zeiger und Ton',
   'native.keyName.leftSuper': 'Super links',
   'native.keyName.rightSuper': 'Super rechts',
@@ -50,7 +51,6 @@ export default {
   'native.game.noteMine': 'Deine Einladung.',
   'native.game.noteHere': 'Du sitzt an diesem Tisch.',
   'native.game.noGame': 'In diesem Kanal gibt es kein Spiel zum Mitspielen.',
-  'native.audit.serverWord': 'nicht signiert: nur der Server sagt das',
   'native.about.changesHint':
     'Jede Version der Desktop-App, die neueste zuerst. Dieses Programm zählt seine eigenen Versionen: Hier läuft {version}, und keine von diesen ist sie. Der Web-Client bekommt dieselben Änderungen, wenn sein Server aktualisiert wird.',
   'native.moved.taken': 'Aus der Desktop-App übernommen: {what}. Die Desktop-App behält ihre eigenen und läuft weiter wie bisher.',

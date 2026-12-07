@@ -22,6 +22,13 @@ pub use crate::wire::{MAX_EMOJI, MAX_REACTIONS};
 /// again with `history`.
 pub const MAX_LOG: usize = 2000;
 
+/// Channels whose messages are kept at once, as the web client keeps them
+/// (`LOGS_MAX`): opening another lets go of the log of the one opened
+/// longest ago, and a message for a channel that has no log is kept only
+/// while there is room for one. A channel opened again asks for its
+/// newest messages again.
+pub const MAX_LOGS: usize = 24;
+
 /// The most people, channels and conversations kept. A `ready` is bounded
 /// by the size of a frame; these keep a server from growing the state
 /// beyond that one frame at a time. They are far above what a server has
@@ -109,6 +116,9 @@ pub struct State {
     pub voice: BTreeMap<String, VoiceState>,
     pub file_key: String,
     logs: HashMap<String, Log>,
+    /// The channels whose logs were opened ([`State::use_log`]) or paged,
+    /// the longest ago first; only channels that have a log.
+    log_use: Vec<String>,
     /// Names of people who wrote here and are no longer members.
     former: HashMap<String, String>,
     /// Bytes of `members` and of `voice`, as weighed here.
@@ -128,6 +138,7 @@ impl State {
             voice: BTreeMap::new(),
             file_key: String::new(),
             logs: HashMap::new(),
+            log_use: Vec::new(),
             former: HashMap::new(),
             members_bytes: 0,
             voice_bytes: 0,
@@ -264,6 +275,36 @@ impl State {
             .map(|(id, name)| (id.as_str(), name.as_str()))
     }
 
+    /// A channel is opened: its log is kept, and of the others those
+    /// opened longest ago go past [`MAX_LOGS`] (a log only messages made,
+    /// that nobody opened, first).
+    pub fn use_log(&mut self, channel: &str) {
+        if !self.knows_channel(channel) {
+            return;
+        }
+        self.log_use.retain(|c| c != channel);
+        self.log_use.push(channel.to_owned());
+        self.logs.entry(channel.to_owned()).or_default();
+        self.make_room(channel);
+    }
+
+    /// Lets go of logs past [`MAX_LOGS`], never `keep`'s.
+    fn make_room(&mut self, keep: &str) {
+        while self.logs.len() > MAX_LOGS {
+            let unused = self
+                .logs
+                .keys()
+                .find(|c| *c != keep && !self.log_use.contains(c))
+                .cloned();
+            let old = unused.or_else(|| self.log_use.iter().find(|c| *c != keep).cloned());
+            let Some(old) = old else { break };
+            self.logs.remove(&old);
+            self.log_use.retain(|c| *c != old);
+        }
+        let logs = &self.logs;
+        self.log_use.retain(|c| logs.contains_key(c));
+    }
+
     /// Forgets the messages of a channel, to read it again from another
     /// place (an old message, or the newest after one).
     pub fn clear_log(&mut self, channel: &str) {
@@ -395,6 +436,11 @@ impl State {
                         c.last_seq = c.last_seq.max(m.seq);
                         changed.channels = true;
                     }
+                    // A channel without a log gets one only while there
+                    // is room: its messages are asked for when it opens.
+                    if !self.logs.contains_key(&m.channel) && self.logs.len() >= MAX_LOGS {
+                        return changed;
+                    }
                     let log = self.logs.entry(m.channel.clone()).or_default();
                     if !log.more_after {
                         insert(log, m.clone());
@@ -411,7 +457,15 @@ impl State {
                 more_after,
             } => {
                 if self.knows_channel(channel) {
-                    let log = self.logs.entry(channel.clone()).or_default();
+                    // A page counts as opening the log, as on the web.
+                    if !self.log_use.contains(channel) {
+                        self.log_use.push(channel.clone());
+                    }
+                    self.logs.entry(channel.clone()).or_default();
+                    self.make_room(channel);
+                    let Some(log) = self.logs.get_mut(channel) else {
+                        return changed;
+                    };
                     let oldest_before = log.messages.first().map(|m| m.seq);
                     let newest_before = log.messages.last().map(|m| m.seq);
                     let was_loaded = log.loaded;
@@ -920,6 +974,56 @@ mod tests {
             });
         }
         assert_eq!(state.dms.len(), MAX_DMS);
+    }
+
+    /// Logs of at most [`MAX_LOGS`] channels are kept, as the web client
+    /// keeps them: the one opened longest ago goes, never the one opened
+    /// now; a message for a channel without a log is kept only while there
+    /// is room for one; a page of history counts as opening.
+    #[test]
+    fn logs_of_so_many_channels_are_kept() {
+        let me = Identity::generate("Olivia").unwrap();
+        let mut ready = ready(&me);
+        ready.channels = (0..60)
+            .map(|n| channel(&format!("c{n}"), ChannelKind::Text, n))
+            .collect();
+        let mut state = State::new(ready);
+        let say = |state: &mut State, channel: &str, seq: i64| {
+            let mut m = message(&me, channel, seq, "x");
+            m.sig.clear();
+            state.apply(&Frame::Message { m });
+        };
+        // Messages for every channel: logs for the first so many.
+        for n in 0..60 {
+            say(&mut state, &format!("c{n}"), 1);
+        }
+        assert_eq!(state.logs.len(), MAX_LOGS);
+        assert!(state.log("c30").is_none());
+        // Opening one lets go of a log nobody opened.
+        state.use_log("c30");
+        assert_eq!(state.logs.len(), MAX_LOGS);
+        assert!(state.log("c30").is_some());
+        // Opening more than are kept: the one opened first goes.
+        for n in 31..31 + MAX_LOGS {
+            state.use_log(&format!("c{n}"));
+        }
+        assert_eq!(state.logs.len(), MAX_LOGS);
+        assert!(state.log("c30").is_none(), "opened longest ago");
+        assert!(state.log(&format!("c{}", 30 + MAX_LOGS)).is_some());
+        // A page for a channel with no log takes the place of the oldest.
+        state.apply(&Frame::History {
+            channel: "c0".into(),
+            messages: Vec::new(),
+            more: false,
+            more_after: false,
+        });
+        assert!(state.log("c0").is_some_and(|l| l.loaded));
+        assert!(state.log("c31").is_none());
+        assert_eq!(state.logs.len(), MAX_LOGS);
+        // A channel that is not there is not opened.
+        state.use_log("nowhere");
+        assert!(state.log("nowhere").is_none());
+        assert!(state.log_use.len() <= MAX_LOGS);
     }
 
     #[test]

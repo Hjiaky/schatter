@@ -102,8 +102,11 @@ struct Clip {
     at: usize,
     gain: f32,
     given: Instant,
-    /// Heard also while deafened: a tone that says one is.
+    /// Heard also while deafened: a tone that says one is, and a game's
+    /// sounds, which the web client plays deafened too.
     always: bool,
+    /// Dropped when it has not begun this long after it was given.
+    late: Duration,
 }
 
 /// One source. Decoder and queue have a lock each, so that decoding never
@@ -269,8 +272,7 @@ impl Mixer {
             }
         }
         lock(&self.inner.clips).retain_mut(|clip| {
-            let late = if clip.always { CUE_LATE } else { CLIP_LATE };
-            if clip.at == 0 && clip.given.elapsed() > late {
+            if clip.at == 0 && clip.given.elapsed() > clip.late {
                 return false;
             }
             let left = clip.pcm.get(clip.at..).unwrap_or_default();
@@ -436,17 +438,23 @@ impl Mixer {
     /// played. At most 16 play at once; one that has not begun 150 ms
     /// after it was given is dropped.
     pub fn play(&self, pcm: Arc<[f32]>, gain: f32) {
-        self.push_clip(pcm, gain, false);
+        self.push_clip(pcm, gain, false, CLIP_LATE);
+    }
+
+    /// The same, heard also while deafened: a game's sounds, which the web
+    /// client plays on a sound of their own that deafening does not touch.
+    pub fn play_deafened_too(&self, pcm: Arc<[f32]>, gain: f32) {
+        self.push_clip(pcm, gain, true, CLIP_LATE);
     }
 
     /// A tone of this side's own (`Tone` in the program), heard like a
     /// clip but also while deafened: the tone that says one is deafened
     /// would otherwise never be heard. Tones overlap as in the web client.
     pub fn play_cue(&self, pcm: Arc<[f32]>) {
-        self.push_clip(pcm, 1.0, true);
+        self.push_clip(pcm, 1.0, true, CUE_LATE);
     }
 
-    fn push_clip(&self, pcm: Arc<[f32]>, gain: f32, always: bool) {
+    fn push_clip(&self, pcm: Arc<[f32]>, gain: f32, always: bool, late: Duration) {
         let gain = if gain.is_finite() {
             gain.clamp(0.0, 1.0)
         } else {
@@ -465,6 +473,7 @@ impl Mixer {
             gain,
             given: Instant::now(),
             always,
+            late,
         };
         let mut clips = lock(&self.inner.clips);
         if clips.len() >= MAX_CLIPS {
@@ -1101,11 +1110,14 @@ mod tests {
         let tone: Arc<[f32]> = (0..FRAME * 2)
             .map(|i| if i % 2 == 0 { 0.4 } else { -0.4 })
             .collect();
-        // Deafened, a game's clip is not heard; a tone that says so is.
+        // Deafened, a clip is not heard; a tone that says so is, and so
+        // is a game's sound, as in the web client.
         mixer.set_silent(true);
         mixer.play(tone.clone(), 1.0);
         assert!(listen(&mixer).iter().all(|s| *s == 0.0));
         mixer.play_cue(tone.clone());
+        assert!(listen(&mixer).iter().any(|s| s.abs() > 0.3));
+        mixer.play_deafened_too(tone.clone(), 1.0);
         assert!(listen(&mixer).iter().any(|s| s.abs() > 0.3));
         // Two tones close together are both heard, one over the other.
         mixer.set_silent(false);

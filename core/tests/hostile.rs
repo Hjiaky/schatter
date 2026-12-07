@@ -2701,7 +2701,9 @@ mod fix07 {
     }
 
     /// `repro purged` of review 22: a frame of 40 bytes against 12 000
-    /// logs and 10 000 conversations, and a `ready` again.
+    /// channels and conversations that messages came for, and a `ready`
+    /// again. (Logs of only [`schatter_core::state::MAX_LOGS`] of them are
+    /// kept now; the logs kept stay through both.)
     #[test]
     fn a_purge_and_a_ready_cost_no_more_than_the_logs_they_read() {
         let mut state = state(2000, 10_000);
@@ -2736,7 +2738,9 @@ mod fix07 {
             state.apply(&again);
         }
         let readies = start.elapsed();
-        assert!(state.log("d9999").is_some() && state.log("c1999").is_some());
+        let kept = schatter_core::state::MAX_LOGS;
+        assert!(state.log("c0").is_some() && state.log(&format!("c{}", kept - 1)).is_some());
+        assert!(state.log(&format!("c{kept}")).is_none() && state.log("d9999").is_none());
         assert!(
             purges < Duration::from_secs(1) && readies < Duration::from_secs(1),
             "20 purges took {purges:?}, 5 readies {readies:?}"
@@ -3946,4 +3950,142 @@ async fn a_server_from_before_signed_actions_is_told_by_the_older_frames() {
             .is_err(),
         "nothing more was sent"
     );
+}
+
+/// A server that orders, renames or leaves out the codecs of the line a
+/// screen goes on. What the core tells as the codec it lists first is one
+/// the connection can send in, or none; never a codec the server would
+/// refuse, and never a panic.
+#[test]
+fn the_first_codec_of_a_screen_line_is_one_that_can_be_sent() {
+    use schatter_core::voice::{Output, VideoCodec, Voice};
+    use schatter_core::wire::ScreenSlots;
+    use std::time::Instant;
+    use str0m::change::SdpOffer;
+    use str0m::media::{Direction, MediaKind};
+    use str0m::{Candidate, Rtc};
+    str0m::crypto::from_feature_flags().install_process_default();
+    let mangles: [fn(&str) -> String; 5] = [
+        |sdp| sdp.to_owned(),
+        // The m-line's payload types the other way round.
+        |sdp| {
+            sdp.lines()
+                .map(|line| match line.strip_prefix("m=video ") {
+                    Some(rest) => {
+                        let mut f: Vec<&str> = rest.split(' ').collect();
+                        f[2..].reverse();
+                        format!("m=video {}", f.join(" "))
+                    }
+                    None => line.to_owned(),
+                })
+                .collect::<Vec<_>>()
+                .join("\r\n")
+                + "\r\n"
+        },
+        |sdp| sdp.replace("VP8/90000", "VP9/90000"),
+        |sdp| sdp.replace("profile-level-id=42e01f", "profile-level-id=zz"),
+        // Another line is named as the screen's.
+        |sdp| sdp.to_owned(),
+    ];
+    for (n, mangle) in mangles.iter().enumerate() {
+        let now = Instant::now();
+        let mut voice = Voice::new("127.0.0.1:40000".parse().unwrap(), now).unwrap();
+        let offer = voice.join_offer().unwrap();
+        let mut server = Rtc::builder()
+            .set_ice_lite(true)
+            .set_rtp_mode(true)
+            .clear_codecs()
+            .enable_opus(true, false)
+            .enable_vp8(true)
+            .enable_h264(true)
+            .build(now);
+        server.add_local_candidate(
+            Candidate::host("127.0.0.1:50000".parse().unwrap(), "udp").unwrap(),
+        );
+        let answer = server
+            .sdp_api()
+            .accept_offer(SdpOffer::from_sdp_string(&offer).unwrap())
+            .unwrap();
+        voice.answer(&answer.to_sdp_string()).unwrap();
+        let mut change = server.sdp_api();
+        change.add_media(MediaKind::Video, Direction::RecvOnly, None, None, None);
+        let (next, _pending) = change.apply().unwrap();
+        let next = next.to_sdp_string();
+        // The line just added is the last.
+        let mid = next
+            .lines()
+            .filter_map(|l| l.strip_prefix("a=mid:"))
+            .next_back();
+        let video = if n == 4 { "audio?" } else { mid.unwrap() };
+        let slots = ScreenSlots {
+            video: video.trim().into(),
+            audio: None,
+        };
+        let next = mangle(&next);
+        if voice.offer(&next, Some(&slots)).is_err() {
+            continue;
+        }
+        let mut first = None;
+        for _ in 0..10_000 {
+            match voice.poll() {
+                Output::Wait(_) => break,
+                Output::Event(VoiceEvent::ScreenReady { first: f, .. }) => first = Some(f),
+                _ => {}
+            }
+        }
+        let first = first.expect("the slots were told");
+        let expected = match n {
+            // The server lists VP8 first, as a browser would send it there.
+            0 | 3 => Some(VideoCodec::Vp8),
+            // H.264 first, or VP8 gone.
+            1 | 2 => Some(VideoCodec::H264),
+            _ => None,
+        };
+        assert_eq!(first, expected, "mangle {n}");
+        if let Some(codec) = first {
+            let sent = voice.send_screen_video(now, codec, &[0, 0, 0, 1, 0x65, 0x88]);
+            assert!(
+                !matches!(&sent, Err(Error::Invalid(why)) if why.contains("does not take")),
+                "mangle {n}: {codec:?} cannot be sent: {sent:?}"
+            );
+        }
+    }
+}
+
+/// A server that sends messages and pages of history, asked for or not,
+/// for every one of many channels: the state keeps the logs of no more
+/// than [`schatter_core::state::MAX_LOGS`] channels, as the web client.
+#[test]
+fn a_server_cannot_make_a_log_for_every_channel() {
+    use schatter_core::state::{MAX_LOGS, State};
+    let channels: Vec<Value> = (0..200)
+        .map(|n| json!({"id": format!("c{n}"), "name": format!("c{n}"), "kind": "text", "position": n, "can": ["view", "send"]}))
+        .collect();
+    let ready = json!({
+        "t": "ready",
+        "me": {"id": "ab".repeat(32), "name": "Olivia", "role": "member"},
+        "server": {"id": "s", "name": "S"},
+        "channels": channels,
+    });
+    let Ok(Frame::Ready(ready)) = Frame::parse(&ready.to_string()) else {
+        panic!("the ready")
+    };
+    let mut state = State::new(*ready);
+    for n in 0..200 {
+        let m = json!({"seq": 1, "id": format!("msg{n:017}"), "channel": format!("c{n}"),
+            "author": "cd".repeat(32), "content": "x".repeat(1000), "ts": 1, "at": 1, "sig": ""});
+        let history = json!({"t": "history", "channel": format!("c{n}"), "messages": [m.clone()],
+            "more": true, "more_after": false});
+        let message = json!({"t": "message", "m": m});
+        for frame in [history, message] {
+            if let Ok(frame) = Frame::parse(&frame.to_string()) {
+                state.apply(&frame);
+            }
+        }
+    }
+    let kept = (0..200)
+        .filter(|n| state.log(&format!("c{n}")).is_some())
+        .count();
+    assert!(kept > 0 && kept <= MAX_LOGS, "{kept} logs");
+    assert!(state.log("c199").is_some(), "the newest page is kept");
 }

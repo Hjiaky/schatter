@@ -1,5 +1,32 @@
 # Not released yet
 
+- **The last rows of the inventory.** A share on a server that does not
+  rank codecs (no `codecs`) starts in the first codec of the server's
+  offer that the program sends (VP8 there), as a browser sends it when
+  the web client leaves the order to it: such a server never says that a
+  viewer cannot show H.264. The core tells which one that is with the
+  slots (`ScreenReady::first`). A person's card stands right of them,
+  else left, else below or above, as the web places it. A person's row,
+  a voice occupant, a poke's face and a message's author say to a screen
+  reader that they open a card, a conversation's row and an inbox entry
+  that they open a menu (`aria-haspopup`; Rune has it, and passes it to
+  AccessKit). The file browser shows a notice inside itself; why a
+  server's picture could not be used stands under it; the file dialog
+  for a picture lists PNG, JPEG and GIF, and the one to import an
+  identity JSON.
+- **Logs of 24 channels.** As the web client (`LOGS_MAX`), a server's
+  state keeps the messages of at most 24 channels: opening another lets
+  go of the log of the one opened longest ago, and a message for a
+  channel without a log is kept only while there is room; a channel
+  opened again asks for its newest messages again. Before, every channel
+  a message came in had a log, up to 2000 messages each and 256 MB in
+  all. The 2000 messages a channel, and how reading far back lets the
+  newest go and pages them in again, were already the web client's.
+- **Where it differed:** a chip counts those who signed their reaction
+  once that was checked, and a chip nobody signed goes, as on the web; an
+  audit entry nobody signed says "not signed", in the web's words (still
+  marked); a game's sounds are heard while deafened, as on the web.
+
 - **Screens for a viewer who cannot show H.264: VP8.** A share starts in
   H.264 as before. When the server says that someone watching cannot show
   it (`screen_codecs`, servers with `codecs`), the program keeps what
@@ -680,9 +707,10 @@ thing whether this program does it, with the place in both. It was
 made true again for the tree after the merges of the day, films and
 the smaller items included, and since then channel permissions, settings,
 terms, the cards, VP8, the cost of watching screens and the small items
-of dialogs, errors, the desktop and looks: 1143 lines, 1104 of them
-present, 7 partial, 1 absent, none in work and 31 that only a browser
-needs. This list is its "What is missing", shortened;
+of dialogs, errors, the desktop and looks, and the last rows: 1143
+lines, 1110 of them present, 1 partial (the sound of a share on Windows),
+1 that differs on purpose (six screens watched at once), none absent or
+in work, and 31 that only a browser needs. This list is its "What is missing", shortened;
 where the two differ, the inventory has the detail. What is missing,
 what a person would miss most first:
 
@@ -702,34 +730,119 @@ Whole parts:
    Windows, and the program, the installer and the update were used under
    Wine (`windows-use.sh`); none of it has run on Windows.
 
-Smaller, in the parts that are there:
-
-3. **People.** A card goes to the left of its person where there is no
-   room on the right, never below or above.
-4. **A channel is held 2000 messages at a time**: scrolling back past
-   that lets the newest go and pages them in again on the way down,
-   where the web client keeps all it loaded. Both reach the first
-   message.
-5. **Small things**: a member's row has no `aria-haspopup`, which says
-   that it opens a card; one line in the inventory.
+Nothing smaller is left in the inventory. A channel is held 2000
+messages at a time, and the logs of 24 channels, as in the web client:
+scrolling back past that lets the newest go and pages them in again on
+the way down, in both.
 
 ## Where it differs
 
-Smaller things, where what is there differs:
+Each line says whether it is so on purpose, or what it would take to do
+as the web client does. Films and sounds in messages, the picture cache
+and what is Windows' or a graphics card's alone are left to their own
+pages.
 
-- **Who reacted** is said in a chip's tooltip, and the number on the chip
-  stays the server's count; the web client counts the signed reactions
-  itself and shows that. Of a message with more than 1000 reactions, those
-  past the first 1000 are not named.
-- **A person's card** opened from their menu stands where the menu was
-  opened. Where it fits on neither side of its person it is kept inside
-  the window over them, where the web puts it below or above.
+On purpose:
+
+- **Six screens are watched at once**, where the web client has no end
+  of its own. Each is a decoder thread that decodes every frame: six of
+  1280 × 720 at 30 take 120 % of a core (see "What it costs"), and a call
+  holds up to 50 others who may all share. `docs/ARCHITECTURE.md` → The
+  native client names six as the most a server can make this program
+  decode; a browser decodes on the graphics card.
+- **Who reacted**: of a message with more than 1000 reactions, those
+  past the first 1000 are neither named nor counted once they were
+  checked. The core checks at most 1000 signatures of one frame; the
+  server lists up to 2000.
 - A picture pasted from the clipboard is written to `pasted/` in the
-  program's folder to be sent from, and cleared away a day later.
-- An entry of the audit log nobody signed says "not signed: only the
-  server says so", where the web says "not signed".
+  program's folder to be sent from, and cleared away a day later: an
+  upload is sent from a file.
+- An entry of the audit log nobody signed says "not signed", as on the
+  web, and is marked as one that is not to be trusted.
+- The one-line preview of a message (notifications) says an address with
+  a host of other than ASCII as it is shown, in Punycode, where the web
+  client's says it as typed: a notification is no place for a look-alike
+  host.
+- A mention's name is drawn isolated from the text around it, which the
+  web client does not do. A name that a server made up and that holds a
+  direction override cannot turn the words after it around.
+- A link's host is read by the `url` crate (the WHATWG parse a browser's
+  `new URL` follows); the two can still disagree on a host that a newer
+  or older Unicode table maps differently.
+- The patch notes count by the desktop app's versions: they are its
+  notes, and this program counts its own.
+- Keys: the web client has no shortcuts of its own; the ones here
+  (README) are this program's.
+- The taskbar entry asks to be looked at by the window's mark on X11, by
+  asking the compositor under Wayland (what it shows is the compositor's
+  to say) and by `FlashWindowEx` on Windows (not run there), as the
+  desktop app flashes its own; neither blinks its title, which only the
+  browser's tab does.
+- Packages: none for macOS (the desktop app has none either, and the
+  program was never built there); x86_64 only; nothing is signed unless
+  a Windows certificate is given to the workflow; no `schatter:` link
+  and no start with the desktop (the desktop app has neither). The
+  Linux packages are built on Ubuntu 24.04 and need its glibc (2.39) or
+  a later one, where the desktop app's AppImage runs on older systems.
+  The deb names its libraries as Debian 13 and Ubuntu 24.04 do.
 
-And where they differ otherwise:
+Not done yet, and what it would take:
+
+- **A person's card opened from their menu** stands where the menu was
+  opened; the web's stands by the person the menu is of. It would take
+  the key of the element a menu was opened on, kept with the menu
+  (`open_person_menu` and its seven callers in `ui/members.rs`,
+  `sidebar.rs`, `screens.rs`, `inbox.rs`, `chat.rs`), and "Show card"
+  opening `CardAnchor::Key` with it; a mention inside a message's text is
+  drawn as a run of its text, with no element of its own, so it would
+  keep the place of the pointer.
+- **Conversations put away in a browser before the server kept the
+  archive** are not taken over (the web client moves what that browser
+  kept). It would take reading `schatter.archived.<server>` of the
+  desktop app's local storage in `migrate.rs` (where the servers and
+  settings are read already), keeping those lists in a file of their
+  own, and putting each of them away once with `dm_archive` on the
+  first `ready` of that server, unread ones left out, as `moveArchive`
+  does: about 150 lines with their tests.
+- **The viewer** is zoomed with two fingers only where a trackpad sends a
+  pinch as the wheel with Ctrl; the web client also takes a touchscreen.
+  It would take Rune's touch events in `ui/viewer.rs`, two points
+  followed from their first distance; and a touchscreen to try it on.
+- **Cases**: the pictures stand still. No gloss follows the pointer, foil
+  does not drift and the stars of gold items do not twinkle; the mark of
+  the strip does not jump at each tile, and the crate does not squash
+  unevenly. The tiles that fly past before the strip slows show only
+  their tier's colour. The number of cases to give is set with − and +.
+  It would take the web's CSS animations drawn again with Rune's motion
+  (`ui/cases.rs`, `effects.rs` for the gloss and foil), each tile's
+  picture fetched for the strip, and a number field: several hundred
+  lines.
+- **The voice gate's level** is one of sixteen (-70 to -10 dB in steps
+  of 4 dB, where the web's slider steps 1 dB), and its hint says what to
+  look for, where the web says what the gate hears (LOOK.md). It would
+  take `voice.json` keeping decibels instead of the step (`sensitivity`,
+  -5 to 10, read as before and written anew), the gate taking any of
+  them (`crates/gate`), and a slider of 61 steps in `ui/settings.rs`.
+- **A group's colour** is one of eight, where the web has the browser's
+  colour field; **a server's sound slots** are stepped with − and +,
+  where the web types them. It would take a colour field (a hue and a
+  shade, or a hex field checked as the server checks it) in
+  `ui/dialogs.rs`, and number fields for the slots, bounded as now.
+
+Neither client has, and so not a difference: strike-through, headings,
+lists, emoji codes (`:name:`), channel or role mentions, big emoji-only
+messages, skin tones or custom emoji in a message (the server and the
+core have no custom emoji either: a change of the protocol and of
+`client/src/lib/markup.ts` first). Games: pool and Schrottdrift, at the
+same tables as the web client's, which does not do either what is not
+done here: a lost connection or a gap in a sender's numbers ends the game
+(nothing catches up from a log), someone who comes after the players
+watches only from what arrives after them, no result is posted, and pool
+has no clock per turn (Schrottdrift's is the players' own). Why a game
+ended is said in the window's language, in the web client's words.
+
+Left to their own pages (films and sounds in messages, the picture
+cache):
 
 - **A film's controls** are always shown over its foot, where the
   browser's come and go with the pointer; there is no menu of speeds,
@@ -750,65 +863,6 @@ And where they differ otherwise:
   system asks for less motion. The viewer shows a picture at most 4096
   pixels a side (one larger is made that small, and its size is still said
   as it is).
-- The viewer is zoomed with two fingers only where a trackpad sends a
-  pinch as the wheel with Ctrl; the web client also takes a touchscreen.
-- Conversations put away in a browser before
-  the server kept the archive are not taken over (the web client moves
-  what that browser kept).
-- Cases: the pictures stand still. No gloss follows the pointer, foil
-  does not drift and the stars of gold items do not twinkle; the mark of
-  the strip does not jump at each tile, and the crate does not squash
-  unevenly. The tiles that fly past before the strip slows show only
-  their tier's colour. The number of cases to give is set with − and +.
-- A link's host is read by the `url` crate (the WHATWG parse a browser's
-  `new URL` follows) and shown as the browser goes to it, as before; the
-  two can still disagree on a host that a newer or older Unicode table
-  maps differently. The one-line preview of a message (notifications) says
-  such an address as it is shown, where the web client's says it as typed.
-- The text of a message has no strike-through, headings, lists, emoji
-  codes (`:name:`), channel or role mentions, big emoji-only messages,
-  skin tones or custom emoji in either client: the web client has none of
-  them, and the server and the core have no custom emoji, so there is
-  nothing to match. What they would need is a change of the protocol and
-  of `client/src/lib/markup.ts` first (their vectors then follow).
-- A mention's name is drawn isolated from the text around it, which the
-  web client does not do. A name that a server made up and that holds a
-  direction override cannot turn the words after it around.
-
-- Settings: the file dialog for a picture (one's own, the card's, a
-  server's) lists every file, and one of another kind is refused after
-  it is chosen; the gate's level is one of sixteen (-70 to -10 dB in
-  steps of 4 dB, where the web's slider steps 1 dB) and its
-  hint says what to look for, where the web says what the gate hears
-  (LOOK.md); the patch notes count by the desktop app's versions. A
-  group's colour is one of eight, a server's sound slots are stepped, not
-  typed.
-- Keys: the web client has no shortcuts of its own; the ones here
-  (README) are this program's.
-- The taskbar entry asks to be looked at by the window's mark on X11,
-  by asking the compositor under Wayland (what it shows is the
-  compositor's to say) and by `FlashWindowEx` on Windows (not run there);
-  the desktop app blinks its icon. The title does not blink as the web
-  client's tab does.
-- Deafened, a game's sounds are silent (the web client plays them all the
-  same).
-- Games: pool and Schrottdrift. The web client plays the same pool at
-  the same tables, and switches them on and off. What it does not do
-  either is not done here: a lost connection or a gap in a sender's
-  numbers ends the game (nothing catches up from a log), someone who comes
-  after the players watches only from what arrives after them, no result
-  is posted, and pool has no clock per turn (Schrottdrift's is the
-  players' own). Why a game ended (the connection, tables switched off,
-  the table closed, the server taken out) is said in the window's
-  language, in the web client's words.
-
-- Packages: none for macOS (the desktop app has none either, and the
-  program was never built there); x86_64 only; nothing is signed unless
-  a Windows certificate is given to the workflow; no `schatter:` link
-  and no start with the desktop (the desktop app has neither). The
-  Linux packages are built on Ubuntu 24.04 and need its glibc (2.39) or
-  a later one, where the desktop app's AppImage runs on older systems.
-  The deb names its libraries as Debian 13 and Ubuntu 24.04 do.
 
 ## Known to be wrong
 

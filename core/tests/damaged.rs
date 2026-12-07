@@ -11,7 +11,7 @@ use std::net::SocketAddr;
 use std::time::Instant;
 
 use schatter_core::state::{self, State};
-use schatter_core::voice::{Output, Voice, VoiceEvent};
+use schatter_core::voice::{Output, VideoCodec, Voice, VoiceEvent};
 use schatter_core::wire::{Frame, ScreenSlots};
 use schatter_core::{Address, Identity};
 use str0m::change::SdpOffer;
@@ -643,8 +643,12 @@ fn an_honest_exchange_still_works() {
     assert!(voice.join_offer().is_err(), "joining twice");
     let (answer, next) = honest(&offer);
     voice.answer(&answer).unwrap();
+    let mid = next
+        .lines()
+        .filter_map(|l| l.strip_prefix("a=mid:"))
+        .next_back();
     let slots = ScreenSlots {
-        video: "2".into(),
+        video: mid.unwrap().trim().into(),
         audio: None,
     };
     let reply = voice.offer(&next, Some(&slots)).unwrap();
@@ -658,7 +662,11 @@ fn an_honest_exchange_still_works() {
         }
     }
     assert!(
-        events.contains(&VoiceEvent::ScreenReady { audio: false }),
+        // The server lists VP8 first, as a browser would send it there.
+        events.contains(&VoiceEvent::ScreenReady {
+            audio: false,
+            first: Some(VideoCodec::Vp8),
+        }),
         "{events:?}"
     );
     // The tracks themselves are told once media flows; `tests/voice.rs`

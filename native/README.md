@@ -108,7 +108,9 @@ A share is encoded by the processor (OpenH264, on one thread: about
 cannot show H.264 (a browser built without it), the server says so and
 the share goes on in VP8 for everyone watching, from a whole picture,
 without being started again; it stays in VP8 for the rest of the call,
-as the web client's does. VP8 is encoded by the processor alone, on one
+as the web client's does. A server from before that (one that does not
+list `codecs`) says nothing of such a viewer: there a share starts in the
+codec its offer lists first, as a browser's does. VP8 is encoded by the processor alone, on one
 thread, and costs more: here about 17 ms a picture of 720p and 39 of
 1080p, where OpenH264 takes 4 and 10 (`RELEASE.md`), so a share of
 1080p in VP8 gives up pictures or size on a slow processor by the same

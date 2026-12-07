@@ -181,6 +181,16 @@ pub fn error_text(label: impl Into<String>, th: &Theme) -> El {
     small(label, th.danger).wrap()
 }
 
+/// A notice where it is seen inside a dialog, as the web client's file
+/// browser shows `conn.notice` (`<p class="error-text" role="status">`):
+/// in the words of an error, read out politely when it comes.
+pub fn status_text(key: &str, label: impl Into<String>, th: &Theme) -> El {
+    el().key(key.to_owned())
+        .role("status")
+        .w_full()
+        .child(error_text(label, th))
+}
+
 /// A text field as `.input` is: on the tone of a control, with a ring in
 /// the accent while it has the keys. `field` is a `text_input(..)`; its
 /// `.on_edit(..)` and the rest are the caller's.
@@ -664,6 +674,25 @@ pub fn breath(calm: bool, th: &Theme) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A notice in a dialog is a status, read out when it comes, as the
+    /// web's file browser has it; and the file browser shows it.
+    #[test]
+    fn a_notice_in_a_dialog_is_a_status() {
+        fn view(_: &(), _: &mut rune::Cx<()>) -> El {
+            let th = Theme::new(&Look::default(), false);
+            col().child(status_text("dlg-files-notice", "The upload failed.", &th))
+        }
+        let spec = rune::AppSpec::new("notice", (400.0, 200.0), || (), view);
+        let mut rt = rune::App::new(spec).headless_runtime((400.0, 200.0), rune::Env::default());
+        rt.frame(0.0);
+        let tree = rt.accessibility_json().to_string();
+        assert!(tree.contains(r#""key":"dlg-files-notice""#), "{tree}");
+        assert!(tree.contains(r#""role":"status""#), "{tree}");
+        assert!(tree.contains("The upload failed."), "{tree}");
+        let files = include_str!("dialogs.rs");
+        assert!(files.contains(r#"status_text("dlg-files-notice", notice.clone(), th)"#));
+    }
 
     // fix-09: R15-4, every icon that is a button is named.
     /// Each `icon_btn` call in the window's code, with what is chained to

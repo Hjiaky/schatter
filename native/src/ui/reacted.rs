@@ -1,7 +1,8 @@
 //! Who reacted to the messages on screen (`watchReactions` of the web's
-//! `server.svelte.ts`). The counts on the chips are the server's word; the
-//! signed reactions are asked for, one message after the other, and the
-//! core passes on those their authors signed. Their names stand in a
+//! `server.svelte.ts`). The counts on the chips are the server's word until
+//! the signed reactions are asked for, one message after the other, and the
+//! core passes on those their authors signed; then they count those, as the
+//! web client does (`chip_count` in `chat.rs`). Their names stand in a
 //! chip's tooltip.
 //!
 //! Everything here has an end, whatever a server answers: one request at a

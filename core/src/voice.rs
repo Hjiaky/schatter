@@ -144,7 +144,13 @@ pub enum VoiceEvent {
     },
     /// The server set up the slots for this client's screen: frames can be
     /// sent. `audio`: whether there is one for the screen's sound.
-    ScreenReady { audio: bool },
+    /// `first`: of the codecs this client sends, the one the server's
+    /// offer lists first on the screen's line: what a browser sends where
+    /// the server does not rank codecs (no `codecs` feature).
+    ScreenReady {
+        audio: bool,
+        first: Option<VideoCodec>,
+    },
     /// The slots are gone: the share is over.
     ScreenEnded,
     /// A viewer needs a whole picture: make the next frame a keyframe.
@@ -373,6 +379,7 @@ impl Voice {
                 Ok(answer) => answer,
                 Err(e) => return Err(v.fail(&format!("the server's offer: {e}"))),
             };
+            let first = screen.and_then(|s| first_video(sdp, &s.video));
             // The slots for a screen capture: the server receives on them,
             // so they are answered send only.
             let slots = screen.map(|s| Slots {
@@ -385,6 +392,7 @@ impl Voice {
                     v.video_began = None;
                     v.queued.push_back(VoiceEvent::ScreenReady {
                         audio: slots.audio.is_some(),
+                        first,
                     });
                 }
                 (true, None) => v.queued.push_back(VoiceEvent::ScreenEnded),
@@ -787,6 +795,92 @@ fn bits_of(estimate: Bitrate) -> u64 {
         (bits as u64).min(ESTIMATE_MOST)
     } else {
         0
+    }
+}
+
+/// Of the codecs this client sends, the one an offer lists first on the
+/// m-line `mid`: a VP8, or an H.264 as [`fits`] takes it. One pass over
+/// the offer, whatever it holds; what does not read is passed over.
+fn first_video(sdp: &str, mid: &str) -> Option<VideoCodec> {
+    /// What a payload type of the line was said to be: its name (VP8,
+    /// H.264, or another), and whether its parameters are those of the
+    /// H.264 this client sends.
+    #[derive(Default, Clone, Copy)]
+    struct Kind {
+        vp8: bool,
+        h264: bool,
+        baseline: bool,
+    }
+    let mut payloads: Option<&str> = None;
+    let mut ours = false;
+    let mut kinds: HashMap<&str, Kind> = HashMap::new();
+    for line in sdp.lines().map(|line| line.trim_end_matches('\r')) {
+        if let Some(rest) = line.strip_prefix("m=") {
+            if ours {
+                break;
+            }
+            payloads = rest.splitn(4, ' ').nth(3);
+            kinds.clear();
+        } else if line.strip_prefix("a=mid:").map(str::trim) == Some(mid) {
+            ours = true;
+        } else if let Some(rest) = line.strip_prefix("a=rtpmap:") {
+            let (pt, name) = rest.split_once(' ').unwrap_or((rest, ""));
+            let name = name.split('/').next().unwrap_or("");
+            let kind = kinds.entry(pt).or_default();
+            kind.vp8 = name.eq_ignore_ascii_case("VP8");
+            kind.h264 = name.eq_ignore_ascii_case("H264");
+        } else if let Some(rest) = line.strip_prefix("a=fmtp:") {
+            let (pt, params) = rest.split_once(' ').unwrap_or((rest, ""));
+            let field = |key: &str| {
+                params
+                    .split(';')
+                    .filter_map(|p| p.trim().split_once('='))
+                    .find(|(k, _)| k.eq_ignore_ascii_case(key))
+                    .map(|(_, v)| v.trim())
+            };
+            let baseline = field("profile-level-id")
+                .and_then(|id| u32::from_str_radix(id, 16).ok())
+                == Some(0x42e01f);
+            let mode = field("packetization-mode") == Some("1");
+            kinds.entry(pt).or_default().baseline = baseline && mode;
+        }
+    }
+    if !ours {
+        return None;
+    }
+    payloads?
+        .split_ascii_whitespace()
+        .find_map(|pt| match kinds.get(pt) {
+            Some(kind) if kind.vp8 => Some(VideoCodec::Vp8),
+            Some(kind) if kind.h264 && kind.baseline => Some(VideoCodec::H264),
+            _ => None,
+        })
+}
+
+#[cfg(test)]
+mod first_video_tests {
+    use super::{VideoCodec, first_video};
+
+    const LINE: &str = "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=mid:0\r\na=rtpmap:111 opus/48000/2\r\n\
+        m=video 9 UDP/TLS/RTP/SAVPF 97 96 98\r\na=mid:1\r\na=rtpmap:96 VP8/90000\r\n\
+        a=rtpmap:97 rtx/90000\r\na=fmtp:97 apt=96;profile-level-id=42e01f;packetization-mode=1\r\n\
+        a=rtpmap:98 H264/90000\r\na=fmtp:98 profile-level-id=42e01f;packetization-mode=1\r\n";
+
+    #[test]
+    fn the_first_codec_this_client_sends_in_the_order_of_the_line() {
+        // rtx is passed over, though its parameters look like H.264's.
+        assert_eq!(first_video(LINE, "1"), Some(VideoCodec::Vp8));
+        let h264_first = LINE.replace("97 96 98", "98 96");
+        assert_eq!(first_video(&h264_first, "1"), Some(VideoCodec::H264));
+        // An H.264 of another profile is not what this client sends.
+        let high = h264_first
+            .replace("98 96", "98")
+            .replace("42e01f", "640c1f");
+        assert_eq!(first_video(&high, "1"), None);
+        assert_eq!(first_video(LINE, "0"), None);
+        assert_eq!(first_video(LINE, "2"), None);
+        assert_eq!(first_video("", "1"), None);
+        assert_eq!(first_video("m=video\na=mid:1\na=rtpmap:96", "1"), None);
     }
 }
 

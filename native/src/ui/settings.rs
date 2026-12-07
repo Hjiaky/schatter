@@ -293,32 +293,41 @@ impl Client {
                     (st.server.limits.avatar, st.server.limits.avatar_side)
                 }),
         };
-        tx.open_file(
-            FileDialogOptions::default(),
-            move |this: &mut Client, picked, _tx| {
-                let Ok(Some(path)) = picked else {
-                    return;
-                };
-                let square = matches!(whose, PictureFor::Me);
-                // shortcut: made ready here, where the window waits for it
-                // (a file of at most 32 MB); on a thread of its own once
-                // the window has a way to hear from one.
-                match prepare_picture(&path, square, limit.0, limit.1) {
-                    Ok(data) => match &whose {
-                        PictureFor::Me => this.send(Cmd::SetAvatar(Some(data))),
-                        PictureFor::Server(key) => {
-                            use base64::Engine;
-                            let data = base64::engine::general_purpose::STANDARD.encode(&data);
-                            this.send(Cmd::Request {
-                                server: key.clone(),
-                                request: schatter_core::wire::Request::SetIcon { data: Some(data) },
-                            });
-                        }
-                    },
-                    Err(why) => this.say_notice(why),
+        tx.open_file(picture_files(), move |this: &mut Client, picked, _tx| {
+            let Ok(Some(path)) = picked else {
+                return;
+            };
+            this.server_icon_error(&whose, None);
+            let square = matches!(whose, PictureFor::Me);
+            // shortcut: made ready here, where the window waits for it
+            // (a file of at most 32 MB); on a thread of its own once
+            // the window has a way to hear from one.
+            match prepare_picture(&path, square, limit.0, limit.1) {
+                Ok(data) => match &whose {
+                    PictureFor::Me => this.send(Cmd::SetAvatar(Some(data))),
+                    PictureFor::Server(key) => {
+                        use base64::Engine;
+                        let data = base64::engine::general_purpose::STANDARD.encode(&data);
+                        this.send(Cmd::Request {
+                            server: key.clone(),
+                            request: schatter_core::wire::Request::SetIcon { data: Some(data) },
+                        });
+                    }
+                },
+                Err(why) => {
+                    if !this.server_icon_error(&whose, Some(why.clone())) {
+                        this.say_notice(why);
+                    }
                 }
-            },
-        );
+            }
+        });
+    }
+
+    /// Says why a server's picture could not be used under it in the
+    /// server's settings, as the web client does, where they are still
+    /// open for that server; `None` takes it away. Whether it was said.
+    fn server_icon_error(&mut self, whose: &PictureFor, why: Option<String>) -> bool {
+        icon_error_in(&mut self.dialog, whose, why)
     }
 
     /// Writes the identity to a file the web client can import.
@@ -351,7 +360,8 @@ impl Client {
     fn import_identity(&mut self, tx: &mut Tx) {
         let name = self.my_name.clone();
         tx.open_file(
-            FileDialogOptions::default(),
+            // `accept="application/json,.json"`, as on the web.
+            FileDialogOptions::default().filter("JSON", &["json"]),
             move |this: &mut Client, picked, _tx| {
                 let Ok(Some(path)) = picked else {
                     return;
@@ -2499,10 +2509,78 @@ fn import_failure(e: &schatter_core::Error) -> String {
     }
 }
 
+/// The file dialog for a picture (one's own, the card's, a server's) lists
+/// the kinds the web client's takes (`accept="image/png,image/jpeg,image/gif"`);
+/// one of another kind chosen all the same is refused after.
+pub(super) fn picture_files() -> FileDialogOptions {
+    FileDialogOptions::default().filter(t("native.file.pictures"), &["png", "jpg", "jpeg", "gif"])
+}
+
+/// [`Client::server_icon_error`], on the dialog that is open.
+fn icon_error_in(
+    dialog: &mut Option<super::Dialog>,
+    whose: &PictureFor,
+    why: Option<String>,
+) -> bool {
+    let PictureFor::Server(key) = whose else {
+        return false;
+    };
+    match dialog {
+        Some(super::Dialog::ServerSettings(d)) if &d.server == key => {
+            d.icon_error = why;
+            true
+        }
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use rune::Key;
+
+    /// Why a server's picture could not be used is said under it while
+    /// that server's settings are open, as the web client says it; else
+    /// it is a notice. Choosing again takes it away.
+    #[test]
+    fn the_file_dialog_for_a_picture_lists_pictures() {
+        let filters = picture_files().filters;
+        assert_eq!(filters.len(), 1);
+        assert_eq!(filters[0].1, ["png", "jpg", "jpeg", "gif"]);
+        assert!(!filters[0].0.starts_with("native."), "no words for it");
+    }
+
+    #[test]
+    fn a_server_pictures_error_is_said_under_it() {
+        let server: crate::net::Key = "https://a.example".into();
+        let mut dialog = Some(super::super::Dialog::ServerSettings(
+            super::super::dialogs::ServerSettings {
+                server: server.clone(),
+                name: rune::TextEdit::new("Harbour"),
+                slots: [0; 3],
+                icon_error: None,
+            },
+        ));
+        let error = |d: &Option<super::super::Dialog>| match d {
+            Some(super::super::Dialog::ServerSettings(d)) => d.icon_error.clone(),
+            _ => None,
+        };
+        let it = PictureFor::Server(server.clone());
+        assert!(icon_error_in(&mut dialog, &it, Some("too large".into())));
+        assert_eq!(error(&dialog).as_deref(), Some("too large"));
+        assert!(icon_error_in(&mut dialog, &it, None));
+        assert_eq!(error(&dialog), None);
+        // One's own picture, or another server's: a notice.
+        assert!(!icon_error_in(
+            &mut dialog,
+            &PictureFor::Me,
+            Some("x".into())
+        ));
+        let other = PictureFor::Server("https://b.example".into());
+        assert!(!icon_error_in(&mut dialog, &other, Some("x".into())));
+        assert!(!icon_error_in(&mut None, &it, Some("x".into())));
+        assert_eq!(error(&dialog), None);
+    }
 
     /// A file that is no identity says so; one that is, with a secret
     /// that does not read, is damaged (the web client's two words).

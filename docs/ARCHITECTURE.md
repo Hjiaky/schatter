@@ -1100,7 +1100,11 @@ It holds the server to what the server holds clients to:
 
 - **State.** What a client knows about a server, built from `ready` and
   kept up by applying frames: members, channels, who is in voice, and a
-  log of at most 2000 messages per channel, each with at most 64 kinds of
+  log of at most 2000 messages per channel, of at most 24 channels as the
+  web client keeps them (`MAX_LOGS`: opening one, `State::use_log`, or a
+  page of its history lets go of the log opened longest ago, a log that
+  only messages made going first; a message for a channel without a log
+  is kept only while there is room), each with at most 64 kinds of
   reaction, whether they came one by one or with the message (`me` on
   those is the server's word). Since anyone can hand it frames, it holds
   what it keeps to sizes of its own (`wire::MAX_ID` and its kin, smaller
@@ -1381,7 +1385,12 @@ versions the server does not (`native/README.md`). It runs on Linux
   a share. VP8 is encoded on the processor only (the cards' encoders
   make H.264), under the same rules of size, pictures a second, bit
   rate, keyframes and the processor's time as H.264
-  (`crates/video/src/vp8.rs`, `src/rate.rs`). Up to six screens are watched at
+  (`crates/video/src/vp8.rs`, `src/rate.rs`). A server without `codecs`
+  never says that a viewer cannot show the share; there the share starts
+  in the first codec of the server's offer for its slot that this client
+  sends (the core reads it from the offer, `ScreenReady::first`), as a
+  browser sends the first of the offer when the web client leaves the
+  order to it. Up to six screens are watched at
   once, and a seventh is refused with a word why; each has a decoder thread of its own, counted for as long as it
   runs and gone with its track, so that screens which come and go start
   no more of them (what was still queued for a track that ended is
@@ -1561,7 +1570,9 @@ versions the server does not (`native/README.md`). It runs on Linux
   message is parsed once for its id and text, not on every rebuild, and
   the parse is linear in the text; at most 100 formatted pieces a
   message, the rest plain text. The rows of the channel on screen are made
-  from the log (`ui/chat.rs`), 2000 messages at most. A message that
+  from the log (`ui/chat.rs`), 2000 messages at most; the logs of 24
+  channels are kept, and a channel opened again whose log went asks for
+  its newest page again, as the web client does. A message that
   comes at the end of it makes its own row, and the first message's again
   where the oldest went for it; the rows between stay as they are. Every
   other change (an edit, a reaction, a page of history, a picture that

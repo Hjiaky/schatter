@@ -1164,6 +1164,11 @@ struct InCall {
     /// not show its share so far can show: all of them while nobody has
     /// had that trouble. Kept for the length of the call, as on the web.
     accepts: Codecs,
+    /// Of the codecs this client sends, the one the server's offer listed
+    /// first on the screen's line: what a share is sent in where the
+    /// server does not rank codecs (no `codecs`), as a browser sends the
+    /// first of the offer there.
+    offered: Option<VideoCodec>,
     /// The sound card, held only while in a call: no microphone is open
     /// when nobody could hear it. (`None` only while it is being closed.)
     devices: Option<Devices>,
@@ -2815,7 +2820,8 @@ impl Worker {
                 let n = self.game_sounds.wrapping_add(1);
                 self.game_sounds = n;
                 let clip = self.bank.get_or_insert_with(Bank::new).clip(sound.kind, n);
-                self.mixer.play(clip, sound.gain());
+                // Heard deafened too, as the web client's game sounds are.
+                self.mixer.play_deafened_too(clip, sound.gain());
                 self.open_playback().await;
             }
             Cmd::MicTest(on) => {
@@ -3953,6 +3959,7 @@ impl Worker {
         self.mixer.set_silent(self.deafened);
         self.call = Some(InCall {
             accepts: Codecs::ALL,
+            offered: None,
             server,
             call,
             channel,
@@ -4256,9 +4263,11 @@ impl Worker {
         // The core looks for room for all of it; until it has found some
         // the share sends what the estimate allows.
         call.call.want_bitrate(rate.wanted());
-        // In what every viewer of this call who had trouble so far can
-        // show: H.264 unless one of them cannot.
-        let codec = call.accepts.best().unwrap_or(VideoCodec::H264);
+        let ranked = self
+            .conns
+            .get(&call.server)
+            .is_some_and(|c| c.has("codecs"));
+        let codec = share_codec(ranked, call.accepts, call.offered);
         let kept = self.parked.take().map(|(share, _)| share);
         call.share = Some(match kept.filter(|share| share.fits(&options)) {
             Some(mut share) => {
@@ -4533,7 +4542,8 @@ impl Worker {
             // The core says it once for each time the slots come; a screen
             // that is being captured is not captured a second time.
             Some(VoiceEvent::ScreenReady { .. }) if call.share.is_some() => {}
-            Some(VoiceEvent::ScreenReady { .. }) => {
+            Some(VoiceEvent::ScreenReady { first, .. }) => {
+                call.offered = first;
                 self.begin_share();
                 self.pictures_sent = 0;
                 self.trace(|| "sharing on".into());
@@ -4900,6 +4910,20 @@ impl Worker {
 /// as every encoder here makes it (constrained baseline, packetization
 /// mode 1), then VP8, for a viewer who cannot show that.
 const SENDS: [VideoCodec; 2] = [VideoCodec::H264, VideoCodec::Vp8];
+
+/// What a share starts in. Where the server ranks codecs (`codecs`), in
+/// what every viewer of this call who had trouble so far can show: H.264
+/// unless one of them cannot, as the web client puts its choice first in
+/// the offer. Where it does not, it says nothing of a viewer who cannot
+/// show the share, and the web client leaves the order to the browser,
+/// which sends the first of the offer: so does this client.
+fn share_codec(ranked: bool, accepts: Codecs, offered: Option<VideoCodec>) -> VideoCodec {
+    if ranked {
+        accepts.best().unwrap_or(VideoCodec::H264)
+    } else {
+        offered.unwrap_or(VideoCodec::H264)
+    }
+}
 
 /// Some of [`SENDS`], one bit each, in its order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -6611,6 +6635,22 @@ mod fix_08 {
         let have = Codecs::ALL.and(named(&["VP8"]));
         assert_eq!(have.best(), Some(VideoCodec::Vp8));
         assert_eq!(have.and(named(&["H264 42e01f 1"])).best(), None);
+    }
+
+    /// A share starts as the web client's does: in its own choice where
+    /// the server ranks codecs (`codecs`), and in the first of the offer
+    /// that it sends where it does not.
+    #[test]
+    fn a_share_starts_in_the_offers_first_codec_where_the_server_ranks_none() {
+        let vp8 = Codecs(2);
+        let first = Some(VideoCodec::Vp8);
+        assert_eq!(share_codec(true, Codecs::ALL, first), VideoCodec::H264);
+        assert_eq!(share_codec(true, vp8, None), VideoCodec::Vp8);
+        assert_eq!(share_codec(true, Codecs(0), first), VideoCodec::H264);
+        assert_eq!(share_codec(false, Codecs::ALL, first), VideoCodec::Vp8);
+        let h264 = Some(VideoCodec::H264);
+        assert_eq!(share_codec(false, vp8, h264), VideoCodec::H264);
+        assert_eq!(share_codec(false, Codecs::ALL, None), VideoCodec::H264);
     }
 
     /// Which words a call that could not be joined is told in.

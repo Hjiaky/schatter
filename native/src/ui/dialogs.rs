@@ -327,6 +327,9 @@ pub struct ServerSettings {
     pub server: Key,
     pub name: TextEdit,
     pub slots: [u32; 3],
+    /// Why the picture chosen last could not be used: said under the
+    /// picture, as on the web, until another is chosen.
+    pub icon_error: Option<String>,
 }
 
 impl ServerSettings {
@@ -346,6 +349,7 @@ impl ServerSettings {
             server,
             name,
             slots,
+            icon_error: None,
         }
     }
 }
@@ -3096,6 +3100,13 @@ impl Client {
                     })),
                 th,
             ));
+            if let Some(why) = &d.icon_error {
+                body = body.child(
+                    parts::error_text(why.clone(), th)
+                        .key("dlg-icon-error")
+                        .role("alert"),
+                );
+            }
         }
         // As the web's form: the name's field, and Save under it on the right.
         let problem = name_problem(&d.name, self.name_limit(&key, NameOf::Server));
@@ -3584,6 +3595,11 @@ impl Client {
             .gap(S2)
             .child(bar)
             .children(ask);
+        // A notice is said in the dialog, which covers the chat where it
+        // is said otherwise.
+        if let Some((notice, _)) = &self.notice {
+            pane = pane.child(parts::status_text("dlg-files-notice", notice.clone(), th));
+        }
         if d.folder != "/" && none {
             pane = pane.child(parts::hint(t("files.emptyFolder"), th));
         }
@@ -3898,7 +3914,7 @@ fn audit_mark(verified: Option<bool>) -> (&'static str, bool) {
     match verified {
         Some(true) => ("dialogs.audit.signed", false),
         Some(false) => ("dialogs.audit.badSignature", true),
-        None => ("native.audit.serverWord", true),
+        None => ("dialogs.audit.unsigned", true),
     }
 }
 
@@ -4382,6 +4398,7 @@ mod tests {
         assert_eq!(audit_mark(Some(true)), ("dialogs.audit.signed", false));
         let (unsigned, warn) = audit_mark(None);
         assert!(warn, "shown like a signed entry");
+        assert_eq!(unsigned, "dialogs.audit.unsigned", "the web client's words");
         assert_ne!(t(unsigned), unsigned, "no words for it");
         assert!(audit_mark(Some(false)).1);
     }

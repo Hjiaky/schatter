@@ -648,6 +648,7 @@ impl Client {
                     .cursor(Cursor::Pointer)
                     .hover_fill(th.surface)
                     .expanded(open)
+                    .has_popup(rune::HasPopup::Dialog)
                     .press_on_down()
                     .on_press(move |s: &mut Client| {
                         // One that only passed by is kept.
