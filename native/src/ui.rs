@@ -3165,14 +3165,14 @@ impl Client {
             return;
         };
         let me = state.me.id.clone();
+        let next = state
+            .voices_in(&channel)
+            .find(|v| v.screen && v.user != me && !self.watching.contains(&v.user))
+            .map(|v| v.user.clone())
+            .filter(|_| self.watching.len() < MAX_WATCHED);
         let user = match user {
             Some(user) => user,
-            None => match state
-                .voices_in(&channel)
-                .find(|v| v.screen && v.user != me && !self.watching.contains(&v.user))
-                .map(|v| v.user.clone())
-                .filter(|_| self.watching.len() < MAX_WATCHED)
-            {
+            None => match next {
                 Some(user) => user,
                 None => {
                     self.unwatch();
@@ -3584,6 +3584,8 @@ pub fn view(s: &Client, cx: &mut Cx<Client>) -> El {
 }
 
 fn view_of(s: &Client, cx: &mut Cx<Client>) -> El {
+    // The screens in this view say so as they are put in it.
+    s.stage.begin_view();
     let clear = !cx.system_reduced_transparency();
     // Clear glass: whether what is behind the window shows, and how.
     let blur = theme::backdrop_for(&s.prefs.theme, clear);

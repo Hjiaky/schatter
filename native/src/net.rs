@@ -4834,6 +4834,9 @@ fn decode_on_a_thread(
             let Ok(mut decoder) = Decoder::new() else { return };
             let mut shown = 0u64;
             let mut traced = Instant::now();
+            // For the trace: pictures decoded, and the time decoding and
+            // making them took (made_us is within decode_us).
+            let (mut decoded_count, mut made_us, mut decode_us) = (0u64, 0u64, 0u64);
             // Ends when the track does: its sender is dropped, and what
             // was still on its way is not decoded.
             while let Ok(frame) = rx.recv() {
@@ -4842,17 +4845,33 @@ fn decode_on_a_thread(
                 if !live.load(Ordering::Relaxed) {
                     return;
                 }
-                match decoder.decode(&frame) {
-                    Ok(Some(picture)) => {
-                        let (w, h) = (picture.width, picture.height);
-                        if stage.show(&user, picture, &live) {
+                // Every frame is decoded, since the next builds on it; a
+                // picture is made of it only as the stage wants one.
+                let began = Instant::now();
+                let decoded = decoder.decode_with(&frame, |yuv| {
+                    let size = (yuv.width, yuv.height);
+                    let Some(mut wanted) = stage.wants(&user, size.0, size.1, &live) else {
+                        return (size, false);
+                    };
+                    let began = Instant::now();
+                    let made = yuv.to_rgba(wanted.width, wanted.height, &mut wanted.buffer);
+                    made_us += micros(began.elapsed());
+                    let put = made.is_ok_and(|made| stage.put(&user, size, made, wanted.buffer, &live));
+                    (size, put)
+                });
+                decode_us += micros(began.elapsed());
+                match decoded {
+                    Ok(Some(((w, h), put))) => {
+                        decoded_count += 1;
+                        if put {
                             shown += 1;
                         }
                         if trace && traced.elapsed() >= Duration::from_secs(1) {
                             traced = Instant::now();
-                            let (b, g, r) = stage.centre(&user).unwrap_or_default();
+                            let (r, g, b) = stage.centre(&user).unwrap_or_default();
+                            let (mw, mh) = stage.made(&user).unwrap_or_default();
                             println!(
-                                "TRACE screen {} {w}x{h} pictures={shown} centre=#{r:02x}{g:02x}{b:02x}",
+                                "TRACE screen {} {w}x{h} pictures={shown} centre=#{r:02x}{g:02x}{b:02x} decoded={decoded_count} made={mw}x{mh} made_us={made_us} decode_us={decode_us}",
                                 crate::ui::cut_id(&user)
                             );
                         }

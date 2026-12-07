@@ -265,6 +265,14 @@ fn main() {
             #[cfg(target_os = "linux")]
             icon::set();
         });
+    // The stage makes a screen's next picture once the window has shown
+    // the one before (`stage.rs`).
+    let shown = stage.clone();
+    let app = app.on_frame_encoded(move |frame| match frame.outcome() {
+        rune::FrameOutcome::Drawn => shown.frame(true),
+        rune::FrameOutcome::Skipped => shown.frame(false),
+        rune::FrameOutcome::Unchanged => {}
+    });
     // With `--trace` the frames drawn are counted, for `measure.sh`.
     let app = if trace {
         app.on_frame_drawn(|rt| rt.state.frame_drawn())

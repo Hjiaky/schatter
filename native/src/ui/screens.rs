@@ -11,7 +11,7 @@
 
 use std::time::{Duration, Instant};
 
-use rune::{Cursor, Cx, El, SurfaceFit, Tx, col, el, row, text};
+use rune::{Cursor, Cx, El, ImageFilter, SurfaceFit, Tx, col, el, row, text};
 use schatter_core::wire::ChannelKind;
 
 use super::i18n::{t, tp};
@@ -65,21 +65,32 @@ impl Client {
         let awake = self.stage_wake.is_some();
         let shown = if awake { 1.0 } else { 0.0 };
         let screen = match self.stage.newest(user) {
-            // The largest box of the picture's shape that the tile has room for.
+            // The largest box of the picture's shape that the tile has room
+            // for. Its picture is made as large as the window's pixels
+            // there (`crate::stage`), so that Rune draws it pixel for
+            // pixel: the nearest texel is the one, and the cheapest.
             Some((pixels, w, h)) => {
+                self.stage.in_view(user);
+                let filter = if self.stage.at_drawn_size(user) {
+                    ImageFilter::Nearest
+                } else {
+                    ImageFilter::Linear
+                };
                 let u5 = user.to_owned();
                 el().aspect_fit(w.max(1) as f32 / h.max(1) as f32)
                     .pixels_fit(&pixels, SurfaceFit::Fit)
+                    .image_filter(filter)
                     .on_layout_tx(move |s: &mut Client, rect: [f32; 4], tx| {
+                        let scale = tx.scale();
+                        s.stage.drawn_at(&u5, rect[2] * scale, rect[3] * scale);
                         s.trace(|| {
                             format!(
-                                "tile {} {:.0},{:.0} {:.0}x{:.0} scale={}",
+                                "tile {} {:.0},{:.0} {:.0}x{:.0} scale={scale}",
                                 super::cut_id(&u5),
                                 rect[0],
                                 rect[1],
                                 rect[2],
-                                rect[3],
-                                tx.scale()
+                                rect[3]
                             )
                         });
                     })
