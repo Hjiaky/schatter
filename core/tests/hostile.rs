@@ -1613,6 +1613,61 @@ async fn an_archive_mark_is_no_later_than_the_newest_message() {
     assert!(matches!(next(&mut session).await, Event::Unreadable(_)));
 }
 
+/// A conversation's id is a hash of the other person's, so a server that
+/// makes the id so can name anything as that person, megabytes of it. Such
+/// a conversation is left out of `ready` and not passed on later; the one
+/// that is as it should be still is.
+#[tokio::test]
+async fn a_conversation_larger_than_one_can_be_is_not_passed_on() {
+    let peer = Identity::generate("Peer").unwrap();
+    let peer_id = peer.id().to_owned();
+    let options = server(move |mut ws| async move {
+        let key = me();
+        let hello = hear(&mut ws).await;
+        let nonce = "ab".repeat(32);
+        let proof = schatter_proto::server_proof_payload(hello["nonce"].as_str().unwrap(), &nonce);
+        say(
+            &mut ws,
+            json!({"t": "challenge", "v": 1, "server": info(key.id()), "nonce": nonce,
+                   "sig": key.sign(&proof)}),
+        )
+        .await;
+        let auth = hear(&mut ws).await;
+        let user = auth["user"].as_str().unwrap().to_owned();
+        let huge = "ab".repeat(1_000_000);
+        let huge_channel = schatter_proto::dm_channel_id(key.id(), &user, &huge);
+        let real = schatter_proto::dm_channel_id(key.id(), &user, peer.id());
+        let mut first = ready(key.id(), &user);
+        first["dms"] = json!([
+            {"channel": huge_channel, "peer": huge, "last_seq": 1},
+            {"channel": real, "peer": peer.id(), "last_seq": 1},
+        ]);
+        say(&mut ws, first).await;
+        say(
+            &mut ws,
+            json!({"t": "dm", "dm": {"channel": huge_channel, "peer": huge, "last_seq": 2}}),
+        )
+        .await;
+        say(
+            &mut ws,
+            json!({"t": "dm", "dm": {"channel": real, "peer": peer.id(), "last_seq": 2}}),
+        )
+        .await;
+        park(ws).await;
+    })
+    .await;
+    let mut options = options;
+    options.timeouts.idle = Duration::from_secs(5);
+    let (mut session, ready) = connect(&options).await.unwrap();
+    assert_eq!(ready.dms.len(), 1);
+    assert_eq!(ready.dms[0].peer, peer_id);
+    assert!(matches!(next(&mut session).await, Event::Unreadable(_)));
+    match next(&mut session).await {
+        Event::Frame(Frame::Dm { dm }) => assert_eq!(dm.peer, peer_id),
+        other => panic!("{other:?}"),
+    }
+}
+
 /// A server keeps what it passes on for as long as it likes. An ephemeral
 /// message it hands out again, once read and put away, is not shown again.
 #[tokio::test]
@@ -3946,4 +4001,99 @@ async fn a_server_from_before_signed_actions_is_told_by_the_older_frames() {
             .is_err(),
         "nothing more was sent"
     );
+}
+
+/// A page of the audit log, the answer to an action and an invite are
+/// only passed on, so they are held to what a server sends like the
+/// other such frames: a page of a hundred entries of at most 4 kB each,
+/// an id, a code. An honest page is passed on; one larger than any server
+/// sends is unreadable, and the session goes on.
+#[tokio::test]
+async fn audit_pages_answers_and_invites_larger_than_any_server_sends_are_not_passed_on() {
+    let big = 100_000;
+    let u = "ab".repeat(32);
+    let entry = |seq: i64, act: Value| {
+        json!({"seq": seq, "id": format!("act{seq:016}"), "actor": u, "ts": 5, "at": 6,
+               "act": act, "sig": null})
+    };
+    let page =
+        |entries: Vec<Value>| json!({"t": "audit", "more": true, "entries": entries, "next": 1});
+    // As large as an honest server makes one.
+    let honest = page(
+        (1..=100)
+            .map(|n| {
+                entry(
+                    n,
+                    json!(format!(
+                        "{{\"k\":\"leave\",\"x\":\"{}\"}}",
+                        "y".repeat(4000)
+                    )),
+                )
+            })
+            .collect(),
+    );
+    let mut options = saying(me(), vec![honest]).await;
+    options.timeouts.idle = Duration::from_secs(5);
+    let (mut session, _) = connect(&options).await.unwrap();
+    match next(&mut session).await {
+        Event::Frame(Frame::Audit { entries, .. }) => assert_eq!(entries.len(), 100),
+        other => panic!("{other:?}"),
+    }
+
+    let one = entry(1, json!("{}"));
+    let bad = vec![
+        page(vec![one.clone(); 5000]),
+        page(vec![with(&one, "act", long(big))]),
+        page(vec![with(&one, "id", long(big))]),
+        page(vec![with(&one, "actor", long(big))]),
+        page(vec![with(&one, "sig", long(big))]),
+        json!({"t": "acted", "id": long(big)}),
+        json!({"t": "invite", "code": long(big)}),
+    ];
+    all_refused(bad).await;
+}
+
+/// A challenge belongs to the handshake. After it, one that names another
+/// id is the same as a `server` that does: reported as forged, and the
+/// connection ends. One that names this server is not what any server
+/// sends, and is not passed on.
+#[tokio::test]
+async fn a_challenge_after_the_login_is_not_believed() {
+    let other = me();
+    let other_id = other.id().to_owned();
+    let options = server(move |mut ws| async move {
+        let key = me();
+        handshake(&mut ws, &key).await;
+        let nonce = "ab".repeat(32);
+        let challenge = |id: &str| {
+            json!({"t": "challenge", "v": 1, "server": info(id), "nonce": nonce,
+                   "sig": "00".repeat(64)})
+        };
+        say(&mut ws, challenge(key.id())).await;
+        say(&mut ws, json!({"t": "invite", "code": "here"})).await;
+        say(&mut ws, challenge(&other_id)).await;
+        // Nothing after that is read.
+        say(&mut ws, json!({"t": "invite", "code": "late"})).await;
+        park(ws).await;
+    })
+    .await;
+    let (mut session, _first) = connect(&options).await.unwrap();
+    assert!(matches!(next(&mut session).await, Event::Unreadable(_)));
+    assert_eq!(
+        next(&mut session).await,
+        Event::Frame(Frame::Invite {
+            code: "here".into()
+        })
+    );
+    assert_eq!(
+        next(&mut session).await,
+        Event::Forged {
+            what: "server",
+            user: other.id().to_owned()
+        }
+    );
+    assert!(matches!(
+        next(&mut session).await,
+        Event::Closed(Closed::Remote(_))
+    ));
 }

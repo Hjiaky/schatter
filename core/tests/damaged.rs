@@ -192,6 +192,7 @@ fn too_large() -> Vec<String> {
         ),
         format!(r##"{{"t":"channel","channel":{{"id":"c1","name":"{big}","kind":"text"}}}}"##),
         format!(r##"{{"t":"dm","dm":{{"channel":"{big}","peer":"{user}"}}}}"##),
+        format!(r##"{{"t":"dm","dm":{{"channel":"d","peer":"{big}","archived":1}}}}"##),
         format!(
             r##"{{"t":"file_changed","channel":"c1","msg":"m","files":[{}]}}"##,
             vec![r##"{"id":"f","h":"h","n":"n"}"##; 100].join(",")
@@ -239,6 +240,15 @@ fn too_large() -> Vec<String> {
         format!(
             r##"{{"t":"screen_codecs","accepts":[{}]}}"##,
             vec!["\"VP8\""; 5000].join(",")
+        ),
+        format!(r##"{{"t":"invite","code":"{big}"}}"##),
+        format!(r##"{{"t":"acted","id":"{big}"}}"##),
+        format!(
+            r##"{{"t":"audit","entries":[{{"seq":1,"id":"a","actor":"{user}","ts":1,"at":2,"act":"{big}","sig":null}}],"more":true,"next":7}}"##
+        ),
+        format!(
+            r##"{{"t":"audit","entries":[{}],"more":false}}"##,
+            vec![format!(r##"{{"seq":1,"id":"a","actor":"{user}","ts":1,"at":2,"act":"{{}}"}}"##); 5000].join(",")
         ),
     ]
 }
