@@ -1833,7 +1833,9 @@ versions the server does not (`native/README.md`). It runs on Linux
   the file), of a Matroska or WebM file
   (every element within its parent, laced frames within their block, a
   codec's own data 1 MiB) and of a WAV (every chunk but the sound within
-  the file) are held to the file (`sounds::sizes_hold`), from where
+  the file), the comments and pictures in a FLAC's metadata (each within
+  its block) and the frames of an ID3v2 tag (each within the tag) are
+  held to the file (`sounds::sizes_hold`), from where
   symphonia would begin to read it: it looks for the first mark of a
   format it knows within a file's first MiB, whatever stands before it.
   What does not hold is "not a sound". The 16 played last are kept decoded.
@@ -3240,10 +3242,12 @@ numbers:
     every container of a sound, `film_sound`, came after and was not run
     here: no nightly compiler), which found and
     mended a GIF whose frame was 8 GB, sounds whose MP4 tables asked for
-    32 GB or whose one sample for 2 GB, and LevelDB tables that unpacked a block without end or made
-    keys of hundreds of megabytes. Left open: symphonia's Ogg, FLAC, AIFF,
-    ID3 and Vorbis-comment readers allocate by lengths of 32 bits (ID3:
-    28) a file states (4 GiB of zeros at most), which the check before
+    32 GB or whose one sample for 2 GB, an MP3 whose ID3 tag named a
+    frame of 2 GB and a FLAC whose comment said 800 MB (once the sounds
+    of the chat were samples too), and LevelDB tables that unpacked a block without end or made
+    keys of hundreds of megabytes. Left open: symphonia's Ogg and AIFF
+    readers, and the Vorbis comments in an Ogg file, allocate by lengths of
+    32 bits a file states (4 GiB of zeros at most), which the check before
     them does not hold to the file; on Linux such an allocation is made and not touched,
     elsewhere it may fail and end the program. The C libraries (OpenH264,
     libopus) were attacked through the program's own checks, not under a

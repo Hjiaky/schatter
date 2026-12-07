@@ -163,6 +163,7 @@ fn sounds_attacked() {
         "tone.opus",
         "tone.flac",
         "tone-flac.oga",
+        "tone.mp3",
         "tone.aac",
         "tone.m4a",
         "tone.wav",

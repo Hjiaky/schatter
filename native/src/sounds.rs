@@ -192,14 +192,29 @@ fn decode_inner(data: &[u8], max_samples: usize) -> Result<Vec<f32>, String> {
 /// or a size of 64 bits asks for more than any machine has, and an
 /// allocation that fails ends the process, which no `catch_unwind` sees.
 /// So what the file says is held to the file first, for the formats whose
-/// sizes can be that large; Ogg, FLAC and MP3 state none above 32 bits.
+/// sizes can be that large, and for those whose 32 bits were found to ask
+/// for gigabytes: a comment or a picture in FLAC's metadata (whose blocks
+/// are of 24 bits), held to its block, and a frame of an ID3v2 tag (before
+/// an MP3, mostly; up to 4 GiB in version 2.3), held to its tag, as much
+/// of either as the file has. Ogg and AIFF are not looked at.
 fn sizes_hold(data: &[u8]) -> bool {
     // Symphonia looks for the first mark of a format it knows within the
     // first MiB, wherever it stands, and reads from there: what comes
     // before a file's own start does not hide it.
     let most = data.len().min(PROBE_SEARCH);
-    for at in 0..most {
+    let mut at = 0;
+    while at < most {
         let rest = &data[at..];
+        if rest.starts_with(b"ID3") {
+            // A tag is read and passed over, and the search goes on after it.
+            match id3_len(rest) {
+                Some(len) => {
+                    at += len;
+                    continue;
+                }
+                None => return false,
+            }
+        }
         if rest.starts_with(b"ftyp") {
             // Its reader starts at the size of the box the mark names.
             return boxes_hold(&data[at.saturating_sub(4)..], 0, false, data.len() as u64);
@@ -210,12 +225,163 @@ fn sizes_hold(data: &[u8]) -> bool {
         if rest.starts_with(b"RIFF") {
             return rest.get(8..12) != Some(b"WAVE") || chunks_hold(&rest[12..]);
         }
+        if rest.starts_with(b"fLaC") {
+            return flac_blocks_hold(&rest[4..]);
+        }
         // Another format's reader, whose sizes are of 32 bits at most.
-        if rest.starts_with(b"OggS") || rest.starts_with(b"fLaC") || rest.starts_with(b"FORM") {
+        if rest.starts_with(b"OggS") || rest.starts_with(b"FORM") {
             return true;
+        }
+        at += 1;
+    }
+    true
+}
+
+/// How far past the ID3v2 tag at the start of `tag` symphonia goes on
+/// looking for a format, if each of the tag's frames fits in what is left
+/// of it: symphonia reads a frame into a buffer of the size it states
+/// before it reads it. This walks the tag as symphonia does (its extended
+/// header field by field, a frame whose name is not one ending the frames);
+/// what symphonia would refuse is refused. A version it does not read is
+/// passed over by its mark.
+fn id3_len(tag: &[u8]) -> Option<usize> {
+    let head = tag.get(..10)?;
+    let (version, flags) = (head[3], head[5]);
+    if !(2..=4).contains(&version) || head[4] == 0xff || (version == 2 && flags & 0x40 != 0) {
+        return Some(3);
+    }
+    let size = syncsafe(&head[6..10]);
+    // Of a tag cut short, the frames are held to what there is of it.
+    let raw = &tag[10..tag.len().min(10 + size)];
+    // Before version 4 the whole tag may be unsynchronised (each 0xFF 0x00
+    // is a 0xFF), and the sizes are of what it is after.
+    let synced: Vec<u8>;
+    let mut body: &[u8] = if version < 4 && flags & 0x80 != 0 {
+        synced = resync(raw);
+        &synced
+    } else {
+        raw
+    };
+    if version == 3 && flags & 0x40 != 0 {
+        let b = body.get(..10)?;
+        let len = u32::from_be_bytes([b[0], b[1], b[2], b[3]]);
+        let crc = len == 10 && b[4] & 0x80 != 0;
+        if len != 6 && len != 10 {
+            return None;
+        }
+        body = body.get(if crc { 14 } else { 10 }..)?;
+    }
+    if version == 4 && flags & 0x40 != 0 {
+        let b = body.get(..6)?;
+        if b[4] != 1 {
+            return None;
+        }
+        let extended = b[5];
+        body = &body[6..];
+        // Each part it flags: a length that must be what it is, and that.
+        for (flag, len) in [(0x40, 0), (0x20, 5), (0x10, 1)] {
+            if extended & flag != 0 {
+                let stated = *body.first()?;
+                if (flag == 0x40 && stated != 1) || (flag != 0x40 && usize::from(stated) != len) {
+                    return None;
+                }
+                body = body.get(1 + len..)?;
+            }
+        }
+    }
+    let (id, header) = if version == 2 { (3, 6) } else { (4, 10) };
+    while body.len() >= header {
+        if !body[..id]
+            .iter()
+            .all(|b| b.is_ascii_digit() || b.is_ascii_uppercase())
+        {
+            break;
+        }
+        let len = match version {
+            2 => body[3..6].iter().fold(0, |n, &b| (n << 8) | usize::from(b)),
+            3 => body[4..8].iter().fold(0, |n, &b| (n << 8) | usize::from(b)),
+            _ => syncsafe(&body[4..8]),
+        };
+        body = body[header..].get(len..)?;
+    }
+    Some(10 + size)
+}
+
+/// Four bytes of seven bits each, the first the highest (ID3v2's sizes).
+fn syncsafe(b: &[u8]) -> usize {
+    b.iter().fold(0, |n, &b| (n << 7) | usize::from(b & 0x7f))
+}
+
+/// Whether what FLAC's metadata blocks say they hold fits in each block:
+/// symphonia makes a comment (Vorbis' comments) and a picture's type,
+/// description and bytes as large as they say, in 32 bits, before it reads
+/// them. A block is held to what the file has of it; one that is cut
+/// short ends symphonia's reading where it ends.
+fn flac_blocks_hold(mut blocks: &[u8]) -> bool {
+    fn take<'a>(b: &mut &'a [u8], n: usize) -> Option<&'a [u8]> {
+        let (head, rest) = b.split_at_checked(n)?;
+        *b = rest;
+        Some(head)
+    }
+    fn be(b: &[u8]) -> usize {
+        b.iter().fold(0, |n, &b| (n << 8) | usize::from(b))
+    }
+    // What the block reads, if it fits: `None` where it ends early (an end
+    // for symphonia too), `Some(false)` where a length is beyond it.
+    fn comments(mut b: &[u8]) -> Option<bool> {
+        let vendor = u32::from_le_bytes(take(&mut b, 4)?.try_into().ok()?) as usize;
+        take(&mut b, vendor)?;
+        let count = u32::from_le_bytes(take(&mut b, 4)?.try_into().ok()?);
+        for _ in 0..count {
+            let len = u32::from_le_bytes(take(&mut b, 4)?.try_into().ok()?) as usize;
+            if len > b.len() {
+                return Some(false);
+            }
+            take(&mut b, len)?;
+        }
+        Some(true)
+    }
+    fn picture(mut b: &[u8]) -> Option<bool> {
+        take(&mut b, 4)?;
+        for skip in [0, 0, 16] {
+            take(&mut b, skip)?;
+            let len = be(take(&mut b, 4)?);
+            if len > b.len() {
+                return Some(false);
+            }
+            take(&mut b, len)?;
+        }
+        Some(true)
+    }
+    while let Some(head) = take(&mut blocks, 4) {
+        let len = be(&head[1..]).min(blocks.len());
+        let block = take(&mut blocks, len).unwrap_or_default();
+        let holds = match head[0] & 0x7f {
+            4 => comments(block),
+            6 => picture(block),
+            _ => Some(true),
+        };
+        if holds == Some(false) {
+            return false;
+        }
+        if head[0] & 0x80 != 0 || holds.is_none() {
+            break;
         }
     }
     true
+}
+
+/// `bytes` with each 0xFF 0x00 made a 0xFF (ID3v2's unsynchronisation).
+fn resync(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut after_ff = false;
+    for &b in bytes {
+        if !(after_ff && b == 0) {
+            out.push(b);
+        }
+        after_ff = b == 0xff;
+    }
+    out
 }
 
 /// How far symphonia looks for the start of a format (its
@@ -741,6 +907,81 @@ mod tests {
         let mut honest = vec![0xfd, 0xc8];
         honest.extend(include_bytes!("../tests/sounds/lpcm-v2-fpp-1.mp4"));
         assert!(sizes_hold(&honest));
+    }
+
+    /// An ID3v2.3 frame says how large it is in 32 bits, and symphonia
+    /// makes a buffer of that size before it reads the frame: an MP3 whose
+    /// tag named a frame of 2 GB (found by `attack.rs`) had it made.
+    #[test]
+    fn an_id3_frame_larger_than_its_tag_is_refused() {
+        let good = include_bytes!("../tests/films/tone.mp3");
+        assert_eq!(&good[..4], b"ID3\x03");
+        assert!(sizes_hold(good));
+        assert!(decode(good).is_ok_and(|s| !s.is_empty()));
+        for version in [3, 4] {
+            let mut tag = good.to_vec();
+            tag[3] = version;
+            assert!(sizes_hold(&tag), "2.{version}");
+            // The second frame (TSSE): 0x7f00000f bytes, or 2^28 - 1 in 2.4.
+            let mut bad = tag.clone();
+            bad[29] = 0x7f;
+            assert!(!sizes_hold(&bad), "2.{version}");
+            assert_eq!(decode(&bad).unwrap_err(), "not a sound");
+            // Behind other bytes, and unsynchronised (2.3), all the same.
+            let mut hidden = vec![0xfd, 0xc8];
+            hidden.extend(&bad);
+            assert!(!sizes_hold(&hidden));
+            bad[5] |= 0x80;
+            assert!(!sizes_hold(&bad));
+        }
+        // A tag cut anywhere is never a panic, nor held to more than there is.
+        for cut in 0..64 {
+            let _ = sizes_hold(&good[..cut]);
+        }
+        // A version symphonia does not read is passed over by its mark.
+        let mut other = good.to_vec();
+        other[3] = 5;
+        assert!(sizes_hold(&other));
+    }
+
+    /// FLAC's comments and pictures say their lengths in 32 bits, and
+    /// symphonia makes each as large before it reads it: a FLAC whose
+    /// comment said 800 MB (found by `attack.rs`) had it made.
+    #[test]
+    fn a_flac_comment_or_picture_larger_than_its_block_is_refused() {
+        let good = include_bytes!("../tests/films/tone.flac");
+        assert!(sizes_hold(good));
+        assert!(decode(good).is_ok_and(|s| !s.is_empty()));
+        // The one comment, "encoder=…", its length at 67: 21 bytes.
+        assert_eq!(good[67], 0x15);
+        let mut bad = good.to_vec();
+        bad[67..71].copy_from_slice(&0x3000_0000u32.to_le_bytes());
+        assert!(!sizes_hold(&bad));
+        assert_eq!(decode(&bad).unwrap_err(), "not a sound");
+        // A picture after the stream information: its type, its media
+        // type's length, its description's, four numbers, its bytes' length.
+        let picture = |lengths: [u32; 3]| {
+            let mut block = vec![6, 0, 0, 32];
+            block.extend(3u32.to_be_bytes());
+            block.extend(lengths[0].to_be_bytes());
+            block.extend(lengths[1].to_be_bytes());
+            block.extend([0; 16]);
+            block.extend(lengths[2].to_be_bytes());
+            let mut file = good.to_vec();
+            file.splice(42..42, block);
+            file
+        };
+        assert!(sizes_hold(&picture([0, 0, 0])));
+        assert!(decode(&picture([0, 0, 0])).is_ok());
+        for at in 0..3 {
+            let mut lengths = [0; 3];
+            lengths[at] = u32::MAX;
+            assert!(!sizes_hold(&picture(lengths)), "{at}");
+            assert_eq!(decode(&picture(lengths)).unwrap_err(), "not a sound");
+        }
+        for cut in 0..120 {
+            let _ = sizes_hold(&good[..cut]);
+        }
     }
 
     /// Matroska: symphonia makes an element's bytes, and a laced frame's,
