@@ -12,7 +12,8 @@ The list under "Not tried" still holds.
 
 The second release candidate of the native client. Since rc.1 it looks
 and works like the web client. It has the web client's themes, its layout
-and its words in English and German, and what the web client can do. It
+and its words in English and German, and most of what the web client can
+do (what it cannot is under "What it does not do yet"). It
 runs on Linux (X11 and Wayland) and is built for Windows. It is here to be
 tried on real desktops. What the tests could not reach is under "Not
 tried", and that list is what stands between this and 0.1.0.
@@ -60,9 +61,10 @@ tried", and that list is what stands between this and 0.1.0.
   window until dismissed and, with the window in the background, is a
   notification (where the server has pokes; at most four shown per server,
   and one sound and notification every two seconds).
-- **Notifications.** On the desktop, per server and channel as on the web
-  (all, mentions, nothing), with or without the text. A click opens the
-  channel. The window's title counts mentions.
+- **Notifications.** On a Linux desktop, per server and channel as on the
+  web (all, mentions, nothing), with or without the text. A click opens
+  the channel. The window's title counts mentions. On Windows there are
+  none yet.
 - **Moderation and administration.** Invites (made, listed, revoked),
   roles, time-outs, kicks and bans with reasons, the audit log. Channels
   made, renamed, reordered and deleted, with who may see and do what in
@@ -75,7 +77,7 @@ tried", and that list is what stands between this and 0.1.0.
   default one, said once, and gone back to when it is there again. Push
   to talk on a key of one's choice, while the window is
   in front, as in the web client. Tones for joining,
-  leaving, muting. A test of the microphone in the settings: its level,
+  leaving, muting and deafening. A test of the microphone in the settings: its level,
   whether the gate lets it through, and hearing oneself. A call that the
   server closes says why.
 - **Echo cancellation**, as a browser does it: WebRTC's AEC3 (the `aec3`
@@ -111,9 +113,9 @@ tried", and that list is what stands between this and 0.1.0.
   once, one large or beside each other in one or two rows. One of them, or
   all, fills the screen (its button, or a double click; Escape goes back). Each shows who watches. A screen's sound has a volume
   and can be muted. H.264 in both directions.
-- **The desktop.** A tray icon (show, mute, deafen, leave, quit) that the
-  window can be closed into. Keys that mute and deafen while another
-  program is in front.
+- **The desktop.** On Linux a tray icon (show, mute, deafen, leave, quit)
+  that the window can be closed into. Keys that mute and deafen while
+  another program is in front.
 - **Coming back.** A lost connection is made again by itself, and the
   voice channel is joined again. A shared screen goes on in the call that
   follows without being chosen again.
@@ -144,21 +146,103 @@ tried", and that list is what stands between this and 0.1.0.
 
 ## What it does not do yet
 
-Nothing the web client does is missing. Where they differ:
+`INVENTORY.md` goes through the Electron client, every component of
+`client/src` and every function of `desktop/*.js`, and says for each
+thing whether this program does it, with the place in both. Of some 1100
+things it does about two thirds; the rest is here, what a person would
+miss most first. "In work" is what another change under way builds; the
+line says what there is today.
 
-- A channel is held 2000 messages at a time: scrolling back past that
-  lets the newest go and pages them in again on the way down, where the
-  web client keeps all it loaded. Both reach the first message.
-- Neither updates itself. As the desktop app does, it says when a server
-  it is on hands out a newer release of it (servers list the native
-  client's packages beside the desktop app's), and the link opens in the
-  browser.
-- Games: pool and Schrottdrift; a
-  lost connection or a missed message ends the game (nothing catches up
-  yet); someone who joins after the players watches only from what
-  arrives after them, and stops at the first gap; no result posted; pool
-  has no clock per turn, and Schrottdrift's is the players' own. The web client plays the same pool at the same tables,
-  and switches them on and off.
+Whole parts:
+
+1. **The inbox and direct messages** (in work). No bell and no list of
+   what was missed; no "New message", no archive. A conversation is
+   started from a member's card and found in the sidebar.
+2. **Pictures and media in the messages, the picture viewer, the text of
+   a voice channel** (in work). Pictures show small and open large,
+   without zoom, stepping or download in the viewer; audio and video are
+   files to download; a voice channel has no text and no stage.
+3. **Notifications on Windows.** There are none.
+4. **A person's card opens from the list of members only**, not from a
+   message, a mention, a voice channel or a poke, not by right click or
+   on hover. It has no picture, role, group colours or line of what the
+   person does now.
+5. **One instance, the tray on Windows, zoom, the plain-http rule, the
+   system's certificates** (in work). A second start is a second program
+   on the same files. The tray is Linux only; closing into it minimises
+   the window and says nothing the first time. Ctrl + and Ctrl - do
+   nothing. An `http://` address is connected to as typed.
+6. **Updating itself, the changelog, taking over from the Electron app**
+   (in work). A newer version that a server offers is a link that opens
+   in the browser. Nothing is read from the Electron app's profile.
+7. **Roles and guests, who reacted, the composer's limit, the audit
+   log** (in work). No guests group, no making or unmaking a member, and
+   taking a role away makes a guest where the server has members. Who
+   reacted is a number. The line to write in stops at 4000 characters
+   without a count. The audit log shows two kinds of entry as their keys
+   and an unknown one as the server wrote it.
+8. **Cases, the collection and skins** (in work). Nothing of them.
+9. **Pasting a picture or file** into the line to write in.
+10. **The taskbar icon does not blink** when someone joins, writes
+    directly, pokes, shares or leaves, and the settings have no switches
+    for it.
+11. **Encoding on the graphics card** (VA-API, in work), and **Windows**
+    as a whole: built, never run there (capture and packaging in work).
+
+Smaller, in the parts that are there:
+
+12. **Connecting.** A server that stays away is tried for ever, where
+    the web client stops after eight tries and says to check the
+    address. Someone kicked or banned is connected again by itself.
+    While a lost connection is tried again there is no "Try now", and
+    only a server that is connected can be taken off the list from where
+    its state is shown. A refused invite is not said to be invalid. What
+    goes wrong when connecting is said in English.
+13. **Notices show only under an open channel.** Without one, why a call
+    ended is not seen; there is no lasting "Voice unavailable".
+14. **A server without `read`** has every channel unread after each
+    start. **A server from before signed actions** cannot be
+    administered from here.
+15. **What the server refuses is lost:** an edit, an ephemeral message.
+    Names (one's own, a channel's, a server's, a group's) are not
+    checked before they are sent, and are cut at 32 and 48 characters
+    whatever the server allows.
+16. **Games.** While one waits at a table nothing shows who is there,
+    and there is no "Leave the table"; a lost connection or a missed
+    message ends the game (nothing catches up yet); someone who joins
+    after the players watches only from what arrives after them, and
+    stops at the first gap; no result posted; pool has no clock per
+    turn, and Schrottdrift's is the players' own. Why a game ended is
+    said in English.
+17. **Screens.** What the watchers can show is not followed: someone
+    who cannot show H.264 sees nothing. The Share button does not look
+    at the permission to share, and the mute button still switches while
+    one is silenced. One's own share cannot be opened large and does not
+    say who watches. No one button puts all screens on the full screen.
+18. **The chat.** "Jump to present" shows after a jump, not when only
+    scrolled up. A selection does not span messages. Two people of one
+    name are not told apart. `@everyone` and `@here` count when typed,
+    picked or not. The same file attached twice fails the message. No
+    narrow layout.
+19. **The settings.** No notifying of reactions, no "Show less motion".
+    An accent of one's own is at most half as strong as the web
+    client's, picked from 24 hues and five strengths. The voice gate's
+    threshold has eleven steps. A key the system refuses for mute or
+    deafen is kept and the one before lost. An identity file that cannot
+    be read ends the program without a window.
+20. **The dialogs.** A channel's settings lack "manage messages", and
+    the access defaults lack speak and share; saving a channel always
+    sends its name and topic. Enter does not confirm, save the server's
+    settings or make a group. An invite link is not handed out again
+    while it is good.
+21. **The file browser** takes no dropped files and cannot turn its
+    order around; a guest cannot act on other guests' files.
+22. **The soundboard** is not lit while a sound plays, says nothing when
+    it cannot play, and goes no quieter than 10 %.
+23. **A channel is held 2000 messages at a time**: scrolling back past
+    that lets the newest go and pages them in again on the way down,
+    where the web client keeps all it loaded. Both reach the first
+    message.
 
 ## Known to be wrong
 

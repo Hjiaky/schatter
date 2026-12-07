@@ -482,8 +482,16 @@ impl Client {
                 // shortcut: taken in here, where the window waits for it (the
                 // store takes at most 5 MB); on a thread of its own once the
                 // window has a way to hear from one.
-                if store.add_own_sound(&path, &name, colour).is_err() {
-                    this.say_notice(tp("people.sound.localTooLarge", &[("mb", "5")]));
+                match store.add_own_sound(&path, &name, colour) {
+                    Ok(_) => {}
+                    Err(why) if why == "too large" => {
+                        this.say_notice(tp("people.sound.localTooLarge", &[("mb", "5")]));
+                    }
+                    // Not a sound, or one that cannot be played.
+                    Err(why) if why.contains("sound") && !why.contains("many") => {
+                        this.say_notice(t("people.sound.notAudio"));
+                    }
+                    Err(why) => this.say_notice(why),
                 }
             },
         );

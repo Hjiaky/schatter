@@ -1652,20 +1652,6 @@ impl Client {
     ) -> El {
         let th = &self.th;
         let mut footer = col().px(S5).pt(S2).pb(S5);
-        // Where the line to write in is not drawn, it cannot keep the keys:
-        // a field that is not in the window has none, and the window's own
-        // keys (`Client::on_key`) go on working.
-        if let Some(until) = timed_out {
-            return footer.child(parts::hint(
-                tp("chat.timedOut", &[("until", &time::full(until))]),
-                th,
-            ));
-        }
-        if !can_send {
-            return footer.child(parts::hint(t("chat.readOnly"), th));
-        }
-        // "Message #general", as the web client says it.
-        let placeholder = tp("chat.composer.placeholder", &[("label", label)]);
         // What one looks at is old: the way back.
         if self.server(key).is_some_and(|s| s.newer_missing(channel)) {
             let (k, c) = (key.to_owned(), channel.to_owned());
@@ -1697,6 +1683,25 @@ impl Client {
                     .child(parts::error_text(notice.clone(), th).grow(1.0).shrink()),
             );
         }
+        // Said and offered also where one may only read.
+        // Where the line to write in is not drawn, it cannot keep the keys:
+        // a field that is not in the window has none, and the window's own
+        // keys (`Client::on_key`) go on working.
+        if let Some(until) = timed_out {
+            return footer.child(parts::hint(
+                tp("chat.timedOut", &[("until", &time::full(until))]),
+                th,
+            ));
+        }
+        if !can_send {
+            return footer.child(parts::hint(t("chat.readOnly"), th));
+        }
+        // "Message #general", as the web client says it.
+        let placeholder = if self.eph {
+            tp("chat.eph.placeholder", &[("label", label)])
+        } else {
+            tp("chat.composer.placeholder", &[("label", label)])
+        };
         // Ephemeral, replying or editing: a line that says so, with a way out.
         let mode: Option<El> = if self.eph {
             let dm = self.server(key).and_then(|s| s.dm_peer(channel)).is_some();
@@ -2655,10 +2660,13 @@ fn message(m: Rc<MsgRow>, th: &Theme) -> El {
     } else {
         gutter.child(
             text(m.time.clone())
+                .key(format!("chat-time-{}", m.id))
                 .font(text_of(11.0))
                 .color(th.text_3)
                 .nowrap()
-                .group_opacity(0.0, 1.0),
+                .group_opacity(0.0, 1.0)
+                // The day too, as the first row of the group says it.
+                .help(m.full.clone()),
         )
     };
     let mut body = col().grow(1.0).min_w(0.0);
@@ -2831,7 +2839,10 @@ fn message(m: Rc<MsgRow>, th: &Theme) -> El {
             parts::icon_btn(format!("chat-t-reply-{}", m.id), "reply", false, th)
                 .named(t("chat.reply"))
                 .on_press_tx(move |s: &mut Client, tx| {
-                    s.editing = None;
+                    // What was being edited is let go of, not sent as new.
+                    if s.editing.is_some() {
+                        s.stop_editing(tx);
+                    }
                     s.replying = Some((id.clone(), true));
                     s.eph_off(tx);
                     s.composer.focused = true;
@@ -2849,7 +2860,7 @@ fn message(m: Rc<MsgRow>, th: &Theme) -> El {
     }
     if m.can_delete {
         any = true;
-        let (id, mine) = (m.id.clone(), m.mine);
+        let (id, mine, name) = (m.id.clone(), m.mine, m.name.clone());
         tools = tools.child(
             parts::icon_btn(format!("chat-t-del-{}", m.id), "trash", false, th)
                 .named(t("chat.deleteMessage"))
@@ -2862,7 +2873,7 @@ fn message(m: Rc<MsgRow>, th: &Theme) -> El {
                         body: if mine {
                             t("chat.delete.own")
                         } else {
-                            t("chat.delete.other")
+                            tp("chat.delete.other", &[("name", &name)])
                         },
                         action: t("common.delete"),
                         danger: true,

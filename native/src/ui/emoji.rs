@@ -25,6 +25,15 @@ fn groups() -> &'static [Group] {
     })
 }
 
+/// What an emoji is called in the data; nothing for one that is not in it.
+fn name_of(emoji: &str) -> &'static str {
+    groups()
+        .iter()
+        .flat_map(|g| g.items.iter())
+        .find(|(e, _)| e == emoji)
+        .map_or("", |(_, name)| name.as_str())
+}
+
 /// The key of the words for a group, by its name in the data.
 fn group_key(name: &str) -> &'static str {
     match name {
@@ -70,7 +79,7 @@ impl Client {
         let words: Vec<&str> = query.split_whitespace().collect();
         // `place` tells the ones on top from the same ones in their group:
         // a key is one thing in the whole window.
-        let cell = |place: &str, e: &str| {
+        let cell = |place: &str, e: &str, name: &str| {
             let emoji = e.to_owned();
             // Eight to a row, square.
             el().key(format!("emoji-{place}{e}"))
@@ -80,6 +89,7 @@ impl Client {
                 .radius(RADIUS_XS)
                 .cursor(Cursor::Pointer)
                 .hover_fill(th.fill)
+                .help(name.to_owned())
                 .child(text(e).font(text_of(EMOJI)).color(th.text).nowrap())
                 .on_press_tx(move |s: &mut Client, tx| s.picked(emoji.clone(), tx))
         };
@@ -99,7 +109,7 @@ impl Client {
             body = body.child(
                 row()
                     .flex_wrap()
-                    .children(top.iter().map(|e| cell("top-", e))),
+                    .children(top.iter().map(|e| cell("top-", e, name_of(e)))),
             );
             for g in groups() {
                 body = body
@@ -112,15 +122,14 @@ impl Client {
                     .child(
                         row()
                             .flex_wrap()
-                            .children(g.items.iter().map(|(e, _)| cell("", e))),
+                            .children(g.items.iter().map(|(e, name)| cell("", e, name))),
                     );
             }
         } else {
-            let found: Vec<&String> = groups()
+            let found: Vec<&(String, String)> = groups()
                 .iter()
                 .flat_map(|g| g.items.iter())
                 .filter(|(_, name)| words.iter().all(|w| name.contains(w)))
-                .map(|(e, _)| e)
                 .take(120)
                 .collect();
             if found.is_empty() {
@@ -129,7 +138,7 @@ impl Client {
                 body = body.child(
                     row()
                         .flex_wrap()
-                        .children(found.into_iter().map(|e| cell("", e))),
+                        .children(found.into_iter().map(|(e, name)| cell("", e, name))),
                 );
             }
         }

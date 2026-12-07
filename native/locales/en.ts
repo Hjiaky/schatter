@@ -44,5 +44,6 @@ export default {
   'native.game.noteMine': 'Your invitation.',
   'native.game.noteHere': 'You are at this table.',
   'native.game.noGame': 'No game to join in this channel.',
+  'native.conn.offline': '{name} cannot be reached. Trying again.',
   'native.audit.serverWord': 'not signed: only the server says so',
 };

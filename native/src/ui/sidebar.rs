@@ -152,7 +152,7 @@ impl Client {
             list = list.child(
                 col().px(S2).py(S1).child(
                     small(
-                        tp("sidebar.conn.offline", &[("name", &cut(&s.name(), 48))]),
+                        tp("native.conn.offline", &[("name", &cut(&s.name(), 48))]),
                         th.danger,
                     )
                     .wrap(),
@@ -345,10 +345,22 @@ impl Client {
                     s.toggle_voice(Some((k.clone(), c.clone())));
                 });
             if can_manage {
-                row = row.child(
-                    el().group_opacity(0.0, 1.0)
-                        .child(self.delete_channel_btn(key, &id, &name, true, cx)),
-                );
+                // Who may see, speak and share here, as for a text channel.
+                let mut tools = rune::row().group_opacity(0.0, 1.0);
+                if acl {
+                    let (k, c) = (key.to_owned(), id.clone());
+                    tools = tools.child(
+                        parts::icon_btn(format!("set-{id}"), "sliders", false, th)
+                            .w(28.0)
+                            .h(H_SMALL)
+                            .named(tp("sidebar.channel.settings", &[("name", &name)]))
+                            .on_press_tx(move |s: &mut Client, tx| {
+                                let d = ChannelSettings::new(s, k.clone(), c.clone());
+                                s.open(Dialog::ChannelSettings(d), tx);
+                            }),
+                    );
+                }
+                row = row.child(tools.child(self.delete_channel_btn(key, &id, &name, true, cx)));
             }
             list = list.child(row);
             list = list.children(self.occupants(key, &id, here, &me, cx));
@@ -383,7 +395,9 @@ impl Client {
         voice: bool,
         _cx: &mut Cx<Client>,
     ) -> El {
-        let (k, c, n) = (key.to_owned(), id.to_owned(), name.to_owned());
+        // "#general" for a text channel, as the web client asks.
+        let n = format!("{}{name}", if voice { "" } else { "#" });
+        let (k, c) = (key.to_owned(), id.to_owned());
         parts::icon_btn(format!("del-{id}"), "trash", false, &self.th)
             .w(28.0)
             .h(H_SMALL)

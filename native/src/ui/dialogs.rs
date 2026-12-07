@@ -97,6 +97,8 @@ pub struct Confirm {
 pub struct InviteDialog {
     pub server: Key,
     pub code: Option<String>,
+    /// A link was asked of the server and has not come yet.
+    pub asked: bool,
     pub expires: Option<i64>,
     pub uses: Option<u32>,
 }
@@ -534,11 +536,13 @@ impl Client {
         let d = InviteDialog {
             server: server.clone(),
             code: None,
+            asked: false,
             expires: Some(7 * 86400),
             uses: None,
         };
+        // No link is made by looking: each is a standing invite and a line
+        // in the audit log. "Create link" makes one, as in the web client.
         self.open(Dialog::Invite(d), tx);
-        self.make_invite();
     }
 
     fn make_invite(&mut self) {
@@ -546,6 +550,7 @@ impl Client {
             return;
         };
         d.code = None;
+        d.asked = true;
         let (server, expires, uses) = (d.server.clone(), d.expires, d.uses);
         self.act(
             &server,
@@ -1355,10 +1360,13 @@ impl Client {
             expires = expires.child(
                 parts::seg_option(format!("dlg-exp-{value:?}"), label, d.expires == value, th)
                     .on_press(move |s: &mut Client| {
-                        if let Some(Dialog::Invite(d)) = &mut s.dialog {
+                        // The link there is was made for other terms.
+                        if let Some(Dialog::Invite(d)) = &mut s.dialog
+                            && !d.asked
+                        {
                             d.expires = value;
+                            d.code = None;
                         }
-                        s.make_invite();
                     }),
             );
         }
@@ -1371,10 +1379,12 @@ impl Client {
             uses = uses.child(
                 parts::seg_option(format!("dlg-uses-{value:?}"), label, d.uses == value, th)
                     .on_press(move |s: &mut Client| {
-                        if let Some(Dialog::Invite(d)) = &mut s.dialog {
+                        if let Some(Dialog::Invite(d)) = &mut s.dialog
+                            && !d.asked
+                        {
                             d.uses = value;
+                            d.code = None;
                         }
-                        s.make_invite();
                     }),
             );
         }
@@ -1400,21 +1410,39 @@ impl Client {
                             .border(2.0, transparent())
                             .clip_rounded(RADIUS_S)
                             .child(
-                                text(link.unwrap_or_else(|| t("dialogs.invite.creating")))
-                                    .font(TEXT_S.mono())
-                                    .color(th.text)
-                                    .nowrap(),
+                                text(link.unwrap_or_else(|| {
+                                    t(if d.asked {
+                                        "dialogs.invite.creating"
+                                    } else {
+                                        "dialogs.invite.noLink"
+                                    })
+                                }))
+                                .font(TEXT_S.mono())
+                                .color(th.text)
+                                .nowrap(),
                             ),
                     )
-                    .child(
+                    .child(if copy.is_some() {
                         parts::btn("dlg-copy-invite", t("common.copy"), Kind::Primary, th)
                             .on_press_tx(move |s: &mut Client, tx| {
                                 if let Some(link) = &copy {
                                     tx.copy(link.clone());
                                     s.say_notice(t("common.copied"));
                                 }
-                            }),
-                    ),
+                            })
+                    } else {
+                        parts::btn(
+                            "dlg-create-invite",
+                            t("dialogs.invite.create"),
+                            Kind::Primary,
+                            th,
+                        )
+                        .on_press(|s: &mut Client| {
+                            if matches!(&s.dialog, Some(Dialog::Invite(d)) if !d.asked) {
+                                s.make_invite();
+                            }
+                        })
+                    }),
                 th,
             ))
             .child(parts::field(t("dialogs.invite.expiresLabel"), expires, th))
@@ -1680,39 +1708,48 @@ impl Client {
             ),
             th,
         ))
-        .child(row().justify_end().gap(S2).child(
-            parts::btn("dlg-moderate-go", t(action), Kind::Danger, th).on_press_tx(
-                |s: &mut Client, tx| {
-                    let Some(Dialog::Moderate(d)) = &s.dialog else {
-                        return;
-                    };
-                    let reason = Some(trimmed(&d.reason)).filter(|r| !r.is_empty());
-                    let now_s = time::now_ms();
-                    let until = d.duration.map(|s| now_s + s * 1000);
-                    let action = match d.kind {
-                        ModerateKind::Timeout => Action::Timeout {
-                            user: d.user.clone(),
-                            until,
-                            reason,
+        .child(
+            row()
+                .justify_end()
+                .gap(S2)
+                .child(
+                    parts::btn("dlg-moderate-cancel", t("common.cancel"), Kind::Quiet, th)
+                        .on_press_tx(|s: &mut Client, tx| s.close(tx)),
+                )
+                .child(
+                    parts::btn("dlg-moderate-go", t(action), Kind::Danger, th).on_press_tx(
+                        |s: &mut Client, tx| {
+                            let Some(Dialog::Moderate(d)) = &s.dialog else {
+                                return;
+                            };
+                            let reason = Some(trimmed(&d.reason)).filter(|r| !r.is_empty());
+                            let now_s = time::now_ms();
+                            let until = d.duration.map(|s| now_s + s * 1000);
+                            let action = match d.kind {
+                                ModerateKind::Timeout => Action::Timeout {
+                                    user: d.user.clone(),
+                                    until,
+                                    reason,
+                                },
+                                ModerateKind::Kick => Action::Kick {
+                                    user: d.user.clone(),
+                                    reason,
+                                },
+                                ModerateKind::Ban => Action::Ban {
+                                    user: d.user.clone(),
+                                    until,
+                                    reason,
+                                    purge: d.purge,
+                                    block_addr: d.block_addr,
+                                },
+                            };
+                            let server = d.server.clone();
+                            s.act(&server, action, Acting::Other);
+                            s.close(tx);
                         },
-                        ModerateKind::Kick => Action::Kick {
-                            user: d.user.clone(),
-                            reason,
-                        },
-                        ModerateKind::Ban => Action::Ban {
-                            user: d.user.clone(),
-                            until,
-                            reason,
-                            purge: d.purge,
-                            block_addr: d.block_addr,
-                        },
-                    };
-                    let server = d.server.clone();
-                    s.act(&server, action, Acting::Other);
-                    s.close(tx);
-                },
-            ),
-        ))
+                    ),
+                ),
+        )
     }
 
     fn moderation_view(&self, d: &Moderation, cx: &mut Cx<Client>) -> El {
@@ -2973,7 +3010,7 @@ impl Client {
             )),
             ConnStatus::Offline(why) => center
                 .child(parts::words(
-                    tp("sidebar.conn.offline", &[("name", &name)]),
+                    tp("native.conn.offline", &[("name", &name)]),
                     th.text_2,
                 ))
                 .child(parts::hint(cut(&why, 300), th))

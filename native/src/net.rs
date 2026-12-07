@@ -279,6 +279,10 @@ pub enum Tone {
     Stream,
     /// Someone asks for attention: it knocks twice.
     Poke,
+    Mute,
+    Unmute,
+    Deafen,
+    Undeafen,
 }
 
 impl Tone {
@@ -296,6 +300,10 @@ impl Tone {
             Tone::Join => (520.0f32, 780.0f32, 0.16f32),
             Tone::Leave => (600.0, 400.0, 0.16),
             Tone::Stream | Tone::Poke => (440.0, 880.0, 0.26),
+            Tone::Mute => (480.0, 320.0, 0.11),
+            Tone::Unmute => (320.0, 480.0, 0.11),
+            Tone::Deafen => (400.0, 220.0, 0.16),
+            Tone::Undeafen => (220.0, 400.0, 0.16),
         };
         sweep(from, to, secs, volume)
     }
@@ -1936,7 +1944,7 @@ impl Worker {
                     self.tell(Update::NotSent {
                         server: to,
                         id: said,
-                        why: "not connected".into(),
+                        why: crate::ui::i18n::t("core.conn.notConnected"),
                     });
                 }
             }
@@ -2230,7 +2238,7 @@ impl Worker {
                     }
                 });
                 if !sending {
-                    self.tell(Update::Notice("Not joined: not connected".into()));
+                    self.tell(Update::Notice(crate::ui::i18n::t("core.conn.notConnected")));
                     return;
                 }
                 self.trace(|| format!("table join {table}"));
@@ -2350,7 +2358,7 @@ impl Worker {
             }
         });
         if !sending {
-            self.tell(Update::Notice("No game: not connected".into()));
+            self.tell(Update::Notice(crate::ui::i18n::t("core.conn.notConnected")));
             return;
         }
         self.trace(|| format!("table invite {id}"));
@@ -2548,7 +2556,7 @@ impl Worker {
         let Some(conn) = self.conns.get(&upload.server) else {
             self.tell(Update::Upload {
                 local,
-                progress: Progress::Failed("not connected".into()),
+                progress: Progress::Failed(crate::ui::i18n::t("core.conn.notConnected")),
             });
             return;
         };
@@ -2650,7 +2658,7 @@ impl Worker {
             s.file = Some((id, hash));
         }
         let Some(handle) = self.handle(&server) else {
-            return self.upload_failed(local, "not connected".into());
+            return self.upload_failed(local, crate::ui::i18n::t("core.conn.notConnected"));
         };
         tokio::spawn(async move {
             let _ = handle.request(request).await;

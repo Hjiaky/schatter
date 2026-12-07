@@ -427,7 +427,10 @@ pub fn blocks(m: &MsgRow, th: &Theme) -> El {
                                         .color(th.text_2)
                                         .nowrap(),
                                 )
-                                .on_press_tx(move |_: &mut Client, tx| tx.copy(copy.clone())),
+                                .on_press_tx(move |s: &mut Client, tx| {
+                                    tx.copy(copy.clone());
+                                    s.say_notice(t("common.copied"));
+                                }),
                         ),
                 );
             }
@@ -496,9 +499,23 @@ pub fn files(m: &MsgRow, th: &Theme) -> El {
             }));
         } else {
             let (hash, name, fsize) = (f.hash.clone(), f.name.clone(), f.size);
-            out = out.child(
+            // A covered file says its name once it is pressed, as a
+            // covered picture shows itself.
+            let tile = if covered {
                 row()
-                    .center_y()
+                    .key(format!("file-{}-{i}", m.id))
+                    .cursor(Cursor::Pointer)
+                    .help(t("chat.spoiler.reveal"))
+                    .on_press(move |s: &mut Client| {
+                        if s.revealed.insert(key.clone()) {
+                            s.rebuild();
+                        }
+                    })
+            } else {
+                row()
+            };
+            out = out.child(
+                tile.center_y()
                     .gap(S3)
                     .padding(S3)
                     .w(320.0)
