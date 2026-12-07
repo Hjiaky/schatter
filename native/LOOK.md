@@ -74,9 +74,10 @@ purpose, and what still differs.
   (`schatter-native`, also its `WM_CLASS`), so a desktop matches it to its
   entry; on Linux the program writes that entry and the icon under
   `~/.local/share` (as the desktop app does; an AppImage's own entry is
-  inside it, where no desktop looks) and sets `_NET_WM_ICON` for window
+  inside it, where no desktop looks; a deb, an rpm or the tarball in a
+  prefix bring theirs, and then it writes none) and sets `_NET_WM_ICON` for window
   managers of X11. On Windows the icon is in the program's resources
-  (`packaging/windows/schatter.rc`), where the window and Explorer take it
+  (`build.rs`, `packaging/windows/schatter.ico`), where the window and Explorer take it
   from.
 
 ## Where the native client keeps its own way
