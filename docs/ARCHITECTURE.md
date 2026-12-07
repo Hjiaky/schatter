@@ -1123,8 +1123,20 @@ everything that makes or plays media.
 Those are the program's around it (see [The native client](#the-native-client)). A core that trusts the server's key in place of its
 certificate needs the login bound to the TLS connection first; until then
 it checks certificates as a browser does (see Known gaps), against the
-usual authorities and whatever roots the caller adds, and speaks TLS 1.3
-only, as every Schatter server does.
+usual authorities, the ones this computer trusts and whatever roots the
+caller adds, and speaks TLS 1.3 only, as every Schatter server does. The
+usual authorities come with the program (`webpki-roots`), so a computer
+with an empty store connects all the same. The computer's own (a
+company's, or one a person installed) are read from the system's store
+with `rustls-native-certs`: once, on a thread of their own, at most 1024
+certificates of at most 16 kB each. The first connections wait up to
+three seconds for that and go on without if it takes longer; a store
+that cannot be read, or an entry that is no certificate, is passed over
+and fails no connection. How much of the store's files is read before
+that count is taken is the library's to say: on Linux it reads the file
+and the directory the system (or `SSL_CERT_FILE` and `SSL_CERT_DIR`)
+names, whole. A root taken out of the store while the program runs is
+trusted until it ends.
 
 ## The native client
 
