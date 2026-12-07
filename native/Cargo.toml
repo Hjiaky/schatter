@@ -132,6 +132,22 @@ opt-level = 3
 [profile.dev.package.rustfft]
 opt-level = 3
 
+# VP8 (crates/video/src/vp8.rs): unoptimised, the encoder is many times
+# slower, and a share in a debug build would give up nearly all its
+# pictures. (Built for debugging, the encoder still decodes every frame it
+# makes and compares, which is wanted in tests.)
+[profile.dev.package.vp8-encoder]
+opt-level = 3
+[profile.dev.package.vp8-decoder]
+opt-level = 3
+# The encoder takes only this machine's own pictures, never what arrives,
+# and is safe Rust throughout: an overflow there would be a wrong picture,
+# not a way in. With the checks the release keeps elsewhere it took 28 ms
+# for a picture of 720p, without them 17 (`tests/speed.rs`, h264_and_vp8).
+# The decoder, which reads what others send, keeps them.
+[profile.release.package.vp8-encoder]
+overflow-checks = false
+
 # The game host interprets a game's code: unoptimised, wasmi is some ten
 # times slower, and a game's fuel per call would be worth that much less.
 [profile.dev.package.wasmi]

@@ -21,7 +21,7 @@ emoji list.
 |---|---|
 | `src/` | the program: `ui.rs` and `ui/` the window (one file per part of the web client: rail, sidebar, chat, members, screens, dialogs, settings, soundboard, emoji), `net.rs` the thread with the connections, the call and the media, `fetch.rs` pictures, files and uploads, `sounds.rs` the soundboard's sounds, `film/` the sound or film of a message that plays, on a thread of its own (`mp4.rs` and `mkv.rs` read MP4, QuickTime, Matroska and WebM, `audio.rs` decodes AAC, MP3 and Opus; `ui/film.rs` its controls and the film large), `store.rs` what is kept between runs, `stage.rs` the pictures of watched screens, `desktop.rs` notifications, tray and keys outside the window (`desktop/windows.rs` on Windows: toasts under the program's own identity, Rune's tray), `toast.rs` what a notification says, cut and as the XML of a toast, `play.rs` a game's panel and invitations (`ui/game.rs` where they are shown), `share_sound.rs` the sound of a shared screen (Linux), `effects.rs` what the Liquid metal and Clear glass themes draw beyond Rune (`ui/material.rs` marks where), `offer.rs` a newer version a server offers, `update.rs` loading, checking and putting it in place, `changelog.rs` the patch notes, `migrate.rs` and `leveldb.rs` what the desktop app left, taken over on the first start, `icon.rs` the program's icon and its desktop entry, `attention.rs` when the window asks to be looked at (the taskbar entry blinks: the window's mark on X11, a request to the compositor under Wayland, `FlashWindowEx` on Windows), `main.rs` the arguments and the window |
 | `crates/audio` | Opus, a mixer with a queue per voice and sound of its own (one after another, or a game's, over each other, and the file of the chat that plays, with its volume and its clock), echo cancellation (WebRTC's AEC3), the sound card (or none), the choice of device, taken in place, and what is done when one is lost (`recover.rs`) |
-| `crates/video` | H.264 in and out (OpenH264; encoded by the graphics card instead where that is asked for: VA-API on Linux, Media Foundation on Windows), a decoder guarded against hostile streams (a screen's, and a film's H.264 out of its container), screen capture: X11 (screen, monitor, window, pointer), Wayland (the desktop's portal and PipeWire), Windows (Windows.Graphics.Capture, else DXGI desktop duplication, else GDI) |
+| `crates/video` | H.264 in and out (OpenH264; encoded by the graphics card instead where that is asked for: VA-API on Linux, Media Foundation on Windows), VP8 in and out (`vp8.rs`: the `vp8-encoder` and `vp8-decoder` crates, in Rust) for a viewer who cannot show H.264 and for a browser's screen, decoders guarded against hostile streams (a screen's, and a film's H.264 out of its container), screen capture: X11 (screen, monitor, window, pointer), Wayland (the desktop's portal and PipeWire), Windows (Windows.Graphics.Capture, else DXGI desktop duplication, else GDI) |
 | `crates/gate` | what of the microphone is sent: a high-pass, noise suppression (RNNoise, compiled in), a voice gate and a level control; and the made-up sounds it is measured with |
 | `crates/game` | the game host: a game module (WebAssembly) in wasmi on a thread of its own, with fuel, a memory limit and the ends of `docs/design/games-proposal.md` §5.4; signing what a game sends and checking what arrives; the few sounds a game may ask for, made here (`cargo run -p schatter-game --example hear -- pool.wav` writes what a break sounds like); pool and Schrottdrift, built from `../games/pool` and `../games/schrottdrift`, included as `modules/*.wasm`. Over the server it is wired to a table (`src/net.rs`), at one window to a loopback |
 
@@ -103,7 +103,16 @@ that runs takes a new choice within a moment, without starting again. On
 Windows it is all that is played, or nothing.
 
 A share is encoded by the processor (OpenH264, on one thread: about
-1080p at 60 pictures a second is what it does). Settings → Screen sharing
+1080p at 60 pictures a second is what it does). When someone watching
+cannot show H.264 (a browser built without it), the server says so and
+the share goes on in VP8 for everyone watching, from a whole picture,
+without being started again; it stays in VP8 for the rest of the call,
+as the web client's does. VP8 is encoded by the processor alone, on one
+thread, and costs more: here about 17 ms a picture of 720p and 39 of
+1080p, where OpenH264 takes 4 and 10 (`RELEASE.md`), so a share of
+1080p in VP8 gives up pictures or size on a slow processor by the same
+rule as any share that its processor cannot keep up with. A screen a
+browser shares in VP8 is shown as it comes. Settings → Screen sharing
 → "Encode shares on the graphics card" hands it to the card instead, on
 Linux through VA-API (Intel, AMD); off unless switched on, and a share
 that runs follows the switch. It needs libva and a driver at run time,
@@ -412,14 +421,16 @@ for what is refused VP9 in WebM, HEVC, MP4 in fragments and AC-3 sound);
 about their sizes and damaged at random.
 
 `interop.sh` does the same with the web client in a headless Chromium as
-the other participant (24 checks): text both ways, the browser's voice
+the other participant (25 checks): text both ways, the browser's voice
 heard here and this client's tone measured in the browser at 1000 Hz, mute
 shown and silent there, the browser's screen watched here in the colours
-it was sent in (it starts in VP8 and is told by the server to change to
-H.264, which this client can show), its sound played, this client's screen
-playing in the browser, and a game of pool over the server, which the
-browser starts and both play shot by shot with the same hash until the
-browser switches tables off. It also needs Playwright with Chromium and `pnpm`.
+a browser shows it in (it is sent in VP8, which this client shows as it
+comes), its sound played, this client's screen playing in the browser in
+H.264, then a second browser that is made to refuse H.264 (its codec
+preferences, `refuseH264`) watching as well, upon which the share goes on
+in VP8 and both browsers play it, and a game of pool over the server,
+which the browser starts and both play shot by shot with the same hash
+until the browser switches tables off. It also needs Playwright with Chromium and `pnpm`.
 
 The pool module is built from `../games/pool` (its own cargo project, for
 `wasm32-unknown-unknown`) by `../games/pool/build.sh`, which copies it to

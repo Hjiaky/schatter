@@ -9,6 +9,10 @@ publish = false
 
 [dependencies]
 openh264 = "0.9"
+# VP8, for a viewer whose browser cannot show H.264, and for a screen a
+# browser sends in it: in Rust, nothing built from C, nothing on the system.
+vp8-encoder = "0.1.3"
+vp8-decoder = "0.1.3"
 log = "0.4"
 
 [target.'cfg(target_os = "linux")'.dependencies]

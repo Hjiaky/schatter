@@ -1,5 +1,92 @@
 # Not released yet
 
+- **Screens for a viewer who cannot show H.264: VP8.** A share starts in
+  H.264 as before. When the server says that someone watching cannot show
+  it (`screen_codecs`, servers with `codecs`), the program keeps what
+  every such viewer of the call can show, read as the web client reads
+  it, and goes on in the first of H.264 and VP8 in it: for everyone
+  watching, from a whole picture, on the slots it has (the web client
+  starts its share again, since a browser takes its codec from the
+  server's offer; here each picture is sent with its own codec, and its
+  time runs on). It stays in VP8 for the rest of the call, as on the web.
+  A viewer who can show neither, or not what the others can, cannot be
+  helped; the others keep their picture, and the sharer is told once a
+  share (`native.share.noCodec`, in place of `noH264`). VP8 is held to
+  what H.264 is: the same picture rate rules (`rate.rs`, the processor's
+  too), the bit rate the connection gives, changed while it runs without
+  a keyframe, keyframes first and when asked and at no other time. It is
+  encoded by the processor only: the cards' encoders make H.264, so the
+  setting for the card waits while a share is in VP8. The program now
+  also offers VP8 when it joins, so a browser's screen in VP8 is shown as
+  it comes (before, the server had the browser send it again in H.264);
+  each screen's thread keeps a VP8 decoder beside the H.264 one, made
+  with its first VP8 frame. VP8 cannot tell that a frame is missing, so
+  the thread is told with each frame whether one was lost before it (by
+  the packets, or dropped because it fell behind), and the VP8 decoder
+  then waits for the keyframe that is asked for; without that, a screen
+  shown by a debug build that fell behind came out in wrong colours until
+  the next keyframe (found by `interop.sh`).
+  The encoder and decoder are the crates `vp8-encoder` and `vp8-decoder`
+  0.1.3 (Alakazam Labs; `(MIT OR Apache-2.0) AND BSD-3-Clause`, the BSD
+  part from the reference decoder of RFC 6386), in Rust: nothing is
+  built from C, nothing is needed on the system, Linux and Windows alike
+  (`cargo clippy --target x86_64-pc-windows-gnu` is clean). Of libvpx,
+  no crate builds it from bundled source as `openh264-sys2` builds
+  OpenH264: `env-libvpx-sys`, `libvpx-native-sys`, `vpx-sys` and
+  `media-codec-vpx-sys` link the system's, `shiguredo_libvpx` fetches it
+  at build time, `hwcodec-libvpx-src` carries its source and builds
+  nothing; the build of libvpx (its configuration, the generated CPU
+  dispatch, nasm for its assembly) would have had to be written here. The
+  lock gained these two entries and nothing else; they add no
+  dependency of their own and build in seconds, and add about 230 kB to
+  a stripped release program (the same probe with and without them:
+  575,888 and 343,256 bytes). The encoder's output decodes to exactly
+  the same pictures in libavcodec's VP8 decoder and in libvpx (ffmpeg,
+  45 pictures of 720p), and the decoder matches the WebM project's test
+  vectors as its makers say (not run here). Encoding takes, on one
+  thread of this machine (an Intel Xeon at 2.3 GHz, four cores), from
+  the pictures a share hands over, in a release build
+  (`cargo test --release -p schatter-video --test speed -- --ignored
+  --nocapture h264_and_vp8`, a desktop with scrolling text and a part of
+  moving video, 300 pictures):
+
+  | | H.264 (OpenH264) | VP8 |
+  |---|---|---|
+  | 720p at 30, 3 Mbit/s: a picture | 4.1 ms (slowest 18) | 17.1 ms (slowest 37) |
+  | 1080p at 30, 6 Mbit/s: a picture | 9.8 ms (slowest 33) | 39.2 ms (slowest 81) |
+  | what came out at 720p / 1080p | 0.23 / 0.73 Mbit/s | 3.0 / 6.0 Mbit/s |
+  | decoded by a viewer (into the picture drawn), 720p / 1080p | 4.1 / 7.0 ms | 6.9 / 15 ms |
+
+  So VP8 does 720p at 30 with room, and 1080p at about 25 pictures a
+  second here: such a share is brought down by the processor's rule (a
+  game held at two thirds of its size, text to fewer pictures), as any
+  share the processor cannot keep up with. OpenH264 spends far fewer bits
+  on this desktop than it was given; the VP8 encoder spends what it is
+  given, up to its finest quantizer. For the encoder alone the release
+  build leaves out overflow checks (28 ms at 720p with them): it reads
+  only this machine's pictures and is safe Rust. What arrives stays
+  hostile: a VP8 frame above 4 MiB, a keyframe that says it is wider or
+  higher than 4096, an interframe before a keyframe are refused before
+  the decoder sees them, a frame that does not decode asks for a
+  keyframe, and the decoder runs inside `catch_unwind`; a damaged stream
+  ends that screen's pictures until the next keyframe, never the program.
+  Tried: `crates/video/tests/vp8.rs` (pictures and colours across, the
+  keyframe rule over 300 pictures, rates changed while encoding, what the
+  encoder refuses, a stream joined late, frames cut at every length,
+  keyframes that lie about their size, a lost frame, 4000 rounds of random damage;
+  200,000 rounds once, without a panic), the reading of what a viewer can
+  show (unit test), the decoder threads fed both codecs, and in `e2e.sh`
+  a share watched by a client of the core that takes VP8 alone, which
+  decodes twenty pictures of it. Chromium's own VP8 (camera-like and,
+  with the web client's content hint, its screen mode; 746 and 747
+  frames, 320 × 180 to 1280 × 720) decodes here to exactly libvpx's
+  pictures. In `interop.sh` (5c) a second Chromium,
+  whose codec preferences leave H.264 out, watches the program's share
+  beside the first: INTEROP_5C. **Not done**: the
+  packages carry no notices of the libraries in them (this program's
+  licence alone): the BSD part of these two crates asks for its notice
+  with a binary, as OpenH264's licence does (`docs/ARCHITECTURE.md` →
+  Known gaps 34). Not tried against Firefox, nor on Windows.
 - **Films and sounds in the messages play as in the browser.** A film
   attached to a message plays in it, at the web client's size (as wide as
   it is, 420 points at most), with the browser's controls: play and
@@ -45,15 +132,13 @@
   `#rrggbb`). A dialog that opens puts the board away. The
   words the voice code said in English (no microphone, could not join,
   could not share, a server that gave up) are the web client's. Where a
-  viewer's connection cannot show H.264, the one codec this program
-  encodes, the sharer is told so once per share (`screen_codecs`) rather
-  than sending a picture nobody sees; the viewer's tile says "Waiting for
-  the screen" as the web client's does. **Not done**: a card after a rest
+  viewer's connection cannot show what is sent, the share goes on in VP8
+  (above); the viewer's tile says "Waiting for the screen" as the web
+  client's does. **Not done**: a card after a rest
   on someone's name (a press opens it). Tried: unit tests (the
   microphone and sounds while silenced, the volume, the notices' words, the
   codec rule, the palette), and in `e2e.sh` the right click on a person.
-  Not tried against a real moderator's mute or a viewer that cannot show
-  H.264.
+  Not tried against a real moderator's mute.
 - **Connecting is the web client's.** A server that cannot be reached is
   tried again after 1, 2, 4 … 30 seconds (a quarter more or less, the web
   client's numbers), the state says "attempt n of 8" with a "Try now",
@@ -499,7 +584,7 @@ tried", and that list is what stands between this and 0.1.0.
 `client/src` and every function of `desktop/*.js`, and says for each
 thing whether this program does it, with the place in both. It was
 made true again for the tree after the merges of the day, films and
-the smaller items included: 1141 lines, 1054 of them present, 45
+the smaller items included: 1141 lines, 1056 of them present, 43
 partial, 8 absent, 2 in work and 32 that only a browser needs. This
 list is its "What is missing" and "In work", shortened; where the two
 differ, the inventory has the detail. What is missing, what a person
@@ -522,24 +607,21 @@ Whole parts:
    Windows.
 3. **A picture behind one's own card** cannot be chosen, changed or
    removed here (others' cards are drawn with theirs).
-4. **Screens for someone who cannot show H.264.** Only H.264 is sent; the
-   sharer is told, and there is no second encoder (VP8) to send it again.
-
 Smaller, in the parts that are there:
 
-5. **The cost of watching a screen** is not yet cut down (in work).
-6. **People.** A card opens on a press, not on a rest of the pointer, has
+4. **The cost of watching a screen** is not yet cut down (in work).
+5. **People.** A card opens on a press, not on a rest of the pointer, has
    no arrow to the person, and cannot be had of someone who left; the
    gate's threshold reaches −30 dB, not −10; a modifier alone cannot be
    the key to talk.
-7. **The chat.** A term's explanation opens on hover only.
-8. **A channel's permissions** show no "Server default: …", and moving a
+6. **The chat.** A term's explanation opens on hover only.
+7. **A channel's permissions** show no "Server default: …", and moving a
    channel is two actions.
-9. **A channel is held 2000 messages at a time**: scrolling back past
+8. **A channel is held 2000 messages at a time**: scrolling back past
    that lets the newest go and pages them in again on the way down,
    where the web client keeps all it loaded. Both reach the first
    message.
-10. **Small things** (a dialog's accessible name, scrolling in the tall
+9. **Small things** (a dialog's accessible name, scrolling in the tall
     ones, the voice error in the dialog, a refused jump, the focus
     returned to a picture, a dashed chip for an unchecked reaction and
     some more) are one line each in the inventory.

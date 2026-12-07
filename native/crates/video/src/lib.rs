@@ -6,7 +6,9 @@
 //! frames into [`Picture`]s the GUI can draw, [`capture::Capturer`] reads the
 //! X11 screen and an [`Encode`] turns pictures into frames: [`Encoder`] in
 //! software, or the graphics card where it is asked for and can
-//! ([`encoder`]).
+//! ([`encoder`]). For a viewer who cannot show H.264 a share goes in VP8
+//! ([`Vp8Encoder`]), and a screen that comes in VP8 is shown with
+//! [`Vp8Decoder`].
 //!
 //! What a [`Decoder`] is fed comes from the network and is hostile: no input
 //! may panic, and none may make it allocate without end (see
@@ -45,6 +47,7 @@ mod nal;
 mod pixels;
 #[cfg(target_os = "linux")]
 mod vaapi;
+mod vp8;
 #[cfg(target_os = "linux")]
 pub mod wayland;
 
@@ -53,6 +56,7 @@ pub use encode::{Encode, encode_or_fall_back, encoder, hardware_encoder};
 pub use film::{FilmDecoder, FilmPicture, MAX_FILM_PIXELS};
 pub use frame::{I420, fitted_size, threads_for, to_i420};
 pub use nal::is_keyframe;
+pub use vp8::{Vp8Decoder, Vp8Encoder};
 
 /// The code that drives Media Foundation's encoder, run against a stand-in
 /// made of OpenH264, for the tests of a machine without Windows.

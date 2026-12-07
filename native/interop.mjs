@@ -15,6 +15,9 @@
 // Every check ends as passed, FAILED or skipped; skipped is for what cannot
 // be tested for a reason outside the code (a browser without H.264), and the
 // reason is printed. The exit code is 1 if anything failed.
+//
+// A second browser (Pia) is told to refuse H.264 (`refuseH264`): it watches
+// the program's share, which then goes on in VP8 for everyone (5c).
 
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -188,6 +191,19 @@ writeFileSync(speech, wav(sentence(-26, 1, 0.2).samples));
 // dark ground; the ground is what the centre of the picture mostly shows.
 const GROUND = [0x2b, 0x3a, 0x36];
 const BALL = [0xd9, 0xd2, 0xbf];
+/** RGB as Chromium makes it YUV for a screen it shares: BT.709, full range. */
+const full709 = ([r, g, b]) => {
+  const y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  return [y, 128 + (b - y) / 1.8556, 128 + (r - y) / 1.5748];
+};
+/** YUV read back as BT.601 in limited range, as a VP8 stream that says nothing is read. */
+const limited601 = ([y, u, v]) => {
+  const l = ((y - 16) * 255) / 219;
+  const [cb, cr] = [((u - 128) * 255) / 224, ((v - 128) * 255) / 224];
+  const r = l + 1.402 * cr;
+  const b = l + 1.772 * cb;
+  return [r, (l - 0.299 * r - 0.114 * b) / 0.587, b].map((c) => Math.max(0, Math.min(255, Math.round(c))));
+};
 function fakeScreenCapture(withSound) {
   navigator.mediaDevices.getDisplayMedia = async () => {
     const canvas = document.createElement('canvas');
@@ -217,6 +233,47 @@ function fakeScreenCapture(withSound) {
     stream.addTrack(out.stream.getAudioTracks()[0]);
     return stream;
   };
+}
+
+/**
+ * A browser that cannot show H.264, as some builds of Chromium and Firefox
+ * without their plugin are: H.264 is left out of what it says it can
+ * encode and decode, and of every offer and answer it makes (by codec
+ * preferences, the way a page may), so that the server sees a viewer
+ * without it.
+ */
+function refuseH264() {
+  const notH264 = (c) => !/h264/i.test(c.mimeType);
+  for (const C of [RTCRtpSender, RTCRtpReceiver]) {
+    const get = C.getCapabilities.bind(C);
+    C.getCapabilities = (kind) => {
+      const caps = get(kind);
+      return caps && { ...caps, codecs: caps.codecs.filter(notH264) };
+    };
+  }
+  const prefer = RTCRtpTransceiver.prototype.setCodecPreferences;
+  RTCRtpTransceiver.prototype.setCodecPreferences = function (codecs) {
+    return prefer.call(this, codecs.filter(notH264));
+  };
+  const withoutH264 = (pc) => {
+    const video = RTCRtpReceiver.getCapabilities('video').codecs;
+    for (const t of pc.getTransceivers()) {
+      if (t.receiver.track?.kind !== 'video' || t.currentDirection === 'stopped') continue;
+      try {
+        prefer.call(t, video);
+      } catch {
+        /* a transceiver that takes no preferences keeps its own */
+      }
+    }
+  };
+  for (const name of ['createOffer', 'createAnswer']) {
+    const make = RTCPeerConnection.prototype[name];
+    RTCPeerConnection.prototype[name] = function (...args) {
+      withoutH264(this);
+      return make.apply(this, args);
+    };
+  }
+  window.__refusesH264 = true;
 }
 
 /** What the browser hears of `user`: how loud, at which frequency, and how much of it is that frequency. */
@@ -515,17 +572,8 @@ try {
         const again = sent.filter((f) => f.includes('"t":"screen_start"')).length - starts;
         return `the browser sends ${out ? `${out.codec} ${out.fmtp ?? ''} (${out.encoder}), ${out.frames} frames, ${out.keyFrames} whole, asked for a whole one ${out.pli} time(s)` : 'nothing'}\nscreen_codecs from the server: ${round ?? 'none'}; the browser started its share again ${again} time(s)`;
       };
-      if (!baseline(caps.send)) {
-        // Nothing to wait for: what both sides show in that case is worth a look all the same.
-        await sleep(4000);
-        nativeShot('4-browser-shares');
-        await browserShot(olivia, '4-browser-shares');
-        const pictures = trace.since(from, new RegExp(`^screen ${olivia8} `));
-        const notices = trace.since(from, /^(notice|error) /);
-        throw new Skip(
-          `this Chromium (${browser.version()}) has no encoder for H.264 constrained baseline, the only video the program takes\n${await said()}\nthe program showed ${pictures.length ? pictures.at(-1) : 'no picture'}${notices.length ? ` and said: ${notices.join(' | ')}` : ' and said nothing about it'}\nthe browser's line about its share: "${await olivia.evaluate(() => document.querySelector('[data-testid="share-stats"]')?.textContent.trim() ?? '')}"`,
-        );
-      }
+      // The program takes H.264 (constrained baseline) and VP8: the browser
+      // shares in what it picked, and is not told to change it.
       const lines = () => trace.since(from, new RegExp(`^screen ${olivia8} \\d+x\\d+ pictures=\\d+ centre=#[0-9a-f]{6}$`));
       const parse = (l) => {
         const [, size, pictures, centre] = l.match(/ (\d+x\d+) pictures=(\d+) centre=#([0-9a-f]{6})$/);
@@ -551,7 +599,8 @@ try {
       const off = seen.filter((s) => !close(s.centre, GROUND) && !close(s.centre, BALL));
       if (off.length > seen.length / 4) throw new Error(`the centre of the picture is neither ground nor ball: ${lines().slice(-4).join(' | ')}`);
       const out = await outbound(olivia);
-      if (!/h264/i.test(out?.codec ?? '')) throw new Error(`pictures arrive, and the browser says it sends ${out?.codec}`);
+      if (!/h264|vp8/i.test(out?.codec ?? '')) throw new Error(`pictures arrive, and the browser says it sends ${out?.codec}`);
+      if (/vp8/i.test(out.codec) && rounds().length) throw new Error(`the browser sends VP8, and the server still told it to change: ${rounds().at(-1)}`);
       const firstAt = trace.at[trace.lines.indexOf(lines()[0], from)] - startedWatching;
       const rate = (last.pictures - seen[0].pictures) / (seen.length - 1);
       note(`the program shows about ${rate.toFixed(1)} pictures a second`);
@@ -560,13 +609,27 @@ try {
     await check('4d. the picture in the program has the colours that were shared', async () => {
       const close = (a, b, by) => a.every((v, i) => Math.abs(v - b[i]) <= by);
       const hex = (c) => `#${c.map((v) => Math.round(v).toString(16).padStart(2, '0')).join('')}`;
-      const ground = centres.filter((c) => close(c, GROUND, 24));
+      // Eight seconds more of what the program shows, beside what 4c saw: the ball passes the
+      // centre now and then, and a stream's first seconds are coarse.
+      const from = trace.mark();
+      await sleep(8000);
+      const more = trace.since(from, new RegExp(`^screen ${olivia8} \\d+x\\d+ pictures=\\d+ centre=#[0-9a-f]{6}$`));
+      const seen = [...centres, ...more.map((l) => l.slice(-6).match(/../g).map((h) => parseInt(h, 16)))];
+      const ground = seen.filter((c) => close(c, GROUND, 24));
       if (!ground.length) throw new Skip('no picture of the ground was seen (4c)');
+      // H.264 says in the stream how its colours are read (Chromium: full range, BT.709). VP8
+      // cannot, and the server does not pass on the RTP extension that would (str0m leaves
+      // `color-space` out), so every viewer reads it as RFC 6386 says, BT.601 in limited range,
+      // and Chromium sends it in full range and BT.709 all the same: Chromium itself shows its
+      // VP8 of this ground as #1f332a without the extension, #293a34 with it. The program is to
+      // show what the browsers on the same server show.
+      const vp8 = /vp8/i.test((await outbound(olivia))?.codec ?? '');
+      const expected = vp8 ? limited601(full709(GROUND)) : GROUND;
       // The ground is one flat colour: a codec leaves it within a step or two (Chromium, shown
       // the same stream, is within 2 of it). The median of what was seen, to be fair.
       const median = [0, 1, 2].map((i) => ground.map((c) => c[i]).sort((a, b) => a - b)[ground.length >> 1]);
-      const said = `shared ${hex(GROUND)}, the program shows ${hex(median)} (seen: ${ground.map(hex).join(' ')})`;
-      if (!close(median, GROUND, 4)) throw new Error(`${said}\nfurther than 4 from it in a channel: the picture is not shown in the colours it was sent in`);
+      const said = `shared ${hex(GROUND)}${vp8 ? `, in VP8, which a browser here shows as ${hex(expected)}` : ''}; the program shows ${hex(median)} (seen: ${ground.map(hex).join(' ')})`;
+      if (!close(median, expected, 4)) throw new Error(`${said}\nfurther than 4 from it in a channel: the picture is not shown in the colours it was sent in`);
       return said;
     });
     await check('4e. the program plays the sound of the screen', async () => {
@@ -644,9 +707,8 @@ try {
   });
   if (sharing) {
     await check('5b. the browser plays the screen of the program', async () => {
-      if (!caps.receive.length) {
-        throw new Skip(`this Chromium (${browser.version()}) decodes no H.264, the only video the program sends`);
-      }
+      // A Chromium that decodes no H.264 is sent VP8 (the server tells the program).
+      const expected = baseline(caps.receive) ? 'H264' : 'VP8';
       const from = trace.mark();
       const clicked = Date.now();
       await olivia.getByTestId(`screen-watch-${moId}`).click();
@@ -690,13 +752,72 @@ try {
       note(`the browser shows about ${(decoded / 3).toFixed(1)} pictures a second`);
       const report = `<video> ${after.video.width}x${after.video.height}, currentTime +${moved.toFixed(2)} s and ${decoded} frames decoded in 3 s, ${after.video.colours} colours in the picture; playing ${(playedAfter / 1000).toFixed(1)} s after the click\ninbound-rtp: ${after.stats?.codec} ${after.stats?.fmtp ?? ''} (${after.stats?.decoder}), ${after.stats?.framesDecoded} decoded, ${after.stats?.keyFramesDecoded} whole, ${after.stats?.framesDropped} dropped, ${after.stats?.lost} packets lost, ${after.stats?.pli} PLI, ${after.stats?.nack} NACK\nthe program: ${trace.since(from, /^shared /).at(-1)}`;
       if (decoded < 5 || moved < 1.5) throw new Error(`the picture stands still\n${report}`);
-      if (!/h264/i.test(after.stats?.codec ?? '')) throw new Error(`not H.264\n${report}`);
+      if (!new RegExp(expected, 'i').test(after.stats?.codec ?? '')) throw new Error(`not ${expected}\n${report}`);
       if (after.video.colours < 3) throw new Error(`the picture is one colour\n${report}`);
       const viewers = trace.since(from, /^voicestate Mo in=true screen=true viewers=1$/);
       if (!viewers.length) throw new Error(`the program was not told that someone watches\n${report}`);
       return report;
     });
-    await check('5c. the program stops sharing; the picture is gone in the browser', async () => {
+    await check('5c. a browser that cannot show H.264 watches too: the share goes on in VP8, and both browsers see it', async () => {
+      const from = trace.mark();
+      const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+      await context.addInitScript(() => {
+        window.__schatterTest = true;
+      });
+      await context.addInitScript(refuseH264);
+      const pia = await context.newPage();
+      pia.on('pageerror', (e) => browserErrors.push(`page error (Pia): ${e.message}`));
+      try {
+        const piaCaps = await (async () => {
+          await pia.goto(inviteLink);
+          await pia.getByTestId('name-input').fill('Pia');
+          await pia.getByTestId('name-submit').click();
+          await pia.getByTestId('composer').waitFor({ timeout: 20000 });
+          return pia.evaluate(() => ({
+            refuses: window.__refusesH264 === true,
+            receive: RTCRtpReceiver.getCapabilities('video').codecs.map((c) => c.mimeType),
+          }));
+        })();
+        if (!piaCaps.refuses || piaCaps.receive.some((m) => /h264/i.test(m))) throw new Error(`Pia's browser was not made to refuse H.264: ${JSON.stringify(piaCaps)}`);
+        await pia.getByTestId('channel-Lounge').dblclick();
+        await pia.locator('[data-testid="voice-panel"][data-status="connected"]').waitFor({ timeout: 20000 });
+        await pia.getByTestId(`screen-watch-${moId}`).click();
+        const playing = (page) =>
+          page.evaluate((id) => {
+            const v = document.querySelector(`[data-testid="screen-tile-${id}"] video`);
+            return v ? { width: v.videoWidth, height: v.videoHeight, time: v.currentTime } : null;
+          }, moId);
+        let seen = null;
+        await waitFor('the screen of Mo to play in the browser that refuses H.264', async () => {
+          seen = await playing(pia);
+          return seen && seen.width > 0 && seen.time > 0.5;
+        }, 30000, 200).catch(async (e) => {
+          await browserShot(pia, '5c-refuses-h264');
+          throw new Error(`${e.message}\nthe <video>: ${JSON.stringify(seen)}\ninbound video: ${JSON.stringify(await inbound(pia, 'video'))}\nthe program: ${trace.since(from, /^(shared|share codec|notice|error|voice) /).slice(-5).join(' | ')}`);
+        });
+        const switched = await trace.wait('that the share goes on in VP8', /^share codec VP8$/, { from });
+        // Both now get pictures, in VP8, and they move.
+        const decoded = async (page) => (await inbound(page, 'video')).filter((s) => s.framesDecoded > 0).sort((a, b) => b.framesDecoded - a.framesDecoded)[0] ?? null;
+        const before = { pia: await decoded(pia), olivia: await decoded(olivia) };
+        await sleep(3000);
+        const after = { pia: await decoded(pia), olivia: await decoded(olivia) };
+        await browserShot(pia, '5c-refuses-h264');
+        await browserShot(olivia, '5c-olivia-after');
+        nativeShot('5c-program-shares-vp8');
+        const line = (who) => `${who}: ${after[who]?.codec} (${after[who]?.decoder}), ${(after[who]?.framesDecoded ?? 0) - (before[who]?.framesDecoded ?? 0)} frames decoded in 3 s, ${after[who]?.keyFramesDecoded} whole, ${after[who]?.width}x${after[who]?.height}`;
+        const report = `the program: ${switched}; ${trace.since(from, /^shared /).at(-1) ?? ''}\n${line('pia')}\n${line('olivia')}`;
+        for (const who of ['pia', 'olivia']) {
+          if (!/vp8/i.test(after[who]?.codec ?? '')) throw new Error(`${who} is not sent VP8\n${report}`);
+          if ((after[who]?.framesDecoded ?? 0) - (before[who]?.framesDecoded ?? 0) < 5) throw new Error(`the picture stands still for ${who}\n${report}`);
+        }
+        const told = trace.since(from, /^notice /);
+        if (told.length) throw new Error(`the program said: ${told.join(' | ')}\n${report}`);
+        return report;
+      } finally {
+        await context.close();
+      }
+    });
+    await check('5d. the program stops sharing; the picture is gone in the browser', async () => {
       const from = trace.mark();
       key('ctrl+shift+s');
       await trace.wait('sharing off', /^sharing off$/, { from });

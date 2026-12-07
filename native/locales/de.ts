@@ -64,8 +64,8 @@ export default {
     '{count} deiner Sounds des Soundboards konnten nicht aus der Desktop-App übernommen werden: Füge sie hier neu hinzu.',
   'native.moved.soundsFailed':
     'Deine eigenen Sounds des Soundboards konnten nicht aus der Desktop-App gelesen werden ({why}): Füge sie hier neu hinzu.',
-  'native.share.noH264':
-    'Jemand, der zuschaut, kann diese Übertragung nicht zeigen. Dieses Programm sendet nur H.264, und seine Verbindung nimmt etwas anderes, also sieht die Person kein Bild.',
+  'native.share.noCodec':
+    'Jemand, der zuschaut, kann diese Übertragung nicht zeigen. Dieses Programm sendet H.264 oder VP8, und seine Verbindung nimmt keins davon so, wie es auch die anderen Zuschauenden können, also sieht die Person kein Bild.',
   'native.sound.hexColour': 'Jede Farbe: #rrggbb',
   'native.sound.tooMany': 'Mehr Sounds hebt dieses Programm nicht auf.',
   'native.sound.notStored': 'Der Sound ließ sich nicht aufbewahren: {why}',
