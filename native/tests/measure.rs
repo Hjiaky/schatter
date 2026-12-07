@@ -25,7 +25,7 @@
 //! client a built `../client/dist` and Playwright: run `./measure.sh`.
 //! `MEASURE_QUICK=1` runs a tenth of everything, to try the script itself;
 //! `MEASURE_WEB=0` leaves the web client out, `MEASURE_NATIVE=0` the
-//! program; `MEASURE_JSON=FILE` writes
+//! program; `MEASURE_APP=FILE` measures another build of the program; `MEASURE_JSON=FILE` writes
 //! every number there.
 
 use std::collections::VecDeque;
@@ -734,7 +734,10 @@ struct App {
 
 impl App {
     fn start(args: &[&str], dir: &Path) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_schatter-native"))
+        // The build beside this test, or another one to compare it with.
+        let program = std::env::var_os("MEASURE_APP")
+            .unwrap_or_else(|| env!("CARGO_BIN_EXE_schatter-native").into());
+        let mut child = Command::new(program)
             .args(args)
             .arg("--trace")
             .env("SCHATTER_NATIVE_DIR", dir)
@@ -742,7 +745,13 @@ impl App {
             .env("SCHATTER_AUDIO", "tone:1000")
             .env("SCHATTER_GATE", "off")
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            // Another build is there to be looked at: what it complains
+            // of is shown.
+            .stderr(if std::env::var_os("MEASURE_APP").is_some() {
+                Stdio::inherit()
+            } else {
+                Stdio::null()
+            })
             .spawn()
             .expect("the program starts");
         let stdout = child.stdout.take().unwrap();
@@ -984,6 +993,14 @@ impl Numbers {
     }
 }
 
+/// The processor a client uses over `secs`, in per cent of one core.
+async fn processor_of(root: u32, secs: u64) -> f64 {
+    let before = cpu_secs(root);
+    let began = Instant::now();
+    tokio::time::sleep(Duration::from_secs(secs)).await;
+    (cpu_secs(root) - before) / began.elapsed().as_secs_f64() * 100.0
+}
+
 /// The processor a client uses over `secs`, in per cent of one core. Which
 /// of the main process's threads used it is printed beside.
 async fn processor(root: u32, secs: u64) -> f64 {
@@ -1049,38 +1066,46 @@ async fn native(
         app.stop();
     }
 
-    // ---- start
-    let began = Instant::now();
-    let shown = std::thread::spawn(move || {
-        // Asked every few milliseconds: xdotool's own waiting looks twice a second.
-        while began.elapsed() < Duration::from_secs(60) {
-            let found = Command::new("xdotool")
-                .args(["search", "--onlyvisible", "--name", WINDOW])
-                .output();
-            if found.is_ok_and(|o| !o.stdout.is_empty()) {
-                break;
+    // ---- start: five times, the one in the middle counts
+    let mut starts: Vec<(Duration, Duration)> = Vec::new();
+    let mut app = loop {
+        let began = Instant::now();
+        let shown = std::thread::spawn(move || {
+            // Asked every few milliseconds: xdotool's own waiting looks twice a second.
+            while began.elapsed() < Duration::from_secs(60) {
+                let found = Command::new("xdotool")
+                    .args(["search", "--onlyvisible", "--name", WINDOW])
+                    .output();
+                if found.is_ok_and(|o| !o.stdout.is_empty()) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
             }
-            std::thread::sleep(Duration::from_millis(5));
+            began.elapsed()
+        });
+        let mut app = App::start(&[], &dir);
+        let usable = app
+            .expect("messages in its window", |l| l == "TRACE usable")
+            .await;
+        // Usable once both hold: the window is on screen, and a frame
+        // with messages in it was drawn (which may come first).
+        let shown = shown.join().unwrap();
+        starts.push((shown, usable.duration_since(began).max(shown)));
+        if starts.len() == 5 {
+            break app;
         }
-        began.elapsed()
-    });
-    let mut app = App::start(&[], &dir);
-    let usable = app
-        .expect("messages in its window", |l| l == "TRACE usable")
-        .await;
-    // Usable once both hold: the window is on screen, and the program has
-    // the messages to draw in it (which it may have first).
-    let shown = shown.join().unwrap();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        app.stop();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    };
+    starts.sort_by_key(|s| s.1);
+    let (shown, usable) = starts[starts.len() / 2];
     out.put(
         "start: a window on screen",
         shown.as_secs_f64() * 1000.0,
         "ms",
     );
-    out.put(
-        "start: messages in it",
-        usable.duration_since(began).max(shown).as_secs_f64() * 1000.0,
-        "ms",
-    );
+    out.put("start: messages in it", usable.as_secs_f64() * 1000.0, "ms");
     let pid = app.pid();
     xdotool(&["search", "--name", WINDOW, "windowactivate", "--sync"]);
     xdotool(&["mousemove", PLACE[0], PLACE[1]]);
@@ -1138,9 +1163,34 @@ async fn native(
     tokio::time::sleep(Duration::from_secs(scale.dwell)).await;
     out.put("memory after the history", pss_mb(pid), "MB");
 
-    // ---- an hour's worth of traffic, in thirds
+    // ---- a busy channel: two messages a second, as a lively one has
     key("ctrl+Tab");
     tokio::time::sleep(Duration::from_secs(3)).await;
+    let busy = 2 * scale.dwell as usize;
+    {
+        let before = app.count().await;
+        let cpu = cpu_secs(pid);
+        let by_thread = threads(pid);
+        let began = Instant::now();
+        traffic(main, &sides[0], 5_000, busy, scale.dwell).await;
+        let took = began.elapsed().as_secs_f64();
+        let used = (cpu_secs(pid) - cpu) / took * 100.0;
+        println!("      ({})", busiest(&by_thread, &threads(pid), took));
+        let after = app.count().await;
+        out.put("processor, busy channel", used, "%");
+        out.put(
+            "busy: frames drawn",
+            (after.frames - before.frames) as f64 / took,
+            "/s",
+        );
+        out.put(
+            "busy: window built anew",
+            (after.views - before.views) as f64 / took,
+            "/s",
+        );
+    }
+
+    // ---- an hour's worth of traffic in three minutes, in thirds
     out.put("memory before the hour", pss_mb(pid), "MB");
     for third in 0..3 {
         let before = app.count().await;
@@ -1156,35 +1206,28 @@ async fn native(
         .await;
         let used = (cpu_secs(pid) - cpu) / began.elapsed().as_secs_f64() * 100.0;
         let after = app.count().await;
-        if third == 0 {
-            out.put("processor, busy channel", used, "%");
-            out.put(
-                "busy: making the rows, each time",
-                (after.rebuild_us - before.rebuild_us) as f64
-                    / (after.rebuilds - before.rebuilds).max(1) as f64
-                    / 1000.0,
-                "ms",
-            );
-            out.put(
-                "busy: frames drawn",
-                (after.frames - before.frames) as f64 / began.elapsed().as_secs_f64(),
-                "/s",
-            );
-            out.put(
-                "busy: window built anew",
-                (after.views - before.views) as f64 / began.elapsed().as_secs_f64(),
-                "/s",
-            );
-        }
+        let minutes = (third + 1) * 20;
+        out.put(
+            &format!("the hour: processor, to {minutes} minutes"),
+            used,
+            "%",
+        );
+        out.put(
+            &format!("the hour: making the rows, each time, to {minutes} minutes"),
+            (after.rebuild_us - before.rebuild_us) as f64
+                / (after.rebuilds - before.rebuilds).max(1) as f64
+                / 1000.0,
+            "ms",
+        );
         tokio::time::sleep(Duration::from_secs(scale.dwell.min(10))).await;
         out.put(
-            &format!("memory after {} minutes", (third + 1) * 20),
+            &format!("memory after {minutes} minutes"),
             pss_mb(pid),
             "MB",
         );
         app.read();
         out.put(
-            &format!("messages kept after {} minutes", (third + 1) * 20),
+            &format!("messages kept after {minutes} minutes"),
             app.drawn.kept as f64,
             "",
         );
@@ -1263,9 +1306,39 @@ async fn native(
     key("ctrl+shift+s");
     tokio::time::sleep(Duration::from_secs(1)).await;
     key("ctrl+j");
-    call_ends(main);
     tokio::time::sleep(Duration::from_secs(scale.dwell)).await;
     out.put("memory after the call", pss_mb(pid), "MB");
+    // More calls, each with a share. What a share leaves behind (its
+    // buffers, freed and kept by the allocator) is left by the first two
+    // and no more after: two more are let pass, and the two after them
+    // must add nothing, or it is a leak.
+    for pair in 0..2 {
+        for _ in 0..2 {
+            app.read();
+            app.seen.clear();
+            key("ctrl+j");
+            app.expect("the call again", |l| l == "TRACE voice connected")
+                .await;
+            key("ctrl+shift+s");
+            app.expect("its share again", |l| l == "TRACE sharing on")
+                .await;
+            tokio::time::sleep(Duration::from_secs(scale.dwell.min(6))).await;
+            key("ctrl+shift+s");
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            key("ctrl+j");
+            tokio::time::sleep(Duration::from_secs(3)).await;
+        }
+        tokio::time::sleep(Duration::from_secs(scale.dwell.min(10))).await;
+        out.put(
+            [
+                "memory after two more calls",
+                "memory after four more calls",
+            ][pair],
+            pss_mb(pid),
+            "MB",
+        );
+    }
+    call_ends(main);
     app.stop();
     out
 }
@@ -1342,9 +1415,28 @@ async fn web_steps(
     tokio::time::sleep(Duration::from_secs(scale.dwell)).await;
     out.put("memory after the history", pss_mb(pid), "MB");
 
-    // ---- an hour's worth of traffic, in thirds
+    // ---- a busy channel: two messages a second
     b.ask("web-channel busy").await?;
     tokio::time::sleep(Duration::from_secs(3)).await;
+    {
+        let cpu = cpu_secs(pid);
+        let began = Instant::now();
+        traffic(
+            main,
+            &sides[0],
+            6_000,
+            2 * scale.dwell as usize,
+            scale.dwell,
+        )
+        .await;
+        out.put(
+            "processor, busy channel",
+            (cpu_secs(pid) - cpu) / began.elapsed().as_secs_f64() * 100.0,
+            "%",
+        );
+    }
+
+    // ---- an hour's worth of traffic in three minutes, in thirds
     out.put("memory before the hour", pss_mb(pid), "MB");
     for third in 0..3 {
         let cpu = cpu_secs(pid);
@@ -1357,28 +1449,25 @@ async fn web_steps(
             scale.third_secs,
         )
         .await;
-        if third == 0 {
-            out.put(
-                "processor, busy channel",
-                (cpu_secs(pid) - cpu) / began.elapsed().as_secs_f64() * 100.0,
-                "%",
-            );
-        }
+        let minutes = (third + 1) * 20;
+        out.put(
+            &format!("the hour: processor, to {minutes} minutes"),
+            (cpu_secs(pid) - cpu) / began.elapsed().as_secs_f64() * 100.0,
+            "%",
+        );
         tokio::time::sleep(Duration::from_secs(scale.dwell.min(10))).await;
         out.put(
-            &format!("memory after {} minutes", (third + 1) * 20),
+            &format!("memory after {minutes} minutes"),
             pss_mb(pid),
             "MB",
         );
         let kept: f64 = b.ask("web-rows").await?.parse().ok()?;
-        out.put(
-            &format!("messages kept after {} minutes", (third + 1) * 20),
-            kept,
-            "",
-        );
+        out.put(&format!("messages kept after {minutes} minutes"), kept, "");
     }
 
-    // ---- a call
+    // ---- a call, once the page has drawn what the hour brought
+    let waited = Instant::now();
+    while processor_of(pid, 3).await > 15.0 && waited.elapsed() < Duration::from_secs(120) {}
     call_begins(main);
     b.ask(&format!("web-voice {}", main.voice.1)).await?;
     tokio::time::sleep(Duration::from_secs(3)).await;
@@ -1520,6 +1609,17 @@ async fn what_the_program_costs() {
         assert!(
             b - a < 15.0,
             "the program grew by {:.1} MB in the last third of the hour",
+            b - a
+        );
+    }
+    if let (Some(a), Some(b)) = (
+        native.get("memory after two more calls"),
+        native.get("memory after four more calls"),
+    ) && std::env::var_os("MEASURE_QUICK").is_none()
+    {
+        assert!(
+            b - a < 15.0,
+            "the program grew by {:.1} MB over two more calls",
             b - a
         );
     }

@@ -351,6 +351,27 @@ impl Server {
         total(state.channels.iter().map(|c| c.mentions).chain([dms]))
     }
 
+    /// Stands for what a message changes of the window while its channel
+    /// is not on screen: which channels and conversations are unread, how
+    /// many mentions wait in each, and the order of the conversations.
+    fn marks(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        self.pending.len().hash(&mut h);
+        self.eph_unseen.len().hash(&mut h);
+        if let Some(state) = &self.state {
+            for c in &state.channels {
+                let unread = c.read_seq.is_none_or(|r| r < c.last_seq) && c.last_seq > 0;
+                (c.mentions, unread).hash(&mut h);
+            }
+            for d in &state.dms {
+                (d.last_seq, d.read_seq).hash(&mut h);
+            }
+            (state.channels.len(), state.dms.len(), state.members.len()).hash(&mut h);
+        }
+        h.finish()
+    }
+
     pub fn unread(&self) -> bool {
         let Some(state) = &self.state else {
             return false;
@@ -1223,9 +1244,31 @@ impl Client {
             Update::Frame { server, frame } => {
                 // Whether the server has tables shows in these.
                 let tables = matches!(*frame, Frame::Server { .. } | Frame::Ready(_));
+                // A message for a channel that is not on screen changes the
+                // marks beside its channel and its server, or nothing that
+                // is drawn: a busy channel elsewhere is no reason to build
+                // the window again for each of its messages.
+                let aside = match &*frame {
+                    Frame::Message { m } if self.dialog.is_none() => {
+                        let on_screen = self.active.as_deref() == Some(server.as_str())
+                            && self
+                                .rows_for
+                                .as_ref()
+                                .is_some_and(|(k, c)| *k == server && *c == m.channel);
+                        (!on_screen)
+                            .then(|| self.server(&server).map(Server::marks))
+                            .flatten()
+                    }
+                    _ => None,
+                };
                 self.frame(server.clone(), *frame, tx);
                 if tables {
                     self.tables_now(&server);
+                }
+                if let Some(before) = aside
+                    && self.server(&server).map(Server::marks) == Some(before)
+                {
+                    return false;
                 }
             }
             Update::Game(started) => self.game_started(*started, tx),
@@ -3418,6 +3461,45 @@ mod tests {
         assert_eq!(total([2, 3].into_iter()), 5);
         assert_eq!(total([u32::MAX, 1].into_iter()), u32::MAX);
         assert_eq!(total(std::iter::empty()), 0);
+    }
+
+    #[test]
+    fn a_message_elsewhere_changes_a_mark_once_and_then_nothing() {
+        let ready: schatter_core::wire::Ready = serde_json::from_value(serde_json::json!({
+            "me": {"id": "a".repeat(64), "name": "Me", "role": "member"},
+            "server": {"id": "s", "name": "S"},
+            "members": [{"id": "b".repeat(64), "name": "Ida", "role": "member"}],
+            "channels": [{"id": "c", "name": "general", "kind": "text"}],
+        }))
+        .unwrap();
+        let mut server = Server::new("k".into(), "S".into());
+        server.state = Some(State::new(ready));
+        let message = |seq: i64| Frame::Message {
+            m: serde_json::from_value(serde_json::json!({
+                "seq": seq, "id": format!("m{seq}"), "channel": "c", "author": "b".repeat(64),
+                "content": "hello", "ts": 0, "at": 0, "sig": "",
+            }))
+            .unwrap(),
+        };
+        let apply = |server: &mut Server, frame: Frame| {
+            server.state.as_mut().unwrap().apply(&frame);
+            server.marks()
+        };
+        let quiet = server.marks();
+        // The first one makes the channel unread: that is drawn.
+        let unread = apply(&mut server, message(1));
+        assert_ne!(quiet, unread);
+        // Those after it change nothing that is.
+        assert_eq!(apply(&mut server, message(2)), unread);
+        assert_eq!(apply(&mut server, message(3)), unread);
+        // A mention is counted beside the channel: drawn again.
+        server.state.as_mut().unwrap().channels[0].mentions += 1;
+        assert_ne!(server.marks(), unread);
+        // Read: as before any came.
+        let state = server.state.as_mut().unwrap();
+        state.channels[0].mentions = 0;
+        state.channels[0].read_seq = Some(state.channels[0].last_seq);
+        assert_eq!(server.marks(), quiet);
     }
 
     #[test]

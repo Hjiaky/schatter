@@ -71,9 +71,17 @@ async function named(page, name) {
   await composer.waitFor({ timeout: 30000 });
 }
 
+// A click as Playwright makes it waits for the page to stand still, which a page that is
+// still drawing an hour's messages does not do in time: then the element is clicked as it is.
+async function press(page, id) {
+  const target = page.getByTestId(id);
+  await target.waitFor({ timeout: 30000 });
+  await target.click({ timeout: 5000 }).catch(() => target.evaluate((el) => el.click()));
+}
+
 async function joinVoice(page, channel) {
-  await page.getByTestId(`channel-${channel}`).click();
-  await page.getByTestId('stage-join').click();
+  await press(page, `channel-${channel}`);
+  await press(page, 'stage-join');
   await page.locator('[data-testid="voice-panel"][data-status="connected"]').waitFor({ timeout: 30000 });
 }
 
@@ -89,11 +97,21 @@ const commands = {
     return '';
   },
   // The measured start: from nothing to a window with messages in it.
+  // Five times, and the one in the middle counts; the last one stays open.
   async 'web-start'(profile, url) {
-    web = await openWeb(profile, url);
-    await named(web.page, 'Mo');
-    await web.page.locator('[data-testid="message"]').first().waitFor({ timeout: 30000 });
-    return String(Date.now() - web.began);
+    const took = [];
+    for (let n = 0; n < 5; n++) {
+      if (web) {
+        await sleep(1000);
+        await web.context.close();
+        await sleep(500);
+      }
+      web = await openWeb(profile, url);
+      await named(web.page, 'Mo');
+      await web.page.locator('[data-testid="message"]').first().waitFor({ timeout: 30000 });
+      took.push(Date.now() - web.began);
+    }
+    return String(took.sort((a, b) => a - b)[2]);
   },
   async 'web-channel'(name) {
     await web.page.getByTestId(`channel-${name}`).click();
@@ -181,6 +199,19 @@ for await (const line of createInterface({ input: process.stdin })) {
     if (!commands[name]) throw new Error(`no such command: ${name}`);
     console.log(`ok ${await commands[name](...args)}`);
   } catch (e) {
+    // What lies over the place a click was meant for, if anything does.
+    if (web?.page && args[0]) {
+      const over = await web.page
+        .evaluate((id) => {
+          const el = document.querySelector(`[data-testid="channel-${id}"]`);
+          if (!el) return 'no such channel in the page';
+          const r = el.getBoundingClientRect();
+          const top = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+          return `at ${Math.round(r.x)},${Math.round(r.y)} ${Math.round(r.width)}x${Math.round(r.height)}, on top: ${top?.tagName}.${top?.className} ${top?.dataset?.testid ?? ''}`;
+        }, args[0])
+        .catch((e) => `page does not answer: ${String(e.message).split('\n')[0]}`);
+      console.error(`  ${name}: ${over}`);
+    }
     // With what the pages show, to tell why.
     const shows = async (page) =>
       page ? ` [${await page.evaluate(() => document.body.innerText.slice(0, 120).replace(/\s+/g, ' ')).catch(() => 'no page')}]` : '';

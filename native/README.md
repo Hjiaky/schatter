@@ -163,8 +163,18 @@ cargo test --workspace          # crates and store; no display needed
 ./windows.sh                    # the Windows build under Wine
 ./screens.sh                    # several monitors and twice the scale, on Xorg's dummy driver
 ./verify_memory.sh              # the picture cache's memory, measured in the window
+./measure.sh                    # what it costs: start, memory, processor, and the web client beside it (17 minutes)
 xvfb-run -a -s "-screen 0 1280x720x24" cargo test -p schatter-video --test share_target
 ```
+
+`measure.sh` fills three servers on localhost (a hundred members, a
+channel of 3000 messages with pictures, a call of four) and measures the
+release build in each state from the outside, then the web client in
+Chromium against the same servers: `tests/measure.rs` says how, and
+`RELEASE.md` keeps the last table. `MEASURE_QUICK=1` runs a tenth of it
+in four minutes, `MEASURE_APP=FILE` another build of the program. It
+needs `xvfb openbox xdotool mesa-vulkan-drivers`, and for the web client
+what `interop.sh` needs.
 
 `share_target` checks that a window or monitor that is not there is never
 shared as the whole screen; without a display it says "not run" and
