@@ -625,17 +625,22 @@ impl Client {
             // Whoever sits here opens their card beside the row (their
             // volume is in it, in one's own call), and their menu.
             {
-                let open = self.card.as_ref().is_some_and(|c| {
-                    c.server == key
-                        && matches!(&c.anchor, super::members::CardAnchor::Key(k) if *k == format!("occupant-{user}"))
-                });
+                let anchor = format!("occupant-{user}");
+                let by = self
+                    .card
+                    .as_ref()
+                    .filter(|c| c.server == key)
+                    .and_then(|_| self.card_by(&anchor));
+                let (open, pinned) = (by.is_some(), by == Some(true));
                 let (k, u, k2, u2) = (key.to_owned(), user.clone(), key.to_owned(), user.clone());
                 row = row
                     .cursor(Cursor::Pointer)
                     .hover_fill(th.surface)
+                    .expanded(open)
                     .press_on_down()
                     .on_press(move |s: &mut Client| {
-                        if open {
+                        // One that only passed by is kept.
+                        if pinned {
                             s.card = None;
                         } else {
                             let anchor = super::members::CardAnchor::Key(format!("occupant-{u}"));
@@ -648,6 +653,8 @@ impl Client {
                 if open {
                     row = row.fill(th.surface);
                 }
+                // A rest of the pointer opens it too.
+                row = super::card::rests(row, key, &user, &anchor);
             }
             out.push(row);
         }

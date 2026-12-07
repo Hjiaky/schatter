@@ -1325,3 +1325,174 @@ async fn a_film_in_the_chat() {
     app.expect("over", |l| l == "TRACE play done").await;
     screenshot("film-4-over");
 }
+
+/// Cards: the picture behind one's own, decided here before and brought
+/// to the server when it says who Mo is; a card that opens when the
+/// pointer rests on someone, with its arrow, and goes when it leaves; the
+/// card of someone who is no longer a member, from an old message; the
+/// profile with the card's band.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a display with a window manager and xdotool: run ./e2e.sh"]
+async fn the_cards() {
+    let _alone = ONE_WINDOW.lock().await;
+    let scratch = std::env::temp_dir().join(format!("schatter-cards-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::create_dir_all(&scratch).unwrap();
+    let (url, claim) = server(scratch.join("server"), "Harbour").await;
+    let olivia = Identity::generate("Olivia").unwrap();
+    let mut options = Options::new(&url);
+    options.claim = claim;
+    let (mut session, ready) = Session::connect(&olivia, &options).await.unwrap();
+    let general = ready
+        .channels
+        .iter()
+        .find(|c| c.kind == ChannelKind::Text)
+        .unwrap()
+        .id
+        .clone();
+    session
+        .act(&Action::InviteCreate {
+            max_uses: None,
+            expires_in: None,
+        })
+        .await
+        .unwrap();
+    let invite = wait(&mut session, "an invite", |f| match f {
+        Frame::Invite { code } => Some(code.clone()),
+        _ => None,
+    })
+    .await;
+    // Ren says something and leaves: the message stays, Ren does not.
+    let ren = Identity::generate("Ren").unwrap();
+    let mut options = Options::new(&url);
+    options.invite = Some(invite.clone());
+    let (ren_session, _) = Session::connect(&ren, &options).await.unwrap();
+    ren_session
+        .say(&general, "I was here once, and then I went.", None)
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    ren_session.act(&Action::Leave).await.unwrap();
+    wait(&mut session, "Ren gone", |f| match f {
+        Frame::Member { member } if member.id == ren.id() && member.gone => Some(()),
+        _ => None,
+    })
+    .await;
+
+    // A picture behind the card was chosen here before (as the desktop's
+    // folder keeps it): the server is brought to it.
+    let app_dir = scratch.join("app");
+    std::fs::create_dir_all(&app_dir).unwrap();
+    let mut band = Vec::new();
+    image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(600, 200, |x, y| {
+        image::Rgb([(40 + x / 4) as u8, (90 + y / 3) as u8, 160])
+    }))
+    .write_to(
+        &mut std::io::Cursor::new(&mut band),
+        image::ImageFormat::Png,
+    )
+    .unwrap();
+    std::fs::write(app_dir.join("card"), &band).unwrap();
+    let band_hash: String = Sha256::digest(&band)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let mut app = App::start(
+        &["--address", &url, "--invite", &invite, "--name", "Mo"],
+        &app_dir,
+    );
+    app.expect("online", |l| l.starts_with("TRACE online Harbour"))
+        .await;
+    app.expect("the card sent", |l| l == "TRACE card sent")
+        .await;
+    let mo = wait(&mut session, "Mo's card", |f| match f {
+        Frame::Member { member } if member.name == "Mo" => {
+            (member.card.as_deref() == Some(band_hash.as_str())).then(|| member.id.clone())
+        }
+        _ => None,
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    screenshot("cards-1-start");
+
+    // The pointer rests on Olivia in the list: her card opens beside the
+    // row, an arrow pointing at it; it goes when the pointer leaves.
+    xdotool(&["mousemove", "1350", "141"]);
+    app.expect("Olivia's card on a rest", |l| l == "TRACE card rest Olivia")
+        .await;
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    screenshot("cards-2-rest");
+    xdotool(&["mousemove", "800", "400"]);
+    app.expect("gone with the pointer", |l| l == "TRACE card passed")
+        .await;
+    // Passing over the row opens nothing.
+    xdotool(&["mousemove", "1350", "141"]);
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    xdotool(&["mousemove", "800", "400"]);
+    tokio::time::sleep(Duration::from_millis(600)).await;
+
+    // Ren left: the name on the old message opens a card that says so.
+    click(509, 814);
+    app.expect("Ren's card", |l| l == "TRACE card Ren").await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    screenshot("cards-3-gone");
+    xdotool(&["key", "Escape"]);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    // A press opens it to stay; the pointer leaving does not close it.
+    click(1350, 141);
+    app.expect("Olivia's card, asked for", |l| l == "TRACE card Olivia")
+        .await;
+    xdotool(&["mousemove", "800", "600"]);
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    screenshot("cards-3b-asked");
+    let mut passed = false;
+    while let Ok(line) = app.lines.try_recv() {
+        passed |= line == "TRACE card passed";
+    }
+    assert!(!passed, "a card asked for stays when the pointer goes");
+    xdotool(&["key", "Escape"]);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    // The profile: the band of the card, with what changes and removes it.
+    xdotool(&["key", "ctrl+comma"]);
+    app.expect("the settings", |l| l == "TRACE dialog settings")
+        .await;
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    screenshot("cards-4-profile");
+    xdotool(&["key", "Escape"]);
+
+    // The server's picture, as its settings show it: Olivia gives Harbour
+    // one, and hands it over to Mo.
+    let mut icon = Vec::new();
+    image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(200, 100, |x, _| {
+        image::Rgb([200, (x + 30) as u8, 60])
+    }))
+    .write_to(
+        &mut std::io::Cursor::new(&mut icon),
+        image::ImageFormat::Png,
+    )
+    .unwrap();
+    session
+        .request(Request::SetIcon {
+            data: Some(base64::engine::general_purpose::STANDARD.encode(&icon)),
+        })
+        .await
+        .unwrap();
+    session
+        .act(&Action::Role {
+            user: mo,
+            role: Role::Owner,
+        })
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    click(300, 104);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    click(233, 403);
+    app.expect("the server's settings", |l| {
+        l == "TRACE dialog server-settings"
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    screenshot("cards-5-server-picture");
+}

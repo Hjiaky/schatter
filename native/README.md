@@ -53,6 +53,7 @@ elsewhere):
 | `voice.json` | the voice gate: when the microphone is sent (`voice`, only while a voice is heard, the default; or `always`), its sensitivity (-5 to 10, default 6; -5 is a gate that opens at -10 dB, 10 at -70 dB), whether noise is taken out (`clean`), whether a quiet voice is raised (`level`), how long it stays open after the voice (`hold`, in ms: 100 to 1500 in steps of 50, default 300) |
 | `sounds.json`, `sounds/` | one's own sounds of the soundboard |
 | `avatar` | one's picture, as it is sent to servers |
+| `card` | the picture behind one's card, as it is sent to servers; empty where it was taken away (then servers are told there is none), absent where nothing was decided here (then what servers hold stays) |
 | `toast-icon.png` | on Windows, the mark, as the picture beside a toast: a file Windows reads from the registry (`HKCU\Software\Classes\AppUserModelId\de.schatter.native`, which the program writes at each start and the uninstaller takes away) |
 | `pasted/` | pictures pasted from the clipboard into a message, to be sent from; cleared a day later |
 | `update/` | on Windows, an update while it is loaded (beside the AppImage on Linux: `.schatter-native-update`); removed at the next start |

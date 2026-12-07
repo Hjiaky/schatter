@@ -75,6 +75,17 @@ pub enum Cmd {
     /// The picture of oneself (a PNG, JPEG or GIF), or none, on every
     /// server.
     SetAvatar(Option<Vec<u8>>),
+    /// Makes a picture chosen here (`path`) into the one behind one's card
+    /// (`ui::card::prepare_card`, within `limits`: bytes, width, height),
+    /// off the window's thread and one at a time; the window is told what
+    /// came of it ([`Update::CardMade`]).
+    MakeCard {
+        path: std::path::PathBuf,
+        limits: (usize, u32, u32),
+    },
+    /// The picture behind one's own card (`set_card`), or none, on every
+    /// server that takes one, and on those that come later (`syncCard`).
+    SetCard(Option<Vec<u8>>),
     /// A frame as it is.
     Request {
         server: Key,
@@ -723,6 +734,14 @@ pub enum Update {
         wanted: Wanted,
         picture: Option<fetch::Picture>,
     },
+    /// One's own picture (`card`: the one behind one's card) as it is
+    /// kept here, for the profile to show where no server in view has it.
+    Own {
+        card: bool,
+        picture: Option<fetch::Picture>,
+    },
+    /// A picture chosen for one's card, made ready to send, or why not.
+    CardMade(Result<Vec<u8>, String>),
     /// A picture not fetched now, its server's share of the fetcher being
     /// full: to be asked for again, not taken for missing.
     PictureLater(Wanted),
@@ -1254,6 +1273,12 @@ struct Worker {
     eph_out: HashMap<(Key, String), EphOut>,
     /// The picture of this person, as it goes to servers (base64).
     avatar: Option<String>,
+    /// The picture behind this person's card (base64, and its SHA-256), or
+    /// none; `None` while nothing was decided here, and what servers hold
+    /// is left as it is (`cardDecided` of the web client).
+    card: Option<Option<(String, String)>>,
+    /// A picture for the card is being made: one at a time.
+    card_making: Arc<AtomicBool>,
     /// How loud each voice is played, and the sound of each screen.
     volumes: BTreeMap<String, f32>,
     screen_volumes: BTreeMap<String, f32>,
@@ -1341,6 +1366,21 @@ fn base64(data: &[u8]) -> String {
     base64::engine::general_purpose::STANDARD.encode(data)
 }
 
+/// A picture behind a card as it goes to servers, and as a server names it.
+fn card_of(data: &[u8]) -> (String, String) {
+    (base64(data), fetch::sha256_hex(data))
+}
+
+/// Whether a server that said who we are has to be told of our card: it
+/// takes cards, something was decided here, and what it holds is not that
+/// (`syncCard`).
+fn card_owed(decided: Option<&Option<(String, String)>>, takes: bool, held: Option<&str>) -> bool {
+    let Some(decided) = decided else {
+        return false;
+    };
+    takes && decided.as_ref().map(|(_, hash)| hash.as_str()) != held
+}
+
 impl Worker {
     fn new(
         identity: Identity,
@@ -1361,6 +1401,7 @@ impl Worker {
         let (joined_tx, joined_rx) = mpsc::channel(MAX_LIST);
         let (picture_tx, picture_rx) = mpsc::unbounded_channel();
         let avatar = store.avatar().map(|data| base64(&data));
+        let card = store.card().map(|kept| kept.map(|data| card_of(&data)));
         let prefs = store.prefs();
         schatter_audio::choose(&prefs.input_device, &prefs.output_device);
         Self {
@@ -1405,6 +1446,8 @@ impl Worker {
             eph_held: 0,
             eph_out: HashMap::new(),
             avatar,
+            card,
+            card_making: Arc::new(AtomicBool::new(false)),
             echo: prefs.echo_cancellation,
             volumes: prefs.volumes,
             screen_volumes: prefs.screen_volumes,
@@ -1438,6 +1481,25 @@ impl Worker {
     /// Tells the window something of this side's own making. If the
     /// window takes nothing right now it is kept for later, except how
     /// loud the voices are, which is old news by then.
+    /// Tells the window of one's own picture (or the one behind one's
+    /// card) as it is kept: decoded off this thread, within the bounds of
+    /// any other picture, as large as the profile draws it.
+    fn show_own(&self, card: bool, data: Option<Vec<u8>>) {
+        let updates = self.updates.clone();
+        tokio::spawn(async move {
+            let picture = match data {
+                Some(data) => tokio::task::spawn_blocking(move || {
+                    fetch::decode_for(&data, if card { 640 } else { 160 }, false)
+                })
+                .await
+                .ok()
+                .flatten(),
+                None => None,
+            };
+            let _ = updates.send(Update::Own { card, picture }).await;
+        });
+    }
+
     fn tell(&self, update: Update) {
         use mpsc::error::TrySendError;
         let mut untold = self.untold.borrow_mut();
@@ -1546,6 +1608,9 @@ impl Worker {
         if let Err(why) = self.store.servers_readable() {
             self.tell(Update::Notice(why));
         }
+        // One's own pictures, as they are kept, for the profile.
+        self.show_own(false, self.store.avatar());
+        self.show_own(true, self.store.card().flatten());
         // Every server in the rail, at once.
         for (address, _) in self.store.list() {
             self.add(&address, None, None);
@@ -1850,6 +1915,11 @@ impl Worker {
         // The picture of this person goes where it is not yet, as the web
         // client sends it.
         let send_avatar = !conn.has_avatar && conn.has("avatar") && self.avatar.is_some();
+        let send_card = card_owed(
+            self.card.as_ref(),
+            conn.has("card"),
+            ready.me.card.as_deref(),
+        );
         self.trace(|| format!("online {}", ready.server.name));
         self.tell(Update::Online {
             server: server.clone(),
@@ -1860,6 +1930,13 @@ impl Worker {
             let data = self.avatar.clone();
             self.send_to(&server, |handle| async move {
                 let _ = handle.request(Request::SetAvatar { data }).await;
+            });
+        }
+        if send_card {
+            let data = self.card.clone().flatten().map(|(data, _)| data);
+            self.trace(|| "card sent".into());
+            self.send_to(&server, |handle| async move {
+                let _ = handle.request(Request::SetCard { data }).await;
             });
         }
         if self.want_voice.as_ref().is_some_and(|(s, _)| *s == server) && self.call.is_none() {
@@ -2243,6 +2320,14 @@ impl Worker {
                         self.tell(Update::Notice(e));
                     }
                     self.avatar = None;
+                    self.show_own(false, None);
+                    // Nor is anything decided of the new one's card: what
+                    // its servers hold stays.
+                    if let Err(e) = self.store.forget_card() {
+                        self.tell(Update::Notice(e));
+                    }
+                    self.card = None;
+                    self.show_own(true, None);
                 }
                 self.identity = identity;
                 self.forget_voice();
@@ -2272,6 +2357,40 @@ impl Worker {
                         });
                     }
                 }
+                self.show_own(false, data);
+            }
+            Cmd::MakeCard { path, limits } => {
+                // A second while one is made is not started: it is a
+                // person's doing, and the first is answered.
+                if self.card_making.swap(true, Ordering::AcqRel) {
+                    return;
+                }
+                let (making, updates) = (self.card_making.clone(), self.updates.clone());
+                tokio::spawn(async move {
+                    let made = tokio::task::spawn_blocking(move || {
+                        crate::ui::card::prepare_card(&path, limits.0, limits.1, limits.2)
+                    })
+                    .await
+                    .unwrap_or_else(|_| Err(crate::ui::i18n::t("core.picture.notPrepared")));
+                    making.store(false, Ordering::Release);
+                    let _ = updates.send(Update::CardMade(made)).await;
+                });
+            }
+            Cmd::SetCard(data) => {
+                if let Err(e) = self.store.save_card(data.as_deref()) {
+                    self.tell(Update::Notice(e));
+                }
+                self.card = Some(data.as_deref().map(card_of));
+                self.trace(|| format!("card set {}", data.is_some()));
+                for (server, conn) in &self.conns {
+                    if conn.has("card") {
+                        let data = self.card.clone().flatten().map(|(data, _)| data);
+                        self.send_to(server, |handle| async move {
+                            let _ = handle.request(Request::SetCard { data }).await;
+                        });
+                    }
+                }
+                self.show_own(true, data);
             }
             Cmd::Request { server, request } => {
                 self.send_to(&server, |handle| async move {
@@ -5639,6 +5758,171 @@ mod tests {
         chunk.extend_from_slice(&[0, 0, 0, 0]);
         png.splice(33..33, chunk);
         png
+    }
+
+    /// The card's picture a server says we have, from the frames the
+    /// thread passes on: `Some(None)` once it says there is none.
+    fn own_card(update: Update, server: &str, me: &str) -> Option<Option<String>> {
+        match update {
+            Update::Frame { server: s, frame } if s == server => match *frame {
+                Frame::Member { member } if member.id == me => Some(member.card),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_picture_behind_the_card_is_made_sent_and_taken_to_a_server_that_was_away() {
+        let dir = std::env::temp_dir().join(format!("schatter-net-card-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (url, claim) = server(&dir.join("one")).await;
+        let (url2, claim2) = server(&dir.join("two")).await;
+        let store = Arc::new(Store::at(&dir.join("me")).unwrap());
+        let identity = store.identity("Mo").unwrap();
+        let me = identity.id().to_owned();
+        // SAFETY: tests of this module set it to the same value.
+        unsafe { std::env::set_var("SCHATTER_AUDIO", "null") };
+        let (cmds, mut updates) = start(
+            identity,
+            store.clone(),
+            Stage::default(),
+            crate::film::Player::default(),
+            Settings::default(),
+            false,
+        );
+        cmds.send(Cmd::Connect {
+            address: url.clone(),
+            invite: None,
+            claim,
+        })
+        .unwrap();
+        let (one, limits) = until(&mut updates, "online", |u| match u {
+            Update::Online { server, ready } => {
+                // Nothing was decided here: nothing is sent.
+                assert_eq!(ready.me.card, None);
+                Some((server, ready.server.limits))
+            }
+            _ => None,
+        })
+        .await;
+        assert!(limits.card > 0, "the server takes cards");
+
+        // A square picture is cut to a band, made off the window's thread.
+        let path = dir.join("square.png");
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(1200, 1200, |x, y| {
+            image::Rgb([(x / 5) as u8, (y / 5) as u8, 90])
+        }))
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+        std::fs::write(&path, &png).unwrap();
+        let wanted = (
+            limits.card.min(256 * 1024),
+            limits.card_width.min(1536),
+            limits.card_height.min(512),
+        );
+        cmds.send(Cmd::MakeCard {
+            path: path.clone(),
+            limits: wanted,
+        })
+        .unwrap();
+        let data = until(&mut updates, "the card made", |u| match u {
+            Update::CardMade(made) => Some(made.expect("the card is made")),
+            _ => None,
+        })
+        .await;
+        let band = image::load_from_memory(&data).unwrap();
+        assert_eq!((band.width(), band.height()), (900, 450));
+        // What cannot be a band says why, and sends nothing.
+        let thin = dir.join("thin.png");
+        let mut line = Vec::new();
+        image::DynamicImage::ImageRgb8(image::RgbImage::new(1, 1))
+            .write_to(
+                &mut std::io::Cursor::new(&mut line),
+                image::ImageFormat::Png,
+            )
+            .unwrap();
+        std::fs::write(&thin, &line).unwrap();
+        cmds.send(Cmd::MakeCard {
+            path: thin,
+            limits: wanted,
+        })
+        .unwrap();
+        let thin = until(&mut updates, "the thin one refused", |u| match u {
+            Update::CardMade(made) => Some(made),
+            _ => None,
+        })
+        .await;
+        assert!(thin.is_err());
+
+        // Sent: the server says so, and the window is shown what is kept.
+        let hash = fetch::sha256_hex(&data);
+        cmds.send(Cmd::SetCard(Some(data.clone()))).unwrap();
+        let (mut held, mut shown) = (false, None);
+        until(&mut updates, "the card on the server, and shown", |u| {
+            if let Update::Own {
+                card: true,
+                picture,
+            } = &u
+            {
+                shown = Some(picture.as_ref().map(|p| (p.width, p.height)));
+            } else if own_card(u, &one, &me).flatten().as_deref() == Some(hash.as_str()) {
+                held = true;
+            }
+            (held && shown.is_some()).then_some(())
+        })
+        .await;
+        // As large as the profile draws it, no larger.
+        assert_eq!(shown, Some(Some((640, 320))));
+        assert_eq!(store.card(), Some(Some(data.clone())));
+
+        // A server that was away is brought to it when it says who we are.
+        cmds.send(Cmd::Connect {
+            address: url2.clone(),
+            invite: None,
+            claim: claim2,
+        })
+        .unwrap();
+        let two = until(&mut updates, "the second online", |u| match u {
+            Update::Online { server, .. } if server != one => Some(server),
+            _ => None,
+        })
+        .await;
+        until(&mut updates, "the card on the second", |u| {
+            own_card(u, &two, &me).filter(|c| c.as_deref() == Some(hash.as_str()))
+        })
+        .await;
+
+        // Taken away, on both; and kept so.
+        cmds.send(Cmd::SetCard(None)).unwrap();
+        let mut gone = std::collections::HashSet::new();
+        until(&mut updates, "the card gone from both", |u| {
+            let Update::Frame { server, .. } = &u else {
+                return None;
+            };
+            let server = server.clone();
+            if own_card(u, &server, &me) == Some(None) {
+                gone.insert(server);
+            }
+            (gone.len() == 2).then_some(())
+        })
+        .await;
+        // A picture of oneself kept here is shown too, whatever a server
+        // holds.
+        cmds.send(Cmd::SetAvatar(Some(photo()))).unwrap();
+        let shown_face = until(&mut updates, "one's picture shown", |u| match u {
+            Update::Own {
+                card: false,
+                picture: Some(p),
+            } => Some((p.width, p.height)),
+            _ => None,
+        })
+        .await;
+        assert_eq!(shown_face, (64, 48));
+        assert_eq!(store.card(), Some(None));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test(flavor = "multi_thread")]

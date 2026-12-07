@@ -1606,6 +1606,18 @@ versions the server does not (`native/README.md`). It runs on Linux
   download is read up to the size its message names (2 GB at most), two
   at a time and 16 in all, held in memory until it is checked against
   its hash, then written beside its place and renamed into it.
+  **Pictures of one's own.** One's picture and the one behind one's
+  card, as they are kept, are decoded the same way (on the connections'
+  thread's blocking pool, no larger than the profile draws them) and
+  handed to the window once each time they change. A picture chosen for
+  the card is read up to 32 MB, decoded within the same bounds (PNG,
+  JPEG or GIF by its first bytes), cut and encoded there as the web
+  client does it (`ui/card.rs`, `make_card`), one at a time: a second
+  asked for while one is made is not started.
+  **A card on a rest of the pointer** (`ui/card.rs`, `Rest`) is one
+  state for the window, whatever the lists hold: whom the pointer rests
+  on and when, when a card that passed by goes, and one wake of the
+  window asked for at a time.
   **A GIF that moves** is kept as its frames only where it is shown in
   the viewer or as a picture of an ephemeral message (a thumbnail, a
   face and a card stand still): at most 200 frames and 96 MB of them,

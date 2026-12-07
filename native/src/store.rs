@@ -1007,6 +1007,31 @@ impl Store {
         }
     }
 
+    /// The picture behind this person's card, as it is sent to servers:
+    /// `None` where nothing was decided here, `Some(None)` where it was
+    /// taken away (an empty file), as the web client keeps `schatter.card`.
+    pub fn card(&self) -> Option<Option<Vec<u8>>> {
+        let data = read_up_to(&self.dir.join("card"), MAX_PICTURE).ok()??;
+        Some((!data.is_empty()).then_some(data))
+    }
+
+    /// Keeps the picture behind the card, or that there is none.
+    pub fn save_card(&self, data: Option<&[u8]>) -> Result<(), String> {
+        write_bytes(&self.dir.join("card"), data.unwrap_or_default())
+    }
+
+    /// Forgets what was decided of the card: another identity's servers
+    /// keep what they hold.
+    pub fn forget_card(&self) -> Result<(), String> {
+        let path = self.dir.join("card");
+        match std::fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                Err(format!("{}: {e}", path.display()))
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// What the desktop gave to be asked with the next time a screen is
     /// shared under Wayland, so that the person is not asked which screen
     /// again. A file that is not a token is no token.
@@ -1710,6 +1735,19 @@ mod tests {
         assert_eq!(store.avatar().as_deref(), Some(&b"png"[..]));
         store.save_avatar(None).unwrap();
         assert_eq!(store.avatar(), None);
+        // The card's picture: nothing decided, one chosen, taken away, and
+        // forgotten again with another identity.
+        assert_eq!(store.card(), None);
+        store.save_card(Some(b"png")).unwrap();
+        assert_eq!(store.card(), Some(Some(b"png".to_vec())));
+        store.save_card(None).unwrap();
+        assert_eq!(store.card(), Some(None));
+        store.forget_card().unwrap();
+        assert_eq!(store.card(), None);
+        store.forget_card().unwrap();
+        // One larger than a picture is kept is not read.
+        std::fs::write(dir.join("card"), vec![1u8; MAX_PICTURE as usize + 1]).unwrap();
+        assert_eq!(store.card(), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

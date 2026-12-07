@@ -3020,6 +3020,9 @@ impl Client {
                 t("dialogs.serverSettings.picture"),
                 row()
                     .gap(S2)
+                    .center_y()
+                    // The picture as it is, as on the web.
+                    .children(self.server_icon_preview(&key))
                     .child(
                         parts::btn(
                             "dlg-icon-choose",

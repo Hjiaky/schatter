@@ -518,7 +518,8 @@ impl Client {
         };
         let changed = !typed.is_empty() && typed != self.my_name && problem.is_none();
         let name = cut(&self.my_name, 32);
-        let picture = self.active.as_ref().and_then(|key| self.face(key, &id));
+        // What the server in view has, else the one kept here.
+        let picture = self.own_face();
         let has_picture = picture.is_some();
         let rename = |this: &mut Client, tx: &mut Tx| {
             if let Some(name) = settings(this).map(|d| d.name.text.clone()) {
@@ -591,6 +592,8 @@ impl Client {
                     .child(face)
                     .child(parts::hint(t("settings.picture.hint"), th)),
             )
+            // The picture behind one's card, where a server takes one.
+            .children(self.card_section())
             .child(
                 section()
                     .child(parts::words(t("settings.identity.title"), th.text))

@@ -7,6 +7,7 @@
 //! passes on, and draws from those. What a server sends is shown, never
 //! obeyed, and cut to lengths a window can show.
 
+pub mod card;
 pub mod cases;
 pub mod chat;
 pub mod colour;
@@ -979,6 +980,11 @@ pub struct Client {
     menu_seen: bool,
     /// Whose card is open (`PersonCard.svelte`), and what it stands by.
     card: Option<members::Card>,
+    /// The pointer resting on people, and the card that passed by.
+    rest: card::Rest,
+    /// One's own pictures as they are kept, and what came of a picture
+    /// chosen for the card.
+    own: card::Own,
     /// The person menu shows the details of their connection.
     card_details: bool,
     /// The share menu shows what only this program asks (what is shown,
@@ -1254,6 +1260,8 @@ impl Client {
             menu: None,
             menu_seen: false,
             card: None,
+            rest: card::Rest::default(),
+            own: card::Own::default(),
             card_details: false,
             share_more: false,
             card_poke: None,
@@ -1840,6 +1848,15 @@ impl Client {
                 // The rows hold the pictures they were made with.
                 self.rows_stale = !self.rows.is_empty();
             }
+            Update::Own { card, picture } => {
+                let pixels = picture.map(|p| p.pixels);
+                if card {
+                    self.own.card = pixels;
+                } else {
+                    self.own.avatar = pixels;
+                }
+            }
+            Update::CardMade(made) => self.card_made(made),
             Update::PictureLater(wanted) => {
                 // Not fetched now (that server's share of the queue was
                 // full): forgotten, and asked for again when it is drawn
@@ -3370,6 +3387,7 @@ impl Client {
         self.own_large = false;
         // Nothing of a person stays open over a dialog.
         self.card = None;
+        self.own.card_error = None;
         self.dialog = Some(dialog);
     }
 
@@ -3997,6 +4015,8 @@ impl Client {
             changed = true;
         }
 
+        // A card opens where the pointer rested, or one that passed by goes.
+        changed |= self.rest_due(tx);
         // The clock: once a second.
         if self.ticked.elapsed() >= Duration::from_secs(1) {
             self.ticked = Instant::now();

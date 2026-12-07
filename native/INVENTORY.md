@@ -30,19 +30,19 @@ The words in the tables:
 
 ## Summary
 
-1141 lines in all: 1065 present, 35 partial, 7 absent, 2 in work, 32 that only a browser needs. A line is one thing a person can see or do, or one frame of the protocol; some things stand in two tables (a request and the button that sends it), so the numbers say how much, not exactly how many. (Before the channel permissions, the settings and the terms were closed: 1054 present, 45 partial, 8 absent. Before films and the ten smaller items were merged: 1027 present, 44 partial, 30 in work. This morning: 1136 lines, 726 present, 156 partial, 68 absent, 152 in work.)
+1143 lines in all: 1078 present, 31 partial, 1 absent, 2 in work, 31 that only a browser needs. A line is one thing a person can see or do, or one frame of the protocol; some things stand in two tables (a request and the button that sends it), so the numbers say how much, not exactly how many. (Before the cards, counted the same way as now: 1067 present, 35 partial, 8 absent. Before the channel permissions, the settings and the terms were closed, as counted then: 1054 present, 45 partial, 8 absent. Before films and the ten smaller items were merged: 1027 present, 44 partial, 30 in work. This morning: 1136 lines, 726 present, 156 partial, 68 absent, 152 in work.)
 
 | | present | partial | absent | in work | n/a | lines |
 |---|---|---|---|---|---|---|
 | The Electron shell | 28 | 2 | 0 | 0 | 7 | 37 |
-| The app and the protocol | 260 | 11 | 3 | 1 | 16 | 291 |
-| The chat | 188 | 2 | 0 | 0 | 0 | 190 |
-| Sidebar, voice, screens, soundboard | 189 | 3 | 0 | 1 | 4 | 197 |
-| People, files, games | 219 | 6 | 2 | 0 | 1 | 228 |
-| Settings and dialogs | 181 | 11 | 2 | 0 | 4 | 198 |
-| **In all** | **1065** | **35** | **7** | **2** | **32** | **1141** |
+| The app and the protocol | 263 | 11 | 1 | 1 | 16 | 292 |
+| The chat | 187 | 2 | 0 | 0 | 0 | 189 |
+| Sidebar, voice, screens, soundboard | 190 | 2 | 0 | 1 | 4 | 197 |
+| People, files, games | 224 | 4 | 0 | 0 | 0 | 228 |
+| Settings and dialogs | 186 | 10 | 0 | 0 | 4 | 200 |
+| **In all** | **1078** | **31** | **1** | **2** | **31** | **1143** |
 
-How it was counted: the first word of the status cell of every table row (`in work (…)` counts as in work). A few rows were added where the web client had something the tables lacked; the counts include them.
+How it was counted: the first word of the status cell of every table row (`in work (…)` counts as in work), by a script over the tables after the merge of the cards, the channel permissions and the settings. Not counted: the rows that only head a group of the app's table, and four rows with no one status (the spoiler row, the helpers of `util.ts`, and two that neither client has). A few rows were added where the web client had something the tables lacked; the counts include them.
 
 Nothing was found that a merge lost: where two sessions had built the same
 feature, the one that is in the tree is whole and wired (taskbar attention
@@ -149,26 +149,21 @@ fifty lines and certain; the ones that are S and not built here are still
 open because they touch what other sessions are changing, or need a look
 at Rune.
 
-1. **A picture behind one's own card** (`set_card`, the band preview, the
-   cut of the picture). Others' cards are drawn with theirs; one cannot
-   choose, change or remove one's own. M.
-2. **Screens for a viewer that cannot show H.264.** The sharer is told
+1. **Screens for a viewer that cannot show H.264.** The sharer is told
    (`native.share.noH264`) and the share is not sent again in another
    codec: there is no VP8 encoder, and the `codecs` feature is neither
    asked for nor used. M.
-3. **A card of someone who is no longer a member, and a card on hover**
-   (a rest of the pointer opens it on the web; there is no hover-rest in
-   the whole client); no arrow from the card to the person. M each.
-4. **Dialogs, small.** The voice error under the microphone test is a
+2. **A card's place.** Rune flips a card to the left of its person and
+   no further: where neither side has room the web puts it below or
+   above. S.
+3. **Dialogs, small.** The voice error under the microphone test is a
    passing notice; the dialogs for the server's settings, groups and
    moderation do not scroll on a small window; the panel has no accessible
-   name; the server's picture has no preview; the profile shows no
-   picture where no server in view has one; a file that is no identity
-   says "damaged", not "not an identity file"; an identity file that
-   cannot be read ends the program with a window where the web client
-   sets it aside and makes a new one; decimal commas are written by hand
-   in two places. S each.
-5. **Errors and states, small.** A jump the server refuses does not return
+   name; a file that is no identity says "damaged", not "not an identity
+   file"; an identity file that cannot be read ends the program with a
+   window where the web client sets it aside and makes a new one; decimal
+   commas are written by hand in two places. S each.
+4. **Errors and states, small.** A jump the server refuses does not return
    to the present; an error for a reactions fetch is said as a notice; a
    later `server` frame naming another id is logged, not a reason to end
    the connection; the first name entered does not try again the servers
@@ -176,20 +171,19 @@ at Rune.
    and the window active for reading; a message also notifies while the
    window is in front if another channel is in view; Tab kept inside a
    dialog is not verified. S each.
-6. **The desktop.** A notification does not replace the one before with
+5. **The desktop.** A notification does not replace the one before with
    the same tag (every one is new); a share's sound on Windows, the
    Windows toasts, the tray and the updater were written and never run on
    a real Windows. S and M.
-7. **Looks.** A reaction chip is not dashed while who reacted is
+6. **Looks.** A reaction chip is not dashed while who reacted is
    unchecked; "Connecting to …" has no moving mark; the viewer does not
-   give the focus back to the picture; the "Member since" date has no
-   tooltip with the full date; the sound of a screen has − and + where
-   the web has a slider; the banner of a server is a fixed height; no
-   `aria-expanded` on a member's row; a card's name cannot be selected;
-   a link in the invite dialog cannot be selected; the reason of a
+   give the focus back to the picture; the sound of a screen has − and +
+   where the web has a slider; the banner of a server is a fixed height;
+   no `aria-haspopup` on a member's row (`aria-expanded` is there); a
+   link in the invite dialog cannot be selected; the reason of a
    moderation is cut at 200 characters, not at the server's limit (the
    core has no such limit). S each.
-8. **Films of other formats.** A film plays when its pictures are H.264;
+7. **Films of other formats.** A film plays when its pictures are H.264;
    VP8, VP9, AV1, HEVC and MP4 in fragments are a download, a film's
    sound in AC-3, Vorbis, FLAC or PCM is left out, a sound of the chat
    plays up to 16 MiB (the web up to 64), and one file plays at a time.
@@ -296,7 +290,7 @@ Sizes: S = under about 50 lines and certain; M; L.
 | `set_name` | srv:3148, name changed in settings (app:857) | net.rs:2187 (`Cmd::SetName`) | ui/settings.rs:236, ui.rs:4091 (welcome) | present |  |  |
 | `set_avatar` | srv:3153, picture chosen / removed; also at `ready` where the server has none (app:114) | net.rs:1821 (at online), 2223 (`Cmd::SetAvatar`) | ui/settings.rs:271, 526 | present |  |  |
 | `set_icon` | srv:3157, server picture (server settings) | core/wire.rs:199 | ui/dialogs.rs:2986, ui/settings.rs:277 | present |  |  |
-| `set_card` | srv:1580, picture behind the own card; at `ready` (app:795) | core/wire.rs:303 | none: no `Request::SetCard` anywhere in `native/src` | absent | Nothing to choose, change or remove the picture behind the own card (web: `app.setCard`, SettingsDialog.svelte:210), nor to send it at `ready` (`syncCard`). Cards of others and the worn item are drawn (ui/cases.rs:898) | M |
+| `set_card` | srv:1580, picture behind the own card; at `ready` (app:795) | core/wire.rs:336 | net.rs:2379 (`Cmd::SetCard`, to every server that takes cards), 1918 (`card_owed`: at `ready`, `syncCard`); ui/card.rs:251 (`card_section`) | present | built with the cards: chosen, cut (`ui/card.rs:116`, `make_card`, off the window's thread), changed and removed in the profile; brought to a server that was away when it said who we are | |
 | `case_open` | srv:1586 | core/wire.rs:310 | ui/cases.rs:746 | present | - |  |
 | `case_wear` | srv:1602 | core/wire.rs:312 | ui/cases.rs:775 | present | - |  |
 | `case_drop` | srv:1608 | core/wire.rs:317 | ui/cases.rs:788 | present | - |  |
@@ -546,7 +540,7 @@ Sizes: S = under about 50 lines and certain; M; L.
 | Settings (`schatter.settings`) | settings.svelte.ts:6, 165-206 | store.rs:98-175 (`Prefs`), ui/settings.rs:1503 (`notify_reactions`), 1539 (`attention`), 1901 (`less_motion`), 677 (voice mode open), ui/inbox.rs:233 (`dms_folded`, `archive_folded`) | present | - |  |
 | Own picture kept for servers joined later (`schatter.avatar`) | app:21, 742, 757-770, 114 | store.rs:688-706, net.rs:1556-1568 | present | | |
 | Picture prepared for the strictest connected server | app:759-766 | ui/settings.rs:242-256 (the least of the connected servers' limits) | present | - |  |
-| Card picture (`schatter.card`) and `syncCard` | app:22, 776-830 | none (see `set_card`, A1) | absent | No picture of one's own behind the card is chosen, kept or sent | M |
+| Card picture (`schatter.card`) and `syncCard` | app:22, 776-830 | store.rs (`card`, `save_card`, `forget_card`: an empty file is "none"), net.rs:1377 (`card_owed`), 2362 (`Cmd::MakeCard`) | present | kept as the web keeps it (undecided, a picture, none); another identity forgets it; test `net::tests::the_picture_behind_the_card_is_made_sent_and_taken_to_a_server_that_was_away` | |
 | Read marks (`schatter.read.*`) | above | store.rs:829 (`read_marks`), 837 (`save_read_marks`), 867 (`forget_read_marks`) | present | - |  |
 | Own messages remembered for reaction notices (`schatter.mine.*`) | srv:329, 2003-2045 | inbox.rs (`note_mine`), store.rs:803 (`inbox.json`) | present | - |  |
 | Inbox (`schatter.inbox`) | inbox.svelte.ts:4 | inbox.rs, store.rs:803-821, ui/inbox.rs | present | - |  |
@@ -886,7 +880,7 @@ Things the task asked about that do **not exist in the Electron client either** 
 |---|---|---|---|---|---|
 | DM list per server, server label when several | Sidebar.svelte:338-349 | ui/inbox.rs:166-209 | present |  |  |
 | Fold the DM list / the archive (count or dot on the folded head) | Sidebar.svelte:122-148 | ui/inbox.rs:232-280 | present |  |  |
-| DM row: avatar, name, mention count or unread dot; hover/right-click person card | Sidebar.svelte:150-171 | ui/inbox.rs:293-337 | present | right click opens the person menu; no card on hover (see "Hover card") | |
+| DM row: avatar, name, mention count or unread dot; hover/right-click person card | Sidebar.svelte:150-171 | ui/inbox.rs:293-345 (`card::rests`) | present | a rest of the pointer opens the card, right click the person menu | |
 | Archive / unarchive a conversation (feature `archive`) | Sidebar.svelte:172-182 | ui/inbox.rs:147-161, 285, 338-364 | present |  |  |
 | Empty hint "No direct messages yet" | Sidebar.svelte:348 | ui/inbox.rs:182-187 | present |  |  |
 
@@ -915,7 +909,7 @@ Things the task asked about that do **not exist in the Electron client either** 
 | Avatar with speaking ring (only in the call one is in) | Sidebar.svelte:485-495 | ui/sidebar.rs:526-548 | present |  |  |
 | State icon + tooltip: muted by moderator / may not speak here / deafened / muted | Sidebar.svelte:36-37, 497-503 | ui/sidebar.rs:555-582 | present |  |  |
 | Click an occupant: person card (profile, message, poke, volume when in the same call, moderation) | Sidebar.svelte:487 (`use:person`); PersonCard.svelte:460-470 | ui/sidebar.rs:623-647; ui/members.rs:311-340 | present |  |  |
-| Hover an occupant: card after a rest; right click / menu key: person menu | lib/people.svelte.ts:152-173 | ui/sidebar.rs:641-643 (right click: `open_person_menu`, ui/members.rs:342) | partial | `.reachable()` now (Tab, Return open the card; built with this inventory); no card after a rest of the pointer: the client has no hover-rest anywhere | |
+| Hover an occupant: card after a rest; right click / menu key: person menu | lib/people.svelte.ts:152-173 | ui/sidebar.rs:626-657 (`card::rests`; right click: `open_person_menu`) | present | Tab and Return open the card too | |
 | Per-person volume 0-200 % (slider, saved per user) | PersonCard.svelte:460-470; voice.svelte.ts:455-488 | ui/members.rs:640-720 (`card-volume` slider, 5 % steps); net.rs:2496 | present |  |  |
 | Per-person local mute | none (volume 0 only) | none (volume 0 only) | present | same on both | |
 | Moderator: mute in voice / disconnect from voice | PersonCard.svelte:669-672 | ui/members.rs:1032-1061 (menu and card of the occupant) | present |  |  |
@@ -1188,23 +1182,23 @@ Things the brief asked about that the Svelte client itself does **not** have (so
 | Row: "timed out" instead of role while a timeout runs | Mem:53, 83-84 (`people.timedOut`) | native/src/ui/members.rs:214, 225-231 | present | - | - |
 | Row: role word only for roles above `regular` (moderator, admin, owner) | Mem:85-86 | native/src/ui/members.rs:227 (`m.role > Role::Regular`) | present | - | - |
 | Speaking ring on the row's avatar | not in Mem (Avatar gets no `speaking` there) | native/src/ui/members.rs:213, 262 | present | Native extra | - |
-| Hover (400 ms rest) opens the person card, unpinned; leaves 240 ms after the pointer | Mem:73; ppl:47-81, 152-157 | none (RELEASE.md "Where it differs": opens by a press) | absent | Native has no hover card anywhere; card opens on press only (a known, written-down difference) | M |
+| Hover (400 ms rest) opens the person card, unpinned; leaves 240 ms after the pointer | Mem:73; ppl:47-81, 152-157 | native/src/ui/card.rs:375 (`Rest`: one for the window, one wake at a time), 533 (`rest_due`), 585 (`rests`); members.rs:324 | present | the way between card and person keeps it open, as the web's bridge; a press inside keeps it; tests `ui::card::tests::a_card_opens_when_the_pointer_rests_and_goes_when_it_leaves`, look.rs `the_cards` | |
 | Click opens the card pinned; click again closes | Mem:73; ppl:89-98 | native/src/ui/members.rs:285-296, 311-338 | present | Card floats beside the row (`CardAnchor::Key`, members.rs:698), as the web's | - |
 | Right click / menu key / long press opens the person menu at the pointer | ppl:168-173 | native/src/ui/members.rs:297-299, 342-367 (`open_person_menu`) | present | No "menu key" / long press (touch) | - |
 | Enter/Space on a focused row opens the card (row is a button, tab-reachable) | ppl:133-166 | native/src/ui/members.rs:242 (`.reachable()`, `native/src/ui/parts.rs:135-146`) | present | - | - |
-| `aria-expanded`/`aria-haspopup` on the row | ppl:138-150, 183-187 | n/a | absent | No accessibility tree states in native (the row has role "button" only) | - |
+| `aria-expanded`/`aria-haspopup` on the row | ppl:138-150, 183-187 | native/src/ui/members.rs:257 (`expanded`), sidebar.rs:639, members.rs:1268 (poke sender) | partial | `aria-expanded` (card or menu open on the row); no `aria-haspopup` (Rune has no such state) | S |
 | Presence asked from the server when a card opens (`presence_get`) | PC:63-74; srv:3183 | native/src/ui/members.rs:318-337 | present | - | - |
 
 ### PersonCard.svelte — the card (with UserCard.svelte)
 
 | Feature | Electron (file:line) | Native (file:line) | Status | What is missing | Size |
 |---|---|---|---|---|---|
-| Where a card can be opened from: members list, message author name (click), author face, @mention in text, DM row (hover; menu on right click), voice occupant, poke avatar, inbox entry (hover), ephemeral author | Mem:73; Chat.svelte:776, 784; Rich.svelte:34; Sidebar.svelte:157, 487; Pk:51; Inb:91; Ephemeral.svelte:39, 45 | members list members.rs:285-299; message author and face native/src/ui/chat.rs:3887, 3940 (`card_from_chat`, chat.rs:2562); @mention native/src/ui/rich.rs:280; voice occupant native/src/ui/sidebar.rs:625-645; screen viewers native/src/ui/screens.rs:687; poke avatar members.rs:1200-1205 | present | the DM row and the inbox entry open the person menu on a right click (the row itself opens the conversation); the ephemeral author opens the card; no card on hover | |
-| Card placement: beside the person (right, else left, else below/above), follows scroll/resize, arrow pointing at the person | PC:142-198, 476-483 | native/src/ui/members.rs:695-704 (`anchored(.., Side::Right, ..)`) | partial | Floating beside the person, Rune places it; no arrow pointing at the person (RELEASE.md says so) | M |
+| Where a card can be opened from: members list, message author name (click), author face, @mention in text, DM row (hover; menu on right click), voice occupant, poke avatar, inbox entry (hover), ephemeral author | Mem:73; Chat.svelte:776, 784; Rich.svelte:34; Sidebar.svelte:157, 487; Pk:51; Inb:91; Ephemeral.svelte:39, 45 | members list members.rs:285-324; message author and face native/src/ui/chat.rs (`card_from_chat`); @mention native/src/ui/rich.rs; voice occupant native/src/ui/sidebar.rs:626-657; screen viewers native/src/ui/screens.rs; poke avatar members.rs:1262-1296; DM row inbox.rs:345, inbox entry inbox.rs:780 (rest) | present | the DM row and the inbox entry open the card on a rest and the person menu on a right click (a press opens the conversation or the entry), as on the web | |
+| Card placement: beside the person (right, else left, else below/above), follows scroll/resize, arrow pointing at the person | PC:142-198, 476-483 | native/src/ui/members.rs (`anchored(.., Side::Right, ..)`), ui/card.rs:623 (`reach`), 676 (`dress_card`: the arrow, and the way for the pointer) | partial | the arrow points at the person's middle and keeps off the corners, as on the web; Rune flips to the left only, never below or above (a card too wide for either side is kept inside the window) | S |
 | Card header picture band: uploaded card picture, else worn skin, else the key's own pattern | UC:57-63; PC:361, 382-385 | native/src/ui/members.rs:447-454; native/src/ui/cases.rs:898-930 (`card_picture`) | present | - | - |
 | Avatar 64 px in the card, speaking ring, dimmed when away | UC:65-67 | native/src/ui/members.rs:485-510 | present | - | - |
 | Name; "(you)" suffix on one's own card | PC:378 (`people.nameYou`); UC:69 | native/src/ui/members.rs:460-468 | present | - | - |
-| Name is selectable text | UC:69 (`selectable`) | native/src/ui/members.rs:460-468 (plain `text`) | partial | Not selectable; no copy-name action on either side (the web has none either); the key is copyable from the menu | - |
+| Name is selectable text | UC:69 (`selectable`) | native/src/ui/members.rs:537 (`selectable(true)`) | present | - | - |
 | Short key `abcd·efgh` in mono | PC:379; UC:71; util.ts:130 | native/src/ui/members.rs:382-386, 475-481 | present | - | - |
 | Full key as tooltip on the short key | UC:71 `title={fullKey}` | native/src/ui/members.rs:480 (`.help(m.id)`) | present | - | - |
 | Role word in the card (moderator/admin/owner) or "timed out" | PC:386; UC:72 | native/src/ui/members.rs:430-436, 482 | present | - | - |
@@ -1212,7 +1206,7 @@ Things the brief asked about that the Svelte client itself does **not** have (so
 | Status line: "In {channel}, sharing a screen" | PC:83 (`people.status.sharing`) | native/src/ui/members.rs:398-409 | present | - | - |
 | Status line: "In {channel}, speaking" (only when in the same call) | PC:56-57, 84 (`people.status.speaking`) | native/src/ui/members.rs:391-397, 403-404 | present | - | - |
 | Status line: "In {channel}" / "In a voice channel" (channel not visible) | PC:82, 85 (`people.status.inVoice`, `people.status.voice`) | native/src/ui/members.rs:405-412 | present | - | - |
-| Status line: "No longer a member" | PC:87 (`people.status.gone`) | none; `open_card` refuses a non-member (members.rs:315), `card_view` returns None (members.rs:378) | absent | Native cannot show a card for someone who left (written down in RELEASE.md "Where it differs"); the web opens it from old messages | M |
+| Status line: "No longer a member" | PC:87 (`people.status.gone`) | native/src/ui/members.rs:342 (`open_card_as`: of anyone a server's messages name), 479; person menu: show card and copy key only | present | the name is the former one, else the start of the key with "…"; look.rs `the_cards` | - |
 | Status line: "Not connected" | PC:88 (`people.status.notConnected`) | native/src/ui/members.rs:413 | present | - | - |
 | Status line: "Online" / "Idle for {time}" (idle ≥ 1 min, from fresh presence only) | PC:89-91 (`people.status.online`, `people.status.idle`) | native/src/ui/members.rs:414-428 | present | - | - |
 | Live colour for the status line while in voice | UC:79, 153-155 | native/src/ui/members.rs:614 (`th.live`) | present | - | - |
@@ -1242,7 +1236,7 @@ Things the brief asked about that the Svelte client itself does **not** have (so
 | Fact: "Connected for" {span} | PC:551-555 (`people.connectedFor`) | native/src/ui/members.rs:800-805 | present | - | - |
 | Fact: "Idle for" {span} / "active now" | PC:556-559 (`people.idleFor`, `people.activeNow`) | native/src/ui/members.rs:806-814 | present | - | - |
 | Fact: "Connected: no" when offline | PC:561-564 | native/src/ui/members.rs:816 | present | - | - |
-| Fact: "Member since" {day}, full date as tooltip | PC:566-569 (`people.memberSince`) | native/src/ui/members.rs:818, 1270-1282 (`fact_table`) | partial | Date shown; no tooltip with the full date/time (`fact_table` takes plain strings) | S: let `fact_table` rows carry an optional help text and pass `time::full(p.joined_at)` for this row (as native/src/ui/dialogs.rs:3404 does with `.help(time::full(e.ts))`); test: facts of a presence with `joined_at` have a help equal to `time::full` |
+| Fact: "Member since" {day}, full date as tooltip | PC:566-569 (`people.memberSince`) | native/src/ui/members.rs:894 (`time::full`), 1372 (`fact_table_with`) | present | - | - |
 | Fact: "Devices" {n} (when online) | PC:570-575 (`people.devices`) | native/src/ui/members.rs:819-821 | present | - | - |
 | Section headings "Connection" / "Voice" inside the facts | PC:547-549, 578 (`people.facts.connection`, `people.facts.voice`) | native/src/ui/members.rs:833-835, 845 | present | "Connection" heading only when voice facts follow, as the web | - |
 | Fact: "In voice for" {span} | PC:580-583 | native/src/ui/members.rs:848-851 | present | - | - |
@@ -1301,7 +1295,7 @@ Things the brief asked about that the Svelte client itself does **not** have (so
 | Poke notices pinned top-centre, over everything, from every server | Pk:9, 48-71, 76-86 | native/src/ui/members.rs:1133-1233; native/src/ui.rs:3695 | present | - | - |
 | Title "{name} pokes you" / "… on {server}" when several servers | Pk:55-59 | native/src/ui/members.rs:1154-1161 | present | - | - |
 | The poke's line, as plain text | Pk:60-62 | native/src/ui/members.rs:1168-1171 | present | - | - |
-| Sender avatar; it is a person (hover/click opens their card, right click the menu) | Pk:51-53 | native/src/ui/members.rs:1181-1206 | present | Press and right click, no hover | - |
+| Sender avatar; it is a person (hover/click opens their card, right click the menu) | Pk:51-53 | native/src/ui/members.rs:1262-1296 | present | rest, press and right click | - |
 | "Dismiss" button; also marks the inbox entry read | Pk:64-69 (`sidebar.dismiss`) | native/src/ui/members.rs:1208-1222 (`inbox.mark_read(poke_key)`) | present | - | - |
 | At most 4 kept per server; ids seen kept (200) so a repeat does not ring | srv:360-364, 3403-3416 | native/src/ui.rs:327-352 (`take_poke`) | present | Native also draws at most 8 in all (members.rs:1147) | - |
 | Incoming poke checked: signature by sender for me, length, characters, not from a blocked person | srv:3403-3411 | core/src/session.rs:1153-1157; native/src/ui.rs:327-352 | present | - | - |
@@ -1327,7 +1321,7 @@ Things the brief asked about that the Svelte client itself does **not** have (so
 | Entry: snippet (140 chars, one line) | Inb:96; inbox.ts:34, 52-56 | native/src/ui/inbox.rs:732-734; native/src/inbox.rs:20 (`SNIPPET`), 114 | present | Drawn over at most two lines | - |
 | Entry: unread dot | Inb:98 | native/src/ui/inbox.rs:758-764 | present | - | - |
 | Click an entry: marks it read, switches server, jumps to the message | Inb:43-46; app:487-496 | native/src/ui/inbox.rs:770-801 | present | - | - |
-| Hover an entry opens the sender's card; right click their menu | Inb:91 | none (the entry's avatar has no handlers, inbox.rs:745) | partial | right click opens their menu (built with this inventory); no card on hover | |
+| Hover an entry opens the sender's card; right click their menu | Inb:91 | native/src/ui/inbox.rs:780 (`card::rests`) | present | - | |
 | Entries kept per identity in storage (100 max, fair between servers), validated on load | inbox.svelte.ts:14-29, 66-70; inbox.ts:32, 65-79, 135-147 | native/src/inbox.rs:18-100, 155-230; native/src/store.rs (`save_inbox`); native/src/ui/inbox.rs:858-864 | present | - | - |
 | Mention/DM entries read when their channel is read | inbox.svelte.ts:41-43; app:156 | native/src/inbox.rs:299 (`channel_read`) | present | - | - |
 | Reaction taken back removes its entry; deleted message removes its entries; removed server removes its entries | inbox.svelte.ts:36-38, 54-60; app:157, 450, 716 | native/src/inbox.rs:287 (`take_back`), 314 (`gone`), 324 (`forget_server`); native/src/ui.rs:2570-2572, 2852 | present | - | - |
@@ -1344,7 +1338,7 @@ Things the brief asked about that the Svelte client itself does **not** have (so
 | "Nobody found." | NDm:67-69 (`sidebar.dm.nobody`) | native/src/ui/inbox.rs:494-500 | present | - | - |
 | Picking opens the conversation: existing DM selected, else `dm_open {user}` | NDm:29-34; srv:3365-3373 | native/src/ui/inbox.rs:487-490; native/src/ui/members.rs:1237-1265 (`open_dm`) | present | - | - |
 | Who may start a DM: anyone to anyone where the server has `dm`; the peer's `dm_policy` and blocks are the server's to enforce (error shown as notice) | NDm:19; srv:3428-3433 | native/src/ui/members.rs:544; native/src/ui/inbox.rs:428; native/src/ui/dialogs.rs (`DmPolicy`) | present | - | - |
-| DM list in the sidebar with unread mark (context for this slice; the list is Sidebar.svelte) | Sidebar.svelte:150-200 | native/src/ui/inbox.rs:166-368 (all servers, per-server heads, folds, mention counts, unread dot) | present | right click opens the person menu; no card on hover | |
+| DM list in the sidebar with unread mark (context for this slice; the list is Sidebar.svelte) | Sidebar.svelte:150-200 | native/src/ui/inbox.rs:166-368 (all servers, per-server heads, folds, mention counts, unread dot) | present | right click opens the person menu; a rest the card | |
 | Archive / unarchive a conversation (`dm_archive {channel,on,seq}`) | Sidebar.svelte (`sidebar.dm.archive*`); srv:3422-3425 | native/src/ui/inbox.rs:147-161, 204-206, 338-364; `Request::DmArchive` in core/src/wire.rs | present | - | - |
 
 ### FileBrowser.svelte
@@ -1508,11 +1502,11 @@ Things asked about that **neither** client has (so no row): delete account/ident
 | Save button appears once the name differs; Enter submits | SettingsDialog.svelte:123, 381-383, 221-224 | settings.rs:458-499 | present |  |  |
 | Name checked before sending: `core.name.empty` / `core.name.long` / `core.name.invisible`, Save disabled, error under the field | SettingsDialog.svelte:125, 382, 385; util.ts:153-164; protocol.ts:720-730 | names.rs:1-155 (`problem`, `error`, `sendable`, `limit`); settings.rs:459-464, 494-495, 535; dialogs.rs:33 (`name_problem`): create channel (1881), rename server (2995), new group (2495), rename channel (2648), settings.rs:222-232 | present |  |  |
 | Name sent to every connected server (`set_name`), kept locally | app.svelte.ts:849-860 | settings.rs:222-238; net.rs (`Cmd::SetName`) | present | Native says `common.done` as a notice |  |
-| Avatar shown at 56 px | SettingsDialog.svelte:387 | settings.rs:466, 500-528 | partial | Native shows the picture the *active server* has for me (`self.face(key,&id)`), not the copy kept locally; with no server in view there is no picture and no Remove button | S: fall back to `self.store.avatar()` |
+| Avatar shown at 56 px | SettingsDialog.svelte:387 | settings.rs:474 (`own_face`, ui/card.rs:330) | present | what the server in view has, else the copy kept here (decoded off the window's thread, `net.rs` `show_own`) | |
 | Choose picture (PNG/JPEG/GIF filter), prepared for the strictest server, sent with `set_avatar` | SettingsDialog.svelte:388, 392-399, 183-194; app.svelte.ts:757-770 | settings.rs:242-285, 515-522, `prepare_picture` 2267; net.rs `Cmd::SetAvatar` 2223 | present | File dialog has no type filter (`FileDialogOptions::default()`); a wrong type is refused afterwards with `core.picture.type` | S |
 | Remove picture (only when there is one) | SettingsDialog.svelte:389-391 | settings.rs:523-528 | present | see avatar row |  |
 | Hint `settings.picture.hint`; error under the row | SettingsDialog.svelte:401-402 | settings.rs:537; error as notice settings.rs:281 | present | Error is a passing notice, not a line under the row |  |
-| Card picture: band preview (picture or worn skin), Choose, Remove, hints `settings.card.hint/hintSet`, error; only where a server offers it (`cardOffered`); `set_card` | SettingsDialog.svelte:196-219, 405-422; app.svelte.ts:804-830; look.ts:45-68 (`cardCut`, `fitsCard`) | core/src/wire.rs:312 (`Request::SetCard` exists, unused by native; skin.rs has the picture but not `cardCut`) | absent | Whole section: `cardCut` port, local copy, request, band preview | M |
+| Card picture: band preview (picture or worn skin), Choose, Remove, hints `settings.card.hint/hintSet`, error; only where a server offers it (`cardOffered`); `set_card` | SettingsDialog.svelte:196-219, 405-422; app.svelte.ts:804-830; look.ts:45-68 (`cardCut`, `fitsCard`) | native/src/ui/card.rs:251 (`card_section`), settings.rs:548 | present | the band shows what the server in view holds, else the copy kept here, else what is worn or the key's picture; the error is a line under it, as on the web; the file dialog has no type filter | |
 | Identity heading, explanation with term tip (`settings.identity.about`, `keyTip`) | SettingsDialog.svelte:425-430 | settings.rs:539-579 | present |  |  |
 | Public key shown short (`shortId`), full key as tooltip, term tip `pubKeyTip` | SettingsDialog.svelte:432-437 | native/src/ui/settings.rs (`set-id-short`, tooltip: the whole key) | present | built with this inventory | |
 | Copy key to clipboard, button turns to "Copied" | SettingsDialog.svelte:226-228, 438 | settings.rs:572-578 (`tx.copy`, notice `common.copied`) | present | Feedback is a notice instead of the button's label |  |
@@ -1632,7 +1626,7 @@ Things asked about that **neither** client has (so no row): delete account/ident
 | Identity made on first start, kept, signed with | identity.ts:26-30, 41-81 | core/src/identity.rs:61-109; store.rs:410-424; main.rs:138-141 | present | | |
 | Stored identity that cannot be read is set aside, a new one made, and the person told (confirm dialog `core.identity.setAsideTitle`) | identity.ts:32-73; app.svelte.ts:214-223 | store.rs:563 (`identity`); main.rs:178-190; fault.rs (own window `native.fault.identity.*`) | partial | The unreadable file is left as it is and said in a window (no stderr only), but native does not set it aside and make a new identity as the web does: the program ends until the file is fixed (safer, other wording) |  |
 | `lookOf`/`cardLook`/`factsOf`: a worn item's picture | look.ts:16-32 | skin.rs:63-101 (`Look::of_item`, `card`, `facts`) | present |  |  |
-| `cardCut`/`fitsCard`: shape of a card picture | look.ts:34-68 | — (no `cardCut` / `fitsCard` in native) | absent | With the card picture row (`Request::SetCard` unused, core/src/wire.rs:312) | M |
+| `cardCut`/`fitsCard`: shape of a card picture | look.ts:34-68 | native/src/ui/card.rs:44 (`card_cut`), 81 (`fits_card`), 116 (`make_card`: the web's five tries, decoded within `fetch.rs`'s bounds) | present | test `ui::card::tests` | |
 | `cssColour`: only `#rrggbb` from a server is drawn | colour.ts:74-79 | dialogs.rs (`chosen(..)` parses the colour); ui/colour.rs | present |  |  |
 | Picture viewer zoom: wheel, pinch, buttons/keys (×1.25), up to 8×, pan, double click | zoom.ts:1-102 | ui/viewer.rs:113-150 (`zoom_to`, `zoom_by`, fit / 100 % toggle), 398 (`viewer_view`) | present |  |  |
 
@@ -1674,7 +1668,7 @@ Things asked about that **neither** client has (so no row): delete account/ident
 | Feature | Electron (file:line) | Native (file:line) | Status | What is missing | Size |
 |---|---|---|---|---|---|
 | Gate: owner only | Sidebar.svelte:287-292 | sidebar.rs | present |  |  |
-| Server picture: preview, Choose (PNG/JPEG/GIF, shape kept), Remove (only when there is one), error under it; feature `avatar`; `set_icon` | Dialogs.svelte:99-112, 280-306 | dialogs.rs:2960-2995, `choose_picture` settings.rs:242-285 | partial | No preview of the picture; the error is a notice. (Remove is shown only when the server has an icon: done) | M |
+| Server picture: preview, Choose (PNG/JPEG/GIF, shape kept), Remove (only when there is one), error under it; feature `avatar`; `set_icon` | Dialogs.svelte:99-112, 280-306 | dialogs.rs:3018 (`server_icon_preview`, ui/card.rs:339: at most 120 × 64, in its shape), `choose_picture` settings.rs | partial | the error is a notice, not a line under it | S |
 | Name field (focused, max `limits.server_name`), Save disabled when empty/invalid, closes the dialog; `act server_update {name}` | Dialogs.svelte:90-97, 307-325 | dialogs.rs:2996-3027, 749-776 (`rename_server_go`: `names::sendable`, same name not sent, closes; Return saves via `default_button`) | present |  |  |
 | Tables for games on/off + note; admins/owner where `table_switch`; `act tables {on}` | Dialogs.svelte:326-342; server.svelte.ts:3327-3334 | dialogs.rs:3028-3048 | present |  |  |
 | Cases on/off + note; owner where `cases_switch`; `act cases {on}` | Dialogs.svelte:343-360; server.svelte.ts:1556-1620 | ui/cases.rs:1083-1114 (`cases_settings`: switch `act cases`, note) | present |  |  |
