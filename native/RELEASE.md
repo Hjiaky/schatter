@@ -699,8 +699,8 @@ Whole parts:
 2. **Windows itself**: the program, its capture (Windows.Graphics.Capture,
    DXGI, GDI), the screen's sound, toasts, the tray, the keys, the
    taskbar's flash and the updater are built and compile-checked for
-   Windows, and the installer was tried under Wine; none of it has run on
-   Windows.
+   Windows, and the program, the installer and the update were used under
+   Wine (`windows-use.sh`); none of it has run on Windows.
 
 Smaller, in the parts that are there:
 
