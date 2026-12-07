@@ -4,7 +4,9 @@
 //! Screen shares travel as H.264 in the Annex B byte stream format (NAL units
 //! behind start codes), one access unit per frame. [`Decoder`] turns such
 //! frames into [`Picture`]s the GUI can draw, [`capture::Capturer`] reads the
-//! X11 screen and [`Encoder`] turns pictures into frames.
+//! X11 screen and an [`Encode`] turns pictures into frames: [`Encoder`] in
+//! software, or the graphics card where it is asked for and can
+//! ([`encoder`]).
 //!
 //! What a [`Decoder`] is fed comes from the network and is hostile: no input
 //! may panic, and none may make it allocate without end (see
@@ -20,14 +22,20 @@ pub mod capture;
 #[path = "capture_windows.rs"]
 pub mod capture;
 mod codec;
+mod encode;
 mod frame;
+#[cfg(target_os = "linux")]
+mod headers;
 mod nal;
 #[cfg(any(windows, test))]
 mod pixels;
 #[cfg(target_os = "linux")]
+mod vaapi;
+#[cfg(target_os = "linux")]
 pub mod wayland;
 
 pub use codec::{Decoder, Encoder};
+pub use encode::{Encode, encode_or_fall_back, encoder, hardware_encoder};
 pub use frame::{I420, fitted_size, threads_for, to_i420};
 pub use nal::is_keyframe;
 

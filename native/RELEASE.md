@@ -1,3 +1,14 @@
+# After 0.1.0
+
+- **Shares encoded by the graphics card** (Linux, VA-API; Intel and AMD),
+  where Settings → Screen sharing asks for it; off unless switched on.
+  The processor's encoder stays near 1080p at 60 pictures a second. libva
+  is looked for when a share starts, not needed to start the program, and
+  a share falls back to the processor when the card has no encoder or
+  fails a picture. **Not tried on a graphics card**: it was written and
+  tested on a machine without one, against libva's headers and a stand-in
+  for libva. `README.md` says what to run on a machine that has one.
+
 # 0.1.0
 
 The first release of the native client: 0.1.0-rc.2, below, with what a

@@ -20,7 +20,7 @@ emoji list.
 |---|---|
 | `src/` | the program: `ui.rs` and `ui/` the window (one file per part of the web client: rail, sidebar, chat, members, screens, dialogs, settings, soundboard, emoji), `net.rs` the thread with the connections, the call and the media, `fetch.rs` pictures, files and uploads, `sounds.rs` the soundboard's sounds, `store.rs` what is kept between runs, `stage.rs` the pictures of watched screens, `desktop.rs` notifications, tray and keys outside the window, `play.rs` a game's panel and invitations (`ui/game.rs` where they are shown), `share_sound.rs` the sound of a shared screen (Linux), `effects.rs` what the Liquid metal and Clear glass themes draw beyond Rune (`ui/material.rs` marks where), `offer.rs` a newer version a server offers (shown as a link, never downloaded here), `icon.rs` the program's icon and its desktop entry, `attention.rs` when the window asks to be looked at (the taskbar entry blinks, X11), `main.rs` the arguments and the window |
 | `crates/audio` | Opus, a mixer with a queue per voice and sound of its own (one after another, or a game's, over each other), echo cancellation (WebRTC's AEC3), the sound card (or none), the choice of device, taken in place, and what is done when one is lost (`recover.rs`) |
-| `crates/video` | H.264 in and out (OpenH264), a decoder guarded against hostile streams, screen capture: X11 (screen, monitor, window, pointer), Wayland (the desktop's portal and PipeWire), Windows (Windows.Graphics.Capture, else DXGI desktop duplication, else GDI) |
+| `crates/video` | H.264 in and out (OpenH264; encoded by the graphics card instead where that is asked for and VA-API is there, Linux), a decoder guarded against hostile streams, screen capture: X11 (screen, monitor, window, pointer), Wayland (the desktop's portal and PipeWire), Windows (Windows.Graphics.Capture, else DXGI desktop duplication, else GDI) |
 | `crates/gate` | what of the microphone is sent: a high-pass, noise suppression (RNNoise, compiled in), a voice gate and a level control; and the made-up sounds it is measured with |
 | `crates/game` | the game host: a game module (WebAssembly) in wasmi on a thread of its own, with fuel, a memory limit and the ends of `docs/design/games-proposal.md` §5.4; signing what a game sends and checking what arrives; the few sounds a game may ask for, made here (`cargo run -p schatter-game --example hear -- pool.wav` writes what a break sounds like); pool and Schrottdrift, built from `../games/pool` and `../games/schrottdrift`, included as `modules/*.wasm`. Over the server it is wired to a table (`src/net.rs`), at one window to a loopback |
 
@@ -72,6 +72,37 @@ heard, or the ones ticked there (kept as `share_programs` in
 `settings.json`, by the names the programs gave the sound system). A share
 that runs takes a new choice within a moment, without starting again. On
 Windows it is all that is played, or nothing.
+
+A share is encoded by the processor (OpenH264, on one thread: about
+1080p at 60 pictures a second is what it does). Settings → Screen sharing
+→ "Encode shares on the graphics card" hands it to the card instead, on
+Linux through VA-API (Intel, AMD); off unless switched on, and a share
+that runs follows the switch. It needs libva and a driver at run time,
+none of it to build or to start:
+
+```bash
+sudo apt install libva2 libva-drm2 intel-media-va-driver   # or mesa-va-drivers (AMD)
+```
+
+Without them, without a card, or when the driver fails a picture, the
+share is encoded by the processor as before; the program says why on its
+standard error, once, and the line under one's own share says who encodes
+it. On a machine with two cards the first that encodes is taken;
+`SCHATTER_RENDER_NODE=/dev/dri/renderD129` names another. **This was never
+run on a graphics card by its author** (`docs/ARCHITECTURE.md` → Known
+gaps). On a machine with one:
+
+```bash
+cargo test --locked -p schatter-video --test encoders -- --nocapture
+cargo test --locked --release -p schatter-video --test speed -- --ignored --nocapture the_steps
+```
+
+The first holds the card's stream to what the software encoder's is held
+to (and prints `SKIPPED` where no card encodes); the second prints how
+long a picture takes on each. The first also runs the code that drives
+the card against a stand-in for libva (`crates/video/tests/libva_stand_in.c`),
+for which it needs a C compiler and `libva-dev`; that part needs no card,
+and says when it could not be built.
 
 Packages: `native.yml` makes an AppImage
 (`packaging/appimage.sh`) and a Windows installer for the current user
