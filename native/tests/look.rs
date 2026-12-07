@@ -45,7 +45,11 @@ struct App {
 
 impl App {
     fn start(args: &[&str], dir: &std::path::Path) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_schatter-native"))
+        // `LOOK_APP` runs the steps that allow it on another build (one from
+        // before a change, to measure it against).
+        let program = std::env::var_os("LOOK_APP")
+            .unwrap_or_else(|| env!("CARGO_BIN_EXE_schatter-native").into());
+        let mut child = Command::new(program)
             .args(args)
             .arg("--trace")
             .env("SCHATTER_NATIVE_DIR", dir)
@@ -1059,10 +1063,175 @@ async fn the_collection() {
     screenshot("cases-5-worn");
 }
 
+/// A case opened and left open, with a gold item worn: what moves over the
+/// pictures (the foil, the stars, the gloss under the pointer) moves, and
+/// what that costs the processor while nothing else happens is printed
+/// (`LOOK_APP` measures another build the same way; the steps that read
+/// what only this build says are left out then).
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a display with a window manager and xdotool: run ./e2e.sh"]
+async fn a_case_open_and_idle() {
+    let _alone = ONE_WINDOW.lock().await;
+    let other = std::env::var_os("LOOK_APP").is_some();
+    let scratch = std::env::temp_dir().join(format!("schatter-idle-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::create_dir_all(&scratch).unwrap();
+    let (url, claim) = server(scratch.join("server"), "Harbour").await;
+    let olivia = Identity::generate("Olivia").unwrap();
+    let mut options = Options::new(&url);
+    options.claim = claim;
+    let (mut session, _) = Session::connect(&olivia, &options).await.unwrap();
+    session
+        .act(&Action::InviteCreate {
+            max_uses: None,
+            expires_in: None,
+        })
+        .await
+        .unwrap();
+    let invite = wait(&mut session, "an invite", |f| match f {
+        Frame::Invite { code } => Some(code.clone()),
+        _ => None,
+    })
+    .await;
+    let mut app = App::start(
+        &["--address", &url, "--invite", &invite, "--name", "Mo"],
+        &scratch.join("app"),
+    );
+    let mo = wait(&mut session, "Mo", |f| match f {
+        Frame::Member { member } if member.name == "Mo" => Some(member.id.clone()),
+        _ => None,
+    })
+    .await;
+    app.expect("in", |l| l.starts_with("TRACE cases n=0 "))
+        .await;
+    drop(app);
+    // A gold item, worn: written where the server keeps it, and told to
+    // the program when it connects again.
+    let db = scratch.join("server").join("schatter.db");
+    let wrote = Command::new("python3")
+        .arg("-c")
+        .arg(
+            "import sqlite3,sys\n\
+             c=sqlite3.connect(sys.argv[1])\n\
+             c.execute(\"INSERT INTO items (id,user,tier,seed,heat,at) VALUES ('g0ld',?,4,3735928559,731,0)\",(sys.argv[2],))\n\
+             c.execute(\"UPDATE users SET worn='g0ld' WHERE id=?\",(sys.argv[2],))\n\
+             c.commit()",
+        )
+        .arg(&db)
+        .arg(&mo)
+        .status()
+        .unwrap();
+    assert!(wrote.success());
+    let mut app = App::start(&[], &scratch.join("app"));
+    app.expect("the gold item", |l| {
+        l.starts_with("TRACE cases n=0 ") && l.contains(" items=1 ") && l.ends_with("worn=g0ld")
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    session
+        .act(&Action::CaseGift {
+            user: mo.clone(),
+            n: 1,
+        })
+        .await
+        .unwrap();
+    app.expect("the news", |l| l == "TRACE case news 1 gift")
+        .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    click(NEWS_SHOW.0, NEWS_SHOW.1);
+    app.expect("the collection", |l| l == "TRACE dialog collection")
+        .await;
+    if !other {
+        // The card's band, gold: its foil drifts and its stars twinkle.
+        app.expect("it moves", |l| {
+            l.strip_prefix("TRACE sheen ")
+                .and_then(|n| n.parse::<usize>().ok())
+                .is_some_and(|n| n >= 1)
+        })
+        .await;
+    }
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    screenshot("cases-6-held");
+    click(OPEN_HELD.0, OPEN_HELD.1);
+    app.expect("what was in it", |l| l.starts_with("TRACE case opened "))
+        .await;
+    if !other {
+        // The tiles that pass slowly at the end had their pictures when
+        // they reached the mark (a debug build paints too slowly for the
+        // first, which fly by: `RELEASE.md` says how many a release
+        // build has).
+        app.expect("the strip's pictures", |l| {
+            l.strip_prefix("TRACE case strip ")
+                .and_then(|rest| rest.split_once(", "))
+                .and_then(|(_, last)| last.split_once(' '))
+                .and_then(|(last, _)| last.split_once('/'))
+                .is_some_and(|(pictured, seen)| seen != "0" && pictured == seen)
+        })
+        .await;
+    }
+    app.expect("shown", |l| l.starts_with("TRACE case shown "))
+        .await;
+    // The pointer off every picture, and a moment for what still settles.
+    xdotool(&["mousemove", "5", "990"]);
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    screenshot("cases-7-idle");
+    let pid = app.child.id();
+    let cpu = |pid: u32| -> f64 {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+        let after = stat.rsplit_once(')').map_or("", |(_, rest)| rest);
+        let fields: Vec<&str> = after.split_whitespace().collect();
+        let ticks = |i: usize| {
+            fields
+                .get(i)
+                .and_then(|v| v.parse::<f64>().ok())
+                .unwrap_or(0.0)
+        };
+        // utime and stime, the 14th and 15th fields of the line.
+        (ticks(11) + ticks(12)) / 100.0
+    };
+    let measure = |what: &'static str| async move {
+        let (began, at) = (cpu(pid), Instant::now());
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        let used = (cpu(pid) - began) / at.elapsed().as_secs_f64() * 100.0;
+        println!("MEASURED {what}: {used:.1} % of a core");
+    };
+    measure("a case open and idle").await;
+    if !other {
+        // The pointer on the card's band: the gloss follows it, with no
+        // more than the live values set.
+        xdotool(&[
+            "mousemove",
+            &MINE_CARD.0.to_string(),
+            &MINE_CARD.1.to_string(),
+        ]);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        xdotool(&[
+            "mousemove",
+            &(MINE_CARD.0 + 60).to_string(),
+            &MINE_CARD.1.to_string(),
+        ]);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        screenshot("cases-8-gloss");
+    }
+    // Closed: nothing moves, nothing is woken for it.
+    xdotool(&["mousemove", "5", "990"]);
+    xdotool(&["key", "Escape"]);
+    app.expect("closed", |l| l == "TRACE dialog closed").await;
+    if !other {
+        app.expect("nothing moves", |l| l == "TRACE sheen 0").await;
+    }
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    measure("no case open").await;
+}
+
 /// Where the collection's buttons are, in the window as it opens.
 const NEWS_SHOW: (u32, u32) = (826, 128);
 const OPEN_CASE: (u32, u32) = (404, 545);
 const WEAR: (u32, u32) = (604, 458);
+/// With an item held: the button that opens a case, and the card in the
+/// right-hand column once a case was opened.
+const OPEN_HELD: (u32, u32) = (404, 519);
+const MINE_CARD: (u32, u32) = (1040, 575);
 
 /// Half a second of a tone, as a WAV: a sound for the soundboard.
 fn wav() -> Vec<u8> {

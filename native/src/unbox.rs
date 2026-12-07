@@ -88,11 +88,16 @@ pub fn roll(next: &mut impl FnMut() -> f64) -> Look {
 
 /// `plan`: the strip is thrown by the same odds as the case, and the
 /// picture that was won is put in its place.
+#[cfg(test)]
 pub fn plan(won: Look, next: &mut impl FnMut() -> f64) -> Plan {
     let tiles: Vec<Look> = (0..TILES)
         .map(|i| if i == WON { won.clone() } else { roll(next) })
         .collect();
     let travel = WON as f64 + 0.15 + next() * 0.7;
+    planned(tiles, travel)
+}
+
+fn planned(tiles: Vec<Look>, travel: f64) -> Plan {
     let ticks = (1..=travel.floor() as usize)
         .map(|edge| {
             let at = (1.0 - (1.0 - edge as f64 / travel).powf(0.25)) * ROLL;
@@ -103,6 +108,44 @@ pub fn plan(won: Look, next: &mut impl FnMut() -> f64) -> Plan {
         tiles,
         travel,
         ticks,
+    }
+}
+
+/// A strip thrown before the server has said what was in the case: the
+/// tiles before it (`lead`), its own (the one at [`WON`] is a stand-in)
+/// and how far it travels. They mean nothing, so they can be thrown, and
+/// their pictures made, while the answer is on its way.
+#[derive(Debug, Clone)]
+pub struct Thrown {
+    pub lead: Vec<Look>,
+    pub tiles: Vec<Look>,
+    pub travel: f64,
+}
+
+/// Throws a strip with `lead` tiles before it (at most 16).
+pub fn throw(lead: usize, next: &mut impl FnMut() -> f64) -> Thrown {
+    let lead = (0..lead.min(16)).map(|_| roll(next)).collect();
+    let tiles = (0..TILES).map(|_| roll(next)).collect();
+    let travel = WON as f64 + 0.15 + next() * 0.7;
+    Thrown {
+        lead,
+        tiles,
+        travel,
+    }
+}
+
+impl Thrown {
+    /// Every picture of the strip, left to right, with `won` in its place.
+    pub fn plan(&self, won: Look) -> Plan {
+        let mut tiles = self.tiles.clone();
+        tiles.resize_with(TILES, || won.clone());
+        tiles[WON] = won;
+        let travel = if self.travel.is_finite() {
+            self.travel.clamp(WON as f64 + 0.15, WON as f64 + 0.85)
+        } else {
+            WON as f64 + 0.5
+        };
+        planned(tiles, travel)
     }
 }
 
@@ -847,6 +890,33 @@ pub fn dice(seed: &str) -> impl FnMut() -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_strip_thrown_before_the_answer_ends_on_what_was_in_the_case() {
+        let thrown = throw(4, &mut dice("early"));
+        assert_eq!(thrown.lead.len(), 4);
+        assert_eq!(thrown.tiles.len(), TILES);
+        let won = Look::of_item(4, 0xfeed, 1000).unwrap();
+        let p = thrown.plan(won.clone());
+        assert_eq!(p.tiles.len(), TILES);
+        assert_eq!(p.tiles[WON], won);
+        // The rest is what was thrown, the pictures already made of it.
+        assert_eq!(p.tiles[..WON], thrown.tiles[..WON]);
+        assert_eq!(p.tiles[WON + 1..], thrown.tiles[WON + 1..]);
+        assert_eq!(p.travel, thrown.travel);
+        assert_eq!(p.ticks.len(), WON);
+        // However it was made, it ends where it may.
+        let bent = Thrown {
+            lead: Vec::new(),
+            tiles: Vec::new(),
+            travel: f64::NAN,
+        };
+        let p = bent.plan(won.clone());
+        assert_eq!(p.tiles.len(), TILES);
+        assert_eq!(p.tiles[WON], won);
+        assert!(p.travel > WON as f64 && p.travel < WON as f64 + 1.0);
+        assert_eq!(throw(1000, &mut dice("many")).lead.len(), 16);
+    }
 
     #[test]
     fn the_strip_ends_on_what_was_in_the_case() {

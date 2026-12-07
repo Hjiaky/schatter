@@ -17,7 +17,7 @@
 //! short thread at a time ([`CasesUi::sound`]).
 
 use std::borrow::Cow;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -63,10 +63,6 @@ const UNDER: f32 = 44.0;
 /// it starts full; a tile and the gap after it.
 const LEAD: usize = 4;
 const PITCH: f32 = 158.0;
-/// The tiles given pictures, before and after where the strip stops: what
-/// is in view (the stage is under 600 wide) while it slows. Those that fly
-/// past before are their tier's colour on the ground of the rail.
-const PICTURED: (f64, f64) = (6.0, 3.0);
 
 /// The right-hand column of the collection.
 const SIDE: f32 = 300.0;
@@ -107,6 +103,10 @@ pub struct CasesUi {
     sounding: Arc<AtomicBool>,
     /// The form for giving cases.
     gift: Gift,
+    /// What lies over a picture and moves: gloss, foil, stars.
+    pub(super) sheen: super::sheen::Sheen,
+    /// How many of them moved, as last said.
+    sheen_said: Cell<usize>,
 }
 
 /// The owner's form for giving cases, on one server.
@@ -153,6 +153,9 @@ pub struct Collection {
     won: Option<String>,
     offered: bool,
     scene: Option<Scene>,
+    /// The strip, thrown when a case was asked for, so that its pictures
+    /// are made while the server answers.
+    thrown: Option<unbox::Thrown>,
 }
 
 impl Collection {
@@ -170,6 +173,7 @@ impl Collection {
             won: None,
             offered: false,
             scene: None,
+            thrown: None,
         }
     }
 
@@ -196,6 +200,13 @@ struct Scene {
     sparks: Vec<Spark>,
     /// Said once, for the trace.
     shown: bool,
+    /// The tile whose edge passed the mark last, and when: the mark jumps
+    /// at each.
+    mark: Cell<(i64, Instant)>,
+    /// Tiles seen at the mark, and of them those that had their picture;
+    /// the same of the last ten, which pass slowly enough to be looked at.
+    /// For the trace.
+    passed: Cell<[u32; 4]>,
 }
 
 /// A letter that rises from what was in the case, and goes.
@@ -248,6 +259,56 @@ impl Scene {
             _ => true,
         }
     }
+}
+
+/// Whether the picture of `look` on a band that moves has its foil in it:
+/// not where the foil moves over it ([`super::sheen`]).
+fn band_foil(look: &Look) -> bool {
+    !(look.tier >= 3 && look.facts().0 != "liquid metal")
+}
+
+/// The tiles of a strip of `n` whose pictures are asked for with the strip
+/// at `here` (in tiles): from the one leaving the view on the left to the
+/// last, in the order they come by.
+fn strip_wanted(here: f64, n: usize) -> std::ops::Range<usize> {
+    let from = if here.is_finite() {
+        (here - 3.0).max(0.0) as usize
+    } else {
+        0
+    };
+    from.min(n)..n
+}
+
+/// The order a strip of `n` tiles asks for its pictures: those that pass
+/// slowly at the end (the last ten before what was in the case, and what
+/// follows it), then the rest from its start.
+fn strip_first(n: usize) -> impl Iterator<Item = usize> {
+    let slow = (LEAD + unbox::WON).saturating_sub(10).min(n);
+    (slow..n).chain(0..slow)
+}
+
+/// How tall the strip's mark is, a share of its own height, `since` seconds
+/// after a tile's edge passed it: a quarter taller at once, back within
+/// 90 ms (`scaleY(1.25)` to `scaleY(1)`, ease-out).
+fn mark_jump(since: f64) -> f32 {
+    let u = if since.is_finite() {
+        (since / 0.09).clamp(0.0, 1.0)
+    } else {
+        1.0
+    } as f32;
+    1.25 - 0.25 * rune::Easing::EASE_OUT.eval(u)
+}
+
+/// The crate as it squashes and stretches at `u` of its jolt: its scale,
+/// which is its height's (`scale(1.04, 0.94)`, then `scale(0.98, 1.05)`),
+/// and what is added between its letters so that its width is its own.
+fn squash(u: f64) -> (f32, f32) {
+    let at = [0.0, 0.1, 0.22, 0.36, 0.5, 0.72, 0.86, 1.0];
+    let wide = keyframes(&at, &[1.0, 1.0, 1.0, 1.0, 1.0, 1.04, 0.98, 1.0], u) as f32;
+    let tall = keyframes(&at, &[1.0, 1.0, 1.0, 1.0, 1.0, 0.94, 1.05, 1.0], u) as f32;
+    // A letter of the monospace is about six tenths of its size wide.
+    let advance = FS_M * 0.6;
+    (tall, advance * (wide / tall - 1.0))
 }
 
 /// A value along keyframes at `offsets`, `u` from 0 to 1.
@@ -499,8 +560,12 @@ impl Client {
                 d.offered = false;
                 let won = look_of(item);
                 let mut next = unbox::chance();
-                let plan = unbox::plan(won.clone(), &mut next);
-                let lead = (0..LEAD).map(|_| unbox::roll(&mut next)).collect();
+                let thrown = d
+                    .thrown
+                    .take()
+                    .unwrap_or_else(|| unbox::throw(LEAD, &mut next));
+                let plan = thrown.plan(won.clone());
+                let lead = thrown.lead;
                 let rank = won.tier.min(skin::MAX_TIER) as usize;
                 let sparks = (0..SPARKS[rank])
                     .map(|_| Spark {
@@ -531,6 +596,8 @@ impl Client {
                     won,
                     sparks,
                     shown: false,
+                    mark: Cell::new((0, start - Duration::from_secs(1))),
+                    passed: Cell::new([0; 4]),
                 });
                 true
             }
@@ -612,10 +679,14 @@ impl Client {
         ticked
     }
 
-    /// While an opening moves: woken for every frame. And the server that
+    /// While an opening moves and the window is in front: woken for every
+    /// frame. And the server that
     /// does not answer, the shelf that turns to what came out.
     pub(super) fn cases_poll(&mut self, tx: &mut Tx) -> bool {
         let now = Instant::now();
+        // Behind other windows nothing is drawn for it: the opening goes on
+        // by the clock, and is where it is when the window comes back.
+        let seen = self.window_active;
         let Some(Dialog::Collection(d)) = &mut self.dialog else {
             return false;
         };
@@ -638,7 +709,7 @@ impl Client {
         };
         let mut said = None;
         if let Some(scene) = &mut d.scene {
-            if scene.moving(now) {
+            if scene.moving(now) && seen {
                 tx.wake_after(Duration::from_millis(16));
                 changed = true;
             }
@@ -647,7 +718,7 @@ impl Client {
                 if !scene.shown {
                     scene.shown = true;
                     changed = true;
-                    said = Some(scene.won.tier);
+                    said = Some((scene.won.tier, scene.passed.get()));
                 }
             }
         }
@@ -670,10 +741,27 @@ impl Client {
             d.discarding = false;
             changed = true;
         }
-        if let Some(tier) = said {
+        if let Some((tier, [seen, pictured, late_seen, late_pictured])) = said {
+            self.trace(|| {
+                format!(
+                    "case strip {pictured}/{seen} pictured, {late_pictured}/{late_seen} of the last"
+                )
+            });
             self.trace(|| format!("case shown {tier}"));
         }
         changed
+    }
+
+    /// What lies over the pictures out of cases in view and moves: set
+    /// from the window's turn, without building anything again. Says how
+    /// many move, for the trace, when that changes.
+    pub(super) fn sheen_turn(&self, tx: &mut Tx, clock: f64) {
+        let still = !self.window_active || self.system_calm.get();
+        self.cases.sheen.turn(tx, clock, still);
+        let moving = if still { 0 } else { self.cases.sheen.moving() };
+        if self.cases.sheen_said.replace(moving) != moving {
+            self.trace(|| format!("sheen {moving}"));
+        }
     }
 
     /// The dialog goes, or another takes its place: nothing of an opening
@@ -744,6 +832,18 @@ impl Client {
         held.asked();
         let ids = held.items.iter().map(|i| i.id.clone()).collect();
         self.trace(|| "case asked".into());
+        // The strip means nothing: it is thrown now, and its pictures are
+        // asked for while the server answers: first those that pass the
+        // mark slowly at the end and are looked at, then the rest in the
+        // order they come by (what does not fit the painter's queue is
+        // asked for at a later drawing).
+        let thrown = unbox::throw(LEAD, &mut unbox::chance());
+        let strip: Vec<&Look> = thrown.lead.iter().chain(&thrown.tiles).collect();
+        for i in strip_first(strip.len()) {
+            if self.skin_pixels(strip[i], STRIP_PX, true).is_none() {
+                break;
+            }
+        }
         if let Some(Dialog::Collection(d)) = &mut self.dialog {
             d.refusal = None;
             d.scene = None;
@@ -751,6 +851,7 @@ impl Client {
             d.offered = false;
             d.before = Some(ids);
             d.asking = Some(now);
+            d.thrown = Some(thrown);
         }
     }
 
@@ -851,41 +952,66 @@ impl Client {
 
     // -------------------------------------------------------- pictures
 
-    /// The picture of `look`, `size` pixels, if there is room to make it.
-    fn skin_pixels(&self, look: &Look, size: (u32, u32)) -> Option<Pixels> {
+    /// The picture of `look`, `size` pixels (its foil in it with `foil`),
+    /// if there is room to make it.
+    fn skin_pixels(&self, look: &Look, size: (u32, u32), foil: bool) -> Option<Pixels> {
         self.cases.painter.borrow_mut().want(Wanted {
             look: look.clone(),
             w: size.0,
             h: size.1,
+            foil,
         })
     }
 
     /// A picture out of a case, as `SkinBand` draws it: on the ground of
-    /// the rail until it is made, and for the rarest, with stars in
-    /// letters (not on small pictures among many: `still`).
-    fn band(&self, look: &Look, size: (u32, u32), drawn: (f32, f32), still: bool) -> El {
+    /// the rail until it is made; but on small pictures among many
+    /// (`still`), with what its tier lays over it and moves
+    /// ([`super::sheen`]): the gloss under the pointer, the foil that
+    /// drifts, the stars of the rarest. `key` names it among the bands in
+    /// view.
+    fn band(&self, key: &str, look: &Look, size: (u32, u32), drawn: (f32, f32), still: bool) -> El {
         let th = &self.th;
+        let metal = look.facts().0 == "liquid metal";
         let mut band = el().w(drawn.0).h(drawn.1).fill(th.surface_rail);
-        if let Some(p) = self.skin_pixels(look, size) {
+        // A foil that moves is drawn over the picture, not in it.
+        let foil = !still && !band_foil(look);
+        if let Some(p) = self.skin_pixels(look, size, !foil) {
             band = band.pixels_fit(&p, SurfaceFit::Fill);
         }
-        let metal = look.facts().0 == "liquid metal";
-        if !still && look.tier >= 4 && !metal {
-            for (x, y, sign) in skin::stars(&look.seed, 16) {
-                band = band.child(
-                    text(sign.to_string())
-                        .font(TEXT_S.mono())
-                        .color(th.on_media)
-                        .opacity(0.7)
-                        .nowrap()
-                        .absolute(
-                            (x as f32 / 100.0 * drawn.0).round(),
-                            (y as f32 / 100.0 * drawn.1).round(),
-                        ),
-                );
-            }
+        if still {
+            return band;
         }
-        band
+        let stars = if look.tier >= 4 && !metal {
+            skin::stars(&look.seed, super::sheen::STARS)
+        } else {
+            Vec::new()
+        };
+        let key = format!("{key}:{}x{}", drawn.0, drawn.1);
+        let layers = super::sheen::layers(
+            &self.cases.sheen,
+            &key,
+            look,
+            drawn,
+            foil,
+            &stars,
+            th.on_media,
+        );
+        if layers.is_empty() {
+            return band;
+        }
+        let (k1, k2) = (key.clone(), key);
+        band.clip_soft(0.0)
+            .children(layers)
+            .on_pointer_move_local(move |s: &mut Client, p, tx| {
+                s.cases.sheen.point(&k1, [p.x, p.y], [p.w, p.h]);
+                tx.live_only();
+            })
+            .on_hover_change(move |s: &mut Client, on, tx| {
+                if !on {
+                    s.cases.sheen.leave(&k2);
+                }
+                tx.live_only();
+            })
     }
 
     /// What stands behind the card of `user` on `key`: the picture they
@@ -917,7 +1043,13 @@ impl Client {
         let worn = member
             .and_then(|m| m.skin)
             .map(|s| (s.tier, s.seed, s.heat));
-        self.band(&Look::card(user, worn), LARGE_PX, drawn, false)
+        self.band(
+            &format!("card-{}", cut(user, 64)),
+            &Look::card(user, worn),
+            LARGE_PX,
+            drawn,
+            false,
+        )
     }
 
     // -------------------------------------------------------- drawing
@@ -1584,75 +1716,115 @@ impl Client {
         let Some(scene) = &d.scene else {
             return crate_of(CLOSED).key("crate");
         };
-        // Pictures are made one after another, and slowly on a slow
-        // machine: only what is shown long enough to be seen, asked for
-        // from the start, and what was in the case.
+        // Every tile has its picture, asked for in the order they come by
+        // from where the strip is (those passed are not asked again), and
+        // what was in the case first. The painter makes them one after
+        // another within its queue and what it keeps; a tile whose picture
+        // is not made yet is its tier's colour on the rail's ground.
         let tiles: Vec<&Look> = scene.lead.iter().chain(scene.plan.tiles.iter()).collect();
-        let end = scene.plan.travel + LEAD as f64;
-        let pictured = |i: usize| {
-            let i = i as f64;
-            i >= end - PICTURED.0 && i <= end + PICTURED.1
+        self.skin_pixels(&scene.won, LARGE_PX, band_foil(&scene.won));
+        let phase = scene.phase(now);
+        let here = match phase {
+            Phase::Opening(_) => 0.0,
+            Phase::Rolling(at) => at + LEAD as f64,
+            Phase::Reveal(_) => tiles.len() as f64,
         };
-        for (i, look) in tiles.iter().enumerate() {
-            if pictured(i) {
-                self.skin_pixels(look, STRIP_PX);
+        let mut pictures: Vec<Option<Pixels>> = vec![None; tiles.len()];
+        let wanted = strip_wanted(here, tiles.len());
+        let order = strip_first(tiles.len()).filter(|i| wanted.contains(i));
+        for i in order {
+            pictures[i] = self.skin_pixels(tiles[i], STRIP_PX, true);
+            if pictures[i].is_none() {
+                break;
             }
         }
-        self.skin_pixels(&scene.won, LARGE_PX);
-        match scene.phase(now) {
+        match phase {
             Phase::Opening(t) => {
                 let u = 1.0 - (1.0 - t / JOLT).powi(2);
                 let at = [0.0, 0.1, 0.22, 0.36, 0.5, 0.72, 0.86, 1.0];
                 let x = keyframes(&at, &[0.0, -3.0, 3.0, -2.0, 0.0, 0.0, 0.0, 0.0], u);
                 let y = keyframes(&at, &[0.0, 0.0, 0.0, 0.0, 0.0, 4.0, -8.0, 0.0], u);
                 let turn = keyframes(&at, &[0.0, -2.0, 2.0, -1.0, 0.0, 0.0, 0.0, 0.0], u);
-                let size = keyframes(&at, &[1.0, 1.0, 1.0, 1.0, 1.0, 0.94, 1.05, 1.0], u);
-                crate_of(OPEN)
+                // Squashed unevenly: as tall as its scale, as wide as the
+                // room between its letters makes it.
+                let (size, tracking) = squash(u);
+                let style: TextStyle = TEXT_M.mono().lh((FS_M * 1.15).round()).tracking(tracking);
+                col()
+                    .children(
+                        OPEN.iter()
+                            .map(|l| text(*l).font(style).color(th.text_2).nowrap()),
+                    )
                     .key("crate")
                     .offset(x as f32, y as f32)
                     .offset_motion(Anim::INSTANT)
                     .rotate((turn as f32).to_radians())
-                    .scale(size as f32)
+                    .scale(size)
                     .scale_motion(Anim::INSTANT)
             }
             Phase::Rolling(at) => {
                 let width = tiles.len() as f32 * PITCH - S2;
-                let here = at + LEAD as f64;
                 let shift = width / 2.0 - here as f32 * PITCH;
+                // The mark jumps as each tile's edge passes it.
+                let edge = at.floor() as i64;
+                if edge != scene.mark.get().0 {
+                    scene.mark.set((edge, now));
+                    let under = pictures
+                        .get(here as usize)
+                        .and_then(Option::as_ref)
+                        .is_some_and(|p| p.size().0 > 0);
+                    let late = edge + 10 >= unbox::WON as i64;
+                    let [seen, pictured, late_seen, late_pictured] = scene.passed.get();
+                    scene.passed.set([
+                        seen + 1,
+                        pictured + u32::from(under),
+                        late_seen + u32::from(late),
+                        late_pictured + u32::from(late && under),
+                    ]);
+                }
+                let since = now.saturating_duration_since(scene.mark.get().1);
+                let mark_h = (64.0 * mark_jump(since.as_secs_f64())).round();
                 let strip = row()
                     .key("case-strip")
                     .gap(S2)
                     .offset(shift, 0.0)
                     .offset_motion(Anim::INSTANT)
                     .children(tiles.into_iter().enumerate().map(|(i, look)| {
+                        let mut picture = el().w(150.0).h(52.0).fill(th.surface_rail);
+                        if let Some(p) = &pictures[i] {
+                            picture = picture.pixels_fit(p, SurfaceFit::Fill);
+                        }
                         col()
                             .key(format!("strip-{i}"))
                             .w(150.0)
                             .h(56.0)
                             .radius(RADIUS_XS)
                             .clip_rounded(RADIUS_XS)
-                            .child(if pictured(i) {
-                                self.band(look, STRIP_PX, (150.0, 52.0), true)
-                            } else {
-                                el().w(150.0).h(52.0).fill(th.surface_rail)
-                            })
+                            .child(picture)
                             .child(el().w(150.0).h(S1).fill(colour(look.tier)))
                     }));
-                el().key("case-view")
+                // The mark stands over the strip, outside what fades it at
+                // its ends, so that its jump is seen whole.
+                el().key("case-roll")
                     .w_full()
                     .h(64.0)
-                    .clip_fade(80.0, 0.0, 80.0, 0.0)
                     .child(
-                        row()
-                            .pin(Some(0.0), Some(4.0), Some(0.0), Some(4.0))
-                            .justify_center()
-                            .child(strip),
+                        el().key("case-view")
+                            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                            .clip_fade(80.0, 0.0, 80.0, 0.0)
+                            .child(
+                                row()
+                                    .pin(Some(0.0), Some(4.0), Some(0.0), Some(4.0))
+                                    .justify_center()
+                                    .child(strip),
+                            ),
                     )
                     .child(
                         row()
+                            .key("case-mark")
                             .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
                             .justify_center()
-                            .child(el().w(2.0).h(64.0).radius(1.0).fill(th.text)),
+                            .center_y()
+                            .child(el().w(2.0).h(mark_h).radius(1.0).fill(th.text)),
                     )
             }
             Phase::Reveal(t) => {
@@ -1694,7 +1866,7 @@ impl Client {
                     .child(
                         el().radius(RADIUS_S)
                             .clip_rounded(RADIUS_S)
-                            .child(self.band(won, LARGE_PX, (300.0, 96.0), false)),
+                            .child(self.band("unbox-won", won, LARGE_PX, (300.0, 96.0), false)),
                     );
                 if scene.motion {
                     let ms = (t * 1000.0) as f32;
@@ -1828,7 +2000,7 @@ impl Client {
                 .cursor(Cursor::Pointer)
                 .child(
                     el().w_full().h(TILE_BAND).fill(th.surface_rail).children(
-                        self.skin_pixels(&item.look, TILE_PX)
+                        self.skin_pixels(&item.look, TILE_PX, true)
                             .map(|p| el().w_full().h(TILE_BAND).pixels_fit(&p, SurfaceFit::Fill)),
                     ),
                 )
@@ -1883,7 +2055,13 @@ impl Client {
                         color: colour(tier),
                         ..Shadow::default()
                     })
-                    .child(self.band(&p.look, LARGE_PX, (SIDE - 2.0 * S3, 88.0), false)),
+                    .child(self.band(
+                        &format!("picked-{}", cut(&p.id, 64)),
+                        &p.look,
+                        LARGE_PX,
+                        (SIDE - 2.0 * S3, 88.0),
+                        false,
+                    )),
             )
             .child(
                 col()
@@ -2166,6 +2344,8 @@ mod tests {
                 wait: 1300.0,
             }],
             shown: false,
+            mark: Cell::new((0, start)),
+            passed: Cell::new([0; 4]),
         };
         assert!(matches!(scene.phase(start), Phase::Opening(_)));
         let rolling = start + Duration::from_secs_f64(JOLT + 1.0);
@@ -2182,6 +2362,73 @@ mod tests {
         };
         assert!(calm.revealed(start));
         assert!(!calm.moving(start));
+    }
+
+    #[test]
+    fn the_mark_jumps_at_each_tile_and_settles() {
+        assert_eq!(mark_jump(0.0), 1.25);
+        assert_eq!(mark_jump(0.09), 1.0);
+        assert_eq!(mark_jump(5.0), 1.0);
+        let mid = mark_jump(0.045);
+        assert!(mid > 1.0 && mid < 1.25);
+        assert_eq!(mark_jump(f64::NAN), 1.0);
+        assert_eq!(mark_jump(-1.0), 1.25);
+    }
+
+    #[test]
+    fn the_crate_squashes_unevenly() {
+        // At rest it is as it is.
+        assert_eq!(squash(0.0), (1.0, 0.0));
+        assert_eq!(squash(1.0), (1.0, 0.0));
+        // Squashed: lower, and wider than its scale makes it.
+        let (tall, wider) = squash(0.72);
+        assert!((tall - 0.94).abs() < 1e-6);
+        assert!(wider > 0.0);
+        let width = |tall: f32, wider: f32| tall * (FS_M * 0.6 + wider);
+        assert!((width(tall, wider) - 1.04 * FS_M * 0.6).abs() < 1e-3);
+        // Stretched: taller, and narrower than its scale makes it.
+        let (tall, narrower) = squash(0.86);
+        assert!((tall - 1.05).abs() < 1e-6);
+        assert!(narrower < 0.0);
+        assert!((width(tall, narrower) - 0.98 * FS_M * 0.6).abs() < 1e-3);
+    }
+
+    #[test]
+    fn every_tile_of_the_strip_is_asked_for_from_where_it_is() {
+        let n = LEAD + unbox::TILES;
+        assert_eq!(strip_wanted(0.0, n), 0..n);
+        assert_eq!(strip_wanted(10.4, n), 7..n);
+        assert_eq!(strip_wanted(1e9, n), n..n);
+        assert_eq!(strip_wanted(f64::NAN, n), 0..n);
+        assert_eq!(strip_wanted(-3.0, n), 0..n);
+        // The slow end first, then the rest; each once.
+        let order: Vec<usize> = strip_first(n).collect();
+        assert_eq!(order[0], LEAD + unbox::WON - 10);
+        assert_eq!(order.len(), n);
+        let mut sorted = order.clone();
+        sorted.sort_unstable();
+        assert_eq!(sorted, (0..n).collect::<Vec<_>>());
+        assert_eq!(strip_first(3).collect::<Vec<_>>(), [0, 1, 2]);
+        // Every picture of a strip fits what the painter keeps, and what it
+        // takes at once is its queue: the rest is asked for later.
+        assert!(n < skin::MAX_KEPT / 2);
+        let thrown = unbox::throw(LEAD, &mut unbox::dice("asked"));
+        let mut painter = skin::Painter::default();
+        let asked = thrown
+            .lead
+            .iter()
+            .chain(&thrown.tiles)
+            .map_while(|look| {
+                painter.want(Wanted {
+                    look: look.clone(),
+                    w: STRIP_PX.0,
+                    h: STRIP_PX.1,
+                    foil: true,
+                })
+            })
+            .count();
+        assert!(asked >= skin::MAX_WAITING.min(n) && asked <= n);
+        assert!(painter.kept() <= skin::MAX_KEPT);
     }
 
     #[test]

@@ -28,6 +28,7 @@ pub mod reacted;
 pub mod rich;
 pub mod screens;
 pub mod settings;
+pub mod sheen;
 pub mod sidebar;
 pub mod soundboard;
 pub mod theme;
@@ -3943,8 +3944,10 @@ pub fn view(s: &Client, cx: &mut Cx<Client>) -> El {
 }
 
 fn view_of(s: &Client, cx: &mut Cx<Client>) -> El {
-    // The screens in this view say so as they are put in it.
+    // The screens in this view say so as they are put in it, and so do
+    // the pictures out of cases that move.
     s.stage.begin_view();
+    s.cases.sheen.begin_view();
     let clear = !cx.system_reduced_transparency();
     // Clear glass: whether what is behind the window shows, and how.
     let blur = theme::backdrop_for(&s.prefs.theme, clear);
@@ -4274,6 +4277,9 @@ impl Client {
         }
         changed |= self.play_tick(tx);
         changed |= self.animate(tx, clock);
+        // What lies over a picture out of a case and moves: live values
+        // only, nothing built again.
+        self.sheen_turn(tx, clock);
         if std::mem::take(&mut self.pictures_came) {
             self.rebuild();
             changed = true;
