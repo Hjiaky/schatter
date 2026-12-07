@@ -523,10 +523,9 @@ thing whether this program does it, with the place in both. It was
 made true again for the tree after the merges of the day, films and
 the smaller items included, and since then channel permissions, settings
 and terms: 1141 lines, 1065 of them present, 35 partial, 7 absent, 2 in
-work and 32 that only a browser needs. This
-list is its "What is missing" and "In work", shortened; where the two
-differ, the inventory has the detail. What is missing, what a person
-would miss most first:
+work and 32 that only a browser needs. This list is its "What is
+missing" and "In work", shortened; where the two differ, the inventory
+has the detail. What is missing, what a person would miss most first:
 
 Whole parts:
 
@@ -558,9 +557,9 @@ Smaller, in the parts that are there:
    where the web client keeps all it loaded. Both reach the first
    message.
 8. **Small things** (a dialog's accessible name, scrolling in the tall
-    ones, the voice error in the dialog, a refused jump, the focus
-    returned to a picture, a dashed chip for an unchecked reaction and
-    some more) are one line each in the inventory.
+   ones, the voice error in the dialog, a refused jump, the focus
+   returned to a picture, a dashed chip for an unchecked reaction and
+   some more) are one line each in the inventory.
 
 ## Where it differs
 
