@@ -253,6 +253,8 @@ pub enum Cmd {
 #[derive(Debug, Clone)]
 pub struct PlayFile {
     pub id: String,
+    /// A film (its sender said `video/…`), else a sound.
+    pub film: bool,
     pub server: Key,
     pub hash: String,
     pub name: String,
@@ -270,22 +272,9 @@ pub enum Playing {
     Failed(String),
 }
 
-/// A file of the chat that is played: its sound, and how much of it has
-/// been handed to the mixer.
-struct FilePlay {
-    id: String,
-    samples: Arc<Vec<f32>>,
-    at: usize,
-}
-
-/// How much of a file of the chat the mixer is given at a time, and how
-/// little may be left in its queue before the next is: the queue holds
-/// ten seconds, so a file is fed to it as it plays.
-const FILE_CHUNK: usize = 48_000 * 4;
 /// Requests for a file of the chat that run at once, those that were
 /// given up on included: they end by themselves, each within a minute.
 const FILES_UNDER_WAY: usize = 2;
-const FILE_LOW: usize = 48_000 * 3;
 
 /// A file picked for an ephemeral message.
 #[derive(Debug, Clone, PartialEq)]
@@ -889,6 +878,7 @@ pub fn start(
     identity: Identity,
     store: Arc<Store>,
     stage: Stage,
+    player: crate::film::Player,
     gate: Settings,
     trace: bool,
 ) -> (mpsc::UnboundedSender<Cmd>, mpsc::Receiver<Update>) {
@@ -910,8 +900,9 @@ pub fn start(
                     return;
                 }
             };
-            runtime
-                .block_on(Worker::new(identity, store, stage, gate, trace, update_tx).run(cmd_rx));
+            runtime.block_on(
+                Worker::new(identity, store, stage, player, gate, trace, update_tx).run(cmd_rx),
+            );
         });
     if let Err(e) = spawned {
         log::error!("no thread for the network: {e}");
@@ -1137,7 +1128,7 @@ struct InCall {
 enum Side {
     /// A file of the chat was fetched, checked and decoded (or not): the
     /// generation of the request it answers.
-    FileDecoded(u64, String, Result<Arc<Vec<f32>>, String>),
+    FileDecoded(u64, String, Result<crate::film::Media, String>),
     /// An encoded frame of the microphone, and where in its time it lies
     /// (samples at 48 kHz).
     Voice(Vec<u8>, u64),
@@ -1275,10 +1266,11 @@ struct Worker {
     silenced: bool,
     /// Whether the sharer was told that a viewer cannot show H.264.
     no_h264_told: bool,
-    /// The file of the chat that plays, how many requests for one are
-    /// under way (at most [`FILES_UNDER_WAY`]), the number of the one that
-    /// is wanted, and its id while it is not there yet.
-    file_play: Option<FilePlay>,
+    /// The file of the chat that plays (on its own thread), how many
+    /// requests for one are under way (at most [`FILES_UNDER_WAY`]), the
+    /// number of the one that is wanted, and its id while it is not there
+    /// yet.
+    player: crate::film::Player,
     file_tasks: Arc<AtomicUsize>,
     file_gen: u64,
     file_asked: Option<String>,
@@ -1347,6 +1339,7 @@ impl Worker {
         identity: Identity,
         store: Arc<Store>,
         stage: Stage,
+        player: crate::film::Player,
         gate: Settings,
         trace: bool,
         updates: mpsc::Sender<Update>,
@@ -1411,7 +1404,7 @@ impl Worker {
             mic_on: Arc::new(AtomicBool::new(false)),
             board: Default::default(),
             decoded: Vec::new(),
-            file_play: None,
+            player,
             file_tasks: Arc::new(AtomicUsize::new(0)),
             file_gen: 0,
             file_asked: None,
@@ -1598,7 +1591,6 @@ impl Worker {
                 }
                 _ = tick.tick() => {
                     self.uploads_due();
-                    self.file_feed();
                     self.playback_due();
                 }
             }
@@ -2848,7 +2840,7 @@ impl Worker {
         let Some((_, quiet)) = &mut self.playback else {
             return;
         };
-        if self.mixer.local_left() {
+        if self.mixer.local_left() || self.player.busy() {
             *quiet = None;
             return;
         }
@@ -2949,13 +2941,8 @@ impl Worker {
     fn stop_file(&mut self) {
         // What is on its way is no longer wanted.
         self.file_gen = self.file_gen.wrapping_add(1);
-        if let Some(play) = self.file_play.take() {
-            self.mixer.stop_local();
-            self.tell(Update::FilePlay {
-                id: play.id,
-                how: Playing::Done,
-            });
-        }
+        // The window hears of it from the player.
+        self.player.stop();
         if let Some(id) = self.file_asked.take() {
             self.tell(Update::FilePlay {
                 id,
@@ -2964,10 +2951,13 @@ impl Worker {
         }
     }
 
-    /// Plays a sound file of a message: fetched whole, up to
-    /// [`sounds::CHAT_BYTES`], held to the hash its author signed, and
-    /// decoded by the soundboard's decoder; one plays at a time, and
-    /// another replaces it. Never the server's word for what it is.
+    /// Plays a sound or a film of a message: fetched whole, up to
+    /// [`sounds::CHAT_BYTES`] (a film [`film::FILM_BYTES`]), held to the
+    /// hash its author signed; a sound decoded by the soundboard's decoder,
+    /// a film read and decoded on the player's thread. One plays at a
+    /// time, and another replaces it. Never the server's word for what it
+    /// is: what its sender said (`film`) chooses the decoder, and the
+    /// bytes have to be that.
     fn play_file(&mut self, file: PlayFile) {
         self.stop_file();
         let failed = |this: &mut Self, why: &str| {
@@ -2983,7 +2973,12 @@ impl Worker {
         if !ok_hash || conn.file_key.is_empty() {
             return failed(self, "not connected");
         }
-        if file.size > crate::sounds::CHAT_BYTES as u64 {
+        let most = if file.film {
+            crate::film::FILM_BYTES
+        } else {
+            crate::sounds::CHAT_BYTES
+        };
+        if file.size > most as u64 {
             return failed(self, "too large");
         }
         if self.file_tasks.load(Ordering::Relaxed) >= FILES_UNDER_WAY {
@@ -3005,18 +3000,21 @@ impl Worker {
         let (side, tasks) = (self.side_tx.clone(), self.file_tasks.clone());
         tasks.fetch_add(1, Ordering::Relaxed);
         tokio::spawn(async move {
-            let limits = schatter_core::http::Limits::new(
-                crate::sounds::CHAT_BYTES,
-                Duration::from_secs(60),
-            );
+            let limits = schatter_core::http::Limits::new(most, Duration::from_secs(60));
             let got = schatter_core::http::get(&file.server, &path, &limits).await;
             let result = match got {
                 Ok(r) if r.ok() && fetch::sha256_hex(&r.body) == file.hash.to_ascii_lowercase() => {
-                    match tokio::task::spawn_blocking(move || crate::sounds::decode_chat(&r.body))
+                    if file.film {
+                        Ok(crate::film::Media::Film(r.body))
+                    } else {
+                        match tokio::task::spawn_blocking(move || {
+                            crate::sounds::decode_chat(&r.body)
+                        })
                         .await
-                    {
-                        Ok(decoded) => decoded.map(Arc::new),
-                        Err(_) => Err("not a sound".to_string()),
+                        {
+                            Ok(decoded) => decoded.map(|d| crate::film::Media::Sound(Arc::new(d))),
+                            Err(_) => Err("not a sound".to_string()),
+                        }
                     }
                 }
                 Ok(r) if r.ok() => Err("the file is not the one that was sent".to_string()),
@@ -3026,29 +3024,6 @@ impl Worker {
             tasks.fetch_sub(1, Ordering::Relaxed);
             let _ = side.send(Side::FileDecoded(gen_, file.id, result)).await;
         });
-    }
-
-    /// Hands the mixer the next of the file that plays, as it is wanted
-    /// (its queue holds ten seconds), and says when it is over.
-    fn file_feed(&mut self) {
-        let Some(play) = &mut self.file_play else {
-            return;
-        };
-        if self.mixer.local_queued() >= FILE_LOW {
-            return;
-        }
-        if play.at < play.samples.len() {
-            let end = (play.at + FILE_CHUNK).min(play.samples.len());
-            self.mixer.play_local(&play.samples[play.at..end]);
-            play.at = end;
-        } else if !self.mixer.local_left() {
-            let id = play.id.clone();
-            self.file_play = None;
-            self.tell(Update::FilePlay {
-                id,
-                how: Playing::Done,
-            });
-        }
     }
 
     fn upload(&mut self, upload: Upload) {
@@ -4456,19 +4431,33 @@ impl Worker {
                 }
                 self.file_asked = None;
                 match result {
-                    Ok(samples) => {
-                        self.mixer.stop_local();
-                        self.file_play = Some(FilePlay {
-                            id: id.clone(),
-                            samples,
-                            at: 0,
-                        });
-                        self.file_feed();
-                        self.open_playback().await;
-                        self.tell(Update::FilePlay {
-                            id,
-                            how: Playing::Sounding,
-                        });
+                    Ok(media) => {
+                        // It may wait a moment for the one before to end:
+                        // not on this thread.
+                        let (player, mixer, trace, at) = (
+                            self.player.clone(),
+                            self.mixer.clone(),
+                            self.trace,
+                            id.clone(),
+                        );
+                        let started = tokio::task::spawn_blocking(move || {
+                            player.start(at, media, mixer, trace)
+                        })
+                        .await
+                        .unwrap_or_else(|_| Err("not now".into()));
+                        match started {
+                            Ok(()) => {
+                                self.open_playback().await;
+                                self.tell(Update::FilePlay {
+                                    id,
+                                    how: Playing::Sounding,
+                                });
+                            }
+                            Err(why) => self.tell(Update::FilePlay {
+                                id,
+                                how: Playing::Failed(why),
+                            }),
+                        }
                     }
                     Err(why) => self.tell(Update::FilePlay {
                         id,
@@ -5284,6 +5273,7 @@ mod tests {
             identity,
             store,
             Stage::default(),
+            crate::film::Player::default(),
             Settings::default(),
             false,
             updates_tx,
@@ -5582,6 +5572,7 @@ mod tests {
             identity,
             store,
             Stage::default(),
+            crate::film::Player::default(),
             Settings::default(),
             false,
         );
@@ -5742,6 +5733,7 @@ mod fix_08 {
             identity,
             store,
             Stage::default(),
+            crate::film::Player::default(),
             Settings::default(),
             false,
             updates,
@@ -5757,6 +5749,7 @@ mod fix_08 {
             identity,
             store,
             Stage::default(),
+            crate::film::Player::default(),
             Settings::default(),
             false,
         )
@@ -6865,6 +6858,7 @@ mod verify_08 {
             identity,
             store,
             Stage::default(),
+            crate::film::Player::default(),
             Settings::default(),
             false,
         );
@@ -6938,6 +6932,7 @@ mod connection_tests {
             identity,
             store,
             Stage::default(),
+            crate::film::Player::default(),
             Settings::default(),
             false,
             updates_tx,

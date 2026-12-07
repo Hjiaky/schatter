@@ -12,6 +12,7 @@ pub mod chat;
 pub mod colour;
 pub mod dialogs;
 pub mod emoji;
+pub mod film;
 pub mod game;
 pub mod i18n;
 pub mod icons;
@@ -754,6 +755,8 @@ pub enum Dialog {
     ServerSettings(dialogs::ServerSettings),
     Files(dialogs::FileBrowser),
     Picture(viewer::Viewer),
+    /// A film of a message, large.
+    Film(film::FilmView),
     Settings(settings::SettingsDialog),
     Emoji(emoji::Picker),
     /// A new conversation: the search for whom with.
@@ -778,6 +781,7 @@ impl Dialog {
             Dialog::ServerSettings(_) => "server-settings",
             Dialog::Files(_) => "files",
             Dialog::Picture(_) => "picture",
+            Dialog::Film(_) => "film",
             Dialog::Settings(_) => "settings",
             Dialog::Emoji(_) => "emoji",
             Dialog::NewDm(_) => "new-dm",
@@ -929,6 +933,10 @@ pub struct Client {
     pub(crate) stage_full: bool,
     /// What the stage counted when the window last looked (`Stage::changes`).
     stage_seen: u64,
+    /// The sound or film of the chat that plays, and what it counted when
+    /// the window last looked (`Player::changes`).
+    pub(crate) player: crate::film::Player,
+    player_seen: u64,
 
     dialog: Option<Dialog>,
     menu: Option<Menu>,
@@ -1069,9 +1077,11 @@ impl Client {
     /// The window's state, made on the thread that draws it. What the
     /// start asks for beyond that ([`Start::address`]) is done once the
     /// window runs: [`Client::started`].
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         net: mpsc::UnboundedSender<Cmd>,
         stage: Stage,
+        player: crate::film::Player,
         store: Arc<Store>,
         me: String,
         start: Start,
@@ -1127,6 +1137,10 @@ impl Client {
             let app = app.clone();
             stage.on_change(move || app.wake());
         }
+        {
+            let app = app.clone();
+            player.on_change(move || app.wake());
+        }
 
         let servers: Vec<Server> = store
             .list()
@@ -1142,6 +1156,8 @@ impl Client {
         let mut this = Self {
             net,
             stage_seen: stage.changes(),
+            player_seen: player.changes(),
+            player,
             stage,
             store,
             trace,
@@ -3880,6 +3896,13 @@ impl Client {
             self.stage_seen = screens;
             changed = true;
         }
+        // The file of the chat that plays started, paused, ended or failed.
+        let played = self.player.changes();
+        if played != self.player_seen {
+            self.player_seen = played;
+            self.player_sync();
+            changed = true;
+        }
         changed |= self.play_tick(tx);
         changed |= self.animate(tx, clock);
         if std::mem::take(&mut self.pictures_came) {
@@ -3994,7 +4017,7 @@ impl Client {
         if matches!(e.key, Pressed::Tab) && !m.ctrl {
             self.focused = true;
         }
-        if self.viewer_key(e) {
+        if self.viewer_key(e) || self.film_key(e) {
             return true;
         }
         match &e.key {

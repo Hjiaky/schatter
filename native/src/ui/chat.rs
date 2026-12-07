@@ -279,8 +279,8 @@ pub enum Drawer {
 pub enum Played {
     /// Fetched and checked, then decoded.
     Checking,
-    /// Playing (until it ends or is stopped).
-    Playing,
+    /// Being played, held or at its end (`ui/film.rs`).
+    Now(Box<super::film::Now>),
     /// Could not be played: why.
     Failed(String),
 }
@@ -770,14 +770,14 @@ impl Client {
                     .retain(|_, p| matches!(p, Played::Failed(_)));
                 self.more.played.insert(id, Played::Checking);
             }
-            Playing::Sounding => {
-                self.more.played.insert(id, Played::Playing);
-            }
+            // The player says how it stands from here on (`player_sync`).
+            Playing::Sounding => return,
             Playing::Failed(why) => {
                 if self.more.played.len() >= 32 {
                     self.more.played.clear();
                 }
                 let words = match why.as_str() {
+                    "not now" => t("native.film.notNow"),
                     "too large" => t("native.file.failedLarge"),
                     "too long" => t("native.file.failedLong"),
                     "not a sound" | "no sound in it" => t("native.file.failedSound"),

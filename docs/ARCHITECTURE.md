@@ -1604,17 +1604,59 @@ versions the server does not (`native/README.md`). It runs on Linux
   picture in the viewer and at most eight of the list, only while the
   window is in front and the system does not ask for less motion. The
   window has no thread or queue for them.
-  **A sound in the chat** (a file whose type says audio, up to 16 MiB)
-  is fetched whole and held to its signed hash (one request at a time
-  and at most two under way, those given up on included), decoded by the
-  one decoder of the soundboard (`sounds::decode_chat`: the same guards,
-  up to 180 seconds, refused and not cut beyond that) and handed to the
-  mixer's own queue of ten seconds in pieces of four, by the net thread's
-  clock of one second (`file_feed`), so that it adds no thread and no
-  queue. One plays at a time and another replaces it; it shares that
-  queue with tones and the sound of a case, and plays into no call. A
-  film is a file to download: its H.264 is decoded only from a call's
-  RTP, and a film's container (MP4, WebM) has no reader here.
+  **A sound or a film in the chat** (`film/`, `ui/film.rs`) plays in its
+  message with what a browser's controls offer: play and pause, the time,
+  a bar to seek on, a volume and turning the sound off; a film is drawn at
+  the web's size (as wide as it is, 420 points at most, in its shape),
+  and large over the window, as the picture viewer shows a picture. One
+  file plays at a time, a sound or a film, and another replaces it; at its
+  end it stays, held there, and plays again from the start. It is fetched
+  whole and held to its signed hash (one request at a time and at most two
+  under way, those given up on included): a sound (type audio, up to
+  16 MiB) is decoded by the soundboard's decoder (`sounds::decode_chat`:
+  the same guards, up to 180 seconds, refused and not cut beyond that), a
+  film (type video, up to 64 MiB, the web's `CHECKED_MAX`) is handed over
+  as its bytes. What its sender said chooses the decoder; the bytes have
+  to be that. Both are played by one thread, `film`, that lives while a
+  file is loaded (playing, held, or at its end: ten minutes held and it
+  lets go), and is started only once the one before it has ended. It
+  reads a film's container itself: MP4 and QuickTime (`film/mp4.rs`: the
+  `moov` box and its sample tables, an edit list's shift, the track's
+  turn for a phone held upright; a file in fragments is refused) and
+  Matroska and WebM (`film/mkv.rs`: the tracks and every block of every
+  cluster, laced or not, sizes left unknown by a recording that never
+  finished read as far as they belong). Every box and element is held to
+  the one around it and to the file, every count to 2^19 samples a track
+  before anything is made by it, every sample to 4 MiB and to the file,
+  every time to four hours (a longer film is refused), every side a
+  container names to 4096, at most 65 536 boxes and 4 million elements
+  looked at, 256 frames laced in a block, 64 KiB of a codec's private
+  data, 16 tracks. The pictures are H.264 only, by OpenH264, taken apart
+  first as a screen's are (`crates/video/src/film.rs`: slices and
+  parameter sets passed, a set that announces more than 4096 a side or
+  more than 4096 × 2304 pixels, or fields, refused before the decoder sees
+  it); B-frames come out in the order they are shown and take the
+  earliest time handed in. The sound is AAC-LC (HE-AAC as its LC core, at
+  half its rate and without its highs), MP3 (symphonia) or Opus of one or
+  two channels (libopus), made stereo at 48 kHz, each packet at most
+  16 384 frames, a decoder's panic caught and the sound given up. A film
+  whose pictures are of another format (VP8, VP9, AV1, HEVC, …) is
+  refused with its name and stays a file to download; one whose sound is
+  of another format (AC-3, Vorbis, …) plays without it and says so. The
+  thread decodes at most four pictures ahead, each made no larger than
+  1920 a side, and half a second of sound ahead into the mixer's track
+  for the file that plays (two seconds at most, with its own volume, held
+  while paused, silent while deafened, played into no call); the pictures
+  follow what of that track the sound card has played, and where nothing
+  drains it for 250 ms, or there is no sound, the wall clock. The newest
+  picture due is set into one `Pixels` that Rune draws wherever the film
+  is shown; the time and the bars are Rune's live values, set from that
+  thread, so that nothing of the chat is built again while a film plays,
+  only when it starts, pauses, ends or fails. Seeking goes to the last
+  keyframe before the place and decodes up to it without showing what lies
+  before; held, the picture of the place is shown all the same. 48
+  pictures or 64 packets of sound in a row that do not decode end the film
+  or its sound with a word why.
   Uploads go two at a time and 64 at most, in pieces against a ticket
   the server hands out within 15 seconds; a ticket is taken once for each
   part, only from the server the upload goes to and only for its own
@@ -1907,7 +1949,8 @@ It holds to the rules of the core, with these ends of its own:
   time; `updates` and `asks`, which hand the
   window what the connection and the desktop say; `game` while a game is
   open; `update` while an update is loaded or put in place (one at a
-  time: the window starts no second while one is loading or loaded); and tokio's blocking pool, for decoding pictures and sounds,
+  time: the window starts no second while one is loading or loaded); `film` while a sound or a film of the chat is loaded, one at a
+  time (a new one is started only once the one before has ended); and tokio's blocking pool, for decoding pictures and sounds,
   opening and closing the sound card, reading, hashing and making the
   thumbnail of a file to upload, and reading and writing the files the
   person sends ephemerally, saves or plays from their own sounds.
@@ -1933,6 +1976,10 @@ It holds to the rules of the core, with these ends of its own:
   and the connection (dropped when full). Commands from
   the window and asks from the desktop are not bounded, and only the
   person makes them.
+- **A film of the chat:** one at a time, its file (64 MiB at most) held
+  while it is loaded; four decoded pictures ahead, each at most 1920 a
+  side (some 60 MB), the decoder's own pictures bounded by 4096 × 2304
+  pixels a picture; two seconds of its sound in the mixer.
 - **Pictures and media:** 8 screens on the stage, 400 pictures and 256 MB
   of them in the window (an ephemeral message's among them), 128
   pictures out of cases and 32 waiting to be made, 100 people on a voice
@@ -2965,6 +3012,23 @@ numbers:
     is locked, in a debug build (`cargo run`, which keeps its console)
     so that the line saying why the card was given up, if it was, can be
     read; the line under one's own share says who encodes it.
+33. Films in the native client (`native/src/film/`) are played as far as
+    a browser plays the films people attach most (H.264 in MP4,
+    QuickTime, Matroska or WebM, with AAC, MP3 or Opus), not further: VP8,
+    VP9, AV1 and HEVC pictures, and AC-3, E-AC-3, Vorbis, FLAC and PCM
+    sound in a film, have no decoder here (a film of those is a file to
+    download, or plays without its sound, and says so); nor do MP4 in
+    fragments, interlaced H.264, AAC of more than two channels and the
+    SBR and PS of HE-AAC (its core is played). One file plays at a time,
+    where the browser plays every one asked. A film's pictures are decoded
+    on one thread in software, so a film of 4K at 60 a second outruns it
+    on most machines and is shown with pictures left out; seeking in a film
+    with keyframes far apart decodes everything from the keyframe before.
+    OpenH264 holds up to 16 pictures for reference, of a size the checks
+    bound (4096 × 2304), some 230 MB at worst. That the film's sound and
+    pictures stay together was measured against the clock of the mixer
+    (and the wall where there is no sound), not seen and heard on a real
+    sound card and screen.
 
 ## Encryption
 

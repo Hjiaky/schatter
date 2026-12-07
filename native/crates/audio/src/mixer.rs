@@ -56,6 +56,23 @@ struct Inner {
     /// Short sounds of this side's own that may overlap (a game's), unlike
     /// `local`, which plays one after another.
     clips: Mutex<Vec<Clip>>,
+    /// The file of the chat that plays (a sound, a film's sound).
+    track: Mutex<Track>,
+}
+
+/// The most of the file that plays held, in samples: two seconds of
+/// stereo. Whoever plays it keeps it filled.
+const TRACK_MAX: usize = RATE as usize * 2 * 2;
+
+/// The file of the chat that plays: interleaved stereo, how loud, whether
+/// it is held, and how much of it was played since it was last cleared,
+/// which is the clock a film's pictures follow.
+#[derive(Default)]
+struct Track {
+    pcm: VecDeque<f32>,
+    gain: f32,
+    paused: bool,
+    played: u64,
 }
 
 /// The most of what was played kept for the echo canceller: 300 ms. More
@@ -124,6 +141,10 @@ impl Mixer {
                 reference_on: AtomicBool::new(false),
                 clips: Mutex::new(Vec::with_capacity(MAX_CLIPS)),
                 reference: Mutex::new(VecDeque::new()),
+                track: Mutex::new(Track {
+                    gain: 1.0,
+                    ..Track::default()
+                }),
             }),
         }
     }
@@ -229,6 +250,22 @@ impl Mixer {
                 for (to, from) in out.iter_mut().zip(taken) {
                     *to += from;
                 }
+            }
+        }
+        {
+            let mut track = lock(&self.inner.track);
+            if !track.paused {
+                let take = track.pcm.len().min(out.len()) & !1;
+                let gain = track.gain;
+                let taken = track.pcm.drain(..take);
+                if silent {
+                    drop(taken);
+                } else {
+                    for (to, from) in out.iter_mut().zip(taken) {
+                        *to += from * gain;
+                    }
+                }
+                track.played = track.played.saturating_add(take as u64 / 2);
             }
         }
         lock(&self.inner.clips).retain_mut(|clip| {
@@ -341,7 +378,55 @@ impl Mixer {
 
     /// Whether sound of this side's own is still to be played.
     pub fn local_left(&self) -> bool {
-        !lock(&self.inner.local).is_empty() || !lock(&self.inner.clips).is_empty()
+        !lock(&self.inner.local).is_empty()
+            || !lock(&self.inner.clips).is_empty()
+            || !lock(&self.inner.track).pcm.is_empty()
+    }
+
+    /// Adds stereo frames (interleaved, 48 kHz) to the file that plays, as
+    /// many as there is room for (two seconds in all); says how many
+    /// samples were taken. What is not a number is silence.
+    pub fn track_push(&self, stereo: &[f32]) -> usize {
+        let mut track = lock(&self.inner.track);
+        let room = TRACK_MAX.saturating_sub(track.pcm.len()) & !1;
+        let take = room.min(stereo.len() & !1);
+        track.pcm.extend(stereo[..take].iter().map(|&s| {
+            if s.is_finite() {
+                s.clamp(-1.0, 1.0)
+            } else {
+                0.0
+            }
+        }));
+        take
+    }
+
+    /// Drops what is held of the file that plays, and starts its clock
+    /// again from nothing.
+    pub fn track_clear(&self) {
+        let mut track = lock(&self.inner.track);
+        track.pcm.clear();
+        track.played = 0;
+    }
+
+    /// Holds the file that plays where it is, or lets it go on.
+    pub fn track_pause(&self, paused: bool) {
+        lock(&self.inner.track).paused = paused;
+    }
+
+    /// How loud the file that plays is: 0 to 1.
+    pub fn track_gain(&self, gain: f32) {
+        lock(&self.inner.track).gain = if gain.is_finite() {
+            gain.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+    }
+
+    /// Frames of the file that plays held, and frames played since it was
+    /// last cleared.
+    pub fn track_state(&self) -> (usize, u64) {
+        let track = lock(&self.inner.track);
+        (track.pcm.len() / 2, track.played)
     }
 
     /// Plays `pcm` (mono, 48 kHz, at most 2 s) once, at `gain` (0 to 1),
@@ -549,6 +634,35 @@ mod tests {
         let mut out = vec![9.0; FRAME * 2];
         mixer.mix(&mut out);
         out
+    }
+
+    #[test]
+    fn the_file_that_plays_has_its_gain_its_pause_and_its_clock() {
+        let mixer = Mixer::new();
+        // Two and a half seconds offered: two are taken.
+        let offered = vec![0.5f32; RATE as usize * 5];
+        assert_eq!(mixer.track_push(&offered), RATE as usize * 4);
+        assert_eq!(mixer.track_push(&[0.5; 7]), 0);
+        mixer.track_gain(0.5);
+        let out = listen(&mixer);
+        assert!(out.iter().all(|&s| (s - soften(0.25)).abs() < 1e-6));
+        assert_eq!(mixer.track_state().1, FRAME as u64);
+        // Held: nothing is played and the clock stands.
+        mixer.track_pause(true);
+        assert!(listen(&mixer).iter().all(|&s| s == 0.0));
+        assert_eq!(mixer.track_state().1, FRAME as u64);
+        mixer.track_pause(false);
+        mixer.set_silent(true);
+        assert!(listen(&mixer).iter().all(|&s| s == 0.0));
+        assert_eq!(mixer.track_state().1, 2 * FRAME as u64);
+        mixer.track_gain(f32::NAN);
+        mixer.track_clear();
+        assert_eq!(mixer.track_state(), (0, 0));
+        // An odd sample and what is not a number are not played as noise.
+        assert_eq!(mixer.track_push(&[f32::INFINITY, f32::NAN, 0.1]), 2);
+        mixer.set_silent(false);
+        let out = listen(&mixer);
+        assert_eq!(&out[..2], &[0.0, 0.0]);
     }
 
     fn left(stereo: &[f32]) -> Vec<f32> {

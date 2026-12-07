@@ -781,7 +781,7 @@ Not in the Svelte slice at all (so no rows): typing indicators, an unread divide
 | File over 64 MB: marked `chat.file.unchecked` with tooltip, fetched straight from the server | Attachments.svelte:52, 143-145, 152-161 | net.rs:678, 4486 (always checked; nothing over 2 GiB) | present | Not needed: native checks every download | - |
 | "Checking…" on the tile while it is fetched | Attachments.svelte:141-142 | none; only `native.saved` at the end (ui.rs:1423-1426) | partial | No sign that a download is under way | M |
 | Failure shown under the tile | Attachments.svelte:165 | ui.rs:1423-1426 (notice "name: reason", reason in English from net.rs:3050-3052) | partial | English, in the notice line (which read-only channels do not draw) | M |
-| Play button for sound and film up to 64 MB, checked, played inline (`chat.file.play`) | Attachments.svelte:53, 75-80, 128-133, 146-150; files.ts:230-232 | none | in work | Inline audio/video | - |
+| Play button for sound and film up to 64 MB, checked, played inline (`chat.file.play`) | Attachments.svelte:53, 75-80, 128-133, 146-150; files.ts:230-232 | native/src/film/, native/src/ui/film.rs, native/src/ui/rich.rs (`files`) | present | films of H.264 only (VP8/VP9/AV1/HEVC are a download), a sound up to 16 MiB and 180 s, one file at a time | - |
 
 ### Lightbox.svelte
 
