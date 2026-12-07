@@ -1142,7 +1142,7 @@ impl Client {
             (Dialog::ChannelSettings(d), Frame::Acl { channel, lists })
                 if d.server == key && (d.channel == *channel || channel.is_empty()) =>
             {
-                let kept: Vec<_> = lists
+                let kept: std::collections::BTreeMap<String, Vec<String>> = lists
                     .iter()
                     .take(32)
                     .map(|(k, v)| (k.clone(), v.iter().take(500).cloned().collect()))
