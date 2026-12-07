@@ -1982,6 +1982,7 @@ impl Worker {
             || matches!(&e, Error::Refused { code, .. } if code == "rate_limited");
         if lost {
             // It was there before, or may come: it is tried again.
+            self.trace(|| format!("unreached {e}"));
             self.retry_later(&server);
             return;
         }

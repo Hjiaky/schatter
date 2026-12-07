@@ -1,8 +1,8 @@
 //! On Windows: the program starts, draws its window (DirectX) and keeps
 //! what it makes under %APPDATA% or where it is told. Its window is read
 //! back with the program's own GDI capture and has to be more than one
-//! colour. Run by the Windows CI job; not under Wine, which cannot draw
-//! it (DirectComposition).
+//! colour. Run by the Windows CI job, and under Wine by `windows.sh`: Wine
+//! has no DirectComposition, and Rune draws there on the processor.
 #![cfg(windows)]
 
 use std::io::BufRead;

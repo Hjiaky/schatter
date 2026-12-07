@@ -57,7 +57,10 @@ schatter-audio = { path = "crates/audio" }
 schatter-video = { path = "crates/video" }
 schatter-gate = { path = "crates/gate" }
 schatter-game = { path = "crates/game" }
-rune = { workspace = true }
+# The system's own Open and Save dialogs (attaching, saving a file, a
+# picture, the identity): without the feature every one of them answers
+# with an error and nothing opens (rfd on Windows, the portal on Linux).
+rune = { workspace = true, features = ["native-file-dialog"] }
 rune-fx = { workspace = true }
 # Only for the names of what Rune hands src/effects.rs to draw with: the
 # version Rune itself has, with what Rune asks of it.
@@ -96,12 +99,14 @@ wayland-client = "0.31.15"
 
 [target.'cfg(windows)'.dependencies]
 # Toasts under the program's own identity and its registration (src/desktop/
-# windows.rs): the versions Cargo.lock already holds for Rune's crates.
+# windows.rs), and the Downloads folder the shell knows (src/fetch.rs): the
+# versions Cargo.lock already holds for Rune's crates.
 windows = { version = "0.62.2", features = [
     "Data_Xml_Dom",
     "Foundation",
     "UI_Notifications",
     "Win32_Foundation",
+    "Win32_System_Com",
     "Win32_System_WinRT",
     "Win32_UI_Shell",
 ] }
