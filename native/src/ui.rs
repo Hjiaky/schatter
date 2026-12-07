@@ -522,7 +522,7 @@ impl Pictures {
 }
 
 /// Screens watched at once: as many as there are decoders.
-pub const MAX_WATCHED: usize = 4;
+pub const MAX_WATCHED: usize = 6;
 
 /// Pictures kept at once. Beyond that the one not drawn longest goes.
 const MAX_PICTURES: usize = 400;
@@ -689,9 +689,15 @@ pub struct Client {
     gate: schatter_gate::Settings,
     talk_held: bool,
     want_share: bool,
+    /// What the share sends right now, while there is one.
+    share_stats: Option<crate::net::ShareStats>,
     /// The window chosen to share, for this run only: a window's id names
     /// another window once its program has started again.
     share_window: Option<String>,
+    /// The programs that play sound, by name, each with what it plays, as
+    /// last known while the share menu was open; `None` where they cannot
+    /// be told apart (`share_sound.rs`).
+    share_playing: Option<Vec<(String, String)>>,
     levels: HashMap<String, f32>,
     /// Who is in the voice channel this client is in, and whose screen is
     /// shared there, as last seen: to play a tone for what changes.
@@ -701,6 +707,8 @@ pub struct Client {
     watching: Vec<String>,
     /// One screen large, the others left out of the stage.
     stage_focus: Option<String>,
+    /// The watched screens fill the window, which fills the screen.
+    pub(crate) stage_full: bool,
     /// What the stage counted when the window last looked (`Stage::changes`).
     stage_seen: u64,
 
@@ -873,11 +881,14 @@ impl Client {
             gate: start.gate,
             talk_held: false,
             want_share: false,
+            share_stats: None,
             share_window: None,
+            share_playing: None,
             levels: HashMap::new(),
             heard: HashSet::new(),
             watching: Vec::new(),
             stage_focus: None,
+            stage_full: false,
             dialog: None,
             menu: None,
             card_details: false,
@@ -1080,6 +1091,23 @@ impl Client {
         if let Err(e) = self.store.save_prefs(&self.prefs) {
             self.notice = Some((cut(&e, 300), Instant::now()));
         }
+        self.share_follows();
+    }
+
+    /// A share that runs takes what was just chosen for it: its size,
+    /// pictures a second, kind, pointer, sound and what it shows.
+    pub(crate) fn share_follows(&mut self) {
+        if !(self.voice.sharing && self.want_share) {
+            return;
+        }
+        // What is gone is not shared, nor anything in its place: the
+        // share goes on with what it has.
+        let Some(target) = self.share_target() else {
+            return;
+        };
+        let mut options = self.share_options();
+        options.target = target;
+        self.send(Cmd::ShareOptions(options));
     }
 
     /// Takes the look from the settings.
@@ -1202,9 +1230,13 @@ impl Client {
             }
             Update::Game(started) => self.game_started(*started, tx),
             Update::GameOver { server, table, why } => self.game_over(&server, &table, &why),
+            Update::Share(stats) => self.share_stats = stats,
             Update::Voice(voice) => {
                 if !voice.connected {
                     self.levels.clear();
+                }
+                if !voice.sharing {
+                    self.share_stats = None;
                 }
                 if voice.channel.is_none() {
                     self.want_share = false;
@@ -2064,7 +2096,35 @@ impl Client {
             mbit: p.screen_mbit,
             motion,
             sound: p.share_sound,
+            programs: p.share_programs.clone(),
         }
+    }
+
+    /// Takes which programs play sound now, for the share menu, and says
+    /// whether that changed. Nothing is waited for: what is known is
+    /// taken, and asked again beside the window when it is old.
+    pub(crate) fn hear_programs(&mut self) -> bool {
+        #[cfg(target_os = "linux")]
+        let playing = crate::share_sound::playing()
+            .map(|list| list.into_iter().map(|p| (p.name, p.title)).collect());
+        #[cfg(not(target_os = "linux"))]
+        let playing = None;
+        let changed = self.share_playing != playing;
+        self.share_playing = playing;
+        changed
+    }
+
+    /// Picks a program for the sound of a share, or lets it go. A share
+    /// that runs follows.
+    pub(crate) fn pick_program(&mut self, name: &str, on: bool) {
+        let mut pick = self.prefs.share_programs.take().unwrap_or_default();
+        pick.retain(|n| n != name);
+        if on {
+            pick.push(name.to_owned());
+        }
+        self.prefs.share_programs = Some(pick);
+        self.save_prefs();
+        self.trace(|| format!("share hears {:?}", self.prefs.share_programs));
     }
 
     fn remove_server(&mut self, key: &str, tx: &mut Tx) {
@@ -2083,6 +2143,12 @@ impl Client {
     /// that were read, marks that faded.
     fn second(&mut self, _tx: &mut Tx) -> bool {
         let mut changed = false;
+        // Programs come and go while the share menu is open.
+        if self.prefs.share_sound
+            && matches!(&self.menu, Some(m) if matches!(m.kind, MenuKind::Share))
+        {
+            changed |= self.hear_programs();
+        }
         let now = Instant::now();
         let looking = self.rows_for.clone();
         for s in &mut self.servers {
@@ -2242,6 +2308,17 @@ impl Client {
         }
     }
 
+    /// The watched screens over the whole screen, `user`'s alone or all
+    /// of them, or back into the window.
+    pub(crate) fn fill_screen(&mut self, user: Option<String>, on: bool, tx: &mut Tx) {
+        self.stage_full = on && !self.watching.is_empty();
+        if self.stage_full {
+            self.stage_focus = user;
+        }
+        self.trace(|| format!("stage full {}", self.stage_full));
+        tx.set_full_screen(self.stage_full);
+    }
+
     /// Stops watching every screen.
     fn unwatch(&mut self) {
         for user in std::mem::take(&mut self.watching) {
@@ -2293,6 +2370,10 @@ impl Client {
                 on: true,
             });
             self.watching.push(user);
+        } else {
+            // Each one is decoded on a thread of its own: said, where
+            // there is no more room.
+            self.say_notice(tp("native.watch.most", &[("n", &MAX_WATCHED.to_string())]));
         }
     }
 
@@ -2543,6 +2624,10 @@ pub fn view(s: &Client, cx: &mut Cx<Client>) -> El {
     let show_members = s.prefs.members_open
         && s.active_server()
             .is_some_and(|s| s.state.is_some() && s.status == ConnStatus::Online);
+    // Screens that fill the screen stand alone in the window.
+    if let Some(stage) = s.stage_full.then(|| s.stage_view(cx)).flatten() {
+        return root.child(stage);
+    }
     let main = s.main_view(cx);
     let mut root = root.child(s.rail(cx)).child(s.sidebar(cx)).child(main);
     if show_members {
@@ -2618,6 +2703,11 @@ impl Client {
     /// drawn.
     pub fn poll(&mut self, tx: &mut Tx) -> bool {
         let mut changed = false;
+        // Nothing left to fill the screen with: back into the window.
+        if self.stage_full && self.watching.is_empty() {
+            self.fill_screen(None, false, tx);
+            changed = true;
+        }
         // The title says how many mentions wait, as the web client's tab.
         let waiting = total(self.servers.iter().map(Server::mentions));
         if waiting != self.title_count {
@@ -2968,6 +3058,10 @@ impl Client {
         if self.mention.take().is_some() || self.menu.take().is_some() {
             return true;
         }
+        if self.stage_full {
+            self.fill_screen(None, false, tx);
+            return true;
+        }
         if self.dialog.is_some() {
             self.close(tx);
         } else if self.editing.is_some() {
@@ -2976,6 +3070,49 @@ impl Client {
             return false;
         }
         true
+    }
+}
+
+/// `1080p · 60 fps · 7.8 Mbit/s`, as the web client writes it.
+pub(crate) fn share_line(stats: &crate::net::ShareStats) -> String {
+    format!(
+        "{}p · {} fps · {} Mbit/s",
+        stats.height,
+        stats.fps,
+        one_decimal(stats.mbit)
+    )
+}
+
+/// A sentence or two with all that is known of what the share sends.
+pub(crate) fn share_detail(stats: &crate::net::ShareStats) -> String {
+    use crate::net::ShareLimit;
+    let (width, height) = (stats.width.to_string(), stats.height.to_string());
+    let (fps, mbit) = (stats.fps.to_string(), one_decimal(stats.mbit));
+    let base = i18n::tp(
+        "voice.share.detailCpu",
+        &[
+            ("width", &width),
+            ("height", &height),
+            ("fps", &fps),
+            ("mbit", &mbit),
+            ("codec", "H.264"),
+        ],
+    );
+    match stats.limit {
+        Some(ShareLimit::Processor) => format!("{base} {}", t("voice.share.limitCpu")),
+        Some(ShareLimit::Connection) => format!("{base} {}", t("voice.share.limitBandwidth")),
+        None => base,
+    }
+}
+
+/// A number with one place after the point, or after the comma in German.
+fn one_decimal(n: f32) -> String {
+    let n = if n.is_finite() { n.max(0.0) } else { 0.0 };
+    let written = format!("{n:.1}");
+    if i18n::language() == "de" {
+        written.replace('.', ",")
+    } else {
+        written
     }
 }
 

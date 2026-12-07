@@ -19,6 +19,7 @@ mod icon;
 mod net;
 mod offer;
 mod play;
+mod rate;
 #[cfg(target_os = "linux")]
 mod share_sound;
 #[cfg(windows)]

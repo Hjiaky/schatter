@@ -19,7 +19,7 @@ emoji list.
 | | |
 |---|---|
 | `src/` | the program: `ui.rs` and `ui/` the window (one file per part of the web client: rail, sidebar, chat, members, screens, dialogs, settings, soundboard, emoji), `net.rs` the thread with the connections, the call and the media, `fetch.rs` pictures, files and uploads, `sounds.rs` the soundboard's sounds, `store.rs` what is kept between runs, `stage.rs` the pictures of watched screens, `desktop.rs` notifications, tray and keys outside the window, `play.rs` a game's panel and invitations (`ui/game.rs` where they are shown), `share_sound.rs` the sound of a shared screen (Linux), `effects.rs` what the Liquid metal and Clear glass themes draw beyond Rune (`ui/material.rs` marks where), `offer.rs` a newer version a server offers (shown as a link, never downloaded here), `icon.rs` the program's icon and its desktop entry, `main.rs` the arguments and the window |
-| `crates/audio` | Opus, a mixer with a queue per voice and sound of its own (one after another, or a game's, over each other), echo cancellation (WebRTC's AEC3), the sound card (or none) and the choice of device |
+| `crates/audio` | Opus, a mixer with a queue per voice and sound of its own (one after another, or a game's, over each other), echo cancellation (WebRTC's AEC3), the sound card (or none), the choice of device, taken in place, and what is done when one is lost (`recover.rs`) |
 | `crates/video` | H.264 in and out (OpenH264), a decoder guarded against hostile streams, screen capture: X11 (screen, monitor, window, pointer), Wayland (the desktop's portal and PipeWire), Windows (GDI) |
 | `crates/gate` | what of the microphone is sent: a high-pass, noise suppression (RNNoise, compiled in), a voice gate and a level control; and the made-up sounds it is measured with |
 | `crates/game` | the game host: a game module (WebAssembly) in wasmi on a thread of its own, with fuel, a memory limit and the ends of `docs/design/games-proposal.md` §5.4; signing what a game sends and checking what arrives; the few sounds a game may ask for, made here (`cargo run -p schatter-game --example hear -- pool.wav` writes what a break sounds like); pool and Schrottdrift, built from `../games/pool` and `../games/schrottdrift`, included as `modules/*.wasm`. Over the server it is wired to a table (`src/net.rs`), at one window to a loopback |
@@ -56,9 +56,15 @@ On Windows the screen's sound is what the output device plays (WASAPI's
 loopback). On Linux, sharing the screen's sound needs PipeWire with `pactl`,
 `pw-link`, `pw-dump` and `parec` (`pipewire-pulse`, `pulseaudio-utils`);
 without them the screen is shared without sound. What is shown (the whole
-screen, a monitor, a window), the pointer and the sound are chosen with a
-right click on the Share button of the voice panel. Under Wayland the screen
-is chosen in the desktop's own dialog (the portal).
+screen, a monitor, a window), whether it is text or a game, the pointer and
+the sound are chosen with a right click on the Share button of the voice
+panel, also while the screen is shared: the share follows. Under Wayland the screen
+is chosen in the desktop's own dialog (the portal). On Linux the same menu
+lists, under the sound, the programs that play some: every program is
+heard, or the ones ticked there (kept as `share_programs` in
+`settings.json`, by the names the programs gave the sound system). A share
+that runs takes a new choice within a moment, without starting again. On
+Windows it is all that is played, or nothing.
 
 Packages: `native.yml` makes an AppImage
 (`packaging/appimage.sh`) and a Windows installer for the current user
@@ -152,7 +158,7 @@ cargo clippy --workspace --all-targets
 cargo test --workspace          # crates and store; no display needed
 ./e2e.sh [dir for screenshots]  # the whole program, see below
 ./interop.sh                    # with the web client in a browser, see below
-./share-sound.sh                # a screen's sound and echo in a room, in a real PipeWire
+./share-sound.sh                # a screen's sound (of every program, of one picked) and echo in a room, in a real PipeWire
 ./wayland.sh                    # sharing through the portal, and the window, under Wayland
 ./windows.sh                    # the Windows build under Wine
 ./screens.sh                    # several monitors and twice the scale, on Xorg's dummy driver

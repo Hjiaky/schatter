@@ -326,8 +326,8 @@ impl Client {
                             format!("{:.0} ms", r.clamp(0.0, 100_000.0))
                         }),
                     ));
-                    more.push((t("people.lossUp"), percent(v.loss_up)));
-                    more.push((t("people.lossDown"), percent(v.loss_down)));
+                    more.push((t("native.people.lossUp"), percent(v.loss_up)));
+                    more.push((t("native.people.lossDown"), percent(v.loss_down)));
                     more.push((
                         t("people.sending"),
                         format!("{}/s", super::chat::size(v.rate_up)),
@@ -336,8 +336,11 @@ impl Client {
                         t("people.receiving"),
                         format!("{}/s", super::chat::size(v.rate_down)),
                     ));
-                    more.push((t("people.sentInAll"), super::chat::size(v.bytes_up)));
-                    more.push((t("people.receivedInAll"), super::chat::size(v.bytes_down)));
+                    more.push((t("native.people.sentInAll"), super::chat::size(v.bytes_up)));
+                    more.push((
+                        t("native.people.receivedInAll"),
+                        super::chat::size(v.bytes_down),
+                    ));
                 }
                 out.push(fact_table(more, th));
             }

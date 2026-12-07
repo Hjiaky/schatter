@@ -1,11 +1,12 @@
 //! The sound card, or what stands in for it.
 
+use crate::recover::{Recover, Seen, Tell};
 use crate::{FRAME, Mixer, RATE, lock};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, Sample, SampleFormat, SizedSample};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -19,9 +20,10 @@ const TOO_LATE: Duration = Duration::from_secs(1);
 /// How long [`Devices::open`] waits for the sound card to answer.
 const OPEN_WAIT: Duration = Duration::from_secs(3);
 
-/// Sound card threads that have not answered yet. While one hangs in a
-/// sound server that does not answer, no other is started: one thread is
-/// stuck, not one more for every call and every tone.
+/// Sound card threads that have not answered yet, or are opening a device
+/// again. While one hangs in a sound server that does not answer, no other
+/// is started: one thread is stuck, not one more for every call and every
+/// tone.
 static OPENING: AtomicUsize = AtomicUsize::new(0);
 
 /// Counts a card thread as opening until it is dropped.
@@ -60,6 +62,13 @@ const TONE_AMPLITUDE: f64 = 0.3;
 const METER_BLOCKS: usize = 10;
 /// Samples per channel the output takes from the mixer at a time.
 const PULL: usize = 128;
+/// The sides of the sound card, as bits; and in the order lists of the
+/// two are in, whether each is the microphone.
+const INPUT: u8 = 1;
+const OUTPUT: u8 = 2;
+const SIDES: [bool; 2] = [true, false];
+/// The longest name of a device that is kept or compared.
+const NAME: usize = 200;
 
 /// Where sound comes from and goes to.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -118,15 +127,59 @@ pub enum Status {
     Missing(String),
 }
 
+/// What [`Devices::tend`] found and did.
+#[derive(Debug, Default, PartialEq)]
+pub struct Tended {
+    /// Whether [`Devices::input`] or [`Devices::output`] say something
+    /// else than at the look before.
+    pub changed: bool,
+    /// What the person is to be told: two things at most, one a side.
+    pub told: Vec<Told>,
+}
+
+/// Something about a device in use that the person is to be told.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Told {
+    /// The microphone (`input`) or the output was lost. `now` is the
+    /// device used in its place, if there is one.
+    Lost { input: bool, now: Option<String> },
+    /// The device chosen did not open; `now` is used in its place.
+    NotTaken {
+        input: bool,
+        wanted: String,
+        now: String,
+    },
+}
+
 /// The sound card: capture and playback. Dropping it stops both.
 pub struct Devices {
     shared: Arc<Shared>,
     /// Threads that end when `shared.stop` is set.
     threads: Vec<JoinHandle<()>>,
-    /// The thread that owns the streams of the sound card. It ends when
-    /// `card_stop` is dropped.
-    card: Option<JoinHandle<()>>,
-    card_stop: Option<mpsc::Sender<()>>,
+    card: Mutex<CardThread>,
+    /// Whether these are the system's devices, and with a microphone.
+    system: bool,
+    captures: bool,
+    tending: Mutex<Tending>,
+}
+
+/// The thread that owns the streams of the sound card. It ends when
+/// `wake` is dropped.
+#[derive(Default)]
+struct CardThread {
+    thread: Option<JoinHandle<()>>,
+    /// Wakes the thread to open what `Shared::reopen` names.
+    wake: Option<SyncSender<()>>,
+    /// What a card thread is started with, while there is none: another
+    /// one hung when these devices were opened.
+    held: Option<(Mixer, Option<SyncSender<Vec<f32>>>)>,
+}
+
+/// What [`Devices::tend`] keeps between its looks: the microphone, then
+/// the output.
+struct Tending {
+    sides: [Recover; 2],
+    last: Option<(Status, Status)>,
 }
 
 struct Shared {
@@ -139,6 +192,34 @@ struct Shared {
     meter: Meter,
     /// Counts the calls of the sound card for output.
     output_calls: AtomicU64,
+    /// The sides the card thread is to open again (`INPUT`, `OUTPUT`),
+    /// and whether it is opening something right now.
+    reopen: AtomicU8,
+    opening: AtomicBool,
+    /// Whether the card thread has answered at all.
+    answered: AtomicBool,
+    /// Counts the streams of the microphone and of the output: an error
+    /// of a stream that is no longer the one in use says nothing.
+    streams: [AtomicU64; 2],
+}
+
+impl Shared {
+    fn status(&self, input: bool) -> &Mutex<Status> {
+        if input { &self.input } else { &self.output }
+    }
+
+    fn stream(&self, input: bool) -> &AtomicU64 {
+        let [microphone, output] = &self.streams;
+        if input { microphone } else { output }
+    }
+
+    /// An error of the stream numbered `stream`: that side is missing, if
+    /// that stream is still the one in use.
+    fn failed(&self, input: bool, stream: u64, why: String) {
+        if self.stream(input).load(Ordering::SeqCst) == stream {
+            *lock(self.status(input)) = Status::Missing(why);
+        }
+    }
 }
 
 impl Devices {
@@ -170,12 +251,22 @@ impl Devices {
             output: Mutex::new(Status::Missing("not open".into())),
             meter: Meter::new(),
             output_calls: AtomicU64::new(0),
+            reopen: AtomicU8::new(0),
+            opening: AtomicBool::new(false),
+            answered: AtomicBool::new(false),
+            streams: [AtomicU64::new(0), AtomicU64::new(0)],
         });
+        let wanted = lock(&WANTED).clone();
         let mut devices = Devices {
             shared: shared.clone(),
             threads: Vec::new(),
-            card: None,
-            card_stop: None,
+            card: Mutex::new(CardThread::default()),
+            system: backend == Backend::System,
+            captures: on_frame.is_some(),
+            tending: Mutex::new(Tending {
+                sides: [Recover::new(&wanted.0), Recover::new(&wanted.1)],
+                last: None,
+            }),
         };
         // Echo cancellation, where it is wanted, before anyone sees a frame.
         let on_frame = on_frame.map(|mut on_frame| {
@@ -237,19 +328,12 @@ impl Devices {
         devices
     }
 
-    /// The system's default devices. Their streams live on a thread of
-    /// their own: they may not be moved between threads on every system,
-    /// and a sound server that hangs then holds up that thread only.
+    /// The system's devices: the ones chosen, or its default ones. Their
+    /// streams live on a thread of their own: they may not be moved
+    /// between threads on every system, and a sound server that hangs then
+    /// holds up that thread only.
     fn open_card(&mut self, mixer: Mixer, on_frame: Option<OnFrame>) {
         let shared = &self.shared;
-        if OPENING.load(Ordering::SeqCst) > 0 {
-            let why = "the sound card does not answer";
-            *lock(&shared.input) = Status::Missing(why.into());
-            *lock(&shared.output) = Status::Missing(why.into());
-            return;
-        }
-        *lock(&shared.input) = Status::Missing("still opening".into());
-        *lock(&shared.output) = Status::Missing("still opening".into());
         let (frames, captured) = mpsc::sync_channel::<Vec<f32>>(CAPTURE_QUEUE);
         let delivers = on_frame.and_then(|on_frame| {
             let shared = shared.clone();
@@ -257,49 +341,210 @@ impl Devices {
                 deliver(&shared, &captured, on_frame)
             })
         });
-        let delivered = delivers.is_some();
+        let frames = delivers.is_some().then_some(frames);
         self.threads.extend(delivers);
+        if OPENING.load(Ordering::SeqCst) > 0 {
+            let why = "the sound card does not answer";
+            *lock(&shared.input) = Status::Missing(why.into());
+            *lock(&shared.output) = Status::Missing(why.into());
+            // Asked again later (see `reopen`), should it answer then.
+            lock(&self.card).held = Some((mixer, frames));
+            return;
+        }
+        *lock(&shared.input) = Status::Missing("still opening".into());
+        *lock(&shared.output) = Status::Missing("still opening".into());
+        if let Some(is_ready) = self.start_card(mixer, frames)
+            && is_ready.recv_timeout(OPEN_WAIT).is_err()
+        {
+            log::warn!("the sound card did not answer in time");
+        }
+    }
 
-        let (card_stop, stopped) = mpsc::channel::<()>();
+    /// Starts the thread of the sound card, which opens both sides. What
+    /// is returned hears of it when that is done.
+    fn start_card(
+        &self,
+        mixer: Mixer,
+        frames: Option<SyncSender<Vec<f32>>>,
+    ) -> Option<Receiver<()>> {
+        let shared = self.shared.clone();
+        let (wake, woken) = mpsc::sync_channel::<()>(1);
         let (ready, is_ready) = mpsc::channel::<()>();
-        let card = {
-            let shared = shared.clone();
-            let opening = Opening::start();
-            spawn("schatter-audio-card", move || {
-                #[cfg(test)]
-                while HOLD_CARD.load(Ordering::SeqCst) {
-                    thread::sleep(Duration::from_millis(10));
+        let opening = Opening::start();
+        shared.opening.store(true, Ordering::SeqCst);
+        let thread = spawn("schatter-audio-card", move || {
+            #[cfg(test)]
+            while HOLD_CARD.load(Ordering::SeqCst) {
+                thread::sleep(Duration::from_millis(10));
+            }
+            let mut card = Card {
+                shared,
+                mixer,
+                frames,
+                input: None,
+                output: None,
+            };
+            card.open(INPUT | OUTPUT);
+            drop(opening);
+            card.shared.answered.store(true, Ordering::SeqCst);
+            card.shared.opening.store(false, Ordering::SeqCst);
+            let _ = ready.send(());
+            // Until the `Devices` are dropped.
+            while woken.recv().is_ok() {
+                card.shared.opening.store(true, Ordering::SeqCst);
+                let sides = card.shared.reopen.swap(0, Ordering::SeqCst);
+                if sides != 0 {
+                    // One that hangs here is the one thread that is stuck.
+                    let opening = Opening::start();
+                    card.open(sides);
+                    drop(opening);
                 }
-                let frames = delivered.then_some(frames);
-                let streams = catch_unwind(AssertUnwindSafe(|| card(&shared, mixer, frames)));
-                drop(opening);
-                if streams.is_err() {
-                    let why = "the sound card's driver failed";
-                    *lock(&shared.input) = Status::Missing(why.into());
-                    *lock(&shared.output) = Status::Missing(why.into());
-                }
-                let _ = ready.send(());
-                // Until the `Devices` are dropped.
-                let _ = stopped.recv();
-                let _ = catch_unwind(AssertUnwindSafe(move || drop(streams)));
-            })
-        };
-        match card {
-            Some(card) => {
-                if is_ready.recv_timeout(OPEN_WAIT).is_ok() {
-                    // Only a thread that answered is waited for at the end.
-                    self.card = Some(card);
-                } else {
-                    log::warn!("the sound card did not answer in time");
-                }
-                self.card_stop = Some(card_stop);
+                card.shared.opening.store(false, Ordering::SeqCst);
+            }
+            let _ = catch_unwind(AssertUnwindSafe(move || drop(card)));
+        });
+        match thread {
+            Some(thread) => {
+                let mut card = lock(&self.card);
+                card.thread = Some(thread);
+                card.wake = Some(wake);
+                Some(is_ready)
             }
             None => {
+                let shared = &self.shared;
+                shared.opening.store(false, Ordering::SeqCst);
                 let why = "no thread for the sound card";
                 *lock(&shared.input) = Status::Missing(why.into());
                 *lock(&shared.output) = Status::Missing(why.into());
+                None
             }
         }
+    }
+
+    /// Opens the microphone, the output or both again, in place: the
+    /// device chosen (see [`choose`]) if it is there and opens, the
+    /// system's default otherwise; where the chosen one is not there and
+    /// something plays, that is left as it is. Everything else stays: the
+    /// same `on_frame` gets what the next microphone captures, the same
+    /// mixer is played.
+    ///
+    /// Returns at once: the sound card's own thread does it, one side
+    /// after the other, and [`input`](Self::input) and
+    /// [`output`](Self::output) say how it went once
+    /// [`busy`](Self::busy) is over. Asked again meanwhile, it is done
+    /// once more after, however often it was asked. `false`: there is no
+    /// sound card to ask (a test's backend, or its thread is gone).
+    pub fn reopen(&self, input: bool, output: bool) -> bool {
+        let sides = if input { INPUT } else { 0 } | if output { OUTPUT } else { 0 };
+        if sides == 0 {
+            return false;
+        }
+        let mut card = lock(&self.card);
+        if let Some((mixer, frames)) = card.held.take() {
+            // No thread yet, as another one hung. It opens both sides.
+            if OPENING.load(Ordering::SeqCst) > 0 {
+                card.held = Some((mixer, frames));
+                return false;
+            }
+            drop(card);
+            *lock(&self.shared.input) = Status::Missing("still opening".into());
+            *lock(&self.shared.output) = Status::Missing("still opening".into());
+            return self.start_card(mixer, frames).is_some();
+        }
+        let Some(wake) = &card.wake else {
+            return false;
+        };
+        self.shared.reopen.fetch_or(sides, Ordering::SeqCst);
+        match wake.try_send(()) {
+            // Full: it is woken already, and takes these sides with it.
+            Ok(()) | Err(TrySendError::Full(())) => true,
+            Err(TrySendError::Disconnected(())) => {
+                self.shared.reopen.store(0, Ordering::SeqCst);
+                false
+            }
+        }
+    }
+
+    /// Whether the sound card is being opened: asked by
+    /// [`reopen`](Self::reopen) and not done, or not answered yet at all.
+    pub fn busy(&self) -> bool {
+        self.shared.reopen.load(Ordering::SeqCst) != 0 || self.shared.opening.load(Ordering::SeqCst)
+    }
+
+    /// Looks after the devices while they are in use; to be called a few
+    /// times a second. It returns at once.
+    ///
+    /// - Devices chosen anew (see [`choose`]) are taken in place.
+    /// - A device that was lost (unplugged, its driver failed) is opened
+    ///   again: the chosen one if it is still there, the system's default
+    ///   otherwise, each side by itself. That is told once.
+    /// - While nothing opens it is tried again, with waits that grow to
+    ///   half a minute; a device that keeps failing is in no loop.
+    /// - A chosen device that comes back is gone back to.
+    ///
+    /// The rules are those of `recover.rs`. With a test's backend there
+    /// is nothing to look after.
+    pub fn tend(&self) -> Tended {
+        let mut tended = Tended::default();
+        let status = (self.input(), self.output());
+        let mut tending = lock(&self.tending);
+        tended.changed = tending.last.as_ref().is_some_and(|last| *last != status);
+        if !self.system {
+            tending.last = Some(status);
+            return tended;
+        }
+        let busy = self.busy();
+        let now = Instant::now();
+        let wanted = lock(&WANTED).clone();
+        let mut listed: Option<(Vec<String>, Vec<String>)> = None;
+        let mut reopen = [false; 2];
+        let sides = [(&status.0, &wanted.0), (&status.1, &wanted.1)];
+        for (((side, asks), (status, wanted)), input) in tending
+            .sides
+            .iter_mut()
+            .zip(&mut reopen)
+            .zip(sides)
+            .zip(SIDES)
+        {
+            if input && !self.captures {
+                continue;
+            }
+            let open: Option<String> = match status {
+                Status::Ok(name) => Some(name.chars().take(NAME).collect()),
+                Status::Missing(_) => None,
+            };
+            // The devices there are are looked up only while it matters:
+            // on another device than the chosen one.
+            let elsewhere = !wanted.is_empty() && open.as_ref().is_some_and(|open| open != wanted);
+            let is_listed = elsewhere && {
+                let (inputs, outputs) = listed.get_or_insert_with(names);
+                if input { inputs } else { outputs }.contains(wanted)
+            };
+            let step = side.step(
+                now,
+                Seen {
+                    busy,
+                    open: open.as_deref(),
+                    wanted,
+                    listed: is_listed,
+                },
+            );
+            *asks = step.reopen;
+            match (step.tell, open) {
+                (Some(Tell::Lost), now) => tended.told.push(Told::Lost { input, now }),
+                (Some(Tell::NotTaken), Some(now)) => tended.told.push(Told::NotTaken {
+                    input,
+                    wanted: wanted.clone(),
+                    now,
+                }),
+                _ => {}
+            }
+        }
+        tending.last = Some(status);
+        drop(tending);
+        let [input, output] = reopen;
+        self.reopen(input, output);
+        tended
     }
 
     /// The names of the sound devices there are: see [`names`].
@@ -342,9 +587,18 @@ impl Devices {
 impl Drop for Devices {
     fn drop(&mut self) {
         self.shared.stop.store(true, Ordering::Relaxed);
-        self.card_stop = None;
+        let card = {
+            let mut card = lock(&self.card);
+            card.wake = None;
+            card.held = None;
+            card.thread.take()
+        };
+        // Only a thread that answered, and is not at opening something
+        // again, is waited for at the end: one that hangs ends when it can.
+        let idle = self.shared.answered.load(Ordering::SeqCst) && !self.busy();
+        let card = card.filter(|_| idle);
         let me = thread::current().id();
-        for thread in self.card.take().into_iter().chain(self.threads.drain(..)) {
+        for thread in card.into_iter().chain(self.threads.drain(..)) {
             // Dropped from inside `on_frame`, this thread cannot wait for
             // itself; it ends on its own right after.
             if thread.thread().id() != me {
@@ -466,41 +720,105 @@ fn deliver(shared: &Shared, captured: &Receiver<Vec<f32>>, mut on_frame: OnFrame
     }
 }
 
-/// Opens the default devices and says in `shared` how that went. The
-/// streams play until they are dropped.
-fn card(
-    shared: &Arc<Shared>,
+/// The streams of the sound card and what they are made of, on the
+/// thread that owns them.
+struct Card {
+    shared: Arc<Shared>,
     mixer: Mixer,
+    /// Where captured frames go; `None` without a microphone's callback.
     frames: Option<SyncSender<Vec<f32>>>,
-) -> (Option<cpal::Stream>, Option<cpal::Stream>) {
-    let host = cpal::default_host();
-    let output = match open_output(&host, shared, mixer) {
-        Ok((stream, name)) => {
-            *lock(&shared.output) = Status::Ok(name);
-            Some(stream)
+    input: Option<cpal::Stream>,
+    output: Option<cpal::Stream>,
+}
+
+impl Card {
+    /// Opens the sides named (`INPUT`, `OUTPUT`) and says in `shared` how
+    /// that went. A driver that panics is a side that is missing.
+    fn open(&mut self, sides: u8) {
+        for input in [false, true] {
+            if sides & if input { INPUT } else { OUTPUT } == 0 {
+                continue;
+            }
+            if catch_unwind(AssertUnwindSafe(|| self.take(input))).is_err() {
+                let why = "the sound card's driver failed";
+                *lock(self.shared.status(input)) = Status::Missing(why.into());
+            }
         }
-        Err(why) => {
-            log::info!("no sound output: {why}");
-            *lock(&shared.output) = Status::Missing(why);
-            None
+    }
+
+    /// Opens one side: the device chosen if it is there and opens, the
+    /// default otherwise. The stream plays until it is dropped.
+    fn take(&mut self, input: bool) {
+        let shared = self.shared.clone();
+        let side = if input { "input" } else { "output" };
+        if input && self.frames.is_none() {
+            *lock(&shared.input) = Status::Missing("no thread for the capture".into());
+            return;
         }
-    };
-    let input = match frames {
-        Some(frames) => open_input(&host, shared, frames),
-        None => Err("no thread for the capture".into()),
-    };
-    let input = match input {
-        Ok((stream, name)) => {
-            *lock(&shared.input) = Status::Ok(name);
-            Some(stream)
+        let host = cpal::default_host();
+        let chosen = chosen(&host, input);
+        let slot = if input {
+            &mut self.input
+        } else {
+            &mut self.output
+        };
+        let works = slot.is_some() && matches!(*lock(shared.status(input)), Status::Ok(_));
+        if chosen.is_none() && works && !wanted(input).is_empty() {
+            // What was chosen is not there: what plays is not broken off
+            // to be opened again as it is.
+            return;
         }
-        Err(why) => {
-            log::info!("no sound input: {why}");
-            *lock(&shared.input) = Status::Missing(why);
-            None
+        // The stream before goes first: a device may be had only once.
+        // What it still says of itself from here on counts for nothing.
+        let number = shared.stream(input).fetch_add(1, Ordering::SeqCst) + 1;
+        *slot = None;
+        let mut opened = Err(String::new());
+        if let Some(device) = chosen {
+            opened = self.stream(&device, input, number);
+            if let Err(why) = &opened {
+                log::info!("the chosen sound {side} did not open: {why}");
+            }
         }
-    };
-    (output, input)
+        if opened.is_err() {
+            let default = if input {
+                host.default_input_device()
+            } else {
+                host.default_output_device()
+            };
+            opened = match default {
+                Some(device) => self.stream(&device, input, number),
+                None => Err(format!("no {side} device")),
+            };
+        }
+        let slot = if input {
+            &mut self.input
+        } else {
+            &mut self.output
+        };
+        match opened {
+            Ok((stream, name)) => {
+                *lock(shared.status(input)) = Status::Ok(name);
+                *slot = Some(stream);
+            }
+            Err(why) => {
+                log::info!("no sound {side}: {why}");
+                *lock(shared.status(input)) = Status::Missing(why);
+            }
+        }
+    }
+
+    fn stream(
+        &self,
+        device: &cpal::Device,
+        input: bool,
+        number: u64,
+    ) -> Result<(cpal::Stream, String), String> {
+        match &self.frames {
+            Some(frames) if input => open_input(device, &self.shared, frames.clone(), number),
+            None if input => Err("no thread for the capture".into()),
+            _ => open_output(device, &self.shared, self.mixer.clone(), number),
+        }
+    }
 }
 
 /// Calls `$build::<T>` with the sample type `T` of a device's format.
@@ -536,13 +854,11 @@ fn sane(config: &cpal::StreamConfig) -> Result<(u32, usize), String> {
 }
 
 fn open_output(
-    host: &cpal::Host,
+    device: &cpal::Device,
     shared: &Arc<Shared>,
     mixer: Mixer,
+    number: u64,
 ) -> Result<(cpal::Stream, String), String> {
-    let device = chosen(host, false)
-        .or_else(|| host.default_output_device())
-        .ok_or_else(|| "no output device".to_string())?;
     let name = device.name().unwrap_or_else(|_| "output".into());
     let supported = device
         .default_output_config()
@@ -552,7 +868,7 @@ fn open_output(
     let pull = OutputPull::new(mixer, rate);
     let stream = for_format!(
         supported.sample_format(),
-        build_output(&device, &config, channels, pull, shared)
+        build_output(device, &config, channels, pull, shared, number)
     )?;
     stream.play().map_err(|e| e.to_string())?;
     Ok((stream, name))
@@ -564,6 +880,7 @@ fn build_output<T>(
     channels: usize,
     mut pull: OutputPull,
     shared: &Arc<Shared>,
+    number: u64,
 ) -> Result<cpal::Stream, String>
 where
     T: SizedSample + FromSample<f32>,
@@ -580,7 +897,7 @@ where
             move |error| {
                 // No more calls come after this; the timer takes over.
                 log::warn!("sound output: {error}");
-                *lock(&failing.output) = Status::Missing(error.to_string());
+                failing.failed(false, number, error.to_string());
             },
             None,
         )
@@ -588,13 +905,11 @@ where
 }
 
 fn open_input(
-    host: &cpal::Host,
+    device: &cpal::Device,
     shared: &Arc<Shared>,
     frames: SyncSender<Vec<f32>>,
+    number: u64,
 ) -> Result<(cpal::Stream, String), String> {
-    let device = chosen(host, true)
-        .or_else(|| host.default_input_device())
-        .ok_or_else(|| "no input device".to_string())?;
     let name = device.name().unwrap_or_else(|_| "input".into());
     let supported = device
         .default_input_config()
@@ -604,7 +919,7 @@ fn open_input(
     let push = CapturePush::new(frames, rate);
     let stream = for_format!(
         supported.sample_format(),
-        build_input(&device, &config, channels, push, shared)
+        build_input(device, &config, channels, push, shared, number)
     )?;
     stream.play().map_err(|e| e.to_string())?;
     Ok((stream, name))
@@ -616,6 +931,7 @@ fn build_input<T>(
     channels: usize,
     mut push: CapturePush,
     shared: &Arc<Shared>,
+    number: u64,
 ) -> Result<cpal::Stream, String>
 where
     T: SizedSample,
@@ -635,7 +951,7 @@ where
             },
             move |error| {
                 log::warn!("sound input: {error}");
-                *lock(&failing.input) = Status::Missing(error.to_string());
+                failing.failed(true, number, error.to_string());
             },
             None,
         )
@@ -854,19 +1170,27 @@ impl MeterFeed {
 static WANTED: Mutex<(String, String)> = Mutex::new((String::new(), String::new()));
 
 /// The devices to open from now on, by name; an empty name, or one no
-/// device has, is the system's default.
+/// device has, is the system's default. Devices that are open take them
+/// at their next [`Devices::tend`].
 pub fn choose(input: &str, output: &str) {
     *lock(&WANTED) = (
-        input.chars().take(200).collect(),
-        output.chars().take(200).collect(),
+        input.chars().take(NAME).collect(),
+        output.chars().take(NAME).collect(),
     );
 }
 
+/// The name of the device chosen for a side; empty is the default.
+fn wanted(input: bool) -> String {
+    let wanted = lock(&WANTED);
+    if input {
+        wanted.0.clone()
+    } else {
+        wanted.1.clone()
+    }
+}
+
 fn chosen(host: &cpal::Host, input: bool) -> Option<cpal::Device> {
-    let wanted = {
-        let w = lock(&WANTED);
-        if input { w.0.clone() } else { w.1.clone() }
-    };
+    let wanted = wanted(input);
     if wanted.is_empty() {
         return None;
     }
@@ -916,7 +1240,7 @@ pub fn names() -> (Vec<String>, Vec<String>) {
                     .into_iter()
                     .take(64)
                     .filter_map(|d| d.name().ok())
-                    .map(|n| n.chars().take(200).collect())
+                    .map(|n| n.chars().take(NAME).collect())
                     .collect()
             };
             let found = catch_unwind(AssertUnwindSafe(|| {
@@ -1216,6 +1540,276 @@ mod tests {
             let (_, on_frame) = listener();
             drop(Devices::open(Mixer::new(), on_frame, Backend::System));
         }
+    }
+
+    #[test]
+    fn a_tests_devices_are_not_opened_again() {
+        let (heard, on_frame) = listener();
+        let devices = Devices::open(Mixer::new(), on_frame, Backend::Tone(440.0));
+        assert!(!devices.reopen(true, true));
+        assert!(!devices.busy());
+        for _ in 0..10 {
+            assert_eq!(devices.tend(), Tended::default());
+        }
+        // And the tone goes on.
+        let frames = lock(&heard).frames;
+        eventually("frames", || lock(&heard).frames > frames + 2);
+    }
+
+    /// Waits for the card thread to have done what it was asked.
+    fn settled(devices: &Devices) -> (Status, Status) {
+        eventually("the sound card to answer", || !devices.busy());
+        let (input, output) = (devices.input(), devices.output());
+        for status in [&input, &output] {
+            assert_ne!(*status, Status::Missing("still opening".into()));
+        }
+        (input, output)
+    }
+
+    #[test]
+    fn the_systems_devices_are_opened_again_in_place() {
+        let _one = lock(&SYSTEM);
+        let (heard, on_frame) = listener();
+        let devices = Devices::open(Mixer::new(), on_frame, Backend::System);
+        let before = settled(&devices);
+        println!("before: {before:?}");
+        // Each side, both, and asked far more often than it can be done:
+        // it is done, and it ends.
+        assert!(!devices.reopen(false, false));
+        assert!(devices.reopen(true, false));
+        settled(&devices);
+        assert!(devices.reopen(false, true));
+        settled(&devices);
+        for _ in 0..1000 {
+            assert!(devices.reopen(true, true));
+        }
+        let after = settled(&devices);
+        println!("after: {after:?}");
+        // What was there is there again, under the same name.
+        assert_eq!(
+            matches!(before.0, Status::Ok(_)),
+            matches!(after.0, Status::Ok(_))
+        );
+        assert_eq!(before.1, after.1);
+        // With a microphone, the same callback hears the one opened anew.
+        if matches!(after.0, Status::Ok(_)) {
+            let frames = lock(&heard).frames;
+            eventually("frames of the microphone opened again", || {
+                lock(&heard).frames > frames + 5
+            });
+            assert_eq!(lock(&heard).wrong_size, 0);
+        }
+        // Looked after for a while: nobody chose or lost anything, so
+        // nothing is told; without a sound card it is tried again, slowly.
+        let streams = || {
+            let [microphone, output] = &devices.shared.streams;
+            microphone.load(Ordering::SeqCst) + output.load(Ordering::SeqCst)
+        };
+        let opened = streams();
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(2500) {
+            assert_eq!(devices.tend().told, vec![]);
+            thread::sleep(Duration::from_millis(20));
+        }
+        // At once and after one second, each side: four at most.
+        assert!(streams() - opened <= 4, "{}", streams() - opened);
+        settled(&devices);
+        // Dropped while it is asked: nothing waits for long.
+        devices.reopen(true, true);
+        let start = Instant::now();
+        drop(devices);
+        assert!(start.elapsed() < OPEN_WAIT, "{:?}", start.elapsed());
+        eventually("the card thread to be done", || {
+            OPENING.load(Ordering::SeqCst) == 0
+        });
+    }
+
+    /// Tends `devices` until `done`, and gathers what is told.
+    fn tended(devices: &Devices, what: &str, mut done: impl FnMut() -> bool) -> Vec<Told> {
+        let mut told = Vec::new();
+        eventually(what, || {
+            told.extend(devices.tend().told);
+            !devices.busy() && done()
+        });
+        told
+    }
+
+    #[test]
+    fn a_device_that_fails_is_opened_again_and_told_once() {
+        let _one = lock(&SYSTEM);
+        let (heard, on_frame) = listener();
+        let devices = Devices::open(Mixer::new(), on_frame, Backend::System);
+        let before = settled(&devices);
+        assert_eq!(devices.tend(), Tended::default());
+        // As the sound card says it of a stream: of one from before it
+        // says nothing, of the one in use it ends that side. (Without a
+        // sound card there is nothing to lose, and nothing is told.)
+        let mut lost = Vec::new();
+        for (input, status) in [(true, &before.0), (false, &before.1)] {
+            let number = devices.shared.stream(input).load(Ordering::SeqCst);
+            devices
+                .shared
+                .failed(input, number - 1, "an old one".into());
+            assert_eq!(*lock(devices.shared.status(input)), *status);
+            if let Status::Ok(name) = status {
+                devices.shared.failed(input, number, "unplugged".into());
+                assert!(matches!(
+                    *lock(devices.shared.status(input)),
+                    Status::Missing(_)
+                ));
+                lost.push(Told::Lost {
+                    input,
+                    now: Some(name.clone()),
+                });
+            }
+        }
+        let frames = lock(&heard).frames;
+        let told = tended(&devices, "the devices to be back", || {
+            (devices.input(), devices.output()) == before
+        });
+        assert_eq!(told, lost);
+        if matches!(before.0, Status::Ok(_)) {
+            eventually("frames of the microphone opened again", || {
+                lock(&heard).frames > frames + 5
+            });
+        }
+        // And nothing more is said or done about it.
+        let opened = devices.shared.stream(false).load(Ordering::SeqCst);
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(2) {
+            assert_eq!(devices.tend(), Tended::default());
+            thread::sleep(Duration::from_millis(20));
+        }
+        if !lost.is_empty() {
+            assert_eq!(devices.shared.stream(false).load(Ordering::SeqCst), opened);
+        }
+    }
+
+    /// Another device is taken in the devices that are open, one that is
+    /// not there leaves them as they are, and the default is gone back to.
+    ///
+    /// ```sh
+    /// SCHATTER_AUDIO_SECOND=second cargo test -p schatter-audio --lib -- --ignored another_device
+    /// ```
+    ///
+    /// where `second` is the name of a device beside the default one that
+    /// captures and plays (two `type null` devices of ALSA will do).
+    #[test]
+    #[ignore = "needs a second sound device, named in SCHATTER_AUDIO_SECOND"]
+    fn another_device_is_taken_in_place() {
+        let _one = lock(&SYSTEM);
+        let second = std::env::var("SCHATTER_AUDIO_SECOND").expect("SCHATTER_AUDIO_SECOND");
+        choose("", "");
+        let (heard, on_frame) = listener();
+        let devices = Devices::open(Mixer::new(), on_frame, Backend::System);
+        let default = settled(&devices);
+        println!("default: {default:?}");
+        assert!(matches!(default, (Status::Ok(_), Status::Ok(_))));
+        assert_ne!(default.1, Status::Ok(second.clone()));
+        eventually("the second device to be listed", || {
+            let (inputs, outputs) = names();
+            inputs.contains(&second) && outputs.contains(&second)
+        });
+        let hears = |what: &str| {
+            let frames = lock(&heard).frames;
+            eventually(what, || lock(&heard).frames > frames + 5);
+        };
+        hears("frames of the default microphone");
+
+        // The output alone: the microphone's stream is not touched.
+        let microphones = devices.shared.stream(true).load(Ordering::SeqCst);
+        choose("", &second);
+        let told = tended(&devices, "the second output", || {
+            devices.output() == Status::Ok(second.clone())
+        });
+        assert_eq!(told, vec![]);
+        assert_eq!(devices.input(), default.0);
+        assert_eq!(
+            devices.shared.stream(true).load(Ordering::SeqCst),
+            microphones
+        );
+        // Then the microphone: the same callback hears it.
+        choose(&second, &second);
+        let told = tended(&devices, "the second microphone", || {
+            devices.input() == Status::Ok(second.clone())
+        });
+        assert_eq!(told, vec![]);
+        hears("frames of the second microphone");
+
+        // One that is not there: what plays stays, and that is said.
+        let streams = devices.shared.stream(false).load(Ordering::SeqCst);
+        choose(&second, "no such device");
+        let mut told = Vec::new();
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(3) {
+            told.extend(devices.tend().told);
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(
+            told,
+            vec![Told::NotTaken {
+                input: false,
+                wanted: "no such device".into(),
+                now: second.clone(),
+            }]
+        );
+        assert_eq!(devices.output(), Status::Ok(second.clone()));
+        assert_eq!(devices.shared.stream(false).load(Ordering::SeqCst), streams);
+
+        // The chosen microphone fails: it is still there, so it is opened
+        // again; told once, with its name.
+        let number = devices.shared.stream(true).load(Ordering::SeqCst);
+        devices.shared.failed(true, number, "unplugged".into());
+        let told = tended(&devices, "the microphone to be back", || {
+            devices.input() == Status::Ok(second.clone())
+        });
+        assert_eq!(
+            told,
+            vec![Told::Lost {
+                input: true,
+                now: Some(second.clone()),
+            }]
+        );
+        hears("frames of the microphone opened again");
+
+        // Back to the default.
+        choose("", "");
+        let told = tended(&devices, "the default devices", || {
+            (devices.input(), devices.output()) == default
+        });
+        assert_eq!(told, vec![]);
+        hears("frames of the default microphone again");
+        assert_eq!(lock(&heard).wrong_size, 0);
+    }
+
+    #[test]
+    fn devices_opened_while_the_card_hung_get_their_thread_later() {
+        let _one = lock(&SYSTEM);
+        HOLD_CARD.store(true, Ordering::SeqCst);
+        let first = Devices::open_playback(Mixer::new(), Backend::System);
+        let (_, on_frame) = listener();
+        let second = Devices::open(Mixer::new(), on_frame, Backend::System);
+        let hung = Status::Missing("the sound card does not answer".into());
+        assert_eq!(second.output(), hung);
+        // While the other hangs, asking starts nothing.
+        assert!(!second.reopen(true, true));
+        assert!(!second.busy());
+        assert_eq!(second.output(), hung);
+        assert!(OPENING.load(Ordering::SeqCst) <= 1);
+        HOLD_CARD.store(false, Ordering::SeqCst);
+        eventually("the first card thread to answer", || {
+            OPENING.load(Ordering::SeqCst) == 0
+        });
+        // Looked after, they come to a sound card thread of their own.
+        eventually("a card thread", || {
+            second.tend();
+            second.output() != hung
+        });
+        let (input, output) = settled(&second);
+        println!("input: {input:?}\noutput: {output:?}");
+        assert_ne!(input, hung);
+        drop(second);
+        drop(first);
     }
 
     /// What a device of `rate` and `channels` would be given for `rounds`

@@ -79,7 +79,10 @@ tried", and that list is what stands between this and 0.1.0.
   invite.
 - **Voice.** Joining and leaving, mute, deafen, who is in which channel
   and who speaks. A volume per person. The microphone and speakers of
-  one's choice. Push to talk on a key of one's choice, while the window is
+  one's choice, also changed in a call that runs: the call goes on. A
+  device that is unplugged in a call is made up for by the system's
+  default one, said once, and gone back to when it is there again. Push
+  to talk on a key of one's choice, while the window is
   in front, as in the web client. Tones for joining,
   leaving, muting. A test of the microphone in the settings: its level,
   whether the gate lets it through, and hearing oneself. A call that the
@@ -105,15 +108,24 @@ tried", and that list is what stands between this and 0.1.0.
   button. Under Wayland
   the desktop's own dialog chooses. The screen's sound goes with it: on
   Linux without one's own (PipeWire), on Windows all that is played
-  (WASAPI's loopback), as the desktop app does on each. One's own share
-  is shown small in the voice panel. Up to four screens are watched at
-  once, one large or side by side, full screen. Each shows who watches. A screen's sound has a volume
+  (WASAPI's loopback), as the desktop app does on each. On Linux the
+  share menu lists the programs that play sound (32 at most): every one
+  is heard, or those ticked, and a share that runs follows a new choice
+  without being started again. One's own share
+  is shown small in the voice panel, and with it what it sends right now
+  (`1080p · 60 fps · 7.8 Mbit/s`). A share follows its connection: it is
+  told what the way to the server carries and sends that much, "text and
+  code" with fewer pictures, "games and video" smaller, down to the web
+  client's floor. Up to six screens are watched at
+  once, one large or beside each other in one or two rows. One of them, or
+  all, fills the screen (its button, or a double click; Escape goes back). Each shows who watches. A screen's sound has a volume
   and can be muted. H.264 in both directions.
 - **The desktop.** A tray icon (show, mute, deafen, leave, quit) that the
   window can be closed into. Keys that mute and deafen while another
   program is in front.
 - **Coming back.** A lost connection is made again by itself, and the
-  voice channel is joined again.
+  voice channel is joined again. A shared screen goes on in the call that
+  follows without being chosen again.
 - **Schrottdrift.** Artillery, turn by turn, for two to eight, each with
   a team of machines on floating islands of scrap that break
   (`../games/schrottdrift/README.md`): picked in the Games button's list,
@@ -201,6 +213,9 @@ On Linux, with the real system services and no person:
     button covers 4.02 times the pixels).
 - `share-sound.sh`, in a real PipeWire session:
   - another program's tone comes out of the share's sink;
+  - with nothing picked that tone is not in it; the player is listed by
+    its name, is heard once it is picked in the share that runs, and
+    is silent again once let go;
   - the whole program shares its screen with that sound, and the other
     participant hears it as a clean tone;
   - in a "room" whose speakers play into the microphone, through ALSA as a
@@ -231,6 +246,13 @@ On Linux, with the real system services and no person:
   is for a real Windows. The Windows CI job is written to do the rest on a
   real Windows: start the program and read its window back, then install
   with the installer, start the installed program and uninstall.
+- **A plug pulled.** That a call goes on with the system's default device
+  when its microphone or headphones are lost, and goes back to the chosen
+  ones when they return, was tried with two of ALSA's `null` devices and
+  with a stream's error made up (`crates/audio`, one test of them
+  `--ignored`), not with a real headset: what a real driver says when its
+  device is gone, and how long the system takes to list it again, was not
+  seen.
 - **A real room and a real voice.** The echo canceller and the voice gate
   ran on sound played by programs, not on a person with speakers and a
   microphone. The gate was measured on made-up speech and noise and on
