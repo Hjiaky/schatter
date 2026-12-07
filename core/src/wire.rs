@@ -528,6 +528,8 @@ pub struct Limits {
     pub meta: usize,
     pub name: usize,
     pub channel_name: usize,
+    /// The server's own name, in characters.
+    pub server_name: usize,
     pub avatar: usize,
     pub avatar_side: u32,
     pub upload: u64,
@@ -561,6 +563,7 @@ impl Default for Limits {
             meta: 4096,
             name: 32,
             channel_name: 48,
+            server_name: 48,
             avatar: 256 * 1024,
             avatar_side: 1024,
             upload: 0,
@@ -1739,5 +1742,22 @@ impl Ready {
             && self.groups.iter().all(Group::fits)
             && self.dms.iter().all(Dm::fits)
             && id_fits(&self.file_key)
+    }
+}
+
+#[cfg(test)]
+mod limits_tests {
+    use super::*;
+
+    #[test]
+    fn a_servers_own_name_has_the_limit_the_server_says_or_the_one_it_had() {
+        let told: Limits = serde_json::from_str(r#"{"server_name":20,"name":16}"#).unwrap();
+        assert_eq!((told.server_name, told.name), (20, 16));
+        // A server from before it said so: what servers allowed.
+        let silent: Limits = serde_json::from_str(r#"{"name":16}"#).unwrap();
+        assert_eq!(silent.server_name, 48);
+        assert_eq!(Limits::default().server_name, 48);
+        // Not a number: no limits at all, as with every other field.
+        assert!(serde_json::from_str::<Limits>(r#"{"server_name":"x"}"#).is_err());
     }
 }

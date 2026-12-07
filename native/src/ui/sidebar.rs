@@ -156,16 +156,25 @@ impl Client {
         let Some(s) = self.server(key) else {
             return list;
         };
-        if s.status == ConnStatus::Reconnecting {
-            list = list.child(
-                col().px(S2).py(S1).child(
-                    small(
-                        tp("sidebar.conn.offline", &[("name", &cut(&s.name(), 48))]),
-                        th.danger,
-                    )
-                    .wrap(),
-                ),
-            );
+        // As the web's state of a server that is not there: how often it
+        // was tried, or that it is.
+        let away = match &s.status {
+            ConnStatus::Offline { tries } => Some(tp(
+                "sidebar.conn.offline",
+                &[
+                    ("name", &cut(&s.name(), 48)),
+                    ("tries", &tries.to_string()),
+                    ("limit", &crate::retry::LIMIT.to_string()),
+                ],
+            )),
+            ConnStatus::Reconnecting => Some(tp(
+                "sidebar.conn.connecting",
+                &[("name", &cut(&s.name(), 48))],
+            )),
+            _ => None,
+        };
+        if let Some(away) = away {
+            list = list.child(col().px(S2).py(S1).child(small(away, th.danger).wrap()));
         }
         let Some(state) = &s.state else { return list };
         let selected = s.selected.clone();
@@ -596,9 +605,42 @@ impl Client {
     }
 
     /// The call: how it is, where it is, and its buttons.
+    /// What is said of a call that is not, until it is put away: why it
+    /// could not be made ("Voice unavailable" and the reason), or why it
+    /// ended (the web client's `voice.error`).
+    fn voice_note_view(&self) -> Option<El> {
+        let (text, failed) = self.voice_note.as_ref()?;
+        let th = &self.th;
+        let mut words = col().grow(1.0).min_w(0.0).gap(S1);
+        if *failed {
+            words = words.child(small(t("sidebar.voice.unavailable"), th.text_2));
+        }
+        words = words.child(parts::hint(cut(text, 300), th));
+        Some(
+            row()
+                .key("voice-note")
+                .mx(S2)
+                .pt(S3)
+                .px(S2)
+                .pb(S2)
+                .radius(RADIUS)
+                .fill(th.surface)
+                .center_y()
+                .gap(S2)
+                .child(words.px(S2))
+                .child(
+                    parts::icon_btn("voice-note-dismiss", "x", false, th)
+                        .named(t("sidebar.dismiss"))
+                        .on_press(|s: &mut Client| s.voice_note = None),
+                ),
+        )
+    }
+
     fn voice_panel(&self, cx: &mut Cx<Client>) -> Option<El> {
-        let channel = self.voice.channel.clone()?;
-        let server = self.voice.server.clone()?;
+        let (Some(channel), Some(server)) = (self.voice.channel.clone(), self.voice.server.clone())
+        else {
+            return self.voice_note_view();
+        };
         let th = &self.th;
         // Whether the server passes on nothing of this person, and why.
         let silenced = self
@@ -622,10 +664,12 @@ impl Client {
             (why, true)
         } else if self.voice.connected {
             (t("sidebar.voice.connected"), true)
-        } else if self
-            .server(&server)
-            .is_some_and(|s| s.status == ConnStatus::Reconnecting)
-        {
+        } else if self.server(&server).is_some_and(|s| {
+            matches!(
+                s.status,
+                ConnStatus::Reconnecting | ConnStatus::Offline { .. }
+            )
+        }) {
             (t("sidebar.voice.reconnecting"), false)
         } else {
             (t("sidebar.voice.connecting"), false)

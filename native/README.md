@@ -48,6 +48,7 @@ elsewhere):
 | `identity.json` | the key; the file the web client exports and imports, so the same person can be used from both (Settings → Profile exports and imports it too) |
 | `server.json` | the servers in the rail, in their order, each with the key it had on the first visit |
 | `settings.json` | the settings: theme, accent, language, sounds, notifications, devices, keys, screen sharing, volumes, whether the members list and its guests are open |
+| `read.json` | for servers that keep no read position of their own: how far each channel was read, by the server's key (what the web client keeps in the browser); a server taken off the list takes its marks |
 | `voice.json` | the voice gate: when the microphone is sent (`voice`, only while a voice is heard, the default; or `always`), its sensitivity (0 to 10, default 6), whether noise is taken out (`clean`), whether a quiet voice is raised (`level`), how long it stays open after the voice (`hold`, in ms: 100 to 1500 in steps of 50, default 300) |
 | `sounds.json`, `sounds/` | one's own sounds of the soundboard |
 | `avatar` | one's picture, as it is sent to servers |
@@ -296,7 +297,10 @@ replaces the sound card; `SCHATTER_GATE=off` sends the microphone as it is
 captured (always, not cleaned: a steady tone is no voice, and the gate would
 send none of it, so `e2e.sh` and `interop.sh` set this), `always` sends it
 always and cleaned, `voice` only while a voice is heard; this changes the run,
-not what is kept. `--trace` prints one line per event.
+not what is kept. `SCHATTER_RETRY_SCALE=<0.001 to 1>` cuts the waits between
+the tries at a server that is not there to that part of what they are (the
+tries and their number, eight, stay), so that giving up is seen in seconds.
+`--trace` prints one line per event.
 
 `cargo test --release -p schatter-gate -- --nocapture` prints what the gate
 lets through of speech and of each noise, against a gate that goes by

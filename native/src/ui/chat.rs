@@ -520,6 +520,7 @@ impl Client {
             return;
         }
         self.inbox.channel_read(&key, &channel);
+        let store = self.store.clone();
         let Some(s) = self.server_mut(&key) else {
             return;
         };
@@ -548,6 +549,12 @@ impl Client {
         {
             d.read_seq = Some(newest);
             send = true;
+        }
+        // A server that keeps no position of its own: kept here, or every
+        // channel would be unread after each start (`readmarks.rs`).
+        if send && !has_read {
+            let marks = crate::readmarks::positions(&state.channels);
+            let _ = store.save_read_marks(&state.server.id, &marks);
         }
         if send && has_read && !newer_missing {
             self.send(Cmd::Request {

@@ -16,15 +16,19 @@ mod cases;
 mod changelog;
 mod desktop;
 mod effects;
+mod fault;
 mod fetch;
 mod icon;
 mod inbox;
 mod leveldb;
 mod migrate;
+mod names;
 mod net;
 mod offer;
 mod play;
 mod rate;
+mod readmarks;
+mod retry;
 #[cfg(target_os = "linux")]
 mod share_sound;
 #[cfg(windows)]
@@ -170,13 +174,16 @@ fn main() {
     } else {
         migrate::first_start(&store)
     };
-    let prepared = store
-        .identity(args.name.as_deref().unwrap_or(""))
-        .map(|identity| (Arc::new(store), identity, moved));
-    let (store, identity, moved) = match prepared {
-        Ok(prepared) => prepared,
+    let (store, identity, moved) = match store.identity(args.name.as_deref().unwrap_or("")) {
+        Ok(identity) => (Arc::new(store), identity, moved),
         Err(why) => {
+            // An identity file that cannot be read is left as it is, and
+            // said so in a window: not by ending without one.
             eprintln!("{why}");
+            if args.trace {
+                println!("TRACE fault {why}");
+            }
+            fault::show(why, &store.prefs().language);
             std::process::exit(1);
         }
     };

@@ -428,6 +428,32 @@ const MAX_FILE: u64 = 256 * 1024;
 /// Largest `server.json` read to mend it: one written before names were
 /// cut can be larger than [`MAX_FILE`], and the keys in it are kept.
 const MAX_MEND: u64 = 32 * 1024 * 1024;
+/// `read.json`: servers without a read position of their own, and the
+/// channels of each (a server has no more than [`MAX_READ_CHANNELS`]).
+const MAX_READ_FILE: u64 = 4 * 1024 * 1024;
+const MAX_READ_SERVERS: usize = 64;
+const MAX_READ_CHANNELS: usize = 2048;
+
+/// A server's key as the file holds it: 64 hex digits.
+fn safe_server_id(id: &str) -> bool {
+    id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Takes no more than `max` entries of a map, the first by key.
+trait TruncateTo {
+    fn truncate_to(&mut self, max: usize);
+}
+
+impl<V> TruncateTo for BTreeMap<String, V> {
+    fn truncate_to(&mut self, max: usize) {
+        if self.len() > max
+            && let Some(at) = self.keys().nth(max).cloned()
+        {
+            self.split_off(&at);
+        }
+    }
+}
+
 /// A server's name as it is kept: as much as the window shows.
 pub const MAX_SAVED_NAME: usize = 64;
 /// An address or a key longer than this is none of ours.
@@ -756,6 +782,86 @@ impl Store {
         write(&self.dir.join("inbox.json"), text)
     }
 
+    /// How far each channel of a server was read, for servers that keep no
+    /// such position themselves (no `read` feature): the web client keeps
+    /// the same in the browser's storage (`schatter.read.{id}`). By the
+    /// server's key, not its address. Empty where nothing is kept or the
+    /// file cannot be read.
+    pub fn read_marks(&self, server_id: &str) -> BTreeMap<String, i64> {
+        let _held = self.lock_servers();
+        self.all_read_marks().remove(server_id).unwrap_or_default()
+    }
+
+    /// Keeps how far the channels of a server were read: the channels
+    /// there are now, as many as a server may have, and the servers last
+    /// kept.
+    pub fn save_read_marks(
+        &self,
+        server_id: &str,
+        marks: &BTreeMap<String, i64>,
+    ) -> Result<(), String> {
+        if !safe_server_id(server_id) {
+            return Ok(());
+        }
+        let _held = self.lock_servers();
+        let mut all = self.all_read_marks();
+        all.insert(
+            server_id.to_owned(),
+            marks
+                .iter()
+                .take(MAX_READ_CHANNELS)
+                .map(|(k, v)| (k.clone(), *v))
+                .collect(),
+        );
+        while all.len() > MAX_READ_SERVERS {
+            // The one that is first by key: none is kept longest, and
+            // nothing depends on which goes.
+            let Some(first) = all.keys().find(|k| *k != server_id).cloned() else {
+                break;
+            };
+            all.remove(&first);
+        }
+        self.write_read_marks(&all)
+    }
+
+    /// A server was taken out of the list: what was kept of it goes.
+    pub fn forget_read_marks(&self, server_id: &str) -> Result<(), String> {
+        let _held = self.lock_servers();
+        let mut all = self.all_read_marks();
+        if all.remove(server_id).is_none() {
+            return Ok(());
+        }
+        self.write_read_marks(&all)
+    }
+
+    fn all_read_marks(&self) -> BTreeMap<String, BTreeMap<String, i64>> {
+        read_up_to(&self.dir.join("read.json"), MAX_READ_FILE)
+            .ok()
+            .flatten()
+            .and_then(|data| serde_json::from_slice(&data).ok())
+            .map(|mut all: BTreeMap<String, BTreeMap<String, i64>>| {
+                all.retain(|id, _| safe_server_id(id));
+                all.truncate_to(MAX_READ_SERVERS);
+                for marks in all.values_mut() {
+                    marks.retain(|k, _| k.len() <= 128);
+                    marks.truncate_to(MAX_READ_CHANNELS);
+                }
+                all
+            })
+            .unwrap_or_default()
+    }
+
+    fn write_read_marks(
+        &self,
+        all: &BTreeMap<String, BTreeMap<String, i64>>,
+    ) -> Result<(), String> {
+        let text = serde_json::to_string(all).map_err(|e| e.to_string())?;
+        if text.len() as u64 > MAX_READ_FILE {
+            return Err("read.json: too large".into());
+        }
+        write(&self.dir.join("read.json"), &text)
+    }
+
     /// This person's own sounds, in the order they were added.
     pub fn own_sounds(&self) -> Vec<OwnSound> {
         let mut kept = self.own_sounds.lock().unwrap_or_else(|e| e.into_inner());
@@ -1052,6 +1158,53 @@ fn private(path: &Path, mode: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn how_far_a_server_was_read_is_kept_by_its_key_and_bounded() {
+        let dir = scratch("read-marks");
+        let store = Store::at(&dir).unwrap();
+        let (a, b) = ("a".repeat(64), "b".repeat(64));
+        assert!(store.read_marks(&a).is_empty());
+        let marks = BTreeMap::from([("general".to_owned(), 12), ("lounge".to_owned(), 3)]);
+        store.save_read_marks(&a, &marks).unwrap();
+        store
+            .save_read_marks(&b, &BTreeMap::from([("x".to_owned(), 1)]))
+            .unwrap();
+        // Each server its own, and the same after a new start.
+        let store = Store::at(&dir).unwrap();
+        assert_eq!(store.read_marks(&a), marks);
+        assert_eq!(store.read_marks(&b).len(), 1);
+        // A server is forgotten alone.
+        store.forget_read_marks(&a).unwrap();
+        assert!(store.read_marks(&a).is_empty());
+        assert_eq!(store.read_marks(&b).len(), 1);
+        // What is no server's key is not kept.
+        store
+            .save_read_marks("../../x", &BTreeMap::from([("c".to_owned(), 1)]))
+            .unwrap();
+        assert!(store.read_marks("../../x").is_empty());
+        // As many channels as there can be, and no more.
+        let many: BTreeMap<String, i64> = (0..MAX_READ_CHANNELS + 500)
+            .map(|n| (format!("c{n:05}"), n as i64))
+            .collect();
+        store.save_read_marks(&a, &many).unwrap();
+        assert_eq!(store.read_marks(&a).len(), MAX_READ_CHANNELS);
+        // Servers kept: the file never grows without end.
+        for n in 0..MAX_READ_SERVERS + 10 {
+            let id = format!("{n:064x}");
+            store
+                .save_read_marks(&id, &BTreeMap::from([("c".to_owned(), 1)]))
+                .unwrap();
+        }
+        let all = store.all_read_marks();
+        assert!(all.len() <= MAX_READ_SERVERS);
+        // A file that is not what it should be is no marks, and no panic.
+        for bad in ["", "[]", "{\"a\":1}", "\u{0}\u{0}", "{\"k\":{\"c\":\"x\"}}"] {
+            std::fs::write(dir.join("read.json"), bad).unwrap();
+            assert!(store.read_marks(&a).is_empty(), "{bad}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[cfg(target_os = "linux")]
     #[test]

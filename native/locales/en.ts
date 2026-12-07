@@ -58,4 +58,7 @@ export default {
     'What the desktop app keeps could not be read ({why}). To be the same person here, export your identity there (Settings → Profile → Export to a file) and import it here (Settings → Profile → Import from a file).',
   'native.moved.sounds': 'Your own sounds of the soundboard stay in the desktop app: add them here again.',
   'native.updated': 'Schatter is now version {version}.',
+  'native.fault.identity.title': 'Your identity could not be read',
+  'native.fault.identity.body':
+    'Schatter could not read the file that holds your identity, and has left it as it is: a new identity made over it would be another person. Repair the file or move it away, then start Schatter again. {why}',
 };

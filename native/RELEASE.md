@@ -1,5 +1,46 @@
 # Not released yet
 
+- **Connecting is the web client's.** A server that cannot be reached is
+  tried again after 1, 2, 4 … 30 seconds (a quarter more or less, the web
+  client's numbers), the state says "attempt n of 8" with a "Try now",
+  and after the eighth it is given up on, as the web client does: it says
+  so and offers "Try again". Someone who was kicked or banned is not
+  connected again by itself, and the state says why in the server's own
+  words. "Remove from list" is on every state but the online one. An
+  invite the server did not take is called invalid. What goes wrong when
+  connecting (the server's proof, its version, the address, the login)
+  uses the web client's words in the person's language. While a server is
+  not there the middle shows why, not its last channel, as on the web
+  (the chat comes back with the connection).
+- **A notice is seen wherever there is one**, also with no channel open
+  (before: only under a channel). "Voice unavailable" and why, or why a
+  call ended (a refused join, a moderator, the channel gone, a server
+  that was given up on: "Voice ended: … is no longer connected"), stay in
+  the sidebar until put away with Dismiss, instead of a notice that was
+  gone after six seconds.
+- **A server without `read`** keeps where each channel was read here
+  (`read.json`, by the server's key; as the web client keeps it in the
+  browser), so that its channels are not all unread after each start; one
+  with `read` is told where reading starts for a channel it has no
+  position for. A server taken off the list takes its marks with it.
+- **Names are checked before they are sent**, with the web client's
+  rule and words (`core.name.*`) and the server's limits (a person's,
+  a channel's, the server's own, `server_name` is read from `ready` now),
+  not a fixed 32 and 48: one's own at first and later, a channel's, a
+  server's, a group's. A name that would be refused is said under the
+  field and not sent.
+- **An identity file that cannot be read** shows a window that says so
+  (and leaves the file as it is) instead of ending without one.
+- Tried by unit tests (the schedule, the states, kicks, ban, the giving
+  up and the call that goes with it, the words of each failure, invites,
+  the marks, the names) and by steps in `tests/e2e.rs` against a real
+  server (kicked in a call; a server that is not there, with the waits cut
+  by `SCHATTER_RETRY_SCALE`; invites; an unreadable identity). The window's
+  buttons ("Try now", "Remove from list", Dismiss) were not pressed by a
+  test. Differs still: the web client tries the servers it gave up on
+  again when the browser says it is back online; this program has no such
+  word from the system and waits for "Try again".
+
 - **Moving from the desktop app.** The first start takes over what the
   desktop app left on this machine: the identity, the servers with their
   keys, the settings that mean the same here, and one's picture, read

@@ -153,10 +153,11 @@ fn settings(s: &mut Client) -> Option<&mut SettingsDialog> {
 
 impl Client {
     fn rename(&mut self, name: String, _tx: &mut Tx) {
-        let name = name.trim().to_owned();
-        if name.is_empty() {
+        // A name a server would refuse is said by the dialog, and not sent.
+        let limit = self.own_name_limit();
+        let Some(name) = crate::names::sendable(&name, limit) else {
             return;
-        }
+        };
         self.my_name = name.clone();
         self.send(Cmd::SetName(name));
         self.say_notice(t("common.done"));
@@ -371,7 +372,12 @@ impl Client {
         let copy = id.clone();
         // Save is offered once the name differs from the one in use.
         let typed = d.name.text.trim();
-        let changed = !typed.is_empty() && typed != self.my_name;
+        let problem = if typed.is_empty() {
+            None
+        } else {
+            crate::names::error(typed, self.own_name_limit())
+        };
+        let changed = !typed.is_empty() && typed != self.my_name && problem.is_none();
         let name = cut(&self.my_name, 32);
         let picture = self.active.as_ref().and_then(|key| self.face(key, &id));
         let has_picture = picture.is_some();
@@ -388,7 +394,7 @@ impl Client {
                 .on_edit(|this: &mut Client| this.edit(|this| settings(this).map(|d| &mut d.name)))
                 .on_input_change(|this: &mut Client, _tx| {
                     if let Some(d) = settings(this) {
-                        parts::cap(&mut d.name, 32);
+                        parts::cap(&mut d.name, crate::names::HARD);
                     }
                 })
                 .on_submit(rename),
@@ -439,6 +445,7 @@ impl Client {
             .child(
                 section()
                     .child(name_row)
+                    .children(problem.map(|p| parts::error_text(p, th).key("set-name-error")))
                     .child(face)
                     .child(parts::hint(t("settings.picture.hint"), th)),
             )

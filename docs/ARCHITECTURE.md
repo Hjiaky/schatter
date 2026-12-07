@@ -1210,6 +1210,15 @@ versions the server does not (`native/README.md`). It runs on Linux
   read when the program is built (`build.rs`). Only what the web client
   has no words for is in `native/locales`. The same server state gives the
   same screen.
+- **Connecting is the web client's** (`net.rs`, `retry.rs`): a server that
+  cannot be reached is tried after 1, 2, 4 … 30 seconds and given up on
+  after eight tries in a row, on the same timer as every connection and no
+  thread of its own; one that kicked or banned someone is not tried again
+  by itself. What a failure says to the person is the web client's words
+  for it. Where reading stopped, for a server without `read`, is kept in
+  `read.json` (at most 64 servers of 2048 channels each, 4 MB). Names are
+  checked before they are sent by the web client's rule and the server's
+  limits (`names.rs`).
 - **Three themes of its own**, Glass, Clear glass and Liquid metal, which
   set what surfaces are made of as well as their colours
   (`ui/material.rs`), and still no size or place. Glass is Rune's own
