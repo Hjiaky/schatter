@@ -75,6 +75,12 @@ pub fn choose(there: Vec<Target>, key: &str) -> Result<Target, String> {
         .ok_or_else(|| "what was chosen to share is not there".into())
 }
 
+/// Whether a window is read alone, so that what lies over it is not
+/// shared: never on X11, where it is read from the screen where it stands.
+pub fn window_alone() -> bool {
+    false
+}
+
 fn look() -> Result<Vec<Target>, String> {
     // Under Wayland the desktop asks: X11 sees only what runs on XWayland.
     if crate::wayland::is_wayland() {
@@ -138,8 +144,10 @@ fn look() -> Result<Vec<Target>, String> {
 
 /// The whole X11 screen (root window of the default screen of `$DISPLAY`).
 ///
-/// Each grab is a plain `GetImage` request: the server sends the pixels over
-/// its socket. (MIT-SHM, which would save that copy, is not used.) The screen
+/// Each grab is read from memory shared with the server (MIT-SHM), where
+/// the server offers that and is on this machine; else it is a plain
+/// `GetImage` request, and the server sends the pixels over its socket,
+/// which takes a tenth of a second for a screen of 3840×2160. The screen
 /// has to have the usual layout: a TrueColor visual of depth 24 or 32 with 32
 /// bits per pixel stored as B G R X.
 pub struct Capturer {
@@ -151,6 +159,17 @@ pub struct Capturer {
     region: (i16, i16, u16, u16),
     target: Target,
     pointer: bool,
+    /// Memory shared with the server, for a region of one size; `Err` once
+    /// it was tried and is not to be had (said once, then the socket).
+    shared: Option<Result<Shared, ()>>,
+}
+
+/// A piece of memory the X server writes the screen into.
+struct Shared {
+    seg: x11rb::protocol::shm::Seg,
+    map: memmap2::MmapMut,
+    /// The region it is large enough for.
+    size: (u16, u16),
 }
 
 impl Capturer {
@@ -214,6 +233,7 @@ impl Capturer {
             region: (0, 0, width as u16, height as u16),
             target: Target::Screen,
             pointer: false,
+            shared: None,
         };
         capturer.measure()?;
         Ok(capturer)
@@ -357,34 +377,113 @@ impl Capturer {
         }
     }
 
+    /// Memory shared with the server for the region as it is now: what
+    /// there is, if it fits; else asked for anew. `None` where the server
+    /// has none to share (another machine's display, no MIT-SHM 1.2).
+    fn shared(&mut self) -> Option<&Shared> {
+        use x11rb::protocol::shm;
+        let size = (self.region.2, self.region.3);
+        match &self.shared {
+            Some(Err(())) => return None,
+            Some(Ok(shared)) if shared.size == size => {}
+            _ => {
+                if let Some(Ok(old)) = self.shared.take() {
+                    let _ = shm::detach(&self.connection, old.seg);
+                }
+                let made = (|| {
+                    let bytes = u32::from(size.0) * u32::from(size.1) * 4;
+                    let seg = self.connection.generate_id().ok()?;
+                    let reply = shm::create_segment(&self.connection, seg, bytes, false)
+                        .ok()?
+                        .reply()
+                        .ok()?;
+                    let file = std::fs::File::from(reply.shm_fd);
+                    // No larger than was asked for, whatever the file says.
+                    if file.metadata().ok()?.len() < u64::from(bytes) {
+                        return None;
+                    }
+                    // SAFETY: the mapping is of a file the X server made for
+                    // this and shares with nobody else; it is read as plain
+                    // bytes, of which any value is a valid one. The server
+                    // is the person's own display server, trusted like the
+                    // machine: one that cut the file short under the
+                    // mapping could end this program, as it can already by
+                    // other means.
+                    let map = unsafe {
+                        memmap2::MmapOptions::new()
+                            .len(bytes as usize)
+                            .map_mut(&file)
+                    }
+                    .ok()?;
+                    Some(Shared { seg, map, size })
+                })();
+                if made.is_none() {
+                    log::info!("the X server shares no memory: the screen is read over its socket");
+                }
+                self.shared = Some(made.ok_or(()));
+            }
+        }
+        match &self.shared {
+            Some(Ok(shared)) => Some(shared),
+            _ => None,
+        }
+    }
+
     /// The screen now. Alpha is forced to 255.
     pub fn grab(&mut self) -> Result<Picture, String> {
         self.measure()?;
-        let image = self
-            .connection
-            .get_image(
-                ImageFormat::Z_PIXMAP,
-                self.root,
-                self.region.0,
-                self.region.1,
-                self.region.2,
-                self.region.3,
+        let (x, y, w, h) = self.region;
+        let (root, len) = (self.root, self.width as usize * self.height as usize * 4);
+        let mut bgra = Vec::new();
+        if let Some(seg) = self.shared().map(|s| s.seg) {
+            let read = x11rb::protocol::shm::get_image(
+                &self.connection,
+                root,
+                x,
+                y,
+                w,
+                h,
                 !0,
+                ImageFormat::Z_PIXMAP.into(),
+                seg,
+                0,
             )
-            .map_err(|e| format!("lost the X display: {e}"))?
-            .reply()
-            .map_err(|e| format!("cannot read the screen: {e}"))?;
-        let mut bgra = image.data;
-        if bgra.len() != self.width as usize * self.height as usize * 4 {
-            return Err(format!(
-                "the X server sent {} bytes for a screen of {}x{}",
-                bgra.len(),
-                self.width,
-                self.height
-            ));
+            .ok()
+            .and_then(|c| c.reply().ok());
+            match (read, &self.shared) {
+                (Some(reply), Some(Ok(shared))) if reply.size as usize == len => {
+                    bgra.extend_from_slice(&shared.map[..len]);
+                    for pixel in bgra.as_chunks_mut::<4>().0 {
+                        pixel[3] = 255;
+                    }
+                }
+                _ => {
+                    // It was there and does not answer as it should: the
+                    // socket from here on.
+                    log::info!("the X server's shared memory failed: the socket from here on");
+                    self.shared = Some(Err(()));
+                }
+            }
         }
-        for pixel in bgra.as_chunks_mut::<4>().0 {
-            pixel[3] = 255;
+        if bgra.is_empty() {
+            bgra = self
+                .connection
+                .get_image(ImageFormat::Z_PIXMAP, root, x, y, w, h, !0)
+                .map_err(|e| format!("lost the X display: {e}"))?
+                .reply()
+                .map_err(|e| format!("cannot read the screen: {e}"))?
+                .data;
+            if bgra.len() != len {
+                return Err(format!(
+                    "the X server sent {} bytes for a screen of {}x{}",
+                    bgra.len(),
+                    self.width,
+                    self.height
+                ));
+            }
+            for pixel in bgra.as_chunks_mut::<4>().0 {
+                pixel[3] = 255;
+            }
         }
         if self.pointer {
             self.draw_pointer(&mut bgra);

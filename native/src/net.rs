@@ -24,10 +24,10 @@
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use schatter_audio::{Backend, Devices, Mixer, Status, VoiceEncoder};
+use schatter_audio::{Backend, Devices, Mixer, Status, Told, VoiceEncoder};
 use schatter_core::ephemeral::{self, Broken, Incoming, Piece};
 use schatter_core::voice::{Call, Source, TrackId, TrackKind, VideoCodec, VoiceEvent};
 use schatter_core::wire::{Action, Frame, Limits, Ready, Request};
@@ -37,9 +37,10 @@ use schatter_game::{GameHandle, Inlet, Link, Setup};
 use schatter_gate::{Gate, Settings};
 use schatter_video::capture::Capturer;
 use schatter_video::{Decoder, Encoder};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 use crate::fetch::{self, Fetcher, MetaFile, Progress, Upload, Wanted};
+use crate::rate::{Plan, Rate, Steer};
 use crate::stage::Stage;
 use crate::store::{MAX_LIST, Saved, Store};
 
@@ -160,7 +161,7 @@ pub enum Cmd {
         held: bool,
     },
     Share(bool),
-    /// How a share is made, from the next one on.
+    /// How the screen is shared: a share that runs follows.
     ShareOptions(ShareOptions),
     Watch {
         user: String,
@@ -335,6 +336,9 @@ pub struct ShareOptions {
     pub motion: bool,
     /// The screen's sound too.
     pub sound: bool,
+    /// The programs whose sound that is, by name (Linux); `None` for
+    /// every program.
+    pub programs: Option<Vec<String>>,
 }
 
 impl Default for ShareOptions {
@@ -347,6 +351,7 @@ impl Default for ShareOptions {
             mbit: 0,
             motion: false,
             sound: false,
+            programs: None,
         }
     }
 }
@@ -410,6 +415,75 @@ pub struct VoiceStatus {
     /// Why the microphone or the speakers are not there, if they are not.
     pub no_input: Option<String>,
     pub no_output: Option<String>,
+}
+
+/// What a share sends right now, as it was counted here: the web
+/// client's `ShareStats`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ShareStats {
+    pub width: u32,
+    pub height: u32,
+    /// Pictures sent in the last second.
+    pub fps: u32,
+    pub mbit: f32,
+    /// What keeps it below what was asked for, if anything does.
+    pub limit: Option<ShareLimit>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShareLimit {
+    /// Capturing and encoding take longer than a picture's time.
+    Processor,
+    /// The connection does not carry more.
+    Connection,
+}
+
+/// One second of a share's thread.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Sent {
+    width: u32,
+    height: u32,
+    /// Pictures handed on, and their bytes.
+    pictures: u32,
+    bytes: u64,
+    /// Pictures the encoder left out to hold its bit rate.
+    skipped: u32,
+    /// Time spent looking at the screen, making it the size and colours
+    /// sent, and encoding, in microseconds.
+    grab_us: u64,
+    fit_us: u64,
+    encode_us: u64,
+    /// Pictures a second it was to send.
+    fps: u32,
+}
+
+impl Sent {
+    /// What the window is told of it. `asked`: pictures a second the
+    /// settings say; `short`: whether the connection holds the share
+    /// below its ceiling.
+    fn stats(&self, asked: u32, plan: Plan, short: bool) -> ShareStats {
+        // The processor is the limit when the work on one picture takes
+        // nearly the time there is for one, and fewer came of it than
+        // were to.
+        let looked = u64::from(self.pictures + self.skipped).max(1);
+        let each = (self.grab_us + self.fit_us + self.encode_us) / looked;
+        let slow = each.saturating_mul(u64::from(self.fps)) > 900_000
+            && (self.pictures + self.skipped) * 10 < self.fps * 9;
+        let limit = if slow {
+            Some(ShareLimit::Processor)
+        } else if short || plan.held || plan.fps < asked {
+            Some(ShareLimit::Connection)
+        } else {
+            None
+        };
+        ShareStats {
+            width: self.width,
+            height: self.height,
+            fps: self.pictures,
+            mbit: self.bytes as f32 * 8.0 / 1e6,
+            limit,
+        }
+    }
 }
 
 /// A game at a table, as the window gets it.
@@ -480,6 +554,9 @@ pub enum Update {
         frame: Box<Frame>,
     },
     Voice(VoiceStatus),
+    /// What the share sends, once a second while there is one; `None`
+    /// when it ended.
+    Share(Option<ShareStats>),
     /// How loud each voice is right now (user, 0..1).
     Levels(Vec<(String, f32)>),
     /// Whether the screen of `user` that is watched comes with sound.
@@ -578,7 +655,7 @@ const SHARE_FPS: u32 = 10;
 /// Video tracks decoded at once: as many shares as can be watched
 /// (`ui::MAX_WATCHED`), and a server that sends more gets no more threads
 /// for them.
-const MAX_DECODERS: usize = 4;
+const MAX_DECODERS: usize = 6;
 /// Updates the window has not taken yet.
 const UPDATES: usize = 1024;
 /// Updates of this side's own kept while the window takes nothing: the
@@ -605,6 +682,9 @@ const DOWNLOADS_QUEUED: usize = 16;
 /// Sends to one server waiting for room in its queue, at most: past that
 /// it reads nothing, and what is sent to it fails at once.
 const OUTBOX: usize = 64;
+/// How long the leaving of a call is waited for when the window is gone:
+/// it takes at most twice the core's 3 s.
+const LAST_SENDS: Duration = Duration::from_secs(6);
 /// How long a connection has to have lasted for the wait before the next
 /// try to start again from a second.
 const STAYED_UP: Duration = Duration::from_secs(30);
@@ -681,6 +761,10 @@ struct Conn {
     up_at: Option<tokio::time::Instant>,
     /// Sends to this server under way on tasks of their own.
     outbox: Arc<std::sync::atomic::AtomicUsize>,
+    /// Ends when the last of them has ended: the next one waits for it.
+    last_sent: std::cell::Cell<Option<oneshot::Receiver<()>>>,
+    /// Whether a join of a call on this server is under way.
+    joining: bool,
     file_key: String,
     limits: Limits,
     /// Whether this server lists a feature (from `ready`).
@@ -704,6 +788,8 @@ impl Conn {
             retry_wait: Duration::from_secs(1),
             up_at: None,
             outbox: Default::default(),
+            last_sent: Default::default(),
+            joining: false,
             file_key: String::new(),
             limits: Limits::default(),
             features: Vec::new(),
@@ -715,6 +801,9 @@ impl Conn {
         self.generation += 1;
         self.handle = None;
         self.connecting = false;
+        // What is still on its way went to the connection that ends: the
+        // next one's sends do not wait for it.
+        self.last_sent.take();
         if let Some(reader) = self.reader.take() {
             reader.abort();
         }
@@ -730,6 +819,9 @@ impl Drop for Conn {
         self.close();
     }
 }
+
+/// A call as its join ended: the server, its connection, the channel.
+type Joined = (Key, u64, String, Result<Call, Error>);
 
 /// What the tasks of the connections say, with the server and connection
 /// they speak for. Nearly every one is a frame, taken out at once: a box
@@ -756,10 +848,79 @@ struct Track {
 struct Share {
     stop: Arc<AtomicBool>,
     keyframe: Arc<AtomicBool>,
+    /// What it sends of what the connection carries, and where its
+    /// thread reads that.
+    rate: Rate,
+    steer: Arc<Steer>,
+    /// The most its pictures may take, and how many a second were asked.
+    ceiling: u32,
+    fps: u32,
+    /// The widest and highest it sends, where its thread reads that.
+    size: Arc<AtomicU64>,
+    /// Set while no call takes its pictures: it looks at nothing then.
+    paused: Arc<AtomicBool>,
+    /// What it looks at, and how: what a share has to be made again for.
+    options: ShareOptions,
     /// The screen's sound, while it is shared with it.
     #[cfg(any(target_os = "linux", windows))]
     sound: Option<crate::share_sound::ShareSound>,
 }
+
+impl Share {
+    /// Whether it can go on as a share with `options`: the same thing
+    /// looked at, the same pointer and sound. The rest it is told, also
+    /// which programs' sound it is.
+    fn fits(&self, options: &ShareOptions) -> bool {
+        (
+            &self.options.target,
+            self.options.pointer,
+            self.options.sound,
+        ) == (&options.target, options.pointer, options.sound)
+    }
+
+    /// Goes on with `options`, from a whole picture.
+    fn tune(&mut self, options: &ShareOptions, rate: Rate, ceiling: u32) {
+        self.rate = rate;
+        self.ceiling = ceiling;
+        self.fps = options.fps.clamp(1, 60);
+        self.size.store(pack_size(options.max), Ordering::Relaxed);
+        self.steer.set(self.rate.tick(Instant::now()));
+        self.hear(options);
+        self.options = options.clone();
+    }
+
+    /// Takes which programs are heard in it: its links follow, the share
+    /// and its slots stay as they are.
+    fn hear(&mut self, options: &ShareOptions) {
+        self.options.programs = options.programs.clone();
+        #[cfg(target_os = "linux")]
+        if let Some(sound) = &self.sound {
+            sound.hear(options.programs.clone());
+        }
+    }
+
+    /// Whether `options` ask anything else of it than other programs to
+    /// be heard.
+    fn only_hears_otherwise(&self, options: &ShareOptions) -> bool {
+        self.options.programs != options.programs
+            && ShareOptions {
+                programs: options.programs.clone(),
+                ..self.options.clone()
+            } == *options
+    }
+}
+
+fn pack_size((w, h): (u32, u32)) -> u64 {
+    u64::from(w) << 32 | u64::from(h)
+}
+
+fn unpack_size(size: u64) -> (u32, u32) {
+    ((size >> 32) as u32, size as u32)
+}
+
+/// How long a share whose call broke waits for the next call before it
+/// lets go of the screen.
+const PARK_FOR: Duration = Duration::from_secs(45);
 
 impl Drop for Share {
     fn drop(&mut self) {
@@ -775,6 +936,8 @@ struct InCall {
     connected_at: Option<Instant>,
     tracks: HashMap<TrackId, Track>,
     share: Option<Share>,
+    /// What the way to the server was last thought to carry.
+    estimate: Option<u64>,
     /// The sound card, held only while in a call: no microphone is open
     /// when nobody could hear it. (`None` only while it is being closed.)
     devices: Option<Devices>,
@@ -795,12 +958,16 @@ enum Side {
     ShareFailed(Arc<AtomicBool>, String),
     /// A picture of this track did not decode.
     NeedKeyframe(TrackId),
+    /// What the share's thread did in the second that just ended.
+    ShareSent(Sent),
     /// An upload is ready to be begun: its file read and hashed.
     Prepared(u64, Box<Result<fetch::Prepared, String>>),
     /// Uploading one part (thumbnail or file) ended.
     PartDone(u64, Result<(), String>),
     /// A sound of the soundboard, decoded (or not), and how loud to play it.
     Sound(String, Result<Arc<Vec<f32>>, String>, f32),
+    /// One of our ephemeral messages could not be sent, and why.
+    EphFailed(Key, String, String),
 }
 
 /// An upload, from the file chosen to its place in a message.
@@ -846,6 +1013,10 @@ struct Worker {
     conns: BTreeMap<Key, Conn>,
     net_tx: mpsc::Sender<(Key, u64, Net)>,
     net_rx: mpsc::Receiver<(Key, u64, Net)>,
+    /// Calls joined on tasks of their own (see `join`), with the server,
+    /// its connection and the channel they are in.
+    joined_tx: mpsc::Sender<Joined>,
+    joined_rx: mpsc::Receiver<Joined>,
     call: Option<InCall>,
     /// The voice channel to be in, across reconnects.
     want_voice: Option<(Key, String)>,
@@ -860,6 +1031,10 @@ struct Worker {
     /// When to join voice again after it broke, and how often that was
     /// tried in a row.
     rejoin_at: Option<tokio::time::Instant>,
+    /// A share whose call ended while it was still wanted, kept for the
+    /// call that follows, and until when: a call made again goes on with
+    /// what was shared, and under Wayland nobody is asked a second time.
+    parked: Option<(Share, tokio::time::Instant)>,
     voice_tries: u32,
     unread: u32,
     mixer: Mixer,
@@ -974,6 +1149,9 @@ impl Worker {
         let (side_tx, side_rx) = mpsc::channel(16);
         let (sealed_tx, sealed_rx) = mpsc::channel(SEALED);
         let (net_tx, net_rx) = mpsc::channel(64);
+        // A join is under way on a server at most once at a time, and
+        // servers are at most `MAX_LIST`.
+        let (joined_tx, joined_rx) = mpsc::channel(MAX_LIST);
         let (picture_tx, picture_rx) = mpsc::unbounded_channel();
         let avatar = store.avatar().map(|data| base64(&data));
         let prefs = store.prefs();
@@ -988,6 +1166,8 @@ impl Worker {
             conns: BTreeMap::new(),
             net_tx,
             net_rx,
+            joined_tx,
+            joined_rx,
             call: None,
             want_voice: None,
             muted: false,
@@ -997,6 +1177,7 @@ impl Worker {
             want_share: false,
             share_stopping: false,
             rejoin_at: None,
+            parked: None,
             voice_tries: 0,
             unread: 0,
             mixer: Mixer::new(),
@@ -1104,8 +1285,12 @@ impl Worker {
 
     /// Sends to one server on a task of its own: a server that stops
     /// reading fills its own queue and holds up what goes to it, never
-    /// this thread, every other server and the call with it. `false`
-    /// (nothing sent): not connected, or [`OUTBOX`] sends wait for it.
+    /// this thread, every other server and the call with it. They go in
+    /// the order they were made: each waits for the one before it to end,
+    /// so that what takes a while (leaving a call) still comes before what
+    /// is asked next, as it did when this thread waited for it. `false`
+    /// (nothing sent, `send` dropped): not connected, or [`OUTBOX`] sends
+    /// wait for it.
     fn send_to<F, Fut>(&self, server: &str, send: F) -> bool
     where
         F: FnOnce(Handle) -> Fut,
@@ -1126,10 +1311,17 @@ impl Worker {
         {
             return false;
         }
+        let (done, next) = oneshot::channel::<()>();
+        let before = conn.last_sent.replace(Some(next));
         let sending = send(handle);
         tokio::spawn(async move {
+            // Ended, or gone with its task: either way it is this one's turn.
+            if let Some(before) = before {
+                let _ = before.await;
+            }
             sending.await;
             outbox.fetch_sub(1, Ordering::SeqCst);
+            drop(done);
         });
         true
     }
@@ -1159,6 +1351,7 @@ impl Worker {
                 Some((server, generation, net)) = self.net_rx.recv() => {
                     self.net(server, generation, net).await;
                 }
+                Some(joined) = self.joined_rx.recv() => self.joined(joined).await,
                 event = next_voice(&mut self.call) => self.voice_event(event).await,
                 Some(side) = self.side_rx.recv() => self.side(side).await,
                 Some((table, sealed)) = self.sealed_rx.recv() => self.sealed(table, sealed).await,
@@ -1177,18 +1370,38 @@ impl Worker {
                         self.connect(&server);
                     }
                 }
+                _ = until(self.parked.as_ref().map(|p| p.1)) => {
+                    self.parked = None;
+                    self.trace(|| "share let go".into());
+                }
                 _ = until(self.rejoin_at) => {
                     self.rejoin_at = None;
                     self.join().await;
                 }
-                _ = levels.tick() => self.levels(),
+                _ = levels.tick() => {
+                    self.levels();
+                    self.tend();
+                }
                 _ = tick.tick() => {
                     self.uploads_due();
                     self.playback_due();
                 }
             }
         }
+        let left = self.call.as_ref().map(|c| c.server.clone());
         self.end_call().await;
+        // The leaving of the call, on its way to the server with whatever
+        // went there before it, would end with this thread: it has a few
+        // seconds.
+        let deadline = Instant::now() + LAST_SENDS;
+        while Instant::now() < deadline
+            && left
+                .as_ref()
+                .and_then(|server| self.conns.get(server))
+                .is_some_and(|c| c.outbox.load(Ordering::SeqCst) > 0)
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 
     /// Puts a server into the rail of this run and connects to it.
@@ -1481,9 +1694,16 @@ impl Worker {
                     // A join the server refuses is said like this, not
                     // with `voice_closed`: nothing is coming, and asking
                     // again would be refused again.
+                    // (It may come before the join's task has handed the
+                    // call over: then that call is left when it is.)
                     Frame::Error { reference, .. }
                         if reference.as_deref() == Some("voice_join")
-                            && self.call.as_ref().is_some_and(|c| c.server == server) =>
+                            && (self.call.as_ref().is_some_and(|c| c.server == server)
+                                || self.conns.get(&server).is_some_and(|c| c.joining)
+                                    && self
+                                        .want_voice
+                                        .as_ref()
+                                        .is_some_and(|(s, _)| *s == server)) =>
                     {
                         self.forget_voice();
                         self.end_call().await;
@@ -1872,28 +2092,42 @@ impl Worker {
             }
             Cmd::Share(on) => {
                 self.want_share = on;
+                if !on {
+                    self.parked = None;
+                }
                 // Before the call is up there is nothing to ask of it yet;
                 // it is asked when it is (see `Connected`).
                 if let Some(call) = &mut self.call
                     && call.connected
                 {
-                    let asked = if on {
-                        call.call.start_screen(self.share_options.sound).await
+                    let ask = if on {
+                        Request::ScreenStart {
+                            audio: self.share_options.sound,
+                        }
                     } else {
                         // Asked for here, so the end that follows is not
                         // the server's doing. (Share pressed again before
                         // it comes is still wanted after it.)
                         self.share_stopping = true;
                         call.share = None;
-                        call.call.stop_screen().await
+                        call.call.want_bitrate(0);
+                        Request::ScreenStop
                     };
-                    if asked.is_err() {
-                        self.tell(Update::Notice("The connection is gone.".into()));
+                    let server = call.server.clone();
+                    let updates = self.updates.clone();
+                    let gone = || Update::Notice("The connection is gone.".into());
+                    let asked = self.send_to(&server, |handle| async move {
+                        if handle.request(ask).await.is_err() {
+                            let _ = updates.send(gone()).await;
+                        }
+                    });
+                    if !asked {
+                        self.tell(gone());
                     }
                     self.voice_status();
                 }
             }
-            Cmd::ShareOptions(options) => self.share_options = options,
+            Cmd::ShareOptions(options) => self.share_with(options),
             Cmd::SetScreenVolume { user, volume } => {
                 let volume = if volume.is_finite() {
                     volume.clamp(0.0, 2.0)
@@ -1933,11 +2167,11 @@ impl Worker {
             }
             Cmd::Devices { input, output } => {
                 schatter_audio::choose(&input, &output);
-                // The call takes the new devices by being made again.
-                if self.call.is_some() {
-                    self.end_call().await;
-                    self.join().await;
-                }
+                // A call takes them in place and goes on: its sound card
+                // is opened again on the card's own thread, and nothing
+                // here waits for it.
+                self.trace(|| "devices chosen".into());
+                self.tend();
             }
             Cmd::Poke { server, to, text } => {
                 let updates = self.updates.clone();
@@ -1979,11 +2213,24 @@ impl Worker {
                     return;
                 };
                 self.leave_table().await;
-                let Some(handle) = self.handle(&server) else {
+                // What the core would refuse, refused here: past this, a
+                // join fails only with its connection, and the table with
+                // it (see `lost`).
+                if !schatter_proto::valid_id(&table) {
+                    self.tell(Update::Notice("Not joined: not a table".into()));
                     return;
-                };
-                if let Err(e) = handle.table_join(&table, &channel).await {
-                    self.tell(Update::Notice(format!("Not joined: {e}")));
+                }
+                let updates = self.updates.clone();
+                let (id, at) = (table.clone(), channel);
+                let sending = self.send_to(&server, |handle| async move {
+                    if let Err(e) = handle.table_join(&id, &at).await {
+                        let _ = updates
+                            .send(Update::Notice(format!("Not joined: {e}")))
+                            .await;
+                    }
+                });
+                if !sending {
+                    self.tell(Update::Notice("Not joined: not connected".into()));
                     return;
                 }
                 self.trace(|| format!("table join {table}"));
@@ -2031,7 +2278,15 @@ impl Worker {
             }
             Cmd::Watch { user, on } => {
                 if let Some(call) = &self.call {
-                    let _ = call.call.watch(&user, on).await;
+                    let watch = user.clone();
+                    self.send_to(&call.server, |handle| async move {
+                        let _ = handle
+                            .request(Request::ScreenWatch {
+                                user: watch,
+                                watch: on,
+                            })
+                            .await;
+                    });
                     if !on {
                         // Frames still on their way must not put the
                         // picture back.
@@ -2074,29 +2329,28 @@ impl Worker {
             return;
         };
         self.leave_table().await;
-        let Some(handle) = self.handle(&server) else {
-            return;
-        };
         let Some(id) = crate::play::new_table_id() else {
             self.tell(Update::Notice("This system has no random numbers.".into()));
             return;
         };
         let invitation = crate::play::Invitation::to(game, seats, &id, &channel);
         // Seated before the invitation goes out: the one who invites has
-        // the first seat.
-        let said = match handle.table_join(&id, &channel).await {
-            Ok(()) => handle
-                .say(
-                    &channel,
-                    &invitation.text(&self.identity.name),
-                    Some(&invitation.meta()),
-                )
-                .await
-                .map(|_| ()),
-            Err(e) => Err(e),
-        };
-        if let Err(e) = said {
-            self.tell(Update::Notice(format!("No game: {e}")));
+        // the first seat. Both on one task, in this order; past the id
+        // made here, they fail only with the connection, and the table
+        // with it (see `lost`).
+        let (text, meta) = (invitation.text(&self.identity.name), invitation.meta());
+        let (table, updates) = (id.clone(), self.updates.clone());
+        let sending = self.send_to(&server, |handle| async move {
+            let said = match handle.table_join(&table, &channel).await {
+                Ok(()) => handle.say(&channel, &text, Some(&meta)).await.map(|_| ()),
+                Err(e) => Err(e),
+            };
+            if let Err(e) = said {
+                let _ = updates.send(Update::Notice(format!("No game: {e}"))).await;
+            }
+        });
+        if !sending {
+            self.tell(Update::Notice("No game: not connected".into()));
             return;
         }
         self.trace(|| format!("table invite {id}"));
@@ -2111,10 +2365,11 @@ impl Worker {
     }
 
     async fn leave_table(&mut self) {
-        if let Some(table) = self.table.take()
-            && let Some(handle) = self.handle(&table.server)
-        {
-            let _ = handle.table_leave(&table.id).await;
+        if let Some(table) = self.table.take() {
+            let id = table.id.clone();
+            self.send_to(&table.server, |handle| async move {
+                let _ = handle.table_leave(&id).await;
+            });
             self.trace(|| format!("table left {}", table.id));
         }
     }
@@ -2187,10 +2442,19 @@ impl Worker {
         if at.id != table {
             return;
         }
-        if let Some(handle) = self.handle(&at.server)
-            && handle.table_send(&table, &sealed).await.is_err()
-        {
-            self.tell(Update::Notice("The connection is gone.".into()));
+        // In turn with the moves before it (see `send_to`). With as many
+        // sends waiting as there may be, the server reads nothing: the
+        // move is lost, as one is when the game's own queue is full (see
+        // `TableLink`), and the person is told.
+        let updates = self.updates.clone();
+        let gone = || Update::Notice("The connection is gone.".into());
+        let sending = self.send_to(&at.server, |handle| async move {
+            if handle.table_send(&table, &sealed).await.is_err() {
+                let _ = updates.send(gone()).await;
+            }
+        });
+        if !sending && self.handle(&at.server).is_some() {
+            self.tell(Update::Notice("The server is not taking anything.".into()));
         }
     }
 
@@ -2516,7 +2780,7 @@ impl Worker {
         picks: Vec<EphPick>,
         ttl: u32,
     ) -> Result<(), String> {
-        let (Some(handle), Some(conn)) = (self.handle(server), self.conns.get(server)) else {
+        let (Some(_), Some(conn)) = (self.handle(server), self.conns.get(server)) else {
             return Err("Not connected.".into());
         };
         let most = conn.limits.eph_files.min(ephemeral::MAX_BYTES);
@@ -2560,10 +2824,24 @@ impl Worker {
             });
             datas.push(data);
         }
-        handle
-            .ephemeral_as(id, channel, text, &files, ttl)
-            .await
-            .map_err(|e| e.to_string())?;
+        // On a task of its own (see `send_to`); its files are kept from
+        // now on, for the server cannot say it passed the message on
+        // before it has it. Should sending fail, they are let go of in
+        // `side`.
+        let side = self.side_tx.clone();
+        let (key, eph_id) = (server.clone(), id.to_owned());
+        let (channel, text) = (channel.to_owned(), text.to_owned());
+        let sending = self.send_to(server, |handle| async move {
+            if let Err(e) = handle
+                .ephemeral_as(&eph_id, &channel, &text, &files, ttl)
+                .await
+            {
+                let _ = side.send(Side::EphFailed(key, eph_id, e.to_string())).await;
+            }
+        });
+        if !sending {
+            return Err("The server is not taking anything.".into());
+        }
         if !datas.is_empty() {
             self.eph_out.insert(
                 (server.clone(), id.to_owned()),
@@ -2787,20 +3065,69 @@ impl Worker {
         };
         // A call takes the microphone from a test.
         self.end_test();
-        let Some(handle) = self.handle(&server) else {
+        let Some(conn) = self.conns.get(&server).filter(|c| c.handle.is_some()) else {
             // Not connected yet: joined when it is.
             self.voice_status();
             return;
         };
-        // Only what this client can show: the server tells whoever shares
-        // in another codec to send this one.
-        let joined = Call::join_with_video(&handle, &channel, &[VideoCodec::H264]).await;
+        // One join on a server at a time: what is wanted now is joined
+        // once the one under way is answered (see `joined`), after its
+        // call was left, if it is not the one wanted.
+        if conn.joining {
+            return;
+        }
+        // On a task of its own, in turn with what else goes to the server
+        // (see `send_to`): its call is handed back to `joined`.
+        let generation = conn.generation;
+        let (tx, key, at) = (self.joined_tx.clone(), server.clone(), channel.clone());
+        let sending = self.send_to(&server, |handle| async move {
+            // Only what this client can show: the server tells whoever
+            // shares in another codec to send this one.
+            let joined = Call::join_with_video(&handle, &at, &[VideoCodec::H264]).await;
+            let _ = tx.send((key, generation, at, joined)).await;
+        });
+        if sending {
+            if let Some(conn) = self.conns.get_mut(&server) {
+                conn.joining = true;
+            }
+        } else {
+            self.forget_voice();
+            self.tell(Update::Notice(
+                "Voice: the server is not taking anything.".into(),
+            ));
+        }
+        self.voice_status();
+    }
+
+    /// A join's task ended. Its call is taken if it is still the one
+    /// wanted, on the connection that is up, and no other was taken
+    /// meanwhile; otherwise it is left, and what is wanted now joined.
+    async fn joined(&mut self, (server, generation, channel, joined): Joined) {
+        let current = match self.conns.get_mut(&server) {
+            Some(conn) => {
+                conn.joining = false;
+                conn.generation == generation
+            }
+            None => false,
+        };
+        let wanted = current
+            && self.call.is_none()
+            && self.want_voice.as_ref() == Some(&(server.clone(), channel.clone()));
         let call = match joined {
-            Ok(call) => call,
-            Err(e) => {
+            Ok(call) if wanted => call,
+            Err(e) if wanted => {
                 self.forget_voice();
                 self.tell(Update::Notice(format!("Voice: {e}")));
                 self.voice_status();
+                return;
+            }
+            outdated => {
+                if let Ok(call) = outdated {
+                    self.leave(&server, call);
+                }
+                if self.call.is_none() {
+                    self.join().await;
+                }
                 return;
             }
         };
@@ -2914,7 +3241,7 @@ impl Worker {
         .await;
         let Ok(devices) = opened else {
             self.forget_voice();
-            call.leave().await;
+            self.leave(&server, call);
             self.tell(Update::Notice("Voice: the sound system failed.".into()));
             self.voice_status();
             return;
@@ -2930,6 +3257,7 @@ impl Worker {
             connected_at: None,
             tracks: HashMap::new(),
             share: None,
+            estimate: None,
             devices: Some(devices),
         });
         self.voice_state().await;
@@ -2940,7 +3268,41 @@ impl Worker {
         self.mixer.set_silent(self.deafened);
         self.capture();
         if let Some(call) = &self.call {
-            let _ = call.call.set_state(self.muted, self.deafened).await;
+            let (muted, deafened) = (self.muted, self.deafened);
+            self.send_to(&call.server, |handle| async move {
+                let _ = handle
+                    .request(Request::VoiceState { muted, deafened })
+                    .await;
+            });
+        }
+    }
+
+    /// Leaves a call on a task of its own, in turn with what else goes to
+    /// its server (see `send_to`): what is asked of the server next, a
+    /// join among it, comes after the leaving and is not undone by it. Not
+    /// connected, or the server takes nothing: the call is dropped, which
+    /// leaves it too, only not in turn with anything.
+    fn leave(&self, server: &str, call: Call) {
+        self.send_to(server, |_| call.leave());
+    }
+
+    /// Looks after the sound devices of the call (see `Devices::tend`):
+    /// ones chosen anew are taken, one that was lost is made up for by
+    /// the system's default, and the person hears of that once. The call
+    /// goes on through all of it, with the microphone's gate, encoder and
+    /// clock as they are: a break in what is captured is a pause to the
+    /// others like any other.
+    fn tend(&mut self) {
+        let Some(devices) = self.call.as_ref().and_then(|c| c.devices.as_ref()) else {
+            return;
+        };
+        let tended = devices.tend();
+        for told in &tended.told {
+            self.trace(|| format!("devices {told:?}"));
+            self.tell(Update::Notice(device_notice(told)));
+        }
+        if tended.changed {
+            self.voice_status();
         }
     }
 
@@ -3079,6 +3441,7 @@ impl Worker {
     fn forget_voice(&mut self) {
         self.want_voice = None;
         self.want_share = false;
+        self.parked = None;
         self.rejoin_at = None;
         self.voice_tries = 0;
     }
@@ -3093,6 +3456,106 @@ impl Worker {
 
     /// Ends the call, if there is one, and tells the server. What is
     /// wanted (`want_voice`) is the caller's to decide.
+    /// Starts sending the screen into the call, whose slots for it are
+    /// there: with the share kept from the call before, if it still fits
+    /// what is asked, or with a new one.
+    fn begin_share(&mut self) {
+        let Some(call) = &mut self.call else { return };
+        let mbit = self
+            .conns
+            .get(&call.server)
+            .map_or(1, |c| c.limits.screen_mbit.max(1));
+        let options = self.share_options.clone();
+        let ceiling = options.bitrate(mbit);
+        let rate = Rate::new(
+            Instant::now(),
+            ceiling,
+            options.fps,
+            options.motion,
+            options.sound,
+            call.estimate,
+        );
+        // The core looks for room for all of it; until it has found some
+        // the share sends what the estimate allows.
+        call.call.want_bitrate(rate.wanted());
+        let kept = self.parked.take().map(|(share, _)| share);
+        call.share = Some(match kept.filter(|share| share.fits(&options)) {
+            Some(mut share) => {
+                share.tune(&options, rate, ceiling);
+                share.keyframe.store(true, Ordering::Relaxed);
+                share.paused.store(false, Ordering::Relaxed);
+                if self.trace {
+                    println!("TRACE share kept");
+                }
+                share
+            }
+            None => share_on_a_thread(
+                self.side_tx.clone(),
+                rate,
+                ceiling,
+                options,
+                self.stage.clone(),
+            ),
+        });
+    }
+
+    /// Takes how the screen is to be shared. A share that runs follows:
+    /// its size, pictures a second, bit rate and kind at once; what it
+    /// looks at and its pointer with a new look at the screen, in the
+    /// slots it has; its sound by being asked of the server again; which
+    /// programs' sound that is, by its links alone.
+    fn share_with(&mut self, options: ShareOptions) {
+        if self.share_options == options {
+            return;
+        }
+        self.share_options = options.clone();
+        if self.parked.as_ref().is_some_and(|(s, _)| !s.fits(&options)) {
+            self.parked = None;
+        }
+        let Some(call) = &mut self.call else { return };
+        let Some(share) = &mut call.share else { return };
+        if share.options.sound != options.sound {
+            // The slots are the server's: taken back and asked for again,
+            // in that order. The end that comes between is this side's.
+            self.share_stopping = true;
+            call.share = None;
+            call.call.want_bitrate(0);
+            let (server, audio) = (call.server.clone(), options.sound);
+            self.send_to(&server, |handle| async move {
+                if handle.request(Request::ScreenStop).await.is_ok() {
+                    let _ = handle.request(Request::ScreenStart { audio }).await;
+                }
+            });
+            self.trace(|| "share asked again".into());
+        } else if !share.fits(&options) {
+            call.share = None;
+            self.begin_share();
+            self.trace(|| "share looks elsewhere".into());
+        } else if share.only_hears_otherwise(&options) {
+            // Nothing of the pictures changes: their rate stays what the
+            // connection has shown it can be.
+            share.hear(&options);
+            self.trace(|| "share hears others".into());
+        } else {
+            let mbit = self
+                .conns
+                .get(&call.server)
+                .map_or(1, |c| c.limits.screen_mbit.max(1));
+            let ceiling = options.bitrate(mbit);
+            let rate = Rate::new(
+                Instant::now(),
+                ceiling,
+                options.fps,
+                options.motion,
+                options.sound,
+                call.estimate,
+            );
+            call.call.want_bitrate(rate.wanted());
+            share.tune(&options, rate, ceiling);
+            self.trace(|| "share tuned".into());
+        }
+    }
+
     async fn end_call(&mut self) {
         self.share_stopping = false;
         if let Some(mut call) = self.call.take() {
@@ -3105,13 +3568,20 @@ impl Worker {
             self.mixer.clear();
             self.speaking.store(false, Ordering::Relaxed);
             self.stage.remove(OWN_SCREEN);
-            call.share = None;
+            // A share still wanted waits for the call that follows.
+            self.parked = None;
+            if let Some(share) = call.share.take()
+                && self.want_share
+            {
+                share.paused.store(true, Ordering::Relaxed);
+                self.parked = Some((share, tokio::time::Instant::now() + PARK_FOR));
+            }
             // Closing a sound card can take its time, and a driver that
             // hangs must not hang the connection with it.
             if let Some(devices) = call.devices.take() {
                 tokio::task::spawn_blocking(move || drop(devices));
             }
-            call.call.leave().await;
+            self.leave(&call.server, call.call);
             self.trace(|| "voice left".into());
         }
     }
@@ -3123,7 +3593,11 @@ impl Worker {
                 call.connected = true;
                 call.connected_at = Some(Instant::now());
                 if self.want_share {
-                    let _ = call.call.start_screen(self.share_options.sound).await;
+                    // After the join, which went before it to this server.
+                    let (server, audio) = (call.server.clone(), self.share_options.sound);
+                    self.send_to(&server, |handle| async move {
+                        let _ = handle.request(Request::ScreenStart { audio }).await;
+                    });
                 }
                 self.trace(|| "voice connected".into());
                 self.voice_status();
@@ -3258,30 +3732,24 @@ impl Worker {
                 // screen is the person's to show, not the server's to
                 // take. Nothing is captured, and the server is told to
                 // take the slots back.
-                let _ = call.call.stop_screen().await;
+                let server = call.server.clone();
+                self.send_to(&server, |handle| async move {
+                    let _ = handle.request(Request::ScreenStop).await;
+                });
             }
             // The core says it once for each time the slots come; a screen
             // that is being captured is not captured a second time.
             Some(VoiceEvent::ScreenReady { .. }) if call.share.is_some() => {}
             Some(VoiceEvent::ScreenReady { .. }) => {
-                let mbit = self
-                    .conns
-                    .get(&call.server)
-                    .map_or(1, |c| c.limits.screen_mbit.max(1));
-                let options = self.share_options.clone();
-                let bitrate = options.bitrate(mbit);
-                call.share = Some(share_on_a_thread(
-                    self.side_tx.clone(),
-                    bitrate,
-                    options,
-                    self.stage.clone(),
-                ));
+                self.begin_share();
                 self.pictures_sent = 0;
                 self.trace(|| "sharing on".into());
                 self.voice_status();
             }
             Some(VoiceEvent::ScreenEnded) => {
                 call.share = None;
+                call.call.want_bitrate(0);
+                self.tell(Update::Share(None));
                 self.stage.remove(OWN_SCREEN);
                 if taken_away(&mut self.want_share, &mut self.share_stopping) {
                     self.tell(Update::Notice(
@@ -3294,6 +3762,24 @@ impl Worker {
             Some(VoiceEvent::KeyframeWanted) => {
                 if let Some(share) = &call.share {
                     share.keyframe.store(true, Ordering::Relaxed);
+                }
+            }
+            Some(VoiceEvent::Estimate(bits)) => {
+                call.estimate = Some(bits);
+                if let Some(share) = &mut call.share {
+                    let plan = share.rate.estimate(Instant::now(), bits);
+                    share.steer.set(plan);
+                }
+            }
+            Some(VoiceEvent::Link(link)) => {
+                if self.trace {
+                    println!(
+                        "TRACE link estimate={} rtt={} lost_out={} lost_in={}",
+                        link.estimate.unwrap_or(0),
+                        link.rtt_ms.unwrap_or(0),
+                        link.lost_out.unwrap_or(0),
+                        link.lost_in.unwrap_or(0),
+                    );
                 }
             }
             Some(VoiceEvent::Closed(why)) => {
@@ -3401,6 +3887,22 @@ impl Worker {
                 }
                 return;
             }
+            Side::EphFailed(server, id, why) => {
+                self.eph_out.remove(&(server.clone(), id.clone()));
+                self.tell(Update::EphFailed { server, id, why });
+                return;
+            }
+            // A share that waits for a call and cannot go on: nobody is
+            // shown it now, and the next call looks at the screen afresh.
+            Side::ShareFailed(of, _)
+                if self
+                    .parked
+                    .as_ref()
+                    .is_some_and(|(s, _)| Arc::ptr_eq(&s.stop, &of)) =>
+            {
+                self.parked = None;
+                return;
+            }
             _ => {}
         }
         let Some(call) = &mut self.call else { return };
@@ -3429,6 +3931,8 @@ impl Worker {
                     return;
                 }
                 call.share = None;
+                call.call.want_bitrate(0);
+                self.tell(Update::Share(None));
                 self.stage.remove(OWN_SCREEN);
                 self.want_share = false;
                 self.tell(Update::Notice(format!(
@@ -3437,7 +3941,40 @@ impl Worker {
                 self.voice_status();
             }
             Side::NeedKeyframe(track) => ask_keyframe(call, track),
-            Side::Prepared(..) | Side::PartDone(..) | Side::Sound(..) => {}
+            Side::ShareSent(sent) => {
+                let Some(share) = &mut call.share else { return };
+                // Once a second: whether it uses what it may, and a share
+                // that was held may be let go.
+                share.rate.sent(sent.bytes.saturating_mul(8), sent.skipped);
+                // And whether its processor keeps up with it.
+                let looked = u64::from(sent.pictures + sent.skipped).max(1);
+                share
+                    .rate
+                    .worked((sent.grab_us + sent.fit_us + sent.encode_us) / looked);
+                let plan = share.rate.tick(Instant::now());
+                share.steer.set(plan);
+                let short = u64::from(plan.bitrate) * 10 < u64::from(share.ceiling) * 9;
+                let stats = sent.stats(share.fps, plan, short);
+                if self.trace {
+                    println!(
+                        "TRACE share {}x{} pictures={} skipped={} kbit={} plan_kbit={} plan_fps={} held={} grab_us={} fit_us={} encode_us={} processor_short={}",
+                        sent.width,
+                        sent.height,
+                        sent.pictures,
+                        sent.skipped,
+                        sent.bytes * 8 / 1000,
+                        plan.bitrate / 1000,
+                        plan.fps,
+                        plan.held,
+                        sent.grab_us / u64::from(sent.pictures + sent.skipped).max(1),
+                        sent.fit_us / u64::from(sent.pictures + sent.skipped).max(1),
+                        sent.encode_us / u64::from(sent.pictures + sent.skipped).max(1),
+                        share.rate.processor_short(),
+                    );
+                }
+                self.tell(Update::Share(Some(stats)));
+            }
+            Side::Prepared(..) | Side::PartDone(..) | Side::Sound(..) | Side::EphFailed(..) => {}
         }
     }
 
@@ -3503,6 +4040,35 @@ impl Worker {
             if speaking { 1.0 } else { 0.0 },
         ));
         self.tell(Update::Levels(levels));
+    }
+}
+
+/// What the person is told about a sound device of the call. The names
+/// are the system's, cut to what a notice holds.
+fn device_notice(told: &Told) -> String {
+    use crate::ui::i18n::{t, tp};
+    let short = |name: &str| crate::ui::cut(name, 60);
+    match told {
+        Told::Lost {
+            input: true,
+            now: Some(now),
+        } => tp("native.device.micLost", &[("name", &short(now))]),
+        Told::Lost {
+            input: true,
+            now: None,
+        } => t("native.device.micLostNone"),
+        Told::Lost {
+            input: false,
+            now: Some(now),
+        } => tp("native.device.outLost", &[("name", &short(now))]),
+        Told::Lost {
+            input: false,
+            now: None,
+        } => t("native.device.outLostNone"),
+        Told::NotTaken { wanted, now, .. } => tp(
+            "native.device.notTaken",
+            &[("wanted", &short(wanted)), ("name", &short(now))],
+        ),
     }
 }
 
@@ -3685,6 +4251,10 @@ fn decode_on_a_thread(
     Some(tx)
 }
 
+fn micros(time: Duration) -> u64 {
+    u64::try_from(time.as_micros()).unwrap_or(u64::MAX)
+}
+
 /// Where a shared screen comes from.
 enum Screen {
     X11(Box<Capturer>),
@@ -3702,21 +4272,39 @@ impl Screen {
     }
 }
 
-/// A thread that looks at the screen ten times a second and hands over
-/// each look as an encoded picture, until its [`Share`] is dropped.
+/// How many shares were begun: a test counts them.
+#[cfg(test)]
+static SHARES: AtomicUsize = AtomicUsize::new(0);
+
+/// A thread that looks at the screen as often as its [`Steer`] says and
+/// hands over each look as an encoded picture, until its [`Share`] is
+/// dropped. Once a second it says what it did ([`Side::ShareSent`]).
 fn share_on_a_thread(
     side: mpsc::Sender<Side>,
-    bitrate: u32,
+    mut rate: Rate,
+    ceiling: u32,
     options: ShareOptions,
     stage: Stage,
 ) -> Share {
+    #[cfg(test)]
+    SHARES.fetch_add(1, Ordering::SeqCst);
     let stop = Arc::new(AtomicBool::new(false));
     // The first picture has to be a whole one.
     let keyframe = Arc::new(AtomicBool::new(true));
+    let steer = Arc::new(Steer::new(rate.tick(Instant::now())));
+    let size = Arc::new(AtomicU64::new(pack_size(options.max)));
+    let paused = Arc::new(AtomicBool::new(false));
     #[allow(unused_mut)]
     let mut share = Share {
         stop: stop.clone(),
         keyframe: keyframe.clone(),
+        rate,
+        steer: steer.clone(),
+        ceiling,
+        fps: options.fps.clamp(1, 60),
+        size: size.clone(),
+        paused: paused.clone(),
+        options: options.clone(),
         #[cfg(any(target_os = "linux", windows))]
         sound: None,
     };
@@ -3728,11 +4316,16 @@ fn share_on_a_thread(
         if let Ok(mut encoder) = encoder {
             let _ = encoder.set_bitrate(opus::Bitrate::Bits(128_000));
             let mut out = vec![0u8; 4000];
-            let started = crate::share_sound::ShareSound::start(move |pcm| {
+            let frame = move |pcm: &[f32]| {
                 if let Ok(n) = encoder.encode_float(pcm, &mut out) {
                     let _ = to.try_send(Side::ScreenSound(out[..n].to_vec()));
                 }
-            });
+            };
+            // Which programs: only Linux can tell them apart.
+            #[cfg(target_os = "linux")]
+            let started = crate::share_sound::ShareSound::start(options.programs.clone(), frame);
+            #[cfg(not(target_os = "linux"))]
+            let started = crate::share_sound::ShareSound::start(frame);
             match started {
                 Ok(sound) => share.sound = Some(sound),
                 Err(why) => log::info!("the screen is shared without its sound: {why}"),
@@ -3773,46 +4366,110 @@ fn share_on_a_thread(
                     Err(why) => return fail(why),
                 }
             };
-            let fps = options.fps.clamp(1, 60);
             // A small picture of what is shared, for the window, once a second.
             let live = AtomicBool::new(true);
             let mut previewed: Option<Instant> = None;
             let mut encoder: Option<Encoder> = None;
-            let began = Instant::now();
-            let mut n = 0u32;
+            let mut due = Instant::now();
+            let mut second = Instant::now();
+            let mut sent = Sent::default();
+            let mut picture = schatter_video::I420::default();
             while !stop.load(Ordering::Relaxed) {
-                let picture = match screen.grab() {
-                    Ok(picture) => schatter_video::fit(&picture, options.max.0, options.max.1),
+                if paused.load(Ordering::Relaxed) {
+                    // No call takes pictures: nothing is looked at.
+                    std::thread::sleep(Duration::from_millis(100));
+                    due = Instant::now();
+                    previewed = None;
+                    continue;
+                }
+                let plan = steer.plan();
+                let looked = Instant::now();
+                let screen_now = match screen.grab() {
+                    Ok(picture) => picture,
                     Err(why) => return fail(why),
                 };
+                sent.grab_us += micros(looked.elapsed());
+                // Held: two thirds of the width and height it would be
+                // sent at, whatever the screen's size.
+                let (mut w, mut h) = unpack_size(size.load(Ordering::Relaxed));
+                if plan.held {
+                    let (by, of) = crate::rate::FLOOR_SCALE;
+                    w = w.min(screen_now.width).saturating_mul(by) / of;
+                    h = h.min(screen_now.height).saturating_mul(by) / of;
+                }
+                // To its size and to the encoder's colours in one pass, on
+                // a few threads, into the picture that was there before.
+                let began = Instant::now();
+                let threads = schatter_video::threads_for(screen_now.width, screen_now.height);
+                if let Err(why) = schatter_video::to_i420(&screen_now, w, h, threads, &mut picture)
+                {
+                    return fail(why);
+                }
+                sent.fit_us += micros(began.elapsed());
                 if previewed.is_none_or(|at| at.elapsed() > Duration::from_secs(1)) {
                     previewed = Some(Instant::now());
-                    stage.show(OWN_SCREEN, schatter_video::fit(&picture, 432, 320), &live);
+                    stage.show(
+                        OWN_SCREEN,
+                        schatter_video::fit(&screen_now, 432, 320),
+                        &live,
+                    );
                 }
                 let size = (picture.width, picture.height);
                 if encoder.as_ref().map(Encoder::size) != Some(size) {
-                    // The screen changed its size: a new encoder, which
-                    // starts with a whole picture.
-                    encoder = match Encoder::new(size.0, size.1, fps as f32, bitrate) {
+                    // The screen changed its size, or the share is held
+                    // or let go: a new encoder, which starts with a whole
+                    // picture.
+                    encoder = match Encoder::new(size.0, size.1, plan.fps as f32, plan.bitrate) {
                         Ok(encoder) => Some(encoder),
                         Err(why) => return fail(why),
                     };
                     keyframe.store(true, Ordering::Relaxed);
                 }
                 if let Some(encoder) = &mut encoder {
-                    match encoder.encode(&picture, keyframe.swap(false, Ordering::Relaxed)) {
+                    // What the connection carries changed: the encoder is
+                    // told, and goes on from the picture it is at. One
+                    // that will not be told goes on as it was.
+                    if encoder.bitrate() != plan.bitrate
+                        && let Err(why) = encoder.set_bitrate(plan.bitrate)
+                    {
+                        log::debug!("the share keeps its bit rate: {why}");
+                    }
+                    if encoder.fps() != plan.fps as f32
+                        && let Err(why) = encoder.set_fps(plan.fps as f32)
+                    {
+                        log::debug!("the share keeps its frame rate: {why}");
+                    }
+                    let began = Instant::now();
+                    let encoded =
+                        encoder.encode_i420(&picture, keyframe.swap(false, Ordering::Relaxed));
+                    sent.encode_us += micros(began.elapsed());
+                    match encoded {
                         Ok(frame) if !frame.is_empty() => {
+                            sent.pictures += 1;
+                            sent.bytes += frame.len() as u64;
                             // A connection that cannot take them loses
                             // pictures here, not sound.
                             let _ = side.try_send(Side::Picture(frame));
                         }
-                        Ok(_) => {}
+                        Ok(_) => sent.skipped += 1,
                         Err(why) => return fail(why),
                     }
                 }
-                n += 1;
-                let due = began + Duration::from_micros(u64::from(n) * 1_000_000 / u64::from(fps));
-                std::thread::sleep(due.saturating_duration_since(Instant::now()));
+                if second.elapsed() >= Duration::from_secs(1) {
+                    second = Instant::now();
+                    (sent.width, sent.height, sent.fps) = (size.0, size.1, plan.fps);
+                    // The window can do without one that finds no room.
+                    let _ = side.try_send(Side::ShareSent(std::mem::take(&mut sent)));
+                }
+                // The next picture a picture's time after this one was
+                // due; after one that took longer, from now, so that a
+                // slow moment is not made up for with a burst.
+                due += Duration::from_micros(1_000_000 / u64::from(plan.fps));
+                let now = Instant::now();
+                if due < now {
+                    due = now;
+                }
+                std::thread::sleep(due - now);
             }
         }
     });
@@ -4647,6 +5304,416 @@ mod fix_08 {
             "server B never stopped taking: the test tests nothing"
         );
         assert!(came, "server A's message did not come within 10 s");
+    }
+
+    /// Waits for the call on `server` to be connected.
+    async fn connected(updates: &mut mpsc::Receiver<Update>, server: &str) -> bool {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            match tokio::time::timeout_at(deadline, updates.recv()).await {
+                Ok(Some(Update::Voice(status)))
+                    if status.connected && status.server.as_deref() == Some(server) =>
+                {
+                    return true;
+                }
+                Ok(Some(_)) => {}
+                _ => return false,
+            }
+        }
+    }
+
+    /// Other sound devices are taken in the call that runs: it is not
+    /// left and joined again, as it was before.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn other_sound_devices_are_taken_in_the_call_that_runs() {
+        use schatter_core::wire::ChannelKind;
+        let dir = scratch("devices-in-call");
+        let (a, claim) = server(&dir.join("a")).await;
+        let (cmds, mut updates) = thread(&dir.join("me"));
+        let key = format!("http://{a}");
+        cmds.send(Cmd::Connect {
+            address: key.clone(),
+            invite: None,
+            claim,
+        })
+        .unwrap();
+        let ready = online(&mut updates, Duration::from_secs(20)).await;
+        let me = ready.me.id.clone();
+        let voice = ready
+            .channels
+            .iter()
+            .find(|c| c.kind == ChannelKind::Voice)
+            .unwrap()
+            .id
+            .clone();
+        cmds.send(Cmd::JoinVoice {
+            server: key.clone(),
+            channel: voice.clone(),
+        })
+        .unwrap();
+        assert!(connected(&mut updates, &key).await, "no call");
+        while updates.try_recv().is_ok() {}
+        // Chosen again and again, as someone going through the list does.
+        for n in 0..5 {
+            cmds.send(Cmd::Devices {
+                input: format!("microphone {n}"),
+                output: format!("speakers {n}"),
+            })
+            .unwrap();
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+        cmds.send(Cmd::Devices {
+            input: String::new(),
+            output: String::new(),
+        })
+        .unwrap();
+        // The call is still the one it was, and does what it is told: the
+        // server says this side is muted in it, and never said it left.
+        cmds.send(Cmd::SetMuted(true)).unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        let mut muted = false;
+        while !muted {
+            match tokio::time::timeout_at(deadline, updates.recv()).await {
+                Ok(Some(Update::Voice(status))) => {
+                    assert!(status.connected, "the call was left: {status:?}");
+                    assert_eq!(status.channel.as_deref(), Some(voice.as_str()));
+                }
+                Ok(Some(Update::Frame { frame, .. })) => {
+                    if let Frame::VoiceState { state } = &*frame
+                        && state.user == me
+                    {
+                        assert_eq!(
+                            state.channel.as_deref(),
+                            Some(voice.as_str()),
+                            "the server saw the call left"
+                        );
+                        muted = state.muted;
+                    }
+                }
+                Ok(Some(_)) => {}
+                _ => panic!("the call no longer does what it is told"),
+            }
+        }
+        drop(cmds);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Passes everything on to `upstream`, until what is returned with
+    /// its address is called: that cuts every connection there is.
+    fn cuttable(upstream: std::net::SocketAddr) -> (std::net::SocketAddr, impl Fn()) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let open = Arc::new(std::sync::Mutex::new(Vec::<TcpStream>::new()));
+        let all = open.clone();
+        std::thread::spawn(move || {
+            for client in listener.incoming().map_while(Result::ok) {
+                let Ok(up) = TcpStream::connect(upstream) else {
+                    continue;
+                };
+                for (from, to) in [(&client, &up), (&up, &client)] {
+                    let (mut from, mut to) = (from.try_clone().unwrap(), to.try_clone().unwrap());
+                    std::thread::spawn(move || {
+                        let _ = std::io::copy(&mut from, &mut to);
+                        let _ = to.shutdown(std::net::Shutdown::Both);
+                    });
+                }
+                all.lock().unwrap().extend([client, up]);
+            }
+        });
+        (addr, move || {
+            for stream in open.lock().unwrap().drain(..) {
+                let _ = stream.shutdown(std::net::Shutdown::Both);
+            }
+        })
+    }
+
+    /// A share that runs takes a new size without being begun again, and
+    /// goes on in the call that follows a call made again; what it looks
+    /// at differently, it looks at afresh.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs a screen: e2e.sh runs it"]
+    async fn a_share_follows_its_settings_and_outlives_its_call() {
+        use schatter_core::wire::ChannelKind;
+        let dir = scratch("share-kept");
+        let (a, claim) = server(&dir.join("a")).await;
+        let (a, cut) = cuttable(a);
+        let (cmds, mut updates) = thread(&dir.join("me"));
+        let key = format!("http://{a}");
+        cmds.send(Cmd::Connect {
+            address: key.clone(),
+            invite: None,
+            claim,
+        })
+        .unwrap();
+        let ready = online(&mut updates, Duration::from_secs(20)).await;
+        let voice = ready
+            .channels
+            .iter()
+            .find(|c| c.kind == ChannelKind::Voice)
+            .unwrap()
+            .id
+            .clone();
+        cmds.send(Cmd::JoinVoice {
+            server: key.clone(),
+            channel: voice,
+        })
+        .unwrap();
+        assert!(connected(&mut updates, &key).await, "no call");
+        // Pictures no wider than `width`, within 20 s.
+        async fn shared(updates: &mut mpsc::Receiver<Update>, width: u32) -> Option<ShareStats> {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+            loop {
+                match tokio::time::timeout_at(deadline, updates.recv()).await {
+                    Ok(Some(Update::Share(Some(stats))))
+                        if stats.width <= width && stats.mbit > 0.0 =>
+                    {
+                        return Some(stats);
+                    }
+                    Ok(Some(_)) => {}
+                    _ => return None,
+                }
+            }
+        }
+        let options = |width, pointer| ShareOptions {
+            max: (width, width),
+            fps: 15,
+            pointer,
+            ..ShareOptions::default()
+        };
+        let before = SHARES.load(Ordering::SeqCst);
+        cmds.send(Cmd::ShareOptions(options(800, true))).unwrap();
+        cmds.send(Cmd::Share(true)).unwrap();
+        let first = shared(&mut updates, 800).await.expect("no share");
+        assert!(first.width > 400, "{first:?}");
+        assert_eq!(SHARES.load(Ordering::SeqCst), before + 1);
+        // A smaller size: the same share sends it.
+        cmds.send(Cmd::ShareOptions(options(400, true))).unwrap();
+        let smaller = shared(&mut updates, 400).await.expect("not tuned");
+        assert_eq!(SHARES.load(Ordering::SeqCst), before + 1, "{smaller:?}");
+        // Other programs to be heard: the same share again.
+        cmds.send(Cmd::ShareOptions(ShareOptions {
+            programs: Some(vec!["a player".into()]),
+            ..options(400, true)
+        }))
+        .unwrap();
+        shared(&mut updates, 400).await.expect("no share after it");
+        assert_eq!(SHARES.load(Ordering::SeqCst), before + 1);
+        // The call is made again (the connection to its server broke):
+        // the share goes on in the next one.
+        cut();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            match tokio::time::timeout_at(deadline, updates.recv()).await {
+                Ok(Some(Update::Voice(status))) if !status.connected => break,
+                Ok(Some(_)) => {}
+                _ => panic!("the call was not made again"),
+            }
+        }
+        assert!(connected(&mut updates, &key).await, "no second call");
+        // What was still waiting from the first call is past by now.
+        while updates.try_recv().is_ok() {}
+        shared(&mut updates, 400)
+            .await
+            .expect("no share in the second call");
+        assert_eq!(SHARES.load(Ordering::SeqCst), before + 1);
+        // Without the pointer: looked at afresh, in the slots it has.
+        cmds.send(Cmd::ShareOptions(options(400, false))).unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while SHARES.load(Ordering::SeqCst) == before + 1 {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "not looked at afresh"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        shared(&mut updates, 400).await.expect("no share after it");
+        cmds.send(Cmd::Share(false)).unwrap();
+    }
+
+    /// What a call and a table ask of a server that stops reading holds
+    /// up only that server: what goes to another one still comes through
+    /// at once, and a call is joined there.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_server_that_stops_reading_holds_up_no_call_table_or_other_server() {
+        use schatter_core::wire::ChannelKind;
+        let dir = scratch("deaf-call");
+        let (a, a_claim) = server(&dir.join("a")).await;
+        let (b, b_claim) = server(&dir.join("b")).await;
+        let deaf = Arc::new(AtomicBool::new(false));
+        let b = proxy(b, None, deaf.clone(), Arc::default());
+        let (cmds, mut updates) = thread(&dir.join("me"));
+        let channel_of = |ready: &Ready, kind: ChannelKind| {
+            ready
+                .channels
+                .iter()
+                .find(|c| c.kind == kind)
+                .unwrap()
+                .id
+                .clone()
+        };
+        let (a_key, b_key) = (format!("http://{a}"), format!("http://{b}"));
+        cmds.send(Cmd::Connect {
+            address: a_key.clone(),
+            invite: None,
+            claim: a_claim,
+        })
+        .unwrap();
+        let ready = online(&mut updates, Duration::from_secs(20)).await;
+        let (a_text, a_voice) = (
+            channel_of(&ready, ChannelKind::Text),
+            channel_of(&ready, ChannelKind::Voice),
+        );
+        cmds.send(Cmd::Connect {
+            address: b_key.clone(),
+            invite: None,
+            claim: b_claim,
+        })
+        .unwrap();
+        let ready = online(&mut updates, Duration::from_secs(20)).await;
+        let (b_text, b_voice) = (
+            channel_of(&ready, ChannelKind::Text),
+            channel_of(&ready, ChannelKind::Voice),
+        );
+        // In a call on B.
+        cmds.send(Cmd::JoinVoice {
+            server: b_key.clone(),
+            channel: b_voice,
+        })
+        .unwrap();
+        assert!(connected(&mut updates, &b_key).await, "no call on B");
+        // B stops reading. What is sent to it fills the connection's
+        // buffers, then its queue, then the sends that wait for room: B is
+        // full once it refuses messages sent after a pause, which were sent
+        // while fewer than half of the waiting ones could have gone.
+        deaf.store(true, Ordering::SeqCst);
+        let text = "x".repeat(32 * 1024);
+        let mut full = false;
+        for _ in 0..100 {
+            for _ in 0..OUTBOX / 2 {
+                cmds.send(Cmd::Say {
+                    server: b_key.clone(),
+                    channel: b_text.clone(),
+                    id: schatter_core::new_id().unwrap(),
+                    text: text.clone(),
+                    meta: None,
+                })
+                .unwrap();
+            }
+            let pause = tokio::time::Instant::now() + Duration::from_millis(200);
+            while let Ok(Some(update)) = tokio::time::timeout_at(pause, updates.recv()).await {
+                full |= matches!(update, Update::NotSent { server, .. } if server == b_key);
+            }
+            if full {
+                break;
+            }
+        }
+        assert!(
+            full,
+            "server B never stopped taking: the test tests nothing"
+        );
+        // Everything the call and a table ask of B: each of these was
+        // waited for on the thread every server shares.
+        for cmd in [
+            Cmd::SetMuted(true),
+            Cmd::Watch {
+                user: "someone".into(),
+                on: true,
+            },
+            Cmd::Share(true),
+            Cmd::Share(false),
+            Cmd::JoinTable {
+                server: b_key.clone(),
+                table: schatter_core::new_id().unwrap(),
+                channel: b_text.clone(),
+                game: "pool",
+                seats: 2,
+            },
+            Cmd::LeaveTable,
+            Cmd::Ephemeral {
+                server: b_key.clone(),
+                channel: b_text.clone(),
+                id: schatter_core::new_id().unwrap(),
+                text: "soon gone".into(),
+                files: Vec::new(),
+                ttl: ephemeral::MIN_TTL,
+            },
+            Cmd::LeaveVoice,
+            Cmd::JoinVoice {
+                server: a_key.clone(),
+                channel: a_voice,
+            },
+        ] {
+            cmds.send(cmd).unwrap();
+        }
+        let id = schatter_core::new_id().unwrap();
+        cmds.send(Cmd::Say {
+            server: a_key.clone(),
+            channel: a_text,
+            id: id.clone(),
+            text: "still here".into(),
+            meta: None,
+        })
+        .unwrap();
+        let asked = Instant::now();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let (mut came, mut joined) = (false, false);
+        while !(came && joined) {
+            match tokio::time::timeout_at(deadline, updates.recv()).await {
+                Ok(Some(Update::Frame { server, frame })) if server == a_key => {
+                    came |= matches!(&*frame, Frame::Message { m } if m.id == id);
+                }
+                Ok(Some(Update::Voice(status))) => {
+                    joined |= status.connected && status.server.as_deref() == Some(&a_key);
+                }
+                Ok(Some(_)) => {}
+                _ => break,
+            }
+        }
+        eprintln!(
+            "server A's message came: {came}, a call on A: {joined}, after {:?}",
+            asked.elapsed()
+        );
+        deaf.store(false, Ordering::SeqCst);
+        drop(cmds);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(came, "server A's message did not come within 10 s");
+        assert!(joined, "no call on server A within 10 s");
+    }
+
+    /// Sends to one server go in the order they were made, even when one
+    /// takes a while (as leaving a call does) and the next would not.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn sends_to_a_server_keep_their_order() {
+        let dir = scratch("order");
+        let (addr, claim) = server(&dir.join("server")).await;
+        let (tx, _rx) = mpsc::channel(UPDATES);
+        let mut worker = worker_alone(&dir.join("me"), tx);
+        let key = format!("http://{addr}");
+        let mut options = Options::new(&key);
+        options.claim = claim;
+        let (session, _) = Session::connect(&worker.identity, &options).await.unwrap();
+        let mut conn = Conn::new(None, None, None);
+        conn.handle = Some(session.handle());
+        worker.conns.insert(key.clone(), conn);
+        let order = Arc::new(std::sync::Mutex::new(Vec::new()));
+        for (n, wait) in [(1, 300), (2, 0), (3, 100), (4, 0)] {
+            let order = order.clone();
+            assert!(worker.send_to(&key, |_| async move {
+                tokio::time::sleep(Duration::from_millis(wait)).await;
+                order.lock().unwrap().push(n);
+            }));
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let outbox = worker.conns[&key].outbox.clone();
+        while (order.lock().unwrap().len() < 4 || outbox.load(Ordering::SeqCst) > 0)
+            && Instant::now() < deadline
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(*order.lock().unwrap(), [1, 2, 3, 4]);
+        assert_eq!(outbox.load(Ordering::SeqCst), 0);
+        drop(session);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // ------------------------------------------------------------- R12-6

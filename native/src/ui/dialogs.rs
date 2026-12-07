@@ -180,6 +180,10 @@ pub struct Moderation {
     pub invites: Option<Vec<InviteInfo>>,
     pub audit: Vec<AuditEntry>,
     pub audit_more: bool,
+    /// Where the server said to go on from for older entries, and what
+    /// was last asked for from (`audit_from`).
+    pub audit_next: Option<i64>,
+    pub audit_asked: Option<i64>,
 }
 
 impl Moderation {
@@ -195,6 +199,8 @@ impl Moderation {
             invites: None,
             audit: Vec::new(),
             audit_more: false,
+            audit_next: None,
+            audit_asked: None,
         }
     }
 }
@@ -817,7 +823,14 @@ impl Client {
             (Dialog::Moderation(d), Frame::Invites { invites }) if d.server == key => {
                 d.invites = Some(invites.iter().take(1000).cloned().collect());
             }
-            (Dialog::Moderation(d), Frame::Audit { entries, more }) if d.server == key => {
+            (
+                Dialog::Moderation(d),
+                Frame::Audit {
+                    entries,
+                    more,
+                    next,
+                },
+            ) if d.server == key => {
                 for e in entries.iter().take(200) {
                     if d.audit.len() < 5000 && !d.audit.iter().any(|a| a.seq == e.seq) {
                         // Each one kept is read as JSON whenever it is
@@ -832,6 +845,7 @@ impl Client {
                 }
                 d.audit.sort_by_key(|e| std::cmp::Reverse(e.seq));
                 d.audit_more = *more;
+                d.audit_next = *next;
             }
             (Dialog::Moderation(d), Frame::Acted { .. }) if d.server == key => {
                 let request = match d.tab {
@@ -1073,6 +1087,7 @@ impl Client {
                         // another window once its program starts again.
                         if value.starts_with("window:") {
                             this.share_window = Some(value.clone());
+                            this.share_follows();
                         } else {
                             this.share_window = None;
                             this.prefs.share_target = value.clone();
@@ -1083,20 +1098,93 @@ impl Client {
                 ),
             );
         }
-        // A window is read from the screen where it stands (X11, Windows):
-        // said where one is chosen, so nobody takes it for the window alone.
+        // A window is read from the screen where it stands (X11, and
+        // Windows before 10 1903): said where one is chosen, so nobody
+        // takes it for the window alone.
         let windows = schatter_video::capture::targets()
             .iter()
             .any(|t| matches!(t, schatter_video::capture::Target::Window { .. }));
-        if windows {
+        if windows && !schatter_video::capture::window_alone() {
             targets_list = targets_list.child(parts::hint(t("native.share.windowNote"), th));
         }
+        // Text or a game: asked where sharing starts, as the web client
+        // asks it, and taken by a share that runs.
+        let mut kinds = col().gap(S1);
+        for (value, label) in [
+            ("detail", t("sidebar.share.detail")),
+            ("motion", t("sidebar.share.motion")),
+        ] {
+            kinds = kinds.child(
+                parts::check(
+                    format!("set-kind-{value}"),
+                    label,
+                    p.screen_hint == value,
+                    th,
+                )
+                .on_press(move |this: &mut Client| {
+                    this.prefs.screen_hint = value.into();
+                    this.save_prefs();
+                    this.trace(|| format!("share kind {value}"));
+                }),
+            );
+        }
+        // Whose sound: only where the programs can be told apart (Linux
+        // with PipeWire), and under what is there without it.
+        let from = self
+            .share_playing
+            .as_ref()
+            .filter(|_| p.share_sound)
+            .map(|playing| {
+                let pick = p.share_programs.as_ref();
+                let mut from = col().gap(S1).child(
+                    parts::check(
+                        "set-sound-every",
+                        t("voice.sound.every"),
+                        pick.is_none(),
+                        th,
+                    )
+                    .on_press(|this: &mut Client| {
+                        this.prefs.share_programs = match this.prefs.share_programs {
+                            None => Some(Vec::new()),
+                            Some(_) => None,
+                        };
+                        this.save_prefs();
+                        this.trace(|| format!("share hears {:?}", this.prefs.share_programs));
+                    }),
+                );
+                let Some(pick) = pick else { return from };
+                // A program picked earlier stays in the list while it is
+                // quiet, so that it can be let go.
+                let quiet = pick
+                    .iter()
+                    .filter(|name| !playing.iter().any(|(n, _)| n == *name))
+                    .map(|name| (name.clone(), t("voice.sound.notPlaying")));
+                let rows: Vec<(String, String)> = playing.iter().cloned().chain(quiet).collect();
+                if rows.is_empty() {
+                    from = from.child(parts::hint(t("voice.sound.empty"), th));
+                }
+                for (name, title) in rows {
+                    let on = pick.contains(&name);
+                    let label = if title.is_empty() {
+                        name.clone()
+                    } else {
+                        format!("{name} · {title}")
+                    };
+                    // A long name is cut short, not let out of the menu.
+                    from = from.child(
+                        parts::check(format!("set-sound-{name}"), cut(&label, 32), on, th)
+                            .on_press(move |this: &mut Client| this.pick_program(&name, !on)),
+                    );
+                }
+                from
+            });
         vec![
             col()
                 .w(288.0)
                 .padding(S2)
                 .gap(S3)
                 .child(parts::field(t("native.share.what"), targets_list, th))
+                .child(parts::field(t("settings.screen.what"), kinds, th))
                 .child(
                     parts::check(
                         "set-pointer",
@@ -1119,8 +1207,10 @@ impl Client {
                     .on_press(|this: &mut Client| {
                         this.prefs.share_sound = !this.prefs.share_sound;
                         this.save_prefs();
+                        this.hear_programs();
                     }),
-                ),
+                )
+                .children(from.map(|from| parts::field(t("voice.sound.label"), from, th))),
         ]
     }
 
@@ -1676,6 +1766,8 @@ impl Client {
                         });
                         if let Some(Dialog::Moderation(d)) = &mut s.dialog {
                             d.tab = tab;
+                            // The log is read from its newest entry again.
+                            d.audit_asked = None;
                         }
                     },
                 ),
@@ -1839,8 +1931,26 @@ impl Client {
                 if d.audit.is_empty() {
                     list = list.child(parts::hint(t("dialogs.audit.empty"), th));
                 }
+                let channel_of = |id: &str| {
+                    state
+                        .channel(id)
+                        .filter(|c| c.kind != ChannelKind::Dm)
+                        .map(|c| cut(&c.name, 48))
+                };
+                let group_of = |id: &str| {
+                    state
+                        .groups
+                        .iter()
+                        .find(|g| g.id == id)
+                        .map(|g| cut(&g.name, 32))
+                };
+                let names = Names {
+                    member: &name_of,
+                    channel: &channel_of,
+                    group: &group_of,
+                };
                 for (i, e) in d.audit.iter().enumerate() {
-                    let what = describe(e, &name_of);
+                    let what = describe(&e.act, &names);
                     let (mark, warn) = audit_mark(e.verified);
                     let (mark, colour) = (t(mark), if warn { th.danger } else { th.text_3 });
                     list = list.child(
@@ -1856,8 +1966,9 @@ impl Client {
                             ),
                     );
                 }
+                let oldest = d.audit.last().map(|e| e.seq);
                 if d.audit_more
-                    && let Some(oldest) = d.audit.last().map(|e| e.seq)
+                    && let Some(from) = audit_from(d.audit_next, oldest, d.audit_asked)
                 {
                     let k = key.clone();
                     list = list.child(
@@ -1868,10 +1979,14 @@ impl Client {
                             th,
                         )
                         .on_press(move |s: &mut Client| {
+                            if let Some(Dialog::Moderation(d)) = &mut s.dialog {
+                                d.audit_asked = Some(from);
+                            }
+                            s.trace(|| format!("audit older {from}"));
                             s.send(Cmd::Request {
                                 server: k.clone(),
                                 request: Request::AuditGet {
-                                    before: Some(oldest),
+                                    before: Some(from),
                                     limit: None,
                                 },
                             });
@@ -2009,25 +2124,11 @@ impl Client {
         };
         let defaults = d.channel.is_empty();
         let channel = state.channel(&d.channel);
-        let kind = channel.map_or(ChannelKind::Text, |c| c.kind);
         let title = match channel {
             Some(c) => tp("dialogs.channel.title", &[("name", &cut(&c.name, 48))]),
             None => t("dialogs.accessDefaults"),
         };
-        let perms: Vec<(&str, &str)> = match kind {
-            ChannelKind::Voice => vec![
-                ("view", "dialogs.perm.view"),
-                ("speak", "dialogs.perm.speak"),
-                ("share", "dialogs.perm.share"),
-            ],
-            _ => vec![
-                ("view", "dialogs.perm.view"),
-                ("send", "dialogs.perm.send"),
-                ("react", "dialogs.perm.react"),
-                ("mention_everyone", "dialogs.perm.mentionEveryone"),
-                ("attach", "dialogs.perm.attach"),
-            ],
-        };
+        let perms = perms_of(channel.map(|c| c.kind));
         let subject_name = |s: &str| -> String {
             if s == "r:mod" {
                 t("dialogs.acl.modsAndUp")
@@ -2135,7 +2236,7 @@ impl Client {
             .child(parts::hint(t("dialogs.acl.hint"), th));
         let no_lists = std::collections::BTreeMap::new();
         let lists = d.lists.as_ref().unwrap_or(&no_lists);
-        for (perm, label) in perms {
+        for (perm, label, everyone) in perms {
             let list = lists.get(perm);
             let summary = match list {
                 Some(subjects) => subjects
@@ -2143,13 +2244,8 @@ impl Client {
                     .map(|s| subject_name(s))
                     .collect::<Vec<_>>()
                     .join(", "),
-                None => {
-                    if perm == "mention_everyone" {
-                        t("dialogs.acl.modsAndUp")
-                    } else {
-                        t("dialogs.acl.everyone")
-                    }
-                }
+                None if everyone => t("dialogs.acl.everyone"),
+                None => t("dialogs.acl.modsAndUp"),
             };
             let editing = d
                 .editing
@@ -3023,9 +3119,98 @@ fn audit_mark(verified: Option<bool>) -> (&'static str, bool) {
     }
 }
 
-fn describe(e: &AuditEntry, name_of: &dyn Fn(&str) -> String) -> String {
-    let Ok(action) = serde_json::from_str::<serde_json::Value>(&e.act) else {
-        return String::new();
+/// Where to ask for older entries of the audit log from, if anywhere:
+/// where the server said to go on (`next`, which gets past a run of
+/// entries this reader is not shown), else the oldest entry here, as for
+/// servers from before `next`. Only ever further back than what was asked
+/// last (`asked`): a server that says there is more and names no older
+/// place is not asked the same again.
+fn audit_from(next: Option<i64>, oldest: Option<i64>, asked: Option<i64>) -> Option<i64> {
+    let back = |from: &i64| *from > 0 && asked.is_none_or(|asked| *from < asked);
+    next.filter(back).or(oldest.filter(back))
+}
+
+/// What a list of who may do something is kept for (`PERMS` of
+/// `ChannelSettings.svelte`): its name in the protocol, its words, whether
+/// it is for a voice channel (else for one to write in), and whether
+/// everyone may where no list says otherwise (else moderators and up). The
+/// audit log names a changed list by the same words.
+pub(super) const PERMS: [(&str, &str, bool, bool); 8] = [
+    ("view", "dialogs.perm.view", false, true),
+    ("send", "dialogs.perm.send", false, true),
+    ("react", "dialogs.perm.react", false, true),
+    (
+        "mention_everyone",
+        "dialogs.perm.mentionEveryone",
+        false,
+        false,
+    ),
+    (
+        "manage_messages",
+        "dialogs.perm.manageMessages",
+        false,
+        false,
+    ),
+    ("attach", "dialogs.perm.attach", false, true),
+    ("speak", "dialogs.perm.speak", true, true),
+    ("share", "dialogs.perm.share", true, true),
+];
+
+/// The lists a channel of this kind has, each with its words and whether
+/// everyone may by default. Who may see a channel is asked of both kinds;
+/// the defaults for all channels (`None`) have every list.
+fn perms_of(kind: Option<ChannelKind>) -> Vec<(&'static str, &'static str, bool)> {
+    let voice = kind.map(|kind| kind == ChannelKind::Voice);
+    PERMS
+        .iter()
+        .filter(|(perm, _, for_voice, _)| {
+            *perm == "view" || voice.is_none_or(|voice| *for_voice == voice)
+        })
+        .map(|(perm, label, _, everyone)| (*perm, *label, *everyone))
+        .collect()
+}
+
+/// The names an entry of the audit log is put into words with: of a
+/// member, and of a channel or a group that is still there (the log
+/// outlives both).
+struct Names<'a> {
+    member: &'a dyn Fn(&str) -> String,
+    channel: &'a dyn Fn(&str) -> Option<String>,
+    group: &'a dyn Fn(&str) -> Option<String>,
+}
+
+impl Names<'_> {
+    /// Who an entry of an access list is (`subjectName` on the web).
+    fn subject(&self, subject: &str) -> String {
+        if let Some(user) = subject.strip_prefix("u:") {
+            return (self.member)(user);
+        }
+        if let Some(group) = subject.strip_prefix("g:") {
+            return (self.group)(group).unwrap_or_else(|| t("core.acl.deletedGroup"));
+        }
+        match subject.strip_prefix("r:") {
+            Some("member") => t("core.acl.everyone"),
+            Some("mod") => t("core.acl.modsUp"),
+            Some("admin") => t("core.acl.admins"),
+            Some("owner") => t("core.acl.owner"),
+            _ => cut(subject, 32),
+        }
+    }
+}
+
+/// The most subjects of a changed access list that are named in the log.
+const MAX_AUDIT_SUBJECTS: usize = 20;
+
+/// One line saying what an entry of the audit log did (`describe` of
+/// `Moderation.svelte`). Entries come from every client there is and from
+/// servers newer than this program, so nothing in one is taken for
+/// granted: what is not understood is said to be that, in words, and never
+/// shown as it came. What is shown of it is cut.
+fn describe(act: &str, names: &Names<'_>) -> String {
+    use serde_json::Value;
+    let action = match serde_json::from_str::<Value>(act) {
+        Ok(action @ Value::Object(_)) => action,
+        _ => return t("dialogs.audit.unknown"),
     };
     let s = |k: &str| {
         action
@@ -3034,14 +3219,31 @@ fn describe(e: &AuditEntry, name_of: &dyn Fn(&str) -> String) -> String {
             .unwrap_or("")
             .to_owned()
     };
-    let user = || name_of(&s("user"));
-    let reason = s("reason");
-    let with = |plain: &str, why: &str, p: &[(&str, &str)]| {
-        if reason.is_empty() {
-            tp(plain, p)
-        } else {
+    // There, and not null.
+    let given = |k: &str| action.get(k).is_some_and(|v| !v.is_null());
+    // As a script takes a value for yes.
+    let yes = |k: &str| match action.get(k) {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(Value::Number(n)) => n.as_f64().is_some_and(|n| n != 0.0),
+        Some(Value::String(s)) => !s.is_empty(),
+        Some(_) => true,
+    };
+    let user = || (names.member)(&s("user"));
+    let channel_of = |k: &str| {
+        action
+            .get(k)
+            .and_then(|v| v.as_str())
+            .and_then(names.channel)
+    };
+    let group_of = |k: &str| action.get(k).and_then(|v| v.as_str()).and_then(names.group);
+    // A reason, when there is one, goes after the sentence.
+    let reason = action.get("reason").and_then(|v| v.as_str());
+    let with = |plain: &str, why: &str, p: &[(&str, &str)]| match reason {
+        None => tp(plain, p),
+        Some(reason) => {
             let mut all = p.to_vec();
-            let r = cut(&reason, 200);
+            let r = cut(reason, 200);
             all.push(("reason", &r));
             tp(why, &all)
         }
@@ -3049,23 +3251,30 @@ fn describe(e: &AuditEntry, name_of: &dyn Fn(&str) -> String) -> String {
     match s("k").as_str() {
         "leave" => t("dialogs.audit.leave"),
         "role" => tp(
-            "dialogs.audit.role",
-            &[("name", &user()), ("role", &cut(&s("role"), 16))],
+            match s("role").as_str() {
+                "owner" => "dialogs.audit.roleOwner",
+                "admin" => "dialogs.audit.roleAdmin",
+                "mod" => "dialogs.audit.roleMod",
+                "regular" => "dialogs.audit.roleRegular",
+                "member" => "dialogs.audit.roleMember",
+                _ => "dialogs.audit.roleOther",
+            },
+            &[("name", &user())],
         ),
         "timeout" => match action.get("until").and_then(|v| v.as_i64()) {
-            Some(until) => with(
+            Some(until) if until != 0 => with(
                 "dialogs.audit.timeout",
                 "dialogs.audit.timeoutReason",
                 &[("name", &user()), ("date", &time::full(until))],
             ),
-            None => tp("dialogs.audit.timeoutEnded", &[("name", &user())]),
+            _ => tp("dialogs.audit.timeoutEnded", &[("name", &user())]),
         },
         "kick" => with(
             "dialogs.audit.kick",
             "dialogs.audit.kickReason",
             &[("name", &user())],
         ),
-        "ban" if action.get("purge").is_some() => with(
+        "ban" if yes("purge") => with(
             "dialogs.audit.banPurge",
             "dialogs.audit.banPurgeReason",
             &[("name", &user())],
@@ -3076,41 +3285,178 @@ fn describe(e: &AuditEntry, name_of: &dyn Fn(&str) -> String) -> String {
             &[("name", &user())],
         ),
         "unban" => tp("dialogs.audit.unban", &[("name", &user())]),
-        "voice_mute" if action.get("on").and_then(|v| v.as_bool()) == Some(true) => {
-            tp("dialogs.audit.voiceMuted", &[("name", &user())])
-        }
+        "voice_mute" if yes("on") => tp("dialogs.audit.voiceMuted", &[("name", &user())]),
         "voice_mute" => tp("dialogs.audit.voiceUnmuted", &[("name", &user())]),
         "voice_kick" => tp("dialogs.audit.voiceKick", &[("name", &user())]),
         "invite_create" => t("dialogs.audit.inviteCreate"),
         "invite_revoke" => t("dialogs.audit.inviteRevoke"),
-        "channel_create" => match s("kind").as_str() {
-            "text" => tp(
-                "dialogs.audit.channelText",
-                &[("name", &cut(&s("name"), 48))],
-            ),
-            "voice" => tp(
-                "dialogs.audit.channelVoice",
-                &[("name", &cut(&s("name"), 48))],
-            ),
-            kind => tp(
-                "dialogs.audit.channelOther",
-                &[("kind", &cut(kind, 16)), ("name", &cut(&s("name"), 48))],
-            ),
-        },
-        "channel_delete" => t("dialogs.audit.channelDelete"),
-        "server_update" if action.get("name").is_some() => tp(
-            "dialogs.audit.renameServer",
-            &[("server", &cut(&s("name"), 32))],
+        "channel_create" => tp(
+            match s("kind").as_str() {
+                "text" => "dialogs.audit.channelText",
+                "voice" => "dialogs.audit.channelVoice",
+                _ => "dialogs.audit.channelOther",
+            },
+            &[("name", &cut(&s("name"), 48))],
         ),
-        "server_update" => tp(
-            "dialogs.audit.invitesBy",
-            &[("who", &cut(&s("invites_by"), 16))],
+        "channel_delete" => t("dialogs.audit.channelDelete"),
+        "channel_update" => {
+            // One entry can change several things. The sentences are for
+            // what the clients send in one; any other mix is said in
+            // general.
+            let (name, topic, position) = (given("name"), given("topic"), given("position"));
+            let renamed = [("name", cut(&s("name"), 48))];
+            let renamed: Vec<(&str, &str)> =
+                renamed.iter().map(|(k, v)| (*k, v.as_str())).collect();
+            match (name, topic, position) {
+                (true, false, false) => tp("dialogs.audit.channelRename", &renamed),
+                (true, true, false) => tp("dialogs.audit.channelRenameTopic", &renamed),
+                (false, true, false) => match channel_of("id") {
+                    Some(c) => tp("dialogs.audit.channelTopic", &[("channel", &c)]),
+                    None => t("dialogs.audit.channelTopicGone"),
+                },
+                (false, false, true) => match channel_of("id") {
+                    Some(c) => tp("dialogs.audit.channelMove", &[("channel", &c)]),
+                    None => t("dialogs.audit.channelMoveGone"),
+                },
+                _ => t("dialogs.audit.channelChange"),
+            }
+        }
+        "acl_set" => {
+            let perm = s("perm");
+            let Some((_, label, _, everyone)) = PERMS.iter().find(|(p, ..)| *p == perm) else {
+                return t("dialogs.audit.aclOther");
+            };
+            let subjects: Vec<String> = action
+                .get("subjects")
+                .and_then(|v| v.as_array())
+                .map(|list| {
+                    list.iter()
+                        .filter_map(|v| v.as_str())
+                        .take(MAX_AUDIT_SUBJECTS)
+                        .map(|subject| names.subject(subject))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let named = cut(&subjects.join(", "), 300);
+            let perm = t(label);
+            if action.get("channel").and_then(|v| v.as_str()) == Some("") {
+                // The list for all channels taken away: who may is what
+                // the program starts with.
+                let who = if !named.is_empty() {
+                    named
+                } else if *everyone {
+                    t("dialogs.acl.everyone")
+                } else {
+                    t("dialogs.acl.modsAndUp")
+                };
+                return tp(
+                    "dialogs.audit.aclDefaults",
+                    &[("perm", &perm), ("who", &who)],
+                );
+            }
+            let who = if named.is_empty() {
+                t("dialogs.audit.aclBackToDefault")
+            } else {
+                named
+            };
+            match channel_of("channel") {
+                Some(c) => tp(
+                    "dialogs.audit.aclChannel",
+                    &[("channel", &c), ("perm", &perm), ("who", &who)],
+                ),
+                None => tp(
+                    "dialogs.audit.aclChannelGone",
+                    &[("perm", &perm), ("who", &who)],
+                ),
+            }
+        }
+        "group_create" => tp(
+            "dialogs.audit.groupCreate",
+            &[("name", &cut(&s("name"), 32))],
+        ),
+        "group_update" => match (given("name"), given("color")) {
+            (true, true) => tp(
+                "dialogs.audit.groupRenameColour",
+                &[("name", &cut(&s("name"), 32))],
+            ),
+            (true, false) => tp(
+                "dialogs.audit.groupRename",
+                &[("name", &cut(&s("name"), 32))],
+            ),
+            (false, false) => t("dialogs.audit.groupChange"),
+            (false, true) => match group_of("id") {
+                Some(g) => tp("dialogs.audit.groupColour", &[("group", &g)]),
+                None => t("dialogs.audit.groupColourGone"),
+            },
+        },
+        "group_delete" => t("dialogs.audit.groupDelete"),
+        "group_member" => match (yes("on"), group_of("group")) {
+            (true, Some(g)) => tp(
+                "dialogs.audit.groupAdd",
+                &[("name", &user()), ("group", &g)],
+            ),
+            (true, None) => tp("dialogs.audit.groupAddGone", &[("name", &user())]),
+            (false, Some(g)) => tp(
+                "dialogs.audit.groupRemove",
+                &[("name", &user()), ("group", &g)],
+            ),
+            (false, None) => tp("dialogs.audit.groupRemoveGone", &[("name", &user())]),
+        },
+        "server_update" => match (given("name"), given("invites_by"), s("invites_by").as_str()) {
+            (true, false, _) => tp(
+                "dialogs.audit.renameServer",
+                &[("server", &cut(&s("name"), 32))],
+            ),
+            (false, true, "member") => t("dialogs.audit.invitesByMember"),
+            (false, true, "mod") => t("dialogs.audit.invitesByMod"),
+            _ => t("dialogs.audit.serverChange"),
+        },
+        "tables" if yes("on") => t("dialogs.audit.tablesOn"),
+        "tables" => t("dialogs.audit.tablesOff"),
+        "cases" => {
+            let on = action.get("on").and_then(|v| v.as_bool());
+            match (on, given("on"), given("group")) {
+                (Some(true), _, false) => t("dialogs.audit.casesOn"),
+                (Some(false), _, false) => t("dialogs.audit.casesOff"),
+                (_, true, _) | (_, _, false) => t("dialogs.audit.casesChange"),
+                _ if action.get("group").and_then(|v| v.as_str()) == Some("") => {
+                    t("dialogs.audit.casesGroupNone")
+                }
+                _ => match group_of("group") {
+                    Some(g) => tp("dialogs.audit.casesGroup", &[("group", &g)]),
+                    None => t("dialogs.audit.casesGroupGone"),
+                },
+            }
+        }
+        "case_gift" => tp(
+            "dialogs.audit.caseGift",
+            &[
+                ("name", &user()),
+                (
+                    "n",
+                    &action
+                        .get("n")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0)
+                        .to_string(),
+                ),
+            ],
         ),
         "file_move" => tp(
             "dialogs.audit.fileMove",
             &[
                 ("from", &cut(&s("from"), 80)),
-                ("to", &cut(&format!("{}/{}", s("folder"), s("name")), 80)),
+                (
+                    "to",
+                    &cut(
+                        &format!(
+                            "{}/{}",
+                            Some(s("folder")).filter(|f| f != "/").unwrap_or_default(),
+                            s("name")
+                        ),
+                        80,
+                    ),
+                ),
             ],
         ),
         "file_delete" => tp(
@@ -3118,10 +3464,13 @@ fn describe(e: &AuditEntry, name_of: &dyn Fn(&str) -> String) -> String {
             &[("name", &cut(&s("name"), 80))],
         ),
         "message_delete" => match action.get("author").and_then(|v| v.as_str()) {
-            Some(a) => tp("dialogs.audit.messageDelete", &[("name", &name_of(a))]),
+            Some(a) => tp(
+                "dialogs.audit.messageDelete",
+                &[("name", &(names.member)(a))],
+            ),
             None => t("dialogs.audit.messageDeleteSomeone"),
         },
-        other => cut(other, 32),
+        _ => t("dialogs.audit.unknown"),
     }
 }
 
@@ -3137,6 +3486,308 @@ mod tests {
         assert!(warn, "shown like a signed entry");
         assert_ne!(t(unsigned), unsigned, "no words for it");
         assert!(audit_mark(Some(false)).1);
+    }
+
+    fn member(u: &str) -> String {
+        format!("<{}>", cut(u, 8))
+    }
+
+    fn channel(c: &str) -> Option<String> {
+        (c == "c1").then(|| "general".to_owned())
+    }
+
+    fn group(g: &str) -> Option<String> {
+        (g == "g1").then(|| "Crew".to_owned())
+    }
+
+    const NAMES: Names<'static> = Names {
+        member: &member,
+        channel: &channel,
+        group: &group,
+    };
+
+    fn said(act: serde_json::Value) -> String {
+        describe(&act.to_string(), &NAMES)
+    }
+
+    #[test]
+    fn every_action_of_the_audit_log_has_its_sentence() {
+        use serde_json::json;
+        let all = [
+            (json!({"k": "leave"}), "left the server"),
+            (
+                json!({"k": "role", "user": "u", "role": "regular"}),
+                "made <u> a member",
+            ),
+            (
+                json!({"k": "role", "user": "u", "role": "member"}),
+                "made <u> a guest",
+            ),
+            (
+                json!({"k": "role", "user": "u", "role": "king"}),
+                "changed the role of <u>",
+            ),
+            (
+                json!({"k": "timeout", "user": "u", "until": 0}),
+                "ended the timeout of <u>",
+            ),
+            (
+                json!({"k": "timeout", "user": "u"}),
+                "ended the timeout of <u>",
+            ),
+            (
+                json!({"k": "ban", "user": "u", "purge": false}),
+                "banned <u>",
+            ),
+            (
+                json!({"k": "ban", "user": "u", "purge": true, "reason": "spam"}),
+                "banned <u> and deleted their recent messages — spam",
+            ),
+            (
+                json!({"k": "channel_create", "kind": "stage", "name": "x"}),
+                "created the channel x",
+            ),
+            (
+                json!({"k": "channel_update", "id": "c1", "name": "new"}),
+                "renamed a channel to new",
+            ),
+            (
+                json!({"k": "channel_update", "id": "c1", "name": "new", "topic": ""}),
+                "renamed a channel to new and changed its topic",
+            ),
+            (
+                json!({"k": "channel_update", "id": "c1", "topic": "t"}),
+                "changed the topic of the channel general",
+            ),
+            (
+                json!({"k": "channel_update", "id": "gone", "topic": "t"}),
+                "changed the topic of a channel that no longer exists",
+            ),
+            (
+                json!({"k": "channel_update", "id": "c1", "position": 2}),
+                "moved the channel general in the list",
+            ),
+            (
+                json!({"k": "channel_update", "id": "gone", "position": 2}),
+                "moved a channel that no longer exists",
+            ),
+            (
+                json!({"k": "channel_update", "id": "c1", "name": "n", "position": 2}),
+                "changed a channel",
+            ),
+            (
+                json!({"k": "channel_update", "id": "c1", "name": null}),
+                "changed a channel",
+            ),
+            (
+                json!({"k": "acl_set", "channel": "c1", "perm": "manage_messages",
+                       "subjects": ["r:mod", "g:g1", "g:gone", "u:abc", 7]}),
+                "changed access to the channel general — Delete others' messages: Moderators and up, Crew, a deleted group, <abc>",
+            ),
+            (
+                json!({"k": "acl_set", "channel": "c1", "perm": "send", "subjects": null}),
+                "changed access to the channel general — Write messages: the default again",
+            ),
+            (
+                json!({"k": "acl_set", "channel": "gone", "perm": "view", "subjects": ["r:admin"]}),
+                "changed access to a channel that no longer exists — See the channel: Admins",
+            ),
+            (
+                json!({"k": "acl_set", "channel": "", "perm": "mention_everyone"}),
+                "changed the access defaults for all channels — Ping @everyone: Moderators and up",
+            ),
+            (
+                json!({"k": "acl_set", "channel": "", "perm": "send", "subjects": []}),
+                "changed the access defaults for all channels — Write messages: Everyone",
+            ),
+            (
+                json!({"k": "acl_set", "channel": "c1", "perm": "fly"}),
+                "changed an access list",
+            ),
+            (
+                json!({"k": "group_create", "name": "Crew"}),
+                "created the group Crew",
+            ),
+            (
+                json!({"k": "group_update", "id": "g1", "name": "Team"}),
+                "renamed a group to Team",
+            ),
+            (
+                json!({"k": "group_update", "id": "g1", "name": "Team", "color": "red"}),
+                "renamed a group to Team and changed its colour",
+            ),
+            (
+                json!({"k": "group_update", "id": "g1", "color": "red"}),
+                "changed the colour of the group Crew",
+            ),
+            (
+                json!({"k": "group_update", "id": "gone", "color": "red"}),
+                "changed the colour of a group that no longer exists",
+            ),
+            (json!({"k": "group_update", "id": "g1"}), "changed a group"),
+            (json!({"k": "group_delete", "id": "g1"}), "deleted a group"),
+            (
+                json!({"k": "group_member", "group": "g1", "user": "u", "on": true}),
+                "added <u> to the group Crew",
+            ),
+            (
+                json!({"k": "group_member", "group": "gone", "user": "u", "on": true}),
+                "added <u> to a group that no longer exists",
+            ),
+            (
+                json!({"k": "group_member", "group": "g1", "user": "u", "on": false}),
+                "removed <u> from the group Crew",
+            ),
+            (
+                json!({"k": "group_member", "group": 5, "user": "u"}),
+                "removed <u> from a group that no longer exists",
+            ),
+            (
+                json!({"k": "server_update", "name": "Home"}),
+                "renamed the server to Home",
+            ),
+            (
+                json!({"k": "server_update", "invites_by": "member"}),
+                "allowed every member to create invites",
+            ),
+            (
+                json!({"k": "server_update", "invites_by": "mod"}),
+                "limited creating invites to moderators and up",
+            ),
+            (
+                json!({"k": "server_update", "invites_by": "cats"}),
+                "changed the server settings",
+            ),
+            (
+                json!({"k": "server_update", "name": "Home", "invites_by": "mod"}),
+                "changed the server settings",
+            ),
+            (
+                json!({"k": "tables", "on": true}),
+                "switched tables for games on",
+            ),
+            (
+                json!({"k": "tables", "on": false}),
+                "switched tables for games off",
+            ),
+            (json!({"k": "cases", "on": true}), "switched cases on"),
+            (json!({"k": "cases", "on": false}), "switched cases off"),
+            (json!({"k": "cases"}), "changed the settings for cases"),
+            (
+                json!({"k": "cases", "on": true, "group": "g1"}),
+                "changed the settings for cases",
+            ),
+            (
+                json!({"k": "cases", "group": ""}),
+                "let no group earn cases any more",
+            ),
+            (
+                json!({"k": "cases", "group": "g1"}),
+                "let the group Crew earn cases",
+            ),
+            (
+                json!({"k": "cases", "group": "gone"}),
+                "let a group earn cases that no longer exists",
+            ),
+            (
+                json!({"k": "case_gift", "user": "u", "n": 3}),
+                "gave <u> cases: 3",
+            ),
+            (
+                json!({"k": "case_gift", "user": "u", "n": "many"}),
+                "gave <u> cases: 0",
+            ),
+            (
+                json!({"k": "file_move", "from": "/a/x.txt", "folder": "/", "name": "y.txt"}),
+                "moved file /a/x.txt to /y.txt",
+            ),
+            (
+                json!({"k": "file_move", "from": "/x.txt", "folder": "/b", "name": "x.txt"}),
+                "moved file /x.txt to /b/x.txt",
+            ),
+            (
+                json!({"k": "message_delete"}),
+                "deleted a message by someone",
+            ),
+        ];
+        for (act, words) in all {
+            assert_eq!(said(act.clone()), words, "{act}");
+        }
+    }
+
+    #[test]
+    fn an_entry_that_is_not_understood_is_never_shown_as_it_came() {
+        use serde_json::json;
+        let unknown = "did something this version of Schatter does not know";
+        for act in ["", "not json", "[1,2]", "7", "\"k\"", "null", "{}"] {
+            assert_eq!(describe(act, &NAMES), unknown, "{act}");
+        }
+        assert_eq!(said(json!({"k": "<b>fly</b>"})), unknown);
+        assert_eq!(said(json!({"k": 7})), unknown);
+        assert_eq!(said(json!({"k": ["role"]})), unknown);
+        // What a sentence takes from an entry is cut, however long it came.
+        let long = "x".repeat(10_000);
+        for act in [
+            json!({"k": "channel_create", "kind": "text", "name": long}),
+            json!({"k": "kick", "user": long, "reason": long}),
+            json!({"k": "file_move", "from": long, "folder": long, "name": long}),
+            json!({"k": "acl_set", "channel": "c1", "perm": "view",
+                   "subjects": vec![format!("r:{long}"); 500]}),
+            json!({"k": "acl_set", "channel": "c1", "perm": "view",
+                   "subjects": vec![format!("u:{long}"); 500]}),
+        ] {
+            assert!(said(act).chars().count() < 700);
+        }
+    }
+
+    #[test]
+    fn older_entries_are_asked_for_from_where_the_server_says_and_only_further_back() {
+        // The first page: from where the server says, past what is hidden.
+        assert_eq!(audit_from(Some(40), Some(90), None), Some(40));
+        // A page of nothing shown still leads on.
+        assert_eq!(audit_from(Some(40), None, None), Some(40));
+        assert_eq!(audit_from(Some(40), None, Some(100)), Some(40));
+        // A server from before `next`: from the oldest entry here.
+        assert_eq!(audit_from(None, Some(90), None), Some(90));
+        assert_eq!(audit_from(None, Some(90), Some(190)), Some(90));
+        assert_eq!(audit_from(None, None, None), None);
+        // A place that is not further back is not asked for again: the
+        // oldest entry here is, if that is.
+        assert_eq!(audit_from(Some(100), Some(60), Some(100)), Some(60));
+        assert_eq!(audit_from(Some(500), Some(60), Some(100)), Some(60));
+        assert_eq!(audit_from(Some(500), Some(100), Some(100)), None);
+        assert_eq!(audit_from(Some(100), None, Some(100)), None);
+        // No log has such a place.
+        assert_eq!(audit_from(Some(0), None, None), None);
+        assert_eq!(audit_from(Some(-3), Some(-9), None), None);
+    }
+
+    #[test]
+    fn a_channel_has_the_lists_of_its_kind() {
+        let of = |kind| -> Vec<&str> { perms_of(kind).iter().map(|p| p.0).collect() };
+        assert_eq!(
+            of(Some(ChannelKind::Text)),
+            [
+                "view",
+                "send",
+                "react",
+                "mention_everyone",
+                "manage_messages",
+                "attach"
+            ]
+        );
+        assert_eq!(of(Some(ChannelKind::Voice)), ["view", "speak", "share"]);
+        assert_eq!(of(None).len(), PERMS.len());
+        // Mentioning everyone and deleting others' messages are for
+        // moderators and up where no list says otherwise.
+        for (perm, label, everyone) in perms_of(Some(ChannelKind::Text)) {
+            assert_eq!(
+                everyone,
+                !matches!(perm, "mention_everyone" | "manage_messages"),
+                "{perm}"
+            );
+            assert!(super::super::i18n::exists(label), "{label}");
+        }
     }
 
     #[test]

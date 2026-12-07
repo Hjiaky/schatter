@@ -13,3 +13,18 @@ cpal = "0.15"
 # WebRTC's echo canceller (AEC3), in Rust: what a browser does to the microphone.
 aec3 = { version = "0.4", default-features = false }
 log = "0.4"
+
+# The screen's sound without this program's own (WASAPI's process loopback,
+# process_loopback.rs): the versions Cargo.lock already holds for Rune's
+# crates. `windows-core` because `#[implement]` names it.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_Media_Audio",
+    "Win32_Security",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+] }
+windows-core = "0.62.2"

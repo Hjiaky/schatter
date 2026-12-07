@@ -12,9 +12,19 @@ export default {
   'native.identity.file':
     'Your identity is kept in {path}. It is the file the web client exports and imports, so you can be the same person in both.',
   'native.device.output': 'Speakers or headphones',
+  'native.device.micLost': 'The microphone is gone. Now in use: {name}.',
+  'native.device.micLostNone': 'The microphone is gone, and there is no other one.',
+  'native.device.outLost': 'The speakers or headphones are gone. Now in use: {name}.',
+  'native.device.outLostNone': 'The speakers or headphones are gone, and there are no others.',
+  'native.device.notTaken': '{wanted} could not be opened. Now in use: {name}.',
   'native.share.what': 'What is shown',
   'native.share.pointer': 'Show the mouse pointer in the picture',
   'native.share.sound': 'Share the sound of the screen too',
+  'native.people.lossUp': 'Packets lost, sending',
+  'native.people.lossDown': 'Packets lost, receiving',
+  'native.people.sentInAll': 'Sent in all',
+  'native.people.receivedInAll': 'Received in all',
+  'native.watch.most': 'No more than {n} screens are watched at once.',
   'native.share.gone':
     'What was chosen to share is not there any more. Choose again: right click on “Share your screen”.',
   'native.share.windowNote':
