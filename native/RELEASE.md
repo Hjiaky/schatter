@@ -60,6 +60,15 @@ tried", and that list is what stands between this and 0.1.0.
   window until dismissed and, with the window in the background, is a
   notification (where the server has pokes; at most four shown per server,
   and one sound and notification every two seconds).
+- **Cases and the collection.** As on the web: cases earned in voice or
+  given by the owner, with news of them at the top of the window; the
+  collection behind the button beside one's name and in one's own card,
+  where a case is opened (the latch, the strip, what was in it, with its
+  sound), the items are sorted and filtered, worn and discarded, and one's
+  card is shown as the others see it. The picture behind every card is
+  what its member wears, the picture they chose, or their key's. The owner
+  switches cases on and off and gives them, from the server's settings or
+  a member's card; the audit log says so.
 - **Notifications.** On the desktop, per server and channel as on the web
   (all, mentions, nothing), with or without the text. A click opens the
   channel. The window's title counts mentions.
@@ -137,6 +146,11 @@ Nothing the web client does is missing. Where they differ:
 - A channel is held 2000 messages at a time: scrolling back past that
   lets the newest go and pages them in again on the way down, where the
   web client keeps all it loaded. Both reach the first message.
+- Cases: the pictures stand still. No gloss follows the pointer, foil
+  does not drift and the stars of gold items do not twinkle; the mark of
+  the strip does not jump at each tile, and the crate does not squash
+  unevenly. The number of cases to give is set with − and +. One's own
+  card picture is not chosen here (the web client's profile does it).
 - Neither updates itself. As the desktop app does, it says when a server
   it is on hands out a newer release of it (servers list the native
   client's packages beside the desktop app's), and the link opens in the

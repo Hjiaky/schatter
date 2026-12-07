@@ -552,6 +552,99 @@ async fn the_window_with_something_in_it() {
     screenshot("look-23-poke");
 }
 
+/// The collection: the owner gives Mo cases, Mo is told so, opens one,
+/// and puts what was in it on the card. What the window draws of it is in
+/// the screenshots; what it does, in what it prints.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a display with a window manager and xdotool: run ./e2e.sh"]
+async fn the_collection() {
+    let scratch = std::env::temp_dir().join(format!("schatter-cases-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::create_dir_all(&scratch).unwrap();
+    let (url, claim) = server(scratch.join("server"), "Harbour").await;
+    let olivia = Identity::generate("Olivia").unwrap();
+    let mut options = Options::new(&url);
+    options.claim = claim;
+    let (mut session, _) = Session::connect(&olivia, &options).await.unwrap();
+    session
+        .act(&Action::InviteCreate {
+            max_uses: None,
+            expires_in: None,
+        })
+        .await
+        .unwrap();
+    let invite = wait(&mut session, "an invite", |f| match f {
+        Frame::Invite { code } => Some(code.clone()),
+        _ => None,
+    })
+    .await;
+    let mut app = App::start(
+        &["--address", &url, "--invite", &invite, "--name", "Mo"],
+        &scratch.join("app"),
+    );
+    app.expect("no cases yet", |l| l.starts_with("TRACE cases n=0 "))
+        .await;
+    let mo = wait(&mut session, "Mo", |f| match f {
+        Frame::Member { member } if member.name == "Mo" => Some(member.id.clone()),
+        _ => None,
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+
+    // Three cases from the owner: said at the top of the window.
+    session
+        .act(&Action::CaseGift {
+            user: mo.clone(),
+            n: 3,
+        })
+        .await
+        .unwrap();
+    app.expect("the news", |l| l == "TRACE case news 3 gift").await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    screenshot("cases-1-news");
+
+    // "Show collection" in the news opens it.
+    click(NEWS_SHOW.0, NEWS_SHOW.1);
+    app.expect("the collection", |l| l == "TRACE dialog collection")
+        .await;
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    screenshot("cases-2-collection");
+
+    // Opened: the server's answer starts the strip, which stops on it.
+    click(OPEN_CASE.0, OPEN_CASE.1);
+    app.expect("asked", |l| l == "TRACE case asked").await;
+    app.expect("what was in it", |l| l.starts_with("TRACE case opened "))
+        .await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    screenshot("cases-3-rolling");
+    app.expect("what was in it, shown", |l| {
+        l.starts_with("TRACE case shown ")
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    screenshot("cases-4-reveal");
+
+    // Put on the card, as everyone on the server sees it.
+    click(WEAR.0, WEAR.1);
+    app.expect("worn", |l| l.starts_with("TRACE case wear ")).await;
+    app.expect("on the card", |l| {
+        l.starts_with("TRACE cases n=2 ") && l.contains(" items=1 ") && !l.ends_with("worn=-")
+    })
+    .await;
+    wait(&mut session, "Mo's card", |f| match f {
+        Frame::Member { member } if member.id == mo && member.skin.is_some() => Some(()),
+        _ => None,
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    screenshot("cases-5-worn");
+}
+
+/// Where the collection's buttons are, in the window as it opens.
+const NEWS_SHOW: (u32, u32) = (0, 0);
+const OPEN_CASE: (u32, u32) = (0, 0);
+const WEAR: (u32, u32) = (0, 0);
+
 /// Half a second of a tone, as a WAV: a sound for the soundboard.
 fn wav() -> Vec<u8> {
     let rate = 48_000u32;

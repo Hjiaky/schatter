@@ -728,6 +728,7 @@ impl Client {
                 el().group_opacity(0.0, 1.0)
                     .child(icon("sliders", 16.0, th.text_3)),
             )
+            .children(self.collection_button())
             .on_press_tx(|s: &mut Client, tx| {
                 let dialog = super::settings::SettingsDialog::new(s);
                 s.open(Dialog::Settings(dialog), tx);

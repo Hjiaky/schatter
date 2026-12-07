@@ -1143,6 +1143,8 @@ impl Client {
             Dialog::Picture(w) => (self.picture_view(w, cx), 920.),
             Dialog::Settings(d) => (self.settings_view(d, cx), 720.),
             Dialog::Emoji(p) => (self.emoji_view(p, cx), 0.),
+            Dialog::Collection(d) => (self.collection_view(d, cx), 960.),
+            Dialog::GiftCases(d) => (self.gift_cases_view(d, cx), 416.),
         };
         // The emoji picker floats over the window without a veil, at its
         // foot on the right, as the web client's does.
@@ -1840,7 +1842,8 @@ impl Client {
                     list = list.child(parts::hint(t("dialogs.audit.empty"), th));
                 }
                 for (i, e) in d.audit.iter().enumerate() {
-                    let what = describe(e, &name_of);
+                    let what = super::cases::audit(e, state)
+                        .unwrap_or_else(|| describe(e, &name_of));
                     let (mark, warn) = audit_mark(e.verified);
                     let (mark, colour) = (t(mark), if warn { th.danger } else { th.text_3 });
                     list = list.child(
@@ -2444,6 +2447,7 @@ impl Client {
                     .child(parts::hint(t("dialogs.serverSettings.tablesNote"), th)),
             );
         }
+        body = body.children(self.cases_settings(&key));
         if has_sound {
             let mut slots = row().gap(S4);
             for (i, label) in [

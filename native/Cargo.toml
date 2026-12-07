@@ -63,6 +63,10 @@ rune-fx = { workspace = true }
 # version Rune itself has, with what Rune asks of it.
 wgpu = { version = "~30.0.1", default-features = false }
 image = { version = "0.25.10", default-features = false, features = ["png"] }
+# The pictures out of cases (src/skin.rs), drawn as the web client draws
+# them, from SVG: the version Rune draws its SVG with, without fonts or
+# pictures inside a picture.
+resvg = { version = "0.45.1", default-features = false }
 getrandom = "0.4"
 log = "0.4"
 serde = { version = "1", features = ["derive"] }
