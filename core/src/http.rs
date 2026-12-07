@@ -75,6 +75,29 @@ pub async fn put(
     request(address, "PUT", path, Some((content_type, body)), limits).await
 }
 
+/// `GET` a path of the server at `address` and hand its body to `sink`
+/// as it arrives, for what is too large to hold: nothing of it is kept
+/// here. The body of an answer that is not a success (2xx) is not read;
+/// its status is returned all the same. Besides `limits` (the whole body
+/// at most `max_body`, all of it within `within`), the server may be
+/// silent for at most `idle` at a time. An error from `sink` ends the
+/// request with that error.
+pub async fn get_to(
+    address: &str,
+    path: &str,
+    limits: &Limits,
+    idle: Duration,
+    sink: &mut (dyn FnMut(&[u8]) -> Result<()> + Send),
+) -> Result<u16> {
+    let how = How {
+        max_body: limits.max_body,
+        idle: Some(idle),
+        failure_body: false,
+    };
+    let head = call(address, "GET", path, None, limits, how, sink).await?;
+    Ok(head.status)
+}
+
 /// A piece of a path, with everything that is not plainly safe in a path
 /// written as `%XX`.
 pub fn encode(piece: &str) -> String {
@@ -87,6 +110,17 @@ pub fn encode(piece: &str) -> String {
         }
     }
     out
+}
+
+/// How an answer is read.
+#[derive(Clone, Copy)]
+struct How {
+    max_body: usize,
+    /// The longest silence between two reads; `None`: only the whole
+    /// request's time counts.
+    idle: Option<Duration>,
+    /// Whether the body of an answer that is not a success is read.
+    failure_body: bool,
 }
 
 /// Whether `path` may be asked for: absolute, printable ASCII, nothing
@@ -106,6 +140,35 @@ async fn request(
     body: Option<(&str, &[u8])>,
     limits: &Limits,
 ) -> Result<Response> {
+    let how = How {
+        max_body: limits.max_body,
+        idle: None,
+        failure_body: true,
+    };
+    let mut kept = Vec::new();
+    let head = {
+        let mut sink = |data: &[u8]| {
+            kept.extend_from_slice(data);
+            Ok(())
+        };
+        call(address, method, path, body, limits, how, &mut sink).await?
+    };
+    Ok(Response {
+        status: head.status,
+        content_type: head.content_type,
+        body: kept,
+    })
+}
+
+async fn call(
+    address: &str,
+    method: &str,
+    path: &str,
+    body: Option<(&str, &[u8])>,
+    limits: &Limits,
+    how: How,
+    sink: &mut (dyn FnMut(&[u8]) -> Result<()> + Send),
+) -> Result<Head> {
     let address = Address::parse(address)?;
     check_path(path)?;
     if let Some((content_type, _)) = body
@@ -121,9 +184,9 @@ async fn request(
         let _ = tcp.set_nodelay(true);
         if address.tls {
             let tls = crate::tls::connect(tcp, &address.host, &limits.extra_roots).await?;
-            exchange(tls, &address, method, path, body, limits.max_body).await
+            exchange(tls, &address, method, path, body, how, sink).await
         } else {
-            exchange(tcp, &address, method, path, body, limits.max_body).await
+            exchange(tcp, &address, method, path, body, how, sink).await
         }
     };
     tokio::time::timeout(limits.within, go)
@@ -137,8 +200,9 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
     method: &str,
     path: &str,
     body: Option<(&str, &[u8])>,
-    max_body: usize,
-) -> Result<Response> {
+    how: How,
+    sink: &mut (dyn FnMut(&[u8]) -> Result<()> + Send),
+) -> Result<Head> {
     let net = |e: std::io::Error| Error::Network(brief(&e.to_string(), 200));
     let mut head = format!(
         "{method} {path} HTTP/1.1\r\nHost: {}\r\nUser-Agent: schatter\r\nAccept-Encoding: identity\r\nConnection: close\r\n",
@@ -156,17 +220,70 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
         io.write_all(data).await.map_err(net)?;
     }
     io.flush().await.map_err(net)?;
-    read_response(&mut io, method == "HEAD", max_body).await
+    read_answer(&mut io, method == "HEAD", how, sink).await
 }
 
-/// Reads one answer: its head, then as much body as it says it has.
+/// The head of an answer, as far as it matters here.
+struct Head {
+    status: u16,
+    /// The `Content-Type`, without parameters, lowercase.
+    content_type: Option<String>,
+}
+
+/// One read, which waits no longer than `idle` where that is given.
+async fn read_some<S: AsyncRead + Unpin>(
+    io: &mut S,
+    buf: &mut [u8],
+    idle: Option<Duration>,
+) -> Result<usize> {
+    let net = |e: std::io::Error| Error::Network(brief(&e.to_string(), 200));
+    match idle {
+        None => io.read(buf).await.map_err(net),
+        Some(idle) => tokio::time::timeout(idle, io.read(buf))
+            .await
+            .map_err(|_| Error::Timeout("a server that went silent"))?
+            .map_err(net),
+    }
+}
+
+/// Reads one answer into memory: its head, then as much body as it says
+/// it has, at most `max_body`.
+#[cfg(test)]
 async fn read_response<S: AsyncRead + Unpin>(
     io: &mut S,
     no_body: bool,
     max_body: usize,
 ) -> Result<Response> {
-    let net = |e: std::io::Error| Error::Network(brief(&e.to_string(), 200));
+    let how = How {
+        max_body,
+        idle: None,
+        failure_body: true,
+    };
+    let mut kept = Vec::new();
+    let head = {
+        let mut sink = |data: &[u8]| {
+            kept.extend_from_slice(data);
+            Ok(())
+        };
+        read_answer(io, no_body, how, &mut sink).await?
+    };
+    Ok(Response {
+        status: head.status,
+        content_type: head.content_type,
+        body: kept,
+    })
+}
+
+/// Reads one answer: its head, then as much body as it says it has,
+/// handed to `sink` as it arrives.
+async fn read_answer<S: AsyncRead + Unpin>(
+    io: &mut S,
+    no_body: bool,
+    how: How,
+    sink: &mut (dyn FnMut(&[u8]) -> Result<()> + Send),
+) -> Result<Head> {
     let protocol = |why: &str| Error::Protocol(why.to_owned());
+    let max_body = how.max_body;
     let mut buf = Vec::with_capacity(4096);
     let mut interim = 0;
     // An interim answer (1xx) is not the answer: the one that counts
@@ -180,7 +297,7 @@ async fn read_response<S: AsyncRead + Unpin>(
                 return Err(protocol("an answer's head that does not end"));
             }
             let mut chunk = [0u8; 4096];
-            let n = io.read(&mut chunk).await.map_err(net)?;
+            let n = read_some(io, &mut chunk, how.idle).await?;
             if n == 0 {
                 return Err(protocol("an answer that ends in its head"));
             }
@@ -256,71 +373,87 @@ async fn read_response<S: AsyncRead + Unpin>(
     if encoded && length.is_some() {
         return Err(protocol("a length and a transfer encoding"));
     }
-    let mut rest = buf.split_off(end + 4);
+    let head = Head {
+        status,
+        content_type,
+    };
+    let success = (200..300).contains(&status);
+    if no_body || status == 204 || status == 304 || (!success && !how.failure_body) {
+        return Ok(head);
+    }
+    let rest = buf.split_off(end + 4);
     let too_large = || protocol("a body larger than was asked for");
-    let body = if no_body || status == 204 || status == 304 {
-        Vec::new()
-    } else if chunked {
-        read_chunked(io, rest, max_body).await?
+    if chunked {
+        read_chunked(io, rest, how, sink).await?;
     } else if let Some(length) = length {
         if length > max_body {
             return Err(too_large());
         }
-        while rest.len() < length {
-            let mut chunk = vec![0u8; (length - rest.len()).min(64 * 1024)];
-            let n = io.read(&mut chunk).await.map_err(net)?;
+        let first = rest.len().min(length);
+        sink(&rest[..first])?;
+        let mut left = length - first;
+        let mut chunk = vec![0u8; left.min(64 * 1024)];
+        while left > 0 {
+            let want = left.min(chunk.len());
+            let n = read_some(io, &mut chunk[..want], how.idle).await?;
             if n == 0 {
                 return Err(protocol("a body shorter than it said"));
             }
-            rest.extend_from_slice(&chunk[..n]);
+            sink(&chunk[..n])?;
+            left -= n;
         }
-        rest.truncate(length);
-        rest
     } else {
         // Until the connection ends, which it does after one answer.
+        if rest.len() > max_body {
+            return Err(too_large());
+        }
+        sink(&rest)?;
+        let mut got = rest.len();
+        let mut chunk = [0u8; 16 * 1024];
         loop {
-            if rest.len() > max_body {
+            let n = read_some(io, &mut chunk, how.idle).await?;
+            if n == 0 {
+                break;
+            }
+            got += n;
+            if got > max_body {
                 return Err(too_large());
             }
-            let mut chunk = [0u8; 16 * 1024];
-            let n = io.read(&mut chunk).await.map_err(net)?;
-            if n == 0 {
-                break rest;
-            }
-            rest.extend_from_slice(&chunk[..n]);
+            sink(&chunk[..n])?;
         }
-    };
-    Ok(Response {
-        status,
-        content_type,
-        body,
-    })
+    }
+    Ok(head)
 }
 
+/// Makes sure `pending` holds at least `n` bytes; false if the answer
+/// ended before.
+async fn fill<S: AsyncRead + Unpin>(
+    io: &mut S,
+    pending: &mut Vec<u8>,
+    n: usize,
+    idle: Option<Duration>,
+) -> Result<bool> {
+    while pending.len() < n {
+        let mut chunk = [0u8; 16 * 1024];
+        let got = read_some(io, &mut chunk, idle).await?;
+        if got == 0 {
+            return Ok(false);
+        }
+        pending.extend_from_slice(&chunk[..got]);
+    }
+    Ok(true)
+}
+
+/// A chunked body, handed on piece by piece: a chunk is never held
+/// whole, whatever size it names.
 async fn read_chunked<S: AsyncRead + Unpin>(
     io: &mut S,
     mut pending: Vec<u8>,
-    max_body: usize,
-) -> Result<Vec<u8>> {
-    let net = |e: std::io::Error| Error::Network(brief(&e.to_string(), 200));
+    how: How,
+    sink: &mut (dyn FnMut(&[u8]) -> Result<()> + Send),
+) -> Result<()> {
     let protocol = |why: &str| Error::Protocol(why.to_owned());
-    let mut body = Vec::new();
-    // Makes sure `pending` holds at least `n` bytes.
-    async fn fill<S: AsyncRead + Unpin>(
-        io: &mut S,
-        pending: &mut Vec<u8>,
-        n: usize,
-    ) -> std::result::Result<bool, std::io::Error> {
-        while pending.len() < n {
-            let mut chunk = [0u8; 16 * 1024];
-            let got = io.read(&mut chunk).await?;
-            if got == 0 {
-                return Ok(false);
-            }
-            pending.extend_from_slice(&chunk[..got]);
-        }
-        Ok(true)
-    }
+    let mut got = 0usize;
     loop {
         // The size line.
         let line_end = loop {
@@ -331,7 +464,7 @@ async fn read_chunked<S: AsyncRead + Unpin>(
                 return Err(protocol("a chunk size that does not end"));
             }
             let want = pending.len() + 1;
-            if !fill(io, &mut pending, want).await.map_err(net)? {
+            if !fill(io, &mut pending, want, how.idle).await? {
                 return Err(protocol("a body that ends in a chunk size"));
             }
         };
@@ -342,25 +475,40 @@ async fn read_chunked<S: AsyncRead + Unpin>(
             .map_err(|_| protocol("a chunk size that is not a number"))?;
         pending.drain(..line_end + 2);
         if size == 0 {
-            return Ok(body);
+            return Ok(());
         }
-        if body.len().saturating_add(size) > max_body {
-            return Err(protocol("a body larger than was asked for"));
+        // No number a server names is added to without looking: a limit
+        // near the largest number there is would let this one run over.
+        got = got
+            .checked_add(size)
+            .filter(|&g| g <= how.max_body)
+            .ok_or_else(|| protocol("a body larger than was asked for"))?;
+        // The chunk: what is here, then as it comes.
+        let mut left = size;
+        let first = pending.len().min(left);
+        sink(&pending[..first])?;
+        pending.drain(..first);
+        left -= first;
+        let mut chunk = [0u8; 16 * 1024];
+        while left > 0 {
+            let n = read_some(io, &mut chunk, how.idle).await?;
+            if n == 0 {
+                return Err(protocol("a body shorter than it said"));
+            }
+            let mine = n.min(left);
+            sink(&chunk[..mine])?;
+            // What came after the chunk is the next size line's.
+            pending.extend_from_slice(&chunk[mine..n]);
+            left -= mine;
         }
-        // The chunk and the line break after it. No number a server
-        // names is added to without looking: a limit near the largest
-        // number there is would let this one run over.
-        let Some(with_end) = size.checked_add(2) else {
-            return Err(protocol("a body larger than was asked for"));
-        };
-        if !fill(io, &mut pending, with_end).await.map_err(net)? {
+        // The line break after it.
+        if !fill(io, &mut pending, 2, how.idle).await? {
             return Err(protocol("a body shorter than it said"));
         }
-        body.extend_from_slice(&pending[..size]);
-        if &pending[size..with_end] != b"\r\n" {
+        if &pending[..2] != b"\r\n" {
             return Err(protocol("a chunk that does not end"));
         }
-        pending.drain(..with_end);
+        pending.drain(..2);
     }
 }
 

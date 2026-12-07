@@ -727,8 +727,31 @@ name) and started. A copy that cannot replace itself (not an AppImage, a directo
 write to, a server without HTTPS) shows the link to the download as before. The hash proves
 the download arrived whole, not that the package is honest: it comes from the same server
 (known gap 18).
-The native client does the same with `native`: the link opens in the
-browser. A `desktop` field
+The native client does the same with `native` (`native/src/update.rs`),
+from the same source (the info each server it is on hands it, at the
+handshake and in `server` frames: nothing is asked of anyone else, and
+nothing on a timer), and checks at least as much. The offer: HTTPS, the
+server's own host, the path exactly `/desktop/<this system's package of
+that version>` (`schatter-native-<v>-x86_64.AppImage`,
+`schatter-native-<v>-windows-x86_64-setup.exe`), a release above its own
+version (never back, never a pre-release), 64 hex digits, 1 byte to
+1 GiB. On Update the package is streamed into a file made new for it,
+never held whole (`http::get_to` in the core: no redirect, the program's
+one `User-Agent` and nothing of the person's, an end at 30 seconds of
+silence, at 30 minutes and at the first byte beyond the size named); a
+file whose size or SHA-256 differs is removed. On Restart, once more: the
+size and the SHA-256; that it is an AppImage (ELF, marked `AI` 2) or a
+Windows program (`MZ`); and on Linux the version the new program says it
+is (`--version`, within 20 seconds, 256 bytes read), which has to be the
+one offered, so that a server cannot hand out an older release under a
+newer number. An AppImage (`$APPIMAGE`) in a folder the program may write
+to is renamed over the running one (taking the new version's name if the
+old one still had its release name) and started. A copy the installer put
+in place (its `uninstall.exe` beside it) loads into its own folder
+(`update/`) and runs the installer with `/S --updated`, which waits until
+the program has ended (30 seconds at most), replaces it and starts it.
+Anything else (a build of one's own, a copy unpacked by hand) cannot
+replace itself, and the link opens in the browser, as before. A `desktop` field
 with a foreign or malformed `url`, or a version that is not `n.n.n`, is
 ignored. The Windows installer is unsigned until there is a certificate.
 
@@ -1633,6 +1656,37 @@ versions the server does not (`native/README.md`). It runs on Linux
   let go are cut.
   Choosing other sound devices leaves the call, and the share with it,
   as they are (see "Sound devices in a call").
+- **Moving from the desktop app.** On the first start (no identity kept
+  yet) the program looks for what the desktop app left
+  (`~/.config/Schatter`, `%APPDATA%\Schatter`; `$SCHATTER_DESKTOP_DIR`
+  for another place, and nowhere with `$SCHATTER_NATIVE_DIR` alone) and
+  takes it over: the identity, the servers in their order with the keys
+  each had on the first visit and the one looked at last, the settings
+  that mean the same here, and one's picture (`migrate.rs`). The desktop
+  app keeps them in the page's `localStorage` (origin `app://schatter`),
+  which Chromium writes to `Local Storage/leveldb`; the key is not sealed
+  with `safeStorage`, so it can be read from outside. The directory is
+  read and never written (`leveldb.rs`): `CURRENT` names the manifest,
+  which names the tables and from which log on the logs count; every
+  record and block is checked against its CRC-32C, Snappy blocks unpack
+  to no more than they say, every length is checked against what holds
+  it, and the newest write of each key wins. At most 64 MB a file,
+  128 MB in all, 256 files, 10 000 keys under the origin, 16 MB a value;
+  a pipe or a device is not opened. A log cut short at its end (a crash
+  of the desktop app's) is read as far as it is whole; anything else that
+  does not read is an error, said in the window with the way by hand:
+  export the identity there, import it here. Servers and the picture are
+  taken only with the identity they belong to. Tested against folders
+  Electron 44 wrote (`native/tests/electron`: one start, all in the log;
+  two, the first's log a Snappy table, a key removed, keys changed), and
+  against those damaged at random.
+- **Updating itself** and **the patch notes.** A newer release a server
+  offers is loaded, checked and put in place on the person's word
+  ([Desktop app download](#desktop-app-download)), with the web client's
+  notices and words. Settings → About shows `CHANGELOG.md` as the web
+  client does (`changelog.rs`, the same parse and ends), the newest
+  release marked as this one; the first start after an update says the
+  version and opens them.
 - **What is kept.** `identity.json` (the web client's format, readable by
   its owner only on Unix; on Windows the profile's own permissions);
   `server.json`: the servers in the rail (32 at most) and the key of
@@ -1671,7 +1725,8 @@ It holds to the rules of the core, with these ends of its own:
   second start; `schatter-roots`, the core's, once, for the system's
   certificates; `updates` and `asks`, which hand the
   window what the connection and the desktop say; `game` while a game is
-  open; and tokio's blocking pool, for decoding pictures and sounds,
+  open; `update` while an update is loaded or put in place (one at a
+  time: the window starts no second while one is loading or loaded); and tokio's blocking pool, for decoding pictures and sounds,
   opening and closing the sound card, reading, hashing and making the
   thumbnail of a file to upload, and reading and writing the files the
   person sends ephemerally, saves or plays from their own sounds.
@@ -2277,11 +2332,14 @@ numbers:
     next to what it sums, so it shows a broken download and not a
     replaced one. Build provenance is attested only while the repository
     is public: GitHub offers no attestations to a private one without
-    Enterprise Cloud. The desktop app installs a package on its user's word
-    from any server it is connected to, checked only against the hash that
-    same server gave: a server someone joined can hand them a program that
-    then holds their identity for every server, if they press "Update" on
-    the notice that names its host. A release key the app knows, and a
+    Enterprise Cloud. The desktop app and the native client install a
+    package on their user's word from any server they are connected to,
+    checked only against the hash that same server gave (the native
+    client also against the version the program says it is, which an
+    honest old release cannot fake, a hostile one can): a server someone
+    joined can hand them a program that then holds their identity for
+    every server, if they press "Update" on the notice that names its
+    host. A release key the app knows, and a
     signature the server passes on, would close it. A certificate given
     with `--tls-cert` is read once. With `--domain`, a renewal that keeps
     failing is only in the server's log (an error once it has failed for a
@@ -2598,6 +2656,21 @@ numbers:
     (`rate.rs`), not on a slow machine. OpenH264 is one thread, and that
     is 1080p at sixty a second on a fast processor and no more.
     What a watched screen receives is not shown, only what a share sends.
+32. Moving from the desktop app to the native client
+    (`native/src/migrate.rs`) takes over what the desktop app keeps in
+    the page's `localStorage`, read from outside from Chromium's LevelDB
+    files. Not taken: one's own sounds of the soundboard (in IndexedDB,
+    whose values V8 serializes; the program says they stay there), the
+    web client's voice threshold (its scale is not the voice gate's), and
+    what only a page keeps (drafts, read marks, the inbox). Chromium has
+    begun to keep `localStorage` in SQLite instead (the Chromium of
+    December 2026 does; Electron 44, which the desktop app is built on,
+    does not): a desktop app moved to such an Electron will leave a file
+    this program does not read, and says so, and the identity is then
+    moved by hand (exported there, imported here). Data left by a desktop
+    app that ran from source (`schatter-desktop`, not `Schatter`) is not
+    looked for. The Windows side of updating itself (the installer run
+    with `/S --updated`, its wait and its restart) has not run anywhere.
 
     Where the native client stands in for the desktop app's shell: a
     second start shows the first window and hands it nothing, so

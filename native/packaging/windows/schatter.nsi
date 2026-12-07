@@ -2,9 +2,15 @@
 ; Installs for the current user only (no administrator needed), with a
 ; Start menu entry and an uninstaller. What the program keeps (identity,
 ; servers, settings) is in %APPDATA%\Schatter\native and stays on uninstall.
+;
+; The program updating itself runs this with /S --updated (src/update.rs):
+; without windows, into the folder it was installed to, once the program it
+; replaces has ended, and then starts it again.
 
 Unicode true
 !include "MUI2.nsh"
+!include "FileFunc.nsh"
+!include "LogicLib.nsh"
 
 !ifndef VERSION
   !error "VERSION is not set"
@@ -36,6 +42,19 @@ SetCompressor /SOLID lzma
 
 Section "Schatter"
   SetOutPath "$INSTDIR"
+  ; An update starts while the program it replaces is still ending, and
+  ; Windows does not let a running program be written over: it waits until
+  ; the file can go, 30 seconds at most.
+  StrCpy $0 0
+  free:
+  ClearErrors
+  Delete "$INSTDIR\schatter-native.exe"
+  ${If} ${Errors}
+  ${AndIf} $0 < 60
+    IntOp $0 $0 + 1
+    Sleep 500
+    Goto free
+  ${EndIf}
   File "/oname=schatter-native.exe" "${BIN}"
   WriteUninstaller "$INSTDIR\uninstall.exe"
   CreateShortCut "$SMPROGRAMS\Schatter (native).lnk" "$INSTDIR\schatter-native.exe"
@@ -46,6 +65,13 @@ Section "Schatter"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "UninstallString" '"$INSTDIR\uninstall.exe"'
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoModify" 1
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoRepair" 1
+  ; Started by the program updating itself: it is started again.
+  ${GetParameters} $R0
+  ClearErrors
+  ${GetOptions} $R0 "--updated" $R1
+  ${IfNot} ${Errors}
+    Exec '"$INSTDIR\schatter-native.exe"'
+  ${EndIf}
 SectionEnd
 
 Section "Uninstall"

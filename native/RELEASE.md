@@ -1,5 +1,24 @@
-# After 0.1.0
+# Not released yet
 
+- **Moving from the desktop app.** The first start takes over what the
+  desktop app left on this machine: the identity, the servers with their
+  keys, the settings that mean the same here, and one's picture, read
+  from its folder and never written there. What cannot be read is said,
+  with the way by hand (export there, import here). One's own sounds of
+  the soundboard are not taken. Tried against folders Electron 44 wrote,
+  and the same damaged at random; not against a desktop app a person used.
+- **It updates itself**, as the desktop app does, on the person's word: an
+  AppImage in a folder it may write to, and a copy the Windows installer
+  put in place. The package is checked for its size and SHA-256 (as the
+  desktop app checks), for being a program of this system, and on Linux
+  for the version it says it is, so that no older release comes under a
+  newer number. Tried against a local server that lies (another body,
+  too short, without end, too long, silent, redirecting, older). The
+  Windows half has not run anywhere: the installer it runs (`/S
+  --updated`, which waits for the program to end and starts it again)
+  was not built here.
+- **The patch notes** (`CHANGELOG.md`), under Settings → About as in the
+  web client, and offered once after an update.
 - **Shares encoded by the graphics card** (Linux, VA-API; Intel and AMD),
   where Settings → Screen sharing asks for it; off unless switched on.
   The processor's encoder stays near 1080p at 60 pictures a second. libva
@@ -249,7 +268,7 @@ And where they differ otherwise:
 - Neither updates itself. As the desktop app does, it says when a server
   it is on hands out a newer release of it (servers list the native
   client's packages beside the desktop app's), and the link opens in the
-  browser.
+  browser. (Since 0.1.0 it updates itself: see above.)
 - Games: pool and Schrottdrift; a
   lost connection or a missed message ends the game (nothing catches up
   yet); someone who joins after the players watches only from what

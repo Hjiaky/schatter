@@ -3578,3 +3578,154 @@ async fn a_flood_of_these_frames_is_taken_in_order_and_ends_at_the_bytes_waiting
     }
     assert_eq!(session.waiting(), 0);
 }
+
+// ------------------------------------------- a body handed on as it comes
+//
+// `http::get_to`, for what is too large to hold (the native client's
+// updates): a server that sends without end, names a chunk larger than
+// allowed, goes silent or answers with a failure is held to the limits,
+// and nothing of it waits in memory for the whole.
+
+mod streamed {
+    use super::*;
+    use schatter_core::http::{self, Limits};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// A server that reads one request and then writes `head` and calls
+    /// `then` with the connection.
+    async fn http_server<F, Fut>(head: &'static [u8], then: F) -> String
+    where
+        F: FnOnce(TcpStream) -> Fut + Send + 'static,
+        Fut: Future<Output = ()> + Send,
+    {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = [0u8; 4096];
+            let _ = stream.read(&mut request).await;
+            let _ = stream.write_all(head).await;
+            then(stream).await;
+        });
+        format!("http://{addr}")
+    }
+
+    async fn fetch(address: &str, max: usize, idle_ms: u64) -> (Result<u16, Error>, usize, usize) {
+        let mut got = 0usize;
+        let mut largest = 0usize;
+        let mut sink = |data: &[u8]| {
+            got += data.len();
+            largest = largest.max(data.len());
+            Ok(())
+        };
+        let limits = Limits::new(max, Duration::from_secs(5));
+        let r = tokio::time::timeout(
+            Duration::from_secs(8),
+            http::get_to(
+                address,
+                "/desktop/x",
+                &limits,
+                Duration::from_millis(idle_ms),
+                &mut sink,
+            ),
+        )
+        .await
+        .expect("a download that did not end");
+        (r, got, largest)
+    }
+
+    #[tokio::test]
+    async fn a_body_without_end_is_cut_at_the_limit() {
+        let address = http_server(b"HTTP/1.1 200 OK\r\n\r\n", |mut s| async move {
+            let block = vec![b'x'; 64 * 1024];
+            while s.write_all(&block).await.is_ok() {}
+        })
+        .await;
+        let (r, got, _) = fetch(&address, 1 << 20, 2000).await;
+        assert!(r.is_err(), "{r:?}");
+        assert!(got <= 1 << 20, "{got}");
+    }
+
+    #[tokio::test]
+    async fn a_chunk_larger_than_allowed_is_refused_before_it_is_read() {
+        let address = http_server(
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n7fffffff\r\n",
+            |mut s| async move {
+                let block = vec![b'x'; 64 * 1024];
+                while s.write_all(&block).await.is_ok() {}
+            },
+        )
+        .await;
+        let (r, got, _) = fetch(&address, 1 << 20, 2000).await;
+        assert!(r.is_err() && got == 0, "{r:?} {got}");
+        // A chunk within the limit is handed on in pieces, not held whole.
+        let address = http_server(
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n80000\r\n",
+            |mut s| async move {
+                let _ = s.write_all(&vec![b'y'; 0x80000]).await;
+                let _ = s.write_all(b"\r\n0\r\n\r\n").await;
+            },
+        )
+        .await;
+        let (r, got, largest) = fetch(&address, 1 << 20, 2000).await;
+        assert_eq!(r.unwrap(), 200);
+        assert_eq!(got, 0x80000);
+        assert!(largest <= 64 * 1024, "{largest}");
+    }
+
+    #[tokio::test]
+    async fn a_server_that_goes_silent_is_left() {
+        let address = http_server(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nabc",
+            |s| async move {
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                drop(s);
+            },
+        )
+        .await;
+        let started = std::time::Instant::now();
+        let (r, got, _) = fetch(&address, 1 << 20, 300).await;
+        assert!(matches!(r, Err(Error::Timeout(_))), "{r:?}");
+        assert_eq!(got, 3);
+        assert!(started.elapsed() < Duration::from_secs(3));
+        // Silent before it says anything at all.
+        let address = http_server(b"", |s| async move {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            drop(s);
+        })
+        .await;
+        let (r, _, _) = fetch(&address, 1 << 20, 300).await;
+        assert!(matches!(r, Err(Error::Timeout(_))), "{r:?}");
+    }
+
+    #[tokio::test]
+    async fn a_failure_and_a_lie_about_the_length_are_not_taken() {
+        let address = http_server(
+            b"HTTP/1.1 404 Not Found\r\nContent-Length: 5\r\n\r\nnope!",
+            |_| async {},
+        )
+        .await;
+        let (r, got, _) = fetch(&address, 1 << 20, 2000).await;
+        assert_eq!((r.unwrap(), got), (404, 0));
+        let address = http_server(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nshort",
+            |_| async {},
+        )
+        .await;
+        let (r, _, _) = fetch(&address, 1 << 20, 2000).await;
+        assert!(r.is_err());
+        let address = http_server(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 2000000\r\n\r\n",
+            |_| async {},
+        )
+        .await;
+        let (r, got, _) = fetch(&address, 1 << 20, 2000).await;
+        assert!(r.is_err() && got == 0);
+        // What the sink refuses ends it.
+        let address = http_server(b"HTTP/1.1 200 OK\r\n\r\nabcdef", |_| async {}).await;
+        let mut sink = |_: &[u8]| Err(Error::Invalid("not wanted"));
+        let limits = Limits::new(100, Duration::from_secs(5));
+        let r = http::get_to(&address, "/x", &limits, Duration::from_secs(1), &mut sink).await;
+        assert!(matches!(r, Err(Error::Invalid(_))), "{r:?}");
+    }
+}

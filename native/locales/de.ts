@@ -47,4 +47,14 @@ export default {
   'native.game.noteHere': 'Du sitzt an diesem Tisch.',
   'native.game.noGame': 'In diesem Kanal gibt es kein Spiel zum Mitspielen.',
   'native.audit.serverWord': 'nicht signiert: nur der Server sagt das',
+  'native.moved.taken': 'Aus der Desktop-App übernommen: {what}. Die Desktop-App behält ihre eigenen und läuft weiter wie bisher.',
+  'native.moved.identity': 'deine Identität',
+  'native.moved.servers_one': 'einen Server',
+  'native.moved.servers_other': '{count} Server',
+  'native.moved.settings': 'deine Einstellungen',
+  'native.moved.picture': 'dein Bild',
+  'native.moved.failed':
+    'Was die Desktop-App aufbewahrt, ließ sich nicht lesen ({why}). Um hier dieselbe Person zu sein, exportiere dort deine Identität (Einstellungen → Profil → In eine Datei exportieren) und importiere sie hier (Einstellungen → Profil → Aus einer Datei importieren).',
+  'native.moved.sounds': 'Deine eigenen Sounds des Soundboards bleiben in der Desktop-App: Füge sie hier neu hinzu.',
+  'native.updated': 'Schatter ist jetzt Version {version}.',
 };

@@ -48,4 +48,14 @@ export default {
   'native.game.noteHere': 'You are at this table.',
   'native.game.noGame': 'No game to join in this channel.',
   'native.audit.serverWord': 'not signed: only the server says so',
+  'native.moved.taken': 'Taken over from the desktop app: {what}. The desktop app keeps its own and goes on working.',
+  'native.moved.identity': 'your identity',
+  'native.moved.servers_one': 'one server',
+  'native.moved.servers_other': '{count} servers',
+  'native.moved.settings': 'your settings',
+  'native.moved.picture': 'your picture',
+  'native.moved.failed':
+    'What the desktop app keeps could not be read ({why}). To be the same person here, export your identity there (Settings → Profile → Export to a file) and import it here (Settings → Profile → Import from a file).',
+  'native.moved.sounds': 'Your own sounds of the soundboard stay in the desktop app: add them here again.',
+  'native.updated': 'Schatter is now version {version}.',
 };
