@@ -261,7 +261,7 @@ not; the uninstaller inside the installer stays unsigned either way.
 | Ctrl+G | send the microphone always, or only when I speak |
 | Ctrl+E | write an ephemeral message (to whoever is here now, kept by nobody), or stop |
 | Ctrl+Shift+S | share the screen, or stop |
-| Ctrl+Shift+W | watch the screen someone shares, or stop |
+| Ctrl+Shift+W | watch the next screen shared that is not watched yet; when every one is, stop watching them all |
 | Ctrl+Tab | next text channel |
 | Ctrl+Shift+P | the game picked in the Games button's list (pool, at first) for its players at this window, or close the game there is (in pool: the pointer aims, press and pull back to shoot, Escape lets go without shooting; ← → aim, ↑ ↓ or the wheel power, W S or the dot on the cue ball in the panel where the cue strikes it, space shoots; in Schrottdrift: A D walk, W jumps, drag aims, space fires, and the rest is said under the panel) |
 | Ctrl+Shift+O | invite this channel to the game picked, over the server, or close the game (and get up from its table) (or the Games button) |

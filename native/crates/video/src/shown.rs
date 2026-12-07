@@ -48,13 +48,51 @@ impl Matrix {
         }
     }
 
+    /// One pixel. The numbers are bytes and constants below 600, so
+    /// nothing here comes near the end of an `i32`: the arithmetic is
+    /// written wrapping, which the release build does not check at every
+    /// step (it checks overflow) and can do several at a time.
     #[inline(always)]
     fn put(&self, luma: u8, d: i32, e: i32, p: &mut [u8; 4]) {
-        let c = self.scale * (luma as i32 - self.offset);
-        p[0] = clamp_u8((c + self.rv * e + 128) >> 8);
-        p[1] = clamp_u8((c + self.gu * d + self.gv * e + 128) >> 8);
-        p[2] = clamp_u8((c + self.bu * d + 128) >> 8);
-        p[3] = 255;
+        let c = self.scale.wrapping_mul((luma as i32).wrapping_sub(self.offset));
+        let r = c.wrapping_add(self.rv.wrapping_mul(e)).wrapping_add(128);
+        let g = c
+            .wrapping_add(self.gu.wrapping_mul(d))
+            .wrapping_add(self.gv.wrapping_mul(e))
+            .wrapping_add(128);
+        let b = c.wrapping_add(self.bu.wrapping_mul(d)).wrapping_add(128);
+        *p = [clamp_u8(r >> 8), clamp_u8(g >> 8), clamp_u8(b >> 8), 255];
+    }
+
+    /// A row of pixels from a row of luma and the chroma of each pixel
+    /// (less 128).
+    fn row(&self, luma: &[u8], d: &[i32], e: &[i32], out: &mut [u8]) {
+        let pixels = out.as_chunks_mut::<4>().0.iter_mut();
+        for (((p, &y), &d), &e) in pixels.zip(luma).zip(d).zip(e) {
+            self.put(y, d, e, p);
+        }
+    }
+}
+
+/// Adds a row of bytes to a row of sums. A sum holds a column of at most
+/// [`MAX_DIMENSION`] bytes, far below the end of a `u32`: wrapping, so that
+/// the release build (which checks overflow) adds many at a time.
+#[inline(always)]
+fn add_row(sums: &mut [u32], row: &[u8]) {
+    for (sum, &b) in sums.iter_mut().zip(row) {
+        *sum = sum.wrapping_add(u32::from(b));
+    }
+}
+
+/// The sum of `sums[x0..x1]` (spans are one to a few wide); 0 outside.
+#[inline(always)]
+fn span_sum(sums: &[u32], x0: usize, x1: usize) -> u32 {
+    match sums.get(x0..x1) {
+        Some([a]) => *a,
+        Some([a, b]) => a.wrapping_add(*b),
+        Some([a, b, c]) => a.wrapping_add(*b).wrapping_add(*c),
+        Some(more) => more.iter().fold(0u32, |s, &v| s.wrapping_add(v)),
+        None => 0,
     }
 }
 
@@ -69,12 +107,6 @@ fn spans(source: usize, target: usize) -> Vec<(usize, usize)> {
             (start, end)
         })
         .collect()
-}
-
-/// `1 / n` with sixteen bits behind the point.
-fn inverse(n: usize) -> u64 {
-    let n = n.max(1) as u64;
-    ((1 << 16) + n / 2) / n
 }
 
 impl Yuv<'_> {
@@ -132,7 +164,7 @@ impl Yuv<'_> {
             let (pairs, last) = line.as_chunks_mut::<8>();
             let (luma_pairs, luma_last) = y_row.as_chunks::<2>();
             for (((px, ys), &cu), &cv) in pairs.iter_mut().zip(luma_pairs).zip(u_row).zip(v_row) {
-                let (d, e) = (cu as i32 - 128, cv as i32 - 128);
+                let (d, e) = ((cu as i32).wrapping_sub(128), (cv as i32).wrapping_sub(128));
                 let (a, b) = px.split_at_mut(4);
                 m.put(ys[0], d, e, a.try_into().expect("four bytes"));
                 m.put(ys[1], d, e, b.try_into().expect("four bytes"));
@@ -146,7 +178,9 @@ impl Yuv<'_> {
     }
 
     /// Smaller: each target pixel averages the luma and the chroma of the
-    /// part of the picture it stands for.
+    /// part of the picture it stands for. The rows of a target row are
+    /// added first, whole (which the compiler does many at a time), then
+    /// the columns of each target pixel, once a target row.
     fn smaller(&self, m: &Matrix, tw: usize, th: usize, out: &mut [u8]) {
         let (w, h) = (self.width as usize, self.height as usize);
         let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
@@ -155,44 +189,74 @@ impl Yuv<'_> {
         // Chroma has a span of its own for each target column and row,
         // at least one sample wide (a target finer than the chroma takes
         // the sample it falls in).
-        let (chroma_columns, chroma_rows) = (spans(cw, tw.min(cw)), spans(ch, th.min(ch)));
-        let chroma_of = |i: usize, target: usize, source: usize| i * source.min(target) / target;
-        let x_inverse: Vec<u64> = columns.iter().map(|&(a, b)| inverse(b - a)).collect();
-        let cx_of: Vec<usize> = (0..tw).map(|i| chroma_of(i, tw, cw)).collect();
-        let cx_inverse: Vec<u64> = chroma_columns.iter().map(|&(a, b)| inverse(b - a)).collect();
-        let mut luma = vec![0u32; tw];
-        let (mut cu, mut cv) = (vec![0u32; chroma_columns.len()], vec![0u32; chroma_columns.len()]);
+        let (ctw, cth) = (tw.min(cw), th.min(ch));
+        let (chroma_columns, chroma_rows) = (spans(cw, ctw), spans(ch, cth));
+        let cx_of: Vec<usize> = (0..tw).map(|i| i * ctw / tw).collect();
+        // The sums of a row's columns, and of its chroma.
+        let mut luma = vec![0u32; w];
+        let (mut u_sum, mut v_sum) = (vec![0u32; cw], vec![0u32; cw]);
+        let (mut u_row, mut v_row) = (vec![0i32; ctw], vec![0i32; ctw]);
+        // A target row: its luma, and the chroma of each of its pixels.
+        let mut y_line = vec![0u8; tw];
+        let (mut d_line, mut e_line) = (vec![0i32; tw], vec![0i32; tw]);
+        // 1 / (columns × rows) with 24 bits behind the point, by the
+        // height of a row (there are two at most) and the column.
+        let mut inverses: Vec<(usize, Vec<u64>)> = Vec::with_capacity(2);
+        let inverses_for = |spans: &[(usize, usize)], height: usize| -> Vec<u64> {
+            spans
+                .iter()
+                .map(|&(a, b)| {
+                    let n = ((b - a) * height).max(1) as u64;
+                    ((1 << 24) + n / 2) / n
+                })
+                .collect()
+        };
+        let mut chroma_inverses: Vec<(usize, Vec<u64>)> = Vec::with_capacity(2);
+        let mean = |sum: u32, inverse: u64| ((u64::from(sum) * inverse + (1 << 23)) >> 24).min(255) as i32;
+        let mut chroma_at = usize::MAX;
         for (ty, (&(y0, y1), line)) in rows.iter().zip(out.chunks_exact_mut(tw * 4)).enumerate() {
             luma.fill(0);
             for r in y0..y1 {
                 let src = &self.y[r * sy..r * sy + w];
-                for (sum, &(x0, x1)) in luma.iter_mut().zip(&columns) {
-                    *sum += src[x0..x1].iter().map(|&b| u32::from(b)).sum::<u32>();
+                add_row(&mut luma, src);
+            }
+            let height = y1 - y0;
+            if !inverses.iter().any(|(n, _)| *n == height) {
+                inverses.push((height, inverses_for(&columns, height)));
+            }
+            let inverse = &inverses.iter().find(|(n, _)| *n == height).expect("made above").1;
+            // Chroma rows change at most every target row; summed once.
+            let crow = ty * cth / th;
+            let crow_changed = crow != chroma_at;
+            if crow_changed {
+                chroma_at = crow;
+                let (c0, c1) = chroma_rows[crow];
+                u_sum.fill(0);
+                v_sum.fill(0);
+                for r in c0..c1 {
+                    let (us, vs) = (&self.u[r * su..r * su + cw], &self.v[r * sv..r * sv + cw]);
+                    add_row(&mut u_sum, us);
+                    add_row(&mut v_sum, vs);
+                }
+                let cheight = c1 - c0;
+                if !chroma_inverses.iter().any(|(n, _)| *n == cheight) {
+                    chroma_inverses.push((cheight, inverses_for(&chroma_columns, cheight)));
+                }
+                let cinverse = &chroma_inverses.iter().find(|(n, _)| *n == cheight).expect("made above").1;
+                for (k, &(x0, x1)) in chroma_columns.iter().enumerate() {
+                    u_row[k] = mean(span_sum(&u_sum, x0, x1), cinverse[k]) - 128;
+                    v_row[k] = mean(span_sum(&v_sum, x0, x1), cinverse[k]) - 128;
                 }
             }
-            let (c0, c1) = chroma_rows[chroma_of(ty, th, ch)];
-            cu.fill(0);
-            cv.fill(0);
-            for r in c0..c1 {
-                let (u_src, v_src) = (&self.u[r * su..r * su + cw], &self.v[r * sv..r * sv + cw]);
-                for ((su, sv), &(x0, x1)) in cu.iter_mut().zip(cv.iter_mut()).zip(&chroma_columns) {
-                    *su += u_src[x0..x1].iter().map(|&b| u32::from(b)).sum::<u32>();
-                    *sv += v_src[x0..x1].iter().map(|&b| u32::from(b)).sum::<u32>();
+            for ((y, &(x0, x1)), &inverse) in y_line.iter_mut().zip(&columns).zip(inverse) {
+                *y = mean(span_sum(&luma, x0, x1), inverse) as u8;
+            }
+            if crow_changed {
+                for ((d, e), &cx) in d_line.iter_mut().zip(e_line.iter_mut()).zip(&cx_of) {
+                    (*d, *e) = (u_row.get(cx).copied().unwrap_or(0), v_row.get(cx).copied().unwrap_or(0));
                 }
             }
-            let y_inverse = inverse(y1 - y0);
-            let c_inverse = inverse(c1 - c0);
-            let mean = |sum: u32, a: u64, b: u64| -> i32 {
-                let once = (u64::from(sum) * a + (1 << 15)) >> 16;
-                ((once * b + (1 << 15)) >> 16).min(255) as i32
-            };
-            for (tx, p) in line.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-                let luma = mean(luma[tx], x_inverse[tx], y_inverse) as u8;
-                let cx = cx_of[tx];
-                let d = mean(cu[cx], cx_inverse[cx], c_inverse) - 128;
-                let e = mean(cv[cx], cx_inverse[cx], c_inverse) - 128;
-                m.put(luma, d, e, p);
-            }
+            m.row(&y_line, &d_line, &e_line, line);
         }
     }
 }
@@ -284,5 +348,28 @@ mod tests {
         let mut huge = yuv(&p, 4, 4);
         huge.width = MAX_DIMENSION + 1;
         assert!(huge.to_rgba(2, 2, &mut out).is_err());
+    }
+
+    /// How long a picture takes, in a release build:
+    /// `cargo test --release -p schatter-video -- --ignored --nocapture how_long`.
+    #[test]
+    #[ignore]
+    fn how_long_a_picture_takes() {
+        for ((w, h), (tw, th)) in [
+            ((1280, 720), (1280, 720)),
+            ((1280, 720), (800, 450)),
+            ((1920, 1080), (1920, 1080)),
+            ((1920, 1080), (1280, 720)),
+            ((1920, 1080), (800, 450)),
+            ((1280, 720), (420, 236)),
+        ] {
+            let p = picture(w as usize, h as usize, |x, y| ((x * 7 + y * 3) % 256) as u8);
+            let mut out = Vec::new();
+            let began = std::time::Instant::now();
+            for _ in 0..50 {
+                yuv(&p, w, h).to_rgba(tw, th, &mut out).unwrap();
+            }
+            println!("{w}x{h} to {tw}x{th}: {:.2} ms", began.elapsed().as_secs_f64() * 1000.0 / 50.0);
+        }
     }
 }
