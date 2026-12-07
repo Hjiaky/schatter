@@ -8,6 +8,7 @@
   import SkinBand from '../components/SkinBand.svelte';
   import { FINISHES, METAL_SHEET, ODDS, TIERS, metalPiece, metalSheet, skinOf, type Tier } from '../lib/skin';
   import Unbox from './Unbox.svelte';
+  import Bots from './Bots.svelte';
   import { THEMES } from '../lib/themes';
 
   // /#specimen=<theme id> opens in that theme, for e2e/specimen.mjs.
@@ -357,6 +358,8 @@
       </div>
     </div>
   </section>
+
+  <Bots />
 
   <section>
     <h2>Icons</h2>
