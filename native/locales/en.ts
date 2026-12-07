@@ -36,6 +36,9 @@ export default {
   'native.sound.ownHere': 'Your own sounds stay on this device.',
   'native.sound.editHint': 'Click a sound to rename it, give it a colour or take it away.',
   'native.share.portal': 'What you choose when you start sharing (your desktop asks)',
+  'native.share.portalAsk': 'Ask me which screen again',
+  'native.share.portalAskNote':
+    'Your desktop remembers the screen you chose. The next share asks again.',
   'native.people.details': 'Details',
   'native.game.off': 'Games with others are switched off on this server.',
   'native.game.join': 'Join the game',

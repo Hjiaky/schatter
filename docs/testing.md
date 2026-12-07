@@ -80,7 +80,7 @@ names the version. They also need the client and the server built (`pnpm --dir c
   run only unpacked.
 - `.github/workflows/native.yml`, by hand or on a tag `native-v*`: the native block of
   `CLAUDE.md` but `interop.sh` (fmt, clippy, the MSRV 1.95, `cargo test`, `e2e.sh`), and
-  `share-sound.sh`, `wayland.sh` and `screens.sh`, then the AppImage; on Windows (on a tag, or
+  `share-sound.sh`, `wayland.sh`, `wayland-share.sh` and `screens.sh`, then the AppImage; on Windows (on a tag, or
   when asked) its tests, a window captured with GDI, the program drawing its window, and the
   installer installed, started and removed.
 
@@ -517,7 +517,11 @@ remote debugging, and takes no switch that would run someone else's code as the 
 - [ ] **Screen share.** Share a screen. On Linux with Wayland the system's own picker appears. On
   Windows and X11 the app opens a menu at the pointer: screens first, then windows, by name. Pick
   one: the share shows that source for the others. Close the menu without picking: nothing is
-  shared. Full screen on a watched share works in the app.
+  shared. Full screen on a watched share works in the app. In the native client under Wayland,
+  stop sharing while the desktop's dialog is open: it closes. Share again: a desktop that
+  remembers (GNOME, KDE) does not ask a second time until "Ask me which screen again" in the
+  share menu; the desktop's own "stop sharing" ends the share with a message. Sharing a window
+  was never tried on a real desktop.
 - [ ] **Links.** A link in a message opens in the system browser, not in the app.
 - [ ] **Second start.** Starting `npm start` again shows the running window, no second one.
 - [ ] **Tray states.** The tray icon is grey outside voice, green in voice, red when muted, red with

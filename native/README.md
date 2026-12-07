@@ -59,7 +59,8 @@ without them the screen is shared without sound. What is shown (the whole
 screen, a monitor, a window), whether it is text or a game, the pointer and
 the sound are chosen with a right click on the Share button of the voice
 panel, also while the screen is shared: the share follows. Under Wayland the screen
-is chosen in the desktop's own dialog (the portal). On Linux the same menu
+is chosen in the desktop's own dialog (the portal), which remembers the
+choice where the desktop can (the menu has "Ask me which screen again"). On Linux the same menu
 lists, under the sound, the programs that play some: every program is
 heard, or the ones ticked there (kept as `share_programs` in
 `settings.json`, by the names the programs gave the sound system). A share
@@ -160,6 +161,7 @@ cargo test --workspace          # crates and store; no display needed
 ./interop.sh                    # with the web client in a browser, see below
 ./share-sound.sh                # a screen's sound (of every program, of one picked) and echo in a room, in a real PipeWire
 ./wayland.sh                    # sharing through the portal, and the window, under Wayland
+./wayland-share.sh              # sharing a screen through a real compositor (headless Sway) and its portal; skips where it cannot
 ./windows.sh                    # the Windows build under Wine
 ./screens.sh                    # several monitors and twice the scale, on Xorg's dummy driver
 ./verify_memory.sh              # the picture cache's memory, measured in the window

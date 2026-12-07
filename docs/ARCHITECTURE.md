@@ -1390,8 +1390,21 @@ versions the server does not (`native/README.md`). It runs on Linux
   the running program only, not kept. On X11 and Windows a window is read
   from the screen where it stands, so what lies over it is shared too;
   the share menu says so. Under Wayland the desktop's portal shares the
-  window itself, and its dialog, once open, cannot be cancelled from
-  here; it is opened once for each time the person asks.
+  window itself. The person is asked once for each time they start a
+  share, and not at all where the desktop remembers: the share asks to be
+  remembered, and the token the desktop gives (`screencast-token`, one line
+  of at most 128 printable characters, mode 600) is handed back at the
+  next share; "Ask me which screen again" in the share menu lets it go.
+  Stopping the share while the dialog is open ends the wait and closes the
+  portal's session. Every wait has an end: 20 seconds for a portal that
+  asks nobody, 5 minutes for the person, 10 for the first picture. The
+  stream is read as shared memory only (the buffers asked for are
+  `MemPtr` or `MemFd`, never DMA-BUFs), one picture is kept, in a buffer
+  that is used again and not larger than 4096 rows of 4096 pixels and
+  4 KiB of padding, and it is turned into colours only when the share looks
+  at it. A stream that is paused with no format for 3 seconds (what a
+  producer that is gone leaves), a stream in error and a broken connection
+  end the share.
 - **Games** (`native/crates/game`, `docs/design/games-proposal.md`). A game
   is a WebAssembly module run by wasmi on a thread of its own, one game at a
   time. The window hands it input through a queue of 256 (dropped when
@@ -1496,7 +1509,7 @@ It holds to the rules of the core, with these ends of its own:
   thread per watched screen (4 at most, counted until they have ended,
   also after their track did); `share` while sharing, with `share-links`
   and `share-sound` on Linux, `share-sound` on Windows, and `portal` and
-  `pipewire` under Wayland; on Linux `share-list` while the share menu
+  a single `portal` under Wayland (the portal's questions, the stream and the session's closing, in that order); on Linux `share-list` while the share menu
   asks which programs play sound, one at a time, and `share-dump` under
   it and under `share-links` for as long as one `pw-dump` is read; while the sound card is open (a call, a test
   of the microphone, a tone or a game's sound),
@@ -2343,10 +2356,15 @@ numbers:
     before; its signalling then fails, and it ends when it has not
     connected in time. A download is held in memory until its hash is
     checked, at most two at once, each no larger than the size its message
-    signed (and 2 GB); it is not streamed to the file. Under Wayland a
-    screen share's portal dialog cannot be cancelled while it is open, and
-    switching a share's sound on or off while it runs asks for the screen
-    again there. A sound device that is lost in a call is known by its
+    signed (and 2 GB); it is not streamed to the file. Under Wayland,
+    switching a share's sound on or off while it runs makes a new share,
+    which asks for the screen again where the desktop gives no token (the
+    wlroots backend does; GNOME's and KDE's were not tried). Sharing a
+    window under Wayland, a DMA-BUF-only desktop, a window that changes
+    its size and a desktop whose stream goes quiet without ending (nothing
+    but a 10-second wait for the first picture catches that, and a screen
+    that does not change may rightly send nothing) were not tried or are
+    not handled; see `native/RELEASE.md` → "Not tried". A sound device that is lost in a call is known by its
     stream's error alone: one that goes quiet without one (a driver that
     stops calling) is not made up for, only drained by the timer. Opening
     the output again does not start the echo canceller over; it finds the
