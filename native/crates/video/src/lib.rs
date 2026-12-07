@@ -23,6 +23,7 @@ pub mod capture;
 pub mod capture;
 mod codec;
 mod encode;
+mod film;
 #[cfg(any(target_os = "linux", windows))]
 mod foreign;
 mod frame;
@@ -49,6 +50,7 @@ pub mod wayland;
 
 pub use codec::{Decoder, Encoder};
 pub use encode::{Encode, encode_or_fall_back, encoder, hardware_encoder};
+pub use film::{FilmDecoder, FilmPicture, MAX_FILM_PIXELS};
 pub use frame::{I420, fitted_size, threads_for, to_i420};
 pub use nal::is_keyframe;
 

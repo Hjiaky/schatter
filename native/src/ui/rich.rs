@@ -641,11 +641,20 @@ pub fn files(m: &MsgRow, th: &Theme) -> El {
             }));
         } else {
             let (hash, name, fsize) = (f.hash.clone(), f.name.clone(), f.size);
-            // A sound is played here, up to what is played (`sounds.rs`);
-            // a film is a file, as there is nothing here to show one.
-            let playable = f.mime.starts_with("audio/")
-                && f.size <= crate::sounds::CHAT_BYTES as u64
-                && !covered;
+            // A sound is played here, up to what is played (`sounds.rs`),
+            // and a film up to what the web client checks and plays
+            // (`film.rs`); what does not play says why once it was tried.
+            let film = f.mime.starts_with("video/");
+            let playable = !covered
+                && if film {
+                    f.size <= crate::film::FILM_BYTES as u64
+                } else {
+                    f.mime.starts_with("audio/") && f.size <= crate::sounds::CHAT_BYTES as u64
+                };
+            let now = match &f.played {
+                Some(Played::Now(n)) if playable => Some(n.as_ref()),
+                _ => None,
+            };
             let mut about = col().shrink().min_w(0.0).child(
                 text(if covered {
                     t("chat.spoiler")
@@ -711,6 +720,7 @@ pub fn files(m: &MsgRow, th: &Theme) -> El {
             if playable {
                 let file = crate::net::PlayFile {
                     id: key.clone(),
+                    film,
                     server: String::new(),
                     hash: f.hash.clone(),
                     name: f.name.clone(),
@@ -718,7 +728,7 @@ pub fn files(m: &MsgRow, th: &Theme) -> El {
                 };
                 match &f.played {
                     Some(Played::Checking) => {}
-                    Some(Played::Playing) => {
+                    Some(Played::Now(_)) => {
                         tile = tile.child(
                             parts::icon_btn(format!("stop-{}-{i}", m.id), "x", false, th)
                                 .named(tp("native.file.stop", &[("name", &f.name)]))
@@ -764,11 +774,44 @@ pub fn files(m: &MsgRow, th: &Theme) -> El {
                 Some(Played::Failed(why)) => Some(why.clone()),
                 _ => None,
             };
+            let place = format!("{}-{i}", m.id);
+            // A film above its tile, as the web's video; a sound's
+            // controls under it.
+            let shown = now.filter(|_| film).map(|n| {
+                super::film::film_box(
+                    &place,
+                    n,
+                    super::film::FilmView {
+                        id: key.clone(),
+                        name: f.name.clone(),
+                        size: f.size,
+                        server: String::new(),
+                        hash: f.hash.clone(),
+                    },
+                    th,
+                )
+            });
+            let heard = now.filter(|_| !film).map(|n| {
+                // As wide as a browser's controls of a sound.
+                row()
+                    .w(300.0)
+                    .px(S2)
+                    .py(S1)
+                    .radius(RADIUS_S)
+                    .fill(th.surface)
+                    .child(super::film::controls(&place, n, false, None, th.text, th))
+            });
             out = out.child(
                 col()
-                    .max_w(360.0)
+                    .max_w(if shown.is_some() {
+                        super::film::FILM_W
+                    } else {
+                        360.0
+                    })
                     .gap(S1)
+                    .children(shown)
                     .child(tile)
+                    .children(heard)
                     .children(failed.map(|why| parts::small(why, th.danger).wrap())),
             );
         }

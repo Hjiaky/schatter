@@ -222,6 +222,12 @@ fn sps_head(unit: &[u8]) -> Result<(u32, u32, Bits<'_>, bool), String> {
     Ok((width as u32, height as u32, bits, frames_only == 1))
 }
 
+/// The size a sequence parameter set announces, and whether its pictures
+/// are frames only (not fields).
+pub(crate) fn sps_frames(unit: &[u8]) -> Result<(u32, u32, bool), String> {
+    sps_head(unit).map(|(width, height, _, frames_only)| (width, height, frames_only))
+}
+
 /// The size in pixels, before cropping, of the pictures a sequence parameter
 /// set (the whole NAL unit, header byte included) announces. `Err` when the
 /// set cannot be read.
@@ -475,7 +481,7 @@ pub(crate) fn slice_head(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -499,7 +505,7 @@ mod tests {
     }
 
     /// The same, with these bits after "frames only".
-    fn sps_with(width_mbs: u32, height_mbs: u32, tail: &[bool]) -> Vec<u8> {
+    pub(crate) fn sps_with(width_mbs: u32, height_mbs: u32, tail: &[bool]) -> Vec<u8> {
         let mut bits: Vec<bool> = Vec::new();
         let ue = |bits: &mut Vec<bool>, value: u32| {
             let v = value as u64 + 1;

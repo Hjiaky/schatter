@@ -1207,3 +1207,111 @@ async fn the_chat_in_detail() {
     resize("1600", "1000");
     app.expect("wide again", |l| l == "TRACE layout wide").await;
 }
+
+/// Where the film's play button and the button that shows it large are,
+/// in the window as it opens (`e2e.sh`).
+const FILM_PLAY: (u32, u32) = (685, 826);
+const FILM_PAUSE: (u32, u32) = (516, 778);
+const FILM_LARGE: (u32, u32) = (796, 778);
+
+/// A film in the chat: played in its message, its pictures seen to move
+/// on (the trace counts what was shown), paused and played on, shown
+/// large, and over by itself.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a display with a window manager and xdotool: run ./e2e.sh"]
+async fn a_film_in_the_chat() {
+    let _alone = ONE_WINDOW.lock().await;
+    let scratch = std::env::temp_dir().join(format!("schatter-film-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::create_dir_all(&scratch).unwrap();
+    let (url, claim) = server(scratch.join("server"), "Reel").await;
+
+    let olivia = Identity::generate("Olivia").unwrap();
+    let mut options = Options::new(&url);
+    options.claim = claim;
+    let (mut session, ready) = Session::connect(&olivia, &options).await.unwrap();
+    let general = ready
+        .channels
+        .iter()
+        .find(|c| c.kind == ChannelKind::Text)
+        .unwrap()
+        .id
+        .clone();
+    session
+        .act(&Action::InviteCreate {
+            max_uses: None,
+            expires_in: None,
+        })
+        .await
+        .unwrap();
+    let invite = wait(&mut session, "an invite", |f| match f {
+        Frame::Invite { code } => Some(code.clone()),
+        _ => None,
+    })
+    .await;
+    // Six seconds of a test picture with a tone, H.264 and AAC in MP4.
+    let film = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/films/look.mp4")).unwrap();
+    let hash = upload(&mut session, &url, &general, &film).await;
+    let meta = serde_json::json!({ "files": [{
+        "h": hash, "n": "reel.mp4", "s": film.len(), "m": "video/mp4",
+    }] })
+    .to_string();
+    session.say(&general, "", Some(&meta)).await.unwrap();
+
+    let mut app = App::start(
+        &["--address", &url, "--invite", &invite, "--name", "Mo"],
+        &scratch.join("app"),
+    );
+    app.expect("online", |l| l.starts_with("TRACE online Reel"))
+        .await;
+    app.expect("ready", |l| l.starts_with("TRACE ready")).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    screenshot("film-1-tile");
+
+    click(FILM_PLAY.0, FILM_PLAY.1);
+    // (The film's thread and the window print each on their own: the
+    // order of their lines is not fixed.)
+    app.expect("read and playing", |l| l == "TRACE play playing")
+        .await;
+    // The pictures move on: counted once a second, more each time.
+    let count = |l: &str| {
+        l.strip_prefix("TRACE film pictures ")
+            .and_then(|rest| rest.split(' ').next())
+            .and_then(|n| n.parse::<u64>().ok())
+    };
+    let mut seen = Vec::new();
+    while seen.len() < 2 {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let line = app.lines.recv_timeout(Duration::from_millis(100));
+            if let Ok(line) = line {
+                println!("  app: {line}");
+                if let Some(n) = count(&line) {
+                    seen.push(n);
+                    break;
+                }
+            }
+            assert!(Instant::now() < deadline, "no pictures counted");
+        }
+    }
+    assert!(
+        seen[1] > seen[0] && seen[0] > 0,
+        "the pictures stand: {seen:?}"
+    );
+    screenshot("film-2-playing");
+
+    // Paused, and played on.
+    click(FILM_PAUSE.0, FILM_PAUSE.1);
+    app.expect("paused", |l| l == "TRACE play paused").await;
+    click(FILM_PAUSE.0, FILM_PAUSE.1);
+    app.expect("played on", |l| l == "TRACE play playing").await;
+    // Shown large, and closed again with Escape.
+    click(FILM_LARGE.0, FILM_LARGE.1);
+    app.expect("large", |l| l == "TRACE dialog film").await;
+    tokio::time::sleep(Duration::from_millis(2000)).await;
+    screenshot("film-3-large");
+    xdotool(&["key", "Escape"]);
+    app.expect("closed", |l| l == "TRACE dialog closed").await;
+    app.expect("over", |l| l == "TRACE play done").await;
+    screenshot("film-4-over");
+}

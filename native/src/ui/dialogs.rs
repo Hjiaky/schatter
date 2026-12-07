@@ -1564,6 +1564,9 @@ impl Client {
         if let Dialog::Picture(v) = dialog {
             return Some(self.viewer_view(v, cx));
         }
+        if let Dialog::Film(v) = dialog {
+            return Some(self.film_view(v, cx));
+        }
         let (body, width) = match dialog {
             Dialog::AddServer(d) => (self.add_server_view(d, cx), 416.),
             Dialog::Confirm(c) => (self.confirm_view(c, cx), 416.),
@@ -1577,7 +1580,7 @@ impl Client {
             Dialog::ChannelSettings(d) => (self.channel_settings_view(d, cx), 520.),
             Dialog::ServerSettings(d) => (self.server_settings_view(d, cx), 416.),
             Dialog::Files(d) => (self.files_view(d, cx), 920.),
-            Dialog::Picture(_) => return None,
+            Dialog::Picture(_) | Dialog::Film(_) => return None,
             Dialog::Settings(d) => (self.settings_view(d, cx), 720.),
             Dialog::Emoji(p) => (self.emoji_view(p, cx), 0.),
             Dialog::NewDm(q) => (self.new_dm_view(q, cx), 416.),

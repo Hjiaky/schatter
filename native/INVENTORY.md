@@ -20,30 +20,27 @@ The words in the tables:
 - **partial**: it does part of it; the line says what is missing.
 - **absent**: it does not.
 - **in work**: another change under way builds it; the line says what the
-  tree holds now. These are: films in messages; the cost of watching a
-  screen; soundboard sounds taken over from the desktop app; old servers
-  administered (servers without `act`); "active" while speaking; the
-  details of the games; the pointer hidden on a full screen; the keys the
-  system refuses; trying again when the network returns; the version in
-  About; read marks of voice chats; the mention list following the caret;
-  and copying over several messages.
+  tree holds now. One is left: the cost of watching a screen. (Films in
+  messages and the ten smaller items that were in work when this was
+  counted, from the soundboard sounds of the desktop app to copying over
+  several messages, are built and merged, and their lines say present.)
 - **n/a**: something only a browser in a window needs.
 - **S**, **M**, **L**: how large the missing part is. S is under about
   fifty lines and certain.
 
 ## Summary
 
-1141 lines in all: 1027 present, 44 partial, 8 absent, 30 in work, 32 that only a browser needs. A line is one thing a person can see or do, or one frame of the protocol; some things stand in two tables (a request and the button that sends it), so the numbers say how much, not exactly how many. (This morning: 1136 lines, 726 present, 156 partial, 68 absent, 152 in work.)
+1141 lines in all: 1054 present, 45 partial, 8 absent, 2 in work, 32 that only a browser needs. A line is one thing a person can see or do, or one frame of the protocol; some things stand in two tables (a request and the button that sends it), so the numbers say how much, not exactly how many. (Before films and the ten smaller items were merged: 1027 present, 44 partial, 30 in work. This morning: 1136 lines, 726 present, 156 partial, 68 absent, 152 in work.)
 
 | | present | partial | absent | in work | n/a | lines |
 |---|---|---|---|---|---|---|
-| The Electron shell | 26 | 2 | 0 | 2 | 7 | 37 |
-| The app and the protocol | 248 | 11 | 3 | 13 | 16 | 291 |
-| The chat | 181 | 5 | 0 | 4 | 0 | 190 |
-| Sidebar, voice, screens, soundboard | 185 | 3 | 0 | 5 | 4 | 197 |
-| People, files, games | 216 | 6 | 2 | 3 | 1 | 228 |
-| Settings and dialogs | 171 | 17 | 3 | 3 | 4 | 198 |
-| **In all** | **1027** | **44** | **8** | **30** | **32** | **1141** |
+| The Electron shell | 28 | 2 | 0 | 0 | 7 | 37 |
+| The app and the protocol | 260 | 11 | 3 | 1 | 16 | 291 |
+| The chat | 185 | 5 | 0 | 0 | 0 | 190 |
+| Sidebar, voice, screens, soundboard | 189 | 3 | 0 | 1 | 4 | 197 |
+| People, files, games | 218 | 7 | 2 | 0 | 1 | 228 |
+| Settings and dialogs | 174 | 17 | 3 | 0 | 4 | 198 |
+| **In all** | **1054** | **45** | **8** | **2** | **32** | **1141** |
 
 How it was counted: the first word of the status cell of every table row (`in work (…)` counts as in work). A few rows were added where the web client had something the tables lacked; the counts include them.
 
@@ -186,38 +183,30 @@ at Rune.
     a link in the invite dialog cannot be selected; the reason of a
     moderation is cut at 200 characters, not at the server's limit (the
     core has no such limit). S each.
+11. **Films of other formats.** A film plays when its pictures are H.264;
+    VP8, VP9, AV1, HEVC and MP4 in fragments are a download, a film's
+    sound in AC-3, Vorbis, FLAC or PCM is left out, a sound of the chat
+    plays up to 16 MiB (the web up to 64), and one file plays at a time.
+    L.
 
 ### In work, and what the tree holds now
 
-Built by other sessions at the same time as this inventory; each is listed
-with where the tree is. Not redone here.
+Built by another session; listed with where the tree is. Not redone here.
 
-1. **Films in messages.** Pictures, animated pictures and sound play in
-   the chat and the viewer; a film does not (`GET /f/…` with a video, the
-   play button).
-2. **The cost of watching a screen.** The request works; the limit of six
+1. **The cost of watching a screen.** The request works; the limit of six
    watched screens is in `ui.rs`, the saving is not built.
-3. **Soundboard sounds taken over from the desktop app.** The move finds
-   them and says `sounds_left`; it does not take them.
-4. **Old servers administered.** Without `act` only "Leave" is hidden;
-   channels, name, invites and roles are not changed there (the legacy
-   frames are not in the core).
-5. **Active while speaking.** `active` is told on a key or a click, not
-   while one speaks.
-6. **Games details.** The reasons a game ended and the refusals of an
-   invitation are said in English in `net.rs`; `games.ended.*` is unused.
-7. **The pointer hidden on a full screen** while the controls are gone.
-8. **The keys the system refuses.** A refused global key is kept in the
-   settings and the one before is lost; it is named only while the
-   settings are open.
-9. **Trying again when the network returns.** Nothing listens for it.
-10. **The version in About** (the number is shown; the app's version and
-    build line as the web has it is not).
-11. **Read marks of voice chats.** The button and the counts are there;
-    the unread dot rests on this.
-12. **The mention list following the caret** (it is asked again on a
-    caret move; it does not close on blur) **and copying over several
-    messages** as "Name (time): text" (`selection_group` exists).
+
+Built and merged since this was counted, and present in the tables now:
+films in messages (`film/`, `ui/film.rs`: H.264 in MP4, QuickTime,
+Matroska and WebM, sound in AAC, MP3 and Opus; other codecs are a
+download), the soundboard sounds of the desktop app (`idb.rs`), old
+servers administered (`act_unsigned` in the core), being active while
+speaking, why a game ended in the window's language (a refused invitation
+still begins "Not joined:" in English), the pointer hidden on a full
+screen, a refused global key not kept, trying again when the network
+returns (`online.rs`), the version in About, read marks of voice chats,
+the mention list keeping the keys in the line, and copying over several
+messages (`ui/copy.rs`).
 
 
 ## The Electron shell (`desktop/main.js`, `preload.js`, `update.js`)
@@ -255,8 +244,8 @@ Function by function. "n/a" is what only a browser in a window needs.
 | Ctrl + and Ctrl - zoom the window, Ctrl+0 sets it back | desktop/main.js:482-484 | native/src/ui.rs:4053-4057 (`zoom_by` 3925), store.rs:185-191 (`zoom_factor`, `zoom_step`), ui.rs:3605 | present |  |  |
 | No application menu in the packaged app | desktop/main.js:494 | — | n/a | | |
 | No spell check, so that no dictionary is fetched | desktop/main.js:496-502, 676 | — | present | native has none either | |
-| The app's version told to the page | desktop/main.js:540; preload.js:11 | native/src/ui/settings.rs:1919 (About), main.rs:85 (`--version`) | in work | About version (one of the ten smaller items, built by another session) |  |
-| Keys that mute and deafen from other programs; the old key is let go only if the new one was taken; refused ones are named | desktop/main.js:561-589; preload.js:16 | native/src/desktop.rs:497 (`keys`), ui/settings.rs:1177 (`refused` shown), ui.rs:1400 (`take_keys`) | in work | refused global keys: a key the system refuses stays in the settings and the one before is dropped |  |
+| The app's version told to the page | desktop/main.js:540; preload.js:11 | native/src/ui/settings.rs:1919 (About), main.rs:85 (`--version`) | present | the program is the app: its version stands in About and `--version` |  |
+| Keys that mute and deafen from other programs; the old key is let go only if the new one was taken; refused ones are named | desktop/main.js:561-589; preload.js:16 | native/src/desktop.rs:497 (`keys`), ui/settings.rs:1177 (`refused` shown), ui.rs:1400 (`take_keys`) | present | a key the system refuses is not kept, the one before stays (`take_keys`) |  |
 | The rule for such a key: a letter, digit or F-key with Control, Alt or Super, or an F-key alone | desktop/main.js:563-568 | native/src/desktop.rs:539 (`global_name`), ui/settings.rs:1264, 1215 (`settings.keys.unusable`) | present |  |  |
 | The taskbar icon blinks while the window is away (`flash`), and stops when it is focused | desktop/main.js:635-640, 692; preload.js:18 | native/src/attention.rs:70 (`flash`: X11, Wayland activation, Windows `FlashWindowEx`), ui.rs:2723, 3913, ui/settings.rs:1539-1564 (five switches) | present |  |  |
 | The window wears the theme's ground before the page has loaded (`look.json`) | desktop/main.js:642-662 | native/src/main.rs (the theme is read before the window is made) | n/a | | |
@@ -306,7 +295,7 @@ Sizes: S = under about 50 lines and certain; M; L.
 | `case_wear` | srv:1602 | core/wire.rs:312 | ui/cases.rs:775 | present | - |  |
 | `case_drop` | srv:1608 | core/wire.rs:317 | ui/cases.rs:788 | present | - |  |
 | `presence_get` | srv:3184, a member's card open | core/wire.rs:206 | ui/members.rs:333, ui.rs:2953 (every 4 s while the card is open) | present |  |  |
-| `active` | srv:3189, any key or pointer press or speaking, at most every 30 s (app:835-840, App.svelte:49-52, 69) | core/wire.rs:202 (variant exists) | ui.rs:3962 (`note_active`, on a key or a click) | in work (active when speaking) | Keys and clicks are told, twice a minute at most; speaking into an open microphone does not count yet | S |
+| `active` | srv:3189, any key or pointer press or speaking, at most every 30 s (app:835-840, App.svelte:49-52, 69) | core/wire.rs:202 (variant exists) | ui.rs:3962 (`note_active`, on a key or a click) | present | keys, clicks and speaking into an open microphone (ui.rs `speaking_is_activity`), twice a minute at most |  |
 | `member_info` | srv:3355, moderation dialog | core/wire.rs:209 | ui/dialogs.rs:189 | present |  |  |
 | `invite_list` | srv:3337, 3319 | core/wire.rs:212 | ui/dialogs.rs:1093, 2239 | present |  |  |
 | `bans_get` | srv:3341, 3301, 3306 | core/wire.rs:213 | ui/dialogs.rs:238, 1092, 2238 | present |  |  |
@@ -358,7 +347,7 @@ Sizes: S = under about 50 lines and certain; M; L.
 | `act` `case_gift` | srv:1614 | wire.rs:472 | ui/cases.rs:849 | present | - |  |
 | `act` `file_move` | srv:2709 | wire.rs:409 | ui/dialogs.rs:851, 865, 901 | present |  |  |
 | `act` `file_delete` | srv:2714 | wire.rs:415 | ui/dialogs.rs:601 | present |  |  |
-| legacy `channel_create`, `channel_delete`, `server_rename`, `invite_create`, `set_role` (unsigned, for servers without `act`) | srv:3198-3201, 3212, 3216, 3220, 3245, 3260 | **not in core** (`Request` has none of them) | native always sends `act`; only "Leave" is hidden without `act` (ui/sidebar.rs:870) | in work (old servers administered) | Against a server from before signed actions, creating / deleting channels, renaming, inviting and roles do nothing but an error; being built | M |
+| legacy `channel_create`, `channel_delete`, `server_rename`, `invite_create`, `set_role` (unsigned, for servers without `act`) | srv:3198-3201, 3212, 3216, 3220, 3245, 3260 | **not in core** (`Request` has none of them) | native always sends `act`; only "Leave" is hidden without `act` (ui/sidebar.rs:870) | present | core `Handle::act_unsigned` sends the older unsigned frames to a server without `act` (net.rs, "A server from before signed actions") |  |
 
 #### A2. HTTP endpoints the web client calls
 
@@ -367,7 +356,7 @@ Sizes: S = under about 50 lines and certain; M; L.
 | WebSocket `{base}/ws` | srv:632, 871 | core/session.rs:181 (`Session::connect`) | automatic | present | | |
 | `GET /api/info` (the page's own build changed → "reload") | app:241, at start, on every `ready`, every 5 minutes | — | — | n/a | Browser only: the native program is not served by a server | |
 | `GET /api/avatar/{hash}` (member pictures, server icon, card picture) | srv:792 (`pictureUrl`), 800, 1562 | fetch.rs:89 (`Wanted::Avatar`) | ui.rs:3055 (`face`), `Cmd::Fetch` ui.rs:2979; the picture behind a card ui/cases.rs:898 | present | - |  |
-| `GET /f/{hash}/{name}?k={file_key}` (thumbnails, originals, media; hashed against the signed hash) | srv:2626, 2635-2644, 2647-2673 | fetch.rs:91-95, net.rs:3028 | `Cmd::Fetch`, `Cmd::Download` ui/rich.rs:819; image viewer ui/viewer.rs | in work (films in messages) | Images, GIFs, audio and the viewer are present; video (films) in messages is being built | L |
+| `GET /f/{hash}/{name}?k={file_key}` (thumbnails, originals, media; hashed against the signed hash) | srv:2626, 2635-2644, 2647-2673 | fetch.rs:91-95, net.rs:3028 | `Cmd::Fetch`, `Cmd::Download` ui/rich.rs:819; image viewer ui/viewer.rs | present | images, GIFs, sound and films (H.264 in MP4, QuickTime, Matroska, WebM: `film/`) play; other film codecs are a download |  |
 | `PUT {ticket url}?at={offset}` (upload in pieces; 201/204/409/404/422 handled) | srv:2764-2786 | fetch.rs:634-673 (`ticket_path`, `send_pieces`) | `Cmd::Upload` | present | Upload error words are the slice of chat/files | |
 | `GET /api/file/{file}` (soundboard sound) | components/Soundboard.svelte:67 | net.rs:2510 | `Cmd::PlaySound` ui/soundboard.rs:214, 271 | present |  |  |
 | `/desktop/{file}` (the app's package: link in the notice; Electron loads it itself via `desktop.update`) | proto:85-98 (`desktopOffer`), app:281-296, App.svelte:119-153 | offer.rs:62 (reads `info.native`, same rules), update.rs (download, check, install) | ui.rs:4395 (`load_update`), 4428 (`update_progress`), ui/settings.rs:1977 (Settings → About), update.rs | present | Replaces itself only for an AppImage or the Windows installer; other builds keep the link to the browser |  |
@@ -449,7 +438,7 @@ Sizes: S = under about 50 lines and certain; M; L.
 | Tab kept inside an open dialog | Modal.svelte:25-40 | Rune's focus order; dialogs are overlays (not verified to trap) | partial | Verify in the dialogs slice | |
 | Push-to-talk key (key down / up in the window, released on blur) | voice:367-369, 1697 | ui.rs:2805, 2868-2882, 2784 | present | | |
 | Global mute / deafen keys outside the window | app:311-315, 345, 355-361 (Electron `setKeys`, `onKey`) | desktop.rs:497 (`keys`), ui.rs:1398 (`take_keys`), ui.rs:1388-1389 (only in a call) | present | - |  |
-| Keys refused by the system are shown | app:249, 313 | desktop.rs:497 returns the refused keys; ui.rs:1402 keeps them only in the open settings dialog (`d.refused`) | in work (refused global keys) | Refused keys are said only while the settings are open; being finished | S |
+| Keys refused by the system are shown | app:249, 313 | desktop.rs:497 returns the refused keys; ui.rs:1402 keeps them only in the open settings dialog (`d.refused`) | present | a refused key is named and not kept; the one before stays |  |
 | Lightbox keys (arrows, + - 0, Escape) | components/Lightbox.svelte:225-253 | ui/viewer.rs:323 (`viewer_key`: arrows, + - 0), Escape in `cancel` (ui.rs:4566) | present | - |  |
 | Settings: capturing a key to choose it | components/SettingsDialog.svelte:344 | ui.rs:2802 (`captured`) | present | | |
 | Native-only window keys (Ctrl+J/M/D/G/E, Ctrl+Shift+S/W/P/O/G/K, Ctrl+, Ctrl+Tab, Ctrl+PageDown, Ctrl+Q) | none on the web | ui.rs:4021-4051 | n/a | Native has more than the web here |  |
@@ -481,14 +470,14 @@ Sizes: S = under about 50 lines and certain; M; L.
 | Game sounds on / off for the session | app:88, 1057 | ui.rs:2856 (`toggle_game_sound`) | present | | |
 | Own soundboard sounds kept on this device (5 MB each) | sounds.svelte.ts:13-86 (IndexedDB) | store.rs:905-987 (`own_sounds`, `add_own_sound`, `remove_own_sound`), ui/soundboard.rs:672 | present |  |  |
 | **Presence and focus** | | | | | |
-| Activity told to the servers (keys, clicks, speaking), at most every 30 s, only with feature `presence` | app:835-840, App.svelte:49-52, srv:3188 | ui.rs:3962 (`note_active`) | in work (active when speaking) | Keys and clicks are told, twice a minute at most; speaking into an open microphone does not count yet | S |
+| Activity told to the servers (keys, clicks, speaking), at most every 30 s, only with feature `presence` | app:835-840, App.svelte:49-52, srv:3188 | ui.rs:3962 (`note_active`) | present | keys, clicks and speaking (ui.rs `speaking_is_activity`) |  |
 | Focus tracking: focus / blur / visibility; "viewing" = focused, this server, this channel, no dialog | app:73, 108-109, 189-201 | ui.rs:2092 (`viewing = active && tx.window_visible()`), ui/chat.rs:866 (`mark_read`: only what is in view) | partial | The mention count uses "window visible", reading uses "window active and no dialog": a message arriving in the open channel while the window is visible but not in front is neither counted as a mention nor read until focus comes back | S |
 | Mark as read on focus, on selecting a channel, on closing a dialog, on a message arriving in the viewed channel | app:192, 572-575, 671-674; srv:1978, 3144 | ui.rs:2781, ui/chat.rs:405-446, 458 | present | | |
 | Not read while looking at an older place after a jump (`moreAfter`) | srv:1978, 2151 | ui/chat.rs:414, 437 (`newer_missing`) | present | | |
 | Read position told to the server and to my other devices (`read` both ways) | srv:3114-3136, 1182 | ui/chat.rs:437-445, ui.rs:1622 | present | | |
 | Read positions kept locally for servers without `read` (`schatter.read.{id}`) | srv:1837, 1859-1864, 3087-3096, 3122-3125 | readmarks.rs (`settle`), ui.rs:553, ui/chat.rs:907, store.rs:829-870 (`read_marks`, `save_read_marks`) | present | - |  |
 | First sight of a channel does not flag its whole past unread | srv:1858-1862, 1365-1368 (new channel) | — | present | built with this inventory: on a server with `read` (`first_sight`, ui.rs); without `read` see "Read positions kept locally" | |
-| Unread dot per server, mention count per server and in total | srv:737-754, app:376 | ui.rs:342-363, 2698 | in work (read marks of voice chats) | Voice-channel text counts and notifies where the server lists `voice_text` (ui.rs:2097-2110); read marks of voice chats are being built. DMs count once per conversation, not per message |  |
+| Unread dot per server, mention count per server and in total | srv:737-754, app:376 | ui.rs:342-363, 2698 | present | voice-channel text counts, notifies and has read marks where the server lists `voice_text` (`has_chat`); a channel that appears after `ready` starts as read (`settle_new_channel`). DMs count once per conversation, not per message |  |
 | A blocked person's messages raise no mention, no notification, no ephemeral, no poke, no reaction notice | srv:1980, 2050, 2498, 3410 | ui.rs:2129 (notification, bell list), 2226 (ephemeral), 330 (poke) | present | the count too (`ui.rs`, `Frame::Message`); built with this inventory | |
 | Blocked list and "who may write to me" kept by the server | srv:1133, 1783 | ui.rs:1171-1172, 1793-1796 | present | | |
 | **Connection** | | | | | |
@@ -498,7 +487,7 @@ Sizes: S = under about 50 lines and certain; M; L.
 | Failures count starts over only after 30 s of being ready | srv:1745-1751 (`READY_STABLE_MS`) | net.rs:1798-1805 (`STAYED_UP`) | present | | |
 | Words while retrying: `{name} cannot be reached. Trying again (attempt {tries} of {limit}).` + "Try now" | ConnState.svelte:55-57 | ui/dialogs.rs:3650-3672 (`sidebar.conn.offline` with name, tries and limit, + "Try now") | present | built with this inventory: `native.conn.offline` |  |
 | After a lost connection: same offline screen with "Try now" | ConnState.svelte:55 | ui/dialogs.rs:3647-3672 (`ConnStatus::Offline` has "Try now" and the count); `Reconnecting` shows "Connecting to {name}" | present | - |  |
-| Back on the network (`online` event): servers given up on are tried again | app:204-207 | net.rs:1713 (waits only; nothing listens for the network) | in work (retry when the network returns) | A server given up on stays so until "Try again"; the web tries again at the `online` event (app:204-207) | M |
+| Back on the network (`online` event): servers given up on are tried again | app:204-207 | net.rs:1713 (waits only; nothing listens for the network) | present | `online.rs`: a route out that comes back (looked at every 2 s) tries again the servers given up on for not being reached (net.rs) |  |
 | "Connecting to {name}" | ConnState.svelte:60-62 | ui/dialogs.rs:2970 | present | | |
 | "Add a server to begin" + button | ConnState.svelte:31-33 | ui/dialogs.rs:2954-2962 | present | | |
 | "Remove from list" offered on every state but ready | ConnState.svelte:63-68 | ui/dialogs.rs:3624 (`remove`, on every state but online; also the rail menu ui/sidebar.rs) | present | - |  |
@@ -543,7 +532,7 @@ Sizes: S = under about 50 lines and certain; M; L.
 | Files dropped on the chat are attached | components/Chat.svelte:1018-1019, 576-580 | ui/chat.rs:2455 (`on_drop_files`) | present |  |  |
 | Files pasted into the composer are attached | Chat.svelte:570-574, 1051 | ui/chat.rs:2242 (`pasted`: files on the clipboard, or a picture alone, are attached; `keep_pasted` ui/chat.rs:471) | present | - |  |
 | Files dropped on the file browser | components/FileBrowser.svelte:277 | ui/dialogs.rs:3484 (`on_drop_files` on the file list, into the open folder where one may upload; `files_dropped`) | present | - |  |
-| A copied selection of messages reads `Name (time): text` | copy.ts:46-50, 83-92 | ui/chat.rs:2408 (`selection_group`: one selection over the messages) | in work (cross-message copy) | What a copy over several messages reads like (`Name (time): text`) is being built | S |
+| A copied selection of messages reads `Name (time): text` | copy.ts:46-50, 83-92 | ui/chat.rs:2408 (`selection_group`: one selection over the messages) | present | `ui/copy.rs` is `copy.ts` over what Rune says is selected |  |
 | **Persistence between runs** | | | | | |
 | Identity (`schatter.identity`) | identity.ts:9, 41-78 | store.rs:410-424 (`identity.json`, the web's export format) | present | | |
 | Unreadable identity is kept aside and the person told (`core.identity.setAside*`) | identity.ts:57-70, app:215-223 | store.rs:561 (`identity`: an unreadable file is an error, never overwritten), main.rs:178, fault.rs (a window says why) | present | - |  |
@@ -564,7 +553,7 @@ Sizes: S = under about 50 lines and certain; M; L.
 | Typing indicators | none on the web | none | n/a | | |
 | **Features of older servers** | | | | | |
 | `has(feature)`; `reply`, `mention`, `files` only together with `msg2` | srv:845-849 | native/src/ui.rs (`has_feature`, used by `Server::has`) | present | built with this inventory | |
-| `act` missing → legacy frames; "Leave" hidden | srv:3198-3202, 3488 | ui/sidebar.rs:1129 only | in work (old servers administered) | As A1 legacy row | M |
+| `act` missing → legacy frames; "Leave" hidden | srv:3198-3202, 3488 | ui/sidebar.rs:1129 only | present | unsigned legacy frames through `act_unsigned` (core) |  |
 | `mod` missing → no moderation, deleting only as before, invites only for admins | srv:697-705, 721 | ui.rs:305-307, ui/chat.rs:486; `can_invite` ui.rs:316-321 ignores `mod` | present | built with this inventory | |
 | `acl` | srv:723, Sidebar.svelte:239, 390, 460 | ui/chat.rs:479, 1021; ui/sidebar.rs:165, 781 | present | | |
 | `read` | srv:1860, 3122 | ui/chat.rs:882, ui.rs:545-562, readmarks.rs | present | - |  |
@@ -574,7 +563,7 @@ Sizes: S = under about 50 lines and certain; M; L.
 | `voice_text`, `archive`, `card`, `cases`, `cases_switch`, `regular` | srv:674, 1869, 1579, 1552, 1557, 857 | ui.rs:546 (`voice_text`), ui/inbox.rs:285 (`archive`), ui/cases.rs:586, 764, 908 (`cases`, `cases_switch`, `card`), ui/members.rs:62 (`regular`) | present | - |  |
 | `codecs` | voice:971, 1538 | — | absent | Voice slice | M |
 | Limits the server states (`limits.*`) with fallbacks for older servers | proto:604-617 (`limitOf`), srv:804, 1571 | core/wire.rs:513-570, net.rs:1634 | present | | |
-| Games switched off while at a table / a game: said and ended | app:123-133 | net.rs:1637-1650 | in work (games details) | Words are English literals (net.rs:1935, 2087 and others) though `games.ended.off/closed/lost/removed` exist; being finished | S |
+| Games switched off while at a table / a game: said and ended | app:123-133 | net.rs:1637-1650 | present | `games.ended.off` and the other `games.ended.*` (net.rs `games_off`, `table_gone`) |  |
 | **Versions and updates** | | | | | |
 | "A new version of this page is ready" + Reload / Later | app:226-246, App.svelte:155-161 | — | n/a | Browser only | |
 | Desktop app: a connected HTTPS server offers a newer version → notice, link, Dismiss (remembered per server) | app:252-270, 298-301; App.svelte:138-153; proto:72-107 | offer.rs, ui.rs:4206-4320 | present |  |  |
@@ -587,7 +576,7 @@ Sizes: S = under about 50 lines and certain; M; L.
 | Rename everywhere | app:849-860 | ui/settings.rs:226, 462, names.rs; net.rs:2187 | present | - |  |
 | Import identity: every server reconnected, voice left, name kept if the file has none | app:1064-1089, identity.ts:89-104 | ui/settings.rs:345, net.rs:2203 (`Cmd::SetIdentity`) | partial | The picture kept for the old identity is not dropped (web app:1068-1071): `self.avatar` stays and is sent under the new key to any server that has none (net.rs:1556-1568) | S |
 | Export identity | identity.ts:84-87 | ui/settings.rs:213-237 | present | | |
-| Migration from the Electron app | — | migrate.rs, main.rs:173 (`first_start`), ui.rs:1325 | in work (soundboard sounds taken over from the desktop app) | Identity, servers, settings and picture are taken over; the soundboard sounds (in Chromium's IndexedDB) are left (`sounds_left`) | M |
+| Migration from the Electron app | — | migrate.rs, main.rs:173 (`first_start`), ui.rs:1325 | present | identity, servers, settings, picture, and the soundboard sounds (`idb.rs` reads Chromium's IndexedDB; what does not read is counted and said) |  |
 | **Layout and look** | | | | | |
 | Member list folds away and stays so | app:646-654; App.svelte:78 | `prefs.members_open`, ui.rs:2610-2621 | present | | |
 | Narrow window: navigation and members as drawers with a veil | App.svelte:113-115, 231-280; app:75 | window is at least 720 wide (main.rs `min_size`) | n/a | | |
@@ -600,7 +589,7 @@ Sizes: S = under about 50 lines and certain; M; L.
 | **Games (app level)** | | | | | |
 | Hot-seat game in the window | app:889-919 | ui/game.rs (`toggle_game`, Ctrl+Shift+P) | present | | |
 | Invite to a table, join, wait for seats, start when full, watch | app:922-1032 | ui/game.rs:216-248, net.rs:1666-1680 | present | | |
-| Table ends when the connection is lost / server removed / tables switched off / table closed | app:118-133, 714, 979-985 | net.rs:1793, 1855, 1637-1650, 1673 | in work (games details) | English literals (net.rs:1935, 2087, and others); being finished | S |
+| Table ends when the connection is lost / server removed / tables switched off / table closed | app:118-133, 714, 979-985 | net.rs:1793, 1855, 1637-1650, 1673 | present | `games.ended.lost/removed/off/closed` (net.rs `table_gone`) |  |
 | Invitation message text `games.invitationText` | app:938-942 | ui/game.rs:221 (`Cmd::Invite`) | present | Not compared word for word | |
 | **Bounds on what a server can make the client keep** | | | | | |
 | Frame size, members, channels, DMs, former names, log length, logs kept, reactions, pokes, tables, ephemeral bytes | srv:153-167, 342-394 | core/session.rs, core/state.rs, ui.rs (`MAX_*`, `EPH_*`) | present | The web's numbers are stated to be the core's (srv:331-334) | |
@@ -673,7 +662,7 @@ Not in the Svelte slice at all (so no rows): typing indicators, an unread divide
 | "You are looking at older messages. Jump to present" when a jump left newer ones unloaded | Chat.svelte:399-404, 908-912 | chat.rs:1670-1691, 1185-1203 | present | built with this inventory: drawn before the early returns | |
 | The same line when merely scrolled up ≥ 64 px with everything loaded (scrolls to the end) | Chat.svelte:93-101, 405-407, 908 | native/src/ui/chat.rs:2425-2436 (`away` from `AWAY` = 64), 2693-2715 (the line, scrolls to the end) | present | - | - |
 | Ephemeral messages stand among the others by server time | Chat.svelte:59-72, 753-755, 888-890 | chat.rs:530-548, 684 | present | | - |
-| Copying a selection over several messages gives "Name (time): text" per message (`copy.ts`) | Chat.svelte:107-141; copy.ts:15-92 | native/src/ui/rich.rs:441-486 (`blocks`: `copy_prefix` "Name (time): "), native/src/ui/rich.rs:258; native/src/ui/chat.rs:2411 (`selection_group(true)` over all rows) | in work | Cross-message copy (selection over several messages) is being built elsewhere; the prefix and the group exist, how a drag across rows and a copy behave is not yet judged | - |
+| Copying a selection over several messages gives "Name (time): text" per message (`copy.ts`) | Chat.svelte:107-141; copy.ts:15-92 | native/src/ui/rich.rs:441-486 (`blocks`: `copy_prefix` "Name (time): "), native/src/ui/rich.rs:258; native/src/ui/chat.rs:2411 (`selection_group(true)` over all rows) | present | `ui/copy.rs` (`formatCopy`: one line a message, quotes with `> `, files alone as their name) | - |
 | Row background on hover | Chat.svelte:1360-1362 | chat.rs:2631 | present | | - |
 
 ### Chat.svelte: composer and footer
@@ -693,7 +682,7 @@ Not in the Svelte slice at all (so no rows): typing indicators, an unread divide
 | Start of key shown beside every member in the list | Chat.svelte:961-962 | native/src/ui/chat.rs:2941-2948 (first 6 characters of the key, in mono, for everybody) | present | - | - |
 | Mention list keys: Up/Down move, Enter/Tab take, Escape closes | Chat.svelte:640-656 | chat.rs:1921-1938, 1064-1086; ui.rs:2818-2820, 3043 | present | | - |
 | Mention list: click takes, focus stays in the line | Chat.svelte:957-958 | chat.rs:1889-1896 | present | | - |
-| List follows the caret (click, arrows, Home/End) and closes on blur | Chat.svelte:1052-1057 | native/src/ui/chat.rs:1598-1612 (`composer_changed`), 2996 (`on_input_selection`: asked again on caret moves); no close on blur | in work | Mention-list focus (caret): the list is asked again on a caret move now; closing on blur is being finished elsewhere | - |
+| List follows the caret (click, arrows, Home/End) and closes on blur | Chat.svelte:1052-1057 | native/src/ui/chat.rs:1598-1612 (`composer_changed`), 2996 (`on_input_selection`: asked again on caret moves); no close on blur | present | the list is asked again on a caret move, keeps the keys in the line and closes when the line loses them | - |
 | Picked names sent as `<@key>`, `at` list; `all` / `here` only when picked from the list | Chat.svelte:249-264, 586, 619 | native/src/ui/chat.rs:1507-1516 (`picked_all` / `picked_here` only when taken from the list, offered only with the right), 1680-1690 | present | - | - |
 | Draft kept per channel while the program runs | Chat.svelte:13, 423-437 | chat.rs:364-386 | present | | - |
 | Edit mode: `chat.editing` bar with cancel; the draft comes back afterwards | Chat.svelte:299-317, 927-931 | chat.rs:1088-1124, 1742-1750 | present | | - |
@@ -780,7 +769,7 @@ Not in the Svelte slice at all (so no rows): typing indicators, an unread divide
 | File over 64 MB: marked `chat.file.unchecked` with tooltip, fetched straight from the server | Attachments.svelte:52, 143-145, 152-161 | net.rs:678, 4486 (always checked; nothing over 2 GiB) | present | Not needed: native checks every download | - |
 | "Checking…" on the tile while it is fetched | Attachments.svelte:141-142 | native/src/ui/rich.rs:704-710 (`chat.file.checking`), native/src/ui/chat.rs:706-714 (`saving`) | present | - | - |
 | Failure shown under the tile | Attachments.svelte:165 | native/src/ui/rich.rs:763-790 (`Played::Failed` under the tile), native/src/ui/chat.rs:716-745 (`saved`; known reasons in words, others cut) | present | Reasons not in the known list stay English | - |
-| Play button for sound and film up to 64 MB, checked, played inline (`chat.file.play`) | Attachments.svelte:53, 75-80, 128-133, 146-150; files.ts:230-232 | native/src/ui/rich.rs:646-757 (play/stop for sound up to `CHAT_BYTES`, checked, `chat.file.play`) | in work | Films in messages (video) are being built elsewhere; sound plays now | - |
+| Play button for sound and film up to 64 MB, checked, played inline (`chat.file.play`) | Attachments.svelte:53, 75-80, 128-133, 146-150; files.ts:230-232 | native/src/film/, native/src/ui/film.rs, native/src/ui/rich.rs (`files`) | present | films of H.264 only (VP8/VP9/AV1/HEVC are a download), a sound up to 16 MiB and 180 s, one file at a time | - |
 
 ### Lightbox.svelte
 
@@ -841,7 +830,7 @@ Native today: `Dialog::Picture` (dialogs.rs:2917-2946): the name as title, a clo
 
 | Feature | Electron (file:line) | Native (file:line) | Status | What is missing | Size |
 |---|---|---|---|---|---|
-| Copied selection formatted per message (`formatCopy`, `blocksText`, `selectedIn`) | copy.ts:15-92 | native/src/ui/rich.rs:441-486, 258 (`copy_prefix`); native/src/ui/chat.rs:2411 | in work | Cross-message copy (selection over several messages) is being built elsewhere | - |
+| Copied selection formatted per message (`formatCopy`, `blocksText`, `selectedIn`) | copy.ts:15-92 | native/src/ui/rich.rs:441-486, 258 (`copy_prefix`); native/src/ui/chat.rs:2411 | present | `ui/copy.rs` | - |
 | Popovers close on a press outside or Escape; a press on the opener is the opener's (`dismissable`) | actions.ts:11-40 | dialogs.rs:1238-1240; ui.rs:3042-3057 | present | | - |
 | Field focused (and selected) when it appears (`autofocus`) | actions.ts:42-47 | emoji.rs:54-56 | present | | - |
 | Clock times as the language writes them (`formatTime`) | util.ts:166, 172 | time.rs:20-36 | present | | - |
@@ -913,7 +902,7 @@ Things the task asked about that do **not exist in the Electron client either** 
 | Section head "Voice" + plus (admin) | Sidebar.svelte:409-421 | ui/sidebar.rs:303-318 | present |  |  |
 | Join: double click with a mouse, single tap/pen/key; single click opens the channel's text | Sidebar.svelte:71-74, 425-437 | ui/sidebar.rs:319-371 | present | a click on the channel one is in does nothing, as on the web (hang-up leaves); `sidebar.channel.joinHint` is the tooltip |  |
 | Row lit while in that call (`aria-pressed`) | Sidebar.svelte:423-428 | ui/sidebar.rs:320-340 | present |  |  |
-| Button to the voice channel's text, with mention count / unread dot | Sidebar.svelte:438-459 | ui/sidebar.rs:372-409 | in work | button, mention count and unread dot exist (ui/sidebar.rs:372-409); the unread mark of a voice chat rests on read marks of voice chats (`readmarks.rs:546-572`), an item another session builds: "read marks of voice chats" | |
+| Button to the voice channel's text, with mention count / unread dot | Sidebar.svelte:438-459 | ui/sidebar.rs:372-409 | present | button, mention count and unread dot (ui/sidebar.rs), on the read marks of voice chats |  |
 | Channel settings button on a voice channel (admin + `acl`) | Sidebar.svelte:460-469 | ui/sidebar.rs:424-436 | present |  |  |
 | Delete voice channel with confirm | Sidebar.svelte:470-474, 88-92 | ui/sidebar.rs:437-438, 466-502 | present |  |  |
 | Occupants listed by name under the channel | Sidebar.svelte:476-477; server.svelte.ts:778 | ui/sidebar.rs:520-523 | present |  |  |
@@ -983,7 +972,7 @@ Things the task asked about that do **not exist in the Electron client either** 
 | Ready without channels: "No text channels here yet." | ConnState.svelte:58-59 | ui/dialogs.rs:3611 | present |  |  |
 | Connecting: breathing mark + "Connecting to {name}" | ConnState.svelte:60-63 | ui/dialogs.rs:3614-3620 | partial | no moving mark, text only | S |
 | "Remove from list" under every state that is not ready | ConnState.svelte:65-69 | ui/dialogs.rs:3571-3588 (used in each state but ready) | present |  |  |
-| Tries again at once when the network returns (`online` event) | lib/app.svelte.ts:204 | none (retry.rs waits out its own delays) | in work | item "retry when the network returns" (another session) | |
+| Tries again at once when the network returns (`online` event) | lib/app.svelte.ts:204 | none (retry.rs waits out its own delays) | present | `online.rs` (a route out back again, looked at every 2 s) |  |
 | Reconnecting note above the channels | none (state page) | ui/sidebar.rs:173-192 | present | native extra |  |
 
 ### Welcome.svelte
@@ -1021,7 +1010,7 @@ Things the task asked about that do **not exist in the Electron client either** 
 | Deafen silences screen sound too | voice.svelte.ts:652-653 | net.rs:3830-3850 (`capture`/mixer); crates/audio/src/mixer.rs | present |  |  |
 | Full screen for one tile (button, double click), leave full screen | ScreenTile.svelte:57-60, 80, 127-135 | ui/screens.rs:107-120, 141-144; ui.rs:3130-3156 | present |  |  |
 | All watched screens in full screen together | ScreenStage.svelte:10, 26; ScreenTile.svelte:116-126 | ui/screens.rs:91-106; ui.rs:3130 | present |  |  |
-| Pointer hidden on a full screen while the controls are gone | ScreenTile.svelte:247-249 (`.tile.full:not(.active) { cursor: none }`) | none (the controls fade, ui/screens.rs:276-294; the pointer stays) | in work | item "pointer hidden on a full screen" (another session) | |
+| Pointer hidden on a full screen while the controls are gone | ScreenTile.svelte:247-249 (`.tile.full:not(.active) { cursor: none }`) | none (the controls fade, ui/screens.rs:276-294; the pointer stays) | present | ui/screens.rs `tile_cursor`: hidden once the pointer rests on a full screen |  |
 | Escape leaves full screen | browser | ui.rs:4581-4583 | present |  |  |
 | Stop watching (x) | ScreenTile.svelte:136-144 | ui/screens.rs:121-126 | present |  |  |
 | Controls fade when the pointer rests 2.5 s | ScreenTile.svelte:47-55, 75-77 | ui/screens.rs:63-66, 133-138, 276-294, 413 | present |  |  |
@@ -1070,7 +1059,7 @@ Things the task asked about that do **not exist in the Electron client either** 
 | Hint "kept on this device" / "your role has no places" | Soundboard.svelte:192-196 | ui/soundboard.rs:393-400 | present |  |  |
 | Edit own: name (32), colour, delete | Soundboard.svelte:197-211 | ui/soundboard.rs:290-295, 487-550, 575-670 | present | any colour: palette of 44 plus a hex field |  |
 | Own sounds kept locally (IndexedDB / files), storage errors said | sounds.svelte.ts:17-86 | store.rs:905-990 | present |  |  |
-| Own sounds of the desktop app taken over (they sit in its IndexedDB) | sounds.svelte.ts:17-86; desktop profile `IndexedDB/` | migrate.rs:13-14, 168-170, 232 (only found and said: `sounds_left`; not copied) | in work | item "soundboard sounds taken over from the desktop app" (another session) | |
+| Own sounds of the desktop app taken over (they sit in its IndexedDB) | sounds.svelte.ts:17-86; desktop profile `IndexedDB/` | migrate.rs:13-14, 168-170, 232 (only found and said: `sounds_left`; not copied) | present | `idb.rs`, migrate.rs `take_sounds` (at most 64, 5 MB each; what does not read is counted and said) |  |
 | Server sounds listed, play (fetched from `/api/file/<hash>`) | Soundboard.svelte:66-70, 215-233 | ui/soundboard.rs:229-280; net.rs:2896-2950 | present |  |  |
 | "No sounds for your role" | Soundboard.svelte:240-242 | ui/soundboard.rs:406-408 | present |  |  |
 | Add a server sound (admin): size limit said, name cleaned to the server's limit, `sound_add` | Soundboard.svelte:89-108, 234-238 | ui/soundboard.rs:281-289, 710-760 | present | name cleaned and cut to the server's limit; a name the server refuses falls back to the default name |  |
@@ -1410,7 +1399,7 @@ Things the brief asked about that the Svelte client itself does **not** have (so
 | Picked game: "Invite this channel" (only with tables) → `table_join`, then a signed message with the invitation in `meta` | GM:151-155; app:921-946 | native/src/ui/game.rs:592-598, 219-244; native/src/net.rs:2568-2610 | present | - | - |
 | Picked game: "Play at this window" (hot seat) | GM:156-158; app:888-918 | native/src/ui/game.rs:599-604, 122-141 | present | - | - |
 | Invitation text "{name} invites you to a game of {game} ({seats} players)…" in the user's language | app:940 (`games.invitationText`) | native/src/play.rs:352 | present | - | - |
-| Notices when inviting/joining fails: "Games … switched off", "not connected" (localized) | app:923-925, 932-934, 956 (`games.off`, `core.conn.notConnected`) | native/src/ui/game.rs:231 (`native.game.off`); native/src/net.rs:2708-2730 ("Not joined: …", English) | in work (partial) | In work: games details. "not connected" is localized; what a server refuses with is the server's own words, and "Not joined: …" is English | - |
+| Notices when inviting/joining fails: "Games … switched off", "not connected" (localized) | app:923-925, 932-934, 956 (`games.off`, `core.conn.notConnected`) | native/src/ui/game.rs:231 (`native.game.off`); native/src/net.rs:2708-2730 ("Not joined: …", English) | partial | "not connected" and "Games … switched off" are localized; a refusal is the server's own words, after "Not joined: …" in English | S |
 | Menu closes on outside press / Escape | GM:75 (`dismissable`) | native/src/ui/dialogs.rs:1177-1260; native/src/ui.rs:4571 | present | - | - |
 | Seats and pick remembered for the session | app:92-93 | native/src/ui/game.rs:110-121 (`game_pick`, `game_seats`) | present | - | - |
 
@@ -1442,8 +1431,8 @@ Things the brief asked about that the Svelte client itself does **not** have (so
 | Picture painted from the game's shapes (clear, rect, circle, line, polygon, text), bounded sizes | lib/game/shapes.ts:20-25, 121-200 | native/src/play.rs:497 (`paint`) | present | - | - |
 | Game language told to the game (en/de) | session.svelte.ts:128-129 | native/src/ui/game.rs:173; native/src/play.rs:242 (`language`) | present | - | - |
 | Game sounds (ball, cushion, pocket, cue, cascade, fuse-chime, heavy-blast, drone-motor, flyover), respecting the toggle | session.svelte.ts:182-185; lib/game/sound.ts; runtime.ts:78 | native/src/ui/game.rs:293-340 (`Cmd::GameSound` at 333); native/src/net.rs (`Bank`) | present | - | - |
-| Game stops if it does not answer (3 s watchdog) / fails | session.svelte.ts:118, 130-135 (`games.ended.stuck`, `games.ended.failed`) | fuel in crates/game, reported as `Event::Stopped(why)` (native/src/play.rs:184) | in work (partial) | In work: games details. Reason text comes from the game crate in English, not `games.ended.stuck` / `.failed` (keys unused in native) | S/M |
-| End reasons: connection lost, tables switched off, table closed, server removed | app:121, 129-132, 714, 983 (`games.ended.lost/off/closed/removed`) | native/src/net.rs:674 (`GAMES_OFF`), 1900-1935, 2087 (English literals); native/src/ui/game.rs:80-106, 203-217 | in work (partial) | In work: games details. Same events, hard-coded English; "server removed" not found | S: map in `game_over` (game.rs:203) / `tables_now` (game.rs:80) before `play.end(..)`: `GAMES_OFF`→`games.ended.off`, "The table is closed."→`games.ended.closed`, "The connection was lost…"→`games.ended.lost` |
+| Game stops if it does not answer (3 s watchdog) / fails | session.svelte.ts:118, 130-135 (`games.ended.stuck`, `games.ended.failed`) | fuel in crates/game, reported as `Event::Stopped(why)` (native/src/play.rs:184) | present | play.rs: `games.ended.stuck` / `games.ended.failed` |  |
+| End reasons: connection lost, tables switched off, table closed, server removed | app:121, 129-132, 714, 983 (`games.ended.lost/off/closed/removed`) | native/src/net.rs:674 (`GAMES_OFF`), 1900-1935, 2087 (English literals); native/src/ui/game.rs:80-106, 203-217 | present | net.rs `table_gone` with `games.ended.lost/off/closed/removed` |  |
 | Game starts when as many sit as the invitation says; first N are the seats, later ones watch | app:992-1031 | native/src/net.rs:614-631, 2600-2610, 2721; native/src/ui/game.rs:184-201 | present | - | - |
 | Moves sealed and signed per seat, relayed with `table_send`; incoming `table_data` verified before the game sees it | session.svelte.ts:148-156; lib/game/seal.ts; srv:1503, 1651 | native/src/net.rs (`TableLink`); crates/game | present | - | - |
 | Two shipped games: Pool (2), Schrottdrift (2–8), named in invitations by name + module SHA-256 | lib/game/games.ts:15-18 | native/src/play.rs (`GAMES`) | present | - | - |
@@ -1553,7 +1542,7 @@ Things asked about that **neither** client has (so no row): delete account/ident
 | Global keys for mute and deafen (desktop only): capture button, "Press a key", Escape cancels, "None" button clears | SettingsDialog.svelte:653-669, 293-333 | settings.rs:1144-1230; desktop.rs:496-520 (`keys`), 539 (`global_name`) | present | Named `ctrl+alt+KeyM` (global-hotkey) instead of `Control+Alt+M` |  |
 | Key rules: needs Ctrl/Alt/Super or F1–F24; hint `settings.keys.rules` with Super tip; deafen tip | SettingsDialog.svelte:293-302, 659-661, 676-680 | desktop.rs:539-; settings.rs:1219-1229 | present |  |  |
 | "This key cannot be used" (`settings.keys.unusable`) for a key without modifier | SettingsDialog.svelte:325-327, 672-673 | settings.rs:1212-1216, 1256-1266 (`d.unusable`; a key without a modifier ends the capture and is said) | present |  |  |
-| "Taken" hint when the system refuses the key; the key held before stays registered and stored | SettingsDialog.svelte:304-316, 670-671 | settings.rs:1177, 1212-1213; ui.rs:1397-1410 (`take_keys`); desktop.rs:496-518 | in work (refused global keys) | The refused key is stored anyway (prefs) and the one before is lost; `refused` is filled only while the dialog is open. Being built in the item "refused global keys" | S |
+| "Taken" hint when the system refuses the key; the key held before stays registered and stored | SettingsDialog.svelte:304-316, 670-671 | settings.rs:1177, 1212-1213; ui.rs:1397-1410 (`take_keys`); desktop.rs:496-518 | present | ui.rs `take_keys`: the refused key is not stored, the one before stays registered |  |
 | Keep running in the tray when the window closes | (Electron tray, desktop/) | settings.rs:1024-1031 (`native.tray.keep`); desktop.rs:227-244 (ksni tray), desktop/windows.rs | present (native only) |  |  |
 
 ### SettingsDialog — Screen
@@ -1604,7 +1593,7 @@ Things asked about that **neither** client has (so no row): delete account/ident
 
 | Feature | Electron (file:line) | Native (file:line) | Status | What is missing | Size |
 |---|---|---|---|---|---|
-| Version and build (`settings.about.version`; in the app also the app's version) | SettingsDialog.svelte:943-953 | settings.rs:1914-1924, `marked_mono` 2249 | in work (the About version) | Being built: the About version |  |
+| Version and build (`settings.about.version`; in the app also the app's version) | SettingsDialog.svelte:943-953 | settings.rs:1914-1924, `marked_mono` 2249 | present | settings.rs About (`settings.about.version`) |  |
 | Free software line with link to the source (`settings.about.source`) | SettingsDialog.svelte:954-958; vite.config.ts:47 | settings.rs:1925-1957 (`settings.about.source`, link to `SOURCE` = `CARGO_PKG_REPOSITORY`, settings.rs:2245) | present |  |  |
 | "What changed": changelog, newest first, running version open and marked, others folded | SettingsDialog.svelte:960-964; Changelog.svelte:1-49; changelog.ts | settings.rs:1967-1972, 2086-2155 (`notes_view`: newest first, running version open and marked, others folded); changelog.rs (`parse`, `current`, ≤200 releases, ≤20 000 lines, `include_str!("../../CHANGELOG.md")`); inline marks settings.rs:2166- | present |  |  |
 | Update the app: loading / loaded + Restart / offer + Update or download link, with hint naming the server | SettingsDialog.svelte:965-988 | settings.rs:1977-2061 (`update_section`: loading / loaded + Restart / offer + Update or download link with size, SHA-256 as tooltip); ui.rs:4252 (`self_update`), 4395 (`load_update`), 4458 (`restart_to_update`); offer.rs, update.rs | present |  |  |
@@ -1728,7 +1717,7 @@ Things asked about that **neither** client has (so no row): delete account/ident
 | The action button has the focus, so Enter confirms | Dialogs.svelte:597 (`use:autofocus`) | dialogs.rs:1678-1685 (`.autofocus()` on `dlg-confirm-go`) | present |  |  |
 | Delete channel (text / voice / voice that is written in: three bodies) | Sidebar.svelte:80-96 | sidebar.rs:478-490 (`sidebar.confirm.deleteVoiceTextBody`); dialogs.rs | present |  |  |
 | Delete message (own / someone else's) | Chat.svelte:675-684 | chat.rs; dialogs.rs (`Confirm`) | present | (chat slice) |  |
-| Leave server (`act leave`; not the owner; feature `act`) | Sidebar.svelte:98-109; server.svelte.ts:3487-3494 | sidebar.rs:1129 (`has("act")` hides it on a server without `act`); dialogs.rs | in work (old servers administered) | A server without signed actions (`act`) cannot be left from the list: every administration here (leave, invite, kick/ban/timeout, groups, channels, tables, cases) goes through `Client::act` (ui.rs:3284) and `Cmd::Act`; the old requests are the item "old servers administered" |  |
+| Leave server (`act leave`; not the owner; feature `act`) | Sidebar.svelte:98-109; server.svelte.ts:3487-3494 | sidebar.rs:1129 (`has("act")` hides it on a server without `act`); dialogs.rs | present | hidden without `act`, as in the web client (sidebar.rs `has("act")`); channels, name, invites and roles go there as the older unsigned frames (`act_unsigned`) |  |
 | Remove server from the list | app.svelte.ts:698-707 | sidebar.rs; dialogs.rs | present |  |  |
 | Delete file | (FileBrowser) | dialogs.rs (`Confirm`) | present | (files slice) |  |
 | Identity set aside notice | app.svelte.ts:214-223 | main.rs:178-190; fault.rs | partial | see identity row (a window, not a notice after the fact) |  |

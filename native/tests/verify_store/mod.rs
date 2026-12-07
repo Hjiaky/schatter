@@ -97,6 +97,7 @@ fn worker(store: &Arc<Store>) -> (mpsc::UnboundedSender<Cmd>, mpsc::Receiver<Upd
         identity,
         store.clone(),
         Stage::default(),
+        crate::film::Player::default(),
         Settings::default(),
         false,
     )

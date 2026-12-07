@@ -18,6 +18,7 @@ mod desktop;
 mod effects;
 mod fault;
 mod fetch;
+mod film;
 mod icon;
 mod idb;
 mod inbox;
@@ -223,7 +224,15 @@ fn main() {
     }
 
     let stage = stage::Stage::default();
-    let (cmds, updates) = net::start(identity, store.clone(), stage.clone(), gate, trace);
+    let player = film::Player::default();
+    let (cmds, updates) = net::start(
+        identity,
+        store.clone(),
+        stage.clone(),
+        player.clone(),
+        gate,
+        trace,
+    );
 
     rune::set_app_id(icon::APP_ID);
     // The window is made with its state by `init` below; `AppSpec` wants
@@ -277,7 +286,8 @@ fn main() {
     ui::Client::listen(handle.clone(), updates);
     let at_start = start.clone();
     let started = handle.clone();
-    let app = app.init(move || ui::Client::new(cmds, stage, store, me, start, trace, handle));
+    let app =
+        app.init(move || ui::Client::new(cmds, stage, player, store, me, start, trace, handle));
     started.update(move |s: &mut ui::Client, tx| s.started(at_start, tx));
     if let Err(why) = app.try_run() {
         eprintln!("no window: {why}");

@@ -1,5 +1,23 @@
 # Not released yet
 
+- **Films and sounds in the messages play as in the browser.** A film
+  attached to a message plays in it, at the web client's size (as wide as
+  it is, 420 points at most), with the browser's controls: play and
+  pause, the time, a bar to seek on, the volume and turning the sound off;
+  and large over the window (the button in its corner; Space pauses, ←
+  and → go five seconds, M turns the sound off, Escape closes). A sound
+  has the same controls under its tile. At its end a file stays, held
+  there, and plays again from the start. What plays: H.264 in MP4,
+  QuickTime (`.mov`, also turned upright where a phone was held so),
+  Matroska and WebM, with AAC, MP3 or Opus, up to 64 MiB as on the web;
+  its sound follows the sound card's clock and the pictures follow the
+  sound. A film in another format (VP8, VP9, AV1, HEVC) says so and stays a
+  file to download; one whose sound has no decoder here (AC-3, Vorbis …)
+  plays without it and says so. It is read and decoded on one thread of
+  its own, with every size, count and time in the file held to bounds
+  before it is believed (`docs/ARCHITECTURE.md` → "The native client").
+  No crate was added to `Cargo.lock`: the containers are read here,
+  pictures by OpenH264 and sound by symphonia and libopus, as before.
 - **The voice panel, the screens and the soundboard, as on the web.**
   While one is silenced (a moderator's mute, or a channel one may only
   listen in) the mute button shows the microphone off and does nothing,
@@ -480,20 +498,23 @@ tried", and that list is what stands between this and 0.1.0.
 `INVENTORY.md` goes through the Electron client, every component of
 `client/src` and every function of `desktop/*.js`, and says for each
 thing whether this program does it, with the place in both. It was
-made true again for the tree after the merges of the day: 1141 lines,
-1027 of them present, 44 partial, 8 absent, 30 in work and 32 that only
-a browser needs. This list is its "What is missing" and "In work",
-shortened; where the two differ, the inventory has the detail. What is
-missing, what a person would miss most first:
+made true again for the tree after the merges of the day, films and
+the smaller items included: 1141 lines, 1054 of them present, 45
+partial, 8 absent, 2 in work and 32 that only a browser needs. This
+list is its "What is missing" and "In work", shortened; where the two
+differ, the inventory has the detail. What is missing, what a person
+would miss most first:
 
 Whole parts:
 
-1. **Film in the messages** (in work). A film attached to a message is a
-   file to download: the one video decoder here is H.264 from a call, and
-   a film's container (MP4, WebM, and VP8/VP9 in it) has no reader. A
-   **sound** plays, up to 16 MiB and 180 seconds (fetched whole, checked
-   against the signed hash, one at a time; no seeking, no volume of its
-   own, and one longer or larger is a file to download).
+1. **Films of other formats.** A film plays in its message when its
+   pictures are H.264 (in MP4, QuickTime, Matroska or WebM); VP8, VP9,
+   AV1 and HEVC, which a browser plays, are a file to download here, and
+   so is MP4 in fragments. Sound in AC-3, E-AC-3, Vorbis, FLAC or PCM is
+   left out of a film, which plays without it. A **sound** of the chat
+   plays up to 16 MiB and 180 seconds (decoded whole first); one longer
+   or larger is a file to download, where the browser plays it up to
+   64 MiB. One file plays at a time, where the browser plays several.
 2. **Windows itself**: the program, its capture (Windows.Graphics.Capture,
    DXGI, GDI), the screen's sound, toasts, the tray, the keys, the
    taskbar's flash and the updater are built and compile-checked for
@@ -544,6 +565,14 @@ Smaller things, where what is there differs:
 
 And where they differ otherwise:
 
+- **A film's controls** are always shown over its foot, where the
+  browser's come and go with the pointer; there is no menu of speeds,
+  picture-in-picture or download in them (the tile's download is
+  beside it). The large view fills the window, not the screen, and a
+  film smaller than the window is drawn larger, as the browser's full
+  screen does. A film's picture is made no larger than 1920 a side to be
+  kept and drawn, and a time is written to the second as the browser
+  writes it.
 - An animated GIF moves in the viewer and as a picture of an ephemeral
   message, as in the web client; in the chat a picture's thumbnail stands
   still there too, since the thumbnail is a still. At most 200 frames and
@@ -957,6 +986,13 @@ both measured by the same script.
   was played through the null device and a GIF's frames were checked as
   numbers; that they sound and look right on a real card and display was
   not seen. A sound longer than a few seconds was not listened to.
+- **Films on a real sound card, and long ones.** A film was played in the
+  window under Xvfb with the null sound device (`tests/look.rs`: 25
+  pictures a second counted, paused, shown large), and films made by
+  ffmpeg were decoded through in the tests. That picture and sound stay
+  together was measured against the mixer's clock, not seen and heard;
+  films from phones (iPhone, Android), from OBS and from screen
+  recorders, long ones, 4K ones and seeking in them were not tried.
 - **A real room and a real voice.** The echo canceller and the voice gate
   ran on sound played by programs, not on a person with speakers and a
   microphone. The gate was measured on made-up speech and noise and on
