@@ -37,7 +37,8 @@ fn first_shown<'a>(
     online: bool,
     n: usize,
 ) -> Vec<&'a Member> {
-    let mut these: Vec<&Member> = members.filter(|m| m.online == online).collect();
+    // People only: bots are listed apart, last (`bots_shown`).
+    let mut these: Vec<&Member> = members.filter(|m| m.online == online && !m.bot).collect();
     if n == 0 {
         return Vec::new();
     }
@@ -46,6 +47,22 @@ fn first_shown<'a>(
         these.truncate(n);
     }
     these.sort_by(|a, b| by_rank_and_name(a, b));
+    these
+}
+
+/// The first `n` bots, connected ones first, then as people are ordered.
+fn bots_shown<'a>(members: impl Iterator<Item = &'a Member>, n: usize) -> Vec<&'a Member> {
+    let order =
+        |a: &&Member, b: &&Member| b.online.cmp(&a.online).then_with(|| by_rank_and_name(a, b));
+    let mut these: Vec<&Member> = members.filter(|m| m.bot).collect();
+    if n == 0 {
+        return Vec::new();
+    }
+    if these.len() > n {
+        these.select_nth_unstable_by(n - 1, order);
+        these.truncate(n);
+    }
+    these.sort_by(order);
     these
 }
 
@@ -91,17 +108,21 @@ impl Client {
             _ => None,
         };
         let mut first = true;
-        for online in [true, false] {
-            let these = first_shown(state.members.values(), online, MAX_SHOWN);
+        // People who are connected, people who are not, and then the bots.
+        for part in [Some(true), Some(false), None] {
+            let these = match part {
+                Some(online) => first_shown(state.members.values(), online, MAX_SHOWN),
+                None => bots_shown(state.members.values(), MAX_SHOWN),
+            };
             if these.is_empty() {
                 continue;
             }
             // `.head`: the label of the group, 16 pixels below the one above.
             let mut head = row().h(H_ICON).pl(S2).center_y().child(small(
-                if online {
-                    t("people.group.online")
-                } else {
-                    t("people.group.offline")
+                match part {
+                    Some(true) => t("people.group.online"),
+                    Some(false) => t("people.group.offline"),
+                    None => t("people.group.bots"),
                 },
                 th.text_3,
             ));
@@ -139,6 +160,8 @@ impl Client {
                 };
                 let label = if timed_out {
                     Some(t("people.timedOut"))
+                } else if m.bot {
+                    (!m.online).then(|| t("people.botAway"))
                 } else if m.role != Role::Member {
                     Some(role_label(m.role))
                 } else {
@@ -174,6 +197,7 @@ impl Client {
                             size: 28.0,
                             online: m.online,
                             speaking,
+                            bot: m.bot,
                         },
                         th,
                     ))
@@ -266,7 +290,13 @@ impl Client {
                     )
                     .truncate(),
                 )
-                .child(text(short).font(TEXT_S.mono()).color(th.text_3)),
+                .child(
+                    row()
+                        .center_y()
+                        .gap(S2)
+                        .child(text(short).font(TEXT_S.mono()).color(th.text_3))
+                        .children(m.bot.then(|| small(t("people.bot"), th.text_3))),
+                ),
         );
         // How they are connected (`.facts`), and more behind "Details".
         if presence_on && let Some(p) = &presence {
@@ -432,8 +462,43 @@ impl Client {
                 }),
             );
         }
-        // Roles: the owner makes admins, admins make moderators.
-        if !mine && me.role == Role::Owner && m.role != Role::Owner {
+        // Whether this is a program: said by the owner and admins, of a
+        // member below them who holds no role.
+        if !mine
+            && has("bot")
+            && me.role >= Role::Admin
+            && outranks
+            && (m.bot || m.role == Role::Member)
+        {
+            let on = !m.bot;
+            let (k, u2) = (k.clone(), u.clone());
+            out.push(
+                item(
+                    "card-bot",
+                    "shield",
+                    if on {
+                        t("people.makeBot")
+                    } else {
+                        t("people.removeBot")
+                    },
+                    false,
+                )
+                .on_press(move |this: &mut Client| {
+                    this.act(
+                        &k,
+                        Action::Bot {
+                            user: u2.clone(),
+                            on,
+                        },
+                        Acting::Other,
+                    );
+                    this.menu = None;
+                }),
+            );
+        }
+        // Roles: the owner makes admins, admins make moderators. A bot
+        // holds none.
+        if !mine && !m.bot && me.role == Role::Owner && m.role != Role::Owner {
             let is_admin = m.role == Role::Admin;
             let (k, u2) = (k.clone(), u.clone());
             out.push(
@@ -461,7 +526,13 @@ impl Client {
                 }),
             );
         }
-        if !mine && moderation && me.role >= Role::Admin && outranks && m.role <= Role::Mod {
+        if !mine
+            && !m.bot
+            && moderation
+            && me.role >= Role::Admin
+            && outranks
+            && m.role <= Role::Mod
+        {
             let is_mod = m.role == Role::Mod;
             let (k, u2) = (k.clone(), u.clone());
             out.push(
@@ -674,6 +745,7 @@ impl Client {
                                 size: 32.0,
                                 online: true,
                                 speaking: false,
+                                bot: s.state.as_ref().is_some_and(|state| state.is_bot(&p.from)),
                             },
                             th,
                         ))
@@ -768,7 +840,29 @@ mod tests {
             avatar: None,
             card: None,
             skin: None,
+            bot: false,
         }
+    }
+
+    // Bots are not listed among people, whether connected or not, and
+    // among themselves the connected ones come first.
+    #[test]
+    fn bots_are_listed_apart_from_people() {
+        let mut all: Vec<Member> = (0..6).map(|i| member(i, i % 2 == 0)).collect();
+        all[0].bot = true;
+        all[1].bot = true;
+        let ids = |list: Vec<&Member>| list.iter().map(|m| m.id.clone()).collect::<Vec<_>>();
+        let people = [
+            ids(first_shown(all.iter(), true, MAX_SHOWN)),
+            ids(first_shown(all.iter(), false, MAX_SHOWN)),
+        ]
+        .concat();
+        assert_eq!(people.len(), 4);
+        assert!(!people.contains(&all[0].id) && !people.contains(&all[1].id));
+        let bots = ids(bots_shown(all.iter(), MAX_SHOWN));
+        assert_eq!(bots, [all[0].id.clone(), all[1].id.clone()]);
+        assert_eq!(bots_shown(all.iter(), 1).len(), 1);
+        assert!(bots_shown(all.iter(), 0).is_empty());
     }
 
     // fix-09: R15-6, who is listed is chosen from everyone.

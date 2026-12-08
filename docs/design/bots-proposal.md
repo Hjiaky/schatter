@@ -1,7 +1,9 @@
 # Design: bots (proposal)
 
-Status: **proposal; a mock is on the specimen page** (`client/src/specimen/Bots.svelte`, with
-made-up data and no protocol). Nothing else is built. Written 2026-12-07 against commit `53fb4a3`. Every frame,
+Status: **step 1 of §9 is built** (the mark, in the server, the core and both clients; how it
+works now is in `docs/ARCHITECTURE.md` → "Bots", and what of step 1 is not there is listed in
+§9). The rest is a proposal, with a mock of it on the specimen page
+(`client/src/specimen/Bots.svelte`, made-up data, no protocol). Written 2026-12-07 against commit `53fb4a3`. Every frame,
 name and number below is a sketch to be argued with, not a description of the code. What exists
 today: `core/` is written so that a bot can stand on it (`docs/ARCHITECTURE.md` → "The Rust
 core"), a message's `meta` can carry structured data its author signs (the game invitation is
@@ -37,8 +39,9 @@ A key, like everyone (principle 1). No token, no registry, no account to make it
   (`{"k":"bot","user":…,"on":true}`) that this member is a bot; members then carry `bot: true`.
   A member cannot mark itself and a bot cannot unmark itself. The feature `bot` says a server
   has this.
-- **A bot holds no role above `regular`** in the first version: an action that would make a bot
-  a moderator is refused, and so is marking a moderator as a bot. Open (§10).
+- **A bot holds no role**, `regular` included: that role earns cases by being connected, which a
+  program is all day. Giving a bot a role is refused, and so is marking someone who holds one.
+  As built.
 - **What it may see and do is the channel lists that exist** (`view`, `send`, `react`, …). No
   second permission system.
 - **Only a marked bot may send a panel** (§4), and a press (§5) goes only to a marked bot. Both
@@ -185,7 +188,7 @@ it leaves open under Known gaps. Size is relative: S a few days of work, L sever
 | | Step | What people get | Protocol | Size |
 |---|---|---|---|---|
 | 0 | **The look.** Done: this proposal and the mock on the specimen page. Left: the decisions of §10 and §11. | Nothing yet | none | |
-| 1 | **A bot is a bot.** The mark, the square everywhere a disc would be, the section in the member list, the card, Server settings → Bots. | Bots that exist today as plain members can be told apart, and what they read is in sight. | feature `bot`, one action | M |
+| 1 | **A bot is a bot. Built, in part.** There is: the mark, the square everywhere a disc would be, the section in the member list, the card and menu without roles, marking from a person's menu, the line in the audit log. Not there yet: Server settings → Bots, an invite that marks whoever joins by it, and on the card who added the bot and what it reads. | Bots that exist today as plain members can be told apart. | feature `bot`, one action | M |
 | 2 | **Panels.** `fields`, `status`, `buttons`, `choice`, drawn; buttons do nothing yet. With it, `bots/example` on `core/`: a bot that posts a panel. | Bots that report: builds, rotas, anything stated in lines. | `meta.ui`, checked | M |
 | 3 | **Presses.** | Bots one can answer with a button. | feature `press`, one signed string, a budget | M |
 | 4 | **The assistant.** A bot in this repository that answers when named in a channel and in a conversation with it, by a model its operator points it at; answers arrive by edits, "Stop" is a press, and each answer says what was read. | The first bot most servers will want. Needs steps 1 to 3 and no commands. | none; a budget for a bot's edits | M |
@@ -220,8 +223,8 @@ Each with what this proposal would choose.
    (for polls), can follow; it costs fan-out and a budget of its own.
 2. **Does a command show in the channel?** Yes, as one quiet line.
 3. **Who adds a bot?** Admins. Not every member.
-4. **May a bot moderate?** Not in the first version. A moderating bot acts by signed actions
-   like anyone, so it can be allowed later without new protocol.
+4. **May a bot moderate?** No, as built: a bot holds no role. A moderating bot acts by signed
+   actions like anyone, so it can be allowed later without new protocol.
 5. **A bot's own picture?** Allowed, inside the square, in grey.
 6. **Step 0 before any protocol?** Yes.
 

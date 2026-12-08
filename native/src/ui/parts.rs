@@ -496,15 +496,35 @@ pub struct Face<'a> {
     pub size: f32,
     pub online: bool,
     pub speaking: bool,
+    /// A program, as an admin of the server stated: a square in the tone
+    /// of a control, with no colour, no face and no picture of its own,
+    /// so that the shape holds against a picture that imitates a
+    /// person's. `docs/design/bots-proposal.md`, section 3.1.
+    pub bot: bool,
 }
 
 pub fn avatar(face: Face<'_>, th: &Theme) -> El {
     let size = face.size;
-    let mut base = el().size(size, size).radius(size / 2.0);
+    let corner = match face.bot {
+        true if size < 24.0 => RADIUS_XS,
+        true => RADIUS_S,
+        false => size / 2.0,
+    };
+    let mut base = el().size(size, size).radius(corner);
     if !face.online {
         base = base.opacity(0.45);
     }
     let base = match &face.picture {
+        _ if face.bot => {
+            let type_size = (size * 0.42).max(10.0).round();
+            let first: String = initials(face.name).chars().take(1).collect();
+            base.fill(th.fill_hover).center().child(
+                text(first)
+                    .font(TextStyle::new(type_size, MEDIUM))
+                    .color(th.text_2)
+                    .nowrap(),
+            )
+        }
         Some(picture) => base.pixels_fit(picture, SurfaceFit::Fill),
         None => {
             // `.face`: three signs need a little less room than two letters.
@@ -528,7 +548,7 @@ pub fn avatar(face: Face<'_>, th: &Theme) -> El {
         holder = holder.child(
             el().absolute(-4.0, -4.0)
                 .size(size + 8.0, size + 8.0)
-                .radius(size / 2.0 + 4.0)
+                .radius(corner + 4.0)
                 .border(2.0, th.accent),
         );
     }

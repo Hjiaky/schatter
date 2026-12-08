@@ -243,6 +243,12 @@ impl State {
         self.logs.get(channel)
     }
 
+    /// Whether an admin of the server marked `user` as a program. The
+    /// server's word, like a role.
+    pub fn is_bot(&self, user: &str) -> bool {
+        self.members.get(user).is_some_and(|m| m.bot)
+    }
+
     /// What to call someone: their name, their former name, or the start
     /// of their key.
     pub fn name_of(&self, user: &str) -> String {

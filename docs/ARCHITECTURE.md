@@ -427,7 +427,7 @@ and starting the previous binary; what was written after the migration is
 lost. A stored value that an older binary would misread (a new role, say)
 comes with a new schema version, even if no table changes, so that the older
 binary refuses the database: version 16 marks that the role `regular` may be
-stored.
+stored. Version 17 adds the mark of a bot (see [Roles](#roles)).
 A server lists its
 capabilities in `features` (in `/api/info` and the handshake) and a client
 offers only what is listed, because one client talks to servers of many
@@ -1489,6 +1489,35 @@ those of anyone above. There are no roles a server defines for itself; a
 group is a named set of members that such a list can name, and gives no
 authority.
 
+### Bots
+
+A bot is a member that is a program, and is told apart from people because
+an admin said so, never because it did (feature `bot`; the reasons and what
+is still to come are in [design/bots-proposal.md](design/bots-proposal.md)).
+The owner or an admin states it in a signed action,
+`{"k":"bot","user":…,"on":true}`, about a member below them who holds no
+role; `on: false` takes it back. The member then carries `bot: true` in
+`ready` and in `member` frames; of everyone else nothing is said.
+
+- **A bot holds no role.** Marking someone who holds one is refused, and so
+  is giving a bot one, the owner's included: the server is not handed to a
+  program, a program moderates nobody, and it does not earn cases by being
+  connected all day as a "Mitglied" would.
+- **The mark belongs to the membership.** Leaving, being removed and joining
+  again all end it, as they end a role.
+- **It changes nothing else on the server.** What a bot may see and do is
+  the channel lists, as for any member. The mark is for the people who share
+  a server with it.
+- **Said again, it changes nothing**: confirmed to who asked, not logged and
+  not passed on. Moderators read the action in the audit log, since it is
+  about a person.
+- **Both clients draw a bot as a square** where a person is a disc, with no
+  colour and no face, its name a tone back and followed by "bot", and list
+  bots apart from people. The web client shows a bot's own picture in grey
+  inside the square; the native client shows none. Neither offers a bot a
+  role. The Rust core reads the mark only from a plain `true`: anything else
+  a server writes there marks nobody and costs no frame.
+
 ## Security notes
 
 - The server speaks HTTPS itself (TLS 1.3 only: a client that has nothing
@@ -2257,6 +2286,15 @@ numbers:
     by CI. Nineteen of the 47 kinds of frame have no case in
     `core/tests/hostile.rs` (among them `eph_piece`, `eph_end`, `files`,
     `file_ticket`, `presence` and `acl`).
+
+32. That a member is a bot is the server's word and an admin's judgement.
+    Nothing stops a person from running a program under a key nobody
+    marked, so the mark says "an admin vouched that this is a program" and
+    not "everyone unmarked is a person". Like a role, it reaches members
+    unsigned: a server can show a square for anyone, and only who reads the
+    audit log (moderators and above) can check that an admin signed it. A
+    bot keeps the cases and the item it had when it was marked, and the
+    owner can still give it cases.
 
 ## Encryption
 

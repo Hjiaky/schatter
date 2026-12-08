@@ -4782,6 +4782,7 @@ fn some_action(rng: &mut Rng, known: &Known) -> Value {
                 json!({"k": "cases", "on": on}),
                 json!({"k": "cases", "group": known.group}),
                 json!({"k": "case_gift", "user": user, "n": n}),
+                json!({"k": "bot", "user": user, "on": on}),
             ])
             .clone()
         }

@@ -226,6 +226,7 @@ impl Client {
                             size: 20.0,
                             online: true,
                             speaking: false,
+                            bot: state.is_bot(&peer),
                         },
                         th,
                     ))
@@ -448,6 +449,7 @@ impl Client {
                         size: 24.0,
                         online: true,
                         speaking,
+                        bot: state.is_bot(&user),
                     },
                     th,
                 ))
@@ -714,6 +716,7 @@ impl Client {
                     size: 32.0,
                     online: true,
                     speaking,
+                    bot: false,
                 },
                 th,
             ))

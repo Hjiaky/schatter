@@ -85,6 +85,8 @@ pub struct MsgRow {
     pub author: String,
     pub name: String,
     pub face: Option<Pixels>,
+    /// A program, as an admin of the server stated.
+    pub bot: bool,
     /// Which picture `face` is: another one is another row.
     pub face_hash: Option<String>,
     /// The first of a group: with picture and name.
@@ -638,6 +640,7 @@ impl Client {
                 author: m.author.clone(),
                 name: cut(&state.name_of(&m.author), 64),
                 face: None,
+                bot: state.is_bot(&m.author),
                 face_hash,
                 head,
                 time: time::clock(m.at),
@@ -2022,6 +2025,7 @@ impl MsgRow {
             author: m.author.clone(),
             name: m.name.clone(),
             face: m.face.clone(),
+            bot: m.bot,
             face_hash: m.face_hash.clone(),
             head: m.head,
             time: m.time.clone(),
@@ -2059,6 +2063,7 @@ impl MsgRow {
         self.id.hash(&mut h);
         self.name.hash(&mut h);
         self.face.is_some().hash(&mut h);
+        self.bot.hash(&mut h);
         self.face_hash.hash(&mut h);
         self.head.hash(&mut h);
         self.time.hash(&mut h);
@@ -2136,6 +2141,7 @@ impl Client {
             author: e.author.clone(),
             name: cut(&state.name_of(&e.author), 64),
             face: None,
+            bot: state.is_bot(&e.author),
             face_hash: state.members.get(&e.author).and_then(|m| m.avatar.clone()),
             head: true,
             time: String::new(),
@@ -2392,6 +2398,7 @@ fn eph_message(e: Rc<EphRow>, th: &Theme) -> El {
             size: 36.0,
             online: true,
             speaking: false,
+            bot: e.m.bot,
         },
         th,
     ));
@@ -2649,6 +2656,7 @@ fn message(m: Rc<MsgRow>, th: &Theme) -> El {
                 size: 36.0,
                 online: true,
                 speaking: false,
+                bot: m.bot,
             },
             th,
         ))
@@ -2686,11 +2694,16 @@ fn message(m: Rc<MsgRow>, th: &Theme) -> El {
             row()
                 .items_end()
                 .gap(S2)
+                // A bot's name stands a tone back, and says what it is.
                 .child(
                     text(m.name.clone())
                         .font(weight(TEXT_M, MEDIUM))
-                        .color(th.text)
+                        .color(if m.bot { th.text_2 } else { th.text })
                         .nowrap(),
+                )
+                .children(
+                    m.bot
+                        .then(|| parts::small(t("people.bot"), th.text_3).nowrap().pb(1.0)),
                 )
                 .child(
                     parts::small(m.time.clone(), th.text_3)
