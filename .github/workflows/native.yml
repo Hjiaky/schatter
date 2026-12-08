@@ -127,6 +127,16 @@ jobs:
         working-directory: native
         env:
           SCHATTER_AUDIO_EXPECT_NONE: 1
+      # A test that ends the whole test program (a fault in memory, a stack
+      # that ran out) leaves no name behind: one at a time, the last line
+      # names it.
+      - name: Which test, if the program's tests ended early
+        if: failure()
+        run: cargo test --bin schatter-native --locked -- --test-threads=1 --nocapture
+        working-directory: native
+        env:
+          SCHATTER_AUDIO_EXPECT_NONE: 1
+          RUST_BACKTRACE: 1
       # The program's identity in the registry (the name and picture its
       # toasts show), a toast handed to Windows' notification service, and
       # the tray's icon and menu taking every change. A runner shows
