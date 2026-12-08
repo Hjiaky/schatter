@@ -2821,10 +2821,13 @@ impl Client {
         let voice_text = self.server(&key).is_some_and(|s| s.has("voice_text"));
         let perms = perms_for((!defaults).then_some(kind), voice_text);
         let subject_name = |s: &str| subject_name(state, s);
+        // As tall as the panel lets it be (720, or the window), then it
+        // scrolls as a whole, as the web's `.panel` does.
         let mut body = col()
             .key("dlg-chan-settings")
             .gap(S4)
-            .max_h(640.0)
+            .shrink()
+            .min_h(0.0)
             .scroll(ScrollSpec::default());
         body = body.child(self.title(title, cx));
         if !defaults {
