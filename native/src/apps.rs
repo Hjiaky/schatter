@@ -44,9 +44,26 @@ impl AppFile {
         self.about.as_ref().map_or((1, 1), |a| (a.min, a.max))
     }
 
-    /// Where its blob is kept: the file's path with `.data` for `.wasm`.
+    /// Where its blob is kept: the file's path with `.data` for `.wasm`,
+    /// in the same case letter by letter (`a.WASM` keeps `a.DATA`), so
+    /// that `a.wasm` and `a.WASM`, two files where names keep their case,
+    /// never share one.
     pub fn blob(&self) -> PathBuf {
-        self.path.with_extension("data")
+        let wasm = self.path.extension().map(|e| e.to_string_lossy());
+        let data: String = wasm
+            .as_deref()
+            .unwrap_or("wasm")
+            .chars()
+            .zip("data".chars())
+            .map(|(w, d)| {
+                if w.is_ascii_uppercase() {
+                    d.to_ascii_uppercase()
+                } else {
+                    d
+                }
+            })
+            .collect();
+        self.path.with_extension(data)
     }
 
     /// The first 8 digits of its hash: enough for two people to tell

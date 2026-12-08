@@ -628,7 +628,13 @@ fn in_the_real_host_it_starts_and_types_on_any_blob() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("notepad.data");
-    let full = |unit: &[u8]| unit.iter().copied().cycle().take(64 * 1024).collect::<Vec<u8>>();
+    let full = |unit: &[u8]| {
+        unit.iter()
+            .copied()
+            .cycle()
+            .take(64 * 1024)
+            .collect::<Vec<u8>>()
+    };
     let mut seed = 0x9e37_79b9_u32;
     let noise: Vec<u8> = (0..64 * 1024)
         .map(|_| {
