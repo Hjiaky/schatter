@@ -2820,6 +2820,8 @@ try {
     const row = messageRow(olivia, 'Low Tide');
     const bar = row.getByTestId('panel-progress');
     await bar.waitFor();
+    // A clock runs only for a bar in sight.
+    await row.scrollIntoViewIfNeeded();
     const first = Number(await bar.getAttribute('data-at'));
     await waitFor('the bar to count on', async () => Number(await bar.getAttribute('data-at')) >= first + 2);
     if ((await bar.getAttribute('data-of')) !== '200' || first < 30) throw new Error(`a progress of 30 of 200 is drawn at ${first}`);
