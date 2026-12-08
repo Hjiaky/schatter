@@ -1,5 +1,24 @@
 # Not released yet
 
+- **Sharing the screen under Wayland no longer kills the program on
+  current desktops.** PipeWire 1.6 maps a buffer only as far as the
+  producer marks it readable or writable, and `xdg-desktop-portal-wlr`
+  0.8 marks its buffers neither (`flags = 0`, then mappable): the mapping
+  the program asked for (`MAP_BUFFERS`) had no access at all, and the
+  first frame read from it ended the program with SIGSEGV (Ubuntu 26.04:
+  Sway 1.11, `xdg-desktop-portal-wlr` 0.8.1, PipeWire 1.6.2). The stream's
+  buffers are no longer mapped; memory in a file (`MemFd`) is read from
+  the file (`pread`): a buffer that is no file, is shorter
+  than it says or is shortened while it is read is a frame left out, and
+  a stream with no frame that can be read ends the share in words after
+  10 seconds ("the shared screen sends no pictures"). Memory within the
+  buffers' own block (`MemPtr`, which PipeWire allocates for GStreamer's
+  sink, `wayland.sh`) is read where it is, as before: PipeWire maps that
+  block readable and writable whatever the buffer says, and its server
+  holds each such buffer to the block.
+  `wayland-share.sh` says how each probe ended (its exit status, and the
+  signal that killed it).
+
 - **Cases move as on the web.** A picture out of a case has what its
   tier lays over it and moves (`SkinBand.svelte`): a gloss that follows
   the pointer (from the green tier up), foil that drifts slowly from one
@@ -1051,7 +1070,31 @@ On Linux, with the real system services and no person:
   The stock one was seen to refuse Sway here ("unable to receive a valid
   format from wlr_screencopy"); with a graphics card it does not, and was
   not tried. Where the script finds only the stock backend and it refuses,
-  it says so and skips.
+  it says so and skips. All of it passes again with the buffers read
+  rather than mapped (below).
+- `wayland-share.sh` on **Ubuntu 26.04's Sway 1.11, `xdg-desktop-portal`
+  1.21.1, `xdg-desktop-portal-wlr` 0.8.1 (stock: it takes screen copies in
+  memory, through `ext-image-copy-capture`), PipeWire 1.6.2 and
+  WirePlumber**, in a chroot of that release (the programs built on Ubuntu
+  24.04, against PipeWire 1.0.5's headers), no GPU. Before the change
+  above the first share ended the probe with SIGSEGV (`memcpy` from the
+  stream's buffer, mapped `---s`, in `process`), which is what the
+  workflow's runner showed (the probe silent after "token given"). After
+  it:
+  - the whole screen at 1280x800, its colours, the token and the second
+    share asked with it, the pointer asked for and left out, the screen
+    taken away (the share ends in words), no session bus, and the
+    program's own share in a call (but for the change of size, below): as
+    on Sway 1.9;
+  - a change of the screen's size: this `xdg-desktop-portal-wlr` mostly
+    dies over it (in nine of ten tries here; it asks Sway for a second
+    frame while one is outstanding, "session already has a frame object",
+    a protocol error, and Sway drops it), and the share then ends in words
+    ("the desktop ended the share"), the program going on; the one time it
+    lived, the pictures followed to 1024x768. The script says which
+    (`KNOWN` or `PASS`), starts a dead backend again, and leaves the change
+    of size out of the program's own share under a backend that copies the
+    screen this way (`SCHATTER_WAYLAND_RESIZE=0`).
 - `packaging/try-linux.sh`: the tarball, the deb, the rpm and the AppImage,
   made from a release build here. Each was unpacked into a root of its
   own; its entry and metainfo validated; its program started on a virtual

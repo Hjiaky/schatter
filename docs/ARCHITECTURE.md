@@ -1993,7 +1993,14 @@ commit, and that a fork of Rune, or Rune itself, is the better home.
   portal's session. Every wait has an end: 20 seconds for a portal that
   asks nobody, 5 minutes for the person, 10 for the first picture. The
   stream is read as shared memory only (the buffers asked for are
-  `MemPtr` or `MemFd`, never DMA-BUFs), one picture is kept, in a buffer
+  `MemPtr` or `MemFd`, never DMA-BUFs), and never mapped by the stream:
+  memory in a file (`MemFd`) is read from it with `pread`, as a mapping is
+  only as good as its protection and size (PipeWire 1.6 maps
+  `xdg-desktop-portal-wlr` 0.8's buffers with no access, as they are not
+  marked readable, and reading them killed the program), and a read that
+  comes short is a frame left out; memory within the buffers' block
+  (`MemPtr`) is read where it is, PipeWire mapping that block readable
+  and writable and its server holding each buffer to it. One picture is kept, in a buffer
   that is used again and not larger than 4096 rows of 4096 pixels and
   4 KiB of padding, and it is turned into colours only when the share looks
   at it. A stream that is paused with no format for 3 seconds (what a
@@ -3042,7 +3049,10 @@ numbers:
     which asks for the screen again where the desktop gives no token (the
     wlroots backend does; GNOME's and KDE's were not tried). Sharing a
     window under Wayland, a DMA-BUF-only desktop, a window that changes
-    its size and a desktop whose stream goes quiet without ending (nothing
+    its size, a screen that changes its size under
+    `xdg-desktop-portal-wlr` 0.8.1 with Sway 1.11 (the backend mostly
+    dies over it, with a protocol error of its own, and the share ends in
+    words; the program does not start it again) and a desktop whose stream goes quiet without ending (nothing
     but a 10-second wait for the first picture catches that, and a screen
     that does not change may rightly send nothing) were not tried or are
     not handled; see `native/RELEASE.md` → "Not tried". A sound device that is lost in a call is known by its

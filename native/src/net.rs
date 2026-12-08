@@ -7308,10 +7308,18 @@ mod fix_08 {
         // The desktop's token is kept, for the next share to be asked with.
         assert!(store.portal_token().is_some(), "no token was kept");
         // The screen changes its size: the same share sends pictures of it.
-        sway(&["output", "HEADLESS-1", "mode", "1024x768"]);
-        shared(&mut updates, (1024, 768))
-            .await
-            .expect("the new size was not followed");
+        // Not where the script found a backend that may die over it
+        // (xdg-desktop-portal-wlr 0.8.1, wayland-share.sh step 4).
+        let (w, h) = if std::env::var("SCHATTER_WAYLAND_RESIZE").as_deref() == Ok("0") {
+            println!("the change of size is left out: the backend may die over it");
+            (w, h)
+        } else {
+            sway(&["output", "HEADLESS-1", "mode", "1024x768"]);
+            shared(&mut updates, (1024, 768))
+                .await
+                .expect("the new size was not followed");
+            (1024, 768)
+        };
         assert_eq!(SHARES.load(Ordering::SeqCst), before + 1);
         // Without the pointer: looked at afresh, with the token, which the
         // desktop took without asking.
@@ -7331,7 +7339,7 @@ mod fix_08 {
             );
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        shared(&mut updates, (1024, 768))
+        shared(&mut updates, (w, h))
             .await
             .expect("no share after it");
         // Stopped while it is being asked for the screen: nothing is left.
@@ -7339,7 +7347,7 @@ mod fix_08 {
         tokio::time::sleep(Duration::from_secs(2)).await;
         while updates.try_recv().is_ok() {}
         cmds.send(Cmd::Share(true)).unwrap();
-        shared(&mut updates, (1024, 768)).await.expect("again");
+        shared(&mut updates, (w, h)).await.expect("again");
         // The compositor takes the screen away: the share ends, said in
         // words, and the next one is the person's to start.
         sway(&["output", "HEADLESS-1", "disable"]);

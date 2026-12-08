@@ -13,11 +13,21 @@
 //! [`MAX_DIMENSION`], rows that are as long as they say, one of the eight
 //! layouts of 32 bits a pixel that are asked for, memory that is shared
 //! (never a DMA-BUF, which cannot be read without the graphics card's own
-//! idea of its layout). Only the newest picture is kept, in one buffer that
-//! is used again, and it is turned into colours only when it is looked at.
+//! idea of its layout). Memory in a file of its own (`MemFd`) is read from
+//! the file, never mapped: a mapping is only as good as the protection and
+//! the size it was made with, and a frame read past either kills the
+//! program (PipeWire 1.6 maps xdg-desktop-portal-wlr 0.8's buffers with no
+//! access at all, as they are not marked readable); a read that comes short
+//! is a frame left out. Memory within the buffers' own block (`MemPtr`, as
+//! PipeWire allocates for GStreamer's sink) is read where it is: PipeWire
+//! maps that block readable and writable whatever the buffer says, and its
+//! server holds each such buffer to the block before it hands it over. Only
+//! the newest picture is kept, in one buffer that is used again, and it is
+//! turned into colours only when it is looked at.
 
 use std::future::Future;
-use std::os::fd::OwnedFd;
+use std::os::fd::{FromRawFd, OwnedFd};
+use std::os::unix::fs::FileExt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Wake, Waker};
@@ -640,7 +650,8 @@ fn stream(
             };
             // Shared memory only (the buffers asked for say so): a
             // DMA-BUF is not read.
-            if data.type_() == spa::buffer::DataType::DmaBuf {
+            let in_file = data.type_() == spa::buffer::DataType::MemFd;
+            if !in_file && data.type_() != spa::buffer::DataType::MemPtr {
                 return;
             }
             let (size, stride, offset, corrupted) = {
@@ -659,21 +670,37 @@ fn stream(
             let Some(lay) = layout(&info, stride) else {
                 return;
             };
-            let Some(bytes) = data.data() else { return };
-            let Some(frame) = offset
-                .checked_add(size)
-                .and_then(|end| bytes.get(offset..end))
-                .filter(|f| f.len() >= lay.needs)
-            else {
+            let (fd, mapoffset, maxsize) = {
+                let d = data.as_raw();
+                (d.fd, d.mapoffset, d.maxsize)
+            };
+            let Some(at) = frame_at(mapoffset, maxsize, offset, size, lay.needs) else {
                 return;
             };
             let mut raw = for_process.frame.lock().unwrap_or_else(|e| e.into_inner());
-            raw.bytes.clear();
-            // A buffer that was big and is not needed is let go.
-            if raw.bytes.capacity() > 4 * lay.needs {
-                raw.bytes.shrink_to(lay.needs);
+            if in_file {
+                if read_frame(fd, at, lay.needs, &mut raw.bytes).is_err() {
+                    // Half a frame is none: the last whole one is not
+                    // overwritten with it and taken for new.
+                    raw.bytes.clear();
+                    return;
+                }
+            } else {
+                // Where it is (`maxsize` bytes at it, never mapped by this
+                // stream), the frame within them.
+                let Some(frame) = data
+                    .data()
+                    .and_then(|bytes| bytes.get(offset..offset + lay.needs))
+                else {
+                    return;
+                };
+                raw.bytes.clear();
+                // A buffer that was big and is not needed is let go.
+                if raw.bytes.capacity() > 4 * lay.needs {
+                    raw.bytes.shrink_to(lay.needs);
+                }
+                raw.bytes.extend_from_slice(frame);
             }
-            raw.bytes.extend_from_slice(&frame[..lay.needs]);
             raw.info = info;
             raw.stride = stride;
             raw.seq = raw.seq.wrapping_add(1).max(1);
@@ -766,7 +793,9 @@ fn stream(
         .connect(
             spa::utils::Direction::Input,
             Some(node),
-            pw::stream::StreamFlags::AUTOCONNECT | pw::stream::StreamFlags::MAP_BUFFERS,
+            // Not mapped (no MAP_BUFFERS): memory in a file is read from
+            // it (`read_frame`).
+            pw::stream::StreamFlags::AUTOCONNECT,
             &mut params,
         )
         .map_err(|e| e.to_string())?;
@@ -794,6 +823,47 @@ fn stream(
     );
     mainloop.run();
     Ok(())
+}
+
+/// Where in its file a frame starts, if what the buffer says of it adds
+/// up: the frame within the buffer's bytes (`maxsize` of them, from
+/// `mapoffset`), and as long as its layout needs.
+fn frame_at(mapoffset: u32, maxsize: u32, offset: usize, size: usize, needs: usize) -> Option<u64> {
+    let end = offset.checked_add(size)?;
+    if end > maxsize as usize || size < needs {
+        return None;
+    }
+    u64::from(mapoffset).checked_add(u64::try_from(offset).ok()?)
+}
+
+/// Reads `needs` bytes at `at` of the file a buffer's memory is in, into
+/// `into` (whose memory is used again). Read, not mapped: a file that is
+/// not one, is shorter than it was said to be, or becomes so meanwhile is
+/// an error, never a fault.
+fn read_frame(fd: i64, at: u64, needs: usize, into: &mut Vec<u8>) -> std::io::Result<()> {
+    let bad = |why: &str| std::io::Error::new(std::io::ErrorKind::InvalidData, why.to_owned());
+    let fd = i32::try_from(fd)
+        .ok()
+        .filter(|fd| *fd >= 0)
+        .ok_or_else(|| bad("no file"))?;
+    // SAFETY: the descriptor is the buffer's, which PipeWire keeps open
+    // while the buffer is taken out of the stream, as it is during this
+    // call; it is borrowed here, and never closed (ManuallyDrop).
+    let file = std::mem::ManuallyDrop::new(unsafe { std::fs::File::from_raw_fd(fd) });
+    let meta = file.metadata()?;
+    let end = at
+        .checked_add(needs as u64)
+        .ok_or_else(|| bad("past the end"))?;
+    if !meta.is_file() || meta.len() < end {
+        return Err(bad("not a file of that size"));
+    }
+    // A buffer that was big and is not needed is let go.
+    if into.capacity() > 4 * needs {
+        into.clear();
+        into.shrink_to(needs);
+    }
+    into.resize(needs, 0);
+    file.read_exact_at(into, at)
 }
 
 /// One frame of the stream as BGRA, if it is what it says it is.
@@ -981,6 +1051,60 @@ mod tests {
             let p = picture(&info(format, 1, 1), &bytes, 0, 4, 4).unwrap();
             assert_eq!(p.bgra, [3, 2, 1, 255], "{format:?}");
         }
+    }
+
+    // A buffer the stream hands over is read from its file, and one that is
+    // not what it says (no file, too short, a device, shortened while it is
+    // read) is a frame left out, never a fault: PipeWire 1.6 maps
+    // xdg-desktop-portal-wlr 0.8's buffers with no access, and reading that
+    // mapping killed the program.
+    #[test]
+    fn a_buffer_is_read_from_its_file_and_one_that_cannot_be_is_left_out() {
+        use std::os::fd::AsRawFd;
+        // Where the frame is: within the buffer, and as long as it needs.
+        assert_eq!(frame_at(100, 64, 8, 32, 32), Some(108));
+        assert_eq!(frame_at(0, 64, 0, 64, 16), Some(0));
+        assert_eq!(frame_at(0, 64, 40, 32, 32), None);
+        assert_eq!(frame_at(0, 64, 0, 8, 16), None);
+        assert_eq!(frame_at(u32::MAX, u32::MAX, usize::MAX, 2, 1), None);
+        assert_eq!(
+            frame_at(u32::MAX, u32::MAX, 1, 1, 1),
+            Some(u64::from(u32::MAX) + 1)
+        );
+
+        let path = std::env::temp_dir().join(format!("schatter-buffer-{}", std::process::id()));
+        let content: Vec<u8> = (0..64u8).collect();
+        std::fs::write(&path, &content).unwrap();
+        let file = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        let _ = std::fs::remove_file(&path);
+        let fd = i64::from(file.as_raw_fd());
+        let mut into = Vec::new();
+        read_frame(fd, 8, 16, &mut into).unwrap();
+        assert_eq!(into, content[8..24]);
+        // The buffer is used again, and let go of where it was far bigger.
+        let mut big = Vec::with_capacity(1 << 20);
+        read_frame(fd, 0, 4, &mut big).unwrap();
+        assert_eq!(big, content[..4]);
+        assert!(big.capacity() < 1 << 20);
+        // Past its end, at an offset that overflows, with no file.
+        assert!(read_frame(fd, 60, 16, &mut into).is_err());
+        assert!(read_frame(fd, u64::MAX, 16, &mut into).is_err());
+        assert!(read_frame(-1, 0, 4, &mut into).is_err());
+        assert!(read_frame(i64::from(i32::MAX) + 1, 0, 4, &mut into).is_err());
+        // A file shortened after it was handed over.
+        file.set_len(10).unwrap();
+        assert!(read_frame(fd, 0, 16, &mut into).is_err());
+        // What is no file at all: a device, a pipe.
+        let null = std::fs::File::open("/dev/null").unwrap();
+        assert!(read_frame(i64::from(null.as_raw_fd()), 0, 4, &mut into).is_err());
+        let (reader, _writer) = std::io::pipe().unwrap();
+        assert!(read_frame(i64::from(reader.as_raw_fd()), 0, 4, &mut into).is_err());
+        // The descriptor is borrowed, never closed.
+        assert!(file.metadata().is_ok());
     }
 
     #[test]
