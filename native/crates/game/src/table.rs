@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 use schatter_core::Identity;
 use sha2::{Digest, Sha256};
 
+use crate::blob::Blob;
 use crate::runtime::{FRAME_AGAIN, FRAME_BEHIND, FRAME_YOUR_TURN, Game, Output};
 use crate::seal::{self, Checker, Context, MAX_SEALED, Refused};
 use crate::shapes::Shape;
@@ -147,6 +148,12 @@ pub struct Setup {
     /// The file an app may keep its blob in (`load`, `save`), or `None`
     /// for a module that keeps nothing: a built-in game, a watcher, a
     /// test. `docs/design/apps-proposal.md` §4.1.
+    ///
+    /// Only the instance of the first seat in `locals` may save; the others
+    /// at one window load the same file and are refused a save (0), so
+    /// that two instances in one thread never write one file. Someone who
+    /// watches (no `locals`) gets no blob at all: `load` and `save` answer
+    /// 0.
     pub blob: Option<std::path::PathBuf>,
 }
 
@@ -263,12 +270,14 @@ impl Drop for GameHandle {
     }
 }
 
-/// Plays a game at one window: `seats` seats (2 to 16), each with an
+/// Plays a game at one window: `seats` seats (1 to 16), each with an
 /// identity made for this game only, all on this thread, wired together by
-/// a loopback.
+/// a loopback. One seat is an app for one person, alone
+/// (`docs/design/apps-proposal.md` §4.4); the games say which counts they
+/// take, and are never asked for fewer.
 pub fn hot_seat(wasm: Arc<[u8]>, seats: usize) -> Result<GameHandle, String> {
     let mut locals = Vec::new();
-    for seat in 0..seats.clamp(2, 16) {
+    for seat in 0..seats.clamp(1, MAX_SEATS) {
         let identity =
             Identity::generate(&format!("Player {}", seat + 1)).map_err(|e| e.to_string())?;
         locals.push((seat as u32, identity));
@@ -378,8 +387,23 @@ impl Thread {
                 .map(|(s, i)| (Some(s), Some(i)))
                 .collect()
         };
-        for (seat, identity) in starts {
-            match Game::start(&self.setup.wasm, seats as u32, seat) {
+        for (at, (seat, identity)) in starts.into_iter().enumerate() {
+            // The blob is a person's: a seat of theirs loads it, only the
+            // first saves it, and someone who watches has none.
+            let blob = match (&self.setup.blob, seat) {
+                (Some(path), Some(_)) => Some(Blob {
+                    path: path.clone(),
+                    save: at == 0,
+                }),
+                _ => None,
+            };
+            match Game::start_kept(
+                &self.setup.wasm,
+                seats as u32,
+                seat,
+                crate::runtime::Ends::default(),
+                blob,
+            ) {
                 Ok(mut game) => players.push(Seat {
                     // Closed, the game ends inside the call it is in, if
                     // that calls the host, and is called no more: the
