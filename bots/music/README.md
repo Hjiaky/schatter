@@ -24,8 +24,10 @@ a voice channel: files of this server, decoded here and sent as Opus.
   can keep it at the top (a kept panel); the bot does not keep its own.
 - **Pause, play on, skip, stop** are its buttons, and also words after its
   name: "@Tuner pause", "@Tuner play", "@Tuner skip", "@Tuner stop", and
-  "@Tuner queue" for what waits. A press and words end in the same action
-  (`bot.rs`, `Action`); commands will too, once the server has them. What
+  "@Tuner queue" for what waits; and its commands, declared once it is
+  marked a bot: `/play` (a file of the channel, or nothing to play on),
+  `/pause`, `/skip`, `/queue`, `/stop`. A press, words and a command end in
+  the same action (`bot.rs`, `Action`). What
   changes what everyone hears is done for whoever is in that voice call
   and may speak there (not listen-only, not muted by a moderator), and the
   panel names them; anyone else is told so.
@@ -106,7 +108,7 @@ arrives, in order, at 50 a second, and it is the file's tone; a pause is
 one step in the stamps of at least its length; a press of "Play" plays on;
 someone not in the call is told no; the panel says playing, paused and
 stopped, with how far along running while it plays and standing while it
-is paused; "stop" makes it leave.
+is paused; its command `/stop` makes it leave.
 Reading, decoding and the words it understands have tests of their own.
 
 In the real web client (`node bots/browser.mjs music FILE`, Chromium, on

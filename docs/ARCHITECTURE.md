@@ -1932,8 +1932,9 @@ through the server as it is). `bots/media` is what such a bot stands on:
 `bots/music` plays music files into a voice channel (symphonia, rubato,
 libopus, no system library); what it does and what an admin must do is
 its README. Its buttons are pressed (feature `press`), its panel says how
-far along a track is (`progress` with `since`, so no edit per second), and
-a press, words after its name and, later, a command end in the same
+far along a track is (`progress` with `since`, so no edit per second),
+and a press, words after its name and its commands (`/play`, `/pause`,
+`/skip`, `/queue`, `/stop`, declared once it is marked) end in the same
 action. Who may pause or skip for everyone is whoever is in that call and
 may speak there, as the bot's state of the voice channel shows it
 (not listen-only, not muted by a moderator); the panel names who did.
@@ -1945,7 +1946,9 @@ before `ffmpeg` sees it, decodes it with two ffmpeg processes from the
 same place and encodes with OpenH264 and libopus, on one clock that the
 sound leads. It keeps one share running for every film and jump, so
 each costs no `voice` budget; "Back 30 s" and "On 30 s" start the
-decoders again at the new place, with a keyframe first. It is its own
+decoders again at the new place, with a keyframe first; its buttons, words
+after its name and its commands (`/play`, `/pause`, `/back`, `/on`,
+`/stop`) end in the same action. It is its own
 workspace, outside the repository's, because OpenH264 is compiled from
 C++; it needs ffmpeg where it runs, films need the server's upload limits
 raised, and OpenH264 built from source carries no patent licence (its

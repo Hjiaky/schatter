@@ -17,6 +17,7 @@ use schatter_bot_media::limits::EditGate;
 use schatter_bot_media::opus::FRAME;
 use schatter_bot_media::seat::{Mode, Seat, SeatEvent};
 use schatter_bot_media::text;
+use schatter_core::command::{Command as Declared, Kind, Run};
 use schatter_core::panel::{Button, Progress, Status};
 use schatter_core::press::Pressed;
 use schatter_core::wire::{ChannelKind, Frame, Message, Request};
@@ -35,6 +36,22 @@ const MAX_LOADING: usize = 4;
 /// Lookups of a channel's files waiting for its list.
 const MAX_LOOKUPS: usize = 8;
 const LOOKUP_WITHIN: Duration = Duration::from_secs(10);
+
+/// The commands the bot declares (feature `commands`): each ends in the
+/// same [`Action`] as a press or words after its name.
+pub fn commands() -> Vec<Declared> {
+    vec![
+        Declared::new(
+            "play",
+            "Play a file of this channel, or play on after a pause",
+        )
+        .arg("file", Kind::Text, false),
+        Declared::new("pause", "Pause for everyone in the call"),
+        Declared::new("skip", "Skip to what is next"),
+        Declared::new("queue", "Say what plays and what waits"),
+        Declared::new("stop", "Stop, empty the queue and leave the call"),
+    ]
+}
 
 /// What the operator allows (see `README.md`).
 #[derive(Debug, Clone)]
@@ -143,6 +160,8 @@ pub struct Bot {
     loaded_rx: mpsc::Receiver<Loaded>,
     lookups: Vec<Lookup>,
     told_mute: bool,
+    /// Whether it was marked a bot (and so has declared its commands).
+    marked: bool,
 }
 
 /// A wait that never ends, for a `select!` branch with nothing to wait on.
@@ -178,11 +197,27 @@ impl Bot {
             loaded_rx,
             lookups: Vec::new(),
             told_mute: false,
+            marked: false,
         }
+    }
+
+    /// Declares the commands, once the bot is marked (and again on each
+    /// connection: the server does not store the same list twice).
+    async fn declare(&mut self) {
+        let marked = self.state.is_bot(&self.me);
+        if marked
+            && !self.marked
+            && self.state.server.has("commands")
+            && let Err(why) = self.handle.set_commands(&commands()).await
+        {
+            eprintln!("could not declare the commands: {why}");
+        }
+        self.marked = marked;
     }
 
     /// Serves until the session ends.
     pub async fn run(mut self, mut session: Session) {
+        self.declare().await;
         loop {
             let now = Instant::now();
             let frame_due = self.frame_due();
@@ -224,12 +259,24 @@ impl Bot {
 
     async fn on_frame(&mut self, frame: Frame) {
         self.state.apply(&frame);
+        self.declare().await;
         if let Some(seat) = &self.seat
             && seat.signal(&frame)
         {
             return;
         }
         match &frame {
+            // A command of ours, typed and fitting what was declared.
+            Frame::Message { m } if Run::of(m, &self.me, &commands()).is_some() => {
+                if let Some(run) = Run::of(m, &self.me, &commands()) {
+                    let asked = Asked {
+                        who: m.author.clone(),
+                        channel: m.channel.clone(),
+                    };
+                    let action = self.command(&run);
+                    self.act(asked, action).await;
+                }
+            }
             Frame::Message { m } if m.author == self.me => {
                 if let Some(face) = &mut self.face
                     && face.id == m.id
@@ -358,6 +405,22 @@ impl Bot {
             Command::Stop => Action::Stop,
             Command::Queue => Action::Queue,
             Command::Help => Action::Help,
+        }
+    }
+
+    /// The action a command asks for.
+    fn command(&self, run: &Run) -> Action {
+        match run.name.as_str() {
+            "play" => match run.text("file") {
+                Some(name) => Action::Add(vec![Want::Named(name.chars().take(255).collect())]),
+                None if self.playing.as_ref().is_some_and(|p| p.held.is_some()) => Action::Play,
+                None => Action::Help,
+            },
+            "pause" => Action::Pause,
+            "skip" => Action::Skip,
+            "queue" => Action::Queue,
+            "stop" => Action::Stop,
+            _ => Action::Help,
         }
     }
 
