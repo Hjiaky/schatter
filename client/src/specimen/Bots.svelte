@@ -5,6 +5,8 @@
   // press can be watched: one is taken, one is never answered.
   import Avatar from '../components/Avatar.svelte';
   import Icon from '../components/Icon.svelte';
+  import Panel from '../components/Panel.svelte';
+  import type { Panel as PanelData } from '../lib/panel';
 
   type State = 'idle' | 'busy' | 'done' | 'failed';
   let pressed = $state<string | null>(null);
@@ -46,6 +48,37 @@
     ['Started', '13:58, by Mei'],
     ['Tests', '212 passed'],
   ];
+
+  // The panel of the first message, as `readPanel` hands it to the page: the real component draws it.
+  const harbour = $derived<PanelData>({
+    blocks: [
+      { k: 'fields', rows: facts as [string, string][] },
+      { k: 'status', state: status.state, text: status.text },
+      {
+        k: 'buttons',
+        items: [
+          { id: 'deploy', label: 'Deploy to staging' },
+          { id: 'log', label: 'Show log' },
+          { id: 'rollback', label: 'Roll back', tone: 'danger' },
+        ],
+      },
+    ],
+  });
+  const rota: PanelData = {
+    blocks: [
+      {
+        k: 'choice',
+        id: 'shift',
+        label: 'Take the shift',
+        options: [
+          { id: 'none', label: 'Not me' },
+          { id: 'morning', label: 'Morning, 8 to 14' },
+          { id: 'evening', label: 'Evening, 14 to 20' },
+        ],
+      },
+    ],
+  };
+
   const commands = [
     ['status', 'target', 'What runs where'],
     ['deploy', 'target build', 'Put a build on a target'],
@@ -142,24 +175,10 @@
             {#if edited}<span class="kind">edited</span>{/if}
           </div>
           <div class="text">Staging, as it stands.</div>
-          <dl class="well">
-            {#each facts as [label, value] (label)}
-              <div><dt>{label}</dt><dd>{value}</dd></div>
-            {/each}
-          </dl>
-          <p class="status">{@render dot(status.state)} {status.text}</p>
           {#if silent}
             <p class="status"><Icon name="warning" size={14} /> No answer from Harbour.</p>
           {/if}
-          <div class="presses">
-            <button class="press rides" aria-pressed={pressed === 'deploy'} onclick={() => press('deploy')} data-testid="bot-deploy">
-              {#if pressed === 'deploy'}<span class="breath"></span>{/if} Deploy to staging
-            </button>
-            <button class="press rides" aria-pressed={pressed === 'log'} onclick={() => press('log')} data-testid="bot-log">
-              {#if pressed === 'log'}<span class="breath"></span>{/if} Show log
-            </button>
-            <button class="press rides danger" aria-pressed="false">Roll back</button>
-          </div>
+          <Panel panel={harbour} onpress={press} {pressed} />
         </div>
       </div>
 
@@ -176,14 +195,7 @@
         <div class="body">
           <div class="meta"><span class="author by-bot">Rota</span><span class="kind">bot</span><time>14:05</time></div>
           <div class="text">Nobody is on call this Saturday.</div>
-          <label class="choice">
-            <span class="label">Take the shift</span>
-            <select id="bots-choice" class="select">
-              <option>Not me</option>
-              <option>Morning, 8 to 14</option>
-              <option>Evening, 14 to 20</option>
-            </select>
-          </label>
+          <Panel panel={rota} onpress={() => {}} />
         </div>
       </div>
 

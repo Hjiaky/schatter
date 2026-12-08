@@ -31,6 +31,8 @@
   import Icon from './Icon.svelte';
   import Attachments from './Attachments.svelte';
   import GameInvite from './GameInvite.svelte';
+  import Panel from './Panel.svelte';
+  import { readPanel } from '../lib/panel';
   import GameMenu from './GameMenu.svelte';
   import GamePanel from './GamePanel.svelte';
   import Ephemeral from './Ephemeral.svelte';
@@ -176,6 +178,16 @@
   });
 
   /** For the tooltip of a reaction: who gave it, or that the count is still the server's word. */
+  /**
+   * The panel a message draws: only where the author signed it and is marked a bot now (so a
+   * panel goes when the mark does), and not behind a fold. Otherwise its text stands alone.
+   */
+  function panelOf(m: UiMessage) {
+    if (m.verified !== true || m.failed || !conn.isBot(m.author)) return null;
+    if (conn.blocked.includes(m.author) && !unfolded[m.id]) return null;
+    return readPanel(m.meta);
+  }
+
   function reactedBy(r: ShownReaction): string {
     if (!r.by) return t('chat.reactionUnchecked');
     const names = r.by.slice(0, REACT_NAMES).map(nameOf).join(', ');
@@ -750,6 +762,8 @@
     {/if}
 
     {#each rows as { m, head, day, before } (m.id)}
+      {@const panel = panelOf(m)}
+      {@const edged = !!panel?.blocks.some((b) => b.k === 'buttons') && !m.reactions?.length}
       {#each before as e (e.id)}
         <Ephemeral {conn} {e} now={clock} {nameOf} />
       {/each}
@@ -766,6 +780,7 @@
         class:marked={marked === m.id}
         class:ping={m.ping}
         class:reacted={!!m.reactions?.length && m.verified !== false && !m.failed}
+        class:acts={edged}
         data-author={m.author}
         data-verified={m.verified === null ? 'pending' : String(m.verified)}
         data-reactions={m.reactions?.length ? (m.reactionsChecked ? 'checked' : 'unchecked') : undefined}
@@ -820,6 +835,9 @@
           {/if}
           <Attachments {conn} message={m} />
           <GameInvite {conn} {m} />
+          {#if panel}
+            <Panel {panel} rides={edged} />
+          {/if}
           {#if m.reactions?.length}
             <div class="reactions">
               {#each m.reactions as r (r.e)}
@@ -1257,6 +1275,12 @@
      the row ends at the middle of the chips and keeps the other half free below. */
   .msg.reacted {
     margin-bottom: calc(var(--h-chip) / 2);
+    padding-bottom: 0;
+  }
+
+  /* Buttons of a bot ride the same edge, where there are no reactions: see Panel.svelte. */
+  .msg.acts {
+    margin-bottom: calc(var(--h-small) / 2);
     padding-bottom: 0;
   }
 

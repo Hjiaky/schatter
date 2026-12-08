@@ -1,0 +1,242 @@
+<script lang="ts">
+  // What a bot shows beyond text (docs/design/bots-proposal.md, sections 4 and 12): the client
+  // draws, the bot names. Fields are a well, a status one line with its state, buttons ride the
+  // bottom edge of the row, a choice is a menu. Every label and value is plain text: it is
+  // set as text, never parsed for marks, links or mentions, and it carries no colour or size of
+  // its own. `panel` is what `readPanel` (lib/panel.ts) returned, so its limits hold here.
+  //
+  // Without `onpress` buttons and choices are drawn and cannot be pressed (presses are a later
+  // step): they are said to be unavailable to a screen reader and left out of the tab order.
+  import type { Panel, PanelState } from '../lib/panel';
+  import { t } from '../lib/i18n.svelte';
+
+  let {
+    panel,
+    rides = true,
+    onpress,
+    pressed = null,
+  }: {
+    panel: Panel;
+    /** Whether the buttons ride the bottom edge of the row; false where reactions already do, and they sit in the row. */
+    rides?: boolean;
+    /** A button was pressed, or an option chosen: its id. */
+    onpress?: (id: string) => void;
+    /** The button or option waiting for its answer. */
+    pressed?: string | null;
+  } = $props();
+
+  // The last block of buttons rides the edge, after everything else; another one stays in the row.
+  const edge = $derived(panel.blocks.reduce((at, b, i) => (b.k === 'buttons' ? i : at), -1));
+  const body = $derived(panel.blocks.filter((_, i) => i !== edge));
+  const edged = $derived(panel.blocks[edge]);
+  const note = $derived(onpress ? undefined : t('chat.panel.notYet'));
+
+  const stateWord = (s: PanelState) =>
+    s === 'idle' ? t('chat.panel.state.idle') : s === 'busy' ? t('chat.panel.state.busy') : s === 'done' ? t('chat.panel.state.done') : t('chat.panel.state.failed');
+</script>
+
+{#snippet buttons(items: { id: string; label: string; tone?: 'danger' }[], riding: boolean)}
+  <div class="presses" class:riding data-testid="panel-buttons">
+    {#each items as item (item.id)}
+      <button
+        class="press"
+        class:rides={riding}
+        class:danger={item.tone === 'danger'}
+        data-testid="panel-button"
+        data-id={item.id}
+        aria-pressed={pressed === null ? undefined : pressed === item.id}
+        aria-disabled={onpress ? undefined : 'true'}
+        tabindex={onpress ? undefined : -1}
+        title={note}
+        onclick={() => onpress?.(item.id)}
+      >
+        {#if pressed === item.id}<span class="breath"></span>{/if}
+        <span class="said">{item.label}</span>
+      </button>
+    {/each}
+  </div>
+{/snippet}
+
+<div class="panel" data-testid="panel">
+  {#each body as b, i (i)}
+    {#if b.k === 'fields'}
+      <dl class="well" data-testid="panel-fields">
+        {#each b.rows as [label, value], r (r)}
+          <div><dt class="said">{label}</dt><dd class="said">{value}</dd></div>
+        {/each}
+      </dl>
+    {:else if b.k === 'status'}
+      <p class="status" data-testid="panel-status" data-state={b.state}>
+        {#if b.state === 'busy'}<span class="breath" aria-hidden="true"></span>{:else}<span class="lamp {b.state}" aria-hidden="true"></span>{/if}
+        <span class="sr">{stateWord(b.state)}: </span><span class="said">{b.text}</span>
+      </p>
+    {:else if b.k === 'choice'}
+      <label class="choice" data-testid="panel-choice" data-id={b.id}>
+        <span class="label said">{b.label}</span>
+        <!-- Nothing is chosen until it is pressed: the menu rests on an empty line and returns to it. -->
+        <select
+          class="select said"
+          disabled={!onpress}
+          title={note}
+          onchange={(e) => {
+            const id = e.currentTarget.value;
+            e.currentTarget.value = '';
+            if (id) onpress?.(id);
+          }}
+        >
+          <option value="" selected></option>
+          {#each b.options as o (o.id)}
+            <option value={o.id}>{o.label}</option>
+          {/each}
+        </select>
+      </label>
+    {:else if b.k === 'buttons'}
+      {@render buttons(b.items, false)}
+    {/if}
+  {/each}
+  {#if edged?.k === 'buttons'}
+    {@render buttons(edged.items, rides)}
+  {/if}
+</div>
+
+<style>
+  /* What a bot states, one line each, in a well a tone under the page. */
+  .well {
+    display: grid;
+    gap: var(--s1);
+    width: 320px;
+    max-width: 100%;
+    margin: var(--s2) 0;
+    padding: var(--s2) var(--s3);
+    border-radius: var(--radius-s);
+    background: var(--surface-rail);
+    box-shadow: inset 0 0 0 1px var(--ring);
+    font-size: var(--fs-s);
+  }
+
+  .well div {
+    display: flex;
+    justify-content: space-between;
+    gap: var(--s4);
+  }
+
+  .well dt {
+    color: var(--text-3);
+  }
+
+  .well dd {
+    color: var(--text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* Text a bot wrote stays inside its own line, whatever direction it runs in. */
+  .said {
+    unicode-bidi: isolate;
+    overflow-wrap: anywhere;
+  }
+
+  .status {
+    display: flex;
+    align-items: center;
+    gap: var(--s2);
+    min-height: var(--h-chip);
+    font-size: var(--fs-s);
+    color: var(--text-2);
+  }
+
+  .lamp {
+    flex: none;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--text-3);
+  }
+
+  .lamp.done {
+    background: var(--accent);
+  }
+
+  .lamp.failed {
+    background: var(--danger);
+  }
+
+  .sr {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  /* Buttons ride the bottom edge of their message, where reactions ride: the row ends at their
+     middle (the message takes that room itself). A reaction is a pill; something to press is a rectangle. */
+  .presses {
+    position: relative;
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--s2);
+    margin: var(--s2) 0;
+  }
+
+  .presses.riding {
+    margin-bottom: calc(var(--h-small) / -2);
+  }
+
+  .press {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--s2);
+    height: var(--h-small);
+    max-width: 100%;
+    padding: 0 var(--s3);
+    border-radius: var(--radius-s);
+    background: var(--fill);
+    font-size: var(--fs-s);
+    outline: 1px solid transparent;
+    outline-offset: -1px;
+    transition:
+      background var(--dur) var(--ease),
+      outline-color var(--dur) var(--ease);
+  }
+
+  .press .said {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .press:hover:not([aria-disabled]) {
+    background: var(--fill-hover);
+  }
+
+  .press.danger {
+    color: var(--danger);
+  }
+
+  /* Drawn, not yet pressable: quieter, and the pointer does not promise anything. */
+  .press[aria-disabled] {
+    color: var(--text-3);
+    cursor: default;
+  }
+
+  /* Pressed by you, like a reaction of yours: the accent says "yours". */
+  .press[aria-pressed='true'] {
+    background: color-mix(in srgb, var(--accent) 16%, var(--fill));
+    outline-color: var(--accent);
+  }
+
+  .press .breath {
+    background: var(--accent);
+  }
+
+  .choice {
+    display: grid;
+    gap: var(--s1);
+    width: 240px;
+    max-width: 100%;
+    margin: var(--s2) 0;
+  }
+</style>

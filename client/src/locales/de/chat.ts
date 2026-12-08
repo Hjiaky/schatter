@@ -23,6 +23,11 @@ const de: Record<keyof typeof en, string> = {
   'chat.reactionMore_other': '{names} und {count} weitere Personen',
   'chat.signature.badTitle':
     'Die Signatur dieser Nachricht passt nicht zu ihrem Absender. Sie wurde möglicherweise verändert.',
+  'chat.panel.state.idle': 'Ruht',
+  'chat.panel.state.busy': 'Arbeitet',
+  'chat.panel.state.done': 'Fertig',
+  'chat.panel.state.failed': 'Fehlgeschlagen',
+  'chat.panel.notYet': 'Schaltflächen eines Bots lassen sich noch nicht drücken.',
   'chat.signature.bad': 'Signatur konnte nicht geprüft werden',
   'chat.editMessage': 'Nachricht bearbeiten',
   'chat.reply': 'Antworten',

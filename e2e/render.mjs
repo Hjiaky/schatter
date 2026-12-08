@@ -11,12 +11,17 @@
 // Needs the same as e2e/smoke.mjs: `pnpm --dir client build` and `cargo build`.
 
 import { rmSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { chromium, enter, messageRow, say, soundDir, startServer, step, steps, waitFor } from './common.mjs';
 
 const server = startServer(['--name', 'Rewritten']);
 const EVIL = 'http://evil.invalid/overlay.png';
 const COLOUR = `#000; position: fixed; inset: 0; z-index: 2147483647; background-image: url(${EVIL})`;
 let browser;
+// What a hostile server needs to know to write a message "from" someone: the frames it has seen.
+const seen = { serverId: '', me: null, last: null };
+let toPage = () => {};
 
 // What a hostile server sends instead: every member wears a group whose colour carries CSS.
 function hostile(text) {
@@ -27,9 +32,12 @@ function hostile(text) {
     return text;
   }
   if (msg.t === 'ready') {
+    seen.serverId = msg.server.id;
+    seen.me = msg.me;
     msg.groups = [...(msg.groups ?? []), { id: 'evil', name: 'Evil', color: COLOUR }];
     for (const m of [msg.me, ...msg.members]) m.groups = [...(m.groups ?? []), 'evil'];
   }
+  if (msg.t === 'message') seen.last = msg.m;
   if (msg.t === 'member' && !msg.member.gone) msg.member.groups = [...(msg.member.groups ?? []), 'evil'];
   return JSON.stringify(msg);
 }
@@ -40,6 +48,7 @@ try {
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
   await context.routeWebSocket(/\/ws/, (ws) => {
     const real = ws.connectToServer();
+    toPage = (frame) => ws.send(JSON.stringify(frame));
     ws.onMessage((m) => real.send(m));
     real.onMessage((m) => ws.send(typeof m === 'string' ? hostile(m) : m));
   });
@@ -99,6 +108,172 @@ try {
   const elements = await last.evaluate((el) => el.querySelectorAll('*').length);
   if (elements > 400) throw new Error(`one message of marks made ${elements} elements`);
   step(`a message of 1333 spoilers makes ${elements} elements, not thousands (R17-2)`);
+
+  // --- panels: what a bot's message may make the page draw (docs/design/bots-proposal.md, section 12) --------------
+  //
+  // The server on this branch does not take a panel yet, so the frames of a panel are written here:
+  // signed with Olivia's own key, as a hostile server could never do, and as a member (or a bot
+  // that is one) can. The server's word on who is a bot is a `member` frame sent to the page.
+  const root = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'node_modules', '@noble', 'curves', 'ed25519.js');
+  const { ed25519 } = await import(pathToFileURL(root).href);
+  const secret = await olivia.evaluate(() => JSON.parse(localStorage.getItem('schatter.identity')).secret);
+  const hex = (b) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+  const sign = (text) => hex(ed25519.sign(new TextEncoder().encode(text), Uint8Array.from(secret.match(/../g).map((h) => parseInt(h, 16)))));
+  await say(olivia, 'anchor of the panels');
+  await messageRow(olivia, 'anchor of the panels').waitFor();
+  await waitFor('the frame of the anchor', () => seen.last?.content === 'anchor of the panels');
+  let counter = 0;
+  /** A message of Olivia's with this content and meta, signed (or, with `tamper`, signed for other meta). */
+  const send = (content, ui, tamper = false) => {
+    const id = (++counter).toString(16).padStart(8, '0') + Date.now().toString(16).padStart(16, '0');
+    const meta = JSON.stringify({ ui });
+    const ts = Date.now();
+    const signed = tamper ? JSON.stringify({ ui: { v: 1, blocks: [] } }) : meta;
+    const payload = `schatter-msg-v2\n${seen.serverId}\n${seen.last.channel}\n${id}\n${ts}\n${signed}\n${content}`;
+    toPage({ t: 'message', m: { seq: seen.last.seq + 1000 + counter, id, channel: seen.last.channel, author: seen.me.id, content, meta, ts, at: ts, sig: sign(payload) } });
+    return messageRow(olivia, content);
+  };
+  const bot = (on) => toPage({ t: 'member', member: { ...seen.me, ...(on ? { bot: true } : { bot: undefined }) } });
+  const panelsOf = (row) => row.getByTestId('panel').count();
+  const panel = (...blocks) => ({ v: 1, blocks });
+  const fields = { k: 'fields', rows: [['Build', '4f2a91c'], ['Tests', '212 passed']] };
+  const state = { k: 'status', state: 'busy', text: 'Deploying 4f2a91c' };
+  const buttons = { k: 'buttons', items: [{ id: 'deploy', label: 'Deploy' }, { id: 'rollback', label: 'Roll back', tone: 'danger' }] };
+  const choice = { k: 'choice', id: 'shift', label: 'Take the shift', options: [{ id: 'a', label: 'Not me' }, { id: 'b', label: 'Morning' }] };
+
+  // A panel by someone who is no bot is the text alone, and so is one whose signature does not hold.
+  const mine = send('panel of a person', panel(fields, state, buttons, choice));
+  await mine.waitFor();
+  if ((await panelsOf(mine)) !== 0) throw new Error('a panel of a member who is no bot was panelsOf');
+  step('a panel by someone who is no bot is not drawn: the text alone');
+
+  // Marked a bot, the very same message is panelsOf, as the fields, the status, the buttons and the menu.
+  bot(true);
+  await waitFor('the panel of a bot', async () => (await panelsOf(mine)) === 1);
+  const parts = await mine.evaluate((el) => {
+    const q = (id) => [...el.querySelectorAll(`[data-testid="${id}"]`)];
+    const buttons = q('panel-button');
+    return {
+      fields: q('panel-fields').length,
+      rows: q('panel-fields')[0]?.querySelectorAll('dt').length,
+      state: q('panel-status').map((n) => n.getAttribute('data-state')),
+      groups: q('panel-buttons').length,
+      ids: buttons.map((b) => b.getAttribute('data-id')),
+      disabled: buttons.map((b) => [b.getAttribute('aria-disabled'), b.tabIndex]),
+      choice: q('panel-choice').length,
+      select: el.querySelector('[data-testid="panel-choice"] select')?.disabled,
+      text: el.querySelector('.text')?.textContent,
+    };
+  });
+  if (parts.fields !== 1 || parts.rows !== 2 || parts.state.join() !== 'busy' || parts.groups !== 1 || parts.ids.join() !== 'deploy,rollback' || parts.choice !== 1) {
+    throw new Error(`a panel was panelsOf as ${JSON.stringify(parts)}`);
+  }
+  if (!parts.text.includes('panel of a person')) throw new Error('the text of a panel message is gone');
+  // Not pressable yet, and honest about it: said to be unavailable, and not a stop for Tab.
+  if (parts.disabled.some(([a, t]) => a !== 'true' || t !== -1) || parts.select !== true) {
+    throw new Error(`buttons that cannot be pressed are drawn as if they could: ${JSON.stringify(parts)}`);
+  }
+  const pressedBefore = await olivia.locator('[data-testid="message"]').count();
+  await mine.getByTestId('panel-button').first().click({ force: true });
+  await olivia.waitForTimeout(200);
+  if ((await olivia.locator('[data-testid="message"]').count()) !== pressedBefore) throw new Error('a button that cannot be pressed did something');
+  step('a bot\'s panel is drawn: fields, status with its state, buttons and a menu, none of them pressable yet');
+
+  // The buttons ride the bottom edge of the row: the middle of the button is the row's end.
+  const edge = await mine.evaluate((el) => {
+    const row = el.getBoundingClientRect();
+    const b = el.querySelector('[data-testid="panel-button"]').getBoundingClientRect();
+    const h = parseFloat(getComputedStyle(el.querySelector('[data-testid="panel-button"]')).height);
+    return { rideAt: b.top + b.height / 2 - row.bottom, height: h, accent: getComputedStyle(el.querySelector('[data-testid="panel-button"]')).backgroundColor };
+  });
+  if (Math.abs(edge.rideAt) > 2 || edge.height > 40) throw new Error(`buttons do not ride the edge of their row: ${JSON.stringify(edge)}`);
+  step('buttons ride the bottom edge of their row');
+
+  // What breaks a limit, or is a known kind in a wrong form, is not drawn at all: the text alone.
+  const broken = {
+    'a label of 41 characters': panel({ k: 'fields', rows: [['x'.repeat(41), 'v']] }),
+    'a value of 121 characters': panel({ k: 'fields', rows: [['l', 'v'.repeat(121)]] }),
+    'seven blocks': panel(...Array(7).fill(state)),
+    'nine rows': panel({ k: 'fields', rows: Array.from({ length: 9 }, (_, i) => [`l${i}`, 'v']) }),
+    'a row of three': panel({ k: 'fields', rows: [['a', 'b', 'c']] }),
+    'a state that is none': panel({ k: 'status', state: 'running', text: 'x' }),
+    'the same id twice': panel({ k: 'buttons', items: [{ id: 'a', label: 'A' }, { id: 'a', label: 'B' }] }),
+    'an id with capitals': panel({ k: 'buttons', items: [{ id: 'Go', label: 'A' }] }),
+    'one option': panel({ k: 'choice', id: 'c', label: 'C', options: [{ id: 'a', label: 'A' }] }),
+    'an unknown key': panel({ ...state, colour: 'red' }),
+    'a control character': panel({ k: 'status', state: 'idle', text: 'a\u0007b' }),
+    'one good block beside a broken one': panel(state, { k: 'buttons', items: [] }),
+    'another version': { v: 2, blocks: [state] },
+  };
+  let n = 0;
+  for (const [what, ui] of Object.entries(broken)) {
+    const row = send(`broken panel ${++n}`, ui);
+    await row.waitFor();
+    await olivia.waitForTimeout(50);
+    if ((await panelsOf(row)) !== 0 || (await row.locator('.text').textContent()).trim() !== `broken panel ${n}`) throw new Error(`${what}: the panel was panelsOf, or the text was not what stands alone`);
+  }
+  // A panel of megabytes of meta is no message the page takes in at all (it is longer than a server takes from anyone).
+  send('huge panel', panel({ k: 'fields', rows: [['l', 'v'.repeat(3_000_000)]] }));
+  await olivia.waitForTimeout(500);
+  if ((await olivia.locator('[data-testid="message"]', { hasText: 'huge panel' }).count()) !== 0) throw new Error('a message with megabytes of meta was shown');
+  const wide = await olivia.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+  if (wide > 0) throw new Error(`a panel made the page ${wide}px too wide`);
+  step(`${n} panels that break a limit or are a known kind in a wrong form, are not drawn: the text alone, and one of megabytes is not shown at all`);
+
+  // A signature that does not hold: no panel, and the page says so.
+  const forged = send('forged panel', panel(state), true);
+  await forged.waitFor();
+  await waitFor('the check of the signature', async () => (await forged.getAttribute('data-verified')) === 'false');
+  if ((await panelsOf(forged)) !== 0) throw new Error('a panel whose signature did not hold was panelsOf');
+  step('a panel whose signature does not hold is not drawn');
+
+  // Labels are text, whatever they look like: no mark, link, mention, picture or script is made from them.
+  const rough = '**loud** [here](http://evil.invalid/x) http://evil.invalid/y @all <img src="http://evil.invalid/z.png" onerror="window.__panel=1"> ||hidden|| `code` :smile:';
+  const plain = send('plain panel', panel(
+    { k: 'fields', rows: [[rough.slice(0, 40), rough.slice(0, 120)]] },
+    { k: 'status', state: 'done', text: rough.slice(0, 120) },
+    { k: 'buttons', items: [{ id: 'x', label: rough.slice(0, 40) }] },
+    { k: 'choice', id: 'c', label: rough.slice(0, 40), options: [{ id: 'a', label: rough.slice(0, 40) }, { id: 'b', label: '<b>b</b>' }] },
+  ));
+  await plain.getByTestId('panel').waitFor();
+  const made = await plain.getByTestId('panel').evaluate((el) => ({
+    elements: [...el.querySelectorAll('*')].map((n) => n.tagName.toLowerCase()).filter((t) => !['div', 'dl', 'dt', 'dd', 'p', 'span', 'label', 'select', 'option', 'button'].includes(t)),
+    links: el.querySelectorAll('a, img, [href], [src]').length,
+    text: el.querySelector('[data-testid="panel-status"] .said').textContent,
+    bold: el.querySelector('b') !== null,
+    script: window.__panel,
+    spoiler: el.querySelectorAll('.spoiler, [data-spoiler]').length,
+  }));
+  await olivia.waitForTimeout(300);
+  if (made.elements.length || made.links || made.bold || made.script || made.spoiler || made.text !== rough.slice(0, 120)) {
+    throw new Error(`labels were read as more than text: ${JSON.stringify(made)}`);
+  }
+  if (fetched.length) throw new Error(`a panel fetched ${fetched.join(', ')}`);
+  step('labels with marks, links, mentions and HTML are drawn as the plain text they are, and fetch nothing');
+
+  // A kind this client does not know is left out, the rest drawn; nothing left is the text alone.
+  const later = send('later panel', panel({ k: 'progress', value: 3 }, state));
+  await later.getByTestId('panel').waitFor();
+  const kinds = await later.evaluate((el) => [...el.querySelectorAll('[data-testid^="panel-"]')].map((n) => n.getAttribute('data-testid')));
+  if (kinds.join() !== 'panel-status') throw new Error(`an unknown kind was not left out: ${kinds}`);
+  const nothing = send('nothing panel', panel({ k: 'progress', value: 3 }, { k: 'chart' }));
+  await nothing.waitFor();
+  if ((await panelsOf(nothing)) !== 0) throw new Error('a panel of nothing known was panelsOf');
+  step('a block of an unknown kind is left out and the rest drawn; a panel with nothing left is the text alone');
+
+  // Buttons and reactions share the edge: with a reaction the buttons come into the row.
+  // (Reactions need the server's word on the message, which this one is not in, so the row is judged without.)
+  const second = send('two groups of buttons', panel(state, { k: 'buttons', items: [{ id: 'a', label: 'A' }] }, fields, { k: 'buttons', items: [{ id: 'b', label: 'B' }] }));
+  await second.getByTestId('panel').waitFor();
+  const groups = await second.evaluate((el) => [...el.querySelectorAll('[data-testid="panel-buttons"]')].map((g) => g.classList.contains('riding')));
+  if (groups.join() !== 'false,true') throw new Error(`of two groups of buttons one rides, the last: ${groups}`);
+  step('of two groups of buttons the last rides the edge');
+
+  // When the mark goes, the panels go, and the text stands.
+  bot(false);
+  await waitFor('the panels to go', async () => (await olivia.getByTestId('panel').count()) === 0);
+  if (!(await mine.isVisible())) throw new Error('the message went with its panel');
+  step('when a member is no longer marked a bot their panels are no longer drawn');
 
   console.log(`\nAll ${steps.length} steps passed.`);
 } catch (error) {
