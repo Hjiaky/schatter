@@ -34,6 +34,10 @@
   import Panel from './Panel.svelte';
   import Kept from './Kept.svelte';
   import { readPanel } from '../lib/panel';
+  import CommandForm from './CommandForm.svelte';
+  import CommandLine from './CommandLine.svelte';
+  import CommandPalette from './CommandPalette.svelte';
+  import { offered, readRun, type Offered } from '../lib/command';
   import GameMenu from './GameMenu.svelte';
   import GamePanel from './GamePanel.svelte';
   import Ephemeral from './Ephemeral.svelte';
@@ -65,7 +69,7 @@
     let k = 0;
     for (const m of items) {
       const newDay = !prev || dayKey(prev.at) !== dayKey(m.at);
-      const head = newDay || prev!.author !== m.author || m.at - prev!.at > GROUP_MS;
+      const head = newDay || prev!.author !== m.author || m.at - prev!.at > GROUP_MS || ran(prev!);
       const before: EphItem[] = [];
       while (k < ephs.length && ephs[k].at <= m.at && !m.pending) before.push(ephs[k++]);
       rows.push({ m, head: head || before.length > 0, day: newDay ? formatDay(m.at) : null, before });
@@ -74,6 +78,11 @@
     return { rows, tail: ephs.slice(k) };
   });
   const rows = $derived(shown.rows);
+
+  /** A command drawn as one quiet line: in a channel, not in a conversation (`commandOf`). */
+  function ran(m: UiMessage) {
+    return channel.kind !== 'dm' && conn.commandOf(m) !== null;
+  }
 
   // The time an ephemeral message has left, counted down while there are any.
   let clock = $state(Date.now());
@@ -446,6 +455,7 @@
       if (left?.text) drafts.set(key, left);
       else drafts.delete(key);
       eph = false;
+      chosen = null;
     };
   });
 
@@ -481,6 +491,60 @@
 
   // Ephemeral: to whoever is here now, kept by nobody. Its files stay here until it is sent.
   let eph = $state(false);
+
+  // Commands (feature `commands`): `/` at the start of an empty composer opens the palette;
+  // choosing one turns the line into the command, its arguments as fields (`CommandForm`).
+  let chosen = $state<Offered | null>(null);
+  let paletteAt = $state(0);
+  /** The text at which Escape put the palette away; it comes back once the text changes. */
+  let paletteShut = $state<string | null>(null);
+  const paletteQuery = $derived(
+    conn.has('commands') && !editing && !eph && !chosen && /^\/[a-z0-9]{0,24}$/.test(draft) && draft !== paletteShut ? draft.slice(1) : null,
+  );
+  const paletteOpen = $derived(paletteQuery !== null);
+  // Put away for the text it was put away at: any change to the text ends that.
+  $effect(() => {
+    if (paletteShut !== null && draft !== paletteShut) paletteShut = null;
+  });
+  // Asked for each time it opens: a bot's list may have changed since.
+  $effect(() => {
+    if (paletteOpen) untrack(() => conn.askCommands(channel.id));
+  });
+  const entries = $derived(
+    paletteQuery !== null && conn.commands?.channel === channel.id ? offered(conn.commands.bots ?? [], paletteQuery) : [],
+  );
+  $effect(() => {
+    void paletteQuery;
+    paletteAt = 0;
+  });
+
+  function chooseCommand(e: Offered) {
+    chosen = e;
+    draft = '';
+    paletteShut = null;
+  }
+
+  function sendCommand(run: Parameters<ServerConn['runCommand']>[1], line: string) {
+    if (!conn.connected) {
+      conn.notice = t('core.conn.notConnected');
+      return;
+    }
+    if (log?.moreAfter) conn.present(channel.id);
+    conn.runCommand(channel.id, run, line);
+    chosen = null;
+    stick = true;
+    void tick().then(() => input?.focus());
+  }
+
+  function cancelCommand(text: string) {
+    chosen = null;
+    draft = text;
+    paletteShut = text;
+    void tick().then(() => {
+      input?.focus();
+      input?.setSelectionRange(text.length, text.length);
+    });
+  }
   let ttl = $state(600);
   const TTLS = [
     [60, 'chat.eph.ttl.minute'],
@@ -650,6 +714,24 @@
   }
 
   function onKey(e: KeyboardEvent) {
+    if (paletteOpen && !e.isComposing) {
+      if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && entries.length > 0) {
+        e.preventDefault();
+        const step = e.key === 'ArrowDown' ? 1 : -1;
+        paletteAt = (paletteAt + step + entries.length) % entries.length;
+        return;
+      }
+      if ((e.key === 'Enter' || e.key === 'Tab') && entries.length > 0) {
+        e.preventDefault();
+        chooseCommand(entries[Math.min(paletteAt, entries.length - 1)]);
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        paletteShut = draft;
+        return;
+      }
+    }
     if (suggest && candidates.length > 0) {
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         e.preventDefault();
@@ -677,7 +759,7 @@
       replyTo = null;
     } else if (e.key === 'ArrowUp' && !draft && !editing && conn.has('edit')) {
       // Up in an empty composer: correct what was just said.
-      const mine = [...items].reverse().find((x) => x.author === conn.me?.id && !x.pending && !x.failed);
+      const mine = [...items].reverse().find((x) => x.author === conn.me?.id && !x.pending && !x.failed && !readRun(x.meta));
       if (mine) {
         e.preventDefault();
         startEdit(mine);
@@ -767,12 +849,16 @@
     {#each rows as { m, head, day, before } (m.id)}
       {@const panel = panelOf(m)}
       {@const edged = !!panel?.blocks.some((b) => b.k === 'buttons') && !m.reactions?.length}
+      {@const run = channel.kind === 'dm' ? null : conn.commandOf(m)}
       {#each before as e (e.id)}
         <Ephemeral {conn} {e} now={clock} {nameOf} />
       {/each}
       {#if day}
         <p class="day">{day}</p>
       {/if}
+      {#if run}
+        <CommandLine {conn} {m} {run} ondelete={confirmDelete} />
+      {:else}
       <article
         class="msg"
         class:head
@@ -893,7 +979,7 @@
                   <Icon name="reply" size={16} />
                 </button>
               {/if}
-              {#if canWrite && conn.has('edit') && m.author === conn.me?.id}
+              {#if canWrite && conn.has('edit') && m.author === conn.me?.id && !readRun(m.meta)}
                 <button class="icon-btn" aria-label={t('chat.editMessage')} data-testid="message-edit" onclick={() => startEdit(m)}>
                   <Icon name="pencil" size={16} />
                 </button>
@@ -930,6 +1016,7 @@
           {/if}
         </div>
       </article>
+      {/if}
     {/each}
     {#each shown.tail as e (e.id)}
       <Ephemeral {conn} {e} now={clock} {nameOf} />
@@ -991,6 +1078,9 @@
     <p class="notice" role="status" data-testid="timed-out">
       {t('chat.timedOut', { until: formatFull(timedOutUntil) })}
     </p>
+  {/if}
+  {#if paletteOpen && (entries.length > 0 || conn.commands?.channel === channel.id)}
+    <CommandPalette {conn} {entries} loading={conn.commands?.bots === null} at={paletteAt} onchoose={chooseCommand} />
   {/if}
   {#if suggest && candidates.length > 0}
     <ul class="suggest float" role="listbox" aria-label={t('chat.mention.label')} data-testid="mention-list">
@@ -1064,7 +1154,7 @@
     ondragover={(e) => canAttach && e.preventDefault()}
     ondrop={onDrop}
   >
-    {#if canAttach}
+    {#if canAttach && !chosen}
       <button class="icon-btn" aria-label={t('chat.attach')} data-testid="attach" onclick={() => fileInput?.click()}>
         <Icon name="clip" />
       </button>
@@ -1080,7 +1170,7 @@
         }}
       />
     {/if}
-    {#if canEph}
+    {#if canEph && !chosen}
       <button
         class="icon-btn"
         class:active={eph}
@@ -1093,6 +1183,9 @@
         <Icon name="timer" />
       </button>
     {/if}
+    {#if chosen}
+      <CommandForm {conn} bot={chosen.bot} command={chosen.command} onsend={sendCommand} oncancel={cancelCommand} />
+    {:else}
     <textarea
       onpaste={onPaste}
       oninput={findSuggest}
@@ -1124,6 +1217,7 @@
       >
         <Icon name="send" />
       </button>
+    {/if}
     {/if}
   </div>
 </footer>

@@ -186,6 +186,15 @@ fn frames() -> Vec<String> {
         format!(
             r##"{{"t":"ready","me":{member},"server":{server},"channels":[{channel},{channel}],"dms":[{{"channel":"d","peer":"{user}"}},{{"channel":"d","peer":"{user}"}}]}}"##
         ),
+        // Commands: a bot's list as asked for, the answer to setting one,
+        // and a command as a message runs it.
+        format!(
+            r##"{{"t":"bot_commands","channel":"c1","bots":[{{"bot":"{user}","ts":5,"commands":"{{\"v\":1,\"list\":[{{\"name\":\"deploy\",\"desc\":\"Deploy\",\"args\":[{{\"name\":\"target\",\"kind\":\"choice\",\"need\":true,\"options\":[{{\"id\":\"a\",\"label\":\"A\"}},{{\"id\":\"b\",\"label\":\"B\"}}]}},{{\"name\":\"who\",\"kind\":\"member\"}}]}}]}}","sig":"{sig}"}}],"more":false}}"##
+        ),
+        r##"{"t":"commands_ok","ts":5}"##.into(),
+        format!(
+            r##"{{"t":"message","m":{{"seq":5,"id":"msg0000000000000004","channel":"c1","author":"{user}","content":"/deploy a","meta":"{{\"cmd\":{{\"bot\":\"{user}\",\"name\":\"deploy\",\"args\":{{\"target\":\"a\",\"n\":2.5}}}}}}","ts":5,"at":6,"sig":"{sig}"}}}}"##
+        ),
     ]
 }
 
@@ -407,6 +416,21 @@ fn damaged_frames_are_refused_or_read_never_more() {
                 {
                     assert!(panel.check().is_ok(), "{panel:?}");
                     panels += 1;
+                }
+                // A list of commands that is read at all is one the
+                // server would take, and so is a run read whole.
+                if let Frame::BotCommands { bots, .. } = &frame {
+                    for d in bots {
+                        if let Some(list) = schatter_core::command::read(&d.commands) {
+                            assert!(schatter_core::command::check(&list).is_ok());
+                        }
+                    }
+                }
+                if let Frame::Message { m } = &frame
+                    && let Some(meta) = &m.meta
+                    && let Some(run) = schatter_core::command::Run::read(meta)
+                {
+                    assert!(run.to_meta().is_ok(), "{run:?}");
                 }
                 // fix-07: what is read is also taken in, and the state
                 // stays within its bounds.

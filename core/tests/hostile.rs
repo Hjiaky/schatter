@@ -3907,3 +3907,244 @@ async fn a_server_cannot_keep_a_persons_words_or_keep_without_end() {
     apply(&mut state).await;
     assert!(ids(&state, "c").is_empty());
 }
+
+/// A list of commands as `bot` signs it for `server` at `ts`.
+fn declared(server: &str, bot: &Identity, ts: i64, commands: &str) -> Value {
+    let sig = bot.sign(&schatter_proto::commands_payload(server, ts, commands));
+    json!({"bot": bot.id(), "ts": ts, "commands": commands, "sig": sig})
+}
+
+/// Lists of commands are each bot's own and lists as §15 has them: a
+/// server that forges one, signs one for another server, lists a bot
+/// twice, hands over one past its bounds or nested without end, or lists
+/// bots without end, has none of that passed on.
+#[tokio::test]
+async fn lists_of_commands_a_server_makes_up_are_not_offered() {
+    use schatter_core::command::Kind;
+
+    let key = me();
+    let bot = me();
+    let other = me();
+    let list = json!({"v": 1, "list": [
+        {"name": "deploy", "desc": "Deploy a branch", "args": [
+            {"name": "target", "kind": "choice", "need": true, "options": [
+                {"id": "staging", "label": "Staging"}, {"id": "live", "label": "Live"}]},
+            {"name": "who", "kind": "member"}]},
+    ]})
+    .to_string();
+    let too_many = json!({"v": 1, "list": (0..21)
+        .map(|i| json!({"name": format!("c{i}"), "desc": "D"})).collect::<Vec<_>>()})
+    .to_string();
+    let deep = format!(r#"{{"v":1,"list":[{}]}}"#, "[".repeat(30_000));
+    let huge = format!(
+        r#"{{"v":1,"list":[{{"name":"a","desc":"D"}}]{}}}"#,
+        " ".repeat(70_000)
+    );
+    let server = key.id().to_owned();
+    let honest = declared(&server, &bot, 5, &list);
+    let mut forged = honest.clone();
+    forged["bot"] = json!(other.id());
+    let elsewhere = declared(&"ef".repeat(32), &other, 5, &list);
+    let frames = vec![
+        json!({"t": "bot_commands", "channel": "c", "more": false, "bots": [
+            honest,
+            forged,
+            elsewhere,
+            declared(&server, &other, 5, &too_many),
+            declared(&server, &other, 5, &deep),
+            declared(&server, &other, 5, &huge),
+            declared(&server, &other, 5, "{\"v\":1,\n\"list\":[]}"),
+            declared(&server, &bot, 6, &list),
+        ]}),
+        // Bots without end.
+        json!({"t": "bot_commands", "channel": "c", "more": true,
+               "bots": vec![declared(&server, &bot, 5, &list); 65]}),
+        json!({"t": "commands_ok", "ts": 5}),
+    ];
+    let (mut session, _) = connect(&saying(key, frames).await).await.unwrap();
+    match next(&mut session).await {
+        Event::Frame(Frame::BotCommands { channel, bots, .. }) => {
+            assert_eq!(channel, "c");
+            assert_eq!(bots.len(), 1, "{bots:?}");
+            assert_eq!(bots[0].bot, bot.id());
+            assert_eq!(bots[0].ts, 5);
+            let deploy = &bots[0].list[0];
+            assert_eq!(deploy.name, "deploy");
+            assert!(matches!(&deploy.args[0].kind, Kind::Choice(o) if o.len() == 2));
+            assert!(deploy.args[0].need);
+            assert_eq!(deploy.args[1].kind, Kind::Member);
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(matches!(next(&mut session).await, Event::Unreadable(_)));
+    assert_eq!(
+        next(&mut session).await,
+        Event::Frame(Frame::CommandsOk { ts: 5 })
+    );
+}
+
+/// A command is drawn as one only from a message its runner signed, never
+/// edited, of a `cmd` in its form that names a bot marked now; and a bot
+/// takes it only when it is meant for it and fits what it declared.
+#[tokio::test]
+async fn command_messages_that_do_not_fit_are_their_text_alone() {
+    use schatter_core::State;
+    use schatter_core::command::{Command, Kind, Run};
+    use schatter_core::panel::Choosable;
+
+    let key = me();
+    let bot = me();
+    let person = me();
+    let cmd = |bot: &str, name: &str, args: Value| {
+        json!({"cmd": {"bot": bot, "name": name, "args": args}}).to_string()
+    };
+    let b = bot.id().to_owned();
+    let p = person.id().to_owned();
+    let metas: Vec<String> = vec![
+        // 0: fits.
+        cmd(&b, "deploy", json!({"target": "live", "who": p})),
+        // 1: for a member who is no bot.
+        cmd(&p, "deploy", json!({"target": "live"})),
+        // 2: a command the bot did not declare.
+        cmd(&b, "launch", json!({})),
+        // 3: a needed one missing.
+        cmd(&b, "deploy", json!({})),
+        // 4: of the wrong kind, and an option that is none.
+        cmd(&b, "deploy", json!({"target": 1})),
+        // 5:
+        cmd(&b, "deploy", json!({"target": "moon"})),
+        // 6: more than the command, beside it.
+        json!({"cmd": {"bot": b, "name": "deploy", "args": {"target": "live"}}, "at": [p]})
+            .to_string(),
+        // 7: nested, and of no form.
+        cmd(&b, "deploy", json!({"target": [[[["live"]]]]})),
+        // 8:
+        json!({"cmd": "deploy"}).to_string(),
+        // 9: a number no reader holds exactly.
+        cmd(&b, "deploy", json!({"target": "live", "n": 1e300})),
+    ];
+    let mut messages: Vec<Value> = metas
+        .iter()
+        .enumerate()
+        .map(|(n, meta)| {
+            signed_with_meta(&key, &person, &format!("msg3{n:015}"), meta, "/deploy live")
+        })
+        .collect();
+    // 10: not signed by whom it names.
+    let mut forged = signed_with_meta(&key, &bot, "msg4000000000000000", &metas[0], "/x");
+    forged["author"] = json!(p);
+    messages.push(forged);
+    // 11: edited, which a command cannot be.
+    let mut edited = signed_with_meta(&key, &person, "msg4000000000000001", &metas[0], "/x");
+    let edit = person.sign(&schatter_proto::edit_payload(
+        key.id(),
+        "c",
+        "msg4000000000000001",
+        6,
+        &metas[0],
+        "/x",
+    ));
+    edited["edit"] = json!({"ts": 6, "sig": edit});
+    messages.push(edited);
+    for (n, m) in messages.iter_mut().enumerate() {
+        m["seq"] = json!(n + 1);
+    }
+    let count = messages.len();
+    let frames: Vec<Value> = messages
+        .iter()
+        .map(|m| json!({"t": "message", "m": m}))
+        .chain([json!({"t": "member", "member":
+                {"id": b, "name": "Harbour", "role": "member"}})])
+        .collect();
+    let (bot_id, person_id) = (b.clone(), p.clone());
+    let options = server(move |mut ws| async move {
+        let hello = hear(&mut ws).await;
+        let nonce = "ab".repeat(32);
+        let proof = schatter_proto::server_proof_payload(hello["nonce"].as_str().unwrap(), &nonce);
+        say(
+            &mut ws,
+            json!({"t": "challenge", "v": 1, "server": info(key.id()), "nonce": nonce,
+                   "sig": key.sign(&proof)}),
+        )
+        .await;
+        let auth = hear(&mut ws).await;
+        let user = auth["user"].as_str().unwrap().to_owned();
+        let mut ready = ready(key.id(), &user);
+        ready["channels"] = json!([{"id": "c", "name": "c", "kind": "text"}]);
+        ready["members"] = json!([
+            {"id": bot_id, "name": "Harbour", "role": "member", "bot": true},
+            {"id": person_id, "name": "Mia", "role": "member"},
+        ]);
+        say(&mut ws, ready).await;
+        for frame in frames {
+            say(&mut ws, frame).await;
+        }
+        park(ws).await;
+    })
+    .await;
+    let (mut session, ready) = connect(&options).await.unwrap();
+    let mut state = State::new(ready);
+    for _ in 0..count {
+        match next(&mut session).await {
+            Event::Frame(frame @ Frame::Message { .. }) => {
+                state.apply(&frame);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    let log = &state.log("c").unwrap().messages;
+    assert_eq!(log.len(), count);
+    let declared = vec![
+        Command::new("deploy", "Deploy a branch")
+            .arg(
+                "target",
+                Kind::Choice(vec![
+                    Choosable {
+                        id: "staging".into(),
+                        label: "Staging".into(),
+                    },
+                    Choosable {
+                        id: "live".into(),
+                        label: "Live".into(),
+                    },
+                ]),
+                true,
+            )
+            .arg("who", Kind::Member, false),
+    ];
+    // Drawn as a command: what is signed, in its form, for a bot marked
+    // now (2 to 5 are in their form: whether they fit is the bot's to say).
+    let drawn: Vec<bool> = log.iter().map(|m| state.command(m).is_some()).collect();
+    assert_eq!(
+        drawn,
+        [
+            true, false, true, true, true, true, false, false, false, false, false, false
+        ]
+    );
+    // Taken by the bot: only what fits its list and is meant for it.
+    let taken: Vec<bool> = log
+        .iter()
+        .map(|m| Run::of(m, &b, &declared).is_some())
+        .collect();
+    assert_eq!(
+        taken,
+        [
+            true, false, false, false, false, false, false, false, false, false, false, false
+        ]
+    );
+    let run = Run::of(&log[0], &b, &declared).unwrap();
+    assert_eq!(run.choice("target"), Some("live"));
+    assert_eq!(run.member("who"), Some(p.as_str()));
+    // Not meant for another bot.
+    assert!(Run::of(&log[0], &p, &declared).is_none());
+    // The mark goes: no command is drawn any more, and the text stands.
+    match next(&mut session).await {
+        Event::Frame(frame @ Frame::Member { .. }) => {
+            state.apply(&frame);
+        }
+        other => panic!("{other:?}"),
+    }
+    let log = &state.log("c").unwrap().messages;
+    assert!(log.iter().all(|m| state.command(m).is_none()));
+    assert!(log.iter().all(|m| !m.content.is_empty()));
+}

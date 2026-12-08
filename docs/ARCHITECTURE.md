@@ -49,6 +49,7 @@ where it is going. Sections marked **planned** are not implemented.
   │ proto.rs  every frame of the protocol, the features, the fixed limits  │
   │ ws.rs     handshake, request dispatch, permissions, every check        │
   │ panel.rs  the check of a bot's panel in a message's meta               │
+  │ command.rs  a bot's list of commands, and a command a message runs     │
   │ budget.rs what one member may ask for in a given time                  │
   │ cases.rs  cases: the dice, and the time in voice that earns them       │
   │ app.rs    sessions, presence, voice membership, broadcast              │
@@ -176,8 +177,9 @@ but not put words in anyone's mouth.
 
 A message may carry `meta`: a compact JSON string with structured data next to
 the text (what it replies to, `re`; whom it pings, `at`, `all`, `here`;
-which files it carries and where, `files`, `dir`; and, from a bot, a panel,
-`ui`: see [Panels](#panels)). It is then
+which files it carries and where, `files`, `dir`; from a bot, a panel,
+`ui`: see [Panels](#panels); and a command for a bot, `cmd`, which then
+stands alone: see [Commands](#commands)). It is then
 signed as `schatter-msg-v2\n{server_id}\n{channel_id}\n{msg_id}\n{ts}\n{meta}\n{content}`
 and stored and passed on byte for byte, so no rules for canonical JSON are
 needed.
@@ -435,7 +437,8 @@ binary refuses the database: version 16 marks that the role `regular` may be
 stored. Version 17 adds the mark of a bot (see [Roles](#roles)), version 18
 who stated it and when, and invites for bots, which an older binary would
 take for plain ones (see [Bots](#bots)); version 19 the panels kept at the
-top of a channel (see [Panels](#panels)).
+top of a channel (see [Panels](#panels)); version 20 the lists of commands
+bots declare (see [Commands](#commands)).
 A server lists its
 capabilities in `features` (in `/api/info` and the handshake) and a client
 offers only what is listed, because one client talks to servers of many
@@ -1109,6 +1112,13 @@ It holds the server to what the server holds clients to:
   the presser's signature over what they name, of now and once a session
   (`press::fresh`, `press::Seen`), and asked of what the bot knows
   (`State::press`, `press::target`); see [Presses](#presses).
+- **Commands.** A bot declares its list with `Handle::set_commands`
+  (signed, refused here if the server would refuse it) and types a run
+  with `command::Run::of`, against its own list; a client asks with
+  `Handle::bot_commands`, gets `Frame::BotCommands` with only the lists
+  each bot signed and that read as they must, each bot once and at most
+  64, runs one with `Handle::run`, and asks `State::command` which
+  messages to draw as one; see [Commands](#commands).
 
 - **Cards and cases.** Read, held to what they can be, and passed on;
   the requests and the two actions are there to be sent. A member's
@@ -1779,6 +1789,63 @@ editing as ever.
   in this browser); a bot's message with a panel offers "Keep at the top"
   or "Let go" in its toolbar to whoever may.
 
+#### Commands
+
+A bot may declare commands (feature `commands`), and a command is a
+message. The wire is fixed in
+[design/bots-proposal.md](design/bots-proposal.md) §15; the numbers and
+the rule for a name are in `proto::command`, which the server and the Rust
+core both take.
+
+```
+commands_set {ts, commands, sig}   ─▶   commands_ok {ts}
+  commands: {"v":1,"list":[{"name","desc","args"?:[{"name","kind","need"?,"options"?}]}]}
+  signed:   schatter-commands-v1\n{server_id}\n{ts}\n{commands}
+bot_commands {channel}             ─▶   bot_commands {channel, bots:[{bot,ts,commands,sig}], more}
+send, meta {"cmd": {"bot", "name", "args": {name: value}}}       nothing else in meta
+```
+
+- **Declaring.** Only a member marked a bot now, a list of at most 20
+  commands (names 1 to 24 of `a-z0-9`, different; a description of 1 to
+  100 characters by the rule of a panel's text; at most 4 arguments, of
+  `text`, `number`, `member`, `channel` or `choice` with 2 to 12 options),
+  16 kB at most, no key that is not written down, signed by the bot at a
+  `ts` later than the one stored. The bot's signature lets a client check
+  that the list is the bot's and not the server's alone. Stored one per
+  bot as signed (`bot_commands` table); the same bytes again are not
+  written again and go to nobody; an empty list takes the commands away.
+  What is well formed costs the budget `commands` (4, then one a minute).
+  The list goes when the mark goes, when the bot leaves or is removed.
+- **Asking.** For a channel or conversation the asker may see now (any
+  other is refused like one that is not there): the lists of the members
+  marked a bot now that may see it now, at most 16 by id, with `more`
+  past that, on the budget `reads`. Not in `ready`, and nothing is pushed
+  when a list changes: the client asks whenever the palette opens, and
+  once when it draws a command in a place whose lists it does not have.
+- **Running.** A message whose `meta` is `cmd` alone, signed like any
+  message; who may send may run. After the signature the server checks
+  from the database that the bot is a member marked a bot now who may see
+  the place and has a command of that name ("Command not found."), and
+  that the arguments fit the list stored now: declared, the needed ones
+  there, a text of 1 to 200 characters, a number within 2⁵³ − 1, a member
+  who is one, a channel the sender may see, an option there is ("Invalid
+  command."). A command cannot be edited, into or out of one. An
+  ephemeral message carries none. Holding `cmd` alone, it never carries a
+  panel, so it can be neither kept nor pressed, a bot's own included.
+- **The Rust core** passes on a list only when its bot signed it and it
+  reads as §15 has it; a bot types a run with `command::Run::of` against
+  its own list, only from a message whose signature held, never edited,
+  meant for it. `bots/example` declares `/deploy` and `/roll`.
+- **The web client** opens the palette when `/` starts an empty composer
+  and the server lists `commands`; it offers only lists their bot signed,
+  of a member marked a bot now. Chosen, a command's arguments are fields
+  in place of the line. In a channel a command message is one quiet line,
+  "*name* ran deploy staging", made from `cmd` as plain text, only from a
+  message whose signature held, never edited, by someone not blocked, for
+  a member marked a bot now, and fitting the bot's list where the client
+  knows it; otherwise the text alone. In a conversation it is one's own
+  message.
+
 #### The assistant
 
 `bots/assistant` is a bot on the core that answers when it is named in a
@@ -2002,7 +2069,8 @@ What the rules above amount to today:
   own buffers. Stricter budgets apply to what is stored or fans out to
   everyone: messages, reactions, renames, voice joins, muting, actions, new
   conversations, pokes (three, then one every twenty seconds), presses of a
-  bot's panel (ten, then one a second); and to what is large to put together: pages of history,
+  bot's panel (ten, then one a second), a bot's list of commands (four,
+  then one a minute); and to what is large to put together: pages of history,
   messages by id, lists, the audit log, the files of a channel, who
   reacted, who is who (`members_get`), presence, member details, access
   lists, read marks. The budgets are the member's (`budget.rs`): their
@@ -2694,6 +2762,17 @@ numbers:
     so a client that drew a kept panel and missed its cause shows it until
     it asks again (after a reconnect it does). The native client draws
     neither progress nor kept panels yet; the core gives it both.
+38. A command's text and its `cmd` are both the runner's word, and nothing
+    holds them to saying the same: a client without commands shows the
+    text, one with them draws the quiet line from `cmd`. Whether a run fits
+    is checked against the list stored when it is sent; a list changed
+    later can make old runs read as not fitting, and the web client then
+    draws them as their text. The client checks a run against a list only
+    for the place whose lists it last asked for.
+39. A server can withhold a bot's list, or hand out an older one it once
+    stored: the signature proves the bot declared it, not that it is the
+    newest. Nothing is told when a list changes, so a palette open across
+    the change shows the old one until it opens again.
 40. Someone who shares and listens loses their share's viewers about
     every hundred arrivals in their channel: their connection is started over
     (`renegotiate`, see [Voice](#voice)), the share ends with it, and "a

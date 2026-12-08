@@ -6,11 +6,13 @@ and the list of bots, in the server, the core and both clients; how it works now
 core, both clients and `bots/example`** (the wires of §12 and §13; `docs/ARCHITECTURE.md` →
 "Panels", "Presses"). **Step 4, the assistant, is built** (`bots/assistant`; `docs/ARCHITECTURE.md` → "The
 assistant"); the card has no note of whoever added it, so the bot states where its answers are
-made itself. **Step 6 is built in the server, the core and the web client** (progress and
-kept panels, the wire of §14); the native client draws neither yet. **Step 7 is built in its
+made itself. **Step 6 is built in the server, the core and both clients** (progress and
+kept panels, the wire of §14). **Step 7 is built in its
 first form** (`bots/music` on `bots/media`, with `send_screen_audio_at` in the core and
 deafened connections given no new voice lines in the server; `docs/ARCHITECTURE.md` → "In
-voice"). The rest is a proposal, with a mock of it on the specimen page
+voice"). **Step 5, commands, is built in the server, the core, `bots/example`
+and the web client** (the wire of §15; `docs/ARCHITECTURE.md` → "Commands"); the native client
+has no palette yet. The rest is a proposal, with a mock of it on the specimen page
 (`client/src/specimen/Bots.svelte`, made-up data, no protocol). Written 2026-12-07 against commit `53fb4a3`. Every frame,
 name and number below is a sketch to be argued with, not a description of the code. What exists
 today: `core/` is written so that a bot can stand on it (`docs/ARCHITECTURE.md` → "The Rust
@@ -204,7 +206,7 @@ it leaves open under Known gaps. Size is relative: S a few days of work, L sever
 | 2 | **Panels. Built, but for the native client.** There is: feature `panel`, `meta.ui` checked by the server as §12 has it, `core::panel::Panel` read only from a signed message of a member marked a bot now, sent and edited by `Handle::say_panel` and `Handle::edit_panel`, and `bots/example`, which answers when named with a panel and edits it once. The web client draws them (`Panel.svelte`). Not there yet: drawing in the native client. Buttons do nothing yet. | Bots that report: builds, rotas, anything stated in lines. | `meta.ui`, checked | M |
 | 3 | **Presses. Built in the server, the core, `bots/example` and the web client.** There is: feature `press` with the wire of §13, the signed string in `proto`, a budget of the member's, nothing kept; `Handle::press` and `State::press` in the core, which checks the presser's signature, the time and repeats before a bot is told; `bots/example`, whose buttons and choice edit its panel and name who pressed; pressing in the web client with its states (yours, waiting, "No answer from *name*.", "*name* is not connected."). Not there yet: pressing in the native client. What is left open is Known gap 35 in `docs/ARCHITECTURE.md`. | Bots one can answer with a button. | feature `press`, one signed string, a budget | M |
 | 4 | **The assistant. Built.** `bots/assistant` answers when named in a channel and in a conversation with it, by a model its operator points it at (an OpenAI-compatible endpoint, which local model servers speak, or the Anthropic Messages API, both streamed, no tools); the answer is one reply that arrives by few signed edits, "Stop" is a press only the asker's counts for, and each answer says what was read ("Read: 38 messages of #plans", "Since: Monday 14:02 UTC"). It reads only the place it was asked in, back to a bounded window (decision 8); one answer per place, a bounded queue, a budget per person per hour of its own; a long answer is cut and says so. No protocol was added: the edits fit the budgets that exist (`messages`, the daily text), and the operator's note, which has no place on the card yet, the bot says itself in its first message of a conversation and in `help`. Left open: Known gap 42 in `docs/ARCHITECTURE.md`. | The first bot most servers will want. Needs steps 1 to 3 and no commands. | none | M |
-| 5 | **Commands.** Declared by the bot, the palette, arguments as fields, the quiet line in the channel. | Orders without guessing at syntax. | declared commands, `meta.cmd` | L |
+| 5 | **Commands. Built in the server, the core, `bots/example` and the web client.** There is: feature `commands`, a list declared and signed by the bot and checked by the server as §15 has it, `bot_commands` asked for when the palette opens, a command as a message whose `cmd` the server checks against the list stored now, `core::command` (`Handle::set_commands`, `bot_commands`, `run`, `Run::of`, `State::command`), `bots/example` with `/deploy` and `/roll`, and in the web client the palette, the fields and the quiet line. Not there yet: the native client, and a bot's commands on its card (§3.2). What is left open is Known gaps 38 and 39 in `docs/ARCHITECTURE.md`. | Orders without guessing at syntax. | declared commands, `meta.cmd` | L |
 | 6 | **Progress, and a panel that stays. Built in the server, the core and the web client.** There is: feature `progress`, a block counted on by each client's clock (§14.1); feature `kept`, a bot's panel message kept at the top of a channel by a person who may manage messages there, by a signed and logged action, one per bot, three a channel (§14.2); in the core `Block::Progress`, `State::kept`, `Handle::ask_kept` and `Handle::keep`; in the web client the bar with one clock for the page, the kept panels above the messages, folding, and keep and let go in a message's toolbar. Not there yet: the native client. | What the two bots below stand on; useful alone for anything that runs for a while. | `progress` block, one kept panel per bot and channel | S |
 | 7 | **Music. Built, first form.** A bot that speaks in a voice channel: files of this server, decoded and sent as Opus; its queue in a panel it edits (`bots/music`, on `bots/media`). People attach a file where they name it or name a file of the channel; pause, play, skip, stop and queue are words after its name until presses and commands exist. Not there yet: buttons that work (step 3), progress and a kept panel (step 6), commands (step 5). | Music in a voice channel. | none for clients | L |
 | 8 | **Film.** A bot that shares a picture into a voice channel: a file of this server as H.264, with sound. | Watching together. | none for clients | L |
@@ -520,3 +522,121 @@ the web client: `data-testid` `kept` (per kept panel, with `data-id`, and the cl
 - The `kept` frame sent on a change is the same for everyone who may view the channel; it carries
   no reader's view (pings, one's own reactions). `kept_get` answers with it.
 - Folding is per channel, not per panel: the reader folds what is kept there, all of it.
+## 15. The wire of commands, as built (step 5)
+
+Fixed here so that server, core and both clients are built to the same thing. Where this and §6
+differ, this holds. The numbers and the rules for a name and a text are in `proto::command`,
+which the server and the Rust core both take; the web client has them in
+`client/src/lib/command.ts`.
+
+Feature `commands` in the server's list.
+
+### Declaring
+
+A member marked a bot now (from the database, at this request) sets its list, replacing the
+last one:
+
+```
+commands_set {ts, commands, sig}          ─▶  server
+                                          ◀─  commands_ok {ts}
+```
+
+`commands` is a compact JSON string, at most 16 384 bytes, on one line, stored and passed on byte
+for byte as signed. `sig` is the bot's signature over
+
+```
+schatter-commands-v1\n{server_id}\n{ts}\n{commands}
+```
+
+so a client can check that the list is the bot's and not the server's alone. The string is
+`proto::commands_payload`.
+
+```
+{"v": 1, "list": [command, …]}                              0 to 20 commands; v is the number 1
+command: {"name": name, "desc": text, "args"?: [arg, …]}     0 to 4 args; no args = none
+arg:     {"name": name, "kind": kind, "need"?: bool, "options"?: [{"id": id, "label": label}, …]}
+kind:    "text" | "number" | "member" | "channel" | "choice"
+```
+
+- `name` (of a command and of an argument): 1 to 24 of `a-z`, `0-9`. Every command of a list has a
+  name of its own; so has every argument of a command.
+- `desc`: 1 to 100 characters, by the rule of a panel's text (`proto::panel::valid_text`): no
+  control character, nothing that turns the line around or breaks it, not white space alone.
+- `options` is there exactly when `kind` is `choice`: 2 to 12, each with an `id` as a panel's id
+  (1 to 32 of `a-z0-9_-`) and a `label` as a panel's label (1 to 40 characters); ids differ.
+- `need` absent is `false`. A key that is not named above is refused, at any depth.
+- `ts` is a time as everywhere (`0` to `proto::MAX_TIME_MS`) and later than the `ts` of the list
+  stored now, so that an older list cannot be put back.
+- An empty `list` takes the bot's commands away.
+
+**The server** refuses as `bad_request`: "Only a bot declares commands.", "Invalid list of
+commands.", "A newer list of commands exists.", and a signature that does not hold as
+`bad_signature`. Each `commands_set` that is well formed costs the member's budget `commands` (4 at
+once, then one a minute), whatever becomes of it after that. A list that is byte for byte the one stored is not written again
+and goes to nobody; either way the sender is answered `commands_ok` with the `ts` it sent. The
+list is nobody's but the bot's to change, and goes when the mark goes, when the bot leaves or is
+removed. It is told to nobody when set: who wants it asks.
+
+### Asking
+
+```
+bot_commands {channel}                    ─▶  server
+                                          ◀─  bot_commands {channel, bots: [{bot, ts, commands, sig}, …], more}
+```
+
+- `channel` is a channel or a conversation the asker may see now; any other is refused like one
+  that is not there ("Channel not found."). The answer lists the members marked a bot now that
+  may see that place now (in a conversation: the other one of the two, if marked) and have a list
+  that is not empty, each as it signed it. At most 16 bots, by id; `more` says that there were
+  more. On the budget `reads`. Never part of `ready`.
+- Nothing is pushed when a list changes: a client asks again whenever the palette opens, and once
+  when it draws a quiet line in a place whose lists it does not have (to name options by label).
+
+### Running
+
+A command is a message (`send`), in a channel or a conversation, whose `meta` is
+`{"cmd": cmd}` and holds nothing else:
+
+```
+"cmd": {"bot": user_id, "name": name, "args": {name: value, …}}      args: 0 to 4 entries
+```
+
+signed by whoever runs it like every message (`msg2`), with `content` the readable line ("/deploy
+staging"), which is what older clients show. No new permission: who may send there may run.
+
+**The server** checks, at this request: the form (`bot` 64 lower-case hex, `name` a name, `args`
+an object of names); then, after the signature: `bot` is a member marked a bot now who may see
+this place now; its list stored now has a command of that name ("Command not found.",
+`not_found`, for all three); every argument is declared, every argument it `need`s is there, and
+each value fits its kind:
+
+| kind | value |
+|---|---|
+| `text` | a string by the rule of a panel's text, 1 to 200 characters |
+| `number` | a JSON number, at most 2⁵³ − 1 either side of zero |
+| `member` | the id of a member now |
+| `channel` | the id of a channel (not a conversation) the sender may see now |
+| `choice` | the `id` of one of the argument's options |
+
+else "Invalid command." (`bad_request`); a channel the sender may not see is refused like one
+that is not there. A command message cannot be edited ("A command cannot be edited."), neither
+into one nor out of one; it can be deleted. An ephemeral message carries no command.
+
+**The bot** receives the message as the message it is. The core gives it a typed view
+(`core::command::Run::of`): only of a message whose signature held, whose `meta` is `cmd` alone,
+meant for this bot, naming a command of the list the bot declared, with arguments that fit it.
+
+**A client** draws a command message as a command only when its signature held, its author is not
+blocked, `cmd.bot` is a member marked a bot now, and `cmd` holds to the form above; otherwise it is
+the text alone. In a channel it is one quiet line, "*name* ran deploy staging", made of the
+runner's name and the command's name and argument values as plain text, never markup; in a
+conversation with the bot it is one's own message, as any. A client checks a declaration's
+signature and form before it offers a command; one that does not hold is not offered.
+
+**Decided while building it** (where §6 and §10 point 2 left a question open):
+
+- The text and `cmd` are both the runner's word; nothing holds them to saying the same (as Known
+  gap 34 for panels). Clients draw the quiet line from `cmd`, not from the text.
+- A command pings nobody: `meta` holds `cmd` alone, no `at`, `re`, `files` or `ui`.
+- That a `member` or `channel` value exists is checked by the server when the command is sent;
+  the core checks only the form, and a bot that cares asks its `State`.

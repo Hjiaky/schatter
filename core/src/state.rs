@@ -282,6 +282,14 @@ impl State {
         crate::panel::of(m, self.is_bot(&m.author))
     }
 
+    /// The command a message runs, to be drawn as one quiet line: only
+    /// from a message whose signature held and that was never edited, of a
+    /// `cmd` in its form that names a member marked a bot now (see
+    /// [`crate::command`]). Otherwise the text stands alone.
+    pub fn command(&self, m: &Message) -> Option<crate::command::Run> {
+        crate::command::of(m, |bot| self.is_bot(bot))
+    }
+
     /// What a press of `button` of the message `msg` in `channel` pressed,
     /// if it is for this member: the message is in the log, it is this
     /// member's own, its signature held, this member is marked a bot now,

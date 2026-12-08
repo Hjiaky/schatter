@@ -640,6 +640,21 @@ export function readFrame(raw: unknown, info: ServerInfo | null = null): ServerM
     }
     case 'file_ticket':
       return need({ t: 'file_ticket' as const, id: line(f.id, 64)!, url: line(f.url, 4096)! });
+    case 'bot_commands': {
+      const channel = channelId(f.channel);
+      // A server lists sixteen bots; four times that is no answer to read.
+      if (!channel || !Array.isArray(f.bots) || f.bots.length > 64) return null;
+      const bots = [];
+      for (const b of f.bots) {
+        if (!isObj(b)) continue;
+        const entry = { bot: userId(b.bot), ts: time(b.ts), commands: line(b.commands, MAX_TEXT), sig: id(b.sig, SIG) };
+        if (entry.bot && entry.ts !== undefined && entry.commands !== undefined && entry.sig)
+          bots.push(entry as { bot: string; ts: number; commands: string; sig: string });
+      }
+      return { t: 'bot_commands', channel, bots, more: f.more === true };
+    }
+    case 'commands_ok':
+      return need({ t: 'commands_ok' as const, ts: time(f.ts)! });
     case 'poked':
       return need({ t: 'poked' as const, id: line(f.id, 64)! });
     case 'press_sent':

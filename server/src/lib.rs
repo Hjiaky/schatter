@@ -5,6 +5,7 @@ pub mod app;
 pub mod auth;
 pub mod budget;
 pub mod cases;
+pub mod command;
 pub mod config;
 pub mod db;
 pub mod desktop;
