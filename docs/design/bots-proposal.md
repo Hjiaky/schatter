@@ -4,7 +4,9 @@ Status: **step 1 of §9 is built** (the mark, who added a bot, what it reads, in
 and the list of bots, in the server, the core and both clients; how it works now is in
 `docs/ARCHITECTURE.md` → "Bots"). **Step 2 is built in the server, the core, the web client and
 `bots/example`** (the wire of §12; `docs/ARCHITECTURE.md` → "Panels"); the native client does
-not draw panels yet. The rest is a proposal, with a mock of it on the specimen page
+not draw panels yet. **Step 3, presses, is built in the server, the core, `bots/example` and the
+web client** (the wire of §13; `docs/ARCHITECTURE.md` → "Presses"); the native client does not
+press yet. The rest is a proposal, with a mock of it on the specimen page
 (`client/src/specimen/Bots.svelte`, made-up data, no protocol). Written 2026-12-07 against commit `53fb4a3`. Every frame,
 name and number below is a sketch to be argued with, not a description of the code. What exists
 today: `core/` is written so that a bot can stand on it (`docs/ARCHITECTURE.md` → "The Rust
@@ -196,7 +198,7 @@ it leaves open under Known gaps. Size is relative: S a few days of work, L sever
 | 0 | **The look.** Done: this proposal and the mock on the specimen page. Left: the decisions of §10 and §11. | Nothing yet | none | |
 | 1 | **A bot is a bot. Built.** The mark, the square everywhere a disc would be, the section in the member list, the card and menu without roles, marking from a person's menu, the line in the audit log; the list of bots (web), an invite that marks whoever joins by it, and on the card who added the bot and what it reads. | Bots that exist today as plain members can be told apart. | features `bot`, `bot_invite`; two actions, `bot_reads` | M |
 | 2 | **Panels. Built, but for the native client.** There is: feature `panel`, `meta.ui` checked by the server as §12 has it, `core::panel::Panel` read only from a signed message of a member marked a bot now, sent and edited by `Handle::say_panel` and `Handle::edit_panel`, and `bots/example`, which answers when named with a panel and edits it once. The web client draws them (`Panel.svelte`). Not there yet: drawing in the native client. Buttons do nothing yet. | Bots that report: builds, rotas, anything stated in lines. | `meta.ui`, checked | M |
-| 3 | **Presses.** | Bots one can answer with a button. | feature `press`, one signed string, a budget | M |
+| 3 | **Presses. Built in the server, the core, `bots/example` and the web client.** There is: feature `press` with the wire of §13, the signed string in `proto`, a budget of the member's, nothing kept; `Handle::press` and `State::press` in the core, which checks the presser's signature, the time and repeats before a bot is told; `bots/example`, whose buttons and choice edit its panel and name who pressed; pressing in the web client with its states (yours, waiting, "No answer from *name*.", "*name* is not connected."). Not there yet: pressing in the native client. What is left open is Known gap 35 in `docs/ARCHITECTURE.md`. | Bots one can answer with a button. | feature `press`, one signed string, a budget | M |
 | 4 | **The assistant.** A bot in this repository that answers when named in a channel and in a conversation with it, by a model its operator points it at; answers arrive by edits, "Stop" is a press, and each answer says what was read. | The first bot most servers will want. Needs steps 1 to 3 and no commands. | none; a budget for a bot's edits | M |
 | 5 | **Commands.** Declared by the bot, the palette, arguments as fields, the quiet line in the channel. | Orders without guessing at syntax. | declared commands, `meta.cmd` | L |
 | 6 | **Progress, and a panel that stays.** | What the two bots below stand on; useful alone for anything that runs for a while. | `progress` block, one kept panel per bot and channel | S |
@@ -319,3 +321,78 @@ cannot be pressed. In the web client: `data-testid` `panel`, `panel-fields`, `pa
   it does not, and with `ui` it is refused. Without, it is taken and the panel is gone.
 - A key twice in `meta` is not refused (every reader here keeps the last); this is Known gap 33
   in `docs/ARCHITECTURE.md`.
+
+## 13. The wire of a press, as built (step 3)
+
+Fixed here so that server, core and both clients are built to the same thing. Where this and §5
+differ, this holds.
+
+Feature `press` in the server's list. The signed string, in `proto` (`press_payload`):
+
+```
+schatter-press-v1\n{server_id}\n{channel_id}\n{msg_id}\n{button_id}\n{press_id}\n{ts}
+```
+
+A button is pressed by its id; a choice by the id of the option chosen (a choice's own id names
+nothing that can be pressed). Every field is on one line by its form, so no field can take another's
+place.
+
+```
+presser                                         server                           bot
+  {"t":"press","channel","msg","button",   ─▶   checks (below)            ─▶   {"t":"press","channel","msg",
+   "id","ts","sig"}                                                             "button","id","ts","from","sig"}
+                                           ◀─   {"t":"press_sent","id","to"}
+                                           ◀─   or {"t":"error","code","message","ref": id}
+                                                                          ◀─   edit / send (signed, as ever)
+```
+
+- `channel`: 1 to 64 of `0-9a-f`. `msg` and `id`: as every message id (`proto::valid_id`, 16 to
+  40 letters and digits); `id` is the presser's, new for each press. `button`: a panel id
+  (`proto::panel::valid_id`). `ts`: the presser's clock, unix ms, within
+  `proto::PRESS_SLACK_MS` (ten minutes) of the server's either way. `sig`: by the presser.
+- **The server checks, in this order:** the id's form (else `bad_request` "Invalid press id."); the
+  form of channel, message and button (else as not found); the time (`bad_request`); that the
+  presser is not timed out; the budget (`presses`: 10 at once, then one a second, the member's,
+  shared by their connections and kept across reconnects; `rate_limited`); the signature
+  (`bad_signature`); then, from the database at this request, that the presser may view the
+  channel or is one of the two of the conversation, the message is there (not deleted) in that
+  channel, its author is not the presser and is marked a bot now, and the panel in its stored
+  `meta` is sound (§12) and holds `button` as a button or an option. Anything of that is refused
+  in one way: `not_found` "Message not found.", so a press learns nothing about what the presser
+  may not see. A bot that blocked the presser is not reached (`blocked` "This press cannot be
+  delivered.", as for a message). Every attempt that reaches the budget costs a press, found or
+  not.
+- **Nothing is kept or logged.** The press goes to the connections of the message's author and to
+  nobody else (not the presser's other connections, not the channel). `press_sent.to` is how many
+  connections took it; 0 means the bot is not connected, and nothing is queued for later.
+- **Replays are not refused by the server.** It keeps nothing to know them by, and needs nothing:
+  a press the presser sends twice costs their budget twice and reaches the bot twice, and a server
+  that hands one in again is something the bot has to cope with anyway. The time bounds a replay
+  to ten minutes. **The bot copes:** the Rust core passes on a press once a session, by presser
+  and id (`core::press::Seen`, at most 4096, each forgotten once it could no longer be fresh).
+- **The core** (`core::press`) passes a `press` on only when the presser's signature holds over
+  exactly the fields named, each in the form above (else `Event::Forged`), when it is of now (else
+  unreadable), and the first time (else unreadable). Whether the message is the bot's own, in
+  that channel, signed, by a member marked a bot now, and its panel holds the button, is
+  `State::press`, which says what was pressed (`press::Pressed`: a button, or a choice and its
+  option). `Handle::press(channel, msg, button)` signs and sends one, refusing what the server
+  would refuse for its form. `press_sent` is passed on as it is; a `to` that is no whole number
+  of zero or more leaves the frame unreadable.
+- **The clients** offer pressing only where the server lists `press`; without it buttons and
+  choices are drawn and cannot be pressed, as in step 2. In the web client: pressing a button,
+  or choosing an option (a choice presses on choosing), sends a press; the pressed button (or the
+  choice) takes the accent, since it is the person's own, and the one waiting indicator runs on
+  it. It ends when the bot's edit of that message, or a new message of the bot in that channel,
+  arrives; `to` of 0 ends it at once in "*name* is not connected."; after 15 seconds without an
+  answer, and on a refusal, in "No answer from *name*.". One press at a time per panel; the
+  others wait. Others see nothing until the bot says something (§10, point 1).
+
+**Decided while building it** (where §5 left a question open):
+
+- The time is held as for an ephemeral message (ten minutes either way), not as for a signed
+  action: an action is kept and refused when said twice by its id, a press is kept by nobody.
+- A press of one's own message is refused (not found): a bot does not press its own panel.
+- A press of a message whose mark was taken away is refused, though the panel is still stored:
+  the database decides at the request, as for sending a panel.
+- What the server tells the presser is how many connections took the press, not that the bot
+  acted on it: only the bot's edit or reply says that.

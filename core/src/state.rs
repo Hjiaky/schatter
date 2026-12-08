@@ -257,6 +257,27 @@ impl State {
         crate::panel::of(m, self.is_bot(&m.author))
     }
 
+    /// What a press of `button` of the message `msg` in `channel` pressed,
+    /// if it is for this member: the message is in the log, it is this
+    /// member's own, its signature held, this member is marked a bot now,
+    /// and its panel holds `button` as a button or an option. `None`
+    /// otherwise: a press for another bot's message, or for one that is not
+    /// here (a bot that came back may fetch an older message with
+    /// `messages_get`, or use [`crate::press::target`] on what it keeps).
+    /// The session has checked the presser's signature before.
+    pub fn press(&self, channel: &str, msg: &str, button: &str) -> Option<crate::press::Pressed> {
+        let m = self
+            .log(channel)?
+            .messages
+            .iter()
+            .rev()
+            .find(|m| m.id == msg)?;
+        if m.author != self.me.id || m.channel != channel {
+            return None;
+        }
+        crate::press::target(&self.panel(m)?, button)
+    }
+
     /// What to call someone: their name, their former name, or the start
     /// of their key.
     pub fn name_of(&self, user: &str) -> String {

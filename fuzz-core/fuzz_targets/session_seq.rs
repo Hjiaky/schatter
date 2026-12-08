@@ -79,6 +79,13 @@ enum Spec {
         text: String,
         forged: bool,
     },
+    Press {
+        from: u8,
+        button: String,
+        id: u8,
+        age_s: i32,
+        forged: bool,
+    },
     Eph {
         author: u8,
         ttl: u32,
@@ -206,6 +213,15 @@ fn frame(spec: &Spec, me: &str, server: &str) -> Vec<String> {
             let ts = now_ms();
             let sig = sign(who, &proto::poke_payload(server, to, id, ts, text), *forged);
             one(json!({"t": "poke", "from": who.id(), "id": id, "ts": ts, "text": text, "sig": sig}))
+        }
+        Spec::Press { from, button, id, age_s, forged } => {
+            let who = person(*from);
+            let id = format!("prs{id:016}");
+            let ts = now_ms() - i64::from(*age_s) * 1000;
+            let msg = "msg0000000000000001";
+            let sig = sign(who, &proto::press_payload(server, "c1", msg, button, &id, ts), *forged);
+            one(json!({"t": "press", "channel": "c1", "msg": msg, "button": button, "id": id,
+                       "ts": ts, "from": who.id(), "sig": sig}))
         }
         Spec::Eph { author, ttl, age_s, meta, forged } => {
             let who = person(*author);
@@ -343,6 +359,7 @@ async fn run(input: Input) {
         violated("ready_cases_mended", || "unsound cases passed on in the first ready".into());
     }
     // The shelf as what is passed on says it is.
+    let mut presses_seen: HashSet<(String, String)> = HashSet::new();
     let mut shelf: HashSet<String> = ready
         .cases
         .as_ref()
@@ -452,6 +469,18 @@ async fn run(input: Input) {
                             || text.chars().any(char::is_control)
                         {
                             violated("poke_text", || format!("poke text {text:?}"));
+                        }
+                    }
+                    Frame::Press { channel, msg, button, id, ts, from, sig } => {
+                        if !verify::press(&server_id, channel, msg, button, id, *ts, from, sig) {
+                            violated("press_forged", || "a forged press passed on".into());
+                        }
+                        // The session checked it a moment ago; a few seconds of slack.
+                        if ts.abs_diff(now_ms()) > (schatter_proto::PRESS_SLACK_MS + 5_000).unsigned_abs() {
+                            violated("press_stale", || format!("a press of {ts} passed on"));
+                        }
+                        if !presses_seen.insert((from.clone(), id.clone())) {
+                            violated("press_twice", || format!("the press {id} passed on twice"));
                         }
                     }
                     Frame::Eph { e } => {

@@ -5,8 +5,9 @@
 //! ([`Block::Fields`]), one line of how something stands
 //! ([`Block::Status`]), buttons ([`Block::Buttons`]) and a choice of one
 //! among options ([`Block::Choice`]). Every text in it is plain text: it is
-//! never to be read as markup or as a link. Until presses exist (feature
-//! `press`) buttons and choices are drawn and cannot be pressed.
+//! never to be read as markup or as a link. Buttons and options are
+//! pressed by a client with [`crate::Handle::press`] where the server lists
+//! `press`, and a bot is told of it: see [`crate::press`].
 //!
 //! Reading: [`crate::State::panel`] gives the panel of a message only when
 //! the message's signature held and its author is marked a bot now; the

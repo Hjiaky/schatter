@@ -189,6 +189,16 @@ pub enum Request {
         text: String,
         sig: String,
     },
+    /// Presses a button (or an option of a choice) of a bot's panel; made
+    /// with [`crate::Handle::press`].
+    Press {
+        channel: String,
+        msg: String,
+        button: String,
+        id: String,
+        ts: i64,
+        sig: String,
+    },
     SetName {
         name: String,
     },
@@ -1426,6 +1436,27 @@ pub enum Frame {
     /// The poke with this id reached its receiver's devices.
     Poked {
         id: String,
+    },
+    /// Someone pressed `button` of the panel of this bot's message `msg`.
+    /// Only ever passed on with a signature by `from` over exactly these
+    /// fields, of now (within [`schatter_proto::PRESS_SLACK_MS`]), every
+    /// field in the form a server holds a presser to, and once a session
+    /// (by `from` and `id`). Whether `msg` is this bot's own and holds
+    /// `button` is the program's to ask: [`crate::State::press`].
+    Press {
+        channel: String,
+        msg: String,
+        button: String,
+        id: String,
+        ts: i64,
+        from: String,
+        sig: String,
+    },
+    /// The press `id` was handed to `to` connections of the bot; 0: the
+    /// bot is not connected and the press went nowhere.
+    PressSent {
+        id: String,
+        to: u64,
     },
     Acl {
         channel: String,

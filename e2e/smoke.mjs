@@ -17,7 +17,7 @@ import { randomBytes } from 'node:crypto';
 import { mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fan, mix, sentence, typing } from '../client/scripts/sounds.mjs';
-import { askForHandle, chromium, connected, enter, hears, loudness, messageRow, microphone, say, soundDir, startServer, step, steps, waitFor } from './common.mjs';
+import { askForHandle, chromium, connected, enter, hears, loudness, messageRow, microphone, say, soundDir, startBot, startServer, step, steps, waitFor } from './common.mjs';
 
 const shotsAt = process.argv.indexOf('--shots');
 const shots = shotsAt > 0 ? resolve(process.argv[shotsAt + 1]) : null;
@@ -2859,6 +2859,92 @@ try {
     await nell.getByText('Voice ended: Still Water is no longer connected.').waitFor();
     step('voice stops waiting for a server connection that has given up');
     await context.close();
+  }
+
+  // --- the example bot, pressed --------------------------------------------
+  // `bots/example` against this server: it joins by an invite, is refused its panel until an
+  // admin marks it, then answers when named with a panel that is drawn and can be pressed.
+  {
+    await olivia.getByTestId('channel-general').click();
+    await olivia.getByTestId('server-menu').click();
+    await olivia.getByTestId('menu-invite').click();
+    await olivia.getByTestId('invite-uses').selectOption('1');
+    await olivia.getByTestId('invite-create').click();
+    const link = await waitFor('an invite for the bot', async () => {
+      const value = await olivia.getByTestId('invite-link').inputValue();
+      return /#invite=/.test(value) && value !== inviteLink ? value : null;
+    });
+    await olivia.keyboard.press('Escape');
+    const code = decodeURIComponent(link.split('#invite=')[1].split('&')[0]);
+    const harbour = startBot(port, code);
+    try {
+      const harbourId = await waitFor('the bot to join', () =>
+        olivia.evaluate(() => Object.values(window.__schatter.active.members).find((m) => m.name === 'Harbour' && m.online)?.id ?? null),
+      );
+      const fromHarbour = `[data-testid="message"][data-author="${harbourId}"]`;
+      const name = async (text) => {
+        await olivia.getByTestId('composer').pressSequentially(`${text} @Harb`);
+        await olivia.getByTestId('mention-list').getByText('@Harbour').waitFor();
+        await olivia.getByTestId('composer').press('Enter');
+        await olivia.getByTestId('composer').press('Enter');
+      };
+      // Not marked: the server refuses its panel, and nothing is drawn.
+      await name('Build, please');
+      await waitFor('the bot to be refused its panel', () => harbour.log.includes('Only a bot sends a panel.'));
+      if (await olivia.locator(fromHarbour).count()) throw new Error('a member who is no bot was let through with a panel');
+      step('a member who is no bot is refused a panel by the server');
+
+      await olivia.getByTestId(`member-${harbourId}`).click({ button: 'right' });
+      await olivia.locator(`[data-testid="person-menu"][data-user="${harbourId}"]`).getByTestId('make-bot').click();
+      await olivia.locator(`[data-testid="member-${harbourId}"] .avatar.bot`).waitFor();
+      await name('Build, please');
+      const row = olivia.locator(fromHarbour).last();
+      await row.getByTestId('author-bot').waitFor();
+      const panel = row.getByTestId('panel');
+      for (const part of ['panel-fields', 'panel-status', 'panel-buttons', 'panel-choice']) await panel.getByTestId(part).first().waitFor();
+      await panel.locator('[data-testid="panel-status"][data-state="done"]').waitFor();
+      const fields = () => panel.getByTestId('panel-fields').innerText();
+      if (!(await fields()).includes('Olivia')) throw new Error(`the panel does not name who asked: ${await fields()}`);
+      step('the example bot is marked, answers when named, and its panel is drawn');
+
+      // A press: the button is hers at once (the accent), and the bot's edit ends the wait and
+      // says who pressed.
+      const stop = panel.locator('[data-testid="panel-button"][data-id="stop"]');
+      if (await stop.getAttribute('aria-disabled')) throw new Error('a server with presses still draws the buttons as not pressable');
+      const sentBefore = olivia.sent.filter((f) => f.includes('"t":"press"')).length;
+      await stop.click();
+      await waitFor('the press to be sent', () => olivia.sent.filter((f) => f.includes('"t":"press"')).length === sentBefore + 1);
+      await panel.locator('[data-testid="panel-status"][data-state="failed"]').waitFor();
+      await waitFor('the panel to name who pressed', async () => (await fields()).includes('Olivia pressed Stop'));
+      await panel.locator('[data-testid="panel-button"][aria-busy="true"]').waitFor({ state: 'detached' });
+      // The keyboard presses as the pointer does.
+      const undo = panel.locator('[data-testid="panel-button"][data-id="undo"]');
+      await undo.focus();
+      await olivia.keyboard.press('Enter');
+      await panel.locator('[data-testid="panel-status"][data-state="done"]').waitFor();
+      await waitFor('the undo to be named', async () => (await fields()).includes('Olivia pressed Undo'));
+      // A choice presses on choosing.
+      await panel.getByTestId('panel-choice').locator('select').selectOption('large');
+      await waitFor('the choice to be named', async () => (await fields()).includes('Large, chosen by Olivia'));
+      await shot(olivia, 'bot-pressed');
+      step('a press of a button, by pointer and by keyboard, and a choice: the bot edits its panel and names who pressed');
+
+      // The bot gone: said at once, not after a wait.
+      harbour.stop();
+      await olivia.locator(`[data-testid="member-${harbourId}"]`).first().waitFor();
+      await waitFor('the bot to be gone', () =>
+        olivia.evaluate((id) => !window.__schatter.active.members[id]?.online, harbourId),
+      );
+      const asked = Date.now();
+      await panel.locator('[data-testid="panel-button"][data-id="again"]').click();
+      await panel.getByTestId('panel-said').filter({ hasText: 'Harbour is not connected.' }).waitFor({ timeout: 5000 });
+      if (Date.now() - asked > 5000) throw new Error('"not connected" took as long as a wait for an answer');
+      if (await panel.locator('[aria-busy="true"]').count()) throw new Error('a press nobody took still waits');
+      await shot(olivia, 'bot-not-connected');
+      step('a press of a bot that is not connected says so at once');
+    } finally {
+      harbour.stop();
+    }
   }
 
   console.log(`\nAll ${steps.length} steps passed.`);
