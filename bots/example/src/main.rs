@@ -2,11 +2,14 @@
 //! its own, joins by an invite the first time, and answers whoever names
 //! it in a channel with a message that carries a panel (fields, a status,
 //! two buttons and a choice), which it then changes once by an edit, from
-//! busy to done. See `README.md` for how to run it.
+//! busy to done. Once marked, it declares two commands and answers each
+//! run with a panel (`commands.rs`). See `README.md` for how to run it.
 //!
 //! It shows how a bot stands on the core and nothing more: the buttons and
 //! the choice cannot be pressed yet (that is step 3 of the roadmap in
 //! `docs/design/bots-proposal.md`).
+
+mod commands;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -152,6 +155,10 @@ async fn serve(mut session: Session, mut state: State) {
     let handle = session.handle();
     let me = session.user_id().to_owned();
     let mut pending: HashMap<String, Pending> = HashMap::new();
+    let mut marked = state.is_bot(&me);
+    if marked {
+        commands::declare(&handle).await;
+    }
     while let Some(event) = session.next().await {
         let frame = match event {
             Event::Frame(frame) => frame,
@@ -166,7 +173,19 @@ async fn serve(mut session: Session, mut state: State) {
             }
         };
         state.apply(&frame);
+        // Marked just now: now it may declare its commands.
+        if !marked && state.is_bot(&me) {
+            commands::declare(&handle).await;
+        }
+        marked = state.is_bot(&me);
         match &frame {
+            // A command: its own, typed and fitting what was declared.
+            Frame::Message { m } if commands::run_of(m, &me).is_some() => {
+                if let Some(run) = commands::run_of(m, &me) {
+                    commands::answer(&handle, &state, m, &run).await;
+                }
+            }
+            Frame::CommandsOk { .. } => eprintln!("the commands are declared"),
             Frame::Message { m } if m.author == me => {
                 // Ours, as the server keeps it: now it can be changed.
                 if let Some(answer) = pending.remove(&m.id) {

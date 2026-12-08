@@ -11,6 +11,22 @@ The buttons and the choice cannot be pressed yet: presses are step 3 of
 the roadmap in `docs/design/bots-proposal.md`. What a panel may hold is
 §12 there.
 
+## Commands
+
+Once an admin has marked it a bot, it declares two commands (feature
+`commands`, §15 of the proposal), and answers each run with a panel:
+
+| Command | Arguments | Answer |
+|---|---|---|
+| `/deploy` | `target`: Staging or Live, needed; `who`: a member | "Deployed to Live for *who* (not really).", with both as fields |
+| `/roll` | `sides`: a number, 6 unless given | "*name* rolled 4 of 6.", with both as fields |
+
+In the web client, `/` at the start of an empty composer opens the
+palette with them. A run the server finds does not fit (an option that
+is none, a member who is none) is refused there and never reaches the
+bot; the core gives the bot only runs that fit what it declared
+(`Run::of`).
+
 ## Running it
 
 ```bash
@@ -46,4 +62,6 @@ mark, as with a role.
 `cargo test -p schatter-example-bot` runs the binary against a real
 server (`tests/e2e.rs`): it joins by an invite, is marked, answers when
 named, changes its answer once, and comes back with its key without an
-invite.
+invite; and, marked, it declares its two commands and answers a run of
+each with a panel, while a run that does not fit is refused by the
+server.

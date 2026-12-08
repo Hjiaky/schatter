@@ -230,3 +230,134 @@ async fn the_example_bot_answers_with_a_panel_and_changes_it_once() {
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
+
+/// Commands: once marked, the bot declares two; asked for, they are there
+/// as it signed them; run, each is answered with a panel; one that does
+/// not fit is refused by the server and never reaches it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_example_bot_declares_two_commands_and_answers_a_run_with_a_panel() {
+    use schatter_core::command::{Kind, Run, Value};
+
+    let dir = Dir(std::env::temp_dir().join(format!(
+        "schatter-bot-{}",
+        hex(&schatter_server::auth::random_bytes::<8>())
+    )));
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let server = Server::bind(Config::parse_from([
+        "schatter".to_owned(),
+        "--listen=127.0.0.1:0".to_owned(),
+        "--voice-port=0".to_owned(),
+        "--voice-ip=127.0.0.1".to_owned(),
+        format!("--data-dir={}", dir.0.join("data").display()),
+    ]))
+    .await
+    .unwrap();
+    let addr = server.addr;
+    let claim = server.claim_token.clone().unwrap();
+    tokio::spawn(server.serve(std::future::pending()));
+
+    let olivia = Identity::generate("Olivia").unwrap();
+    let mut options = Options::new(&format!("http://{addr}"));
+    options.claim = Some(claim);
+    let (mut owner, ready) = Session::connect(&olivia, &options).await.unwrap();
+    assert!(ready.server.has("commands"));
+    let general = ready
+        .channels
+        .iter()
+        .find(|c| c.kind == ChannelKind::Text)
+        .unwrap()
+        .id
+        .clone();
+    let mut state = State::new(ready);
+    owner
+        .act(&Action::InviteCreate {
+            max_uses: Some(1),
+            expires_in: None,
+        })
+        .await
+        .unwrap();
+    let code = until(&mut owner, &mut state, |f, _| match f {
+        Frame::Invite { code } => Some(code.clone()),
+        _ => None,
+    })
+    .await;
+    let _running = bot(addr, &dir.0.join("harbour.key"), Some(&code));
+    let harbour = until(&mut owner, &mut state, |f, _| match f {
+        Frame::Member { member } if member.name == "Harbour" && member.online => {
+            Some(member.id.clone())
+        }
+        _ => None,
+    })
+    .await;
+
+    // Not marked, it declares nothing; marked, it does at once.
+    owner
+        .act(&Action::Bot {
+            user: harbour.clone(),
+            on: true,
+        })
+        .await
+        .unwrap();
+    let list = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            owner.bot_commands(&general).await.unwrap();
+            let bots = until(&mut owner, &mut state, |f, _| match f {
+                Frame::BotCommands { bots, .. } => Some(bots.clone()),
+                _ => None,
+            })
+            .await;
+            if let Some(found) = bots.into_iter().find(|d| d.bot == harbour) {
+                return found.list;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    })
+    .await
+    .expect("the bot's commands");
+    let names: Vec<&str> = list.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["deploy", "roll"]);
+    assert!(matches!(&list[0].args[0].kind, Kind::Choice(o) if o.len() == 2));
+    assert!(list[0].args[0].need);
+    assert_eq!(list[0].args[1].kind, Kind::Member);
+
+    // Run: answered with a panel that says what was asked.
+    let run = Run::new(&harbour, "deploy")
+        .with("target", Value::Str("live".into()))
+        .with("who", Value::Str(olivia.id().to_owned()));
+    owner.run(&general, &run, "/deploy live").await.unwrap();
+    let answer = until(&mut owner, &mut state, |f, _| match f {
+        Frame::Message { m } if m.author == harbour => Some(m.id.clone()),
+        _ => None,
+    })
+    .await;
+    let m = kept(&state, &general, &answer);
+    let panel = state.panel(&m).expect("a panel");
+    assert_eq!(status(&panel), Some(Status::Done));
+    let Block::Fields(rows) = &panel.blocks[0] else {
+        panic!("{panel:?}")
+    };
+    assert_eq!(rows[0].value, "Live");
+    assert_eq!(rows[1].value, "Olivia");
+
+    // What does not fit is refused, and the bot says nothing to it.
+    let wrong = Run::new(&harbour, "deploy").with("target", Value::Str("moon".into()));
+    let id = owner.run(&general, &wrong, "/deploy moon").await.unwrap();
+    let why = until(&mut owner, &mut state, |f, _| match f {
+        Frame::Error {
+            message, reference, ..
+        } if reference.as_deref() == Some(id.as_str()) => Some(message.clone()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(why, "Invalid command.");
+    owner
+        .run(&general, &Run::new(&harbour, "roll"), "/roll")
+        .await
+        .unwrap();
+    let rolled = until(&mut owner, &mut state, |f, _| match f {
+        Frame::Message { m } if m.author == harbour => Some(m.content.clone()),
+        _ => None,
+    })
+    .await;
+    assert!(rolled.starts_with("Olivia rolled "), "{rolled}");
+}
