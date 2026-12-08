@@ -2,6 +2,7 @@
   // A command someone ran in a channel, drawn as one quiet line: "Mia ran deploy Staging", so that
   // nothing a bot does in a shared room was caused out of sight (feature `commands`). Made from
   // the signed `cmd`, never from the text beside it; every word is drawn as text, never markup.
+  import { untrack } from 'svelte';
   import type { ServerConn, UiMessage } from '../lib/server.svelte';
   import { runWords, type Run } from '../lib/command';
   import { t } from '../lib/i18n.svelte';
@@ -12,6 +13,11 @@
   import T from './T.svelte';
 
   let { conn, m, run, ondelete }: { conn: ServerConn; m: UiMessage; run: Run; ondelete: (m: UiMessage) => void } = $props();
+
+  // Labels and names come from the bot's list: asked for once where none is known for this place.
+  $effect(() => {
+    if (conn.commands?.channel !== m.channel) untrack(() => conn.askCommands(m.channel));
+  });
 
   const words = $derived(
     runWords(run, {

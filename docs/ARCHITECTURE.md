@@ -1617,7 +1617,8 @@ send, meta {"cmd": {"bot", "name", "args": {name: value}}}       nothing else in
   other is refused like one that is not there): the lists of the members
   marked a bot now that may see it now, at most 16 by id, with `more`
   past that, on the budget `reads`. Not in `ready`, and nothing is pushed
-  when a list changes: the client asks whenever the palette opens.
+  when a list changes: the client asks whenever the palette opens, and
+  once when it draws a command in a place whose lists it does not have.
 - **Running.** A message whose `meta` is `cmd` alone, signed like any
   message; who may send may run. After the signature the server checks
   from the database that the bot is a member marked a bot now who may see

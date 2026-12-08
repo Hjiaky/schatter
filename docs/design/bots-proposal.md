@@ -384,7 +384,8 @@ bot_commands {channel}                    ─▶  server
   may see that place now (in a conversation: the other one of the two, if marked) and have a list
   that is not empty, each as it signed it. At most 16 bots, by id; `more` says that there were
   more. On the budget `reads`. Never part of `ready`.
-- Nothing is pushed when a list changes: a client asks again whenever the palette opens.
+- Nothing is pushed when a list changes: a client asks again whenever the palette opens, and once
+  when it draws a quiet line in a place whose lists it does not have (to name options by label).
 
 ### Running
 

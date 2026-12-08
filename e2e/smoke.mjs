@@ -2813,7 +2813,7 @@ try {
     try {
       await connected(olivia).catch(() => {});
       await olivia.getByTestId('channel-general').click();
-      await gus.getByTestId('channel-general').click();
+      await kit.getByTestId('channel-general').click();
       const harbourId = await waitFor('the bot to join', () =>
         olivia.evaluate(() => {
           const conn = window.__schatter.active;
@@ -2864,22 +2864,31 @@ try {
       await form.locator('[data-testid="command-field"][data-name="target"] select').selectOption('live');
       const who = form.locator('[data-testid="command-field"][data-name="who"] input');
       await who.click();
-      await who.pressSequentially('Gu');
-      await olivia.getByTestId('command-choices').getByText('Gus').waitFor();
+      await who.pressSequentially('Ki');
+      await olivia.getByTestId('command-choices').getByText('Kit', { exact: true }).waitFor({ timeout: 8000 }).catch(async (e) => {
+        const state = await olivia.evaluate(() => ({
+          active: document.activeElement?.outerHTML.slice(0, 160),
+          choices: document.querySelector('[data-testid="command-choices"]')?.textContent ?? null,
+          members: Object.values(window.__schatter.active.members).map((m) => m.name),
+        }));
+        throw new Error(`no Kit to choose: ${JSON.stringify(state)} (${e.message.split('\n')[0]})`);
+      });
       await shot(olivia, 'command-fields');
       await who.press('Enter');
-      if ((await who.inputValue()) !== 'Gus') throw new Error('the member field did not take Gus');
+      if ((await who.inputValue()) !== 'Kit') throw new Error('the member field did not take Kit');
       await who.press('Enter');
       await form.waitFor({ state: 'detached' });
-      for (const page of [olivia, gus]) {
+      for (const page of [olivia, kit]) {
         const line = page.locator(`[data-testid="command-line"][data-bot="${harbourId}"]`).last();
         await line.waitFor();
-        const text = (await line.locator('.body').innerText()).replace(/\s+/g, ' ');
-        if (!text.startsWith('Olivia ran deploy Live Gus')) throw new Error(`the quiet line says "${text}"`);
+        // Kit never opened the palette: the line asks for the bot's list, and names the option by its label too.
+        await waitFor(`the quiet line to name the option by its label (${await page.title()})`, async () =>
+          (await line.locator('.body').innerText()).replace(/\s+/g, ' ').startsWith('Olivia ran deploy Live Kit'),
+        );
       }
       // The bot answers with a panel.
       await olivia.locator(`[data-testid="message"][data-author="${harbourId}"] [data-testid="panel"]`).last().waitFor();
-      await olivia.locator(`[data-testid="message"][data-author="${harbourId}"]`).last().getByText('Deployed to Live for Gus').waitFor();
+      await olivia.locator(`[data-testid="message"][data-author="${harbourId}"]`).last().getByText('Deployed to Live for Kit').waitFor();
       await shot(olivia, 'command-line');
       step('a bot\'s commands: the palette, the fields, one quiet line, and an answer with a panel');
     } finally {
