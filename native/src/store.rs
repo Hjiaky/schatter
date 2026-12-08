@@ -382,6 +382,27 @@ impl Store {
         &self.dir
     }
 
+    /// The apps folder (`docs/design/apps-proposal.md` §5): `apps/` in
+    /// the directory, made if it is missing, private to its owner as the
+    /// directory is. Something else of that name, a link among them, is
+    /// not made private nor taken: what is behind a link is not ours.
+    // Until the window lists the apps.
+    #[allow(dead_code)]
+    pub fn apps_dir(&self) -> Result<PathBuf, String> {
+        let dir = self.dir.join("apps");
+        let fail = |e: std::io::Error| format!("{}: {e}", dir.display());
+        if let Err(e) = std::fs::create_dir(&dir)
+            && e.kind() != std::io::ErrorKind::AlreadyExists
+        {
+            return Err(fail(e));
+        }
+        if !std::fs::symlink_metadata(&dir).map_err(fail)?.is_dir() {
+            return Err(format!("{}: not a folder", dir.display()));
+        }
+        private(&dir, 0o700);
+        Ok(dir)
+    }
+
     /// The identity kept here, or a new one, which is then kept. A file
     /// that is there and cannot be read is an error, not a reason to make
     /// a new key over it.
@@ -920,6 +941,42 @@ mod tests {
             std::fs::read_to_string(dir.join("identity.json")).unwrap(),
             "not an identity"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_apps_folder_is_made_private_and_a_link_is_not_taken() {
+        let dir = scratch("apps-dir");
+        let store = Store::at(&dir).unwrap();
+        let apps = store.apps_dir().unwrap();
+        assert_eq!(apps, dir.join("apps"));
+        assert!(std::fs::symlink_metadata(&apps).unwrap().is_dir());
+        // Asked again, it is the same folder.
+        assert_eq!(store.apps_dir().unwrap(), apps);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&apps, std::fs::Permissions::from_mode(0o755)).unwrap();
+            store.apps_dir().unwrap();
+            let mode = std::fs::metadata(&apps).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o700);
+            // A link in its place is refused, and what it points at is
+            // left as it was.
+            let elsewhere = scratch("apps-dir-elsewhere");
+            std::fs::create_dir_all(&elsewhere).unwrap();
+            std::fs::set_permissions(&elsewhere, std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::fs::remove_dir(&apps).unwrap();
+            std::os::unix::fs::symlink(&elsewhere, &apps).unwrap();
+            assert!(store.apps_dir().is_err());
+            let mode = std::fs::metadata(&elsewhere).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o755);
+            let _ = std::fs::remove_dir_all(&elsewhere);
+        }
+        // So is a file.
+        let _ = std::fs::remove_file(&apps);
+        let _ = std::fs::remove_dir(&apps);
+        std::fs::write(&apps, b"x").unwrap();
+        assert!(store.apps_dir().is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
