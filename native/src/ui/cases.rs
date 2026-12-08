@@ -33,7 +33,7 @@ use schatter_core::wire::{Action, AuditEntry, CaseState, Frame, Request, Role};
 
 use super::i18n::{self, t, tn, tp};
 use super::icons::icon;
-use super::parts::{self, Kind, Named};
+use super::parts::{self, Kind, Named, Reach};
 use super::theme::*;
 use super::{Acting, Client, Dialog, cut};
 use crate::cases::{By, Held, clock, refusal};
@@ -1156,11 +1156,27 @@ impl Client {
         } else {
             t("sidebar.user.collection")
         };
-        let mut button = parts::icon_btn_c("open-collection", "case", th.text_3, th)
+        // `.icon-btn.shelf`: as tall as a control, its icon 20 pixels, the
+        // count on its corner, a quarter of itself out (`translate(25%,
+        // -25%)`).
+        let mut button = el()
+            .key("open-collection")
+            .reachable()
+            .center()
+            .size(H_CONTROL, H_CONTROL)
+            .radius(RADIUS_S)
+            .hover_fill(th.fill)
+            .hover_group()
+            .cursor(Cursor::Pointer)
+            .child(super::icons::icon_hover("case", 20.0, th.text_3, th.text))
             .named(label)
             .on_press_tx(move |c: &mut Client, tx| c.open_collection(key.clone(), tx));
         if waiting > 0 {
-            button = button.child(parts::count(waiting, th).absolute(18.0, -4.0));
+            let out = -H_COUNT / 4.0;
+            button = button.child(
+                el().pin(None, Some(out), Some(out), None)
+                    .child(parts::count(waiting, th)),
+            );
         }
         Some(button)
     }

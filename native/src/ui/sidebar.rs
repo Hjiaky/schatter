@@ -985,13 +985,14 @@ impl Client {
             .as_ref()
             .and_then(|key| self.face(key, &self.me));
         let speaking = self.levels.get(&self.me).copied().unwrap_or(0.0) > 0.5;
-        row()
+        // `.foot`: oneself, and beside it (not in it) the collection.
+        let me = row()
             .key("me")
             .reachable()
             .hover_group()
+            .grow(1.0)
+            .min_w(0.0)
             .h(48.0)
-            .mx(S2)
-            .my(S2)
             .px(S2)
             .radius(RADIUS_S)
             .center_y()
@@ -1022,11 +1023,18 @@ impl Client {
                 el().group_opacity(0.0, 1.0)
                     .child(icon("sliders", 16.0, th.text_3)),
             )
-            .children(self.collection_button())
             .on_press_tx(|s: &mut Client, tx| {
                 let dialog = super::settings::SettingsDialog::new(s);
                 s.open(Dialog::Settings(dialog), tx);
-            })
+            });
+        row()
+            .key("foot")
+            .mx(S2)
+            .my(S2)
+            .center_y()
+            .gap(S1)
+            .child(me)
+            .children(self.collection_button())
     }
 
     /// What a server's menu offers, as the web client's does.
