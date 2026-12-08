@@ -246,6 +246,16 @@ fn main() {
         ui::view,
     );
     spec.min_size = Some((720.0, 480.0));
+    // The web client draws in the system's font (`system-ui`): Segoe UI
+    // on Windows, San Francisco on macOS. Linux keeps Inter, which Rune
+    // carries: there no one name is the desktop's font. Inter also stands
+    // behind the system's font, should that be missing. The
+    // mono slot is already the system's, as the web's is.
+    if cfg!(windows) {
+        spec.families = ("'Segoe UI', Inter", spec.families.1);
+    } else if cfg!(target_os = "macos") {
+        spec.families = ("'System Font', Inter", spec.families.1);
+    }
     spec.poll = Some(|s: &mut ui::Client, _, tx| s.poll(tx));
     // Where nothing in the window has the keys; where something has, the
     // window's root hears them first (`ui::view`).

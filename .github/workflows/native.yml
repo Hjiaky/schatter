@@ -190,9 +190,18 @@ jobs:
         continue-on-error: true
         env:
           SCHATTER_MF_ANY: 1
-      # The program draws its window (on the runner's WARP adapter).
+      # The program draws its window (on the runner's WARP adapter), kept
+      # to be seen: its text is Windows' own font, as the web client's is.
       - run: cargo test --test windows_window --locked -- --ignored --nocapture
         working-directory: native
+        env:
+          WINDOW_SHOT: ${{ runner.temp }}/window.png
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: windows-window
+          path: ${{ runner.temp }}/window.png
+          if-no-files-found: ignore
       - run: cargo build --release --locked
         working-directory: native
       - name: Sign the program

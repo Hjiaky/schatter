@@ -62,6 +62,19 @@ fn the_window_is_drawn() {
         picture.height,
         colours.len()
     );
+    // Kept where it is asked for, to be seen beside the web client's:
+    // its text is the system's font.
+    if let Some(path) = std::env::var_os("WINDOW_SHOT") {
+        let mut rgba = picture.bgra.clone();
+        for p in rgba.as_chunks_mut::<4>().0 {
+            p.swap(0, 2);
+            p[3] = 255;
+        }
+        image::RgbaImage::from_raw(picture.width, picture.height, rgba)
+            .expect("the picture is its size")
+            .save(&path)
+            .expect("the picture is kept");
+    }
     let _ = program.kill();
     let _ = program.wait();
     assert!(
