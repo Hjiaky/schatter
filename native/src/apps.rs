@@ -469,6 +469,29 @@ mod tests {
     }
 
     #[test]
+    fn no_two_modules_share_a_blob() {
+        let dir = scratch("blobs");
+        // Where names keep their case, these are three files: each keeps
+        // a blob of its own, never another's.
+        for name in ["a.wasm", "a.WASM", "a.Wasm"] {
+            if std::fs::write(dir.join(name), name).is_err() {
+                return;
+            }
+        }
+        let listing = list(&dir);
+        let mut blobs: Vec<PathBuf> = listing.apps.iter().map(AppFile::blob).collect();
+        assert_eq!(blobs.len(), listing.apps.len());
+        for (app, blob) in listing.apps.iter().zip(&blobs) {
+            assert_eq!(blob.parent(), app.path.parent());
+            assert_ne!(blob, &app.path);
+        }
+        blobs.sort();
+        blobs.dedup();
+        assert_eq!(blobs.len(), listing.apps.len(), "{blobs:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_file_changed_since_it_was_listed_is_opened_as_it_is_now() {
         let dir = scratch("swapped");
         let path = dir.join("game.wasm");
