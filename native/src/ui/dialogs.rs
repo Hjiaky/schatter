@@ -170,6 +170,29 @@ pub struct InviteDialog {
     pub error: Option<String>,
     /// The dropdown that is open, if one is.
     pub open: Option<&'static str>,
+    /// The link, as a field that can be read, chosen and copied but not
+    /// changed (the web's `<input readonly>`).
+    pub field: TextEdit,
+}
+
+impl InviteDialog {
+    /// The link shown, and its field.
+    pub fn set_code(&mut self, code: Option<String>) {
+        self.field = TextEdit::new(
+            code.as_ref()
+                .map(|c| format!("{}/#invite={c}", self.server))
+                .unwrap_or_default(),
+        );
+        self.code = code;
+    }
+}
+
+/// The invite dialog's link, for [`Client::edit`].
+fn invite_field(s: &mut Client) -> Option<&mut TextEdit> {
+    match &mut s.dialog {
+        Some(Dialog::Invite(d)) => Some(&mut d.field),
+        _ => None,
+    }
 }
 
 /// The notifications of a server, and the dropdown open in them.
@@ -709,16 +732,18 @@ impl Client {
         // default. One made here for that and still good is shown again.
         let expires = Some(7 * 86400);
         let code = self.made_invite(&server, expires, None);
-        let d = InviteDialog {
+        let mut d = InviteDialog {
             server: server.clone(),
-            code,
+            code: None,
             expires,
             uses: None,
             asked: false,
             copied: false,
             error: None,
             open: None,
+            field: TextEdit::new(""),
         };
+        d.set_code(code);
         // Nothing is made by opening it: a link is one more way in, and
         // one more line in the audit log.
         self.open(Dialog::Invite(d), tx);
@@ -745,7 +770,7 @@ impl Client {
         };
         let code = self.made_invite(&d.server.clone(), d.expires, d.uses);
         if let Some(Dialog::Invite(d)) = &mut self.dialog {
-            d.code = code;
+            d.set_code(code);
             d.asked = false;
             d.copied = false;
             d.error = None;
@@ -756,7 +781,7 @@ impl Client {
         let Some(Dialog::Invite(d)) = &mut self.dialog else {
             return;
         };
-        d.code = None;
+        d.set_code(None);
         d.asked = true;
         d.copied = false;
         d.error = None;
@@ -1744,6 +1769,39 @@ impl Client {
         // below where there is no room. Where that button is not there
         // (its message scrolled away), at the window's foot on the right,
         // where the web client always puts it.
+        // A dialog with no field to write in and no button to start on
+        // has the keys itself when it opens, ringless and out of the Tab
+        // order, as `Modal.svelte`'s panel (`tabindex="-1"`): Tab then
+        // goes to its first control, and the close button is not where
+        // Return or Space would close it. (What has them is what the
+        // panel holds: Rune's modal gives the keys to an `autofocus`
+        // inside it, not to itself.)
+        let fieldless = matches!(
+            dialog,
+            Dialog::Invite(_)
+                | Dialog::Notifications(_)
+                | Dialog::Moderation(_)
+                | Dialog::Groups(_)
+                | Dialog::ChannelSettings(_)
+                | Dialog::Files(_)
+                | Dialog::Settings(_)
+                | Dialog::Collection(_)
+                | Dialog::GiftCases(_)
+        );
+        let body = if fieldless {
+            col()
+                .key("dlg-body")
+                .w_full()
+                .shrink()
+                .min_h(0.0)
+                .focusable(true)
+                .tab_index(-1)
+                .no_focus_ring()
+                .autofocus()
+                .child(body)
+        } else {
+            body
+        };
         let float = width == 0.;
         let panel = if float {
             let mut panel = col().child(body);
@@ -1764,32 +1822,6 @@ impl Client {
         // A key of its own for each, so that one opened from another is a
         // new dialog and not the old one changing its shape. Escape and a
         // press beside it close it; what is behind takes nothing.
-        // A dialog with no field to write in and no button to start on
-        // has the keys itself when it opens, ringless and out of the Tab
-        // order, as `Modal.svelte`'s panel (`tabindex="-1"`): Tab then
-        // goes to its first control, and the close button is not where
-        // Return or Space would close it.
-        let fieldless = matches!(
-            dialog,
-            Dialog::Invite(_)
-                | Dialog::Notifications(_)
-                | Dialog::Moderation(_)
-                | Dialog::Groups(_)
-                | Dialog::ChannelSettings(_)
-                | Dialog::Files(_)
-                | Dialog::Settings(_)
-                | Dialog::Collection(_)
-                | Dialog::GiftCases(_)
-        );
-        let panel = if fieldless {
-            panel
-                .focusable(true)
-                .tab_index(-1)
-                .no_focus_ring()
-                .autofocus()
-        } else {
-            panel
-        };
         let panel = panel
             .key(format!("dlg-{}", dialog.name()))
             .label(cut(&self.dialog_label.take(), 120))
@@ -2071,10 +2103,23 @@ impl Client {
         let shown = match &link {
             // Selectable, to be copied by hand as well (`user-select`); in
             // the web's `.mono`, the small size.
-            Some(link) => text(link.clone())
-                .font(TEXT_S.mono())
+            // A field that can be read, reached with Tab, chosen whole as
+            // it takes the keys, and copied, but not changed (the web's
+            // `<input readonly>` that selects itself on focus).
+            Some(_) => text_input(&d.field, TEXT_S.mono())
+                .key("dlg-invite-field")
+                .single_line()
+                .read_only(true)
                 .color(th.text)
-                .selectable(true),
+                .selection_color(th.accent_soft)
+                .label(t("dialogs.invite.linkLabel"))
+                .on_edit(rune::edit_access(|s: &mut Client| s.edit(invite_field)))
+                .on_focus_change(|s: &mut Client, focused, _tx| {
+                    if focused && let Some(Dialog::Invite(d)) = &mut s.dialog {
+                        let len = d.field.text.len();
+                        d.field.set_selection(0, len);
+                    }
+                }),
             None => text(if creating {
                 t("dialogs.invite.creating")
             } else {

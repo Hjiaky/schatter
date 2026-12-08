@@ -2791,7 +2791,7 @@ impl Client {
                 if let Some(Dialog::Invite(d)) = &mut self.dialog
                     && d.server == key
                 {
-                    d.code = Some(code);
+                    d.set_code(Some(code));
                 }
             }
             Frame::Edited { id, content, .. } if trace => {
