@@ -54,7 +54,9 @@ fn slope(points: &[(f64, f64)]) -> f64 {
     if n < 2.0 {
         return 0.0;
     }
-    let (sx, sy) = points.iter().fold((0.0, 0.0), |a, p| (a.0 + p.0, a.1 + p.1));
+    let (sx, sy) = points
+        .iter()
+        .fold((0.0, 0.0), |a, p| (a.0 + p.0, a.1 + p.1));
     let (mx, my) = (sx / n, sy / n);
     let (mut num, mut den) = (0.0, 0.0);
     for (x, y) in points {
@@ -73,10 +75,11 @@ pub fn report(sent: &[Sent], got: &[Got], samples: u64) -> Value {
     // The server moves timestamps by a constant: find it from the first
     // frame got whose bytes are among those sent.
     let by_hash: HashMap<u64, usize> = sent.iter().enumerate().map(|(i, s)| (s.hash, i)).collect();
-    let Some(offset) = got
-        .iter()
-        .find_map(|g| by_hash.get(&g.hash).map(|&i| g.time.wrapping_sub(sent[i].time)))
-    else {
+    let Some(offset) = got.iter().find_map(|g| {
+        by_hash
+            .get(&g.hash)
+            .map(|&i| g.time.wrapping_sub(sent[i].time))
+    }) else {
         return json!({ "error": "nothing got matches anything sent" });
     };
     let by_time: HashMap<u64, usize> = sent.iter().enumerate().map(|(i, s)| (s.time, i)).collect();
@@ -84,7 +87,8 @@ pub fn report(sent: &[Sent], got: &[Got], samples: u64) -> Value {
     let mut latency = Vec::new();
     let mut points = Vec::new();
     let mut seen = vec![false; sent.len()];
-    let (mut dup, mut wrong_bytes, mut unknown, mut reordered, mut not_contiguous) = (0, 0, 0, 0, 0);
+    let (mut dup, mut wrong_bytes, mut unknown, mut reordered, mut not_contiguous) =
+        (0, 0, 0, 0, 0);
     let mut newest: Option<u64> = None;
     let first_got = got[0].at;
     for g in got {
@@ -113,7 +117,9 @@ pub fn report(sent: &[Sent], got: &[Got], samples: u64) -> Value {
         points.push((sent[i].at.duration_since(start).as_secs_f64() / 60.0, l));
     }
     // What was sent after the listener got its first frame and was not got.
-    let expected: Vec<usize> = (0..sent.len()).filter(|&i| sent[i].at >= first_got).collect();
+    let expected: Vec<usize> = (0..sent.len())
+        .filter(|&i| sent[i].at >= first_got)
+        .collect();
     let lost = expected.iter().filter(|&&i| !seen[i]).count();
     let pacing: Vec<f64> = sent
         .iter()
@@ -223,7 +229,10 @@ pub fn native_model(got: &[Got], frame_ms: f64) -> Value {
 
 /// Thread CPU time of the calling thread, in seconds.
 pub fn thread_cpu() -> f64 {
-    let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
     // SAFETY: a plain call with a pointer to a value on this stack.
     #[allow(unsafe_code)]
     unsafe {

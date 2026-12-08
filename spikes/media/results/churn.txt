@@ -1,0 +1,8 @@
+REPORT {
+  "bot_call_closed_after_joins": 106,
+  "closed_because": "renegotiate",
+  "joins_done": 106,
+  "seconds": 85.322226998,
+  "tracks_told_to_bot": 106,
+  "what": "churn"
+}

@@ -60,7 +60,10 @@ pub async fn start(extra: &[String]) -> Result<(Server, String)> {
     let out = child.stdout.take().ok_or(anyhow!("no stdout"))?;
     let err = child.stderr.take().ok_or(anyhow!("no stderr"))?;
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
-    for stream in [Box::new(out) as Box<dyn tokio::io::AsyncRead + Unpin + Send>, Box::new(err)] {
+    for stream in [
+        Box::new(out) as Box<dyn tokio::io::AsyncRead + Unpin + Send>,
+        Box::new(err),
+    ] {
         let tx = tx.clone();
         tokio::spawn(async move {
             let mut lines = BufReader::new(stream).lines();
@@ -97,7 +100,10 @@ pub async fn start(extra: &[String]) -> Result<(Server, String)> {
 }
 
 /// The first frame for which `pick` gives something; other frames are dropped.
-pub async fn wait<T>(session: &mut Session, mut pick: impl FnMut(&Frame) -> Option<T>) -> Result<T> {
+pub async fn wait<T>(
+    session: &mut Session,
+    mut pick: impl FnMut(&Frame) -> Option<T>,
+) -> Result<T> {
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             match session.next().await {

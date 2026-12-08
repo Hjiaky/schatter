@@ -39,7 +39,10 @@ pub fn read(path: &Path) -> Result<Vec<f32>> {
         .clone();
     let mut decoder =
         symphonia::default::get_codecs().make(&track.codec_params, &DecoderOptions::default())?;
-    let rate = track.codec_params.sample_rate.ok_or(anyhow!("no sample rate"))?;
+    let rate = track
+        .codec_params
+        .sample_rate
+        .ok_or(anyhow!("no sample rate"))?;
     let mut left = Vec::new();
     let mut right = Vec::new();
     loop {
@@ -70,7 +73,11 @@ pub fn read(path: &Path) -> Result<Vec<f32>> {
     } else {
         resample(rate, left, right)?
     };
-    Ok(left.iter().zip(&right).flat_map(|(l, r)| [*l, *r]).collect())
+    Ok(left
+        .iter()
+        .zip(&right)
+        .flat_map(|(l, r)| [*l, *r])
+        .collect())
 }
 
 fn resample(from: u32, left: Vec<f32>, right: Vec<f32>) -> Result<(Vec<f32>, Vec<f32>)> {

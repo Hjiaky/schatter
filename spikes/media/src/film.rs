@@ -38,6 +38,9 @@ pub struct Opts {
     pub gop: Option<u32>,
     /// (when, for how long) in seconds: picture and sound stop, then go on.
     pub pause: Option<(f64, f64)>,
+    /// During the pause, send encoded silence on the screen's sound (and no
+    /// pictures) instead of nothing, so that its timestamps keep up with time.
+    pub pause_silence: bool,
     pub browser: bool,
     pub server_args: Vec<String>,
 }
@@ -97,7 +100,10 @@ fn video_thread(
             enc.force_intra_frame();
         }
         let t = Instant::now();
-        let stream = enc.encode_at(&source, Timestamp::from_millis((n as u64 * 1000) / fps as u64))?;
+        let stream = enc.encode_at(
+            &source,
+            Timestamp::from_millis((n as u64 * 1000) / fps as u64),
+        )?;
         encode_ms.push(t.elapsed().as_secs_f64() * 1000.0);
         let index = n;
         n += 1;
@@ -110,7 +116,14 @@ fn video_thread(
         bytes += data.len();
         biggest = biggest.max(data.len());
         keyframes += key as usize;
-        if tx.send(Encoded { data, keyframe: key, index }).is_err() {
+        if tx
+            .send(Encoded {
+                data,
+                keyframe: key,
+                index,
+            })
+            .is_err()
+        {
             break;
         }
     }
@@ -128,7 +141,10 @@ fn video_thread(
 }
 
 /// Sound from ffmpeg, as stereo Opus frames of 20 ms.
-fn audio_thread(mut out: std::process::ChildStdout, tx: std_mpsc::SyncSender<Vec<u8>>) -> Result<Value> {
+fn audio_thread(
+    mut out: std::process::ChildStdout,
+    tx: std_mpsc::SyncSender<Vec<u8>>,
+) -> Result<Value> {
     let mut enc = audio::music_encoder(128_000)?;
     let mut raw = vec![0u8; FRAME * 2 * 4];
     let mut pcm = vec![0f32; FRAME * 2];
@@ -307,8 +323,13 @@ pub async fn run(opts: Opts) -> Result<Value> {
     let file = opts.file.display().to_string();
     let scale = format!("scale={}:{}", opts.width, opts.height);
     let fps = opts.fps.to_string();
-    let mut vproc = ffmpeg(&["-i", &file, "-an", "-vf", &scale, "-r", &fps, "-pix_fmt", "yuv420p", "-f", "rawvideo", "pipe:1"])?;
-    let mut aproc = ffmpeg(&["-i", &file, "-vn", "-ac", "2", "-ar", "48000", "-f", "f32le", "pipe:1"])?;
+    let mut vproc = ffmpeg(&[
+        "-i", &file, "-an", "-vf", &scale, "-r", &fps, "-pix_fmt", "yuv420p", "-f", "rawvideo",
+        "pipe:1",
+    ])?;
+    let mut aproc = ffmpeg(&[
+        "-i", &file, "-vn", "-ac", "2", "-ar", "48000", "-f", "f32le", "pipe:1",
+    ])?;
     let (vpid, apid) = (vproc.id(), aproc.id());
     let keyframe = Arc::new(AtomicBool::new(false));
     // A few pictures ahead at most, so that a keyframe asked for comes soon.
@@ -318,8 +339,12 @@ pub async fn run(opts: Opts) -> Result<Value> {
     let aout = aproc.stdout.take().ok_or(anyhow!("no ffmpeg output"))?;
     let o = (opts.width, opts.height, opts.fps, opts.kbit, opts.gop);
     let kf = keyframe.clone();
-    let vthread = std::thread::Builder::new().name("h264".into()).spawn(move || video_thread(vout, o, kf, vtx))?;
-    let athread = std::thread::Builder::new().name("opus".into()).spawn(move || audio_thread(aout, atx))?;
+    let vthread = std::thread::Builder::new()
+        .name("h264".into())
+        .spawn(move || video_thread(vout, o, kf, vtx))?;
+    let athread = std::thread::Builder::new()
+        .name("opus".into())
+        .spawn(move || audio_thread(aout, atx))?;
 
     let keyframes_wanted = Arc::new(AtomicUsize::new(0));
     let t0 = Instant::now() + Duration::from_millis(300);
@@ -334,6 +359,24 @@ pub async fn run(opts: Opts) -> Result<Value> {
     let mut beep_sent = Vec::new();
     let mut events = Vec::new();
     let mut samples = 0u64;
+    let mut content_audio = 0u64;
+    let silence = {
+        let mut e = audio::music_encoder(128_000)?;
+        let mut b = vec![0u8; 4000];
+        let n = e.encode_float(&[0f32; FRAME * 2], &mut b)?;
+        b.truncate(n);
+        b
+    };
+    let window = opts.pause.filter(|_| opts.pause_silence).map(|(at, len)| {
+        (
+            t0 + Duration::from_secs_f64(at),
+            t0 + Duration::from_secs_f64(at + len),
+        )
+    });
+    if window.is_some() {
+        paused = true;
+        events.push("pause sent as silence".into());
+    }
     loop {
         let vdue = t0 + picture * vi as u32 + shift;
         let adue = t0 + Duration::from_millis(20 * ai) + shift;
@@ -366,12 +409,25 @@ pub async fn run(opts: Opts) -> Result<Value> {
                 _ = tokio::time::sleep_until(due.into()) => {},
             }
         }
-        if vdue <= adue {
+        let quiet = window.is_some_and(|(a, b)| due >= a && due < b);
+        if vdue <= adue && quiet {
+            vi += 1;
+        } else if quiet {
+            call.send_screen_audio(&silence, FRAME as u32);
+            sent_audio.push(Sent {
+                at: Instant::now(),
+                due: adue,
+                time: samples,
+                hash: stats::hash(&silence),
+            });
+            samples += FRAME as u64;
+            ai += 1;
+        } else if vdue <= adue {
             let Ok(frame) = vrx.recv() else { break };
             call.send_screen_video(VideoCodec::H264, &frame.data);
             let now = Instant::now();
             // The film's flash: every 2 s, at its first picture.
-            if frame.index % (2 * opts.fps as usize) == 0 {
+            if frame.index.is_multiple_of(2 * opts.fps as usize) {
                 flash_sent.push(now);
             }
             sent_video.push((now, frame.data.len(), frame.keyframe, frame.index));
@@ -380,15 +436,22 @@ pub async fn run(opts: Opts) -> Result<Value> {
             let Ok(frame) = arx.recv() else { break };
             call.send_screen_audio(&frame, FRAME as u32);
             let now = Instant::now();
-            if ai % 100 == 0 {
+            if content_audio.is_multiple_of(100) {
                 beep_sent.push(now);
             }
-            sent_audio.push(Sent { at: now, due: adue, time: samples, hash: stats::hash(&frame) });
+            content_audio += 1;
+            sent_audio.push(Sent {
+                at: now,
+                due: adue,
+                time: samples,
+                hash: stats::hash(&frame),
+            });
             samples += FRAME as u64;
             ai += 1;
         }
     }
-    let decode_cpu = stats::process_cpu(vpid).unwrap_or(0.0) + stats::process_cpu(apid).unwrap_or(0.0);
+    let decode_cpu =
+        stats::process_cpu(vpid).unwrap_or(0.0) + stats::process_cpu(apid).unwrap_or(0.0);
     let tail = Instant::now() + Duration::from_millis(800);
     while Instant::now() < tail {
         tokio::select! {
@@ -416,7 +479,11 @@ pub async fn run(opts: Opts) -> Result<Value> {
     let mut av = Vec::new();
     for f in &flashes {
         if let Some(b) = beeps.iter().min_by_key(|b| {
-            if **b > *f { b.duration_since(*f) } else { f.duration_since(**b) }
+            if **b > *f {
+                b.duration_since(*f)
+            } else {
+                f.duration_since(**b)
+            }
         }) {
             let d = if *b > *f {
                 -(b.duration_since(*f).as_secs_f64())
@@ -432,7 +499,11 @@ pub async fn run(opts: Opts) -> Result<Value> {
         .iter()
         .zip(&beep_sent)
         .map(|(f, b)| {
-            if f > b { f.duration_since(*b).as_secs_f64() * 1000.0 } else { -(b.duration_since(*f).as_secs_f64() * 1000.0) }
+            if f > b {
+                f.duration_since(*b).as_secs_f64() * 1000.0
+            } else {
+                -(b.duration_since(*f).as_secs_f64() * 1000.0)
+            }
         })
         .collect();
     // Picture latency: pair each picture sent with its arrival, in order
@@ -440,7 +511,10 @@ pub async fn run(opts: Opts) -> Result<Value> {
     let first_video = w.video.first().map(|v| v.0);
     let vlat: Vec<f64> = match first_video {
         Some(first) => {
-            let skip = sent_video.iter().position(|s| s.0 + Duration::from_millis(200) >= first).unwrap_or(0);
+            let skip = sent_video
+                .iter()
+                .position(|s| s.0 + Duration::from_millis(200) >= first)
+                .unwrap_or(0);
             sent_video[skip..]
                 .iter()
                 .zip(&w.video)
@@ -459,6 +533,7 @@ pub async fn run(opts: Opts) -> Result<Value> {
         "kbit_asked": opts.kbit,
         "gop": opts.gop,
         "pause": opts.pause,
+        "pause_silence": opts.pause_silence,
         "screen_audio_slot": ready,
         "decode_cpu_s_ffmpeg": decode_cpu,
         "video_encode": video,
@@ -519,7 +594,7 @@ pub async fn churn(joins: usize, server_args: Vec<String>) -> Result<Value> {
             }
             let c = Call::join(&person.handle(), &p.lounge).await?;
             // Let the server offer the bot the new line, and the bot answer.
-            let until = Instant::now() + Duration::from_millis(250);
+            let until = Instant::now() + Duration::from_millis(400);
             while Instant::now() < until {
                 tokio::select! {
                     e = bot.next() => if let Some(Event::Frame(f)) = e { call.signal(&f); },
@@ -534,6 +609,15 @@ pub async fn churn(joins: usize, server_args: Vec<String>) -> Result<Value> {
             }
             c.leave().await;
             done += 1;
+            // And the leave's offer, before the next join.
+            let until = Instant::now() + Duration::from_millis(400);
+            while Instant::now() < until {
+                tokio::select! {
+                    e = bot.next() => if let Some(Event::Frame(f)) = e { call.signal(&f); },
+                    e = call.next() => if let Some(VoiceEvent::Closed(why)) = e { closed = Some((done, why)); break 'all; },
+                    _ = tokio::time::sleep_until(until.into()) => {},
+                }
+            }
         }
     }
     owner_task.abort();

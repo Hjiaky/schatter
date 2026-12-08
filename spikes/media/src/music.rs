@@ -122,7 +122,13 @@ pub async fn run(opts: Opts) -> Result<Value> {
 
     let (stop_tx, stop_rx) = watch::channel(false);
     let listener_call = Call::join(&p.listener.handle(), &p.lounge).await?;
-    let listener = tokio::spawn(listen(p.listener, listener_call, bot_id.clone(), false, stop_rx));
+    let listener = tokio::spawn(listen(
+        p.listener,
+        listener_call,
+        bot_id.clone(),
+        false,
+        stop_rx,
+    ));
     let mut owner = p.owner;
     if opts.browser {
         let code = crate::server::invite(&mut owner).await?;
@@ -188,7 +194,9 @@ pub async fn run(opts: Opts) -> Result<Value> {
             if opts.stamp_gaps {
                 samples += (len * RATE as f64) as u64;
             }
-            pause_log.push(json!({"at_s": at, "for_s": len, "from_ms": from.duration_since(t0).as_millis()}));
+            pause_log.push(
+                json!({"at_s": at, "for_s": len, "from_ms": from.duration_since(t0).as_millis()}),
+            );
         }
         let due = t0 + Duration::from_millis(20 * n as u64) + shift;
         while Instant::now() < due {

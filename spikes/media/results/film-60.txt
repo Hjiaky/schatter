@@ -1,0 +1,110 @@
+[OpenH264] this = 0x0x7f2e1c000c40, Warning:bEnableFrameSkip = 0,bitrate can't be controlled for RC_QUALITY_MODE,RC_BITRATE_MODE and RC_TIMESTAMP_MODE without enabling skip frame.
+REPORT {
+  "audio_encode": {
+    "encode_cpu_s": 0.631474814,
+    "frames": 3011
+  },
+  "bot_events": [],
+  "decode_cpu_s_ffmpeg": 12.95,
+  "file": "media/film.mp4",
+  "gop": null,
+  "kbit_asked": 2500,
+  "pause": null,
+  "screen_audio_slot": true,
+  "sent": {
+    "kbit_per_s": 2496.9736,
+    "keyframes": 31,
+    "keyframes_wanted_by_server": 1,
+    "pictures": 1801
+  },
+  "server_cpu_s_total": 0.74,
+  "size": "1280x720@30",
+  "sound_native_model": {
+    "cut_from_full_queue_ms": 0.0,
+    "dropped_by_decode_budget_ms": 0.0,
+    "longest_queue_ms": 60.0,
+    "silent_ms_while_stream_ran": 0.0,
+    "underruns": 0
+  },
+  "sound_through_server": {
+    "bot_late_against_schedule_ms": {
+      "max": 4.415,
+      "min": 0.129,
+      "p50": 0.749,
+      "p95": 1.189,
+      "p99": 1.258
+    },
+    "bytes_differ": 0,
+    "drift_ms_per_minute": -0.074,
+    "duplicates": 0,
+    "latency_ms": {
+      "max": 8.913,
+      "min": 0.101,
+      "p50": 1.298,
+      "p95": 3.142,
+      "p99": 5.032
+    },
+    "lost": 0,
+    "lost_of": 2999,
+    "marked_not_contiguous": 0,
+    "not_matched": 0,
+    "received": 3000,
+    "reordered": 0,
+    "rfc3550_jitter_ms": 1.244,
+    "seconds": 59.98,
+    "sent": 3000
+  },
+  "video_encode": {
+    "encode_cpu_percent_of_one_core": 10.867946496398893,
+    "encode_cpu_s": 6.538881142,
+    "encode_ms_per_picture": {
+      "max": 11.796,
+      "min": 2.093,
+      "p50": 2.997,
+      "p95": 4.93,
+      "p99": 7.136
+    },
+    "kbit_per_s": 2497.1839113573405,
+    "keyframes": 31,
+    "largest_frame_bytes": 31172,
+    "pictures": 1805,
+    "skipped": 0
+  },
+  "watcher": {
+    "beeps_heard": 30,
+    "decoded": 1801,
+    "flash_minus_beep_on_arrival_ms": {
+      "max": 1.301,
+      "min": -3.944,
+      "p50": 0.063,
+      "p95": 0.19,
+      "p99": 1.301
+    },
+    "flash_minus_beep_when_sent_ms": {
+      "max": -0.003,
+      "min": -0.026,
+      "p50": -0.011,
+      "p95": -0.009,
+      "p99": -0.003
+    },
+    "flashes_seen": 31,
+    "keyframes_asked": 0,
+    "not_contiguous": 0,
+    "picture_latency_ms": {
+      "max": 6.253,
+      "min": 0.221,
+      "p50": 1.581,
+      "p95": 3.751,
+      "p99": 4.871
+    },
+    "pictures_got": 1801,
+    "sizes": [
+      [
+        1280,
+        720
+      ]
+    ],
+    "undecodable": 0
+  },
+  "what": "film"
+}

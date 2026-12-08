@@ -53,10 +53,15 @@ async fn main() -> Result<()> {
         }
         None => Vec::new(),
     };
-    let Some(cmd) = args.first().cloned() else { usage() };
+    let Some(cmd) = args.first().cloned() else {
+        usage()
+    };
     let flag = |name: &str| args.iter().any(|a| a == name);
     let value = |name: &str| -> Option<String> {
-        args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned()
+        args.iter()
+            .position(|a| a == name)
+            .and_then(|i| args.get(i + 1))
+            .cloned()
     };
     let num = |name: &str, default: f64| -> f64 {
         value(name).and_then(|v| v.parse().ok()).unwrap_or(default)
@@ -98,6 +103,7 @@ async fn main() -> Result<()> {
                     let (a, b) = v.split_once(':')?;
                     Some((a.parse().ok()?, b.parse().ok()?))
                 }),
+                pause_silence: flag("--pause-silence"),
                 browser: flag("--browser"),
                 server_args,
             })
