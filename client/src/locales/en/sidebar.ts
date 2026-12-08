@@ -4,6 +4,7 @@ export default {
   'sidebar.menu.invite': 'Invite people',
   'sidebar.menu.files': 'Files',
   'sidebar.menu.groups': 'Groups and access',
+  'sidebar.menu.bots': 'Bots',
   'sidebar.menu.notifications': 'Notifications',
   'sidebar.menu.moderation': 'Moderation',
   'sidebar.menu.serverSettings': 'Server settings',
