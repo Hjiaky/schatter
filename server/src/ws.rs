@@ -2927,6 +2927,7 @@ impl Conn {
         }
         let info = meta.map(check_meta).transpose()?.unwrap_or_default();
         check_content(content, !info.files.is_empty())?;
+        check_panel(me, content, &info)?;
         // An edit may drop files, never add or change one: each of its
         // entries is one of the stored meta's, as signed, in the same order.
         // Only the latest meta is stored, and edits only shrink the list, so
@@ -3169,6 +3170,7 @@ impl Conn {
             None => auth::message_payload(app.key.id(), channel, id, ts, content),
         };
         check_content(content, !info.files.is_empty())?;
+        check_panel(me, content, &info)?;
         if let Some(target) = &info.re {
             // A reply points at a message that is there, in this channel.
             match app.db.message_ref(target)? {
@@ -3972,6 +3974,22 @@ fn check_ts(ts: i64) -> Reply {
 }
 
 /// A message needs text unless it carries files.
+/// A message with a panel: its author is marked a bot now (`me` was read
+/// from the database for this request), and its text stands alone for
+/// whoever draws no panel.
+fn check_panel(me: &Member, content: &str, info: &MetaInfo) -> Reply {
+    if !info.ui {
+        return Ok(());
+    }
+    if !me.bot {
+        return Err(Reject::bad("Only a bot sends a panel."));
+    }
+    if content.trim().is_empty() {
+        return Err(Reject::bad("Invalid panel."));
+    }
+    Ok(())
+}
+
 fn check_content(content: &str, has_files: bool) -> Reply {
     if content.trim().is_empty() && !has_files {
         return Err(Reject::bad("Message is empty."));
@@ -4013,6 +4031,8 @@ struct MetaInfo {
     files: Vec<MetaFile>,
     /// Folder the files start in.
     dir: String,
+    /// Whether it carries a panel (`ui`), which only a bot may send.
+    ui: bool,
 }
 
 impl Default for MetaInfo {
@@ -4024,6 +4044,7 @@ impl Default for MetaInfo {
             here: false,
             files: Vec::new(),
             dir: "/".to_owned(),
+            ui: false,
         }
     }
 }
@@ -4202,6 +4223,11 @@ fn check_meta(meta: &str) -> Reply<MetaInfo> {
         Some(Value::String(dir)) if valid_folder(dir) => dir,
         Some(_) => return Err(Reject::bad("Invalid folder.")),
     };
+    let ui = match map.get(schatter_proto::panel::KEY) {
+        None => false,
+        Some(ui) if crate::panel::valid(ui) => true,
+        Some(_) => return Err(Reject::bad("Invalid panel.")),
+    };
     Ok(MetaInfo {
         re,
         at,
@@ -4209,6 +4235,7 @@ fn check_meta(meta: &str) -> Reply<MetaInfo> {
         here: flag("here")?,
         files,
         dir: dir.to_owned(),
+        ui,
     })
 }
 

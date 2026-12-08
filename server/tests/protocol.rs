@@ -4838,6 +4838,11 @@ fn some_frame(rng: &mut Rng, known: &Known, who: &Client) -> String {
                                             "w": 4, "ht": 4, "t": "cd".repeat(32)}]);
                     meta["dir"] = json!("/maps");
                 }
+                // A panel, which only a member marked a bot may send, and
+                // which spoiling breaks at any depth.
+                if rng.chance(20) {
+                    meta["ui"] = a_panel();
+                }
                 spoiled(&mut meta, rng);
                 f["meta"] = json!(meta.to_string());
             }
@@ -12845,4 +12850,336 @@ async fn a_bot_is_marked_by_an_admin_and_never_by_itself() {
     let (_back, ready) = Client::connect(&server, bot.key.clone(), join()).await;
     assert_eq!(ready["t"], "ready", "{ready}");
     assert!(ready["me"].get("bot").is_none());
+}
+
+/// A panel with every kind of block, each at the start of its bounds.
+fn a_panel() -> Value {
+    json!({"v": 1, "blocks": [
+        {"k": "fields", "rows": [["Branch", "main"], ["Took", "3 min"]]},
+        {"k": "status", "state": "busy", "text": "Building"},
+        {"k": "buttons", "items": [{"id": "retry", "label": "Retry"},
+                                   {"id": "stop", "label": "Stop", "tone": "danger"}]},
+        {"k": "choice", "id": "target", "label": "Target",
+         "options": [{"id": "linux", "label": "Linux"}, {"id": "mac", "label": "Mac"}]},
+    ]})
+}
+
+impl Client {
+    /// Sends `meta` as it is (a string, so that keys keep their order and
+    /// any spelling) under a new id; the message as passed on, or the
+    /// error about it. A refusal for speed is waited out and sent again.
+    async fn send_raw_meta(&mut self, channel: &str, content: &str, meta: &str) -> Value {
+        loop {
+            let id = auth::random_hex::<10>();
+            let sig = self.sign(&auth::message_payload_v2(
+                &self.server_id,
+                channel,
+                &id,
+                FILE_TS,
+                meta,
+                content,
+            ));
+            self.send(json!({
+                "t": "send", "channel": channel, "id": id, "ts": FILE_TS,
+                "content": content, "meta": meta, "sig": sig,
+            }))
+            .await;
+            let answer = self.answer_to(&id, "message").await;
+            if answer["code"] != "rate_limited" {
+                return answer;
+            }
+            tokio::time::sleep(Duration::from_millis(600)).await;
+        }
+    }
+
+    /// An edit with `meta`; the `edited` passed on, or the error about it.
+    async fn edit_raw_meta(&mut self, channel: &str, id: &str, content: &str, meta: &str) -> Value {
+        static EDITS: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(FILE_TS);
+        loop {
+            // Each edit later than the one before, as the server wants.
+            let ts = EDITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            let sig = self.sign(&auth::edit_payload(
+                &self.server_id,
+                channel,
+                id,
+                ts,
+                meta,
+                content,
+            ));
+            self.send(json!({
+                "t": "edit", "channel": channel, "id": id, "ts": ts,
+                "content": content, "meta": meta, "sig": sig,
+            }))
+            .await;
+            let answer = self.answer_to(id, "edited").await;
+            if answer["code"] != "rate_limited" {
+                return answer;
+            }
+            tokio::time::sleep(Duration::from_millis(600)).await;
+        }
+    }
+
+    /// The first frame of type `t` about message `id`, or an error about it.
+    async fn answer_to(&mut self, id: &str, t: &str) -> Value {
+        loop {
+            let frame = self.recv().await;
+            let about = if frame["t"] == "message" {
+                &frame["m"]["id"]
+            } else if frame["t"] == "error" {
+                &frame["ref"]
+            } else {
+                &frame["id"]
+            };
+            if about == id && (frame["t"] == t || frame["t"] == "error") {
+                return frame;
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_panel_is_sent_by_a_bot_and_held_to_its_bounds() {
+    let (_server, mut owner, ready, mut others) = server_with(&["Harbour", "Mia"]).await;
+    let features = ready["server"]["features"].as_array().unwrap();
+    assert!(features.contains(&json!("panel")));
+    let mut mia = others.pop().unwrap();
+    let mut bot = others.pop().unwrap();
+    let text = channel_id(&ready, "text");
+    let ui = |panel: &Value| json!({"ui": panel}).to_string();
+    let refused = |answer: &Value, why: &str| {
+        assert_eq!(answer["t"], "error", "{answer}");
+        assert_eq!(answer["code"], "bad_request", "{answer}");
+        assert_eq!(answer["message"], why, "{answer}");
+    };
+
+    // A member who is no bot sends no panel, in a channel or in a
+    // conversation, however well it is made.
+    let answer = mia.send_raw_meta(&text, "Build", &ui(&a_panel())).await;
+    refused(&answer, "Only a bot sends a panel.");
+    let answer = bot.send_raw_meta(&text, "Build", &ui(&a_panel())).await;
+    refused(&answer, "Only a bot sends a panel.");
+
+    owner
+        .acted(json!({"k": "bot", "user": bot.id, "on": true}))
+        .await;
+    let harbour = bot.id.clone();
+    assert_eq!(member_frame(&mut bot, &harbour).await["bot"], true);
+
+    // Taken, stored and passed on byte for byte, as signed: the spelling
+    // of the meta is the bot's, keys in its order and white space kept.
+    let meta = format!(r#"{{"ui": {}}}"#, a_panel().to_string().replace(',', ", "));
+    let answer = bot.send_raw_meta(&text, "Build of main: busy", &meta).await;
+    assert_eq!(answer["t"], "message", "{answer}");
+    assert_eq!(answer["m"]["meta"], meta.as_str());
+    let id = answer["m"]["id"].as_str().unwrap().to_owned();
+    let seen = mia.answer_to(&id, "message").await;
+    assert_eq!(seen["m"]["meta"], meta.as_str());
+    mia.send(json!({"t": "history", "channel": text})).await;
+    let history = mia.recv_t("history").await;
+    let stored = history["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == id.as_str())
+        .unwrap()
+        .clone();
+    assert_eq!(stored["meta"], meta.as_str());
+
+    // Every bound, one past its end, and every form that is not written
+    // down: refused, whoever sends it.
+    let label = "a".repeat(40);
+    let value = "a".repeat(120);
+    let at_ends = json!({"v": 1, "blocks": [
+        {"k": "fields", "rows": vec![json!([label, value]); 8]},
+        {"k": "status", "state": "failed", "text": value},
+        {"k": "buttons", "items": (0..5).map(|n| json!({"id": format!("b{n}"), "label": "B"})).collect::<Vec<_>>()},
+        {"k": "choice", "id": "a".repeat(32), "label": "C",
+         "options": (0..2).map(|n| json!({"id": format!("o{n}"), "label": "O"})).collect::<Vec<_>>()},
+    ]});
+    let answer = bot.send_raw_meta(&text, "At the ends", &ui(&at_ends)).await;
+    assert_eq!(answer["t"], "message", "{answer}");
+    let twelve = json!({"v": 1, "blocks": [
+        {"k": "choice", "id": "c", "label": "C",
+         "options": (0..12).map(|n| json!({"id": format!("o{n}"), "label": "O"})).collect::<Vec<_>>()},
+        {"k": "choice", "id": "d", "label": "D",
+         "options": [{"id": "p0", "label": "P"}, {"id": "p1", "label": "P"}]},
+        {"k": "buttons", "items": [{"id": "x", "label": "X"}]},
+        {"k": "buttons", "items": [{"id": "y", "label": "Y"}]},
+        {"k": "status", "state": "idle", "text": "t"},
+        {"k": "status", "state": "done", "text": "t"},
+    ]});
+    let answer = bot.send_raw_meta(&text, "Six blocks", &ui(&twelve)).await;
+    assert_eq!(answer["t"], "message", "{answer}");
+
+    let status = |state: &str, text: Value| json!({"k": "status", "state": state, "text": text});
+    let one = |block: Value| json!({"v": 1, "blocks": [block]});
+    let options = |n: usize| {
+        (0..n)
+            .map(|n| json!({"id": format!("o{n}"), "label": "O"}))
+            .collect::<Vec<_>>()
+    };
+    let items = |n: usize| {
+        (0..n)
+            .map(|n| json!({"id": format!("b{n}"), "label": "B"}))
+            .collect::<Vec<_>>()
+    };
+    let broken = [
+        // Not a panel at all.
+        json!(null),
+        json!([]),
+        json!("panel"),
+        json!({"blocks": [status("idle", json!("t"))]}),
+        json!({"v": 2, "blocks": [status("idle", json!("t"))]}),
+        json!({"v": "1", "blocks": [status("idle", json!("t"))]}),
+        json!({"v": 1.5, "blocks": [status("idle", json!("t"))]}),
+        json!({"v": 1}),
+        json!({"v": 1, "blocks": []}),
+        json!({"v": 1, "blocks": {}}),
+        json!({"v": 1, "blocks": [status("idle", json!("t"))], "style": "red"}),
+        json!({"v": 1, "blocks": vec![status("idle", json!("t")); 7]}),
+        // Kinds and keys that are not written down.
+        one(json!({"k": "progress", "at": 1, "of": 2})),
+        one(json!({"k": "html", "text": "<b>"})),
+        one(json!({"text": "no kind"})),
+        one(json!({"k": 7})),
+        one(json!({"k": "status", "state": "idle", "text": "t", "color": "#f00"})),
+        one(json!({"k": "fields", "rows": [["a", "b"]], "wide": true})),
+        one(json!({"k": "buttons", "items": [{"id": "a", "label": "A", "icon": "x"}]})),
+        one(json!({"k": "choice", "id": "c", "label": "C",
+                   "options": [{"id": "a", "label": "A", "on": true}, {"id": "b", "label": "B"}]})),
+        // Wrong types.
+        one(json!({"k": "fields", "rows": "a"})),
+        one(json!({"k": "fields", "rows": [["a", 1]]})),
+        one(json!({"k": "fields", "rows": [{"a": "b"}]})),
+        one(status("idle", json!(1))),
+        one(status("idle", json!(["t"]))),
+        one(json!({"k": "status", "state": 1, "text": "t"})),
+        one(json!({"k": "buttons", "items": [{"id": 1, "label": "A"}]})),
+        one(json!({"k": "buttons", "items": ["a"]})),
+        one(json!({"k": "buttons", "items": [{"id": "a", "label": "A", "tone": true}]})),
+        one(json!({"k": "choice", "id": "c", "label": ["C"], "options": options(2)})),
+        // Missing what is required.
+        one(json!({"k": "fields"})),
+        one(json!({"k": "status", "state": "idle"})),
+        one(json!({"k": "buttons"})),
+        one(json!({"k": "choice", "id": "c", "options": options(2)})),
+        // One past each end.
+        one(json!({"k": "fields", "rows": []})),
+        one(json!({"k": "fields", "rows": vec![json!(["a", "b"]); 9]})),
+        one(json!({"k": "fields", "rows": [["a"]]})),
+        one(json!({"k": "fields", "rows": [["a", "b", "c"]]})),
+        one(json!({"k": "fields", "rows": [["a".repeat(41), "b"]]})),
+        one(json!({"k": "fields", "rows": [["a", "b".repeat(121)]]})),
+        one(json!({"k": "fields", "rows": [["", "b"]]})),
+        one(json!({"k": "fields", "rows": [["a", "  "]]})),
+        one(status("idle", json!("t".repeat(121)))),
+        one(status("idle", json!(""))),
+        one(status("asleep", json!("t"))),
+        one(json!({"k": "buttons", "items": []})),
+        one(json!({"k": "buttons", "items": items(6)})),
+        one(json!({"k": "buttons", "items": [{"id": "a", "label": "A".repeat(41)}]})),
+        one(json!({"k": "buttons", "items": [{"id": "a", "label": "A", "tone": "accent"}]})),
+        one(json!({"k": "buttons", "items": [{"id": "a".repeat(33), "label": "A"}]})),
+        one(json!({"k": "buttons", "items": [{"id": "", "label": "A"}]})),
+        one(json!({"k": "buttons", "items": [{"id": "Retry", "label": "A"}]})),
+        one(json!({"k": "buttons", "items": [{"id": "a b", "label": "A"}]})),
+        one(json!({"k": "choice", "id": "c", "label": "C", "options": options(1)})),
+        one(json!({"k": "choice", "id": "c", "label": "C", "options": options(13)})),
+        one(json!({"k": "choice", "id": "c", "label": "C".repeat(41), "options": options(2)})),
+        json!({"v": 1, "blocks": [
+            {"k": "buttons", "items": [{"id": "a", "label": "A"}]},
+            {"k": "buttons", "items": [{"id": "b", "label": "B"}]},
+            {"k": "buttons", "items": [{"id": "c", "label": "C"}]}]}),
+        json!({"v": 1, "blocks": [
+            {"k": "choice", "id": "a", "label": "A", "options": options(2)},
+            {"k": "choice", "id": "b", "label": "B", "options": [{"id": "p", "label": "P"}, {"id": "q", "label": "Q"}]},
+            {"k": "choice", "id": "c", "label": "C", "options": [{"id": "r", "label": "R"}, {"id": "s", "label": "S"}]}]}),
+        // Ids twice, within a block and across blocks.
+        one(
+            json!({"k": "buttons", "items": [{"id": "a", "label": "A"}, {"id": "a", "label": "B"}]}),
+        ),
+        one(json!({"k": "choice", "id": "c", "label": "C",
+                   "options": [{"id": "a", "label": "A"}, {"id": "a", "label": "B"}]})),
+        one(json!({"k": "choice", "id": "a", "label": "C",
+                   "options": [{"id": "a", "label": "A"}, {"id": "b", "label": "B"}]})),
+        json!({"v": 1, "blocks": [
+            {"k": "buttons", "items": [{"id": "o0", "label": "A"}]},
+            {"k": "choice", "id": "c", "label": "C", "options": options(2)}]}),
+        // What reads as something else, or as nothing.
+        one(status("idle", json!("a\u{202E}b"))),
+        one(status("idle", json!("a\u{0}b"))),
+        one(status("idle", json!("\u{2028}"))),
+    ];
+    for panel in &broken {
+        let answer = bot.send_raw_meta(&text, "Broken", &ui(panel)).await;
+        refused(&answer, "Invalid panel.");
+    }
+    // A panel stands beside a text that stands alone.
+    let answer = bot.send_raw_meta(&text, " ", &ui(&a_panel())).await;
+    refused(&answer, "Message is empty.");
+    let files = json!({"ui": a_panel(),
+        "files": [{"h": "ab".repeat(32), "n": "a.bin", "s": 1, "m": "application/octet-stream"}]});
+    let answer = bot.send_raw_meta(&text, "", &files.to_string()).await;
+    refused(&answer, "Invalid panel.");
+
+    // An edit is held to the same: a broken panel is refused, a changed
+    // one is passed on as signed.
+    let mut done = a_panel();
+    done["blocks"][1] = status("done", json!("Built"));
+    let answer = bot
+        .edit_raw_meta(&text, &id, "Build of main: done", &ui(&broken[13]))
+        .await;
+    refused(&answer, "Invalid panel.");
+    let answer = bot
+        .edit_raw_meta(&text, &id, "Build of main: done", &ui(&done))
+        .await;
+    assert_eq!(answer["t"], "edited", "{answer}");
+    assert_eq!(answer["meta"], ui(&done));
+    assert_eq!(mia.answer_to(&id, "edited").await["meta"], ui(&done));
+
+    // In a conversation as in a channel.
+    bot.send(json!({"t": "dm_open", "user": mia.id})).await;
+    let dm = bot.recv_t("dm").await["dm"]["channel"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let answer = bot.send_raw_meta(&dm, "Your rota", &ui(&a_panel())).await;
+    assert_eq!(answer["t"], "message", "{answer}");
+    let in_dm = answer["m"]["id"].as_str().unwrap().to_owned();
+    let answer = bot.send_raw_meta(&dm, "Broken", &ui(&broken[20])).await;
+    refused(&answer, "Invalid panel.");
+    let answer = mia.send_raw_meta(&dm, "Mine", &ui(&a_panel())).await;
+    refused(&answer, "Only a bot sends a panel.");
+
+    // Whose mark is taken away sends no panel from then on, and adds none
+    // by an edit: what counts is the database at this request, not what
+    // held when the message was sent or the connection made.
+    owner
+        .acted(json!({"k": "bot", "user": bot.id, "on": false}))
+        .await;
+    assert!(member_frame(&mut bot, &harbour).await.get("bot").is_none());
+    let answer = bot.send_raw_meta(&text, "Build", &ui(&a_panel())).await;
+    refused(&answer, "Only a bot sends a panel.");
+    let answer = bot
+        .edit_raw_meta(&text, &id, "Build again", &ui(&a_panel()))
+        .await;
+    refused(&answer, "Only a bot sends a panel.");
+    let answer = bot
+        .edit_raw_meta(&dm, &in_dm, "Your rota", &ui(&a_panel()))
+        .await;
+    refused(&answer, "Only a bot sends a panel.");
+    // Its text it can still edit, and the panel drops with it.
+    let answer = bot
+        .edit_raw_meta(&text, &id, "Build of main: done", "{}")
+        .await;
+    assert_eq!(answer["t"], "edited", "{answer}");
+    // A plain message sent before the mark, edited into a panel after it
+    // went: refused as well.
+    let plain = bot.send_raw_meta(&text, "Plain", "{}").await;
+    assert_eq!(plain["t"], "message", "{plain}");
+    let plain = plain["m"]["id"].as_str().unwrap().to_owned();
+    let answer = bot
+        .edit_raw_meta(&text, &plain, "Plain", &ui(&a_panel()))
+        .await;
+    refused(&answer, "Only a bot sends a panel.");
 }
