@@ -1388,7 +1388,7 @@ async fn the_program_from_the_outside() {
     // ---- a bot's panel: bots/example joins, Olivia marks it a bot and
     // names it, it answers with a panel and changes it once (busy, then
     // done); the window draws it under the text
-    let example = example_bot(&server.url(), &invite, &scratch.join("example.key"));
+    let example = example_bot(&server.url(), Some(&invite), &scratch.join("example.key"));
     let example_id = bot
         .wait("the example bot", |f| match f {
             Frame::Member { member } if member.name == "Example" && member.online => {
@@ -1576,6 +1576,98 @@ async fn the_program_from_the_outside() {
         .await;
     drop(tuner_session);
 
+    // ---- commands (feature `commands`): bots/example, back with its key,
+    // declares /deploy and /roll; `/` opens the palette, Enter chooses,
+    // the arrows step a needed choice, a member completes as a mention,
+    // Enter runs it; the window draws the run as one quiet line and the
+    // bot answers with a panel
+    let example = example_bot(&server.url(), None, &scratch.join("example.key"));
+    loop {
+        bot.session.bot_commands(&general).await.unwrap();
+        let declared = bot
+            .wait("the lists of commands", |f| match f {
+                Frame::BotCommands { bots, .. } => Some(
+                    bots.iter()
+                        .any(|b| b.bot == example_id && !b.list.is_empty()),
+                ),
+                _ => None,
+            })
+            .await;
+        if declared {
+            break;
+        }
+        bot.run(Duration::from_millis(500)).await;
+    }
+    click(COMPOSER.0, COMPOSER.1);
+    app.forget();
+    xdotool(&["type", "--delay", "40", "/"]);
+    app.expect(&mut bot, "the lists asked for", |l| {
+        l == "TRACE commands asked"
+    })
+    .await;
+    app.expect(&mut bot, "the commands offered", |l| {
+        l == "TRACE commands deploy roll"
+    })
+    .await;
+    xdotool(&["type", "--delay", "40", "dep"]);
+    bot.run(Duration::from_millis(300)).await;
+    settle(&mut bot).await;
+    screenshot("20-command-palette");
+    xdotool(&["key", "Return"]);
+    app.expect(&mut bot, "deploy chosen", |l| {
+        l == "TRACE command chosen deploy"
+    })
+    .await;
+    bot.run(Duration::from_millis(300)).await;
+    // Run without the needed target: said on the line's notice.
+    xdotool(&["key", "Return"]);
+    app.expect(&mut bot, "what is missing", |l| {
+        l.starts_with("TRACE notice ") && l.contains("target")
+    })
+    .await;
+    xdotool(&["key", "Down"]);
+    xdotool(&["key", "Tab"]);
+    xdotool(&["type", "--delay", "40", "Oli"]);
+    bot.run(Duration::from_millis(300)).await;
+    settle(&mut bot).await;
+    screenshot("21-command-form");
+    xdotool(&["key", "Return"]);
+    bot.run(Duration::from_millis(200)).await;
+    xdotool(&["key", "Return"]);
+    app.expect(&mut bot, "the command run", |l| {
+        l == "TRACE command run /deploy Staging Olivia"
+    })
+    .await;
+    app.expect(&mut bot, "the quiet line", |l| {
+        l == "TRACE command general Mo ran deploy staging Olivia"
+    })
+    .await;
+    app.expect(&mut bot, "the bot's answer", |l| {
+        l.starts_with("TRACE panel general Example ") && l.contains("status=done")
+    })
+    .await;
+    settle(&mut bot).await;
+    screenshot("22-command-ran");
+    // A number that is none, said; Escape gives the line back as text.
+    xdotool(&["type", "--delay", "40", "/rol"]);
+    bot.run(Duration::from_millis(300)).await;
+    xdotool(&["key", "Return"]);
+    app.expect(&mut bot, "roll chosen", |l| {
+        l == "TRACE command chosen roll"
+    })
+    .await;
+    bot.run(Duration::from_millis(300)).await;
+    xdotool(&["type", "--delay", "40", "six"]);
+    xdotool(&["key", "Return"]);
+    app.expect(&mut bot, "not a number", |l| {
+        l.starts_with("TRACE notice ") && l.contains("sides")
+    })
+    .await;
+    xdotool(&["key", "Escape"]);
+    bot.run(Duration::from_millis(300)).await;
+    xdotool(&["key", "ctrl+a", "BackSpace"]);
+    drop(example);
+
     drop(app);
     server.stop().await;
     let _ = std::fs::remove_dir_all(&scratch);
@@ -1592,7 +1684,7 @@ impl Drop for ExampleBot {
     }
 }
 
-fn example_bot(server: &str, invite: &str, key: &std::path::Path) -> ExampleBot {
+fn example_bot(server: &str, invite: Option<&str>, key: &std::path::Path) -> ExampleBot {
     let binary = std::env::var_os("SCHATTER_EXAMPLE_BOT").map_or_else(
         || {
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -1600,11 +1692,14 @@ fn example_bot(server: &str, invite: &str, key: &std::path::Path) -> ExampleBot 
         },
         std::path::PathBuf::from,
     );
-    let child = Command::new(&binary)
-        .args([
-            "--server", server, "--invite", invite, "--name", "Example", "--key",
-        ])
-        .arg(key)
+    let mut command = Command::new(&binary);
+    command
+        .args(["--server", server, "--name", "Example", "--key"])
+        .arg(key);
+    if let Some(invite) = invite {
+        command.args(["--invite", invite]);
+    }
+    let child = command
         .stdout(Stdio::null())
         .stderr(Stdio::inherit())
         .spawn()
@@ -1626,6 +1721,8 @@ async fn settle(bot: &mut Bot) {
 /// Where the fold of the first panel kept at the top is, open and folded
 /// (the panel is the first thing under the header).
 const KEPT_FOLD: (u32, u32) = (1220, 157);
+/// The line to write in.
+const COMPOSER: (u32, u32) = (847, 887);
 const KEPT_FOLD_FOLDED: (u32, u32) = (1220, 151);
 
 /// `App::expect` while no bot is connected.

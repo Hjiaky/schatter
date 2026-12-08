@@ -135,6 +135,9 @@ pub struct MsgRow {
     /// kept now.
     pub can_keep: bool,
     pub kept: bool,
+    /// A command someone ran in a channel, drawn as one quiet line: its
+    /// words (the command's name and values) and the bot's name.
+    pub ran: Option<(Vec<String>, String)>,
     /// Stands for all of the above, to tell rows that changed.
     pub sig: u64,
 }
@@ -385,6 +388,9 @@ impl Client {
             self.editing = None;
             self.mention = None;
             self.ask_kept(&key, &channel);
+            self.command_form = None;
+            self.palette_shut = None;
+            self.palette_asked = false;
             self.rows_for = Some((key, channel));
         }
         self.rebuild();
@@ -535,6 +541,14 @@ impl Client {
             .iter()
             .map(|(m, _)| m.id.clone())
             .collect();
+        // The lists of commands of this place, where they were asked for:
+        // to name options by label, and to leave out a run that fits none.
+        let lists = self
+            .commands
+            .as_ref()
+            .filter(|l| l.server == key && l.channel == channel)
+            .map(|l| l.bots.as_deref());
+        let mut ask_lists = false;
         let blocked = s.blocked.clone();
         let marked = s.marked.as_ref().map(|(id, _)| id.clone());
         let newer = log
@@ -687,6 +701,31 @@ impl Client {
             let folded = blocked.contains(&m.author)
                 && !self.revealed.contains(&format!("{}:blocked", m.id));
             let panel = panel_of(state, m, pend.is_some(), folded);
+            let ran = if dm || pend.is_some() || blocked.contains(&m.author) {
+                None
+            } else {
+                state.command(m).and_then(|run| {
+                    let list = lists
+                        .flatten()
+                        .and_then(|bots| bots.iter().find(|b| b.bot == run.bot))
+                        .map(|b| b.list.as_slice());
+                    if let Some(list) = list
+                        && !list.iter().any(|c| c.name == run.name && run.fits(c))
+                    {
+                        return None;
+                    }
+                    ask_lists |= lists.is_none();
+                    let member = |id: &str| state.members.get(id).map(|m| m.name.clone());
+                    let channel_name = |id: &str| {
+                        state
+                            .channel(id)
+                            .filter(|c| c.kind != ChannelKind::Dm)
+                            .map(|c| c.name.clone())
+                    };
+                    let words = super::command::run_words(&run, &member, &channel_name, list);
+                    Some((words, cut(&state.name_of(&run.bot), 64)))
+                })
+            };
             let pressable = panel.is_some() && press && !mine;
             let said = s.presses.ended_on(&m.id).map(|(bot, why)| {
                 let name = cut(&state.name_of(bot), 32);
@@ -750,6 +789,7 @@ impl Client {
                     .and_then(|p| super::panel::shown_at(p, now_ms)),
                 can_keep: can_keep && panel.is_some() && pend.is_none(),
                 kept: kept.contains(&m.id),
+                ran,
                 panel,
                 pressable,
                 sig: 0,
@@ -757,6 +797,11 @@ impl Client {
             built.push(Row::Msg(Rc::new(row)));
         }
         built.extend(ephs.map(|(_, e)| Row::Eph(Rc::new(e))));
+        // A quiet line where this place's lists are not known: asked for
+        // once, to name its options by label.
+        if ask_lists {
+            self.ask_commands(&key, &channel);
+        }
         // The mark of a message jumped to fades from when its row is first
         // there, however long the server took to send it.
         if built.iter().any(|r| matches!(r, Row::Msg(m) if m.marked))
@@ -1973,6 +2018,10 @@ impl Client {
             }
             footer = footer.child(pop);
         }
+        // The palette of commands, or the list open in a command's fields.
+        footer = footer
+            .children(self.palette_view())
+            .children(self.form_list_view());
         let has_files = if self.eph {
             !self.eph_picks.is_empty()
         } else {
@@ -1993,13 +2042,20 @@ impl Client {
                 .on_input_change(|s: &mut Client, tx| {
                     parts::cap(&mut s.composer, 4000);
                     s.composer_changed(tx);
+                    s.palette_changed();
                 })
                 .on_submit(|s: &mut Client, tx| {
-                    if !s.mention_pick(tx) {
+                    let enter = KeyEvent {
+                        key: rune::Key::Enter,
+                        mods: Default::default(),
+                    };
+                    if !s.palette_key(&enter, tx) && !s.mention_pick(tx) {
                         s.send_line(tx);
                     }
                 })
                 .on_input_key(|s: &mut Client, e: &KeyEvent, tx| match e.key {
+                    // The palette takes its keys first.
+                    _ if s.palette_key(e, tx) => true,
                     // Up in an empty line edits the last message; with the
                     // list of mentions open, Up and Down move in it and Tab
                     // takes from it.
@@ -2039,6 +2095,9 @@ impl Client {
             )
             .border_layout()
             .on_press(|s: &mut Client| s.composer.focused = true);
+        if let Some(form) = self.form_view() {
+            return footer.child(bar.items_center().child(form));
+        }
         if can_attach {
             bar = bar.child(
                 parts::icon_btn("chat-attach", "clip", false, th)
@@ -2095,7 +2154,7 @@ impl MsgRow {
     /// A row of message `id` by `author` (called `name`) that offers
     /// nothing and shows no more than its text: where a message is drawn
     /// outside the list (kept at the top), and the start of a test's row.
-    fn bare(id: &str, author: &str, name: &str, me: &str) -> MsgRow {
+    pub(super) fn bare(id: &str, author: &str, name: &str, me: &str) -> MsgRow {
         MsgRow {
             id: id.to_owned(),
             author: author.to_owned(),
@@ -2135,6 +2194,7 @@ impl MsgRow {
             progress_at: None,
             can_keep: false,
             kept: false,
+            ran: None,
             sig: 0,
         }
     }
@@ -2179,6 +2239,7 @@ impl MsgRow {
             progress_at: m.progress_at,
             can_keep: m.can_keep,
             kept: m.kept,
+            ran: m.ran.clone(),
             sig: m.sig,
         }
     }
@@ -2224,6 +2285,7 @@ impl MsgRow {
         format!("{:?}", self.panel).hash(&mut h);
         (self.pressable, &self.pressed, &self.said).hash(&mut h);
         (self.progress_at, self.can_keep, self.kept).hash(&mut h);
+        self.ran.hash(&mut h);
         h.finish()
     }
 }
@@ -2311,6 +2373,7 @@ impl Client {
             progress_at: None,
             can_keep: false,
             kept: false,
+            ran: None,
             sig: 0,
         };
         let files: Vec<EphFileRow> = e
@@ -2796,8 +2859,38 @@ fn panel_of(
     state.panel(m).map(Rc::new)
 }
 
+/// A command someone ran, drawn as one quiet line, with the way to delete
+/// it when pointed at.
+fn ran_row(m: &MsgRow, words: &[String], bot: &str, th: &Theme) -> El {
+    let mut line = row()
+        .key(format!("chat-row-{}", m.id))
+        .hover_group()
+        .w_full()
+        .px(S5)
+        .py(2.0)
+        .hover_fill(th.surface_side)
+        .child(super::command::quiet_line(m, words, bot, th));
+    if m.can_delete {
+        let (id, mine) = (m.id.clone(), m.mine);
+        line = line.child(
+            parts::toolbar(th)
+                .pin(None, Some(-16.0), Some(S5), None)
+                .group_opacity(0.0, 1.0)
+                .child(
+                    parts::icon_btn(format!("chat-t-del-{}", m.id), "trash", false, th)
+                        .named(t("chat.deleteMessage"))
+                        .on_press_tx(move |s: &mut Client, tx| s.confirm_delete(&id, mine, tx)),
+                ),
+        );
+    }
+    col().w_full().pt(S3).child(line)
+}
+
 /// One message, drawn.
 fn message(m: Rc<MsgRow>, th: &Theme) -> El {
+    if let Some((words, bot)) = &m.ran {
+        return ran_row(&m, words, bot, th);
+    }
     // The row is a hover group: the toolbar and the time in the gutter
     // show while it is pointed at.
     let mut line = row()
@@ -3067,27 +3160,7 @@ fn message(m: Rc<MsgRow>, th: &Theme) -> El {
         tools = tools.child(
             parts::icon_btn(format!("chat-t-del-{}", m.id), "trash", false, th)
                 .named(t("chat.deleteMessage"))
-                .on_press_tx(move |s: &mut Client, tx| {
-                    let Some((key, channel)) = s.rows_for.clone() else {
-                        return;
-                    };
-                    let confirm = super::dialogs::Confirm {
-                        title: t("chat.delete.title"),
-                        body: if mine {
-                            t("chat.delete.own")
-                        } else {
-                            t("chat.delete.other")
-                        },
-                        action: t("common.delete"),
-                        danger: true,
-                        then: super::dialogs::Then::DeleteMessage {
-                            server: key,
-                            channel,
-                            id: id.clone(),
-                        },
-                    };
-                    s.open(super::Dialog::Confirm(confirm), tx);
-                }),
+                .on_press_tx(move |s: &mut Client, tx| s.confirm_delete(&id, mine, tx)),
         );
     }
     line = line.child(gutter).child(body);
@@ -3104,6 +3177,29 @@ fn message(m: Rc<MsgRow>, th: &Theme) -> El {
 }
 
 impl Client {
+    /// Asks whether to delete message `id` of the channel looked at.
+    fn confirm_delete(&mut self, id: &str, mine: bool, tx: &mut Tx) {
+        let Some((key, channel)) = self.rows_for.clone() else {
+            return;
+        };
+        let confirm = super::dialogs::Confirm {
+            title: t("chat.delete.title"),
+            body: if mine {
+                t("chat.delete.own")
+            } else {
+                t("chat.delete.other")
+            },
+            action: t("common.delete"),
+            danger: true,
+            then: super::dialogs::Then::DeleteMessage {
+                server: key,
+                channel,
+                id: id.to_owned(),
+            },
+        };
+        self.open(super::Dialog::Confirm(confirm), tx);
+    }
+
     pub(super) fn react(&mut self, id: &str, emoji: &str, on: bool) {
         self.trace(|| format!("react {id} {emoji} {on}"));
         let Some((key, channel)) = self.rows_for.clone() else {
@@ -3784,6 +3880,21 @@ mod tests {
         );
         // Drawn with the tool to keep, and to let go.
         let th = Theme::new(&super::super::theme::Look::default(), false);
+        let _ = message(Rc::new(row), &th);
+    }
+
+    #[test]
+    fn a_command_is_a_quiet_line_of_its_own() {
+        let th = Theme::new(&super::super::theme::Look::default(), false);
+        let mut row = row_of(None);
+        let plain = row.signature();
+        row.ran = Some((vec!["deploy".into(), "Live".into()], "Example".into()));
+        let ran = row.signature();
+        assert_ne!(plain, ran);
+        row.ran = Some((vec!["deploy".into(), "Staging".into()], "Example".into()));
+        assert_ne!(ran, row.signature(), "its words are part of the row");
+        assert_eq!(MsgRow::clone_of(&row).ran, row.ran);
+        row.can_delete = true;
         let _ = message(Rc::new(row), &th);
     }
 

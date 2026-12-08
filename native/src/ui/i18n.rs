@@ -97,7 +97,9 @@ pub fn tn(key: &str, count: i64, params: &[(&str, &str)]) -> String {
     fill(&t(&format!("{key}{form}")), &all)
 }
 
-fn fill(text: &str, params: &[(&str, &str)]) -> String {
+/// `text` with `{name}` filled in from `params`, in one pass: what is
+/// filled in is never read for more.
+pub fn fill(text: &str, params: &[(&str, &str)]) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(open) = rest.find('{') {

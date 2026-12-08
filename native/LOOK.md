@@ -143,6 +143,11 @@ or does something the web client cannot:
   window's own list, not the system's. A progress bar steps once a second
   and does not glide; the fold of what is kept is remembered in
   `settings.json`, not in a browser.
+- **A command's fields**: a choice is the window's `.select`, whose
+  options step with Up and Down while it has the keys (as a browser's
+  select does) and open in the float above the line on a press or Space;
+  a member's and a channel's list, and the palette, open in that same
+  float, where the list of mentions opens.
 - **The font** is Inter, which Rune brings, where the web takes the
   system's; code is in the system's monospace.
 - **Things move**: Rune eases new rows of the chat in and fades what a
