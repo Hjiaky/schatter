@@ -1,5 +1,19 @@
 # Not released yet
 
+- **On Windows itself, for the first time** (GitHub's Windows runner):
+  the program's tests pass there, toasts, the tray and the identity among
+  them. Three faults that Wine had not shown were found and mended. A
+  toast made after the thread of the last one had ended crashed the
+  program: Windows' runtime was set up per thread, and the process lost
+  it when the last of those threads ended; it is now kept for the
+  process (`CoIncrementMTAUsage`). Git turned the line ends of the test
+  files from Electron's storage into Windows' ones; they are kept as
+  bytes now (`.gitattributes`). A second start that came while the first
+  window was still being made was taken for one after the program had
+  ended: that start and every later one went to a new process instead of
+  the window that was open. It now waits for the window (the Rune copy,
+  `RUNE-CHANGES.md`).
+
 - **Sharing the screen under Wayland no longer kills the program on
   current desktops.** PipeWire 1.6 maps a buffer only as far as the
   producer marks it readable or writable, and `xdg-desktop-portal-wlr`
@@ -850,7 +864,9 @@ Whole parts:
    DXGI, GDI), the screen's sound, toasts, the tray, the keys, the
    taskbar's flash and the updater are built and compile-checked for
    Windows, and the program, the installer and the update were used under
-   Wine (`windows-use.sh`); none of it has run on Windows.
+   Wine (`windows-use.sh`). On Windows itself only the tests have run
+   (toasts, the tray, the identity, a second start); capture, the
+   screen's sound, the keys, the installer and the update have not.
 
 Nothing smaller is left in the inventory. A channel is held 2000
 messages at a time, and the logs of 24 channels, as in the web client:

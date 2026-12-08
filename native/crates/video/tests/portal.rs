@@ -188,7 +188,18 @@ fn the_portal_hands_over_the_screen_it_was_given() {
     let hex = std::env::var("SCHATTER_PAINTED").expect("SCHATTER_PAINTED");
     let n = u32::from_str_radix(&hex, 16).unwrap();
     let rgb = ((n >> 16) as u8, (n >> 8) as u8, n as u8);
-    let node = node_named("schatter-test-screen").expect("the test's stream in PipeWire");
+    // The stream is started beside this test and may take a while to show
+    // in PipeWire on a busy machine.
+    let began = Instant::now();
+    let node = loop {
+        match node_named("schatter-test-screen") {
+            Some(node) => break node,
+            None if began.elapsed() < Duration::from_secs(20) => {
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            None => panic!("the test's stream in PipeWire"),
+        }
+    };
 
     // No portal at all, which is what a desktop without one is: told in
     // words, at once, and nothing left running.

@@ -421,3 +421,18 @@ three changes'. After it none of 47 was wrong in each of five runs, and
 a move draws about ten frames where it drew about four. Rune should be
 asked for it with the other three, and it is dropped as soon as Rune's
 `settle` asks for the frame itself.
+
+## A fifth change, a fix
+
+Change 5 in `../third_party/rune/README.md`. A later launch hands itself
+to the running one; `handoff::deliver` (`open_url/instance.rs`) took a
+launch that came before the event loop ran (between claiming the pipe or
+socket and the first window, which on Windows' runner takes seconds) for
+one that came after the loop had ended. The process counted as exited for
+good: that launch went to a new detached process, and so did every later
+one, links included, so `App::on_reopen` never ran. A reopen that comes
+before the loop is now kept and sent when it starts (several as one).
+D-Bus already guarded this case. `tests/windows_shell.rs` found it on
+Windows, where it starts the second as soon as the first has its
+identity; a unit test in `open_url/instance/handoff_tests.rs` (run by
+`rune-tests.sh`) guards it. Rune should be asked for it with the others.
