@@ -19,6 +19,8 @@ dbus-run-session -- cargo test --bin schatter-native -- --ignored --test-threads
 xvfb-run -a -s "-screen 0 1600x1000x24" bash -c '
   openbox >/dev/null 2>&1 &
   sleep 1
-  cargo test --test e2e -- --ignored --nocapture &&
+  # One window at a time: the tests share the display, its keys and its
+  # pointer.
+  cargo test --test e2e -- --ignored --nocapture --test-threads=1 &&
   cargo test --test look -- --ignored --nocapture
 '

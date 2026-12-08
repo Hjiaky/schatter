@@ -230,6 +230,7 @@ impl Client {
             self.send(Cmd::LeaveTable);
         }
         self.play_turn = None;
+        self.play_text.clear();
         // A game with words of its own says them in the window's language.
         if let Some(play) = &self.play {
             play.language(i32::from(language() == "de"));
@@ -394,6 +395,20 @@ impl Client {
                 lines.push(format!("game turn seat={seat}"));
             }
             self.play_turn = turn;
+        }
+        // What an app alone shows in words, once each time it changes: how
+        // a test sees it. (A game's moving table would say it every frame.)
+        let alone = matches!(play.kind, play::Kind::HotSeat { players: 1, .. });
+        if self.trace && alone && looked.changed {
+            let said = play
+                .picture
+                .as_ref()
+                .map(|p| play::words(p))
+                .unwrap_or_default();
+            if said != self.play_text {
+                lines.push(format!("game text {}", cut(&said, 1024)));
+                self.play_text = said;
+            }
         }
         for sound in sounds {
             self.send(Cmd::GameSound(sound));
@@ -581,6 +596,13 @@ impl Client {
                     .w_full(),
             )
         };
+        // A folder app's row ends in its file and the first digits of its
+        // hash, which are there to be compared: it wraps rather than cut
+        // them off.
+        let row_item = |id: String, label: String| match game.file() {
+            Some(_) => parts::menu_item_wrapped(id, label, th).px(S2),
+            None => item(id, label),
+        };
         let mut items = Vec::new();
         let id = game.id();
         // A key for the row that tells two files apart, and stays one key.
@@ -615,7 +637,7 @@ impl Client {
         };
         if game.file().is_some() && game.max == 1 {
             let game = game.clone();
-            items.push(item(format!("game-pick-{key}"), label).on_press_tx(
+            items.push(row_item(format!("game-pick-{key}"), label).on_press_tx(
                 move |s: &mut Client, tx| {
                     s.menu = None;
                     s.game_pick = game.id();
@@ -626,7 +648,7 @@ impl Client {
         }
         if !picked {
             items.push(
-                item(format!("game-pick-{key}"), label)
+                row_item(format!("game-pick-{key}"), label)
                     .on_press(move |s: &mut Client| s.game_pick = id.clone()),
             );
             return items;

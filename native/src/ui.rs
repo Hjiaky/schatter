@@ -753,6 +753,9 @@ pub struct Client {
     play: Option<crate::play::Play>,
     /// Whose turn the window last said it was, for `--trace`.
     play_turn: Option<(Option<u32>, bool)>,
+    /// The text the game's picture held when the window last said it,
+    /// for `--trace`.
+    play_text: String,
     /// Whether each server had tables when the window last looked.
     tables: HashMap<Key, bool>,
     /// Whether games are heard (for this run of the program).
@@ -897,6 +900,7 @@ impl Client {
             offer_traced: None,
             play: None,
             play_turn: None,
+            play_text: String::new(),
             tables: HashMap::new(),
             game_sound: true,
             game_keys: false,
