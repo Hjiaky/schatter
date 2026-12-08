@@ -74,6 +74,7 @@ pub const FEATURES: &[&str] = &[
     "regular",
     "bot",
     "panel",
+    "commands",
 ];
 
 pub const MAX_TOPIC_LEN: usize = 200;
@@ -754,6 +755,19 @@ pub enum ClientMsg {
         ts: i64,
         sig: String,
     },
+    /// A bot's list of commands (feature `commands`), replacing the last:
+    /// `commands` is compact JSON, `sig` is over
+    /// [`crate::auth::commands_payload`]. Answered with `commands_ok`.
+    CommandsSet {
+        ts: i64,
+        commands: String,
+        sig: String,
+    },
+    /// The commands of the bots that may see `channel` (a channel or a
+    /// conversation the asker may see). Answered with `bot_commands`.
+    BotCommands {
+        channel: String,
+    },
     // For moderators.
     InviteList,
     BansGet,
@@ -1184,6 +1198,17 @@ pub enum Action {
 // Built, written to the socket and dropped: boxing the large ones would buy nothing.
 #[allow(clippy::large_enum_variant)]
 pub enum ServerMsg {
+    /// The list of commands sent at `ts` is the bot's now.
+    CommandsOk {
+        ts: i64,
+    },
+    /// The lists of the bots that may see `channel`, as each signed its
+    /// own; `more`: there were more than `schatter_proto::command::MAX_BOTS`.
+    BotCommands {
+        channel: String,
+        bots: Vec<crate::db::Declared>,
+        more: bool,
+    },
     /// An ephemeral message, as the author signed it.
     Eph {
         e: Ephemeral,

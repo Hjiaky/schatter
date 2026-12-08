@@ -138,6 +138,9 @@ pub struct Budgets {
     pub uploads: TokenBucket,
     pub actions: TokenBucket,
     pub reactions: TokenBucket,
+    /// Setting a bot's list of commands: each is up to 16 kB stored and
+    /// checked whole.
+    pub commands: TokenBucket,
     pub new_dms: TokenBucket,
     /// Pokes: each one rings on someone else's devices.
     pub pokes: TokenBucket,
@@ -195,6 +198,9 @@ impl Budgets {
             uploads: TokenBucket::new(60.0, 2.0),
             actions: TokenBucket::new(30.0, 1.0),
             reactions: TokenBucket::new(20.0, 2.0),
+            // Four in a row (a bot that starts, and starts again), then one
+            // a minute: a list is set when the bot changes, not as it runs.
+            commands: TokenBucket::new(4.0, 1.0 / 60.0),
             // Five new conversations, then one more every two minutes.
             new_dms: TokenBucket::new(5.0, 1.0 / 120.0),
             // Three in a row, then one every twenty seconds: enough to
@@ -248,6 +254,7 @@ impl Budgets {
             &self.uploads,
             &self.actions,
             &self.reactions,
+            &self.commands,
             &self.new_dms,
             &self.pokes,
             &self.relay,

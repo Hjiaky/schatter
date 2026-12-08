@@ -314,3 +314,121 @@ cannot be pressed. In the web client: `data-testid` `panel`, `panel-fields`, `pa
   it does not, and with `ui` it is refused. Without, it is taken and the panel is gone.
 - A key twice in `meta` is not refused (every reader here keeps the last); this is Known gap 33
   in `docs/ARCHITECTURE.md`.
+
+## 15. The wire of commands, as built (step 5)
+
+Fixed here so that server, core and both clients are built to the same thing. Where this and §6
+differ, this holds. The numbers and the rules for a name and a text are in `proto::command`,
+which the server and the Rust core both take; the web client has them in
+`client/src/lib/command.ts`.
+
+Feature `commands` in the server's list.
+
+### Declaring
+
+A member marked a bot now (from the database, at this request) sets its list, replacing the
+last one:
+
+```
+commands_set {ts, commands, sig}          ─▶  server
+                                          ◀─  commands_ok {ts}
+```
+
+`commands` is a compact JSON string, at most 16 384 bytes, on one line, stored and passed on byte
+for byte as signed. `sig` is the bot's signature over
+
+```
+schatter-commands-v1\n{server_id}\n{ts}\n{commands}
+```
+
+so a client can check that the list is the bot's and not the server's alone. The string is
+`proto::commands_payload`.
+
+```
+{"v": 1, "list": [command, …]}                              0 to 20 commands; v is the number 1
+command: {"name": name, "desc": text, "args"?: [arg, …]}     0 to 4 args; no args = none
+arg:     {"name": name, "kind": kind, "need"?: bool, "options"?: [{"id": id, "label": label}, …]}
+kind:    "text" | "number" | "member" | "channel" | "choice"
+```
+
+- `name` (of a command and of an argument): 1 to 24 of `a-z`, `0-9`. Every command of a list has a
+  name of its own; so has every argument of a command.
+- `desc`: 1 to 100 characters, by the rule of a panel's text (`proto::panel::valid_text`): no
+  control character, nothing that turns the line around or breaks it, not white space alone.
+- `options` is there exactly when `kind` is `choice`: 2 to 12, each with an `id` as a panel's id
+  (1 to 32 of `a-z0-9_-`) and a `label` as a panel's label (1 to 40 characters); ids differ.
+- `need` absent is `false`. A key that is not named above is refused, at any depth.
+- `ts` is a time as everywhere (`0` to `proto::MAX_TIME_MS`) and later than the `ts` of the list
+  stored now, so that an older list cannot be put back.
+- An empty `list` takes the bot's commands away.
+
+**The server** refuses as `bad_request`: "Only a bot declares commands.", "Invalid list of
+commands.", "A newer list of commands exists.", and a signature that does not hold as
+`bad_signature`. Each `commands_set` that is well formed costs the member's budget `commands` (4 at
+once, then one a minute), whatever becomes of it after that. A list that is byte for byte the one stored is not written again
+and goes to nobody; either way the sender is answered `commands_ok` with the `ts` it sent. The
+list is nobody's but the bot's to change, and goes when the mark goes, when the bot leaves or is
+removed. It is told to nobody when set: who wants it asks.
+
+### Asking
+
+```
+bot_commands {channel}                    ─▶  server
+                                          ◀─  bot_commands {channel, bots: [{bot, ts, commands, sig}, …], more}
+```
+
+- `channel` is a channel or a conversation the asker may see now; any other is refused like one
+  that is not there ("Channel not found."). The answer lists the members marked a bot now that
+  may see that place now (in a conversation: the other one of the two, if marked) and have a list
+  that is not empty, each as it signed it. At most 16 bots, by id; `more` says that there were
+  more. On the budget `reads`. Never part of `ready`.
+- Nothing is pushed when a list changes: a client asks again whenever the palette opens.
+
+### Running
+
+A command is a message (`send`), in a channel or a conversation, whose `meta` is
+`{"cmd": cmd}` and holds nothing else:
+
+```
+"cmd": {"bot": user_id, "name": name, "args": {name: value, …}}      args: 0 to 4 entries
+```
+
+signed by whoever runs it like every message (`msg2`), with `content` the readable line ("/deploy
+staging"), which is what older clients show. No new permission: who may send there may run.
+
+**The server** checks, at this request: the form (`bot` 64 lower-case hex, `name` a name, `args`
+an object of names); then, after the signature: `bot` is a member marked a bot now who may see
+this place now; its list stored now has a command of that name ("Command not found.",
+`not_found`, for all three); every argument is declared, every argument it `need`s is there, and
+each value fits its kind:
+
+| kind | value |
+|---|---|
+| `text` | a string by the rule of a panel's text, 1 to 200 characters |
+| `number` | a JSON number, at most 2⁵³ − 1 either side of zero |
+| `member` | the id of a member now |
+| `channel` | the id of a channel (not a conversation) the sender may see now |
+| `choice` | the `id` of one of the argument's options |
+
+else "Invalid command." (`bad_request`); a channel the sender may not see is refused like one
+that is not there. A command message cannot be edited ("A command cannot be edited."), neither
+into one nor out of one; it can be deleted. An ephemeral message carries no command.
+
+**The bot** receives the message as the message it is. The core gives it a typed view
+(`core::command::Run::of`): only of a message whose signature held, whose `meta` is `cmd` alone,
+meant for this bot, naming a command of the list the bot declared, with arguments that fit it.
+
+**A client** draws a command message as a command only when its signature held, its author is not
+blocked, `cmd.bot` is a member marked a bot now, and `cmd` holds to the form above; otherwise it is
+the text alone. In a channel it is one quiet line, "*name* ran deploy staging", made of the
+runner's name and the command's name and argument values as plain text, never markup; in a
+conversation with the bot it is one's own message, as any. A client checks a declaration's
+signature and form before it offers a command; one that does not hold is not offered.
+
+**Decided while building it** (where §6 and §10 point 2 left a question open):
+
+- The text and `cmd` are both the runner's word; nothing holds them to saying the same (as Known
+  gap 34 for panels). Clients draw the quiet line from `cmd`, not from the text.
+- A command pings nobody: `meta` holds `cmd` alone, no `at`, `re`, `files` or `ui`.
+- That a `member` or `channel` value exists is checked by the server when the command is sent;
+  the core checks only the form, and a bot that cares asks its `State`.

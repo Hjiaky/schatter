@@ -8,6 +8,7 @@
 
 use ed25519_dalek::{Signature, VerifyingKey};
 
+pub mod command;
 pub mod panel;
 
 pub const PROTOCOL_VERSION: u32 = 1;
@@ -116,6 +117,13 @@ pub fn game_payload(
 /// handing one person's poke to another.
 pub fn poke_payload(server_id: &str, to: &str, id: &str, ts: i64, text: &str) -> String {
     format!("schatter-poke-v1\n{server_id}\n{to}\n{id}\n{ts}\n{text}")
+}
+
+/// A bot's list of commands (`commands_set`, feature `commands`): the bot
+/// states it, once, to this server, at `ts`. `commands` is compact JSON
+/// (see [`command`]) and validated to hold no line break.
+pub fn commands_payload(server_id: &str, ts: i64, commands: &str) -> String {
+    format!("schatter-commands-v1\n{server_id}\n{ts}\n{commands}")
 }
 
 /// Hex digits in the id of a direct-message channel.

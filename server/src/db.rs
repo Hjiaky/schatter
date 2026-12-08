@@ -313,6 +313,18 @@ CREATE INDEX channels_listed ON channels (position, created_at) WHERE kind != 'd
     r#"
 ALTER TABLE users ADD COLUMN bot INTEGER NOT NULL DEFAULT 0;
 "#,
+    // 20 (numbered when merged: 18 and 19 come from work beside this): the
+    // list of commands a bot declared (feature `commands`), as it signed
+    // it, one per bot. It goes with the mark: taking the mark away,
+    // leaving and being removed delete it.
+    r#"
+CREATE TABLE bot_commands (
+    user     TEXT PRIMARY KEY,
+    ts       INTEGER NOT NULL,
+    commands TEXT NOT NULL,
+    sig      TEXT NOT NULL
+) WITHOUT ROWID;
+"#,
 ];
 
 /// What became of a `case_drop` that found its row.
@@ -718,6 +730,61 @@ impl Db {
                 row_to_member,
             )
             .optional()?)
+    }
+
+    /// The list of commands `bot` declared, if it is a member marked a bot
+    /// now and declared one.
+    pub fn commands_of(&self, bot: &str) -> Result<Option<Declared>> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT c.user, c.ts, c.commands, c.sig FROM bot_commands c
+                 JOIN users u ON u.id = c.user
+                 WHERE c.user = ?1 AND u.status = 'member' AND u.bot = 1",
+                [bot],
+                row_to_declared,
+            )
+            .optional()?)
+    }
+
+    /// The lists of every member marked a bot now, by id, from `after`
+    /// on (exclusive), at most `limit`.
+    pub fn declared_after(&self, after: &str, limit: usize) -> Result<Vec<Declared>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare_cached(
+            "SELECT c.user, c.ts, c.commands, c.sig FROM bot_commands c
+             JOIN users u ON u.id = c.user
+             WHERE c.user > ?1 AND u.status = 'member' AND u.bot = 1
+             ORDER BY c.user LIMIT ?2",
+        )?;
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let rows = stmt.query_map(params![after, limit], row_to_declared)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Stores `bot`'s list, or with `None` takes it away; only while it is
+    /// a member marked a bot.
+    pub fn set_commands(&self, bot: &str, list: Option<(i64, &str, &str)>) -> Result<()> {
+        let conn = self.conn();
+        match list {
+            None => {
+                conn.execute("DELETE FROM bot_commands WHERE user = ?1", [bot])?;
+            }
+            Some((ts, commands, sig)) => {
+                let stored = conn.execute(
+                    "INSERT INTO bot_commands (user, ts, commands, sig)
+                     SELECT id, ?2, ?3, ?4 FROM users
+                     WHERE id = ?1 AND status = 'member' AND bot = 1
+                     ON CONFLICT (user) DO UPDATE SET
+                         ts = excluded.ts, commands = excluded.commands, sig = excluded.sig",
+                    params![bot, ts, commands, sig],
+                )?;
+                if stored == 0 {
+                    return Err(Gone("Member").into());
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Whether a moderator has muted `id` in voice.
@@ -1918,6 +1985,15 @@ pub fn count_text(conn: &Connection, user: &str, day: i64, bytes: i64, max: i64)
     Ok(n > 0)
 }
 
+fn row_to_declared(r: &rusqlite::Row<'_>) -> rusqlite::Result<Declared> {
+    Ok(Declared {
+        bot: r.get(0)?,
+        ts: r.get(1)?,
+        commands: r.get(2)?,
+        sig: r.get(3)?,
+    })
+}
+
 /// Makes `id` a member, for the first time or again; see [`Db::admit_user`].
 fn admit_user(conn: &Connection, id: &str, name: &str, invite: Option<&str>) -> Result<()> {
     conn.execute(
@@ -2102,7 +2178,20 @@ pub fn set_user_bot(conn: &Connection, id: &str, on: bool) -> Result<()> {
     if marked == 0 {
         return Err(Gone("Member").into());
     }
+    // A bot's commands go with the mark.
+    if !on {
+        conn.execute("DELETE FROM bot_commands WHERE user = ?1", [id])?;
+    }
     Ok(())
+}
+
+/// A bot's list of commands as it signed it: when, what, the signature.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Declared {
+    pub bot: String,
+    pub ts: i64,
+    pub commands: String,
+    pub sig: String,
 }
 
 /// Marks a member as gone (`left`, later `kicked` or `banned`). The row
@@ -2113,6 +2202,7 @@ pub fn set_user_gone(conn: &Connection, id: &str, status: &str) -> Result<()> {
         "UPDATE users SET status = ?2, role = 'member', bot = 0 WHERE id = ?1",
         [id, status],
     )?;
+    conn.execute("DELETE FROM bot_commands WHERE user = ?1", [id])?;
     conn.execute("DELETE FROM group_members WHERE user = ?1", [id])?;
     // They are taken off every access list, or coming back would put them
     // into the private channels again. A list that names nobody else is
