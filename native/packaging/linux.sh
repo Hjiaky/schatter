@@ -9,8 +9,9 @@
 #   schatter-native-<version>-x86_64.AppImage       where appimagetool is given
 #
 # All four hold the same tree: the program, its desktop entry, the icon in
-# the sizes desktops ask for, and what a software centre shows. Only the
-# program goes in; the libraries it needs are the system's, and the deb
+# the sizes desktops ask for, what a software centre shows, and the licence
+# and the notices of the libraries in the program (packaging/notices.sh).
+# Only the program goes in; the libraries it needs are the system's, and the deb
 # and the rpm name them.
 set -eu
 cd "$(dirname "$0")/.."
@@ -38,6 +39,9 @@ install -m 644 packaging/linux/$name.desktop "$usr/share/applications/$name.desk
 sed "s/@VERSION@/$version/; s/@DATE@/$day/" packaging/linux/$name.metainfo.xml \
     > "$usr/share/metainfo/de.schatter.native.metainfo.xml"
 install -m 644 ../LICENSE "$usr/share/doc/$name/copyright"
+# The notices of the libraries in the program.
+sh packaging/notices.sh "$usr/share/doc/$name/THIRD-PARTY-NOTICES.txt"
+chmod 644 "$usr/share/doc/$name/THIRD-PARTY-NOTICES.txt"
 mark=../desktop/icons/app.png
 for size in 16 24 32 48 64 128 256 512; do
     dir=$usr/share/icons/hicolor/${size}x$size/apps
@@ -125,6 +129,7 @@ cp -a "$usr" %{buildroot}/usr
 /usr/share/metainfo/de.schatter.native.metainfo.xml
 /usr/share/icons/hicolor/*/apps/$name.png
 %license /usr/share/doc/$name/copyright
+%license /usr/share/doc/$name/THIRD-PARTY-NOTICES.txt
 SPEC
     rpmbuild -bb --quiet --target x86_64 \
         --define "_topdir $work/rpm" --define "_rpmdir $work/rpm/out" \

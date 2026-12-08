@@ -2093,7 +2093,11 @@ versions the server does not (`native/README.md`). It runs on Linux
   notices and words. Settings → About shows `CHANGELOG.md` as the web
   client does (`changelog.rs`, the same parse and ends), the newest
   release marked as this one; the first start after an update says the
-  version and opens them.
+  version and opens them. One line there says that the program holds
+  software of others and where the file of their notices lies (beside the
+  program on Windows, `share/doc/schatter-native` of its prefix on Linux,
+  looked for once; where it is not found, as under `cargo run`, that the
+  packages bring it).
 - **What is kept.** `identity.json` (the web client's format, readable by
   its owner only on Unix; on Windows the profile's own permissions; one
   that cannot be read is moved as it is to `identity.unreadable.<ms>.json`,
@@ -3283,11 +3287,8 @@ numbers:
     days old on crates.io; it was checked here against dav1d to the byte
     on six streams of libaom, SVT-AV1 and rav1e (10 bits, 4:4:4, film
     grain), and attacked as below, not against the Argon or libaom test
-    vectors; it has no `unsafe`, but does not forbid it. The packages do
-    not yet carry libvpx's notice, nor libaom's and the Alliance for Open
-    Media's patent licence (`LICENSE-AV1`, `PATENTS-AV1` in the crate),
-    which those licences ask for beside a binary (as gap 34 says of
-    VP8). The time of an Ogg packet is its page's, spread evenly over the
+    vectors; it has no `unsafe`, but does not forbid it. The time of an
+    Ogg packet is its page's, spread evenly over the
     packets the page ends: a seek lands within a page of where it was
     asked. An MP3's encoder delay (LAME's tag) is played, not left
     out as a browser leaves it. That the film's sound and pictures stay
@@ -3309,10 +3310,26 @@ numbers:
     extension that would (`color-space`), so a browser's screen in VP8,
     which Chromium makes in full range and BT.709, is shown here as every
     browser on the server shows it, as BT.601 in limited range: darker,
-    and a little off in hue. Built packages carry this program's licence
-    alone and no notices of the libraries in it; these two crates' BSD
-    part, like OpenH264's licence, asks for its notice beside a binary.
-    It was not tried against Firefox, nor on Windows.
+    and a little off in hue. The notices of the libraries in the packages
+    (`THIRD-PARTY-NOTICES.txt`, made by `native/packaging/notices.sh`,
+    in every package of the program beside its licence, and named in
+    Settings → About) are the texts the crates themselves carry: the
+    `NOTICE` of the two VP8 crates (the licence of RFC 6386's code),
+    OpenH264's and libopus's where their source is, `LICENSE-VP9` and
+    `LICENSE-AV1` with the patent licences of `fabric_vp9` and
+    `fabric_av1`, and the MIT, Apache-2.0 and MPL-2.0 texts. What stays
+    open: 32 packages carry no text of their own (the Symphonia crates,
+    under MPL-2.0, `taffy`, `wasmi`, `openh264`, `clipboard-win` and
+    others); for them the file names the licence and, for MIT,
+    Apache-2.0 and MPL-2.0, gives the standard text without their
+    copyright line, and for `clipboard-win` (BSL-1.0) no text at all. The
+    list is of every package of the program for both systems, not of the
+    ones one system's build links. The libraries the program loads from
+    the system (Vulkan, ALSA, PipeWire, X11 and the others the packages
+    name) are not carried and have no notice here; nor has anything that
+    is no crate (the web client's emoji data). That the texts are all
+    that those licences ask for has been judged by no one with standing
+    to say so. It was not tried against Firefox, nor on Windows.
 35. What reads anyone's bytes in the native client was attacked in
     December 2026 (`native/src/attack.rs`: good samples damaged at random
     for a fixed time, with a watchdog and a count of memory, minutes a

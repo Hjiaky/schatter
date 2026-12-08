@@ -51,6 +51,10 @@ export default {
   'native.game.noGame': 'In diesem Kanal gibt es kein Spiel zum Mitspielen.',
   'native.about.changesHint':
     'Jede Version der Desktop-App, die neueste zuerst. Dieses Programm zählt seine eigenen Versionen: Hier läuft {version}, und keine von diesen ist sie. Der Web-Client bekommt dieselben Änderungen, wenn sein Server aktualisiert wird.',
+  'native.about.notices':
+    'Dieses Programm enthält Software anderer, unter deren eigenen Lizenzen. Ihre Hinweise stehen in {path}.',
+  'native.about.noticesMissing':
+    'Dieses Programm enthält Software anderer, unter deren eigenen Lizenzen. Ihre Hinweise liegen den Paketen bei, in der Datei THIRD-PARTY-NOTICES.txt.',
   'native.moved.taken': 'Aus der Desktop-App übernommen: {what}. Die Desktop-App behält ihre eigenen und läuft weiter wie bisher.',
   'native.moved.identity': 'deine Identität',
   'native.moved.servers_one': 'einen Server',

@@ -192,6 +192,7 @@ them by, and as three more for Linux. `native.yml` makes them all:
 ```bash
 cargo build --release --locked
 packaging/linux.sh 0.1.0 out [appimagetool]   # the four for Linux; needs dpkg-dev, rpm, imagemagick
+packaging/notices.sh THIRD-PARTY-NOTICES.txt   # linux.sh and the installer run this themselves; needs python3
 packaging/manifest.sh 0.1.0 out
 packaging/try-linux.sh out [dir for screenshots]
 ```
@@ -200,7 +201,12 @@ Every Linux package holds the same tree: the program, its desktop entry
 (`packaging/linux/schatter-native.desktop`), the icon in eight sizes from
 16 to 512 (`desktop/icons/app.png`, made smaller), what a software centre
 shows (`packaging/linux/schatter-native.metainfo.xml`, as
-`de.schatter.native`) and the licence. Only the program goes in, some 25 MB
+`de.schatter.native`), the licence and the notices of the libraries in the
+program (`share/doc/schatter-native/THIRD-PARTY-NOTICES.txt`, some 300 KB
+of text, which `packaging/notices.sh` writes from `Cargo.lock` and the
+files the crates carry; the installer puts the same file beside the
+program, and the uninstaller takes it away; Settings → About names where
+it lies). Only the program goes in, some 25 MB
 packed; the libraries are the system's. The deb and the rpm name them:
 glibc 2.39 (the build machine's, Ubuntu 24.04: an older system starts
 none of the four), libstdc++, ALSA, PipeWire's library, and what the
@@ -214,7 +220,8 @@ entry for writes none.
 
 `try-linux.sh` unpacks each of the four into a root of its own, validates
 the entry (`desktop-file-validate`) and the metainfo (`appstreamcli`),
-measures the icons, checks that the deb's libraries are packages this
+measures the icons, checks that the notices are there and name the codecs
+and the licences that ask for a notice, checks that the deb's libraries are packages this
 system knows, starts each program on a virtual display with a home of its
 own, waits for its window, and looks whether it wrote an entry where it
 should and none where it should not.

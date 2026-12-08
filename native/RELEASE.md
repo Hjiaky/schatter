@@ -148,10 +148,8 @@
   browsers play it (47 pictures each in three seconds, libvpx); the whole
   run passed, 25 of 25, with the browser's own VP8 screen (4c, 4d) shown
   in the colours a browser here shows it in. **Not done**: the
-  packages carry no notices of the libraries in them (this program's
-  licence alone): the BSD part of these two crates asks for its notice
-  with a binary, as OpenH264's licence does (`docs/ARCHITECTURE.md` →
-  Known gaps 34). Not tried against Firefox, nor on Windows.
+  notices of the libraries in the packages have gaps (`docs/ARCHITECTURE.md`
+  → Known gaps 34). Not tried against Firefox, nor on Windows.
 - **Films and sounds in the messages play as in the browser.** A film
   attached to a message plays in it, at the web client's size (as wide as
   it is, 420 points at most), with the browser's controls: play and
@@ -777,7 +775,13 @@ tried", and that list is what stands between this and 0.1.0.
   deb and an rpm for Linux and the Windows program alone (`native.yml`,
   README → "Packages"). Each Linux package brings the desktop entry, the
   icon in eight sizes and the metainfo; the deb and the rpm name the
-  libraries. The Windows program and installer carry icon and version;
+  libraries. Every package of the program (the four for Linux and the
+  installer; the Windows program alone is one file and carries none) holds
+  `THIRD-PARTY-NOTICES.txt` beside the licence: the licences, patent
+  licences and notices the libraries in the program carry, made from
+  `Cargo.lock` by `packaging/notices.sh`, which Settings → About names
+  (README → "Packages"; the gaps that remain are in `docs/ARCHITECTURE.md`
+  → Known gaps 34). The Windows program and installer carry icon and version;
   the installer makes an entry in the Start menu and on the desktop,
   uninstalls, and can be run without a window over a running program
   (`/S /RUN`, or `/S --updated` as the program updating itself runs it). With them come `SHA256SUMS` and

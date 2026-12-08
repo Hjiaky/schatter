@@ -1,5 +1,5 @@
 ; The Windows installer (packaging/windows/installer.sh runs this):
-;   makensis -DVERSION=<version> -DNUMBERS=<n.n.n.0> -DBIN=<schatter-native.exe> -DOUT=<installer.exe> schatter.nsi
+;   makensis -DVERSION=<version> -DNUMBERS=<n.n.n.0> -DBIN=<schatter-native.exe> -DNOTICES=<THIRD-PARTY-NOTICES.txt> -DOUT=<installer.exe> schatter.nsi
 ; Installs for the current user only (no administrator needed), with an
 ; entry in the Start menu and on the desktop and an uninstaller. What the
 ; program keeps (identity, servers, settings) is in %APPDATA%\Schatter\native
@@ -24,6 +24,9 @@ Unicode true
 !endif
 !ifndef BIN
   !error "BIN is not set"
+!endif
+!ifndef NOTICES
+  !error "NOTICES is not set"
 !endif
 !ifndef OUT
   !define OUT "schatter-native-${VERSION}-windows-x86_64-setup.exe"
@@ -97,6 +100,8 @@ Section "Schatter"
   Call WaitForProgram
   SetOutPath "$INSTDIR"
   File "/oname=schatter-native.exe" "${BIN}"
+  ; The notices of the libraries in the program, where it looks for them (Settings -> About).
+  File "/oname=THIRD-PARTY-NOTICES.txt" "${NOTICES}"
   WriteUninstaller "$INSTDIR\uninstall.exe"
   CreateShortCut "$SMPROGRAMS\${ENTRY}" "${EXE}"
   CreateShortCut "$DESKTOP\${ENTRY}" "${EXE}"
@@ -137,6 +142,7 @@ Section "Uninstall"
   Delete "$SMPROGRAMS\${ENTRY}"
   Delete "$DESKTOP\${ENTRY}"
   Delete "${EXE}"
+  Delete "$INSTDIR\THIRD-PARTY-NOTICES.txt"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"
   DeleteRegKey HKCU "${UNINSTALL_KEY}"

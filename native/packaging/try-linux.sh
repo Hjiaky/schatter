@@ -2,9 +2,9 @@
 # Tries the Linux packages packaging/linux.sh made:
 #   packaging/try-linux.sh <dir with the packages> [dir for screenshots]
 # Each is unpacked into a root of its own (never into this system), looked
-# through (the entry, the icons, the metainfo, what it says it needs), and
-# its program started on a virtual display with a home of its own until
-# its window is there.
+# through (the entry, the icons, the metainfo, the notices, what it says it
+# needs), and its program started on a virtual display with a home of its
+# own until its window is there.
 #
 #   apt install xvfb openbox xdotool imagemagick mesa-vulkan-drivers \
 #     desktop-file-utils appstream rpm cpio
@@ -30,6 +30,14 @@ look() {
             bad "$what: the icon of $size"
     done
     "$usr/bin/$name" --version | grep -q "^$name " || bad "$what: --version"
+    # The licence, and the notices of the libraries in the program: there,
+    # and naming the codecs and the licences that ask for a notice.
+    test -s "$usr/share/doc/$name/copyright" || bad "$what: no copyright file"
+    local notices=$usr/share/doc/$name/THIRD-PARTY-NOTICES.txt
+    test -s "$notices" || bad "$what: no THIRD-PARTY-NOTICES.txt"
+    for word in fabric_av1 fabric_vp9 openh264 'Alliance for Open Media' 'Mozilla Public License'; do
+        grep -qF "$word" "$notices" 2>/dev/null || bad "$what: the notices do not name $word"
+    done
 }
 
 # Starts a program and waits for its window. A home of its own: nothing

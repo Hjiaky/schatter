@@ -115,6 +115,9 @@ installer() {
       wine wineboot --init >/dev/null 2>&1 || true
       timeout 180 wine '$out' /S
       test -f \"\$WINEPREFIX/$dir/schatter-native.exe\"
+      for word in fabric_av1 fabric_vp9 openh264 'Alliance for Open Media' 'Mozilla Public License'; do
+        grep -qF \"\$word\" \"\$WINEPREFIX/$dir/THIRD-PARTY-NOTICES.txt\"
+      done
       wine reg query '$key' /v DisplayVersion | grep -q 0.0.1
       find \"\$WINEPREFIX/drive_c\" -name 'Schatter (native).lnk' | grep -q .
       timeout 120 wine \"\$WINEPREFIX/$dir/uninstall.exe\" /S

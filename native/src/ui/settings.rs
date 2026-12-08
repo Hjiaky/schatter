@@ -2114,7 +2114,8 @@ impl Client {
             .child(
                 section()
                     .child(rich(line, mono).font(TEXT_S).color(th.text_3).wrap())
-                    .child(source_line),
+                    .child(source_line)
+                    .child(parts::hint(notices_line(), th)),
             )
             .children(self.update_section(cx))
             .child(
@@ -2304,6 +2305,38 @@ impl Client {
 }
 
 /// The patch notes this program was built with, read once.
+/// The file of the notices of the libraries in this program, where a
+/// package put it: beside the program (the Windows installer, the tarball
+/// started where it lies) or in `share/doc` of its prefix (deb, rpm, the
+/// tarball unpacked into one, the AppImage). Looked for once.
+fn notices_file() -> Option<&'static std::path::Path> {
+    static FILE: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+    FILE.get_or_init(|| {
+        const NAME: &str = "THIRD-PARTY-NOTICES.txt";
+        let dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
+        [
+            dir.join(NAME),
+            dir.join("../share/doc/schatter-native").join(NAME),
+        ]
+        .into_iter()
+        .find(|p| p.is_file())
+        .map(|p| p.canonicalize().unwrap_or(p))
+    })
+    .as_deref()
+}
+
+/// One line for Settings → About: the program holds software of others,
+/// and where their notices are, or that the packages bring them.
+fn notices_line() -> String {
+    match notices_file() {
+        Some(path) => tp(
+            "native.about.notices",
+            &[("path", &path.display().to_string())],
+        ),
+        None => t("native.about.noticesMissing"),
+    }
+}
+
 fn notes() -> &'static [crate::changelog::Release] {
     static NOTES: std::sync::OnceLock<Vec<crate::changelog::Release>> = std::sync::OnceLock::new();
     NOTES.get_or_init(|| crate::changelog::parse(crate::changelog::NOTES))
