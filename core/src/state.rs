@@ -703,6 +703,7 @@ fn weigh_member(m: &Member) -> usize {
             .sum::<usize>()
         + m.avatar.as_ref().map_or(0, String::len)
         + m.card.as_ref().map_or(0, String::len)
+        + m.bot_by.as_ref().map_or(0, String::len)
 }
 
 fn weigh_voice(v: &VoiceState) -> usize {
@@ -800,6 +801,8 @@ mod tests {
             card: None,
             skin: None,
             bot: false,
+            bot_by: None,
+            bot_at: None,
         }
     }
 

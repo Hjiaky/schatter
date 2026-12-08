@@ -156,6 +156,8 @@ pub struct Server {
     /// is not asked for again meanwhile.
     pub paging: Option<(String, Instant)>,
     pub presence: HashMap<String, Presence>,
+    /// What each bot reads of what this member may see, as last asked.
+    pub bot_reads: HashMap<String, Vec<String>>,
     /// Authors whose names were asked for.
     pub asked_names: HashSet<String>,
     /// Actions sent and not yet answered, by id: what they were.
@@ -242,6 +244,7 @@ impl Server {
             asked_previews: HashSet::new(),
             paging: None,
             presence: HashMap::new(),
+            bot_reads: HashMap::new(),
             asked_names: HashSet::new(),
             acting: HashMap::new(),
             marked: None,
@@ -1779,6 +1782,13 @@ impl Client {
             Frame::Presence { presence } => {
                 if s.presence.len() < 1000 || s.presence.contains_key(&presence.user) {
                     s.presence.insert(presence.user.clone(), presence.clone());
+                }
+            }
+            // Held by the core to a key and to as many channels as are
+            // kept; here to as many bots as anyone opens the cards of.
+            Frame::BotReads { user, channels } => {
+                if s.bot_reads.len() < 256 || s.bot_reads.contains_key(user) {
+                    s.bot_reads.insert(user.clone(), channels.clone());
                 }
             }
             Frame::Acted { id } => {

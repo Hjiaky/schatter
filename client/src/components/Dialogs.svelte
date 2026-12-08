@@ -11,6 +11,7 @@
   import GiftCases from './GiftCases.svelte';
   import FileBrowser from './FileBrowser.svelte';
   import Moderation from './Moderation.svelte';
+  import BotsDialog from './BotsDialog.svelte';
   import NewDm from './NewDm.svelte';
   import SettingsDialog from './SettingsDialog.svelte';
   import { cssColour } from '../lib/colour';
@@ -503,6 +504,8 @@
   <NewDm onclose={close} />
 {:else if dialog?.kind === 'moderation'}
   <Moderation conn={dialog.conn} onclose={close} />
+{:else if dialog?.kind === 'bots'}
+  <BotsDialog conn={dialog.conn} onclose={close} />
 {:else if dialog?.kind === 'moderate'}
   {@const who = dialog.conn.memberName(dialog.user)}
   {@const info = dialog.conn.memberInfo[dialog.user]}

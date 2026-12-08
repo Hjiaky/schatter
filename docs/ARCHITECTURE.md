@@ -431,7 +431,9 @@ and starting the previous binary; what was written after the migration is
 lost. A stored value that an older binary would misread (a new role, say)
 comes with a new schema version, even if no table changes, so that the older
 binary refuses the database: version 16 marks that the role `regular` may be
-stored. Version 17 adds the mark of a bot (see [Roles](#roles)).
+stored. Version 17 adds the mark of a bot (see [Roles](#roles)), version 18
+who stated it and when, and invites for bots, which an older binary would
+take for plain ones (see [Bots](#bots)).
 A server lists its
 capabilities in `features` (in `/api/info` and the handshake) and a client
 offers only what is listed, because one client talks to servers of many
@@ -1524,6 +1526,42 @@ role; `on: false` takes it back. The member then carries `bot: true` in
 - **Said again, it changes nothing**: confirmed to who asked, not logged and
   not passed on. Moderators read the action in the audit log, since it is
   about a person.
+- **Who added it travels with the mark** (feature `bot_invite`). A bot
+  carries `bot_by`, the key of whoever stated it (by the action, or by
+  making the invite it came in by), and `bot_at`, since when, in `ready`
+  and in `member` frames, to everyone who sees the member: the mark is an
+  admin vouching for a program, and whoever shares a channel with it
+  should know who vouched. Both go with the mark, and are absent of a bot
+  marked by version 17.
+- **An invite for a bot** (`{"k":"bot_invite","expires_in"?}`, owner and
+  admins) is for one use and lasts a day unless said, a week at most; an
+  admin holds at most 20 that still work, counted with their other
+  invites. It is answered with `invite {code}` like `invite_create` and
+  listed with `bot: true` in `invites`; a server that does not know the
+  action refuses it, so no client is handed a plain invite for one.
+  Whoever is *newly admitted* by it (a stranger, or someone who left or
+  was removed and comes back, which is a new membership) is a bot from the
+  first moment, with no role, stated by the invite's maker; the use, the
+  member, the mark and an audit entry `{"k":"bot_join","user","by",
+  "invite"}` are written in one transaction. That entry is the server's
+  word (`sig: null`, under the newcomer, who signed only the login); the
+  maker's own signed `bot_invite` entry stands beside it. Someone who is a
+  member already and presents it is let in as ever, unmarked, and the
+  invite is not used. A banned key is refused before the invite is looked
+  at. It lets in only while its maker is an admin or the owner, decided at
+  the use, like every invite: an admin who lost the role opens no door for
+  a bot, and gets it back with the role. An `--open` server, which needs no
+  invite, takes one for a bot all the same, to mark the program; any other
+  code there is ignored as before, and one that marks nobody (used, run
+  out) lets the newcomer in unmarked, which their `ready` says.
+- **What a bot reads** (`bot_reads {user}` → `bot_reads {user, channels}`,
+  feature `bot_invite`, on the reads budget): the ids of the channels the
+  bot may view, of those the asker may view, in the order of the list.
+  Anyone may ask, since anyone may share a channel with it; nobody is told
+  of a channel they cannot see, so an admin sees all of it and a member
+  their part. Asked about someone who is no bot, the same answer as about
+  nobody. A client cannot work this out itself: it knows only what it may
+  do, not the lists.
 - **Both clients draw a bot as a square** where a person is a disc, with no
   colour and no face, its name a tone back and followed by "bot", and list
   bots apart from people. The web client shows a bot's own picture in grey
@@ -1744,7 +1782,7 @@ What the rules above amount to today:
   lies between 1970 and the last date a browser can show, so a signature the
   server accepted is one every client can check. A member blocks at most
   1000 people and holds at most 50 invites that still work (a moderator
-  1000); the lists of invites and of bans show the newest 1000. A server has
+  1000, of them at most 20 for bots); the lists of invites and of bans show the newest 1000. A server has
   at most 500 channels and 250 groups, a member is in at most 50 groups, a
   voice channel holds 50 people. A member is part of at most 100
   conversations in which nothing was ever written; opening one more lets
@@ -1832,7 +1870,8 @@ What the rules above amount to today:
   off every access list (a list that named only them is left to the
   admins, never empty), and the invites they made stop working. An invite
   lets someone in only while its maker could make it again: a member, not
-  timed out, and a moderator unless members may invite; decided at each
+  timed out, and a moderator unless members may invite (an admin, for an
+  invite for a bot); decided at each
   use, in the one transaction that takes the use and writes the member,
   so a use is never spent on nobody. A ban is lifted or replaced only by
   someone at or above the rank of who made it. A
@@ -2354,7 +2393,15 @@ numbers:
     unsigned: a server can show a square for anyone, and only who reads the
     audit log (moderators and above) can check that an admin signed it. A
     bot keeps the cases and the item it had when it was marked, and the
-    owner can still give it cases.
+    owner can still give it cases. `bot_by` and `bot_at` are the server's
+    word in the same way. An invite for a bot is a bearer token for a
+    day or a week: whoever gets hold of it first comes in marked, and a
+    person who does is shown as a program until an admin takes the mark
+    away. A client that does not know the feature lists such an invite
+    as a plain one for one use, without saying that it marks. What a
+    bot reads is asked, not told: a card shows it as it was when opened.
+    A former member who comes back by an invite for a bot is marked like
+    a stranger.
 33. A key that stands twice in `meta` is not refused. The server reads it
     with `serde_json`, which keeps the last; the Rust core does the same
     and the web client's `JSON.parse` too, so every client here reads the

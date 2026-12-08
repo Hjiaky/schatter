@@ -313,6 +313,15 @@ CREATE INDEX channels_listed ON channels (position, created_at) WHERE kind != 'd
     r#"
 ALTER TABLE users ADD COLUMN bot INTEGER NOT NULL DEFAULT 0;
 "#,
+    // 18: who marked a bot and when (`bot_by` is a member's id, or the id
+    // of the admin whose invite let the bot in), and invites that mark
+    // whoever joins by them. An older binary would take such an invite
+    // for a plain one; it knows fewer migrations and refuses this.
+    r#"
+ALTER TABLE users   ADD COLUMN bot_by TEXT;
+ALTER TABLE users   ADD COLUMN bot_at INTEGER;
+ALTER TABLE invites ADD COLUMN bot    INTEGER NOT NULL DEFAULT 0;
+"#,
 ];
 
 /// What became of a `case_drop` that found its row.
@@ -339,6 +348,16 @@ pub enum Opened {
 /// inside the transaction, it undoes the log entry too.
 #[derive(Debug)]
 pub struct Gone(pub &'static str);
+
+/// What became of someone who came with an invite.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Admitted {
+    /// The invite let nobody in; nothing changed.
+    No,
+    Member,
+    /// In, and marked a bot, by an invite for one.
+    Bot,
+}
 
 impl std::fmt::Display for Gone {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -782,15 +801,44 @@ impl Db {
     /// member, in one transaction, so that a use is never spent on nobody.
     /// False, and nothing changed, if the invite does not let anyone in
     /// (see [`redeem_invite`]).
-    pub fn admit_invited(&self, id: &str, name: &str, code: &str) -> Result<bool> {
+    ///
+    /// An invite for a bot also marks whoever it lets in as one, stated by
+    /// the admin who made it, and writes that to the audit log, unsigned
+    /// and under the newcomer's id, in the same transaction: nobody is in
+    /// by such an invite without the mark, or marked without the entry.
+    /// `only_bot`: an invite that is not for a bot lets nobody in (an open
+    /// server, which needs no invite, honours only those).
+    pub fn admit_invited(
+        &self,
+        id: &str,
+        name: &str,
+        code: &str,
+        only_bot: bool,
+    ) -> Result<Admitted> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
-        if !redeem_invite(&tx, code)? {
-            return Ok(false);
-        }
+        let Some((maker, bot)) = redeem_invite(&tx, code, only_bot)? else {
+            return Ok(Admitted::No);
+        };
         admit_user(&tx, id, name, Some(code))?;
+        if bot {
+            let at = now_ms();
+            tx.execute(
+                "UPDATE users SET bot = 1, bot_by = ?2, bot_at = ?3 WHERE id = ?1",
+                params![id, maker, at],
+            )?;
+            let act = serde_json::json!({
+                "k": "bot_join", "user": id, "by": maker, "invite": code,
+            })
+            .to_string();
+            tx.execute(
+                "INSERT INTO audit_log (id, actor, ts, at, act, sig, scope)
+                 VALUES (?1, ?2, ?3, ?3, ?4, NULL, NULL)",
+                params![crate::auth::random_hex::<16>(), id, at, act],
+            )?;
+        }
         tx.commit()?;
-        Ok(true)
+        Ok(if bot { Admitted::Bot } else { Admitted::Member })
     }
 
     /// False, and nothing written, if it is the name they have already.
@@ -1868,7 +1916,7 @@ impl Db {
     pub fn invites(&self) -> Result<Vec<InviteInfo>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT code, created_by, created_at, max_uses, uses, expires_at
+            "SELECT code, created_by, created_at, max_uses, uses, expires_at, bot = 1
              FROM invites
              ORDER BY ((max_uses IS NULL OR uses < max_uses)
                        AND (expires_at IS NULL OR expires_at > ?2)) DESC,
@@ -1883,6 +1931,7 @@ impl Db {
                 max_uses: r.get(3)?,
                 uses: r.get(4)?,
                 expires_at: r.get(5)?,
+                bot: r.get(6)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -1890,12 +1939,22 @@ impl Db {
 
     /// How many invites `user` made that someone could still join with.
     pub fn live_invites_by(&self, user: &str) -> Result<usize> {
+        self.count_live_invites(user, false)
+    }
+
+    /// How many of those are for bots.
+    pub fn live_bot_invites_by(&self, user: &str) -> Result<usize> {
+        self.count_live_invites(user, true)
+    }
+
+    fn count_live_invites(&self, user: &str, only_bot: bool) -> Result<usize> {
         let n: i64 = self.conn().query_row(
             "SELECT COUNT(*) FROM invites
              WHERE created_by = ?1
                AND (max_uses IS NULL OR uses < max_uses)
-               AND (expires_at IS NULL OR expires_at > ?2)",
-            params![user, now_ms()],
+               AND (expires_at IS NULL OR expires_at > ?2)
+               AND (bot = 1 OR NOT ?3)",
+            params![user, now_ms(), only_bot],
             |r| r.get(0),
         )?;
         Ok(usize::try_from(n).unwrap_or(0))
@@ -1924,7 +1983,8 @@ fn admit_user(conn: &Connection, id: &str, name: &str, invite: Option<&str>) -> 
         "INSERT INTO users (id, name, role, joined_at, invite)
          VALUES (?1, ?2, 'member', ?3, ?4)
          ON CONFLICT (id) DO UPDATE SET
-             name = excluded.name, role = 'member', status = 'member', bot = 0,
+             name = excluded.name, role = 'member', status = 'member',
+             bot = 0, bot_by = NULL, bot_at = NULL,
              muted_until = CASE WHEN muted_until > ?3 THEN muted_until END,
              joined_at = excluded.joined_at, invite = excluded.invite",
         params![id, name, now_ms(), invite],
@@ -1932,28 +1992,39 @@ fn admit_user(conn: &Connection, id: &str, name: &str, invite: Option<&str>) -> 
     Ok(())
 }
 
-/// Consumes one use of an invite. Returns whether it was valid: not used
-/// up, not expired, and made by someone who may make invites now. An
-/// invite stands for its maker, so it lets in only while they could make
-/// it again: a member and not timed out, and a moderator or above unless
-/// the server lets members invite. Taking that right away shuts the
-/// doors they opened; giving it back opens them again.
-fn redeem_invite(conn: &Connection, code: &str) -> Result<bool> {
+/// Consumes one use of an invite. Returns who made it and whether it is
+/// for a bot, if it was valid: not used up, not expired, and made by
+/// someone who may make it now. An invite stands for its maker, so it
+/// lets in only while they could make it again: a member and not timed
+/// out, and a moderator or above unless the server lets members invite;
+/// an admin or the owner, for an invite for a bot. Taking that right away
+/// shuts the doors they opened; giving it back opens them again.
+fn redeem_invite(conn: &Connection, code: &str, only_bot: bool) -> Result<Option<(String, bool)>> {
     let n = conn.execute(
         "UPDATE invites SET uses = uses + 1
          WHERE code = ?1
            AND (max_uses IS NULL OR uses < max_uses)
            AND (expires_at IS NULL OR expires_at > ?2)
+           AND (bot = 1 OR NOT ?3)
            AND EXISTS (
                SELECT 1 FROM users u
                WHERE u.id = invites.created_by
                  AND u.status = 'member'
                  AND (u.muted_until IS NULL OR u.muted_until <= ?2)
-                 AND (u.role IN ('mod', 'admin', 'owner')
-                      OR (SELECT value FROM meta WHERE key = 'invites_by') = 'member'))",
-        params![code, now_ms()],
+                 AND (CASE WHEN invites.bot = 1 THEN u.role IN ('admin', 'owner')
+                      ELSE (u.role IN ('mod', 'admin', 'owner')
+                            OR (SELECT value FROM meta WHERE key = 'invites_by') = 'member')
+                      END))",
+        params![code, now_ms(), only_bot],
     )?;
-    Ok(n > 0)
+    if n == 0 {
+        return Ok(None);
+    }
+    Ok(Some(conn.query_row(
+        "SELECT created_by, bot = 1 FROM invites WHERE code = ?1",
+        [code],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?))
 }
 
 // What an audited action may change. These take the connection so they can
@@ -2091,13 +2162,16 @@ pub fn set_user_role(conn: &Connection, id: &str, role: Role) -> Result<()> {
     Ok(())
 }
 
-/// Marks the member `id` as a program, or as one no longer. Only a member
-/// who holds no role is marked; one who got a role in the meantime, or
-/// left, is not there to mark, and the audit entry goes with them.
-pub fn set_user_bot(conn: &Connection, id: &str, on: bool) -> Result<()> {
+/// Marks the member `id` as a program, stated by `by`, or as one no
+/// longer (`by` is then not kept). Only a member who holds no role is
+/// marked; one who got a role in the meantime, or left, is not there to
+/// mark, and the audit entry goes with them.
+pub fn set_user_bot(conn: &Connection, id: &str, on: bool, by: &str) -> Result<()> {
     let marked = conn.execute(
-        "UPDATE users SET bot = ?2 WHERE id = ?1 AND status = 'member' AND role = 'member'",
-        params![id, on],
+        "UPDATE users SET bot = ?2,
+             bot_by = CASE WHEN ?2 THEN ?3 END, bot_at = CASE WHEN ?2 THEN ?4 END
+         WHERE id = ?1 AND status = 'member' AND role = 'member'",
+        params![id, on, by, now_ms()],
     )?;
     if marked == 0 {
         return Err(Gone("Member").into());
@@ -2110,7 +2184,8 @@ pub fn set_user_bot(conn: &Connection, id: &str, on: bool) -> Result<()> {
 /// mark of a bot.
 pub fn set_user_gone(conn: &Connection, id: &str, status: &str) -> Result<()> {
     conn.execute(
-        "UPDATE users SET status = ?2, role = 'member', bot = 0 WHERE id = ?1",
+        "UPDATE users SET status = ?2, role = 'member', bot = 0, bot_by = NULL, bot_at = NULL
+         WHERE id = ?1",
         [id, status],
     )?;
     conn.execute("DELETE FROM group_members WHERE user = ?1", [id])?;
@@ -2578,6 +2653,22 @@ pub fn insert_invite(
     Ok(())
 }
 
+/// An invite for a bot: one use, until `expires_at`; whoever is let in by
+/// it is marked a bot (see [`Db::admit_invited`]).
+pub fn insert_bot_invite(
+    conn: &Connection,
+    code: &str,
+    created_by: &str,
+    expires_at: i64,
+) -> Result<()> {
+    conn.execute(
+        "INSERT INTO invites (code, created_by, created_at, max_uses, expires_at, bot)
+         VALUES (?1, ?2, ?3, 1, ?4, 1)",
+        params![code, created_by, now_ms(), expires_at],
+    )?;
+    Ok(())
+}
+
 /// Brings the schema up to the newest version this binary knows.
 fn migrate(conn: &mut Connection, path: Option<&Path>, migrations: &[&str]) -> Result<()> {
     let version = conn.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0))? as usize;
@@ -2669,7 +2760,7 @@ fn row_to_ban(r: &rusqlite::Row<'_>) -> rusqlite::Result<Ban> {
 const MEMBER_COLUMNS: &str = "id, name, role, muted_until,
     (SELECT group_concat(grp) FROM group_members WHERE user = users.id), avatar, card,
     (SELECT tier || ',' || seed || ',' || heat FROM items
-      WHERE items.id = users.worn AND items.user = users.id), bot";
+      WHERE items.id = users.worn AND items.user = users.id), bot, bot_by, bot_at";
 
 /// An item's tier, seed and heat as the database holds them, if they are
 /// what an item can be. Anything else is no item: nobody is sent it.
@@ -2814,6 +2905,8 @@ fn row_to_member(r: &rusqlite::Row<'_>) -> rusqlite::Result<Member> {
             .as_deref()
             .and_then(skin_from),
         bot: r.get(8)?,
+        bot_by: r.get(9)?,
+        bot_at: r.get(10)?,
     })
 }
 
@@ -3354,16 +3447,34 @@ mod tests {
         db.admit_user("u", "Ada", None).unwrap();
         set_user_role(&db.conn(), "u", Role::Mod).unwrap();
         insert_invite(&db.conn(), "once", "u", Some(1), None).unwrap();
-        assert!(db.admit_invited("a", "A", "once").unwrap());
-        assert!(!db.admit_invited("b", "B", "once").unwrap());
+        assert_ne!(
+            db.admit_invited("a", "A", "once", false).unwrap(),
+            Admitted::No
+        );
+        assert_eq!(
+            db.admit_invited("b", "B", "once", false).unwrap(),
+            Admitted::No
+        );
 
         insert_invite(&db.conn(), "expired", "u", None, Some(now_ms() - 1)).unwrap();
-        assert!(!db.admit_invited("b", "B", "expired").unwrap());
+        assert_eq!(
+            db.admit_invited("b", "B", "expired", false).unwrap(),
+            Admitted::No
+        );
 
         insert_invite(&db.conn(), "forever", "u", None, None).unwrap();
-        assert!(db.admit_invited("b", "B", "forever").unwrap());
-        assert!(db.admit_invited("c", "C", "forever").unwrap());
-        assert!(!db.admit_invited("d", "D", "nope").unwrap());
+        assert_ne!(
+            db.admit_invited("b", "B", "forever", false).unwrap(),
+            Admitted::No
+        );
+        assert_ne!(
+            db.admit_invited("c", "C", "forever", false).unwrap(),
+            Admitted::No
+        );
+        assert_eq!(
+            db.admit_invited("d", "D", "nope", false).unwrap(),
+            Admitted::No
+        );
         assert!(db.user("d").unwrap().is_none());
     }
 
@@ -3381,22 +3492,89 @@ mod tests {
         db.admit_user("m", "Mia", None).unwrap();
         insert_invite(&db.conn(), "mias", "m", None, None).unwrap();
         // Members make invites only where the server lets them.
-        assert!(!db.admit_invited("a", "A", "mias").unwrap());
+        assert_eq!(
+            db.admit_invited("a", "A", "mias", false).unwrap(),
+            Admitted::No
+        );
         db.set_meta("invites_by", "member").unwrap();
-        assert!(db.admit_invited("a", "A", "mias").unwrap());
+        assert_ne!(
+            db.admit_invited("a", "A", "mias", false).unwrap(),
+            Admitted::No
+        );
         // Timed out: the invite waits ...
         set_muted_until(&db.conn(), "m", Some(now_ms() + 60_000)).unwrap();
-        assert!(!db.admit_invited("b", "B", "mias").unwrap());
+        assert_eq!(
+            db.admit_invited("b", "B", "mias", false).unwrap(),
+            Admitted::No
+        );
         assert!(db.user("b").unwrap().is_none());
         assert_eq!(uses("mias"), 1);
         // ... until the timeout is over.
         set_muted_until(&db.conn(), "m", Some(now_ms() - 1)).unwrap();
-        assert!(db.admit_invited("b", "B", "mias").unwrap());
+        assert_ne!(
+            db.admit_invited("b", "B", "mias", false).unwrap(),
+            Admitted::No
+        );
         // A maker who is gone opens nothing.
         set_user_gone(&db.conn(), "m", "left").unwrap();
         insert_invite(&db.conn(), "after", "m", None, None).unwrap();
-        assert!(!db.admit_invited("c", "C", "after").unwrap());
+        assert_eq!(
+            db.admit_invited("c", "C", "after", false).unwrap(),
+            Admitted::No
+        );
         assert_eq!(uses("after"), 0);
+    }
+
+    #[test]
+    fn an_invite_for_a_bot_marks_once_and_only_while_an_admin_made_it() {
+        let db = Db::in_memory().unwrap();
+        db.admit_user("a", "Ada", None).unwrap();
+        set_user_role(&db.conn(), "a", Role::Admin).unwrap();
+        let soon = now_ms() + 60_000;
+        insert_bot_invite(&db.conn(), "bot1", "a", soon).unwrap();
+        insert_invite(&db.conn(), "plain", "a", None, None).unwrap();
+        // An open server takes only invites for bots.
+        assert_eq!(
+            db.admit_invited("p", "P", "plain", true).unwrap(),
+            Admitted::No
+        );
+        assert_eq!(
+            db.admit_invited("b", "B", "bot1", true).unwrap(),
+            Admitted::Bot
+        );
+        let bot = db.user("b").unwrap().unwrap();
+        assert!(bot.bot);
+        assert_eq!(bot.role, Role::Member);
+        assert_eq!(bot.bot_by.as_deref(), Some("a"));
+        let (actor, act) = db
+            .conn()
+            .query_row(
+                "SELECT actor, act FROM audit_log WHERE act LIKE '%bot_join%'",
+                [],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            )
+            .unwrap();
+        assert_eq!(actor, "b");
+        assert!(act.contains("\"by\":\"a\""));
+        // One use.
+        assert_eq!(
+            db.admit_invited("c", "C", "bot1", false).unwrap(),
+            Admitted::No
+        );
+        // A maker who is no longer an admin lets no bot in, though a
+        // moderator could make a plain invite.
+        insert_bot_invite(&db.conn(), "bot2", "a", soon).unwrap();
+        set_user_role(&db.conn(), "a", Role::Mod).unwrap();
+        assert_eq!(
+            db.admit_invited("d", "D", "bot2", false).unwrap(),
+            Admitted::No
+        );
+        assert!(db.user("d").unwrap().is_none());
+        // Leaving ends the mark and forgets who stated it.
+        set_user_gone(&db.conn(), "b", "left").unwrap();
+        db.admit_user("b", "B", None).unwrap();
+        let back = db.user("b").unwrap().unwrap();
+        assert!(!back.bot && back.bot_by.is_none() && back.bot_at.is_none());
     }
 
     #[test]

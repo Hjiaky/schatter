@@ -35,4 +35,7 @@ export default {
   'native.game.noteHere': 'You are at this table.',
   'native.game.noGame': 'No game to join in this channel.',
   'native.audit.serverWord': 'not signed: only the server says so',
+  'native.invite.for': 'For',
+  'native.invite.people': 'People',
+  'native.invite.bot': 'A bot',
 };

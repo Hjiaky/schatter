@@ -1122,3 +1122,53 @@ async fn a_bot_sends_a_panel_and_changes_it_by_an_edit() {
     assert_eq!(state.panel(&m), None);
     assert_eq!(m.content, "Build of main: done");
 }
+
+/// An admin's invite for a bot lets a program in marked as one, says who
+/// added it, and anyone may ask what it reads.
+#[tokio::test]
+async fn a_bot_comes_in_by_an_invite_for_one() {
+    let (server, olivia, mut owner, ready) = with_owner().await;
+    assert!(ready.server.has("bot_invite"));
+    let general = channel(&ready, ChannelKind::Text);
+    owner
+        .act(&Action::BotInvite {
+            expires_in: Some(600),
+        })
+        .await
+        .unwrap();
+    let code = wait(&mut owner, |f| match f {
+        Frame::Invite { code } => Some(code.clone()),
+        _ => None,
+    })
+    .await;
+    owner.request(Request::InviteList).await.unwrap();
+    let invites = wait(&mut owner, |f| match f {
+        Frame::Invites { invites } => Some(invites.clone()),
+        _ => None,
+    })
+    .await;
+    assert!(
+        invites
+            .iter()
+            .any(|i| i.code == code && i.bot && i.max_uses == Some(1))
+    );
+    let harbour = Identity::generate("Harbour").unwrap();
+    let mut options = server.options();
+    options.invite = Some(code);
+    let (bot, ready) = Session::connect(&harbour, &options).await.unwrap();
+    assert!(ready.me.bot);
+    assert_eq!(ready.me.bot_by.as_deref(), Some(olivia.id()));
+    assert!(ready.me.bot_at.is_some());
+    let mut bot: common::Client = bot.into();
+    bot.request(Request::BotReads {
+        user: harbour.id().to_owned(),
+    })
+    .await
+    .unwrap();
+    let reads = wait(&mut bot, |f| match f {
+        Frame::BotReads { channels, .. } => Some(channels.clone()),
+        _ => None,
+    })
+    .await;
+    assert!(reads.contains(&general));
+}
