@@ -18,6 +18,7 @@
 //! 16..=240), with 4:2:0 chroma sited between the pixels. The encoder says so
 //! in the stream (VUI); the decoder assumes it whatever a stream says.
 
+mod av1;
 #[cfg(target_os = "linux")]
 pub mod capture;
 #[cfg(windows)]

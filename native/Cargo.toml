@@ -145,6 +145,11 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.vp8-decoder]
 opt-level = 3
+# AV1 (crates/video/src/av1.rs): unoptimised, the decoder takes some 90 ms
+# for a picture of 360p rather than 10, and the films' tests, which play
+# AV1 damaged hundreds of times, twice as long. Its checks of overflow stay.
+[profile.dev.package.fabric_av1]
+opt-level = 3
 # The encoder takes only this machine's own pictures, never what arrives,
 # and is safe Rust throughout: an overflow there would be a wrong picture,
 # not a way in. With the checks the release keeps elsewhere it took 28 ms

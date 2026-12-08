@@ -61,7 +61,7 @@ pub struct Sample {
 /// The picture's track.
 #[derive(Debug, Clone)]
 pub struct Video {
-    /// H.264 (with its `avcC` record), VP8 or VP9.
+    /// H.264 (with its `avcC` record), VP8, VP9 or AV1 (with its `av1C`).
     pub codec: FilmCodec,
     /// The picture's size as the container says it is shown, already
     /// turned by `turn`: for laying out, before a picture came.
@@ -133,6 +133,28 @@ impl Pcm {
     pub fn frame_bytes(&self) -> usize {
         usize::from(self.bits / 8) * usize::from(self.channels)
     }
+}
+
+/// AV1 with its `av1C` record (MP4's box, Matroska's CodecPrivate), or why
+/// it is not played: the professional profile (12 bits, 4:2:2), which the
+/// decoder does not do, is named. Whether the sequence headers in it are
+/// within the bounds is the decoder's to read (`schatter_video`). An empty
+/// record (ffmpeg writes one in fragments) leaves the sequence header to
+/// the samples.
+pub fn av1(record: &[u8]) -> Read<FilmCodec> {
+    if record.is_empty() {
+        return Ok(FilmCodec::Av1(Vec::new()));
+    }
+    let [0x81, profile_level, depth, _, ..] = record else {
+        return Err(Refused::damaged("AV1 without its av1C record"));
+    };
+    if profile_level >> 5 > 1 || depth & 0x20 != 0 {
+        return Err(Refused::Format("AV1 of the professional profile".into()));
+    }
+    if record.len() > MAX_PRIVATE {
+        return Err(Refused::damaged("an av1C record is too large"));
+    }
+    Ok(FilmCodec::Av1(record.to_vec()))
 }
 
 /// `frames` frames of PCM at `rate` from `offset` in the file, cut into

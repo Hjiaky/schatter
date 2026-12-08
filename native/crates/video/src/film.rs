@@ -1,17 +1,18 @@
 //! A film's pictures out of its container (MP4, Matroska, WebM): H.264,
-//! VP8 or VP9, behind one [`FilmDecoder`].
+//! VP8, VP9 or AV1, behind one [`FilmDecoder`].
 //!
 //! H.264 comes in the AVCC form (each NAL unit behind its length),
 //! parameter sets in an `avcC` record. Everything here comes from a file
 //! someone attached and is hostile: it is taken apart and checked before
 //! OpenH264 sees it, as a screen's frames are (`codec.rs`). VP8 goes to
 //! the decoder of the screens (`vp8.rs`), VP9 to `fabric_vp9` (`vp9.rs`),
-//! each held to [`MAX_FILM_PIXELS`] before it allocates.
+//! AV1 to `fabric_av1` (`av1.rs`), each held to [`MAX_FILM_PIXELS`] before
+//! it allocates.
 //!
 //! A film may have B-frames: OpenH264 gives its pictures in the order they
 //! are shown, later than they went in. Each picture takes the earliest
-//! time of those handed in and not yet given out. VP8 and VP9 show their
-//! pictures in the order they are decoded.
+//! time of those handed in and not yet given out. VP8, VP9 and AV1 show
+//! their pictures in the order they are decoded.
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
@@ -20,6 +21,7 @@ use openh264::OpenH264API;
 use openh264::decoder::{Decoder as H264Decoder, DecoderConfig, Flush};
 use openh264::formats::YUVSource;
 
+use crate::av1::Av1Film;
 use crate::nal::{self, NAL_IDR, NAL_PARTITION_A, NAL_PARTITION_C, NAL_PPS, NAL_SLICE, NAL_SPS};
 use crate::vp8::Vp8Decoder;
 use crate::vp9::Vp9Film;
@@ -64,6 +66,8 @@ pub enum FilmCodec {
     H264(Vec<u8>),
     Vp8,
     Vp9,
+    /// AV1, with its `av1C` record.
+    Av1(Vec<u8>),
 }
 
 /// Decodes a film's picture track, whichever of [`FilmCodec`] it is.
@@ -84,6 +88,10 @@ enum Inner {
         decoder: Box<Vp9Film>,
         fit: (u32, u32),
     },
+    Av1 {
+        decoder: Box<Av1Film>,
+        fit: (u32, u32),
+    },
 }
 
 impl FilmDecoder {
@@ -100,6 +108,10 @@ impl FilmDecoder {
             },
             FilmCodec::Vp9 => Inner::Vp9 {
                 decoder: Box::new(Vp9Film::new()),
+                fit,
+            },
+            FilmCodec::Av1(record) => Inner::Av1 {
+                decoder: Box::new(Av1Film::new(record)?),
                 fit,
             },
         };
@@ -121,6 +133,10 @@ impl FilmDecoder {
                 Ok(())
             }
             Inner::Vp9 { decoder, .. } => {
+                decoder.reset();
+                Ok(())
+            }
+            Inner::Av1 { decoder, .. } => {
                 decoder.reset();
                 Ok(())
             }
@@ -182,6 +198,7 @@ impl FilmDecoder {
                 }
             }
             Inner::Vp9 { decoder, fit } => Ok(decoder.decode(sample)?.map(|p| finish(p, at, *fit))),
+            Inner::Av1 { decoder, fit } => Ok(decoder.decode(sample)?.map(|p| finish(p, at, *fit))),
         }
     }
 
@@ -189,7 +206,7 @@ impl FilmDecoder {
     pub fn flush(&mut self) -> Vec<FilmPicture> {
         match &mut self.inner {
             Inner::H264(d) => d.flush(),
-            Inner::Vp8 { .. } | Inner::Vp9 { .. } => Vec::new(),
+            Inner::Vp8 { .. } | Inner::Vp9 { .. } | Inner::Av1 { .. } => Vec::new(),
         }
     }
 }

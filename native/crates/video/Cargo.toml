@@ -17,6 +17,11 @@ vp8-decoder = "0.1.3"
 # libvpx; MIT or Apache-2.0, after libvpx's decoder (its BSD licence and
 # patent grant come with the crate).
 fabric_vp9 = "0.1.1"
+# AV1, for films (av1.rs): by the same makers, safe Rust without
+# dependencies, bit-exact with libaom and dav1d; MIT or Apache-2.0, after
+# libaom's decoder (its BSD licence and the AOM patent licence come with
+# the crate).
+fabric_av1 = "0.1.1"
 log = "0.4"
 
 [target.'cfg(target_os = "linux")'.dependencies]

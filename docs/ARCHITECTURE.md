@@ -1777,8 +1777,18 @@ versions the server does not (`native/README.md`). It runs on Linux
   every frame of a packet, split as the decoder splits it, has its size
   read from its header and refused beyond those bounds before the
   decoder, which takes up to 16 384 a side, allocates for it (a size taken
-  from a reference frame was bounded when that frame was made); a panic of
-  either decoder is caught and is a picture that does not decode. What
+  from a reference frame was bounded when that frame was made); and AV1
+  by `fabric_av1` (`crates/video/src/av1.rs`): every sequence header, in
+  the `av1C` record and in every temporal unit (split into its OBUs as the
+  decoder splits it), has the largest frame it allows read and refused
+  beyond those bounds, or half the pixels for 4:4:4, before the decoder
+  sees it (every frame is at most that size, or a reference frame's,
+  bounded when it was made); a record of the professional profile (12
+  bits, 4:2:2), which the decoder does not do, is refused with its name,
+  and an empty one (ffmpeg writes it so in fragments) leaves the sequence
+  header to the samples; 10 bits are made 8 and 4:4:4 made 4:2:0 to be
+  shown. A panic of any of the three decoders is caught and is a picture
+  that does not decode. What
   comes before a keyframe after a seek or a picture that did not decode
   is skipped, not failed. The sound is AAC-LC (HE-AAC as its LC core, at
   half its rate and without its highs), MP3, Vorbis and FLAC (symphonia),
@@ -1789,7 +1799,7 @@ versions the server does not (`native/README.md`). It runs on Linux
   dimensions for each, before reading it) are held to 2^20 entries and
   2^22 values in all, which also guards the soundboard's decoder; FLAC's
   block to 65 535 frames, one to eight channels; every sound to 8 to
-  192 kHz. A film whose pictures are of another format (AV1, HEVC, …) is
+  192 kHz. A film whose pictures are of another format (HEVC, …) is
   refused with its name and stays a file to download; one whose sound is
   of another format (AC-3, E-AC-3, ALAC, …) plays without it and says
   so. The thread decodes at most four pictures ahead, each made no larger than
@@ -1806,7 +1816,7 @@ versions the server does not (`native/README.md`). It runs on Linux
   before; held, the picture of the place is shown all the same. 48
   pictures or 64 packets of sound in a row that do not decode end the film
   or its sound with a word why. A decoder slower than the film (VP9 of
-  1080p) falls behind: once the next picture to decode is a second late,
+  1080p, AV1 of 720p) falls behind: once the next picture to decode is a second late,
   the film goes on from the last keyframe due, looked at twice a second
   at most.
   Uploads go two at a time and 64 at most, in pieces against a ticket
@@ -2163,7 +2173,7 @@ It holds to the rules of the core, with these ends of its own:
   the window and asks from the desktop are not bounded, and only the
   person makes them.
 - **A film or a sound of the chat:** three at once, each as follows (some
-  430 MB at worst each, 1.3 GB for three, as for four pictures decoding),
+  590 MB at worst each, 1.8 GB for three, as for four pictures decoding),
   with half a second of its sound stretched at a time and its stretch
   holding at most 69 000 frames handed in: its file (64 MiB at
   most) held while it is loaded, an Ogg's made smaller in place; the
@@ -2171,7 +2181,9 @@ It holds to the rules of the core, with these ends of its own:
   12 MB at most a track); four decoded pictures ahead, each at most 1920
   a side (some 60 MB), the decoder's own pictures bounded by 4096 × 2304
   pixels a picture (OpenH264 some 230 MB at worst, `fabric_vp9`, which
-  keeps 16 bits a sample and eight references, some 290 MB); two seconds
+  keeps 16 bits a sample and eight references, some 290 MB, `fabric_av1`,
+  the same and the copies its loop filters make, some 450 MB, estimated
+  from 97 MB measured for 1080p); two seconds
   of its sound in the mixer, and one packet decoded beside it.
 - **Pictures and media:** 8 screens on the stage, 400 pictures and 256 MB
   of them in the window (an ephemeral message's among them), 128
@@ -3239,34 +3251,45 @@ numbers:
     so that the line saying why the card was given up, if it was, can be
     read; the line under one's own share says who encodes it.
 33. Films in the native client (`native/src/film/`) are played as far as
-    a browser plays most of what people attach (H.264, VP8 and VP9 in
-    MP4, in fragments or not, QuickTime, Matroska or WebM, with AAC, MP3,
-    Opus, Vorbis, FLAC or PCM; sounds in Ogg, FLAC, WAV, MP3, ADTS and
-    the same containers), not further: AV1 and HEVC pictures, and AC-3,
-    E-AC-3 and ALAC sound, are not decoded (a film of those is a file to
-    download, or plays without its sound, and says so). No decoder fits:
-    none for HEVC in Rust, and for AV1 only `rav1d`, whose C-style
-    interface this program would drive with `unsafe` of its own
-    (`native/RELEASE.md`). Nor are interlaced H.264, AAC of more than two
-    channels, the SBR and PS of HE-AAC (its core is played), MPEG audio
-    layers I and II, A-law and µ-law, Vorbis in MP4 or Opus of more than
-    two channels. One file plays at a time, where the browser plays every
-    one asked. A film's pictures are decoded on one thread in software:
-    a film of 4K at 60 a second in H.264, or of 1080p at 30 in VP9 (some
-    60 ms a picture without SIMD), outruns it and falls behind its sound,
-    then goes on from the last keyframe due once a second late; a film
-    whose keyframes are far apart (a browser's recording) then stands
-    until the next. Seeking in such a film decodes everything from the
-    keyframe before. OpenH264 holds up to 16 pictures for reference, of a
-    size the checks bound (4096 × 2304), some 230 MB at worst, and
-    `fabric_vp9` nine frames of 16 bits a sample, some 290 MB. `fabric_vp9`
-    0.1.1 is young and of one maker; it was checked here against libvpx
-    to the byte on one stream and against random damage (no panic in 400
-    damaged streams), not against the WebM project's test vectors, and
-    the packages do not yet carry libvpx's notice it asks for (as gap 34
-    says of VP8). The time of an Ogg packet is its page's, spread evenly
-    over the packets the page ends: a seek lands within a page of where it
-    was asked. An MP3's encoder delay (LAME's tag) is played, not left
+    a browser plays most of what people attach (H.264, VP8, VP9 and AV1
+    in MP4, in fragments or not, QuickTime, Matroska or WebM, with AAC,
+    MP3, Opus, Vorbis, FLAC or PCM; sounds in Ogg, FLAC, WAV, MP3, ADTS
+    and the same containers), not further: HEVC pictures, AV1 of the
+    professional profile (12 bits, 4:2:2), and AC-3, E-AC-3 and ALAC
+    sound, are not decoded (a film of those is a file to download, or
+    plays without its sound, and says so). Decoders of HEVC in Rust exist
+    (`rust_h265`, `rusty_h265`) and were left out: the browser client
+    does not decode HEVC in software either, they are new, and HEVC's
+    patents are licensed in pools for a fee (`native/RELEASE.md`). Nor are
+    interlaced H.264, AAC of more than two channels, the SBR and PS of
+    HE-AAC (its core is played), MPEG audio layers I and II, A-law and
+    µ-law, Vorbis in MP4 or Opus of more than two channels. One file
+    plays at a time, where the browser plays every one asked. A film's
+    pictures are decoded on one thread in software: a film of 4K at 60 a
+    second in H.264, of 1080p at 30 in VP9 (some 60 ms a picture without
+    SIMD) or of 720p at 30 in AV1 (some 45 ms) outruns it and falls
+    behind its sound, then goes on from the last keyframe due once a
+    second late; a film whose keyframes are far apart (a browser's
+    recording) then stands until the next. Seeking in such a film decodes
+    everything from the keyframe before. OpenH264 holds up to 16 pictures
+    for reference, of a size the checks bound (4096 × 2304), some 230 MB
+    at worst, `fabric_vp9` nine frames of 16 bits a sample, some 290 MB,
+    and `fabric_av1` eight references and the copies its filters make,
+    some 450 MB (estimated from 97 MB measured at 1080p, not measured at
+    the bound). `fabric_vp9` 0.1.1 is young and of one maker; it was
+    checked here against libvpx to the byte on one stream and against
+    random damage (no panic in 400 damaged streams), not against the WebM
+    project's test vectors. `fabric_av1` 0.1.1, of the same maker, is two
+    days old on crates.io; it was checked here against dav1d to the byte
+    on six streams of libaom, SVT-AV1 and rav1e (10 bits, 4:4:4, film
+    grain), and attacked as below, not against the Argon or libaom test
+    vectors; it has no `unsafe`, but does not forbid it. The packages do
+    not yet carry libvpx's notice, nor libaom's and the Alliance for Open
+    Media's patent licence (`LICENSE-AV1`, `PATENTS-AV1` in the crate),
+    which those licences ask for beside a binary (as gap 34 says of
+    VP8). The time of an Ogg packet is its page's, spread evenly over the
+    packets the page ends: a seek lands within a page of where it was
+    asked. An MP3's encoder delay (LAME's tag) is played, not left
     out as a browser leaves it. That the film's sound and pictures stay
     together was measured against the clock of the mixer (and the wall
     where there is no sound), not seen and heard on a real sound card and
@@ -3323,7 +3346,15 @@ numbers:
     file of its size does, as a test measures. The C libraries (OpenH264,
     libopus) were attacked through the program's own checks, not under a
     sanitizer, and what they allocate is not counted. The `image` crate's
-    decoders are trusted within their limits. The player's own thread
+    decoders are trusted within their limits. AV1 films were added to the
+    attack on films when `fabric_av1` came in (four of them, of 8 and 10
+    bits, 4:2:0 and 4:4:4, in WebM, Matroska and fragments): five minutes,
+    83 843 inputs, nothing found, 43 MiB at most alive and 255 ms for the
+    slowest; and the decoder alone, built for release, was given 1 800
+    streams of six encoders' damaged at random and cut short, without a
+    panic, 160 ms for the slowest unit. `fuzz-native/` takes the AV1 films
+    as seeds of its container targets; with no nightly compiler here they
+    were not run under libFuzzer again. The player's own thread
     (seeking, pausing, the clock) was tested with films that read, not
     attacked; what it decodes was. In the core, `purged` and `deleted` are
     applied to the state, not only passed on, so they are not in

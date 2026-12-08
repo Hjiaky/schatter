@@ -514,7 +514,7 @@ fn entry(stsd: &[u8], base: usize, budget: &mut Budget) -> Read<Entry> {
     budget.take()?;
     let name = |n: &str| Err(Refused::Format(n.into()));
     match &first.kind {
-        b"avc1" | b"avc3" | b"vp08" | b"vp09" => {
+        b"avc1" | b"avc3" | b"vp08" | b"vp09" | b"av01" => {
             let mut c = Cursor::new(first.body);
             c.skip(24)?; // reserved, reference index, pre-defined, reserved
             let width = u32::from(c.u16()?);
@@ -526,6 +526,11 @@ fn entry(stsd: &[u8], base: usize, budget: &mut Budget) -> Read<Entry> {
             let codec = match &first.kind {
                 b"vp08" => FilmCodec::Vp8,
                 b"vp09" => FilmCodec::Vp9,
+                b"av01" => {
+                    let av1c = find(c.rest(), first.at + c.at, b"av1C", budget)?
+                        .ok_or_else(|| damaged("no av1C"))?;
+                    super::index::av1(av1c.body)?
+                }
                 _ => {
                     let avcc = find(c.rest(), first.at + c.at, b"avcC", budget)?
                         .ok_or_else(|| damaged("no avcC"))?;
@@ -539,7 +544,6 @@ fn entry(stsd: &[u8], base: usize, budget: &mut Budget) -> Read<Entry> {
             })
         }
         b"hvc1" | b"hev1" | b"dvh1" | b"dvhe" => name("HEVC"),
-        b"av01" => name("AV1"),
         b"mp4v" => name("MPEG-4 Visual"),
         b"jpeg" | b"mjpa" | b"mjpb" => name("Motion JPEG"),
         b"apcn" | b"apch" | b"apcs" | b"apco" | b"ap4h" => name("ProRes"),

@@ -3,7 +3,7 @@
 //! empty and damaged at random: each plays, or is refused with a reason,
 //! and nothing panics, hangs or grows.
 
-use super::index::{Index, MAX_SAMPLES, Refused, Sound};
+use super::index::{FilmCodec, Index, MAX_SAMPLES, Refused, Sound};
 use super::*;
 
 fn film(name: &str) -> Vec<u8> {
@@ -155,7 +155,10 @@ fn a_film_turned_on_its_side_is_shown_upright() {
 
 #[test]
 fn what_is_not_played_says_what_it_is() {
-    let cases = [("hevc.mp4", "HEVC"), ("av1.mp4", "AV1")];
+    let cases = [
+        ("hevc.mp4", "HEVC"),
+        ("av1-12bit.mkv", "AV1 of the professional profile"),
+    ];
     for (name, format) in cases {
         match read(&film(name)) {
             Err(Refused::Format(f)) => assert_eq!(f, format, "{name}"),
@@ -181,6 +184,12 @@ fn films_of_the_other_formats_play() {
         ("vp8-vorbis.webm", 50, 2.0, "vorbis"),
         ("vp9-opus.webm", 50, 2.0, "opus"),
         ("vp9-opus.mp4", 50, 2.0, "opus"),
+        ("av1-opus.webm", 50, 2.0, "opus"),
+        ("av1-opus.mp4", 50, 2.0, "opus"),
+        ("av1-fragmented.mp4", 50, 2.0, "opus"),
+        ("av1.mp4", 50, 0.0, ""),
+        ("av1-10bit.mkv", 50, 0.0, ""),
+        ("av1-444.mkv", 50, 0.0, ""),
         ("fragmented-aac.mp4", 50, 2.0, "aac"),
         ("fragments.mp4", 0, 0.0, ""),
         ("h264-flac.mkv", 50, 2.0, "flac"),
@@ -302,6 +311,8 @@ fn an_empty_file_and_one_cut_anywhere_are_refused_or_play_what_is_there() {
         "h264-mp3.mov",
         "vp8-vorbis.webm",
         "vp9-opus.mp4",
+        "av1-opus.webm",
+        "av1-fragmented.mp4",
         "fragmented-aac.mp4",
         "h264-flac.mkv",
         "h264-pcm.mov",
@@ -362,6 +373,10 @@ fn films_damaged_at_random_never_panic() {
         "vp9-opus.webm",
         "vp8-vorbis.webm",
         "vp9-opus.mp4",
+        "av1-opus.webm",
+        "av1-opus.mp4",
+        "av1-10bit.mkv",
+        "av1-444.mkv",
         "fragmented-aac.mp4",
         "h264-flac.mkv",
         "h264-pcm.mov",
@@ -1084,4 +1099,202 @@ fn files_play_at_once_each_on_its_own_track_and_the_oldest_makes_way() {
     assert_eq!(players.shown(), 0);
     let free = players.pick("m:9");
     assert!(free.look().is_none());
+}
+
+/// The pictures' samples of a film, as the container gives them.
+fn samples_of(name: &str) -> (FilmCodec, Vec<(Vec<u8>, i64, bool)>) {
+    let (index, data) = read_with(&film(name)).unwrap();
+    let v = index.video.unwrap();
+    let samples = v
+        .samples
+        .iter()
+        .map(|s| {
+            (
+                data[s.offset..s.offset + s.size as usize].to_vec(),
+                s.at,
+                s.key,
+            )
+        })
+        .collect();
+    (v.codec, samples)
+}
+
+/// A sequence header OBU of the main profile, 8 bits, 4:2:0, allowing
+/// frames of `width` × `height` (level 31, which has no limit of its own).
+fn av1_sequence(width: u32, height: u32) -> Vec<u8> {
+    let mut bits = Vec::new();
+    let mut put = |v: u32, n: u32| bits.extend((0..n).rev().map(|i| ((v >> i) & 1) as u8));
+    put(0, 3); // profile
+    put(0, 2); // not a still picture, not reduced
+    put(0, 2); // no timing info, no initial delay
+    put(0, 5); // one operating point
+    put(0, 12);
+    put(31, 5); // level
+    put(1, 1); // tier
+    put(15, 4);
+    put(15, 4);
+    put(width - 1, 16);
+    put(height - 1, 16);
+    put(0, 1); // no frame ids
+    put(0, 7); // superblocks of 64, filters, compounds, warped, dual
+    put(0, 1); // no order hint
+    put(3, 2); // screen content tools and integer motion: chosen per frame
+    put(0, 3); // superres, cdef, restoration
+    put(0, 3); // 8 bits, colour, no description
+    put(0, 3); // limited range, chroma position
+    put(0, 2); // separate delta q, film grain
+    put(1, 1); // trailing bit
+    bits.resize(bits.len().div_ceil(8) * 8, 0);
+    let payload: Vec<u8> = bits
+        .chunks(8)
+        .map(|b| b.iter().fold(0u8, |v, &bit| (v << 1) | bit))
+        .collect();
+    let mut obu = vec![0x0a, payload.len() as u8];
+    obu.extend_from_slice(&payload);
+    obu
+}
+
+/// Plays samples through one decoder: the sizes of the pictures shown, and
+/// how many did not decode.
+fn decode_all(d: &mut FilmDecoder, samples: &[(Vec<u8>, i64, bool)]) -> (Vec<(u32, u32)>, usize) {
+    let (mut shown, mut bad) = (Vec::new(), 0);
+    for (bytes, at, key) in samples {
+        let started = std::time::Instant::now();
+        match d.decode(bytes, *at, *key) {
+            Ok(Some(p)) => {
+                assert_eq!(p.rgba.len(), p.width as usize * p.height as usize * 4);
+                shown.push((p.width, p.height));
+            }
+            Ok(None) => {}
+            Err(_) => bad += 1,
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    }
+    (shown, bad)
+}
+
+#[test]
+fn av1_of_every_depth_and_chroma_shows_the_same_pictures() {
+    let eight = play_through(&film("av1-opus.webm")).unwrap();
+    // The red of the first pixel of every fifth picture, as ffmpeg (dav1d
+    // and swscale) shows the same film.
+    let ffmpeg = [0u8, 4, 27, 51, 74, 97, 121, 144, 167, 190];
+    for (i, want) in ffmpeg.iter().enumerate() {
+        let got = eight.first_luma[i * 5];
+        assert!(
+            got.abs_diff(*want) <= 3,
+            "picture {}: {got}, not {want}",
+            i * 5
+        );
+    }
+    for name in ["av1-10bit.mkv", "av1-444.mkv"] {
+        let other = play_through(&film(name)).unwrap();
+        assert_eq!(other.size, (96, 64), "{name}");
+        assert_eq!(other.first_luma.len(), 50, "{name}");
+        for (a, b) in eight.first_luma.iter().zip(&other.first_luma) {
+            assert!(a.abs_diff(*b) <= 6, "{name}: {a} and {b}");
+        }
+    }
+}
+
+#[test]
+fn an_av1_stream_cut_short_damaged_or_lying_ends_at_worst_that_film() {
+    let (codec, samples) = samples_of("av1-opus.webm");
+    let FilmCodec::Av1(record) = &codec else {
+        panic!("{codec:?}")
+    };
+    // Each unit cut short, anywhere: an error or nothing, and the film goes
+    // on from the next keyframe.
+    let mut d = FilmDecoder::new(&codec, FIT).unwrap();
+    let cut: Vec<_> = samples
+        .iter()
+        .map(|(b, at, key)| (b[..b.len() * 2 / 3].to_vec(), *at, *key))
+        .collect();
+    let _ = decode_all(&mut d, &cut);
+    for (n, (b, _, _)) in samples.iter().enumerate().take(3) {
+        for end in 0..b.len() {
+            let mut d = FilmDecoder::new(&codec, FIT).unwrap();
+            let _ = d.decode(&b[..end], 0, true);
+            let (shown, _) = decode_all(&mut d, &samples[25..]);
+            assert!(!shown.is_empty(), "unit {n} cut at {end}");
+        }
+    }
+    // Garbage after a good header, and garbage alone.
+    let mut dice = Dice(0xa71);
+    let mut d = FilmDecoder::new(&codec, FIT).unwrap();
+    for _ in 0..200 {
+        let mut unit = av1_sequence(96, 64);
+        let n = (dice.next() % 600) as usize;
+        unit.extend((0..n).map(|_| dice.next() as u8));
+        let _ = d.decode(&unit, 0, true);
+        let garbage: Vec<u8> = (0..n).map(|_| dice.next() as u8).collect();
+        let _ = d.decode(&garbage, 0, true);
+    }
+    let (shown, _) = decode_all(&mut d, &samples);
+    assert_eq!(shown.len(), 50);
+    // A sequence header that allows a huge picture: in the record the film
+    // is refused; in a unit that unit is, before the decoder sees it, and
+    // the film goes on.
+    for (w, h) in [(4096, 4096), (8192, 64), (65_535, 65_535)] {
+        let mut huge = record[..4].to_vec();
+        huge.extend(av1_sequence(w, h));
+        assert!(FilmDecoder::new(&FilmCodec::Av1(huge), FIT).is_err());
+        let mut d = FilmDecoder::new(&codec, FIT).unwrap();
+        let mut unit = av1_sequence(w, h);
+        unit.extend_from_slice(&samples[0].0);
+        assert!(d.decode(&unit, 0, true).is_err());
+        let (shown, bad) = decode_all(&mut d, &samples[1..]);
+        assert_eq!((shown.len(), bad), (25, 0), "{w}x{h}");
+    }
+    // One that allows the largest film taken is believed (and then held to
+    // what its frames say).
+    let mut d = FilmDecoder::new(&codec, FIT).unwrap();
+    let mut unit = av1_sequence(4096, 2304);
+    unit.extend_from_slice(&samples[0].0);
+    let _ = d.decode(&unit, 0, true);
+    // A record that is there but does not read is refused; one that is
+    // empty (ffmpeg writes it so in fragments) leaves the sequence header
+    // to the units.
+    assert!(FilmDecoder::new(&FilmCodec::Av1(vec![0x81, 0]), FIT).is_err());
+    let mut d = FilmDecoder::new(&FilmCodec::Av1(Vec::new()), FIT).unwrap();
+    let (shown, bad) = decode_all(&mut d, &samples);
+    assert_eq!((shown.len(), bad), (50, 0));
+}
+
+#[test]
+fn an_av1_film_that_changes_its_size_shows_each_size() {
+    let (codec, mut samples) = samples_of("av1-opus.webm");
+    let (_, small) = samples_of("av1-small.webm");
+    assert!(small[0].2);
+    samples.truncate(30);
+    samples.extend(small.iter().cloned());
+    samples.extend(samples_of("av1-opus.webm").1);
+    let mut d = FilmDecoder::new(&codec, FIT).unwrap();
+    let (shown, bad) = decode_all(&mut d, &samples);
+    assert_eq!(bad, 0);
+    assert_eq!(shown.len(), 30 + small.len() + 50);
+    assert_eq!(shown[29], (96, 64));
+    assert_eq!(shown[30], (48, 32));
+    assert_eq!(shown.last(), Some(&(96, 64)));
+    // A unit of the small film without its keyframe before it, after the
+    // large one: it does not decode, and the film goes on from the next
+    // keyframe.
+    let mut d = FilmDecoder::new(&codec, FIT).unwrap();
+    let mut mixed = samples_of("av1-opus.webm").1;
+    mixed.insert(5, small[3].clone());
+    let (shown, _) = decode_all(&mut d, &mixed);
+    assert!(shown.len() >= 25, "{}", shown.len());
+}
+
+#[test]
+fn an_av1_film_seeks_and_catches_up_from_a_keyframe() {
+    let (codec, samples) = samples_of("av1-opus.mp4");
+    let key = samples.iter().skip(1).position(|s| s.2).unwrap() + 1;
+    let mut d = FilmDecoder::new(&codec, FIT).unwrap();
+    let _ = decode_all(&mut d, &samples[..10]);
+    d.reset().unwrap();
+    // What comes before the keyframe is skipped, not failed.
+    let (shown, bad) = decode_all(&mut d, &samples[key - 3..]);
+    assert_eq!(bad, 0);
+    assert_eq!(shown.len(), samples.len() - key);
 }

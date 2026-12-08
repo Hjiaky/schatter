@@ -159,9 +159,9 @@
   and large over the window (the button in its corner; Space pauses, ←
   and → go five seconds, M turns the sound off, Escape closes). A sound
   has the same controls under its tile. At its end a file stays, held
-  there, and plays again from the start. What plays: H.264, VP8 and VP9
-  in MP4 (also in fragments, as phones and screen recorders write it),
-  QuickTime (`.mov`, also turned upright where a phone was held so),
+  there, and plays again from the start. What plays: H.264, VP8, VP9 and
+  AV1 in MP4 (also in fragments, as phones and screen recorders write
+  it), QuickTime (`.mov`, also turned upright where a phone was held so),
   Matroska and WebM, with AAC, MP3, Opus, Vorbis, FLAC or PCM, up to
   64 MiB as on the web; its sound follows the sound card's clock and the
   pictures follow the sound, and pictures that fall more than a second
@@ -169,21 +169,33 @@
   due. A sound plays in Ogg (Vorbis, Opus, FLAC), FLAC, WAV (PCM of 8 to
   32 bits, floats), MP3, AAC (ADTS, MP4, `.m4a`), Matroska and WebM, up to
   64 MiB as on the web and of any length to four hours, read as it plays
-  rather than decoded whole first. A film in AV1 or HEVC says so and
-  stays a file to download (why: "What it does not do yet"); one whose
-  sound has no decoder here (AC-3, E-AC-3, ALAC) plays without it and
-  says so. It is read and decoded on one thread of its own, with every
+  rather than decoded whole first. A film in HEVC, or in AV1 of the
+  professional profile (12 bits or 4:2:2), says so and stays a file to
+  download (why: "What it does not do yet"); one whose sound has no
+  decoder here (AC-3, E-AC-3, ALAC) plays without it and says so. It is read and decoded on one thread of its own, with every
   size, count and time in the file held to bounds before it is believed
-  (`docs/ARCHITECTURE.md` → "The native client"). One crate entered
+  (`docs/ARCHITECTURE.md` → "The native client"). Two crates entered
   `Cargo.lock` for it: `fabric_vp9` 0.1.1 (MIT or Apache-2.0, safe Rust
   without dependencies, bit-exact with libvpx; after libvpx's decoder,
-  whose BSD licence and patent grant come with it) for VP9; VP8 is the
-  screens' `vp8-decoder`, the containers are read here, H.264 by
-  OpenH264, sound by symphonia and libopus as before (Vorbis, FLAC and
-  PCM were in symphonia's features already). VP9 is decoded on one thread
-  without SIMD: some 7 ms a picture of 360p, 27 of 720p and 60 of 1080p
-  here, so a film of 1080p at 30 a second falls behind its sound and,
-  each time it is a second late, goes on from the last keyframe due.
+  whose BSD licence and patent grant come with it) for VP9, and
+  `fabric_av1` 0.1.1 by the same makers (MIT or Apache-2.0, safe Rust
+  without dependencies, no `unsafe` in it though it does not forbid it;
+  after the AV1 specification and libaom's decoder, whose BSD licence and
+  the Alliance for Open Media's patent licence come with it) for AV1 of
+  the main and high profiles: 8 and 10 bits (made 8 to be shown), 4:2:0,
+  grey and 4:4:4, film grain applied. It matched dav1d to the byte here on
+  six streams of libaom, SVT-AV1 and rav1e (10 bits, 4:4:4, film grain,
+  hidden frames among them). VP8 is the screens' `vp8-decoder`, the
+  containers are read here, H.264 by OpenH264, sound by symphonia and
+  libopus as before (Vorbis, FLAC and PCM were in symphonia's features
+  already). VP9 is decoded on one thread without SIMD: some 7 ms a
+  picture of 360p, 27 of 720p and 60 of 1080p here, so a film of 1080p
+  at 30 a second falls behind its sound and, each time it is a second
+  late, goes on from the last keyframe due. AV1 is slower still, on one
+  thread without SIMD as well: some 10 ms a picture of 360p, 45 of 720p
+  and 105 of 1080p here (VP9 took 9, 35 and 70 on the same pictures), so
+  already a film of 720p at 30 a second falls behind and goes on from
+  keyframe to keyframe; 360p plays whole.
 - **The voice panel, the screens and the soundboard, as on the web.**
   While one is silenced (a moderator's mute, or a channel one may only
   listen in) the mute button shows the microphone off and does nothing,
@@ -789,21 +801,27 @@ detail. What is missing, what a person would miss most first:
 
 Whole parts:
 
-1. **Films in AV1 or HEVC.** A film plays in its message when its
-   pictures are H.264, VP8 or VP9; AV1 and HEVC, which a browser plays
-   (Chromium HEVC only where the graphics card decodes it), are a file to
-   download here, and say so. No decoder fits for either. For HEVC there
-   is none in Rust, nor one built from bundled source in the lock, and
-   the graphics card's decoder (VA-API, Media Foundation) would be a new
-   path for hostile streams into drivers. For AV1 there is one, `rav1d`
-   (the Rust translation of dav1d, BSD-2): it would bring about ten
-   crates, 55 000 lines with some 570 `unsafe` places, a C-style
-   interface of raw pointers that this program would have to drive with
-   `unsafe` of its own, threads and assembly by default and a nightly
-   compiler in its own setting; it was not taken for a format that
-   phones and recorders seldom write. Sound in AC-3, E-AC-3 or ALAC is
-   left out of a film, which plays without it (no decoder in the lock
-   either). Three files play at once, where the browser plays any
+1. **Films in HEVC, and AV1 at speed.** A film plays in its message
+   when its pictures are H.264, VP8, VP9 or AV1; HEVC, which a browser
+   plays only where the graphics card decodes it (Chromium does not
+   decode it in software), is a file to download here, and says so, as
+   is AV1 of the professional profile (12 bits, 4:2:2), which
+   `fabric_av1` does not decode and phones and recorders do not write.
+   Decoders of HEVC in Rust do exist now: `rust_h265` 0.4.1 (MIT or
+   Apache-2.0, no dependencies, 41 `unsafe` places, threads of its own)
+   and `rusty_h265` 1.0.0 (Apache-2.0, `unsafe` forbidden in itself but
+   its sample loops in a crate of SIMD kernels, `rusty_h265-accel`, that
+   allows it). Neither was taken: the browser client does not decode
+   HEVC in software either, both are a few weeks old, and HEVC's patents
+   are licensed through pools (Access Advance, Via LA) for a fee, where
+   AV1 comes with a royalty-free patent licence from the members of the
+   Alliance for Open Media. The graphics card's decoder (VA-API, Media
+   Foundation) would be a new path for hostile streams into drivers. AV1
+   is decoded on one thread without SIMD, more slowly than a browser
+   does it: a film of 720p at 30 a second and above falls behind its
+   sound and goes on from keyframe to keyframe. Sound in AC-3, E-AC-3 or
+   ALAC is left out of a film, which plays without it (no decoder in the
+   lock either). Three files play at once, where the browser plays any
    number.
 2. **Windows itself**: the program, its capture (Windows.Graphics.Capture,
    DXGI, GDI), the screen's sound, toasts, the tray, the keys, the
@@ -894,7 +912,7 @@ cache):
   holds the speeds alone. Hidden, they still take a press where they
   were, where a browser's take it for the film. At most three files play
   at once (`docs/ARCHITECTURE.md` → The native client: each holds its
-  file, its table and its decoder, up to some 430 MB at worst), where a
+  file, its table and its decoder, up to some 590 MB at worst), where a
   browser plays any number; a fourth takes the place of the one that
   started longest ago. A film smaller than the screen is drawn larger in
   the large view, as the browser's full screen does. A film's picture is made no larger than 1920 a side to be
@@ -1455,7 +1473,10 @@ the screen); `stage.rs` tests the dropping, the sizes and the buffer, and
   numbers; that they sound and look right on a real card and display was
   not seen. A sound longer than a few seconds was not listened to.
 - **VP8, VP9 and the new sounds from real devices.** VP9 was checked to
-  the byte against libvpx on a stream ffmpeg made, VP8 is the decoder of
+  the byte against libvpx on a stream ffmpeg made, AV1 against dav1d on
+  six streams ffmpeg made with libaom, SVT-AV1 and rav1e (not on the
+  Argon or libaom test vectors, nor on films from phones, browsers or
+  screen recorders), VP8 is the decoder of
   the screens; the sounds and films of the tests are ffmpeg's (Vorbis,
   Opus, FLAC, PCM, MP3, AAC, fragments). Films a browser records
   (MediaRecorder's WebM, which has its keyframes far apart and no

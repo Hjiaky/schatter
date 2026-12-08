@@ -1850,6 +1850,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "af9673d8203fcb076b19dfd17e38b3d4ae9f44959416ea532ce72415a6020365"
 
 [[package]]
+name = "fabric_av1"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2f0f43d6e6ac18baa70fdb0272a36ffe374b65198545b6f5f94e71b7182d9366"
+
+[[package]]
 name = "fabric_vp9"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5402,6 +5408,7 @@ name = "schatter-video"
 version = "0.1.0"
 dependencies = [
  "ashpd",
+ "fabric_av1",
  "fabric_vp9",
  "libloading",
  "log",

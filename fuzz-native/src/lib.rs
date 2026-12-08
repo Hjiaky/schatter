@@ -36,6 +36,8 @@ pub enum FilmCodec {
     H264(Vec<u8>),
     Vp8,
     Vp9,
+    /// AV1, with its `av1C` record.
+    Av1(Vec<u8>),
 }
 
 #[path = "../../native/src/leveldb.rs"]

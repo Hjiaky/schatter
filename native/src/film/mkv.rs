@@ -417,7 +417,10 @@ fn track_entry<'a>(
 fn playable(t: &TrackEntry) -> bool {
     !t.encoded
         && match t.kind {
-            1 => matches!(t.codec.as_str(), "V_MPEG4/ISO/AVC" | "V_VP8" | "V_VP9"),
+            1 => matches!(
+                t.codec.as_str(),
+                "V_MPEG4/ISO/AVC" | "V_VP8" | "V_VP9" | "V_AV1"
+            ),
             2 => {
                 matches!(
                     t.codec.as_str(),
@@ -492,6 +495,7 @@ fn video_track(t: &TrackEntry, samples: Vec<Sample>) -> Read<Video> {
     let codec = match t.codec.as_str() {
         "V_VP8" => FilmCodec::Vp8,
         "V_VP9" => FilmCodec::Vp9,
+        "V_AV1" => super::index::av1(&t.private)?,
         _ => FilmCodec::H264(t.private.clone()),
     };
     Ok(Video {
