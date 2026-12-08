@@ -102,6 +102,23 @@ purpose, and what still differs.
   web wears it (`theme.js`): up to a strength of 0.3, the theme's
   lightness moved only where the colour could not be shown at it, and
   only as far as writing stays readable.
+- **Cases** (`SkinBand.svelte`, `CaseOpening.svelte`): a gloss follows
+  the pointer over a picture of the green tier and up, the foil of purple
+  and gold drifts from 0 % 40 % to 100 % 60 % and back in nine seconds
+  each way and follows the pointer while it is on the picture, and the
+  sixteen stars of a gold item twinkle, each after its own delay, from
+  0.15 to lit and back in 2.6 s; with less motion, or the window behind
+  others, the foil rests at 30 % 50 % and the stars are lit, as the web's
+  rest. The strip's mark jumps a quarter taller at each tile and settles
+  in 90 ms, the crate squashes (1.04 × 0.94) and stretches (0.98 × 1.05)
+  as it opens, and every tile of the strip shows its own picture.
+- **A film's controls** (`<video controls>`): they fade in while the
+  pointer moves over the film and out 2.5 s after it stopped or left,
+  and stay while it is held; the menu behind the three dots offers the
+  speeds Chromium's does (0.25 to 2, "Normal" ticked), the sound at its
+  pitch; the large view is the screen, Escape a window again; Space, the
+  arrows, M and F do what they do in a browser's player. In a message
+  under 400 points wide the volume is its button alone.
 - **The emoji picker** keeps the message it is for lit while it is open.
 - **The line above the composer** ("Replying to …") is as high as the
   web's: its check box no longer makes it taller.
@@ -222,6 +239,26 @@ or does something the web client cannot:
   (Rune flips it no further: the web also tries below and above); its
   arrow is drawn where Rune put it. Opened from the menu ("Show card"),
   it stands where the menu was opened, not beside the person.
+- **What moves over a picture out of a case** is laid over it, where the
+  web blends it: the gloss is white up to 0.3 at its middle (the web's
+  0.55 as `overlay`, which lightens about half as much), the foil the
+  same colours at 0.13, 0.07 on gold (the web burns them in as
+  `color-dodge` at 0.2 and 0.1, which leaves the dark parts dark); Rune
+  blends no other way. A picture among many (the shelf, the strip) has
+  the web's own foil at rest, drawn into it by resvg. The drift and the
+  stars are set ten times a second, where a browser moves them every
+  frame; the gloss follows every movement of the pointer.
+- **The strip's mark** jumps past the strip's edges here; the web clips
+  its own jump at them (`.view` hides what overflows), so there it hardly
+  shows. The crate is made lower by its scale and wider by the room
+  between its letters, where the web scales it unevenly.
+- **The tiles that fly past** are drawn from a picture a quarter of
+  their size each way until the strip slows; the last ten and what
+  follows are sharp. Nobody sees the difference at that speed, and resvg
+  makes the smaller sixteen times faster.
+- **A film's controls**, hidden, still take a press where they were (a
+  browser's take it for the film); their menu has the speeds alone, no
+  picture-in-picture and no download. At most three files play at once.
 - **The colour picker** is drawn here; the web's is the browser's own
   (Chromium's has a dropper and fields for each channel).
 - **Files**: renaming, a new folder and moving are asked in the file

@@ -51,6 +51,11 @@ const PATIENCE: Duration = Duration::from_secs(10);
 /// on a card. Few sizes, so that one picture serves several places.
 const TILE_PX: (u32, u32) = (282, 90);
 const STRIP_PX: (u32, u32) = (300, 112);
+/// A tile of the strip as it flies past: a quarter of that each way, which
+/// resvg makes some sixteen times faster (a misty finish takes it 200 ms
+/// at the strip's size, in a release build), and which nobody sees
+/// sharper at that speed.
+const FLYING_PX: (u32, u32) = (76, 28);
 const LARGE_PX: (u32, u32) = skin::MAX_SIDE;
 
 /// The shelf: tiles in a row, the height of a picture on one, and what
@@ -279,12 +284,22 @@ fn strip_wanted(here: f64, n: usize) -> std::ops::Range<usize> {
     from.min(n)..n
 }
 
-/// The order a strip of `n` tiles asks for its pictures: those that pass
-/// slowly at the end (the last ten before what was in the case, and what
-/// follows it), then the rest from its start.
-fn strip_first(n: usize) -> impl Iterator<Item = usize> {
-    let slow = (LEAD + unbox::WON).saturating_sub(10).min(n);
-    (slow..n).chain(0..slow)
+/// The pictures a strip asks for, of the tiles `wanted`, in order: each
+/// tile small ([`FLYING_PX`]) in the order they come by, then those that
+/// pass slowly at the end (the last ten before what was in the case, and
+/// what follows it) at their size ([`STRIP_PX`]), shown once made.
+fn strip_asks<'a>(
+    tiles: &'a [&'a Look],
+    wanted: std::ops::Range<usize>,
+) -> impl Iterator<Item = (&'a Look, (u32, u32))> + 'a {
+    let slow = (LEAD + unbox::WON).saturating_sub(10);
+    let flying = wanted
+        .clone()
+        .filter_map(move |i| Some((*tiles.get(i)?, FLYING_PX)));
+    let large = wanted
+        .filter(move |i| *i >= slow)
+        .filter_map(move |i| Some((*tiles.get(i)?, STRIP_PX)));
+    flying.chain(large)
 }
 
 /// How tall the strip's mark is, a share of its own height, `since` seconds
@@ -833,14 +848,12 @@ impl Client {
         let ids = held.items.iter().map(|i| i.id.clone()).collect();
         self.trace(|| "case asked".into());
         // The strip means nothing: it is thrown now, and its pictures are
-        // asked for while the server answers: first those that pass the
-        // mark slowly at the end and are looked at, then the rest in the
-        // order they come by (what does not fit the painter's queue is
-        // asked for at a later drawing).
+        // asked for while the server answers (what does not fit the
+        // painter's queue is asked for at a later drawing).
         let thrown = unbox::throw(LEAD, &mut unbox::chance());
         let strip: Vec<&Look> = thrown.lead.iter().chain(&thrown.tiles).collect();
-        for i in strip_first(strip.len()) {
-            if self.skin_pixels(strip[i], STRIP_PX, true).is_none() {
+        for (look, size) in strip_asks(&strip, 0..strip.len()) {
+            if self.skin_pixels(look, size, true).is_none() {
                 break;
             }
         }
@@ -1730,12 +1743,16 @@ impl Client {
             Phase::Reveal(_) => tiles.len() as f64,
         };
         let mut pictures: Vec<Option<Pixels>> = vec![None; tiles.len()];
-        let wanted = strip_wanted(here, tiles.len());
-        let order = strip_first(tiles.len()).filter(|i| wanted.contains(i));
-        for i in order {
-            pictures[i] = self.skin_pixels(tiles[i], STRIP_PX, true);
-            if pictures[i].is_none() {
+        for (look, size) in strip_asks(&tiles, strip_wanted(here, tiles.len())) {
+            let Some(p) = self.skin_pixels(look, size, true) else {
                 break;
+            };
+            // The larger, once made, in place of the smaller.
+            let i = tiles.iter().position(|t| std::ptr::eq(*t, look));
+            if let Some(i) = i
+                && (pictures[i].is_none() || p.size().0 > 0)
+            {
+                pictures[i] = Some(p);
             }
         }
         match phase {
@@ -2401,14 +2418,21 @@ mod tests {
         assert_eq!(strip_wanted(1e9, n), n..n);
         assert_eq!(strip_wanted(f64::NAN, n), 0..n);
         assert_eq!(strip_wanted(-3.0, n), 0..n);
-        // The slow end first, then the rest; each once.
-        let order: Vec<usize> = strip_first(n).collect();
-        assert_eq!(order[0], LEAD + unbox::WON - 10);
-        assert_eq!(order.len(), n);
-        let mut sorted = order.clone();
-        sorted.sort_unstable();
-        assert_eq!(sorted, (0..n).collect::<Vec<_>>());
-        assert_eq!(strip_first(3).collect::<Vec<_>>(), [0, 1, 2]);
+        // Every tile small, in the order they come by; then the slow end
+        // at its size.
+        let thrown = unbox::throw(LEAD, &mut unbox::dice("order"));
+        let tiles: Vec<&Look> = thrown.lead.iter().chain(&thrown.tiles).collect();
+        let asks: Vec<(&Look, (u32, u32))> = strip_asks(&tiles, 0..n).collect();
+        let slow = LEAD + unbox::WON - 10;
+        assert_eq!(asks.len(), n + (n - slow));
+        assert!(asks.len() < skin::MAX_KEPT);
+        assert!(asks[..n].iter().all(|(_, size)| *size == FLYING_PX));
+        assert!(asks[n..].iter().all(|(_, size)| *size == STRIP_PX));
+        assert!(std::ptr::eq(asks[0].0, tiles[0]));
+        assert!(std::ptr::eq(asks[n].0, tiles[slow]));
+        // Past what was passed, and past the strip, nothing.
+        assert_eq!(strip_asks(&tiles, 50..n).count(), (n - 50) * 2);
+        assert_eq!(strip_asks(&tiles, n..n + 5).count(), 0);
         // Every picture of a strip fits what the painter keeps, and what it
         // takes at once is its queue: the rest is asked for later.
         assert!(n < skin::MAX_KEPT / 2);

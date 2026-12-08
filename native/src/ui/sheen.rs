@@ -193,9 +193,7 @@ impl Sheen {
         }
         // Those of earlier builds make room, the oldest first.
         while bands.len() >= MAX_BANDS {
-            let Some(at) = bands.iter().position(|b| b.built != build) else {
-                return None;
-            };
+            let at = bands.iter().position(|b| b.built != build)?;
             bands.remove(at);
         }
         let lives = Rc::new(Lives::new(w, h));

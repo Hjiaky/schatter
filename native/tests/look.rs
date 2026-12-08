@@ -1156,16 +1156,19 @@ async fn a_case_open_and_idle() {
     app.expect("what was in it", |l| l.starts_with("TRACE case opened "))
         .await;
     if !other {
-        // The tiles that pass slowly at the end had their pictures when
-        // they reached the mark (a debug build paints too slowly for the
-        // first, which fly by: `RELEASE.md` says how many a release
-        // build has).
+        // The tiles had their pictures when they reached the mark: those
+        // that pass slowly at the end all, the rest nearly all (each is
+        // made small first, `RELEASE.md` says what a release build has).
         app.expect("the strip's pictures", |l| {
-            l.strip_prefix("TRACE case strip ")
-                .and_then(|rest| rest.split_once(", "))
-                .and_then(|(_, last)| last.split_once(' '))
-                .and_then(|(last, _)| last.split_once('/'))
-                .is_some_and(|(pictured, seen)| seen != "0" && pictured == seen)
+            let Some(rest) = l.strip_prefix("TRACE case strip ") else {
+                return false;
+            };
+            let numbers: Vec<u32> = rest
+                .split(|c: char| !c.is_ascii_digit())
+                .filter_map(|n| n.parse().ok())
+                .collect();
+            matches!(numbers[..], [pictured, seen, last, last_seen]
+                if seen > 0 && pictured * 4 >= seen * 3 && last_seen > 0 && last == last_seen)
         })
         .await;
     }

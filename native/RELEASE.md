@@ -1,5 +1,40 @@
 # Not released yet
 
+- **Cases move as on the web.** A picture out of a case has what its
+  tier lays over it and moves (`SkinBand.svelte`): a gloss that follows
+  the pointer (from the green tier up), foil that drifts slowly from one
+  side to the other and back and follows the pointer while it is on the
+  picture (purple and gold, but metal), and the stars of a gold item
+  twinkling, each in its own time. On the strip the mark jumps at each
+  tile that passes it, the crate squashes and stretches unevenly as it
+  opens, and every tile shows its own picture: the strip is thrown when a
+  case is asked for, and its pictures are made while the server answers,
+  each first at a quarter of its size each way (resvg takes up to 200 ms
+  for a misty finish at the strip's size, and some sixteen times less at
+  that), in the order they come by, then the ten that pass slowly at the
+  end and what follows them at their size; all within the painter's
+  bounds (32 waiting, 128 kept). None of it builds the window again
+  (Rune's live values, set by the pointer and by one tick of the window
+  ten times a second); nothing moves while the window is behind others
+  or with less motion, and nothing wakes the window when no such picture
+  is in view. What that costs is under "What it costs".
+- **A film's controls are a browser's.** They show while the pointer
+  moves over a film and for 2.5 s after, and always while it is held or
+  a menu of them is open; they fade as a browser's do. A menu (the button
+  with three dots) offers a browser's speeds, 0.25 to 2, and the sound
+  keeps its pitch at each (stretched on the film's thread, WSOLA: pieces
+  of 40 ms laid over each other where they are most alike; 1.3 % of a
+  core of the machine below, at any speed). The large view makes the window full screen; Escape, F or its
+  closing make it a window again (one that was full screen before stays
+  so). The keys are a browser's player's: Space (and K) plays and
+  pauses, ← → go five seconds, ↑ ↓ make it louder and quieter, M turns
+  the sound off and on, F shows a film large and full screen and back;
+  in the large view, and on a film or its controls in a message. In a
+  message narrower than 400 points a film's volume is its button alone,
+  as a browser's shows the slider only under the pointer there.
+- **Three files of the chat play at once**, sounds or films, each on a
+  track of the mixer and a thread of its own; a fourth takes the place of
+  the one that started longest ago, and stopping one stops that one.
 - **The last rows of the inventory.** A share on a server that does not
   rank codecs (no `codecs`) starts in the first codec of the server's
   offer that the program sends (VP8 there), as a browser sends it when
@@ -744,8 +779,8 @@ thing whether this program does it, with the place in both. It was
 made true again for the tree after the merges of the day, films and
 the smaller items included, and since then channel permissions, settings,
 terms, the cards, VP8, the cost of watching screens and the small items
-of dialogs, errors, the desktop and looks, and the last rows: 1143
-lines, 1110 of them present, 1 partial (the sound of a share on Windows),
+of dialogs, errors, the desktop and looks, the last rows, and the
+motion of cases and a film's controls: 1146 lines, 1113 of them present, 1 partial (the sound of a share on Windows),
 1 that differs on purpose (six screens watched at once), none absent or
 in work, and 31 that only a browser needs. This list is its "What is
 missing", shortened; where the two differ, the inventory has the
@@ -767,7 +802,8 @@ Whole parts:
    compiler in its own setting; it was not taken for a format that
    phones and recorders seldom write. Sound in AC-3, E-AC-3 or ALAC is
    left out of a film, which plays without it (no decoder in the lock
-   either). One file plays at a time, where the browser plays several.
+   either). Three files play at once, where the browser plays any
+   number.
 2. **Windows itself**: the program, its capture (Windows.Graphics.Capture,
    DXGI, GDI), the screen's sound, toasts, the tray, the keys, the
    taskbar's flash and the updater are built and compile-checked for
@@ -852,15 +888,10 @@ Not done yet, and what it would take:
   pinch as the wheel with Ctrl; the web client also takes a touchscreen.
   It would take Rune's touch events in `ui/viewer.rs`, two points
   followed from their first distance; and a touchscreen to try it on.
-- **Cases**: the pictures stand still. No gloss follows the pointer, foil
-  does not drift and the stars of gold items do not twinkle; the mark of
-  the strip does not jump at each tile, and the crate does not squash
-  unevenly. The tiles that fly past before the strip slows show only
-  their tier's colour. The number of cases to give is set with − and +.
-  It would take the web's CSS animations drawn again with Rune's motion
-  (`ui/cases.rs`, `effects.rs` for the gloss and foil), each tile's
-  picture fetched for the strip, and a number field: several hundred
-  lines.
+- **Cases**: the number of cases to give is set with − and +, where the
+  web types it. It would take a number field in `ui/cases.rs`, bounded as
+  now. How what moves over the pictures looks beside the web's is in
+  LOOK.md.
 - **The voice gate's level** is one of sixteen (-70 to -10 dB in steps
   of 4 dB, where the web's slider steps 1 dB), and its hint says what to
   look for, where the web says what the gate hears (LOOK.md). It would
@@ -888,12 +919,15 @@ ended is said in the window's language, in the web client's words.
 Left to their own pages (films and sounds in messages, the picture
 cache):
 
-- **A film's controls** are always shown over its foot, where the
-  browser's come and go with the pointer; there is no menu of speeds,
-  picture-in-picture or download in them (the tile's download is
-  beside it). The large view fills the window, not the screen, and a
-  film smaller than the window is drawn larger, as the browser's full
-  screen does. A film's picture is made no larger than 1920 a side to be
+- **A film's controls** have no picture-in-picture and no download (the
+  tile's download is beside it, and the large view has one); their menu
+  holds the speeds alone. Hidden, they still take a press where they
+  were, where a browser's take it for the film. At most three files play
+  at once (`docs/ARCHITECTURE.md` → The native client: each holds its
+  file, its table and its decoder, up to some 430 MB at worst), where a
+  browser plays any number; a fourth takes the place of the one that
+  started longest ago. A film smaller than the screen is drawn larger in
+  the large view, as the browser's full screen does. A film's picture is made no larger than 1920 a side to be
   kept and drawn, and a time is written to the second as the browser
   writes it.
 - An animated GIF moves in the viewer and as a picture of an ephemeral
@@ -1150,6 +1184,33 @@ its call came after the hour, it did not answer for four minutes.
 Of the memory after start (159 MB when it was looked into), 45 are LLVM and 20 Mesa's drivers, which
 Vulkan on the processor brings and a graphics card's driver does not, and
 34 the program's own file.
+
+### Cases that move
+
+A case opened and left open, the collection's card wearing a gold item
+(its foil and its stars move), the pointer away, the release build on
+Xvfb at 1600 × 1000 with Vulkan on the processor (llvmpipe), 20 s
+measured, `LOOK_APP=… cargo test --test look -- --ignored --nocapture
+a_case_open_and_idle` (December 2026, the same machine):
+
+| | before | after |
+|---|---|---|
+| a case open, idle | 0.2 % | 20 % (three runs: 20.2, 20.0, 20.5); 35 % where the prize was purple or gold as well (three pictures move) |
+| the collection closed, idle | 0.2 % | 0.2 % |
+
+Every tick is a frame of the window, and here each costs about 20 ms of
+the processor however little moved (the stars alone 19 %, the foil alone
+29 % at fifteen ticks a second; at ten, what is above): it is Rune
+painting on the processor. With a graphics card a frame costs the
+processor what Rune does to make it, a fraction of that. Before, the
+pictures stood still and the window rested.
+
+What the strip had of its pictures, by the trace (`case strip`): each
+tile that reached the mark while it was drawn had its picture, 44 of 44
+in three runs of the release build, 42 of 42 and 43 of 43 in a debug
+build. Made at the strip's size only and the slow end first, the release
+build had 11 of 44 (the ten at the end): a misty finish takes resvg
+200 ms there.
 
 ### What the numbers showed, and what was done
 

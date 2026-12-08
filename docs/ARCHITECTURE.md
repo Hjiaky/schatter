@@ -1291,8 +1291,10 @@ versions the server does not (`native/README.md`). It runs on Linux
   window is woken by itself once a second, while a game is open, and while
   the fire of a voice channel's stage burns (every 180 or 520 ms, only
   with the window in front and where the system does not ask for less
-  motion), and while a GIF that moves is in view (each frame's time, 20 ms
-  at least, the same conditions). The window folds as the web client's
+  motion), while a GIF that moves is in view (each frame's time, 20 ms
+  at least, the same conditions), and while a picture out of a case whose
+  foil or stars move is in view (every 100 ms, the same conditions; what
+  moves is set into Rune's live values, and nothing is built again). The window folds as the web client's
   does, by its width: up to 1040 points the list of members is a panel
   over the window, up to 760 the rail and the sidebar are as well, with a
   veil over the rest, and a button in the channel's header opens it.
@@ -1712,9 +1714,20 @@ versions the server does not (`native/README.md`). It runs on Linux
   message with what a browser's controls offer: play and pause, the time,
   a bar to seek on, a volume and turning the sound off; a film is drawn at
   the web's size (as wide as it is, 420 points at most, in its shape),
-  and large over the window, as the picture viewer shows a picture. One
-  file plays at a time, a sound or a film, and another replaces it; at its
-  end it stays, held there, and plays again from the start. It is fetched
+  and large over the window, as the picture viewer shows a picture, with
+  the window made full screen (and a window again when the view closes,
+  unless it was full screen before). A film's controls show while the
+  pointer moves over it and for 2.5 s after, and always while it is held
+  or their menu of speeds is open: the `film` thread decides it as it
+  plays and sets a live value. A file plays at a browser's speeds (0.25
+  to 2); its sound keeps its pitch (`film/stretch.rs`: WSOLA, pieces of
+  40 ms moved by up to 5 ms to fit, on the `film` thread, holding at most
+  a packet and two pieces it was handed), and the pictures follow that
+  sound's clock times the speed. Three files play at once, sounds or
+  films (`film::Players`: a player, a thread and a track of the mixer
+  each); a fourth goes on the player that started longest ago, which
+  makes way, and at most three are on their way. At its end a file
+  stays, held there, and plays again from the start. It is fetched
   whole and held to its signed hash (one request at a time and at most two
   under way, those given up on included), a sound (type audio) and a film
   (type video) each up to 64 MiB, the web's `CHECKED_MAX`, and handed
@@ -1812,7 +1825,17 @@ versions the server does not (`native/README.md`). It runs on Linux
   SVG drawn by resvg (liquid metal painted directly) on a `skins` thread
   of its own: 32 waiting and 128 kept (600 × 192 pixels at most each,
   under 60 MB), the one drawn longest ago going first; what finds the
-  queue full is asked for at a later drawing. Nothing in a picture comes
+  queue full is asked for at a later drawing. The strip of an opening is
+  thrown when a case is asked for (its tiles mean nothing), and its
+  pictures are asked for then: every tile at a quarter of its size (76 ×
+  28) in the order they come by, then the last ten and what follows at
+  their size, 68 pictures in all, within the same queue and what is kept.
+  What a tier lays over a picture and moves (`ui/sheen.rs`: the gloss
+  under the pointer, the foil that drifts and follows it, the stars of
+  gold that twinkle) is Rune's live values, set by the pointer and by one
+  tick of the window every 100 ms; at most eight pictures move at once,
+  and none while the window is behind others or with less motion, when
+  nothing wakes the window for them. Nothing in a picture comes
   from a server but a tier, a seed and a heat, each within its range, so
   none can be larger, slower or other than these. Only the rows of the
   shelf in view are built. The sound of an opening is made on an `unbox`
@@ -2105,8 +2128,9 @@ It holds to the rules of the core, with these ends of its own:
   time; `updates` and `asks`, which hand the
   window what the connection and the desktop say; `game` while a game is
   open; `update` while an update is loaded or put in place (one at a
-  time: the window starts no second while one is loading or loaded); `film` while a sound or a film of the chat is loaded, one at a
-  time (a new one is started only once the one before has ended); and tokio's blocking pool, for decoding pictures and sounds,
+  time: the window starts no second while one is loading or loaded); `film` while a sound or a film of the chat is loaded, three at
+  most, one for each player (a player starts a new one only once its one
+  before has ended); and tokio's blocking pool, for decoding pictures and sounds,
   opening and closing the sound card, reading, hashing and making the
   thumbnail of a file to upload, and reading and writing the files the
   person sends ephemerally, saves or plays from their own sounds.
@@ -2132,7 +2156,10 @@ It holds to the rules of the core, with these ends of its own:
   and the connection (dropped when full). Commands from
   the window and asks from the desktop are not bounded, and only the
   person makes them.
-- **A film or a sound of the chat:** one at a time, its file (64 MiB at
+- **A film or a sound of the chat:** three at once, each as follows (some
+  430 MB at worst each, 1.3 GB for three, as for four pictures decoding),
+  with half a second of its sound stretched at a time and its stretch
+  holding at most 69 000 frames handed in: its file (64 MiB at
   most) held while it is loaded, an Ogg's made smaller in place; the
   table of where its packets lie (2^19 a track, 24 bytes each, some
   12 MB at most a track); four decoded pictures ahead, each at most 1920
@@ -2142,9 +2169,11 @@ It holds to the rules of the core, with these ends of its own:
   of its sound in the mixer, and one packet decoded beside it.
 - **Pictures and media:** 8 screens on the stage, 400 pictures and 256 MB
   of them in the window (an ephemeral message's among them), 128
-  pictures out of cases and 32 waiting to be made, 100 people on a voice
+  pictures out of cases and 32 waiting to be made (8 of them moving at
+  once, with 21 live values each), 100 people on a voice
   channel's stage (6 in front of a screen, 8 columns of six around the
-  fire; the rest counted), 48 layers of metal and lenses in a frame, 64 voices in the mixer, 10 s of sound of its own and 16 of a
+  fire; the rest counted), 48 layers of metal and lenses in a frame, 64 voices in the mixer, three
+  files of the chat on tracks of 2 s each, 10 s of sound of its own and 16 of a
   game's sounds playing at once, 300 ms of
   what was played for the echo canceller, 1 s of a screen's sound waiting
   to be framed on Windows, and there 64 packets of at most 2 s taken from

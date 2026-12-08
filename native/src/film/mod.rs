@@ -786,7 +786,7 @@ enum Feed {
         bad: u32,
         /// Played at another speed than its own: the sound stretched,
         /// and what was decoded before it is.
-        stretch: Option<stretch::Stretch>,
+        stretch: Option<Box<stretch::Stretch>>,
         fresh: Vec<f32>,
     },
     None,
@@ -1109,7 +1109,7 @@ impl Run {
             spill.clear();
             fresh.clear();
             decoder.reset();
-            *stretch = (rate != 1.0).then(|| stretch::Stretch::new(rate));
+            *stretch = (rate != 1.0).then(|| Box::new(stretch::Stretch::new(rate)));
             if let Some(s) = samples.get(*next) {
                 base = s.at.max(0);
             }
@@ -1325,7 +1325,7 @@ impl Run {
                 spill.clear();
                 fresh.clear();
                 if let Some(st) = stretch {
-                    *st = stretch::Stretch::new(st.rate());
+                    **st = stretch::Stretch::new(st.rate());
                 }
                 if at == 0 {
                     decoder.rewind();
