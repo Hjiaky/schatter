@@ -1,0 +1,28 @@
+[package]
+name = "schatter-notepad"
+description = "A notepad as a Schatter app module: one page of plain text, kept on this machine"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+repository = "https://github.com/hjiaky/schatter"
+publish = false
+
+# Outside every workspace: it is built for wasm32-unknown-unknown, and the
+# native client takes the built module (see build.sh).
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+doctest = false
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+debug = false
+overflow-checks = false
+
+[profile.dev]
+panic = "abort"
