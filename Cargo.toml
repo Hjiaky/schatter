@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["proto", "core", "server", "bots/example", "bots/media", "bots/music"]
+members = ["proto", "core", "server", "bots/example", "bots/media", "bots/music", "bots/assistant"]
 # With dependencies of their own: a GUI toolkit needs system libraries the
 # server and the core do not, and GPUI needs the versions it was released
 # with (see native/README.md). The film bot compiles OpenH264 from C++,

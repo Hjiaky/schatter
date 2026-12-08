@@ -1,0 +1,31 @@
+[package]
+name = "schatter-assistant"
+description = "A Schatter bot on the core that answers when it is named, by a language model its operator points it at"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[[bin]]
+name = "schatter-assistant"
+path = "src/main.rs"
+
+[dependencies]
+schatter-core = { path = "../../core" }
+schatter-proto = { path = "../../proto" }
+clap = { version = "4", features = ["derive", "env"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12", "logging"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "signal", "sync", "io-util"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs"] }
+toml = { version = "0.9", default-features = false, features = ["parse", "serde", "std"] }
+webpki-roots = "1"
+
+[dev-dependencies]
+schatter-server = { path = "../../server" }
+
+[lints]
+workspace = true

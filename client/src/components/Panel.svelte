@@ -170,11 +170,14 @@
     gap: var(--s4);
   }
 
+  /* The label keeps its width; a long value ends in "…" inside the well. */
   .well dt {
+    flex: none;
     color: var(--text-3);
   }
 
   .well dd {
+    min-width: 0;
     color: var(--text);
     overflow: hidden;
     text-overflow: ellipsis;

@@ -67,7 +67,8 @@ Beside them, in Rust: `proto/` (`schatter-proto`) holds what both sides must
 agree on byte for byte, the strings that get signed, and the server takes
 them from there; `core/` (`schatter-core`) is the core of a client that is
 not a browser. See [The Rust core](#the-rust-core). `bots/example` is a
-small bot on the core (see [Panels](#panels)).
+small bot on the core (see [Panels](#panels)), and `bots/assistant` one
+that answers by a language model (see [The assistant](#the-assistant)).
 
 The client holds the user's key, a list of servers, and one connection per
 server. All servers are connected at once; one identity spans them. How it
@@ -874,7 +875,7 @@ nothing (a deafened client hears nothing either way) and lets a program
 that never listens, such as a bot that plays music or a film, stay in a
 busy channel all evening: it joins deafened, and only its own share's
 slots count towards starting over. Its share is not ended, and its
-viewers not lost, by people coming and going (Known gaps 38 for someone
+viewers not lost, by people coming and going (Known gaps 40 for someone
 who listens).
 
 Moving to another voice channel is a leave for those who see only the old
@@ -1776,6 +1777,54 @@ editing as ever.
   in this browser); a bot's message with a panel offers "Keep at the top"
   or "Let go" in its toolbar to whoever may.
 
+#### The assistant
+
+`bots/assistant` is a bot on the core that answers when it is named in a
+channel, and to every message in a conversation with it, by a language
+model its operator points it at: an OpenAI-compatible chat completion
+(what local model servers speak, so answers can be made on the operator's
+own machine) or the Anthropic Messages API, both streamed. It needs no
+protocol beyond panels and presses; how to run it is in its `README.md`.
+
+- **It reads only where it was asked** (decision 8 of the proposal): the
+  channel it was named in, which it can see since it got the message, or
+  the conversation with it; never another channel. Of that place it asks
+  `history` back from the question, to a window bounded in messages,
+  characters and hours (each configurable, each with an end), and takes
+  only messages whose signature held.
+- **One message per answer**, a reply to the question (`meta.re`), that
+  arrives by signed edits with a panel: a status, Stop while it writes,
+  and when done two fields with what it gave the model, "Read: 38
+  messages of #plans" and "Since: Monday 14:02 UTC", counted by the bot
+  and its word alone. Stop is a press, honoured only from the asker; anyone else is
+  told so in the panel. An edit keeps `re`, as the server demands.
+- **Few edits.** An edit costs one of `messages` (8, then 2 a second) and
+  its whole text, `meta` and 250 bytes of the day's text
+  (`--text-daily-kb`). The bot edits when the text has grown by a quarter
+  (40 to 400 characters), never sooner than a configured spacing (at
+  least a second), at most 40 times an answer, and paces everything it
+  writes to one each 0.6 seconds; a refusal for speed doubles its spacing.
+  An answer of 3500 characters costs 13 to 20 edits and about 30 kB.
+- **Its own budgets**, since every question may cost its operator money:
+  one answer at a time per place, a bounded queue, questions per person
+  and in all per hour; what is refused is said in a reply, to someone at
+  most once a minute.
+- **The model is given no tools** and its key comes from a file or the
+  environment, never logged. The system prompt names who is who and quotes
+  names and messages as data; an injected instruction can make the model
+  say something, never do something. Its text is posted with no `at`,
+  `all` or `here`, so it pings nobody.
+- **Every byte from the model's endpoint is untrusted**: a bounded HTTP/1.1
+  reader of its own (the head, a chunk's size line, the body, every read
+  timed), a bounded event-stream reader, and a reader per kind of stream
+  that ends the answer as failed on anything broken or a stream that stops
+  without saying it is done. A long answer is cut at the length the server
+  allows and says so.
+- **Where answers are made** is stated by the bot itself, since the
+  protocol has no note of whoever added a bot yet (Known gap 42): the host
+  it sends to, or "a model on the machine this bot runs on", and the
+  operator's note, in its first message of a conversation and in `help`.
+
 #### In voice
 
 A bot in a voice channel is an occupant like anyone: it needs `view` to
@@ -2659,7 +2708,7 @@ numbers:
     so a client that drew a kept panel and missed its cause shows it until
     it asks again (after a reconnect it does). The native client draws
     neither progress nor kept panels yet; the core gives it both.
-38. Someone who shares and listens loses their share's viewers about
+40. Someone who shares and listens loses their share's viewers about
     every hundred arrivals in their channel: their connection is started over
     (`renegotiate`, see [Voice](#voice)), the share ends with it, and "a
     watch ends with the share", so everyone watching has to watch again.
@@ -2668,7 +2717,7 @@ numbers:
     library recycles a slot only when the other side offers it) or keeping
     the watches of a share across a quick rejoin, which needs the web
     client to take a watch back it did not ask for anew.
-39. A bot that plays was measured on one machine over loopback only
+41. A bot that plays was measured on one machine over loopback only
     (`docs/design/bots-media-spike.md`): not over a real network with loss,
     not with many listeners, not in Firefox or Safari, not for hours. What
     it says a track is (the title from the file's tags) is the uploader's
@@ -2683,6 +2732,23 @@ numbers:
     to watch again. ffmpeg reads films anyone uploaded; it is only given
     files that hash to what their uploader signed, but a film made to break
     ffmpeg breaks it on the bot's machine.
+42. The assistant (`bots/assistant`) is its operator's word in three ways
+    nobody can check. Where its answers are made: the protocol has no note
+    of whoever added a bot on its card ("Olivia's note" of the proposal's
+    mock), so the bot states the host it sends to and the operator's note
+    itself, in its first message of a conversation and in `help`. What it
+    read: the line under an answer is counted by the bot; the server knows
+    which channels a bot can see, not what it took. And which program runs
+    under its key at all. Beyond that: the system prompt lowers the odds of
+    an instruction injected in a message, it does not remove them (the
+    model has no tools, so the most it can do is say something); its
+    budgets live in memory and start afresh when it does, and count
+    questions, not tokens; an answer cut by a lost connection stays as its
+    last edit left it, with Stop that nobody takes; TLS to the model's
+    endpoint trusts the usual authorities only, with no way to add a
+    certificate of one's own (a local server is reached by plain HTTP on
+    this machine or a private network instead); and an answer longer than
+    one message is cut, not continued.
 
 ## Encryption
 

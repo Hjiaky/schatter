@@ -61,6 +61,7 @@ node e2e/older.mjs   # the client against a server that lists fewer features; sa
 node e2e/hostile.mjs   # the client against a server that lies; same needs
 node e2e/render.mjs   # what a hostile server can make the page draw; same needs
 node e2e/voice-local.mjs   # what the browser's voice keeps running; same needs
+node e2e/assistant.mjs   # bots/assistant in the web client, against a fake model; same needs
 
 # after a change under native/, core/ or proto/ (needs the libraries in native/README.md):
 (cd native && cargo fmt --all && cargo clippy --workspace --all-targets && cargo test --workspace && ./e2e.sh && ./interop.sh)
