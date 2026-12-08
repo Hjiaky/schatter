@@ -36,6 +36,9 @@ rune = { path = "../third_party/rune/crates/rune" }
 rune-image = { path = "../third_party/rune/crates/rune-image" }
 
 [patch.crates-io]
+# resvg 0.45.1 with three fixes, so that the pictures out of cases come out
+# as the web client's do in a browser: see third_party/resvg/SCHATTER.md.
+resvg = { path = "../third_party/resvg" }
 winit = { git = "https://github.com/anomalyco/rune", rev = "2f15e4a906489e6d6c84498fd1c01d819132466e" }
 sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "2f15e4a906489e6d6c84498fd1c01d819132466e" }
 parley_engine = { git = "https://github.com/anomalyco/rune", rev = "2f15e4a906489e6d6c84498fd1c01d819132466e" }

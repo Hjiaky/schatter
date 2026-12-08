@@ -19,7 +19,10 @@
 // says (`--trace`) tells whether a click opened what it should: a scene
 // where it did not is said, and still photographed.
 //
-//   SHOTS=dir [SCHEME=dark|light] [ONLY=scene,scene] node compare.mjs
+//   SHOTS=dir [SCHEME=dark|light] [THEME=id] [ONLY=scene,scene] node compare.mjs
+//
+// THEME is a theme's id (client/src/lib/themes.ts), worn by both from the
+// start; without it, Moss in the scheme.
 import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -38,6 +41,7 @@ const nativeBin = process.env.SCHATTER_NATIVE_BIN ?? join(here, 'target/debug/sc
 const shots = resolve(process.env.SHOTS ?? 'compare-shots');
 const scheme = process.env.SCHEME ?? 'dark';
 const only = process.env.ONLY?.split(',');
+const theme = process.env.THEME ?? `moss-${scheme}`;
 const W = 1280;
 const H = 800;
 mkdirSync(shots, { recursive: true });
@@ -164,6 +168,15 @@ const browser = await chromium.launch({
 });
 async function open(url, viewport = { width: 1200, height: 800 }) {
   const context = await browser.newContext({ viewport, colorScheme: scheme, reducedMotion: 'reduce', locale: 'en-US' });
+  // The theme, as the web client keeps it, before its first paint.
+  await context.addInitScript((id) => {
+    const key = 'schatter.settings';
+    let kept = {};
+    try {
+      kept = JSON.parse(localStorage.getItem(key) || '{}') || {};
+    } catch {}
+    if (kept.theme !== id) localStorage.setItem(key, JSON.stringify({ ...kept, theme: id }));
+  }, theme);
   // Guests sit folded at the foot of the members; Olivia reaches for them there.
   if (viewport.width !== W) await context.addInitScript(() => localStorage.setItem('schatter.guestsOpen', '1'));
   const page = await context.newPage();
@@ -246,7 +259,7 @@ await role('Pia', 'regular');
 // Both start at an invitation, before they have a name.
 const gus = await open(invite, { width: W, height: H });
 appDir = mkdtempSync(join(tmpdir(), 'compare-app-'));
-writeFileSync(join(appDir, 'settings.json'), JSON.stringify({ theme: scheme === 'dark' ? 'moss-dark' : 'moss-light', language: 'en' }));
+writeFileSync(join(appDir, 'settings.json'), JSON.stringify({ theme, language: 'en' }));
 const code = invite.split('#invite=')[1];
 app = spawn(nativeBin, ['--address', `http://127.0.0.1:${port}`, '--invite', code, '--trace'], {
   env: { ...process.env, SCHATTER_NATIVE_DIR: appDir, SCHATTER_AUDIO: 'null', LANG: 'C.UTF-8', LANGUAGE: 'en' },
@@ -590,7 +603,7 @@ const scenes = [
   // side picks the same one, and the same picture is ringed in both.
   ['settings-look', async () => {
     await gus.getByTestId('settings-tab-look').click();
-    await gus.getByTestId(`theme-moss-${scheme}`).click();
+    await gus.getByTestId(`theme-${theme}`).click();
     await gus.mouse.move(W - 2, H - 2);
   }, async () => nclick(...settingsTab(4))],
   ['settings-about', async () => gus.getByTestId('settings-tab-about').click(), async () => nclick(...settingsTab(5))],

@@ -1166,6 +1166,97 @@ mod tests {
         assert_eq!(paint(&look, 5000, 5000, true).unwrap().len(), 600 * 192 * 4);
     }
 
+    /// Each finish comes out as a browser draws it: `tests/skins` holds one
+    /// picture of each as Chromium drew the SVG this program writes for it
+    /// (which is the web client's, see above, with the tier's layers in
+    /// it), at the band's size. resvg drew some wholly otherwise before
+    /// third_party/resvg's fixes: haze all but empty, flames without their
+    /// flames, the noise of smoke, camo, marble and tempered not turned.
+    /// What is left is how the two smooth edges and round colours.
+    /// How far a picture may be from the browser's: on average in the
+    /// channel furthest off (of 255), and the share of points more than
+    /// 48 off.
+    const MEAN_OFF: f64 = 10.0;
+    const FAR_OFF: f64 = 0.1;
+
+    #[test]
+    fn every_finish_is_drawn_as_a_browser_draws_it() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/skins");
+        let mut finishes = std::collections::HashSet::new();
+        let mut off = Vec::new();
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.file_stem().unwrap().to_str().unwrap().to_owned();
+            let mut parts = name.split('-');
+            let mut part = || parts.next().unwrap();
+            let tier: u32 = part().parse().unwrap();
+            let seed = u32::from_str_radix(part(), 16).unwrap();
+            let heat: u32 = part().parse().unwrap();
+            let look = Look::of_item(tier, seed, heat).unwrap();
+            let (finish, _) = look.facts();
+            finishes.insert(finish);
+            let browser = image::open(&path).unwrap().to_rgba8();
+            let (w, h) = browser.dimensions();
+            let ours = paint(&look, w, h, true).unwrap();
+            // Both over grey, as a picture is seen over something.
+            let over = |px: &[u8]| {
+                let a = u32::from(px[3]);
+                [0, 1, 2].map(|c| (u32::from(px[c]) * a + 128 * (255 - a)) / 255)
+            };
+            let (mut sum, mut far) = (0u64, 0usize);
+            for (theirs, ours) in browser.as_raw().chunks(4).zip(ours.chunks(4)) {
+                let (a, b) = (over(theirs), over(ours));
+                let most = (0..3).map(|c| a[c].abs_diff(b[c])).max().unwrap();
+                sum += u64::from(most);
+                if most > 48 {
+                    far += 1;
+                }
+            }
+            let pixels = (w * h) as usize;
+            let mean = sum as f64 / pixels as f64;
+            let far = far as f64 / pixels as f64;
+            println!(
+                "{finish}: {mean:.2} on average, {:.2} % far off",
+                far * 100.0
+            );
+            if mean >= MEAN_OFF || far >= FAR_OFF {
+                off.push(format!("{finish} ({name}): {mean:.2}, {far:.4}"));
+            }
+        }
+        assert!(off.is_empty(), "{off:#?}");
+        assert_eq!(finishes.len(), 16, "{finishes:?}");
+    }
+
+    /// The pictures out of cases as this program draws them, for a person
+    /// to set beside the web client's (`skin-compare.mjs`): for each tier,
+    /// a few seeds at three heats, the SVG and the picture at the size of
+    /// a card's band, into `$SKIN_COMPARE_OUT`.
+    #[test]
+    #[ignore = "writes pictures for skin-compare.mjs"]
+    fn pictures_to_compare() {
+        let out = std::path::PathBuf::from(
+            std::env::var_os("SKIN_COMPARE_OUT").expect("SKIN_COMPARE_OUT"),
+        );
+        std::fs::create_dir_all(&out).unwrap();
+        for tier in 0..=MAX_TIER {
+            for seed in 0..24u32 {
+                let seed = seed.wrapping_mul(2_654_435_761);
+                for heat in [0, 500, 1000] {
+                    let look = Look::of_item(tier, seed, heat).unwrap();
+                    let name = format!("{tier}-{}-{heat}", look.seed);
+                    if let Some(svg) = svg(&look, true) {
+                        std::fs::write(out.join(format!("{name}.svg")), svg).unwrap();
+                    }
+                    let rgba = paint(&look, 600, 192, true).unwrap();
+                    image::RgbaImage::from_raw(600, 192, rgba)
+                        .unwrap()
+                        .save(out.join(format!("{name}.png")))
+                        .unwrap();
+                }
+            }
+        }
+    }
+
     #[test]
     fn the_painter_keeps_no_more_than_its_share() {
         let mut painter = Painter::default();
