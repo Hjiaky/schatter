@@ -623,6 +623,13 @@ async fn the_program_from_the_outside() {
         ),
     )
     .unwrap();
+    // Pool in the apps folder, as a person who copied it there has it:
+    // the same bytes as the pool compiled in, so it is read and listed
+    // once, as the built-in game, and every game of pool below is that
+    // one (an invitation names the same hash).
+    std::fs::create_dir_all(app_dir.join("apps")).unwrap();
+    std::fs::write(app_dir.join("apps").join("billiards.wasm"), POOL).unwrap();
+    std::fs::write(app_dir.join("apps").join("readme.txt"), b"not a module").unwrap();
     let mut app = App::start(
         &[
             "--address",
@@ -634,6 +641,16 @@ async fn the_program_from_the_outside() {
         ],
         &app_dir,
     );
+    app.expect(&mut bot, "the apps folder read", |l| {
+        l == "TRACE apps listed 1 left-out=0"
+    })
+    .await;
+    app.expect(
+        &mut bot,
+        "pool from the folder listed as the built-in",
+        |l| l == "TRACE apps in the menu 0",
+    )
+    .await;
     let mo = app
         .expect(&mut bot, "its identity", |l| {
             l.starts_with("TRACE identity ")

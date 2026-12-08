@@ -211,18 +211,31 @@ pub enum Cmd {
     Invite {
         server: Key,
         channel: String,
-        /// The game's id (`play::GAMES`), and how many play.
-        game: &'static str,
+        /// The game or app (`play::apps`), and how many play.
+        game: crate::play::App,
         seats: u32,
     },
-    /// Sit down at a table someone invited to, for a game this program has.
+    /// Sit down at a table someone invited to, for a game this program has
+    /// or an app of the folder with the hash the invitation names.
     JoinTable {
         server: Key,
         table: String,
         channel: String,
-        game: &'static str,
+        game: crate::play::App,
         seats: u32,
     },
+    /// Read the apps folder, on the blocking pool, one reading at a time;
+    /// the window is told what is there (`Update::Apps`).
+    ListApps,
+    /// Read the module of an app of the folder, to open it at this window
+    /// for `players` (`Update::AppOpened`).
+    OpenApp {
+        app: crate::play::App,
+        players: u32,
+    },
+    /// Show the apps folder in the desktop's file manager, where there is
+    /// one that can be asked.
+    ShowAppsFolder,
     /// Get up from the table, if this client sits at one.
     LeaveTable,
     /// One of the sounds a game may ask for, heard here only.
@@ -414,8 +427,8 @@ pub struct VoiceStatus {
 
 /// A game at a table, as the window gets it.
 pub struct Started {
-    /// The game's id (`play::GAMES`).
-    pub game: &'static str,
+    /// The game or app, as it was when it was opened.
+    pub game: crate::play::App,
     pub server: Key,
     pub handle: GameHandle,
     pub table: String,
@@ -433,8 +446,10 @@ impl std::fmt::Debug for Started {
 struct AtTable {
     server: Key,
     id: String,
-    /// The game the table is for, and how many play it.
-    game: &'static crate::play::GameInfo,
+    /// The game or app the table is for, its module's bytes as they were
+    /// read when it was opened, and how many play it.
+    game: crate::play::App,
+    wasm: Arc<[u8]>,
     seats: usize,
     /// Who the server last said sits there.
     users: Vec<String>,
@@ -454,6 +469,22 @@ impl Link for TableLink {
     fn send(&mut self, _from: &str, sealed: Vec<u8>) {
         let _ = self.out.try_send((self.table.clone(), sealed));
     }
+}
+
+/// The module of `app` as it is now: a built-in game's bytes, or its file
+/// read again on the blocking pool (`apps::open`), with what the module
+/// says of itself and its hash as they are now.
+async fn module(app: &crate::play::App) -> Result<(crate::play::App, Arc<[u8]>), String> {
+    if let Some(wasm) = app.compiled_in() {
+        return Ok((app.clone(), Arc::from(wasm)));
+    }
+    let Some(file) = app.file().cloned() else {
+        return Err("No such game.".into());
+    };
+    let (wasm, sha256) = tokio::task::spawn_blocking(move || crate::apps::open(&file))
+        .await
+        .map_err(|_| "The app's file cannot be read.".to_owned())??;
+    Ok((app.opened(&wasm, sha256), wasm))
 }
 
 /// Sealed messages waiting between the game thread and the connection.
@@ -561,6 +592,19 @@ pub enum Update {
     },
     /// A game at a table started: the window draws it.
     Game(Box<Started>),
+    /// What the apps folder holds, as it was read last, and where it is
+    /// (or why it could not be made).
+    Apps {
+        listing: crate::apps::Listing,
+        dir: Result<std::path::PathBuf, String>,
+    },
+    /// An app's module was read to open it at this window: the app as
+    /// its file is now, and its bytes.
+    AppOpened {
+        app: crate::play::App,
+        wasm: Arc<[u8]>,
+        players: u32,
+    },
     /// The game at the table ended from outside, and why.
     GameOver {
         server: Key,
@@ -920,6 +964,13 @@ struct Worker {
     /// were played (each the next variant of its kind).
     bank: Option<Bank>,
     game_sounds: usize,
+    /// Whether the apps folder is being read, and whether it was asked for
+    /// again meanwhile (then it is read once more after): one reading at
+    /// a time, and at most one more waiting.
+    apps_reading: Arc<AtomicBool>,
+    apps_again: Arc<AtomicBool>,
+    /// Whether an app's module is being read to open it: one at a time.
+    app_opening: Arc<AtomicBool>,
 }
 
 /// The level of a frame in dBFS (RMS), at least -100.
@@ -1037,6 +1088,9 @@ impl Worker {
             sealed_rx,
             bank: None,
             game_sounds: 0,
+            apps_reading: Arc::default(),
+            apps_again: Arc::default(),
+            app_opening: Arc::default(),
         }
     }
 
@@ -1975,9 +2029,22 @@ impl Worker {
                 game,
                 seats,
             } => {
-                let Some(game) = crate::play::game(game) else {
-                    return;
+                // The bytes are the module's as it is now, and must be
+                // what the invitation names: what is sealed names them.
+                let wanted = game.sha256.clone();
+                let (game, wasm) = match module(&game).await {
+                    Ok(opened) => opened,
+                    Err(why) => {
+                        self.tell(Update::Notice(why));
+                        return;
+                    }
                 };
+                if game.sha256 != wanted {
+                    self.tell(Update::Notice(
+                        "The app's file changed since it was listed: not joined.".into(),
+                    ));
+                    return;
+                }
                 self.leave_table().await;
                 let Some(handle) = self.handle(&server) else {
                     return;
@@ -1990,13 +2057,32 @@ impl Worker {
                 self.table = Some(AtTable {
                     server,
                     id: table,
-                    game,
                     seats: game.seats(seats) as usize,
+                    game,
+                    wasm,
                     users: Vec::new(),
                     inlet: None,
                 });
             }
             Cmd::LeaveTable => self.leave_table().await,
+            Cmd::ListApps => self.list_apps(),
+            Cmd::OpenApp { app, players } => self.open_app(app, players),
+            Cmd::ShowAppsFolder => {
+                let store = self.store.clone();
+                let updates = self.updates.clone();
+                tokio::spawn(async move {
+                    let said = match tokio::task::spawn_blocking(move || store.apps_dir()).await {
+                        Ok(Ok(dir)) if crate::desktop::show_folder(&dir) => None,
+                        // Where nothing can be asked to show it, where it is.
+                        Ok(Ok(dir)) => Some(format!("Apps go in {}", dir.display())),
+                        Ok(Err(why)) => Some(why),
+                        Err(_) => None,
+                    };
+                    if let Some(said) = said {
+                        let _ = updates.send(Update::Notice(said)).await;
+                    }
+                });
+            }
             Cmd::GameSound(sound) => {
                 let n = self.game_sounds.wrapping_add(1);
                 self.game_sounds = n;
@@ -2069,9 +2155,14 @@ impl Worker {
 
     /// Makes a table in `channel` of `server`, sits down and invites the
     /// channel.
-    async fn invite(&mut self, server: Key, channel: String, game: &str, seats: u32) {
-        let Some(game) = crate::play::game(game) else {
-            return;
+    async fn invite(&mut self, server: Key, channel: String, game: crate::play::App, seats: u32) {
+        // Read now: the hash it has now is the one invited to and sealed.
+        let (game, wasm) = match module(&game).await {
+            Ok(opened) => opened,
+            Err(why) => {
+                self.tell(Update::Notice(why));
+                return;
+            }
         };
         self.leave_table().await;
         let Some(handle) = self.handle(&server) else {
@@ -2081,7 +2172,7 @@ impl Worker {
             self.tell(Update::Notice("This system has no random numbers.".into()));
             return;
         };
-        let invitation = crate::play::Invitation::to(game, seats, &id, &channel);
+        let invitation = crate::play::Invitation::to(&game, seats, &id, &channel);
         // Seated before the invitation goes out: the one who invites has
         // the first seat.
         let said = match handle.table_join(&id, &channel).await {
@@ -2104,9 +2195,72 @@ impl Worker {
             server,
             id,
             game,
+            wasm,
             seats: invitation.seats as usize,
             users: Vec::new(),
             inlet: None,
+        });
+    }
+
+    /// Reads the apps folder on the blocking pool and tells the window
+    /// what is there. While a reading runs, another is not started: the
+    /// one asked for meanwhile follows it, once.
+    fn list_apps(&mut self) {
+        if self.apps_reading.swap(true, Ordering::Relaxed) {
+            self.apps_again.store(true, Ordering::Relaxed);
+            return;
+        }
+        let store = self.store.clone();
+        let reading = self.apps_reading.clone();
+        let again = self.apps_again.clone();
+        let updates = self.updates.clone();
+        let trace = self.trace;
+        tokio::spawn(async move {
+            loop {
+                let store = store.clone();
+                let read = tokio::task::spawn_blocking(move || {
+                    let dir = store.apps_dir();
+                    let listing = match &dir {
+                        Ok(dir) => crate::apps::list(dir),
+                        Err(_) => crate::apps::Listing::default(),
+                    };
+                    (listing, dir)
+                })
+                .await;
+                if let Ok((listing, dir)) = read {
+                    if trace {
+                        println!(
+                            "TRACE apps listed {} left-out={}",
+                            listing.apps.len(),
+                            listing.left_out
+                        );
+                    }
+                    let _ = updates.send(Update::Apps { listing, dir }).await;
+                }
+                // (One thread runs this side: nothing asks between these.)
+                reading.store(false, Ordering::Relaxed);
+                if !again.swap(false, Ordering::Relaxed) || reading.swap(true, Ordering::Relaxed) {
+                    break;
+                }
+            }
+        });
+    }
+
+    /// Reads an app's module on the blocking pool, to open it at this
+    /// window: one at a time; another asked for meanwhile is not read.
+    fn open_app(&mut self, app: crate::play::App, players: u32) {
+        if self.app_opening.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        let opening = self.app_opening.clone();
+        let updates = self.updates.clone();
+        tokio::spawn(async move {
+            let update = match module(&app).await {
+                Ok((app, wasm)) => Update::AppOpened { app, wasm, players },
+                Err(why) => Update::Notice(why),
+            };
+            opening.store(false, Ordering::Relaxed);
+            let _ = updates.send(update).await;
         });
     }
 
@@ -2151,8 +2305,10 @@ impl Worker {
             .position(|p| p == self.identity.id())
             .map(|s| s as u32);
         let setup = Setup {
-            blob: None,
-            wasm: Arc::from(table.game.wasm),
+            // The person's own seat at an app of the folder keeps what it
+            // saves beside its file; a watcher keeps nothing.
+            blob: seat.and_then(|_| table.game.blob()),
+            wasm: table.wasm.clone(),
             server: handle.server_id().to_owned(),
             table: table.id.clone(),
             seats: players.clone(),
@@ -2167,7 +2323,7 @@ impl Worker {
         let game = GameHandle::spawn(setup, move |_| Box::new(link));
         let inlet = game.inlet();
         let started = Started {
-            game: table.game.id,
+            game: table.game.clone(),
             server: table.server.clone(),
             handle: game,
             table: table.id.clone(),
