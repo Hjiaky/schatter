@@ -140,6 +140,10 @@ impl Client {
     ) {
         self.apps = play::apps(&listing);
         self.apps_left_out = listing.left_out;
+        self.trace(|| {
+            let shown = self.apps.iter().filter(|a| a.file().is_some()).count();
+            format!("apps in the menu {shown}")
+        });
         match dir {
             Ok(dir) => self.apps_dir = Some(dir),
             Err(why) => self.trace(|| format!("apps folder {}", cut(&why, 256))),
