@@ -2,7 +2,10 @@
 //! same pixels, since the window's buffer keeps them between frames. A tile's inputs are what
 //! it draws (`Bins::tile`, culled to what can show): each instance's 128 bytes in order, the
 //! layer plans its scope records stand for, whether it starts cleared or covered and the clear
-//! colour, the atlas generation for glyphs and the image texels images sample.
+//! colour, the atlas generation for glyphs and the image texels images sample. An image in a slot
+//! of the image atlas stands for its texels by when its rows last changed (`ImageAtlas::regions`):
+//! each tile takes the newest stamp of the rows it can sample, so a picture whose rows changed
+//! only in part repaints only the tiles over those rows.
 
 use super::Scene;
 use super::bin::{Bins, Show, Solid, TILE_H, TILE_W, covers, interior};
@@ -21,7 +24,7 @@ pub(super) fn hashes(scene: &Scene<'_>, bins: &Bins, each: &mut Vec<u64>, out: &
     // all of them.
     for l in bins.layers.iter().filter(|l| l.turn.is_some() && l.show == Show::Render) {
         let end = l.end as usize;
-        each[end] = each[l.begin as usize..end].iter().fold(each[end], |h, &w| mix(h, w));
+        each[end] = (l.begin as usize..end).fold(each[end], |h, n| mix(mix(h, each[n]), latest(scene, &scene.instances[n]).unwrap_or(0)));
     }
     let flat: Vec<(u32, Flat)> = (0..scene.instances.len()).filter_map(|n| flat(&scene.instances[n]).map(|f| (n as u32, f))).collect();
     out.clear();
@@ -53,7 +56,8 @@ pub(super) fn instance(scene: &Scene<'_>, bins: &Bins, n: usize) -> u64 {
             }
         }
         Some(Kind::Glyph) => { h = mix(h, scene.atlas_resets); }
-        Some(Kind::Image) => { h = image(scene, i, h); }
+        // In a slot, its texels are taken by the tile (`rows`).
+        Some(Kind::Image) => { if latest(scene, i).is_none() { h = image(scene, i, h); } }
         Some(
             Kind::Rect | Kind::Shadow | Kind::Inset | Kind::Gradient | Kind::Segment
             | Kind::Triangle | Kind::Dashed | Kind::Radial | Kind::Effect | Kind::BackdropBlur,
@@ -104,8 +108,34 @@ fn tile<'f>(scene: &Scene<'_>, bins: &Bins, each: &[u64], t: usize, flat_of: imp
             _ => each[n as usize],
         };
         hash = mix(hash, token);
+        let i = &scene.instances[n as usize];
+        if i.kind() == Some(Kind::Image) && let Some(stamp) = rows(scene, i, (r[1] as u32, r[3] as u32)) { hash = mix(hash, stamp); }
     }
     hash
+}
+
+/// The newest stamp of the rows image `i`'s slot holds, when it's in one (`Region`).
+pub(super) fn latest(scene: &Scene<'_>, i: &crate::render::Instance) -> Option<u64> {
+    if i.kind() != Some(Kind::Image) { return None; }
+    scene.images.get(i.params[0] as usize)?.region(i).map(|r| r.latest)
+}
+
+/// The newest stamp of the rows of image `i`'s slot that pixel rows `y0..y1` can sample: those
+/// nearest or bilinear sampling reaches there, a row more on each side for rounding; every row
+/// of it when it wraps. None when it isn't in a slot.
+fn rows(scene: &Scene<'_>, i: &crate::render::Instance, (y0, y1): (u32, u32)) -> Option<u64> {
+    let region = scene.images.get(i.params[0] as usize)?.region(i)?;
+    let wrap = if i.params[3].is_finite() { (i.params[3].max(0.0) + 0.5) as u32 } else { 0 };
+    let lo = i.uv[1] as i64;
+    let hi = lo + (i.uv[3] as i64 - 1).max(0);
+    let v = |py: f32| (py - i.rect[1]) * i.uv[3] / i.rect[3];
+    let (a, b) = (v(y0 as f32 + 0.5), v(y1 as f32 - 0.5));
+    let (from, to) = if wrap > 1 || !(a.is_finite() && b.is_finite()) || !(i.rect[3] > 0.0) || y1 <= y0 { (lo, hi) } else {
+        ((lo + (a - 0.5).floor() as i64 - 1).clamp(lo, hi), (lo + b.floor() as i64 + 1).clamp(lo, hi))
+    };
+    let top = i64::from(region.rect[1]);
+    let span = region.rows.get((from - top).max(0) as usize..=((to - top).max(0) as usize).min(region.rows.len().saturating_sub(1)));
+    Some(span.and_then(|s| s.iter().copied().max()).unwrap_or(region.latest))
 }
 
 fn bounds_cover(b: [i32; 4], r: [f32; 4]) -> bool {

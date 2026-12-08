@@ -71,7 +71,7 @@ impl Recording {
             instances: &self.instances,
             glyph_pages: self.glyph_pages.iter().map(Vec::as_slice).collect(),
             outlines: None,
-            images: self.images.iter().map(|(width, data)| Image { width: *width, data: std::borrow::Cow::Borrowed(data), dirty: None }).collect(),
+            images: self.images.iter().map(|(width, data)| Image { width: *width, data: std::borrow::Cow::Borrowed(data), dirty: None, regions: Vec::new() }).collect(),
             size: self.size,
             clear: self.clear,
             lcd: self.lcd,

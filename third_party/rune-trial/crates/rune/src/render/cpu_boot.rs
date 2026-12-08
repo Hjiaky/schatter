@@ -45,6 +45,8 @@ pub(crate) mod tool;
 mod tests;
 #[cfg(test)]
 mod opaque_tests;
+#[cfg(test)]
+mod rows_tests;
 
 pub use drift::{Drift, Pixels, drift, drift_wanted, last_drift};
 pub use fill::{FillReport, attach_text, fill_masks};
@@ -179,6 +181,19 @@ pub struct Image<'a> {
     data: std::borrow::Cow<'a, [u8]>,
     /// Rows written since the renderer last uploaded the page (`ImagePage::dirty`).
     dirty: Option<(u32, u32)>,
+    /// The page's slots and when each of their rows last changed (`ImageAtlas::regions`): an
+    /// image inside one is damaged by those stamps, not by hashing its texels.
+    regions: Vec<crate::pixels::Region<'a>>,
+}
+
+impl Image<'_> {
+    /// The slot that holds all of what image instance `i` samples.
+    pub(super) fn region(&self, i: &Instance) -> Option<&crate::pixels::Region<'_>> {
+        if !i.uv.iter().all(|v| v.is_finite()) { return None; }
+        let (x0, y0) = (i.uv[0].max(0.0) as u32, i.uv[1].max(0.0) as u32);
+        let (x1, y1) = (x0.saturating_add((i.uv[2].max(0.0) as u32).max(1)), y0.saturating_add((i.uv[3].max(0.0) as u32).max(1)));
+        self.regions.iter().find(|r| r.rect[0] <= x0 && r.rect[1] <= y0 && x1 <= r.rect[0] + r.rect[2] && y1 <= r.rect[1] + r.rect[3])
+    }
 }
 
 impl<'a> Scene<'a> {
@@ -195,7 +210,7 @@ impl<'a> Scene<'a> {
             } else {
                 std::borrow::Cow::Borrowed(&[][..])
             };
-            Image { width: p.width, data, dirty: p.dirty }
+            Image { width: p.width, data, dirty: p.dirty, regions: images.regions(index).collect() }
         }).collect();
         Scene { instances, glyph_pages, outlines: Some(&atlas.outlines), images, size, clear, lcd: atlas.lcd, srgb_blend: true, native_surfaces: false, compositor: false, smoothing: None, atlas_resets: atlas.resets(), half: HalfRounding::default(), fade_stops: [0.0; 2], degraded: false }
     }

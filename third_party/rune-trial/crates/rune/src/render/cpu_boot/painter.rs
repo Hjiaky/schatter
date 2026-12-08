@@ -42,6 +42,10 @@ pub struct CpuPainter {
     /// Scratch for `recoloured`: the instances that changed, and which tiles they mark.
     changed: Vec<u32>,
     marked: Vec<bool>,
+    /// Each image instance's newest row stamp when it was last painted (`damage::latest`), 0
+    /// for the others; and scratch for `recoloured`: the images whose rows changed since.
+    seen: Vec<u64>,
+    texeled: Vec<u32>,
 }
 
 /// Instances a frame may recolour and still take `recoloured`.
@@ -92,7 +96,7 @@ impl CpuPainter {
     /// A painter running on `threads` threads, the caller among them (the others are made now,
     /// and park between frames).
     pub fn new(threads: usize) -> CpuPainter {
-        CpuPainter { pool: Pool::new(threads), hashes: Vec::new(), next: Vec::new(), each: Vec::new(), size: (0, 0), stride: 0, dirty: Vec::new(), dirty_rects: Vec::new(), prev: None, resets: 0, flags: None, changed: Vec::new(), marked: Vec::new() }
+        CpuPainter { pool: Pool::new(threads), hashes: Vec::new(), next: Vec::new(), each: Vec::new(), size: (0, 0), stride: 0, dirty: Vec::new(), dirty_rects: Vec::new(), prev: None, resets: 0, flags: None, changed: Vec::new(), marked: Vec::new(), seen: Vec::new(), texeled: Vec::new() }
     }
 
     /// The buffer's pixels are no longer the last frame's (a new buffer): the next frame paints
@@ -217,6 +221,8 @@ impl CpuPainter {
         let mut rects = dirty_rects.clone();
         if let Some((r, _)) = scrolled { damage::add(&mut rects, r, MAX_RECTS); }
         self.dirty_rects = dirty_rects;
+        self.seen.clear();
+        self.seen.extend(scene.instances.iter().map(|i| damage::latest(scene, i).unwrap_or(0)));
         self.prev = Some(scroll::Prev { instances: scene.instances.to_vec(), bins });
         Ok(Painted { dirty_tiles: self.dirty.len(), tiles: report.tiles, rects, scrolled, hash_ns: super::ns(hashed - binned), plan_ns: super::ns(moving - planning), move_ns: super::ns(moved - moving), report })
     }
@@ -243,8 +249,17 @@ impl CpuPainter {
             return Some(Painted { tiles: report.tiles, hash_ns: report.total_ns, report, ..Painted::default() });
         }
         self.changed.clear();
+        self.texeled.clear();
         for (n, (new, old)) in scene.instances.iter().zip(&prev.instances).enumerate() {
-            let same = bytemuck::bytes_of(new) == bytemuck::bytes_of(old)
+            let bytes = bytemuck::bytes_of(new) == bytemuck::bytes_of(old);
+            // An image in a slot whose rows changed: only the tiles over those rows repaint.
+            if bytes && let Some(l) = damage::latest(scene, new) {
+                if self.seen.get(n) == Some(&l) { continue; }
+                if prev.bins.layers.iter().any(|ly| ly.turn.is_some() && ly.begin < n as u32 && (n as u32) < ly.end) { return None; }
+                self.texeled.push(n as u32);
+                continue;
+            }
+            let same = bytes
                 && !(new.kind() == Some(Kind::Image) && image_written(scene, new) && damage::instance(scene, &prev.bins, n) != self.each[n]);
             if same { continue; }
             if self.changed.len() == RECOLOURED_MAX || !recolour(new, old) { return None; }
@@ -270,12 +285,33 @@ impl CpuPainter {
                 for t in super::bin::region_tiles(rec.region, bins.cols, bins.rows) { self.marked[t] = true; }
             }
         }
-        self.dirty.clear();
-        self.dirty.extend((0..tiles as u32).filter(|&t| self.marked[t as usize]));
         for &n in &self.changed {
             self.each[n as usize] = damage::instance(scene, bins, n as usize);
             prev.instances[n as usize] = scene.instances[n as usize];
         }
+        for &n in &self.texeled {
+            let b = bins.bounds[n as usize];
+            if b[2] > b[0] && b[3] > b[1] {
+                let (tx0, tx1) = (b[0] as u32 / TILE_W, (b[2] as u32).div_ceil(TILE_W).min(bins.cols));
+                for ty in b[1] as u32 / TILE_H..(b[3] as u32).div_ceil(TILE_H).min(bins.rows) {
+                    for tx in tx0..tx1 {
+                        let t = (ty * bins.cols + tx) as usize;
+                        if !self.marked[t] && damage::rehash(scene, bins, &self.each, t) != self.hashes[t] { self.marked[t] = true; }
+                    }
+                }
+            }
+            if let Some(s) = self.seen.get_mut(n as usize) { *s = damage::latest(scene, &scene.instances[n as usize]).unwrap_or(0); }
+        }
+        // A blur under a tile a picture changed is taken again too.
+        if !self.texeled.is_empty() {
+            for (_, rec) in &bins.blurs {
+                if super::bin::region_tiles(rec.region, bins.cols, bins.rows).any(|t| self.marked[t]) {
+                    for t in super::bin::region_tiles(rec.region, bins.cols, bins.rows) { self.marked[t] = true; }
+                }
+            }
+        }
+        self.dirty.clear();
+        self.dirty.extend((0..tiles as u32).filter(|&t| self.marked[t as usize]));
         for &t in &self.dirty {
             self.hashes[t as usize] = damage::rehash(scene, bins, &self.each, t as usize);
         }
