@@ -139,13 +139,16 @@ jobs:
           RUST_BACKTRACE: 1
         run: |
           # Each test in a program of its own: one that ends the program is
-          # named, and every other one still runs.
-          cargo test --bin schatter-native --locked -- --list --format terse 2>/dev/null |
-            sed -n 's/: test$//p' > "$RUNNER_TEMP/tests.txt"
-          echo "$(wc -l < "$RUNNER_TEMP/tests.txt") tests"
+          # named, and every other one still runs. The test program is run
+          # itself, as cargo takes most of a minute to start on the runner;
+          # its path comes as JSON, with each backslash written twice.
+          exe=$(cargo test --bin schatter-native --locked --no-run --message-format=json 2>/dev/null |
+            sed -n 's/.*"executable":"\([^"]*\)".*/\1/p' | tail -1 | sed 's#\\\\#/#g')
+          "$exe" --list --format terse | sed -n 's/: test$//p' > "$RUNNER_TEMP/tests.txt"
+          echo "$(wc -l < "$RUNNER_TEMP/tests.txt") tests in $exe"
           while read -r t; do
             s=0
-            cargo test --bin schatter-native --locked -q -- --exact "$t" > "$RUNNER_TEMP/one.txt" 2>&1 || s=$?
+            timeout 300 "$exe" --exact "$t" > "$RUNNER_TEMP/one.txt" 2>&1 || s=$?
             if [ "$s" -ne 0 ]; then
               echo "::error::$t ended with $s"
               tail -40 "$RUNNER_TEMP/one.txt"

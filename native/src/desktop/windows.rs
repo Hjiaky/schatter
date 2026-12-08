@@ -26,7 +26,6 @@ use tokio::sync::mpsc::UnboundedSender;
 use windows::Data::Xml::Dom::XmlDocument;
 use windows::Foundation::TypedEventHandler;
 use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
-use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
 use windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
 use windows::core::{HSTRING, IInspectable, Ref};
 
@@ -99,18 +98,22 @@ fn register_toasts(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-thread_local! {
-    static STARTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// Windows' runtime on this thread, as the toasts need it (once). A thread
-/// that something else made a single-threaded apartment of says so; the
-/// calls are tried all the same.
+/// Windows' runtime for the toasts: the process's multithreaded apartment,
+/// kept for as long as the process runs. A thread that joined the apartment
+/// itself would take it down with it when it ends, and with it what the
+/// `windows` crate keeps of the runtime for every thread (the XML
+/// document's factory): the next toast, from another thread, then reads
+/// freed memory. A thread that something else made a single-threaded
+/// apartment of stays one; the calls are tried all the same.
 fn runtime() {
-    if !STARTED.replace(true) {
-        // SAFETY: joins this thread to the multithreaded apartment.
-        let _ = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
-    }
+    use std::sync::OnceLock;
+    static APARTMENT: OnceLock<()> = OnceLock::new();
+    APARTMENT.get_or_init(|| {
+        // SAFETY: no arguments; the usage it takes is kept for the process.
+        if let Err(e) = unsafe { windows::Win32::System::Com::CoIncrementMTAUsage() } {
+            log::info!("Windows' runtime: {e}");
+        }
+    });
 }
 
 /// Shows a notification as a toast; when it is clicked, the window is
@@ -281,6 +284,25 @@ mod tests {
             }
             // And a toast can be made of it.
             assert!(made(&xml).is_ok(), "{xml}");
+        }
+    }
+
+    /// A toast is made on a thread after the thread of the one before
+    /// has ended, as the program's toasts come from whichever thread: the
+    /// runtime the first one started is still there for the second.
+    #[test]
+    fn a_toast_is_made_after_the_thread_of_the_last_one_ended() {
+        for _ in 0..3 {
+            let ok = std::thread::spawn(|| {
+                runtime();
+                if no_parser() {
+                    return true;
+                }
+                made(&toast_xml("a", "b")).is_ok()
+            })
+            .join()
+            .expect("the thread did not end the program");
+            assert!(ok);
         }
     }
 
