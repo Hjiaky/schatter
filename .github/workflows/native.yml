@@ -132,11 +132,26 @@ jobs:
       # names it.
       - name: Which test, if the program's tests ended early
         if: failure()
-        run: cargo test --bin schatter-native --locked -- --test-threads=1 --nocapture
+        shell: bash
         working-directory: native
         env:
           SCHATTER_AUDIO_EXPECT_NONE: 1
           RUST_BACKTRACE: 1
+        run: |
+          # Each test in a program of its own: one that ends the program is
+          # named, and every other one still runs.
+          cargo test --bin schatter-native --locked -- --list --format terse 2>/dev/null |
+            sed -n 's/: test$//p' > "$RUNNER_TEMP/tests.txt"
+          echo "$(wc -l < "$RUNNER_TEMP/tests.txt") tests"
+          while read -r t; do
+            s=0
+            cargo test --bin schatter-native --locked -q -- --exact "$t" > "$RUNNER_TEMP/one.txt" 2>&1 || s=$?
+            if [ "$s" -ne 0 ]; then
+              echo "::error::$t ended with $s"
+              tail -40 "$RUNNER_TEMP/one.txt"
+            fi
+          done < "$RUNNER_TEMP/tests.txt"
+          exit 1
       # The program's identity in the registry (the name and picture its
       # toasts show), a toast handed to Windows' notification service, and
       # the tray's icon and menu taking every change. A runner shows
