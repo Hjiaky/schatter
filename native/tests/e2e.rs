@@ -1384,9 +1384,152 @@ async fn the_program_from_the_outside() {
     })
     .await;
 
+    // ---- a bot's panel: bots/example joins, Olivia marks it a bot and
+    // names it, it answers with a panel and changes it once (busy, then
+    // done); the window draws it under the text
+    let example = example_bot(&server.url(), &invite, &scratch.join("example.key"));
+    let example_id = bot
+        .wait("the example bot", |f| match f {
+            Frame::Member { member } if member.name == "Example" && member.online => {
+                Some(member.id.clone())
+            }
+            _ => None,
+        })
+        .await;
+    bot.session
+        .act(&Action::Bot {
+            user: example_id.clone(),
+            on: true,
+        })
+        .await
+        .unwrap();
+    bot.until("the mark", |b| b.state.is_bot(&example_id)).await;
+    bot.session
+        .say(
+            &general,
+            "@Example how is the build?",
+            Some(&format!(r#"{{"at":["{example_id}"]}}"#)),
+        )
+        .await
+        .unwrap();
+    let first = app
+        .expect(&mut bot, "a panel at work", |l| {
+            l.starts_with("TRACE panel general Example ") && l.contains("status=busy")
+        })
+        .await;
+    assert!(
+        first.contains("fields=2") && first.contains("buttons=2") && first.contains("choice="),
+        "{first}"
+    );
+    app.expect(&mut bot, "the panel changed by its edit", |l| {
+        l.starts_with("TRACE panel general Example ") && l.contains("status=done")
+    })
+    .await;
+    bot.run(Duration::from_millis(500)).await;
+    screenshot("13-panel");
+
+    // ---- pressing it (feature `press`): each press is answered by the
+    // bot's edit, which ends the wait. The buttons and the choice stay
+    // where they are as the panel grows: it grows above them, and the
+    // list keeps to its newest row.
+    let press = async |app: &mut App, bot: &mut Bot, at: (u32, u32), what: &str, state: &str| {
+        app.forget();
+        click(at.0, at.1);
+        app.expect(bot, &format!("a press of {what}"), |l| {
+            l.starts_with("TRACE press ") && l.ends_with(&format!(" {what}"))
+        })
+        .await;
+        app.expect(bot, "the bot took it", |l| l == "TRACE press_sent to=1")
+            .await;
+        app.expect(bot, "the press answered", |l| l == "TRACE press ended edit")
+            .await;
+        app.expect(bot, &format!("the panel {state}"), |l| {
+            l.starts_with("TRACE panel general Example ") && l.contains(&format!("status={state}"))
+        })
+        .await;
+    };
+    const AGAIN: (u32, u32) = (525, 728);
+    const SECOND: (u32, u32) = (589, 728);
+    const SIZE: (u32, u32) = (615, 802);
+    press(&mut app, &mut bot, AGAIN, "again", "busy").await;
+    app.expect(&mut bot, "done again", |l| {
+        l.starts_with("TRACE panel general Example ") && l.contains("status=done")
+    })
+    .await;
+    press(&mut app, &mut bot, SECOND, "stop", "failed").await;
+    screenshot("14-press-stopped");
+    // Undo stands where Stop stood.
+    press(&mut app, &mut bot, SECOND, "undo", "done").await;
+    // The choice opens its list; an option chosen is pressed.
+    app.forget();
+    click(SIZE.0, SIZE.1);
+    app.expect(&mut bot, "the list of the choice", |l| {
+        l == "TRACE press open size"
+    })
+    .await;
+    bot.run(Duration::from_millis(300)).await;
+    screenshot("15-press-choice");
+    xdotool(&["key", "Down"]);
+    xdotool(&["key", "Return"]);
+    app.expect(&mut bot, "an option chosen", |l| {
+        l.starts_with("TRACE press ") && (l.ends_with(" small") || l.ends_with(" large"))
+    })
+    .await;
+    app.expect(&mut bot, "the choice answered", |l| {
+        l == "TRACE press ended edit"
+    })
+    .await;
+    // The bot gone: said at once that it is not connected.
+    drop(example);
+    bot.until("the bot gone", |b| {
+        b.state.members.get(&example_id).is_some_and(|m| !m.online)
+    })
+    .await;
+    app.forget();
+    click(AGAIN.0, AGAIN.1);
+    app.expect(&mut bot, "nobody took it", |l| l == "TRACE press_sent to=0")
+        .await;
+    app.expect(&mut bot, "said at once", |l| {
+        l == "TRACE press ended offline"
+    })
+    .await;
+    bot.run(Duration::from_millis(300)).await;
+    screenshot("16-press-offline");
+
     drop(app);
     server.stop().await;
     let _ = std::fs::remove_dir_all(&scratch);
+}
+
+/// `bots/example`, built by `./e2e.sh` in the workspace above (or where
+/// `SCHATTER_EXAMPLE_BOT` says), joining by `invite`; ended with the test.
+struct ExampleBot(Child);
+
+impl Drop for ExampleBot {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn example_bot(server: &str, invite: &str, key: &std::path::Path) -> ExampleBot {
+    let binary = std::env::var_os("SCHATTER_EXAMPLE_BOT").map_or_else(
+        || {
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../target/debug/schatter-example-bot")
+        },
+        std::path::PathBuf::from,
+    );
+    let child = Command::new(&binary)
+        .args([
+            "--server", server, "--invite", invite, "--name", "Example", "--key",
+        ])
+        .arg(key)
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .unwrap_or_else(|e| panic!("{}: {e} (./e2e.sh builds it)", binary.display()));
+    ExampleBot(child)
 }
 
 /// `App::expect` while no bot is connected.

@@ -434,7 +434,8 @@ comes with a new schema version, even if no table changes, so that the older
 binary refuses the database: version 16 marks that the role `regular` may be
 stored. Version 17 adds the mark of a bot (see [Roles](#roles)), version 18
 who stated it and when, and invites for bots, which an older binary would
-take for plain ones (see [Bots](#bots)).
+take for plain ones (see [Bots](#bots)); version 19 the panels kept at the
+top of a channel (see [Panels](#panels)).
 A server lists its
 capabilities in `features` (in `/api/info` and the handshake) and a client
 offers only what is listed, because one client talks to servers of many
@@ -1268,6 +1269,15 @@ versions the server does not (`native/README.md`). It runs on Linux
   would write as `%xx` written so. A long message, ephemeral or not, is
   cut until it is opened. A mention goes to whom was picked in the list
   of members; a name typed and not picked stays text.
+- **A bot's panel** (`ui/panel.rs`) is the core's `State::panel`, drawn
+  under the text as plain text in a few elements and part of what tells
+  a row changed, so an edit or the mark going redraws it; none on a
+  message folded away. It starts no thread, queue or picture. Pressing
+  (`press` listed, someone else's message) goes through the core's
+  `press`: one waiting press a panel and 16 a server (`ui/panel.rs`
+  `Presses`), each ended by the bot's edit or next message there, by
+  `press_sent` with 0 or an error at once, or after 15 s by the window's
+  clock of a second; 64 ends kept, and an answer for no press dropped.
 - **Pokes** are shown and sent as in the web client, only where the
   server lists them: 4 shown for a server, none from someone blocked, and
   one id rung for once while the program runs (of the last 200 that
@@ -1667,6 +1677,79 @@ press_sent {id, to}                                       server → the presser
   bot in that channel, at once in "*name* is not connected." when `to` is
   0, and in "No answer from *name*." on a refusal or after 15 seconds.
 
+**How far along** (feature `progress`, the wire in
+[design/bots-proposal.md](design/bots-proposal.md) §14.1): a panel may
+hold one block `{"k": "progress", "at": n, "of": n, "since"?: ts}` of
+whole seconds, `of` from 1 to a day (86 400), `at` from 0 to `of`, and
+`since` a time as the server writes one (unix ms, 0 to `MAX_TIME_MS`).
+The server refuses anything else, a fraction or a sign included, and a
+second progress, in `check_meta` with the rest ("Invalid panel."). With
+`since` a client counts on from `at` by its own clock, so that a bot
+sends no edit per second (the day's text would not have room for one,
+`docs/design/bots-media-spike.md` finding 9); without it the bar stands.
+What is shown is `at` plus the whole seconds since `since`, never less
+than `at` and never more than `of` (`proto::panel::progress_at`, in
+saturating integers; `progressAt` in the web client), so a `since` in
+the future holds the bar and one long past shows the end. A clock waits
+only for a `since` at most a minute ahead (`Progress::moving`,
+`progressMoving`). Clients from before this step leave the block out as a
+kind they do not know and draw the rest. The web client draws a thin bar
+and the two times in `--text-2`, with one timer for every bar on the
+page, running once a second only while a moving bar is in sight and the
+tab is visible; under reduced motion the bar does not glide between
+seconds. The core reads it as `Block::Progress(Progress)` and builds it
+with `Panel::progress`.
+
+**A panel that stays** (feature `kept`, §14.2): a person keeps a bot's
+message with a panel at the top of a channel's writing by a signed
+action, `{"k": "keep", "channel": …, "msg": …, "on": true|false}`, and
+the message shows there in its newest edit, so the bot changes it by
+editing as ever.
+
+- **Who keeps:** a member who is not a bot and not timed out, may view
+  the channel and may manage messages there, all from the database at the
+  request. The bot never keeps its own, nor anyone's: what stays in sight
+  of a room is decided by who looks after the room. Whoever may not view
+  the channel is answered as if it were not there; the rest without the
+  right are refused (`forbidden`).
+- **Where:** text and voice channels, not a conversation between two,
+  which nobody looks after and where each message is seen anyway.
+- **What:** a message of that channel, not deleted, whose author is
+  marked a bot now and which carries a panel. One per bot and channel
+  (keeping another of the same bot replaces it), at most three per
+  channel (`proto::panel::MAX_KEPT`). The table `kept` holds a row per
+  bot and channel, so it has an end with the channels.
+- **What changes nothing tells nobody:** keeping what is kept, or letting
+  go of what is not, is confirmed and nothing else. What changes is
+  logged, signed, as about the channel (admins, and moderators who may
+  see it, read it), and the whole list goes to everyone who may view the
+  channel as a `kept` frame.
+- **It ends** with the message (a deletion or a purge), with its panel (an
+  edit without one), with the mark, with the membership and with the
+  channel; every way of ending one deletes its row, and reading the list
+  joins against the messages and the members, as a net under them. An
+  ending is not announced and not logged: who could see the panel saw its
+  cause, and every client lets go of it from that frame.
+- **How clients learn it:** not in `ready`. `kept_get {channel}` (on the
+  reading budget, refused for a channel one may not view and for a
+  conversation) is answered with `kept {channel, messages}`, at most three
+  messages, the one kept first first, as messages are carried everywhere.
+  The web client asks for the channel it opens, and again after each
+  `ready`.
+- **The core and the clients** take from `kept` only what they would draw:
+  at most three, for a channel they know (not a conversation), each a
+  message of that channel, signed, by a member marked a bot now, with a
+  panel, one per bot; a longer list is not read at all. They follow its
+  edits (checked against its author), and let it go on `deleted`,
+  `purged`, an edit without a panel or not signed, a `member` frame that
+  takes the mark away or says the bot is gone, and `channel_deleted`. The
+  core gives it as `State::kept(channel)`; `Handle::ask_kept` asks and
+  `Handle::keep` keeps or lets go. The web client draws the kept panels
+  above the messages, a tone apart, with the bot's square, "bot" and
+  "kept here", each folding to one line (the reader's choice, per channel,
+  in this browser); a bot's message with a panel offers "Keep at the top"
+  or "Let go" in its toolbar to whoever may.
+
 #### The assistant
 
 `bots/assistant` is a bot on the core that answers when it is named in a
@@ -1711,7 +1794,7 @@ protocol beyond panels and presses; how to run it is in its `README.md`.
   without saying it is done. A long answer is cut at the length the server
   allows and says so.
 - **Where answers are made** is stated by the bot itself, since the
-  protocol has no note of whoever added a bot yet (Known gap 36): the host
+  protocol has no note of whoever added a bot yet (Known gap 38): the host
   it sends to, or "a model on the machine this bot runs on", and the
   operator's note, in its first message of a conversation and in `help`.
 
@@ -2482,7 +2565,7 @@ numbers:
     seed unless `SCHATTER_FUZZ_SEED` names another, and CI names none;
     `core/tests/damaged.rs` draws from a fixed seed; the libFuzzer targets
     in `fuzz/`, `fuzz-core/` and `fuzz-markup/` are neither built nor run
-    by CI. Nineteen of the 47 kinds of frame have no case in
+    by CI. Nineteen of the 49 kinds of frame have no case in
     `core/tests/hostile.rs` (among them `eph_piece`, `eph_end`, `files`,
     `file_ticket`, `presence` and `acl`).
 
@@ -2530,7 +2613,23 @@ numbers:
     that fires `change` while the arrow keys move through a closed menu
     presses the first option reached; the waiting press keeps the others
     from going out. The native client does not press yet.
-36. The assistant (`bots/assistant`) is its operator's word in three ways
+36. How far along something is, is the bot's word and each reader's
+    clock. `since` is a time the bot names, not one the server checks
+    against its own, and a client counts from it by a clock that may be
+    off: two people can see different seconds, and a bot can say that
+    something runs which stands. A `since` more than a minute ahead stands
+    until something else draws the bar again.
+37. Kept panels, as built in step 6. The bound of three a channel is
+    checked before the action's transaction, as the bound of groups is,
+    so two people keeping at once in a full channel can leave a fourth
+    row; the list that is sent is cut at three, and the fourth is never
+    shown. The `kept` frame sent to everyone on a change carries no
+    reader's view (whether a message pings them, which reactions are
+    theirs); the answer to `kept_get` does. An ending is not announced,
+    so a client that drew a kept panel and missed its cause shows it until
+    it asks again (after a reconnect it does). The native client draws
+    neither progress nor kept panels yet; the core gives it both.
+38. The assistant (`bots/assistant`) is its operator's word in three ways
     nobody can check. Where its answers are made: the protocol has no note
     of whoever added a bot on its card ("Olivia's note" of the proposal's
     mock), so the bot states the host it sends to and the operator's note

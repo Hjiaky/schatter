@@ -60,6 +60,7 @@ import { NO_CASES, applyCases, mendMember, readCases, readCasesGroup, readGain, 
 import { CHANNEL_ID, MSG_ID, USER_ID, readFrame } from './frames';
 import { snippet } from './inbox';
 import { plainText } from './markup';
+import { PANEL_LIMITS, readPanel } from './panel';
 import { forgetJson, formatBytes, loadJson, randomHex, refusedHere, saveJson, shortId, ulid } from './util';
 import { CONNECT_TIMEOUT_MS, RETRY_LIMIT, nextRetry } from './retry';
 import { t, tn } from './i18n.svelte';
@@ -530,6 +531,13 @@ export class ServerConn {
   private botReadsAsked = new Set<string>();
   /** Replied-to messages that are not in the loaded part of a channel. */
   previews = $state<Record<string, Preview>>({});
+  /**
+   * Panels kept at the top of each channel (feature `kept`; docs/design/bots-proposal.md, section
+   * 14.2), the one kept first first: only of channels we see, at most three each, one per bot, each
+   * signed by its author, a member marked a bot now, and carrying a panel. Kept up from edits,
+   * deletions and member frames as the server keeps its own.
+   */
+  kept = $state<Record<string, Message[]>>({});
   /** Message the view should scroll to and mark, after a jump. */
   highlight = $state<string | null>(null);
   /** The browser's view of each channel's files, as last asked; empty while the browser is closed. */
@@ -1269,9 +1277,13 @@ export class ServerConn {
         this.scheduleVerify();
         for (const id of msg.gone) if (this.askedPreviews.get(id) === msg.channel) this.previews[id] = null;
         break;
+      case 'kept':
+        this.onKept(msg.channel, msg.messages);
+        break;
       case 'edited': {
         // A text no server takes is not put in the place of one that was signed.
         if (!this.fits(msg)) break;
+        this.keptEdited(msg);
         const item = this.logs[msg.channel]?.items.find((x) => x.id === msg.id);
         // An edit older than the one shown does not take its place (R10-9, as the core does): a
         // server that hands an earlier signed version on again would show it as the latest.
@@ -1343,6 +1355,7 @@ export class ServerConn {
         break;
       case 'member':
         if (msg.member.gone) {
+          for (const id of Object.keys(this.kept)) this.unkeep(id, (m) => m.author === msg.member.id);
           this.put('formerNames', msg.member.id, msg.member.name);
           this.drop('members', msg.member.id);
           this.drop('voice', msg.member.id);
@@ -1351,6 +1364,8 @@ export class ServerConn {
         // What it says of their card is held to what that can be. One more than the list holds is not taken.
         if (!this.put('members', msg.member.id, mendMember(msg.member))) break;
         if (this.me && msg.member.id === this.me.id) this.me = mendMember(msg.member);
+        // A bot whose mark goes keeps nothing (nor one who is gone, below).
+        if (!this.isBot(msg.member.id)) for (const id of Object.keys(this.kept)) this.unkeep(id, (m) => m.author === msg.member.id);
         break;
       case 'members':
         for (const m of msg.members) this.put('formerNames', m?.id, m.name);
@@ -1373,6 +1388,7 @@ export class ServerConn {
           break;
         }
         if (log) log.items = log.items.filter((x) => x.id !== msg.id);
+        this.unkeep(msg.channel, (m) => m.id === msg.id);
         if (this.reactJob?.id === msg.id) this.reactJob.gone = true;
         if (msg.id in this.previews) this.previews[msg.id] = null;
         if (this.mine.delete(msg.id)) this.saveMineSoon();
@@ -1388,6 +1404,7 @@ export class ServerConn {
           if (this.channel(id)?.kind === 'dm') continue;
           log.items = log.items.filter((x) => x.author !== msg.user || x.seq <= msg.since_seq);
         }
+        for (const id of Object.keys(this.kept)) this.unkeep(id, (m) => m.author === msg.user && m.seq > msg.since_seq);
         for (const id of Object.keys(this.fileEntries)) this.loadFiles(id);
         break;
       case 'invites':
@@ -1442,6 +1459,7 @@ export class ServerConn {
       case 'channel_deleted': {
         this.channels = this.channels.filter((c) => c.id !== msg.id);
         delete this.logs[msg.id];
+        delete this.kept[msg.id];
         if (msg.id in this.fileEntries) {
           const { [msg.id]: _, ...rest } = this.fileEntries;
           this.fileEntries = rest;
@@ -1889,6 +1907,7 @@ export class ServerConn {
       // The connection never dropped, so what is loaded is still complete:
       // only channels we no longer see are let go.
       for (const id of Object.keys(this.logs)) if (!this.channel(id)) delete this.logs[id];
+      for (const id of Object.keys(this.kept)) if (!this.channel(id)) delete this.kept[id];
     } else {
       // History is refetched on demand after a (re)connect.
       this.logs = {};
@@ -1905,6 +1924,7 @@ export class ServerConn {
       this.reactTries.clear();
       this.reactSilent = 0;
       this.previews = {};
+      this.kept = {};
       this.jumpTarget = null;
       this.leaveId = null;
     }
@@ -1957,6 +1977,7 @@ export class ServerConn {
     this.status = 'ready';
     if (this.activeChannel) {
       this.ensureHistory(this.activeChannel);
+      this.askKept(this.activeChannel);
       if (this.hooks.isViewing(this, this.activeChannel)) this.markRead(this.activeChannel);
     }
     this.hooks.onInfo(this);
@@ -3230,7 +3251,81 @@ export class ServerConn {
     this.activeChannel = channelId;
     if (ch?.kind !== 'dm') this.lastText = channelId;
     this.ensureHistory(channelId);
+    this.askKept(channelId);
     if (this.hooks.isViewing(this, channelId)) this.markRead(channelId);
+  }
+
+  /** Asks which panels are kept at the top of a channel (not a conversation), where the server has them. */
+  private askKept(channelId: string): void {
+    const ch = this.channel(channelId);
+    if (!ch || ch.kind === 'dm' || !this.has('kept') || !this.hasChat(ch)) return;
+    this.send({ t: 'kept_get', channel: channelId });
+  }
+
+  /**
+   * Takes in what is kept at the top of a channel, whole: only for a channel we see, and of it only
+   * a message of that channel whose author is a member marked a bot now, signed as it stands, with
+   * a text and a panel, one per bot, at most three. A server can name anything; that is drawn.
+   */
+  private onKept(channelId: string, messages: Message[]): void {
+    const ch = this.channel(channelId);
+    const serverId = this.info?.id;
+    if (!ch || ch.kind === 'dm' || !serverId || messages.length > PANEL_LIMITS.kept) return;
+    const authors = new Set<string>();
+    const list: Message[] = [];
+    for (const m of messages) {
+      if (m.channel !== channelId || !this.fits(m) || authors.has(m.author) || !this.isBot(m.author)) continue;
+      if (!m.content.trim() || !readPanel(m.meta) || !this.signed(serverId, m)) continue;
+      authors.add(m.author);
+      list.push(m);
+    }
+    if (list.length) this.kept[channelId] = list;
+    else delete this.kept[channelId];
+  }
+
+  /** A kept message follows its edits, checked against its author; one not signed, or without a panel, is let go. */
+  private keptEdited(msg: Extract<ServerMsg, { t: 'edited' }>): void {
+    const list = this.kept[msg.channel];
+    const at = list?.findIndex((m) => m.id === msg.id) ?? -1;
+    if (!list || at < 0) return;
+    const old = list[at];
+    if (old.edit && !(msg.edit.ts > old.edit.ts)) return;
+    const payload = signedText.edit(this.info?.id ?? '', msg.channel, msg.id, msg.edit.ts, msg.meta, msg.content);
+    if (signedBy(old.author, payload, msg.edit.sig) && msg.content.trim() && readPanel(msg.meta)) {
+      list[at] = { ...old, content: msg.content, meta: msg.meta, edit: msg.edit };
+    } else {
+      this.unkeep(msg.channel, (m) => m.id === msg.id);
+    }
+  }
+
+  private unkeep(channelId: string, gone: (m: Message) => boolean): void {
+    const list = this.kept[channelId];
+    if (!list?.some(gone)) return;
+    const left = list.filter((m) => !gone(m));
+    if (left.length) this.kept[channelId] = left;
+    else delete this.kept[channelId];
+  }
+
+  /** Whether `id` is kept at the top of its channel. */
+  isKept(channelId: string, id: string): boolean {
+    return !!this.kept[channelId]?.some((m) => m.id === id);
+  }
+
+  /**
+   * Whether we may keep this message's panel at the top of its channel, or let it go: a bot's
+   * message with a panel, in a channel (not a conversation) where we may manage messages, and we
+   * are no bot ourselves. The server decides again.
+   */
+  canKeep(m: UiMessage): boolean {
+    const ch = this.channel(m.channel);
+    if (!this.has('kept') || !ch || ch.kind === 'dm' || !this.me || this.isBot(this.me.id)) return false;
+    if (m.pending || m.failed || m.verified !== true || !this.isBot(m.author) || !readPanel(m.meta)) return false;
+    return !this.timedOutUntil && this.can(m.channel, 'manage_messages');
+  }
+
+  /** Keeps a bot's panel at the top of its channel (`on`), in the place of that bot's kept one, or lets it go. */
+  keep(channelId: string, id: string, on: boolean): void {
+    this.act({ k: 'keep', channel: channelId, msg: id, on });
   }
 
   setName(name: string): void {

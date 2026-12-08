@@ -11,7 +11,8 @@
   // accent and the one waiting indicator runs on it until `pressed` is null again; meanwhile the
   // others wait (one press at a time for a panel). `said` is how the last press ended without an
   // answer, in one line that a screen reader is told.
-  import type { Panel, PanelState } from '../lib/panel';
+  import { clockOf, progressAt, progressMoving, type Panel, type PanelState } from '../lib/panel';
+  import { ticker, ticking } from '../lib/ticker.svelte';
   import { t } from '../lib/i18n.svelte';
   import Icon from './Icon.svelte';
 
@@ -117,6 +118,28 @@
           {/each}
         </select>
       </label>
+    {:else if b.k === 'progress'}
+      <!-- How far along, counted on by this page's one clock (lib/ticker): a thin bar and the two
+           times, in the tone of secondary text, never the accent, which would say "yours". -->
+      {@const now = ticker.current}
+      {@const at = progressAt(b, now)}
+      {@const times = `${clockOf(at, b.of)} / ${clockOf(b.of, b.of)}`}
+      <div
+        class="progress"
+        role="progressbar"
+        aria-valuemin="0"
+        aria-valuemax={b.of}
+        aria-valuenow={at}
+        aria-valuetext={times}
+        data-testid="panel-progress"
+        data-at={at}
+        data-of={b.of}
+        data-running={b.since !== undefined}
+        use:ticking={progressMoving(b, now)}
+      >
+        <span class="track"><span class="fill" style:width="{(at / b.of) * 100}%"></span></span>
+        <span class="time">{times}</span>
+      </div>
     {:else if b.k === 'buttons'}
       {@render buttons(b.items, false)}
     {/if}
@@ -279,6 +302,44 @@
     display: inline-block;
     margin-inline-start: var(--s2);
     background: var(--accent);
+  }
+
+  .progress {
+    display: flex;
+    align-items: center;
+    gap: var(--s3);
+    max-width: 420px;
+    margin: var(--s2) 0 var(--s1);
+  }
+
+  .track {
+    flex: 1;
+    height: 4px;
+    overflow: hidden;
+    border-radius: var(--radius-full);
+    background: var(--fill-hover);
+  }
+
+  .fill {
+    display: block;
+    height: 100%;
+    border-radius: var(--radius-full);
+    background: var(--text-2);
+    transition: width var(--dur) var(--ease);
+  }
+
+  /* The times still move once a second; the bar does not glide between them. */
+  @media (prefers-reduced-motion: reduce) {
+    .fill {
+      transition: none;
+    }
+  }
+
+  .time {
+    flex: none;
+    font-size: var(--fs-s);
+    font-variant-numeric: tabular-nums;
+    color: var(--text-2);
   }
 
   .choice {

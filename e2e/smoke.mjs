@@ -18,6 +18,9 @@ import { mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fan, mix, sentence, typing } from '../client/scripts/sounds.mjs';
 import { askForHandle, chromium, connected, enter, hears, loudness, messageRow, microphone, say, soundDir, startBot, startServer, step, steps, waitFor } from './common.mjs';
+// For the frames of a bot, signed with its key (the kept panel, at the end).
+import { dirname } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const shotsAt = process.argv.indexOf('--shots');
 const shots = shotsAt > 0 ? resolve(process.argv[shotsAt + 1]) : null;
@@ -2945,6 +2948,92 @@ try {
     } finally {
       harbour.stop();
     }
+  }
+
+  {
+    // --- a kept panel that shows how far along it is (docs/design/bots-proposal.md, section 14) ---
+    // Tuner, a bot, plays something: its panel counts on by each page's own clock. The owner keeps
+    // it at the top of the channel; both pages show it there, it follows the bot's edit, folds to
+    // one line, and is let go. Tuner's frames are signed here with its own key, as a bot on the
+    // core would sign them, and handed to its page's connection to send.
+    const tuner = await person('Tuner', inviteLink);
+    const tunerId = await tuner.evaluate(() => window.__schatter.active.me.id);
+    await olivia.getByTestId(`member-${tunerId}`).click({ button: 'right' });
+    await menuOf(tunerId).getByTestId('make-bot').click();
+    await olivia.getByTestId('members-bots').waitFor();
+    for (const page of [olivia, tuner]) await page.getByTestId('channel-general').click();
+    const root = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'node_modules', '@noble', 'curves', 'ed25519.js');
+    const { ed25519 } = await import(pathToFileURL(root).href);
+    const secret = await tuner.evaluate(() => JSON.parse(localStorage.getItem('schatter.identity')).secret);
+    const hex = (b) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+    const sign = (text) => hex(ed25519.sign(new TextEncoder().encode(text), Uint8Array.from(secret.match(/../g).map((h) => parseInt(h, 16)))));
+    const [serverId, channelId] = await tuner.evaluate(() => [window.__schatter.active.info.id, window.__schatter.active.activeChannel]);
+    const playing = (progress) => JSON.stringify({ ui: { v: 1, blocks: [{ k: 'status', state: 'busy', text: 'Playing in general' }, { k: 'progress', ...progress }] } });
+    const id = `tune${Date.now()}`.padEnd(20, '0');
+    const meta = playing({ at: 30, of: 200, since: Date.now() });
+    const ts = Date.now();
+    const frame = { t: 'send', channel: channelId, id, ts, content: 'Low Tide', meta, sig: sign(`schatter-msg-v2\n${serverId}\n${channelId}\n${id}\n${ts}\n${meta}\n${'Low Tide'}`) };
+    await tuner.evaluate((f) => window.__schatter.active.send(f), frame);
+    const row = messageRow(olivia, 'Low Tide');
+    const bar = row.getByTestId('panel-progress');
+    await bar.waitFor();
+    // A clock runs only for a bar in sight.
+    await row.scrollIntoViewIfNeeded();
+    const first = Number(await bar.getAttribute('data-at'));
+    await waitFor('the bar to count on', async () => Number(await bar.getAttribute('data-at')) >= first + 2).catch(async (e) => {
+      const state = await bar.evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        return { at: el.dataset.at, running: el.dataset.running, shown: document.visibilityState, ticking: document.documentElement.dataset.progressTicking, top: r.top, bottom: r.bottom, height: innerHeight, now: Date.now() };
+      });
+      throw new Error(`${e.message}: ${JSON.stringify({ ...state, first, sentAt: ts })}`);
+    });
+    if ((await bar.getAttribute('data-of')) !== '200' || first < 30) throw new Error(`a progress of 30 of 200 is drawn at ${first}`);
+    const tone = await bar.evaluate((el) => {
+      const probe = document.createElement('span');
+      probe.style.color = 'var(--text-2)';
+      el.append(probe);
+      const want = getComputedStyle(probe).color;
+      probe.remove();
+      return { fill: getComputedStyle(el.querySelector('.fill')).backgroundColor, time: getComputedStyle(el.querySelector('.time')).color, want };
+    });
+    if (tone.fill !== tone.want || tone.time !== tone.want) throw new Error(`a progress is not drawn in the tone of secondary text: ${JSON.stringify(tone)}`);
+    step('a bot\'s progress counts on by the page\'s clock, in the tone of secondary text');
+
+    // A bot keeps nothing: its own menu offers it no keeping.
+    await messageRow(tuner, 'Low Tide').hover();
+    if ((await tuner.getByTestId('message-keep').count()) > 0) throw new Error('a bot is offered to keep its own panel');
+    await row.hover();
+    await row.getByTestId('message-keep').click();
+    for (const page of [olivia, tuner]) await page.locator(`[data-testid="kept"][data-id="${id}"] [data-testid="panel-progress"]`).waitFor();
+    await shot(olivia, 'kept-panel');
+    step('the owner keeps a bot\'s panel at the top of the channel; everyone there sees it');
+
+    // It folds to one line and unfolds again.
+    const kept = olivia.locator(`[data-testid="kept"][data-id="${id}"]`);
+    await kept.getByTestId('kept-fold').click();
+    await olivia.locator(`[data-testid="kept"].folded[data-id="${id}"]`).waitFor();
+    if ((await kept.getByTestId('panel').count()) > 0) throw new Error('a folded kept panel still shows its panel');
+    await shot(olivia, 'kept-panel-folded');
+    await kept.getByTestId('kept-fold').click();
+    await kept.getByTestId('panel').waitFor();
+    step('a kept panel folds to one line and unfolds');
+
+    // Paused by the bot's edit: the kept panel follows, stands, and no clock ticks for it.
+    const paused = playing({ at: 95, of: 200 });
+    const ets = Date.now();
+    const edit = { t: 'edit', channel: channelId, id, ts: ets, content: 'Low Tide', meta: paused, sig: sign(`schatter-edit-v1\n${serverId}\n${channelId}\n${id}\n${ets}\n${paused}\nLow Tide`) };
+    await tuner.evaluate((f) => window.__schatter.active.send(f), edit);
+    await olivia.locator(`[data-testid="kept"][data-id="${id}"] [data-testid="panel-progress"][data-at="95"][data-running="false"]`).waitFor();
+    await waitFor('the clock to stop', async () => (await olivia.evaluate(() => document.documentElement.dataset.progressTicking)) === '0');
+    step('a kept panel follows its bot\'s edit; a progress that stands runs no timer');
+
+    // Let go: gone at the top for everyone, the message stays where it was.
+    await row.hover();
+    await row.getByTestId('message-unkeep').click();
+    for (const page of [olivia, tuner]) await page.locator('[data-testid="kept"]').waitFor({ state: 'detached' });
+    if (!(await row.isVisible())) throw new Error('the message went with its kept panel');
+    step('a kept panel is let go; the message stays');
+    await tuner.context().close();
   }
 
   console.log(`\nAll ${steps.length} steps passed.`);

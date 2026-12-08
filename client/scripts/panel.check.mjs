@@ -2,7 +2,7 @@
 // docs/design/bots-proposal.md section 12: every limit at its end and one past it, ids, kinds
 // and keys, and input that is hostile in size or shape. `readPanel` never throws.
 import assert from 'node:assert/strict';
-import { PANEL_LIMITS, readPanel } from '../src/lib/panel.ts';
+import { PANEL_LIMITS, clockOf, progressAt, progressMoving, readPanel } from '../src/lib/panel.ts';
 
 const meta = (ui, rest = {}) => JSON.stringify({ ...rest, ui });
 const panel = (...blocks) => meta({ v: 1, blocks });
@@ -40,10 +40,10 @@ none(panel(...Array(PANEL_LIMITS.blocks + 1).fill(fields)), '7 blocks');
 none(panel(...Array(PANEL_LIMITS.blocks + 1).fill({ k: 'later' }), fields), 'unknown kinds count against the end too');
 
 // --- unknown kinds ------------------------------------------------------------------
-assert.deepEqual(readPanel(panel({ k: 'progress', value: 3 }, fields)), { blocks: [fields] }, 'an unknown kind is left out');
+assert.deepEqual(readPanel(panel({ k: 'later', value: 3 }, fields)), { blocks: [fields] }, 'an unknown kind is left out');
 assert.deepEqual(readPanel(panel(fields, { k: 'fields2' }, status)), { blocks: [fields, status] });
-none(panel({ k: 'progress', value: 3 }), 'nothing left');
-none(panel({ k: 'progress' }, { k: 'chart' }), 'nothing left, twice');
+none(panel({ k: 'later', value: 3 }), 'nothing left');
+none(panel({ k: 'later' }, { k: 'chart' }), 'nothing left, twice');
 for (const b of [null, 1, 'fields', [], {}, { k: 1 }, { k: null }, { kind: 'fields' }]) none(panel(fields, b), `a block that is no block: ${JSON.stringify(b)}`);
 none(panel(fields, { k: 'fields', rows: [] }), 'a known kind in a wrong form breaks the panel');
 none(panel({ k: 'Fields', rows: [['a', 'b']] }, { k: 'later' }), 'kinds are case-sensitive; Fields is unknown, and nothing is left');
@@ -145,7 +145,7 @@ none(panel({ k: 'buttons', items: [{ id: 'a', label: 'A' }] }, { k: 'choice', id
 none(panel({ k: 'choice', id: 'a', label: 'X', options: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }] }), 'a choice and its own option');
 none(panel({ k: 'choice', id: 'x', label: 'X', options: [{ id: 'a', label: 'A' }, { id: 'a', label: 'B' }] }), 'an option twice');
 // An id used by a block that is then left out as unknown does not count: unknown blocks are not read.
-ok(panel({ k: 'progress', id: 'a' }, { k: 'buttons', items: [{ id: 'a', label: 'A' }] }), 'unknown blocks hold no ids');
+ok(panel({ k: 'later', id: 'a' }, { k: 'buttons', items: [{ id: 'a', label: 'A' }] }), 'unknown blocks hold no ids');
 
 // --- hostile shape and size -------------------------------------------------------------
 none(rep('a', PANEL_LIMITS.meta + 1), 'long, not json');
@@ -169,5 +169,62 @@ ok('{"ui":{"v":2,"blocks":[]},"ui":{"v":1,"blocks":[{"k":"status","state":"done"
 // Whatever else: garbage in, no panel, no throw.
 for (const m of ['\u0000', '{"ui":{"v":1,"blocks":[{"k":"status","state":"idle","text":"\\ud800"}]}}', '{"ui":{"v":1e0,"blocks":[{"k":"status","state":"idle","text":"x"}]}}', '{"ui":{"v":1.0,"blocks":[{"k":"status","state":"idle","text":"x"}]}}']) readPanel(m);
 assert.ok(readPanel('{"ui":{"v":1.0,"blocks":[{"k":"status","state":"idle","text":"x"}]}}'), 'a one written 1.0 is still the number 1');
+
+// --- progress (section 14.1) ---------------------------------------------------------------
+const prog = (p) => panel(status, { k: 'progress', ...p });
+const progOf = (m) => readPanel(m)?.blocks.find((b) => b.k === 'progress');
+assert.deepEqual(progOf(prog({ at: 30, of: 200 })), { k: 'progress', at: 30, of: 200 });
+assert.deepEqual(progOf(prog({ at: 30, of: 200, since: 1765000000000 })), { k: 'progress', at: 30, of: 200, since: 1765000000000 });
+ok(prog({ at: 0, of: 1 }), 'the shortest');
+ok(prog({ at: PANEL_LIMITS.progress, of: PANEL_LIMITS.progress }), 'a day, at its end');
+ok(prog({ at: 0, of: 1, since: 0 }), 'since 0');
+ok(prog({ at: 0, of: 1, since: PANEL_LIMITS.time }), 'since the latest time there is');
+for (const p of [
+  { at: 0, of: 0 },
+  { at: 2, of: 1 },
+  { at: 0, of: PANEL_LIMITS.progress + 1 },
+  { at: -1, of: 1 },
+  { at: 0.5, of: 1 },
+  { at: 0, of: 1.5 },
+  { at: '1', of: 2 },
+  { at: 1, of: '2' },
+  { at: null, of: 2 },
+  { of: 2 },
+  { at: 1 },
+  { at: 0, of: 2 ** 60 },
+  { at: 0, of: Infinity },
+  { at: 0, of: 1, since: -1 },
+  { at: 0, of: 1, since: PANEL_LIMITS.time + 1 },
+  { at: 0, of: 1, since: 1.5 },
+  { at: 0, of: 1, since: null },
+  { at: 0, of: 1, since: 'now' },
+  { at: 0, of: 1, since: 2 ** 63 },
+  { at: 0, of: 1, rate: 2 },
+])
+  none(prog(p), `progress ${JSON.stringify(p)}`);
+none('{"ui":{"v":1,"blocks":[{"k":"progress","at":0,"of":1e400}]}}', 'of beyond any number');
+none(panel({ k: 'progress', at: 0, of: 1 }, { k: 'progress', at: 0, of: 1 }), 'two progress blocks');
+// Counting on by the clock: never back, never past the end, whatever since and now are.
+const p = { k: 'progress', at: 7, of: 10, since: 1_000_000 };
+assert.equal(progressAt(p, 1_000_000), 7);
+assert.equal(progressAt(p, 1_002_999), 9);
+assert.equal(progressAt(p, 9_000_000), 10);
+assert.equal(progressAt(p, 0), 7, 'a clock behind holds it at at');
+assert.equal(progressAt({ ...p, since: PANEL_LIMITS.time }, Date.now()), 7, 'a since far ahead holds it at at');
+assert.equal(progressAt({ ...p, since: 0 }, Date.now()), 10, 'a since long ago shows the end');
+assert.equal(progressAt(p, NaN), 7);
+assert.equal(progressAt(p, Infinity), 7);
+assert.equal(progressAt(p, -Infinity), 7);
+assert.equal(progressAt({ k: 'progress', at: 4, of: 10 }, 9e15), 4, 'without since it stands');
+assert.ok(progressMoving(p, 1_000_000));
+assert.ok(!progressMoving(p, 9_000_000), 'at its end it asks for no ticks');
+assert.ok(!progressMoving({ k: 'progress', at: 4, of: 10 }, 0));
+assert.ok(progressMoving({ ...p, since: 1_050_000 }, 1_000_000), 'a since a little ahead is waited for');
+assert.ok(!progressMoving({ ...p, since: PANEL_LIMITS.time }, Date.now()), 'a since far ahead asks for no clock');
+assert.equal(clockOf(0, 200), '0:00');
+assert.equal(clockOf(75, 200), '1:15');
+assert.equal(clockOf(3725, 7200), '1:02:05');
+assert.equal(clockOf(5, 3600), '0:00:05');
+assert.equal(clockOf(-3, 60), '0:00');
 
 console.log('panel.check: ok');
