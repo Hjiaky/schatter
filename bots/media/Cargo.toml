@@ -11,7 +11,7 @@ publish = false
 [dependencies]
 schatter-core = { path = "../../core" }
 schatter-proto = { path = "../../proto" }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "fs", "io-util"] }
 # libopus, built from its source by audiopus_sys when the system has none
 # (BSD-3-Clause); the core's tests build it already.
 opus = "0.4"

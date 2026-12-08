@@ -183,6 +183,95 @@ impl Fetch {
     }
 }
 
+/// Types of film the server tells by their bytes.
+pub const FILM: &[&str] = &["video/mp4", "video/webm"];
+
+impl Fetch {
+    /// Fetches `file` in pieces of `piece` bytes into a new file at `to`
+    /// (which must not exist), hashing as it comes, and tells `done` how
+    /// many bytes are in after each piece. Taken only when every piece is
+    /// the one asked for, the server's total is the signed size, the type
+    /// is one the caller plays and the whole hashes to the signed hash;
+    /// otherwise the file at `to` is removed again.
+    pub async fn save(
+        &self,
+        file: &File,
+        to: &std::path::Path,
+        piece: usize,
+        mut done: impl FnMut(u64),
+    ) -> Result<(), Refused> {
+        if file.size > self.most {
+            return Err(Refused::TooLarge {
+                size: file.size,
+                most: self.most,
+            });
+        }
+        let result = self.save_inner(file, to, piece.max(1), &mut done).await;
+        if result.is_err() {
+            let _ = tokio::fs::remove_file(to).await;
+        }
+        result
+    }
+
+    async fn save_inner(
+        &self,
+        file: &File,
+        to: &std::path::Path,
+        piece: usize,
+        done: &mut impl FnMut(u64),
+    ) -> Result<(), Refused> {
+        use tokio::io::AsyncWriteExt;
+        let failed = |e: std::io::Error| Refused::Failed(e.to_string());
+        let mut out = tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(to)
+            .await
+            .map_err(failed)?;
+        let path = format!(
+            "/f/{}/{}?k={}",
+            file.hash,
+            http::encode(&file.name),
+            http::encode(&self.file_key)
+        );
+        let mut limits = Limits::new(piece, self.within);
+        limits.extra_roots = self.extra_roots.clone();
+        let mut hasher = Sha256::new();
+        let mut at: u64 = 0;
+        let deadline = tokio::time::Instant::now() + self.within;
+        while at < file.size {
+            if tokio::time::Instant::now() > deadline {
+                return Err(Refused::Failed("it took too long".into()));
+            }
+            let len = usize::try_from((file.size - at).min(piece as u64)).unwrap_or(piece);
+            let answer = http::get_range(&self.server, &path, at, len, &limits)
+                .await
+                .map_err(|e| Refused::Failed(e.to_string()))?;
+            let got = match answer {
+                Ok(got) => got,
+                Err(_) => return Err(Refused::NotThere),
+            };
+            if got.total != file.size || got.data.len() != len {
+                return Err(Refused::NotTheFile);
+            }
+            // The type, told by the server from the file's first bytes.
+            let kind = got.content_type.unwrap_or_default();
+            if !self.types.contains(&kind.as_str()) {
+                return Err(Refused::Type(kind.chars().take(40).collect()));
+            }
+            hasher.update(&got.data);
+            out.write_all(&got.data).await.map_err(failed)?;
+            at += len as u64;
+            done(at);
+        }
+        out.flush().await.map_err(failed)?;
+        if hex::encode(hasher.finalize()) != file.hash {
+            return Err(Refused::NotTheFile);
+        }
+        Ok(())
+    }
+}
+
 /// Whether `data` hashes to the hex `hash`.
 pub fn same_hash(data: &[u8], hash: &str) -> bool {
     hex::encode(Sha256::digest(data)) == hash

@@ -1084,7 +1084,12 @@ It holds the server to what the server holds clients to:
   at most 16 kB, a body of at most what the caller allows, all of it
   within the time the caller gives. A body framed two ways (two
   `Transfer-Encoding` lines, or one with `Content-Length`) is refused, and
-  at most four interim answers are passed over before the answer.
+  at most four interim answers are passed over before the answer. A file
+  too large for one answer is asked for in pieces (`http::get_range`, a
+  `Range` of bytes): a piece is taken only when its `Content-Range` names
+  exactly the bytes asked for and the body is that long (shorter only
+  where it ends the file), and a whole file only for a piece from 0 that
+  it fits in; the film bot fetches a film so (`bots/media`, `files.rs`).
 - **Tables.** The session keeps the tables it asked to sit at (16 at
   most) and who the server last said sits there. A frame about any other
   table is dropped; data from someone the server did not seat is reported

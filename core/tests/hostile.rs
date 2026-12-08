@@ -3907,3 +3907,42 @@ async fn a_server_cannot_keep_a_persons_words_or_keep_without_end() {
     apply(&mut state).await;
     assert!(ids(&state, "c").is_empty());
 }
+
+/// A server asked for a piece of a file sends other bytes than asked for:
+/// another piece, more, less, a whole file, a range it does not name, or
+/// nothing that ends. None of it is taken as the piece.
+#[tokio::test]
+async fn a_server_that_sends_another_piece_is_not_believed() {
+    use schatter_core::http::{self, Limits};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let answers: Vec<&'static [u8]> = vec![
+        b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 4-7/100\r\nContent-Length: 4\r\n\r\nabcd",
+        b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 10-14/100\r\nContent-Length: 5\r\n\r\nabcde",
+        b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 10-13/100\r\nContent-Length: 3\r\n\r\nabc",
+        b"HTTP/1.1 206 Partial Content\r\nContent-Length: 4\r\n\r\nabcd",
+        b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 10-13/100\r\nContent-Range: bytes 10-13/100\r\nContent-Length: 4\r\n\r\nabcd",
+        b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nabcd",
+        b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 10-13/100\r\n\r\nabcdefghijkl",
+        b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 10-13/100\r\nContent-Length: 4\r\n\r\nab",
+    ];
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let count = answers.len();
+    tokio::spawn(async move {
+        for answer in answers {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).await.unwrap_or(0);
+            let asked = String::from_utf8_lossy(&buf[..n]).to_string();
+            assert!(asked.contains("\r\nRange: bytes=10-13\r\n"), "{asked}");
+            let _ = stream.write_all(answer).await;
+            let _ = stream.shutdown().await;
+        }
+    });
+    let limits = Limits::new(1 << 20, Duration::from_secs(2));
+    for n in 0..count {
+        let got = http::get_range(&format!("http://{addr}"), "/f/x/y", 10, 4, &limits).await;
+        assert!(got.is_err(), "answer {n} was taken: {got:?}");
+    }
+}
