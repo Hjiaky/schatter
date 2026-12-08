@@ -1267,6 +1267,11 @@ versions the server does not (`native/README.md`). It runs on Linux
   would write as `%xx` written so. A long message, ephemeral or not, is
   cut until it is opened. A mention goes to whom was picked in the list
   of members; a name typed and not picked stays text.
+- **A bot's panel** (`ui/panel.rs`) is the core's `State::panel`, drawn
+  under the text as plain text in a few elements and part of what tells
+  a row changed, so an edit or the mark going redraws it; none on a
+  message folded away. It starts no thread, queue or picture; until
+  presses its buttons and choice are drawn disabled.
 - **Pokes** are shown and sent as in the web client, only where the
   server lists them: 4 shown for a server, none from someone blocked, and
   one id rung for once while the program runs (of the last 200 that

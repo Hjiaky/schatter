@@ -16,6 +16,7 @@ pub mod icons;
 pub mod markup;
 pub mod material;
 pub mod members;
+pub mod panel;
 pub mod parts;
 pub mod rail;
 pub mod rich;
@@ -1578,6 +1579,13 @@ impl Client {
                         if m.verified { "signed" } else { "UNSIGNED" },
                         m.content.replace('\n', " ")
                     );
+                    if let Some(p) = state.panel(m) {
+                        println!(
+                            "TRACE panel {channel} {} {}",
+                            state.name_of(&m.author),
+                            panel::summary(&p)
+                        );
+                    }
                     if let Some(invitation) =
                         m.meta.as_deref().and_then(crate::play::Invitation::read)
                     {
@@ -1798,8 +1806,28 @@ impl Client {
                     d.code = Some(cut(code, 200));
                 }
             }
-            Frame::Edited { id, content, .. } if trace => {
+            Frame::Edited {
+                id,
+                channel,
+                content,
+                ..
+            } if trace => {
                 println!("TRACE edited {id} {}", content.replace('\n', " "));
+                // What the edit left of a bot's panel, as the window draws it.
+                if let Some(state) = self.server(&key).and_then(|s| s.state.as_ref())
+                    && let Some(m) = state
+                        .log(channel)
+                        .and_then(|log| log.messages.iter().find(|m| m.id == *id))
+                    && state.is_bot(&m.author)
+                {
+                    let summary = state.panel(m).map(|p| panel::summary(&p));
+                    println!(
+                        "TRACE panel {} {} {}",
+                        state.channel(channel).map_or("?", |c| c.name.as_str()),
+                        state.name_of(&m.author),
+                        summary.as_deref().unwrap_or("none")
+                    );
+                }
             }
             Frame::Reaction {
                 id,
