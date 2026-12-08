@@ -453,6 +453,7 @@ export type ClientMsg =
   | { t: 'hello'; nonce: string }
   | { t: 'auth'; user: string; sig: string; name: string; host: string; invite?: string; claim?: string }
   | { t: 'send'; channel: string; id: string; ts: number; content: string; meta?: string; sig: string }
+  | { t: 'bot_commands'; channel: string }
   | { t: 'act'; id: string; ts: number; act: string; sig: string }
   | { t: 'members_get'; ids: string[] }
   | { t: 'delete'; channel: string; id: string; ts: number; sig: string }
@@ -554,6 +555,9 @@ export type ServerMsg =
   | { t: 'read'; channel: string; seq: number }
   | { t: 'notify'; scope: string; level: NotifyLevel | null }
   | { t: 'acl'; channel: string; lists: Partial<Record<Perm, string[]>> }
+  /** Lists of commands as the server handed them over: checked where they are used (`command.ts`). */
+  | { t: 'bot_commands'; channel: string; bots: { bot: string; ts: number; commands: string; sig: string }[]; more: boolean }
+  | { t: 'commands_ok'; ts: number }
   | { t: 'dm'; dm: Dm }
   | { t: 'dm_settings'; blocked: string[]; dm_open: boolean }
   | { t: 'poke'; from: string; id: string; ts: number; text: string; sig: string }

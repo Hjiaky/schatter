@@ -14,6 +14,7 @@
 // by default the release build is used if there is one, else the debug build.
 
 import { randomBytes } from 'node:crypto';
+import { spawn } from 'node:child_process';
 import { mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fan, mix, sentence, typing } from '../client/scripts/sounds.mjs';
@@ -2788,6 +2789,102 @@ try {
     await nell.getByText('Voice ended: Still Water is no longer connected.').waitFor();
     step('voice stops waiting for a server connection that has given up');
     await context.close();
+  }
+
+
+  {
+    // --- commands -------------------------------------------------------------
+    // The example bot (bots/example) joins, an admin marks it, and it declares its commands.
+    // `/` at the start of an empty composer opens the palette, under the bot's square and name;
+    // typing filters it; Enter turns the line into the command with its arguments as fields;
+    // Escape gives the line back as text. Run, a command is one quiet line for everyone in the
+    // channel, and the bot answers with a panel.
+    const botBin = ['release', 'debug'].map((p) => resolve('target', p, 'schatter-example-bot')).find((f) => {
+      try {
+        return readFileSync(f).length > 0;
+      } catch {
+        return false;
+      }
+    });
+    if (!botBin) throw new Error('No example bot binary found. Run `cargo build` first.');
+    const botKey = join(dataDir, '..', `harbour-${randomBytes(4).toString('hex')}.key`);
+    const code = inviteLink.split('#invite=')[1];
+    const harbourProcess = spawn(botBin, ['--server', `http://127.0.0.1:${port}`, '--invite', code, '--key', botKey, '--name', 'Harbour'], { stdio: 'ignore' });
+    try {
+      await connected(olivia).catch(() => {});
+      await olivia.getByTestId('channel-general').click();
+      await gus.getByTestId('channel-general').click();
+      const harbourId = await waitFor('the bot to join', () =>
+        olivia.evaluate(() => {
+          const conn = window.__schatter.active;
+          const all = conn ? Object.values(conn.members) : [];
+          return all.find((m) => m.name === 'Harbour' && m.online)?.id ?? null;
+        }),
+      );
+      await olivia.getByTestId(`member-${harbourId}`).click({ button: 'right' });
+      await olivia.locator(`[data-testid="person-menu"][data-user="${harbourId}"]`).getByTestId('make-bot').click();
+      await olivia.getByTestId('members-bots').waitFor();
+
+      const composer = olivia.getByTestId('composer');
+      const palette = olivia.getByTestId('command-palette');
+      // The bot declares once it sees its mark: the palette asks each time it opens.
+      await waitFor('the bot\'s commands in the palette', async () => {
+        await composer.fill('');
+        await composer.pressSequentially('/');
+        await palette.waitFor();
+        await olivia.waitForTimeout(300);
+        return (await palette.locator('[data-testid="command-option"][data-name="deploy"]').count()) > 0;
+      });
+      await palette.getByTestId('command-bot').filter({ hasText: 'Harbour' }).locator('.avatar.bot').waitFor();
+      if ((await palette.getByTestId('command-option').count()) !== 2) throw new Error('the palette does not offer the two commands of the bot');
+      await shot(olivia, 'command-palette');
+      await composer.pressSequentially('de');
+      await waitFor('the palette to be filtered', async () => (await palette.getByTestId('command-option').count()) === 1);
+      await olivia.keyboard.press('Escape');
+      await palette.waitFor({ state: 'detached' });
+      if ((await composer.inputValue()) !== '/de') throw new Error('Escape on the palette changed the text');
+      await composer.pressSequentially('p');
+      await palette.waitFor();
+      await olivia.keyboard.press('Enter');
+      const form = olivia.locator('[data-testid="command-form"][data-name="deploy"]');
+      await form.waitFor();
+      if ((await form.getByTestId('command-field').count()) !== 2) throw new Error('the command has not its two fields');
+      await form.locator('[data-testid="command-field"][data-name="target"][data-need="true"]').waitFor();
+      // Escape gives the line back as text.
+      await olivia.keyboard.press('Escape');
+      await form.waitFor({ state: 'detached' });
+      if (!(await composer.inputValue()).startsWith('/deploy')) throw new Error(`Escape gave back "${await composer.inputValue()}"`);
+      await composer.fill('');
+      await composer.pressSequentially('/deploy');
+      await olivia.keyboard.press('Enter');
+      await form.waitFor();
+      // A needed field left empty: the form says so and sends nothing.
+      await olivia.keyboard.press('Enter');
+      await olivia.locator('footer .notice').filter({ hasText: 'target is needed.' }).waitFor();
+      await form.locator('[data-testid="command-field"][data-name="target"] select').selectOption('live');
+      const who = form.locator('[data-testid="command-field"][data-name="who"] input');
+      await who.click();
+      await who.pressSequentially('Gu');
+      await olivia.getByTestId('command-choices').getByText('Gus').waitFor();
+      await shot(olivia, 'command-fields');
+      await who.press('Enter');
+      if ((await who.inputValue()) !== 'Gus') throw new Error('the member field did not take Gus');
+      await who.press('Enter');
+      await form.waitFor({ state: 'detached' });
+      for (const page of [olivia, gus]) {
+        const line = page.locator(`[data-testid="command-line"][data-bot="${harbourId}"]`).last();
+        await line.waitFor();
+        const text = (await line.locator('.body').innerText()).replace(/\s+/g, ' ');
+        if (!text.startsWith('Olivia ran deploy Live Gus')) throw new Error(`the quiet line says "${text}"`);
+      }
+      // The bot answers with a panel.
+      await olivia.locator(`[data-testid="message"][data-author="${harbourId}"] [data-testid="panel"]`).last().waitFor();
+      await olivia.locator(`[data-testid="message"][data-author="${harbourId}"]`).last().getByText('Deployed to Live for Gus').waitFor();
+      await shot(olivia, 'command-line');
+      step('a bot\'s commands: the palette, the fields, one quiet line, and an answer with a panel');
+    } finally {
+      harbourProcess.kill();
+    }
   }
 
   console.log(`\nAll ${steps.length} steps passed.`);
