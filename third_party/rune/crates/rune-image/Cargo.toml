@@ -4,6 +4,9 @@ version = "0.0.1"
 # The copy's own root (../../Cargo.toml), named: Cargo otherwise takes the
 # repository's for a path dependency (../../README.md).
 workspace = "../.."
+# Where the crate comes from, for the notices the packages carry
+# (native/packaging/notices.sh): the git dependency had it from its source.
+repository = "https://github.com/anomalyco/rune"
 edition.workspace = true
 license.workspace = true
 description = "Content-addressed image decoding, linear-light mip generation, shelf pixel atlas, SVG/AVIF codecs, and OS app icon rasterization for Rune."

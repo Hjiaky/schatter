@@ -10,7 +10,8 @@
 # the list (name, version, licence, where it is kept), then every licence,
 # copyright, notice and patent file found in the directory of each
 # (below it, and for a git dependency in the directories above it up to
-# the checkout), the same text once with the packages that share it; the
+# the checkout; for a copy kept in ../third_party, up to the copy's own
+# directory there), the same text once with the packages that share it; the
 # MIT and Apache-2.0 texts, which hundreds of packages share, once each
 # with the copyright line of every package. A package that has no such
 # file is named as that. Nothing is made up: what is not found is not
@@ -39,10 +40,23 @@ def run(*args):
 
 # ---- which packages are in the program ------------------------------------
 meta = json.loads(run("cargo", "metadata", "--locked", "--format-version", "1"))
+# A package copied into ../third_party/<name>/ (Rune's `rune` and
+# `rune-image`) is a path dependency to Cargo but not Schatter's own: its
+# licence and notices are read as for a git dependency, from its directory
+# up to the copy's.
+third_party = os.path.join(os.path.dirname(os.getcwd()), "third_party") + os.sep
+
+
+def path_kind(where):
+    inside = os.path.normcase(where).startswith(os.path.normcase(third_party))
+    return "copy" if inside else "path"
+
+
 by_key = defaultdict(list)
 for p in meta["packages"]:
     src = p["source"] or ""
-    kind = "path" if not src else "git" if src.startswith("git+") else "registry"
+    kind = (path_kind(p["manifest_path"]) if not src
+            else "git" if src.startswith("git+") else "registry")
     by_key[(p["name"], p["version"], kind)].append(p)
 
 shipped = set()
@@ -55,7 +69,9 @@ for target in targets:
         if not m:
             raise SystemExit("cargo tree: cannot read: " + line)
         where = m.group(3) or ""
-        kind = "path" if where.startswith("/") else "git" if where.startswith("http") else "registry"
+        # An absolute path is a path dependency (C:\... on Windows).
+        kind = (path_kind(where + os.sep) if os.path.isabs(where)
+                else "git" if where.startswith("http") else "registry")
         shipped.add((m.group(1), m.group(2), kind))
 
 packages = []
@@ -114,6 +130,13 @@ for p in packages:
             if os.path.exists(os.path.join(above, ".git")):
                 break
             above = os.path.dirname(above)
+    if p["kind"] == "copy":
+        # What the copy keeps above the package, up to third_party/<name>.
+        above = os.path.dirname(p["dir"])
+        while (above + os.sep).startswith(third_party) and above + os.sep != third_party:
+            paths += [os.path.join(above, f) for f in sorted(os.listdir(above))
+                      if wanted(f) and os.path.isfile(os.path.join(above, f))]
+            above = os.path.dirname(above)
     seen = set()
     for f in paths:
         if f in seen:
@@ -121,7 +144,7 @@ for p in packages:
         seen.add(f)
         rel = os.path.relpath(f, p["dir"])
         if rel.startswith(".."):
-            rel = "(checkout root)/" + os.path.basename(f)
+            rel = ("(copy root)/" if p["kind"] == "copy" else "(checkout root)/") + os.path.basename(f)
         p["files"].append((rel, read(f)))
 
 # ---- classify the texts -----------------------------------------------------
@@ -243,6 +266,8 @@ notes = {
     "opusic-sys": "libopus (Xiph.Org, Skype, Broadcom and others) is in this package, under opus/.",
     "symphonia": "The Symphonia packages carry no licence file; see section 3.",
 }
+copied = ("Built from a copy in Schatter's source, third_party/%s, with changes\n"
+          "  made there; that directory's README.md names them.")
 for p in packages:
     if p["name"] not in notable:
         continue
@@ -250,14 +275,18 @@ for p in packages:
     w.append("%s %s\n  %s\n  Licence: %s\n  Kept at: %s\n  Texts it carries: %s\n%s" % (
         p["name"], p["version"], p["description"] or "(no description)", p["license"],
         p["repository"], ", ".join(kept) if kept else "none",
-        ("  " + notes[p["name"]] + "\n") if p["name"] in notes else ""))
+        "".join("  " + n + "\n" for n in (
+            notes.get(p["name"]),
+            copied % os.path.relpath(p["dir"], third_party).split(os.sep)[0]
+            if p["kind"] == "copy" else None) if n)))
 
 # 2. The packages.
 w.append(bar + "\n2. The packages\n" + bar + "\n")
 w.append("Name, version, licence expression as the package states it, where it is kept.\n")
 for p in packages:
     w.append("%s %s%s\n  %s\n  %s\n" % (
-        p["name"], p["version"], "  (Schatter's own)" if p["kind"] == "path" else "",
+        p["name"], p["version"], {"path": "  (Schatter's own)",
+                                  "copy": "  (a copy in Schatter's source, changed)"}.get(p["kind"], ""),
         p["license"], p["repository"]))
 
 # 3. MPL.

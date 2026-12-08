@@ -4,6 +4,9 @@ version = "0.0.1"
 # The copy's own root (../../Cargo.toml), named: Cargo otherwise takes the
 # repository's for a path dependency (../../README.md).
 workspace = "../.."
+# Where the crate comes from, for the notices the packages carry
+# (native/packaging/notices.sh): the git dependency had it from its source.
+repository = "https://github.com/anomalyco/rune"
 edition.workspace = true
 license.workspace = true
 description = "GPU-rendered Rust UI framework (wgpu, winit) with keyed element trees, Taffy layout, analytic springs, and headless tooling."
