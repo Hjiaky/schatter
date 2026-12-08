@@ -181,6 +181,9 @@ fn click(x: u32, y: u32) {
 fn xdotool(args: &[&str]) {
     let status = Command::new("xdotool")
         .args(args)
+        // It reads what it types in the locale's encoding: UTF-8, for
+        // more than ASCII.
+        .env("LC_ALL", "C.UTF-8")
         .status()
         .expect("xdotool is installed");
     assert!(status.success(), "xdotool {args:?}");
@@ -285,12 +288,18 @@ impl Bot {
     /// Starts its game at the table once two sit there, as the program
     /// does: the first two are the seats.
     fn start_game(&mut self, me: &Identity, users: &[String]) {
+        self.start_module(me, users, Arc::from(POOL));
+    }
+
+    /// The same with another module: an app's bytes, as the program has
+    /// them in its folder.
+    fn start_module(&mut self, me: &Identity, users: &[String], wasm: Arc<[u8]>) {
         let seats: Vec<String> = users.iter().take(2).cloned().collect();
         let seat = seats.iter().position(|u| u == me.id()).unwrap() as u32;
         let (tx, sealed) = tokio::sync::mpsc::unbounded_channel();
         let setup = Setup {
             blob: None,
-            wasm: Arc::from(POOL),
+            wasm,
             server: self.session.server_id().to_owned(),
             table: self.table.clone().unwrap(),
             seats,
@@ -1481,57 +1490,7 @@ async fn pool_at_a_table(app: &mut App, bot: &mut Bot, olivia: &Identity, mo: &s
     assert_eq!(bot.game.as_ref().unwrap().seat, 0);
 
     // Shots, from whoever is to shoot, until each has shot at least once.
-    let mut shooters = Vec::new();
-    for shot in 1..=6u32 {
-        let deadline = Instant::now() + Duration::from_secs(20);
-        let whose = loop {
-            if bot.to_shoot() {
-                break 0;
-            }
-            if app.saw(|l| l == "TRACE game turn seat=1").is_some() {
-                break 1;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "nobody's turn before shot {shot}"
-            );
-            bot.run(Duration::from_millis(100)).await;
-        };
-        shooters.push(whose);
-        // The window draws what the game thread drew a moment later.
-        bot.run(Duration::from_millis(300)).await;
-        if whose == 0 {
-            bot.shoot();
-        } else {
-            for _ in 0..8 {
-                xdotool(&["key", "Up"]);
-            }
-            xdotool(&["key", "space"]);
-        }
-        let line = app
-            .expect(bot, "the program's table after the shot", |l| {
-                l.starts_with(&format!("TRACE game log seat=1 settled {shot} "))
-            })
-            .await;
-        let theirs = line.rsplit(' ').next().unwrap().to_owned();
-        bot.until("the bot's table after the shot", |bot| {
-            bot.settled(shot).is_some()
-        })
-        .await;
-        assert_eq!(
-            bot.settled(shot).unwrap(),
-            theirs,
-            "the games differ after shot {shot}"
-        );
-        println!("  shot {shot} by seat {whose}: both at {theirs}");
-        if shot >= 3 && shooters.contains(&0) && shooters.contains(&1) {
-            break;
-        }
-    }
-    assert!(
-        shooters.contains(&0) && shooters.contains(&1),
-        "{shooters:?}"
-    );
+    shots(app, bot, 1).await;
     screenshot("11-pool-over-the-server");
 
     // The owner switches tables off mid-game: the program says so, and
@@ -1640,4 +1599,402 @@ async fn pool_at_a_table(app: &mut App, bot: &mut Bot, olivia: &Identity, mo: &s
     bot.session.table_leave(&table).await.unwrap();
     bot.game = None;
     bot.table = None;
+}
+
+/// Shots at the table the program (at `seat`) and the bot (at the other)
+/// play at, from whoever is to shoot, until each has shot at least once:
+/// the same hash on both sides after every one.
+async fn shots(app: &mut App, bot: &mut Bot, seat: u32) {
+    let turn = format!("TRACE game turn seat={seat}");
+    let mut shooters = Vec::new();
+    for shot in 1..=6u32 {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let program = loop {
+            if bot.to_shoot() {
+                break false;
+            }
+            if app.saw(|l| l == turn).is_some() {
+                break true;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "nobody's turn before shot {shot}"
+            );
+            bot.run(Duration::from_millis(100)).await;
+        };
+        shooters.push(program);
+        // The window draws what the game thread drew a moment later.
+        bot.run(Duration::from_millis(300)).await;
+        if program {
+            for _ in 0..8 {
+                xdotool(&["key", "Up"]);
+            }
+            xdotool(&["key", "space"]);
+        } else {
+            bot.shoot();
+        }
+        let line = app
+            .expect(bot, "the program's table after the shot", |l| {
+                l.starts_with(&format!("TRACE game log seat={seat} settled {shot} "))
+            })
+            .await;
+        let theirs = line.rsplit(' ').next().unwrap().to_owned();
+        bot.until("the bot's table after the shot", |bot| {
+            bot.settled(shot).is_some()
+        })
+        .await;
+        assert_eq!(
+            bot.settled(shot).unwrap(),
+            theirs,
+            "the games differ after shot {shot}"
+        );
+        println!(
+            "  shot {shot} by {}: both at {theirs}",
+            if program { "the program" } else { "the bot" }
+        );
+        if shot >= 3 && shooters.contains(&true) && shooters.contains(&false) {
+            break;
+        }
+    }
+    assert!(
+        shooters.contains(&true) && shooters.contains(&false),
+        "{shooters:?}"
+    );
+}
+
+/// `wasm` with a custom section `schatter-app` holding `json` at its end:
+/// still a valid module, with what it says about itself, and a hash of
+/// its own.
+fn with_about(wasm: &[u8], json: &str) -> Vec<u8> {
+    fn leb(mut n: usize, out: &mut Vec<u8>) {
+        loop {
+            let byte = (n & 0x7f) as u8;
+            n >>= 7;
+            if n == 0 {
+                out.push(byte);
+                return;
+            }
+            out.push(byte | 0x80);
+        }
+    }
+    let name = b"schatter-app";
+    let mut body = Vec::new();
+    leb(name.len(), &mut body);
+    body.extend_from_slice(name);
+    body.extend_from_slice(json.as_bytes());
+    let mut out = wasm.to_vec();
+    out.push(0);
+    leb(body.len(), &mut out);
+    out.extend_from_slice(&body);
+    out
+}
+
+/// The notepad, as `games/notepad/build.sh` made it.
+const NOTEPAD: &[u8] = include_bytes!("../crates/game/modules/notepad.wasm");
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// Where things are in the window on the test's display, as it lays them
+/// out at 1600 × 1000: the Games button in the channel's header, and the
+/// rows of its menu.
+const GAMES_BUTTON: (u32, u32) = (1203, 105);
+/// The menu grows under the row picked: Pool first, then Billiards (with
+/// the words its changed file says about itself), then the notepad,
+/// which opens at its row and expands nothing.
+const MENU_BILLIARDS: (u32, u32) = (940, 395);
+const MENU_NOTEPAD_BILLIARDS_PICKED: (u32, u32) = (940, 455);
+const MENU_NOTEPAD_PICKED: (u32, u32) = (940, 348);
+
+/// Apps that are not built in, from the program's folder: Billiards (pool's
+/// logic, with words of its own, so another hash) listed under "Your apps",
+/// invited to over a real server and played against the bot with the same
+/// bytes; an invitation to it refused once its file changed on the disk;
+/// and the notepad alone, which keeps what was typed beside its file and
+/// shows it when opened again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs a display with a window manager and xdotool: run ./e2e.sh"]
+async fn apps_from_the_folder() {
+    let scratch = std::env::temp_dir().join(format!("schatter-e2e-apps-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::create_dir_all(&scratch).unwrap();
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let (mut server, claim) = TestServer::start(scratch.join("server"), port).await;
+
+    // Olivia, made of the core, owns the server, switches tables on and
+    // invites Mo.
+    let olivia = Identity::generate("Olivia").unwrap();
+    let mut options = Options::new(&server.url());
+    options.claim = claim;
+    let (session, ready) = Session::connect(&olivia, &options).await.unwrap();
+    let general = ready
+        .channels
+        .iter()
+        .find(|c| c.kind == ChannelKind::Text)
+        .unwrap()
+        .id
+        .clone();
+    let mut bot = Bot::new(session, ready);
+    bot.session.act(&Action::Tables { on: true }).await.unwrap();
+    bot.session
+        .act(&Action::InviteCreate {
+            max_uses: None,
+            expires_in: None,
+        })
+        .await
+        .unwrap();
+    let invite = bot
+        .wait("the invite", |f| match f {
+            Frame::Invite { code } => Some(code.clone()),
+            _ => None,
+        })
+        .await;
+
+    // Mo is the program, with two apps in its folder that are no game it
+    // ships: Billiards, which is pool with a custom section at its end,
+    // and the notepad.
+    let app_dir = scratch.join("app");
+    let apps = app_dir.join("apps");
+    std::fs::create_dir_all(&apps).unwrap();
+    std::fs::write(app_dir.join("settings.json"), r#"{"theme":"moss-dark"}"#).unwrap();
+    let billiards = with_about(POOL, r#"{"v":1,"name":"Billiards","seats":[2,2]}"#);
+    let billiards_sha = sha256_hex(&billiards);
+    assert_ne!(billiards_sha, POOL_SHA256.trim());
+    assert_eq!(
+        schatter_game::manifest::read(&billiards).map(|a| (a.name, a.min, a.max)),
+        Some(("Billiards".to_owned(), 2, 2))
+    );
+    let billiards_path = apps.join("billiards.wasm");
+    std::fs::write(&billiards_path, &billiards).unwrap();
+    let notepad_path = apps.join("notepad.wasm");
+    std::fs::write(&notepad_path, NOTEPAD).unwrap();
+    let mut app = App::start(
+        &[
+            "--address",
+            &server.url(),
+            "--invite",
+            &invite,
+            "--name",
+            "Mo",
+        ],
+        &app_dir,
+    );
+    app.expect(&mut bot, "the apps folder read", |l| {
+        l == "TRACE apps listed 2 left-out=0"
+    })
+    .await;
+    app.expect(&mut bot, "both under \"Your apps\"", |l| {
+        l == "TRACE apps in the menu 2"
+    })
+    .await;
+    let mo = app
+        .expect(&mut bot, "its identity", |l| {
+            l.starts_with("TRACE identity ")
+        })
+        .await
+        .rsplit(' ')
+        .next()
+        .unwrap()
+        .to_owned();
+    app.expect(&mut bot, "the server's state", |l| {
+        l.starts_with("TRACE ready members=2")
+    })
+    .await;
+    app.expect(&mut bot, "tables on", |l| l == "TRACE tables on")
+        .await;
+    bot.run(Duration::from_millis(500)).await;
+    screenshot("apps-1-online");
+
+    // ---- Billiards, picked in the Games menu and invited to with its
+    // key: the invitation names the app's own hash
+    click(GAMES_BUTTON.0, GAMES_BUTTON.1);
+    app.expect(&mut bot, "the folder read as the menu opens", |l| {
+        l == "TRACE apps listed 2 left-out=0"
+    })
+    .await;
+    bot.run(Duration::from_millis(500)).await;
+    screenshot("apps-2-menu");
+    click(MENU_BILLIARDS.0, MENU_BILLIARDS.1);
+    bot.run(Duration::from_millis(500)).await;
+    screenshot("apps-3-billiards-picked");
+    xdotool(&["key", "Escape"]);
+    bot.run(Duration::from_millis(300)).await;
+    xdotool(&["key", "ctrl+shift+o"]);
+    let invitation = bot
+        .wait("Mo's invitation to Billiards", |f| match f {
+            Frame::Message { m } if m.author == mo && m.meta.is_some() => Some(m.clone()),
+            _ => None,
+        })
+        .await;
+    assert!(invitation.verified);
+    let meta: serde_json::Value =
+        serde_json::from_str(invitation.meta.as_deref().unwrap()).unwrap();
+    let game = &meta["game"];
+    assert_eq!(game["name"], "Billiards");
+    assert_eq!(game["wasm"], billiards_sha.as_str());
+    assert_eq!(game["channel"], general.as_str());
+    assert_eq!(game["seats"], 2);
+    let table = game["table"].as_str().unwrap().to_owned();
+    bot.session.table_join(&table, &general).await.unwrap();
+    bot.table = Some(table.clone());
+    let users = bot
+        .wait("both at Mo's table", |f| match f {
+            Frame::Table { id, users, .. } if *id == table && users.len() == 2 => {
+                Some(users.clone())
+            }
+            _ => None,
+        })
+        .await;
+    assert_eq!(users, [mo.as_str(), olivia.id()]);
+    // The bot plays the same bytes with the same host.
+    bot.start_module(&olivia, &users, Arc::from(billiards.as_slice()));
+    let started = format!(
+        "TRACE game started app:{} table seat=0",
+        billiards_path.display()
+    );
+    app.expect(&mut bot, "Billiards at Mo's table", |l| l == started)
+        .await;
+    shots(&mut app, &mut bot, 0).await;
+    screenshot("apps-4-billiards-played");
+    // Mo closes it: he gets up, and Olivia is told.
+    xdotool(&["key", "ctrl+shift+o"]);
+    app.expect(&mut bot, "the game closed", |l| l == "TRACE game closed")
+        .await;
+    bot.wait("Mo gone from the table", |f| match f {
+        Frame::Table { id, users, .. } if *id == table && users.len() == 1 => Some(()),
+        _ => None,
+    })
+    .await;
+    bot.session.table_leave(&table).await.unwrap();
+    bot.game = None;
+    bot.table = None;
+
+    // ---- an invitation to Billiards from Olivia, after the program's
+    // file changed since it was listed: it names the hash that was
+    // listed, the file has another now, and the program does not join
+    let changed = with_about(
+        POOL,
+        r#"{"v":1,"name":"Billiards","seats":[2,2],"about":"changed"}"#,
+    );
+    std::fs::write(&billiards_path, &changed).unwrap();
+    let table = format!("e2eapps{:025x}", std::process::id());
+    bot.session.table_join(&table, &general).await.unwrap();
+    bot.table = Some(table.clone());
+    let meta = serde_json::json!({"game": {"v": 1, "name": "Billiards",
+        "wasm": billiards_sha, "table": table, "channel": general, "seats": 2}})
+    .to_string();
+    bot.session
+        .say(
+            &general,
+            "Olivia invites you to a game of Billiards (2 players).",
+            Some(&meta),
+        )
+        .await
+        .unwrap();
+    app.expect(&mut bot, "the invitation", |l| {
+        l == format!("TRACE invitation billiards from Olivia table={table}")
+    })
+    .await;
+    bot.run(Duration::from_millis(300)).await;
+    app.forget();
+    xdotool(&["key", "ctrl+shift+g"]);
+    app.expect(&mut bot, "joining refused", |l| {
+        l.starts_with("TRACE notice The app's file changed since it was listed")
+    })
+    .await;
+    bot.run(Duration::from_millis(500)).await;
+    screenshot("apps-5-changed-file");
+    let said = app.take();
+    assert!(
+        !said
+            .iter()
+            .any(|l| l.starts_with("TRACE table join") || l.starts_with("TRACE game started")),
+        "it joined with a file that changed: {said:?}"
+    );
+    // Nobody sat down by Olivia, and the program goes on.
+    assert!(
+        !bot.frames.iter().any(|f| matches!(f,
+            Frame::Table { id, users, .. } if *id == table && users.len() > 1)),
+        "the program sat down at the table"
+    );
+    xdotool(&["type", "--delay", "20", "not joined"]);
+    xdotool(&["key", "Return"]);
+    bot.wait("a message after the refusal", |f| match f {
+        Frame::Message { m } if m.author == mo && m.content == "not joined" => Some(()),
+        _ => None,
+    })
+    .await;
+    bot.session.table_leave(&table).await.unwrap();
+    bot.table = None;
+
+    // ---- the notepad alone: one seat, so it opens from its row at once
+    click(GAMES_BUTTON.0, GAMES_BUTTON.1);
+    app.expect(&mut bot, "the folder read again", |l| {
+        l.starts_with("TRACE apps listed 2 ")
+    })
+    .await;
+    bot.run(Duration::from_millis(500)).await;
+    screenshot("apps-6-menu-billiards-picked");
+    let notepad_id = format!("app:{}", notepad_path.display());
+    click(
+        MENU_NOTEPAD_BILLIARDS_PICKED.0,
+        MENU_NOTEPAD_BILLIARDS_PICKED.1,
+    );
+    app.expect(&mut bot, "the notepad's file read", |l| {
+        l == format!("TRACE app opening {notepad_id}")
+    })
+    .await;
+    app.expect(&mut bot, "the notepad open", |l| {
+        l == format!("TRACE game started {notepad_id} alone")
+    })
+    .await;
+    bot.run(Duration::from_millis(500)).await;
+    // Letters, a space and an umlaut, typed into its panel.
+    let typed = "Hallo Welt ä";
+    xdotool(&["type", "--delay", "60", typed]);
+    app.expect(&mut bot, "what was typed, drawn", |l| {
+        l.starts_with("TRACE game text ") && l.contains(typed)
+    })
+    .await;
+    // Kept once the page has been quiet for 1.5 s.
+    bot.run(Duration::from_millis(2_500)).await;
+    screenshot("apps-7-notepad");
+    xdotool(&["key", "ctrl+shift+p"]);
+    app.expect(&mut bot, "the notepad closed", |l| l == "TRACE game closed")
+        .await;
+    let data = std::fs::read(apps.join("notepad.data")).expect("the notepad kept its page");
+    assert_eq!(String::from_utf8_lossy(&data), typed);
+    // Opened again, it shows what it kept.
+    app.forget();
+    click(GAMES_BUTTON.0, GAMES_BUTTON.1);
+    bot.run(Duration::from_millis(800)).await;
+    screenshot("apps-8-menu-notepad-picked");
+    click(MENU_NOTEPAD_PICKED.0, MENU_NOTEPAD_PICKED.1);
+    app.expect(&mut bot, "the notepad open again", |l| {
+        l == format!("TRACE game started {notepad_id} alone")
+    })
+    .await;
+    app.expect(&mut bot, "what it kept, drawn", |l| {
+        l.starts_with("TRACE game text ") && l.contains(typed)
+    })
+    .await;
+    screenshot("apps-9-notepad-again");
+    xdotool(&["key", "ctrl+shift+p"]);
+    app.expect(&mut bot, "the notepad closed again", |l| {
+        l == "TRACE game closed"
+    })
+    .await;
+
+    drop(app);
+    server.stop().await;
+    let _ = std::fs::remove_dir_all(&scratch);
 }

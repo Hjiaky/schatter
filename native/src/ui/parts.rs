@@ -243,6 +243,34 @@ pub fn menu_item(
     item.child(text(label).font(TEXT_M).color(rest).group_color(lit))
 }
 
+/// A menu item whose label may take more than one line: one that ends in
+/// something that must be seen whole (an app's file and the first digits
+/// of its hash), where one line would cut it off at the menu's edge.
+pub fn menu_item_wrapped(key: impl Into<String>, label: impl Into<String>, th: &Theme) -> El {
+    row()
+        .key(key)
+        .role("menuitem")
+        .focusable(true)
+        .center_y()
+        .w_full()
+        .min_h(H_ROW)
+        .px(S3)
+        .py(S1)
+        .radius(RADIUS_S)
+        .hover_fill(th.fill_hover)
+        .hover_group()
+        .cursor(Cursor::Pointer)
+        .child(
+            text(label)
+                .font(TEXT_M)
+                .color(th.text_2)
+                .group_color(th.text)
+                .wrap()
+                .grow(1.0)
+                .min_w(0.0),
+        )
+}
+
 /// `.count`: unread mentions.
 pub fn count(n: u32, th: &Theme) -> El {
     let label = if n > 99 {

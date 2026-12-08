@@ -622,6 +622,23 @@ pub fn typed(key: &rune::Key) -> Vec<i32> {
     }
 }
 
+/// The text shapes of `picture`, in the order they are drawn, joined by
+/// ` | `: what it says in words, on one line, for `--trace`. Shape 6 is
+/// at most 128 characters and holds no line break a game could make
+/// count twice: control characters are left out.
+pub fn words(picture: &Picture) -> String {
+    let mut out = String::new();
+    for shape in picture.shapes.iter() {
+        if let Shape::Text { text, .. } = shape {
+            if !out.is_empty() {
+                out.push_str(" | ");
+            }
+            out.extend(text.chars().filter(|c| !c.is_control()));
+        }
+    }
+    out
+}
+
 /// `0xaarrggbb`, as a game says a colour.
 fn colour(c: u32) -> rune::Color {
     rgba(((c & 0x00ff_ffff) << 8) | (c >> 24))
@@ -1171,5 +1188,40 @@ mod tests {
         assert_eq!(Invitation::read_in(&meta, "beef"), None);
         assert_eq!(Invitation::read_in(&meta, ""), None);
         assert_eq!(Invitation::read_in("{}", "c0ffee"), None);
+    }
+
+    #[test]
+    fn a_picture_in_words_is_its_text_on_one_line() {
+        let text = |text: &str| Shape::Text {
+            x: 0,
+            y: 0,
+            size: 10,
+            colour: 0,
+            text: text.into(),
+        };
+        let picture = Picture {
+            view: (10, 10),
+            shapes: Arc::new(vec![
+                Shape::Clear { colour: 0 },
+                text("Notepad"),
+                text("ab\ncd"),
+                Shape::Circle {
+                    x: 0,
+                    y: 0,
+                    r: 1,
+                    colour: 0,
+                    outline: 0,
+                },
+                text("Grüße"),
+            ]),
+            seat: None,
+            your_turn: false,
+        };
+        assert_eq!(words(&picture), "Notepad | abcd | Grüße");
+        let empty = Picture {
+            shapes: Arc::new(vec![Shape::Clear { colour: 0 }]),
+            ..picture
+        };
+        assert_eq!(words(&empty), "");
     }
 }
