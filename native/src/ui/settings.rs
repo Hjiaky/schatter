@@ -536,6 +536,7 @@ impl Client {
                 .key("set-name")
                 .single_line()
                 .placeholder(t("common.name"), th.text_3)
+                .label(t("common.name"))
                 .on_edit(|this: &mut Client| this.edit(|this| settings(this).map(|d| &mut d.name)))
                 .on_input_change(|this: &mut Client, _tx| {
                     if let Some(d) = settings(this) {

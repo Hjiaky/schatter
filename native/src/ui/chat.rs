@@ -2493,21 +2493,21 @@ impl Client {
                     )
                     // The keys are asked for again only when the rows changed.
                     .virtual_rows_version(rows_version(&self.rows))
-                    .on_visible_rows(|s: &mut Client, seen| s.rows_seen(seen)),
-            )
-            // The end of the rows: 64 points or more below the room's end
-            // is a reader who scrolled away from the newest message.
-            .child(el().key("chat-foot").w_full().h(1.0).on_layout_tx(
-                |s: &mut Client, [_, y, _, _], tx| {
-                    let away = y - s.more.foot >= AWAY;
-                    if away == s.more.away {
-                        tx.live_only();
-                    } else {
-                        s.more.away = away;
-                        s.trace(|| format!("away {away}"));
-                    }
-                },
-            ));
+                    .on_visible_rows(|s: &mut Client, seen| s.rows_seen(seen))
+                    // The end of the rows: 64 points or more below the
+                    // room's end is a reader who scrolled away from the
+                    // newest message. Measured on the rows themselves:
+                    // nothing may follow a growth stack in its viewport.
+                    .on_layout_tx(|s: &mut Client, [_, y, _, h], tx| {
+                        let away = y + h - s.more.foot >= AWAY;
+                        if away == s.more.away {
+                            tx.live_only();
+                        } else {
+                            s.more.away = away;
+                            s.trace(|| format!("away {away}"));
+                        }
+                    }),
+            );
         // Who is in a voice channel, around its fire (`VoiceStage`), then
         // watched screens and a game, under the header and above the
         // messages, as on the web (`ScreenStage`).
@@ -3067,6 +3067,8 @@ impl Client {
             .color(th.text)
             .selection_color(th.accent_soft)
             .placeholder(placeholder.trim(), th.text_3)
+            // Named by what it asks for, as the web's `aria-label` does.
+            .label(placeholder.trim())
             .on_edit(|s: &mut Client| &mut s.composer)
             .on_input_change(|s: &mut Client, tx| {
                 // As long as the server takes a message, and no longer.
@@ -4148,6 +4150,7 @@ fn message(m: Rc<MsgRow>, th: &Theme) -> El {
             chips = chips.child(
                 parts::chip(format!("chat-radd-{}", m.id), false, th)
                     .help(t("chat.reactionAdd"))
+                    .label(t("chat.reactionAdd"))
                     .child(icon("smile", 14.0, th.text_3))
                     .on_press_tx(move |s: &mut Client, tx| s.pick_reaction(id.clone(), tx)),
             );

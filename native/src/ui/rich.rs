@@ -717,7 +717,12 @@ pub fn files(m: &MsgRow, th: &Theme) -> El {
                 .clip_rounded(RADIUS)
                 .fill(th.fill)
                 .cursor(Cursor::Pointer)
-                .help(tp("chat.file.open", &[("name", &f.name)]));
+                .help(tp("chat.file.open", &[("name", &f.name)]))
+                .label(if covered {
+                    t("chat.spoiler.reveal")
+                } else {
+                    tp("chat.file.open", &[("name", &f.name)])
+                });
             match &f.picture {
                 Some(p) if !covered => {
                     tile = tile.child(el().size(w, h).pixels_fit(p, SurfaceFit::Fill));

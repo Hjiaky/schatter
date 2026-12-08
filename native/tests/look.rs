@@ -41,6 +41,17 @@ async fn server(dir: std::path::PathBuf, name: &str) -> (String, Option<String>)
 struct App {
     child: Child,
     lines: Receiver<String>,
+    /// What Rune's debug build said is wrong with what was shown: a
+    /// control a screen reader cannot name, a growth stack with something
+    /// after it. Each is a fault of the view, and fails the test at its end.
+    faults: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    errors: Option<std::thread::JoinHandle<()>>,
+}
+
+/// A line of Rune's debug build that names a fault of the view.
+fn view_fault(line: &str) -> bool {
+    line.contains("has no name a screen reader can say")
+        || line.contains("a growth stack must be the last")
 }
 
 impl App {
@@ -55,10 +66,26 @@ impl App {
             .env("SCHATTER_NATIVE_DIR", dir)
             .env("SCHATTER_AUDIO", "null")
             .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
+            .stderr(Stdio::piped())
             .spawn()
             .expect("the program starts");
         let stdout = child.stdout.take().unwrap();
+        let stderr = child.stderr.take().unwrap();
+        let faults = std::sync::Arc::<std::sync::Mutex<Vec<String>>>::default();
+        let heard = faults.clone();
+        // Passed on as it comes; another build (`LOOK_APP`) is not held to it.
+        let judged = std::env::var_os("LOOK_APP").is_none();
+        let errors = std::thread::spawn(move || {
+            for line in std::io::BufReader::new(stderr)
+                .lines()
+                .map_while(Result::ok)
+            {
+                eprintln!("{line}");
+                if judged && view_fault(&line) {
+                    heard.lock().unwrap().push(line);
+                }
+            }
+        });
         let (tx, lines) = channel();
         std::thread::spawn(move || {
             for line in std::io::BufReader::new(stdout)
@@ -70,7 +97,12 @@ impl App {
                 }
             }
         });
-        Self { child, lines }
+        Self {
+            child,
+            lines,
+            faults,
+            errors: Some(errors),
+        }
     }
 
     /// What the program said so far (it is given a moment first) holds no
@@ -102,6 +134,22 @@ impl Drop for App {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        // What it said last is read before it is judged (a moment at most:
+        // a helper it started may hold the pipe open).
+        if let Some(errors) = self.errors.take() {
+            let until = Instant::now() + Duration::from_secs(2);
+            while !errors.is_finished() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        let faults = self.faults.lock().unwrap();
+        if !std::thread::panicking() {
+            assert!(
+                faults.is_empty(),
+                "faults of the view:\n{}",
+                faults.join("\n")
+            );
+        }
     }
 }
 

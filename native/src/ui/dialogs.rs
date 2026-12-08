@@ -46,6 +46,13 @@ fn faded(button: El, th: &Theme) -> El {
         .cursor(Cursor::Default)
 }
 
+/// `parts::field` around a box: the words above it are also its name
+/// for a screen reader, as a `<label>` is on the web.
+fn boxed_field(label: impl Into<String>, control: El, th: &Theme) -> El {
+    let label: String = label.into();
+    parts::field(label.clone(), control.label(label), th)
+}
+
 /// A dialog's field (`.input`): one line, of at most `max` characters.
 fn boxed(
     field: &TextEdit,
@@ -1085,7 +1092,7 @@ impl Client {
         .on_submit(|s: &mut Client, tx| s.files_ask_go(tx));
         panel
             .child(parts::words(label, th.text).wrap())
-            .child(parts::field(field_label, field, th))
+            .child(boxed_field(field_label, field, th))
             .children(d.problem.clone().map(|p| parts::error_text(p, th)))
             .child(
                 row().justify_end().gap(S2).child(cancel).child(
@@ -1758,7 +1765,7 @@ impl Client {
         col()
             .gap(S4)
             .child(self.title(t("dialogs.addServer.title"), cx))
-            .child(parts::field(
+            .child(boxed_field(
                 t("dialogs.addServer.label"),
                 boxed(
                     &d.address,
@@ -2047,7 +2054,7 @@ impl Client {
             // As the web's: the kinds without a label, the name's field
             // without a placeholder, Create faded while it is empty.
             .child(kinds.label(t("dialogs.newChannel.typeLabel")))
-            .child(parts::field(
+            .child(boxed_field(
                 t("common.name"),
                 boxed(
                     &d.name,
@@ -2295,7 +2302,7 @@ impl Client {
                 );
         }
         let page = body
-            .child(parts::field(
+            .child(boxed_field(
                 t("dialogs.moderate.reasonLabel"),
                 boxed(
                     &d.reason,
@@ -2834,7 +2841,7 @@ impl Client {
             let (k2, c2) = (key.clone(), d.channel.clone());
             let (k3, c3) = (key.clone(), d.channel.clone());
             body = body
-                .child(parts::field(
+                .child(boxed_field(
                     t("common.name"),
                     boxed(
                         &d.name,
@@ -2854,7 +2861,7 @@ impl Client {
                         .clone()
                         .map(|p| parts::error_text(p, th).key("dlg-name-error")),
                 )
-                .child(parts::field(
+                .child(boxed_field(
                     t("dialogs.channel.topic"),
                     boxed(
                         &d.topic,
@@ -3156,7 +3163,7 @@ impl Client {
         // As the web's form: the name's field, and Save under it on the right.
         let problem = name_problem(&d.name, self.name_limit(&key, NameOf::Server));
         body = body
-            .child(parts::field(
+            .child(boxed_field(
                 t("common.name"),
                 boxed(
                     &d.name,

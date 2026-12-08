@@ -604,6 +604,7 @@ impl Client {
                 .key("board-pad-hex")
                 .single_line()
                 .placeholder(t("native.sound.hexColour"), th.text_3)
+                .label(t("native.sound.hexColour"))
                 .on_edit(|this: &mut Client| this.edit(|this| Some(&mut this.board_hex)))
                 .on_input_change(|this: &mut Client, _tx| {
                     parts::cap(&mut this.board_hex, 7);
@@ -620,6 +621,7 @@ impl Client {
                 .key("board-pad-name")
                 .single_line()
                 .placeholder(t("common.name"), th.text_3)
+                .label(t("common.name"))
                 .on_edit(|this: &mut Client| {
                     this.edit(|this| this.board_pad.as_mut().map(|(_, field)| field))
                 })

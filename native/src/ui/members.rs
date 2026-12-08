@@ -728,6 +728,7 @@ impl Client {
                                 .key("card-poke-text")
                                 .single_line()
                                 .placeholder(t("people.poke.placeholder"), th.text_3)
+                                .label(t("people.poke.placeholder"))
                                 .on_edit(rune::edit_access(|s: &mut Client| {
                                     s.edit(|s| s.card_poke.as_mut().map(|(_, line)| line))
                                 }))
