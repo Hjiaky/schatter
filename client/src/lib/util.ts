@@ -327,6 +327,8 @@ export function formatDay(ms: number, short = false): string {
 
 /** The day in few letters, for where there is one line: `17. Nov. 2026`. */
 export const formatDayShort = (ms: number) => formatDay(ms, true);
+/** The day in few letters, never "today": for inside a sentence. */
+export const formatDayPlain = (ms: number) => shortDayFmt().format(ms);
 /** The day written out, whichever day it is. */
 export const formatDate = (ms: number) => dayFmt().format(ms);
 

@@ -44,11 +44,11 @@
         ? t('dialogs.modInvites.expired')
         : t('dialogs.modInvites.expires', { date: formatFull(i.expires_at) })
       : t('dialogs.modInvites.never');
-    return t('dialogs.modInvites.line', { name: conn.memberName(i.created_by), uses, expiry });
+    return t(i.bot ? 'dialogs.modInvites.lineBot' : 'dialogs.modInvites.line', { name: conn.memberName(i.created_by), uses, expiry });
   }
 
   /** What the log can hold: everything an `act` frame can state, and a moderator's deletion of a message. */
-  type Logged = Action['k'] | 'message_delete';
+  type Logged = Action['k'] | 'message_delete' | 'bot_join';
 
   const ROLE_GIVEN: Record<Role, Key> = {
     owner: 'dialogs.audit.roleOwner',
@@ -114,6 +114,13 @@
       case 'bot':
         if (typeof a.on !== 'boolean') return t('dialogs.audit.unknown');
         return a.on ? t('dialogs.audit.botOn', { name: who }) : t('dialogs.audit.botOff', { name: who });
+      case 'bot_invite':
+        return t('dialogs.audit.botInvite');
+      case 'bot_join':
+        // Written by the server, under whoever came in: whose invite it was is its word.
+        return typeof a.by === 'string'
+          ? t('dialogs.audit.botJoin', { name: conn.memberName(a.by) })
+          : t('dialogs.audit.unknown');
       case 'invite_create':
         return t('dialogs.audit.inviteCreate');
       case 'invite_revoke':

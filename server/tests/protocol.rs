@@ -13184,6 +13184,372 @@ async fn a_panel_is_sent_by_a_bot_and_held_to_its_bounds() {
     refused(&answer, "Only a bot sends a panel.");
 }
 
+impl Client {
+    /// Makes an invite for a bot and returns its code.
+    async fn bot_invite(&mut self) -> String {
+        self.act(json!({"k": "bot_invite"})).await;
+        let frame = self.recv_t("invite").await;
+        frame["code"].as_str().unwrap().to_owned()
+    }
+}
+
+/// An invite for a bot is an admin's, for one use, and has an end. Whoever
+/// is let in by it is a bot from the first moment, stated by the admin
+/// who made it, and the log says both. Nobody else is marked by it: not
+/// someone who is a member already, and nobody once its maker may no
+/// longer make one.
+#[tokio::test]
+async fn an_invite_for_a_bot_marks_whoever_it_lets_in_and_nobody_else() {
+    let (server, mut owner, ready, mut others) = server_with(&["Mo", "Ada", "Mia"]).await;
+    let features = ready["server"]["features"].as_array().unwrap();
+    assert!(features.contains(&json!("bot_invite")));
+    let mut mia = others.pop().unwrap();
+    let mut ada = others.pop().unwrap();
+    let mut mo = others.pop().unwrap();
+    owner
+        .acted(json!({"k": "role", "user": mo.id, "role": "mod"}))
+        .await;
+    owner
+        .acted(json!({"k": "role", "user": ada.id, "role": "admin"}))
+        .await;
+
+    // Not a member, not a moderator, even where members may invite.
+    owner
+        .acted(json!({"k": "server_update", "invites_by": "member"}))
+        .await;
+    for who in [&mut mia, &mut mo] {
+        assert_eq!(who.refused(json!({"k": "bot_invite"})).await, "forbidden");
+    }
+    // An end, and not a long one; said as a number of seconds.
+    for expires_in in [json!(0), json!(-5), json!(7 * 86_400 + 1), json!(i64::MAX)] {
+        assert_eq!(
+            ada.refused(json!({"k": "bot_invite", "expires_in": expires_in}))
+                .await,
+            "bad_request"
+        );
+    }
+    for expires_in in [json!("1h"), json!(1.5), json!([60])] {
+        assert_eq!(
+            ada.refused(json!({"k": "bot_invite", "expires_in": expires_in}))
+                .await,
+            "unsupported"
+        );
+    }
+    assert_eq!(logged(&mut owner, "bot_invite").await, 0);
+
+    let code = ada.bot_invite().await;
+    // Listed for moderators as an invite for a bot, for one use.
+    mo.send(json!({"t": "invite_list"})).await;
+    let invites = mo.recv_t("invites").await;
+    let listed = invites["invites"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["code"] == code.as_str())
+        .cloned()
+        .unwrap();
+    assert_eq!(listed["bot"], true);
+    assert_eq!(listed["max_uses"], 1);
+    assert!(listed["expires_at"].as_i64().unwrap() > 0);
+    // A plain invite says nothing of bots.
+    let plain = invites["invites"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["code"] != code.as_str())
+        .cloned()
+        .unwrap();
+    assert!(plain.get("bot").is_none());
+
+    // A member who presents it is no newcomer: let in as ever, not marked,
+    // and the invite is not used.
+    mia.ws.close(None).await.ok();
+    let (_mia, ready) = Client::connect(
+        &server,
+        mia.key.clone(),
+        Join {
+            name: "Mia",
+            invite: Some(&code),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(ready["t"], "ready", "{ready}");
+    assert!(ready["me"].get("bot").is_none());
+
+    // A newcomer is a bot from the first moment, with no role.
+    let key = new_key();
+    let (mut bot, ready) = Client::connect(
+        &server,
+        key.clone(),
+        Join {
+            name: "Harbour",
+            invite: Some(&code),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(ready["t"], "ready", "{ready}");
+    assert_eq!(ready["me"]["bot"], true);
+    assert_eq!(ready["me"]["role"], "member");
+    assert_eq!(ready["me"]["bot_by"], ada.id.as_str());
+    assert!(ready["me"]["bot_at"].as_i64().unwrap() > 0);
+    // Everyone else hears of a bot, never of a member who is one later.
+    let joined = member_frame(&mut owner, &bot.id).await;
+    assert_eq!(joined["bot"], true);
+    assert_eq!(joined["bot_by"], ada.id.as_str());
+    // The log: who made the invite, and who came in by it. Moderators read
+    // both; the entry of the joining is the server's word.
+    assert_eq!(logged(&mut owner, "bot_invite").await, 1);
+    assert_eq!(logged(&mut mo, "bot_join").await, 1);
+    owner.send(json!({"t": "audit_get"})).await;
+    let audit = owner.recv_t("audit").await;
+    let entry = audit["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["act"].as_str().unwrap().contains("bot_join"))
+        .cloned()
+        .unwrap();
+    let act: Value = serde_json::from_str(entry["act"].as_str().unwrap()).unwrap();
+    assert_eq!(entry["actor"], bot.id.as_str());
+    assert!(entry["sig"].is_null());
+    assert_eq!(act["by"], ada.id.as_str());
+    assert_eq!(act["user"], bot.id.as_str());
+    // A bot is given no role, as ever.
+    assert_eq!(
+        owner
+            .refused(json!({"k": "role", "user": bot.id, "role": "regular"}))
+            .await,
+        "bad_request"
+    );
+
+    // One use.
+    let (_, verdict) = Client::connect(
+        &server,
+        new_key(),
+        Join {
+            name: "Second",
+            invite: Some(&code),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(verdict["code"], "invite_required");
+
+    // Someone who left and comes back by one is newly admitted, and so a bot.
+    bot.acted(json!({"k": "leave"})).await;
+    let again_code = ada.bot_invite().await;
+    let (_bot, ready) = Client::connect(
+        &server,
+        key.clone(),
+        Join {
+            name: "Harbour",
+            invite: Some(&again_code),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(ready["t"], "ready", "{ready}");
+    assert_eq!(ready["me"]["bot"], true);
+
+    // A banned key does not get as far as the invite, which stays unused.
+    let banned = new_key();
+    let banned_id = hex::encode(banned.verifying_key().to_bytes());
+    let fresh = ada.bot_invite().await;
+    let (mut b, verdict) = Client::connect(
+        &server,
+        banned.clone(),
+        Join {
+            name: "B",
+            invite: Some(&fresh),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(verdict["t"], "ready", "{verdict}");
+    owner.acted(json!({"k": "ban", "user": banned_id})).await;
+    b.closed_with().await;
+    let held = ada.bot_invite().await;
+    let (_, verdict) = Client::connect(
+        &server,
+        banned,
+        Join {
+            name: "B",
+            invite: Some(&held),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(verdict["code"], "banned");
+    // An admin who is one no longer opens no door for a bot, though a
+    // moderator may still make plain invites.
+    owner
+        .acted(json!({"k": "role", "user": ada.id, "role": "mod"}))
+        .await;
+    let (_, verdict) = Client::connect(
+        &server,
+        new_key(),
+        Join {
+            name: "C",
+            invite: Some(&held),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(verdict["code"], "invite_required");
+    assert_eq!(ada.refused(json!({"k": "bot_invite"})).await, "forbidden");
+    // Given the role back, the invite works again, for one.
+    owner
+        .acted(json!({"k": "role", "user": ada.id, "role": "admin"}))
+        .await;
+    let (_, verdict) = Client::connect(
+        &server,
+        new_key(),
+        Join {
+            name: "D",
+            invite: Some(&held),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(verdict["me"]["bot"], true, "{verdict}");
+}
+
+/// Invites for bots have an end in number as well.
+#[tokio::test]
+async fn an_admin_holds_few_invites_for_bots() {
+    let (_server, mut owner, _, _) = server_with(&[]).await;
+    for _ in 0..20 {
+        owner.bot_invite().await;
+    }
+    assert_eq!(
+        owner.refused(json!({"k": "bot_invite"})).await,
+        "bad_request"
+    );
+    // Plain invites are not counted against it.
+    owner.act(json!({"k": "invite_create"})).await;
+    owner.recv_t("invite").await;
+}
+
+/// An open server needs no invite, and takes one for a bot all the same,
+/// so that the program is marked; one that marks nobody any more lets the
+/// newcomer in as anyone, unmarked.
+#[tokio::test]
+async fn an_open_server_marks_who_comes_by_an_invite_for_a_bot() {
+    let server = start(&["--open"]).await;
+    let (mut owner, _) = Client::connect(
+        &server,
+        new_key(),
+        Join {
+            name: "Olivia",
+            claim: Some(&server.claim),
+            ..Default::default()
+        },
+    )
+    .await;
+    let code = owner.bot_invite().await;
+    for marked in [true, false] {
+        let (_, ready) = Client::connect(
+            &server,
+            new_key(),
+            Join {
+                name: "Harbour",
+                invite: Some(&code),
+                ..Default::default()
+            },
+        )
+        .await;
+        assert_eq!(ready["t"], "ready", "{ready}");
+        assert_eq!(ready["me"].get("bot").is_some(), marked, "{ready}");
+    }
+}
+
+/// Who marked a bot travels with the mark, and goes with it.
+#[tokio::test]
+async fn who_added_a_bot_is_said_with_the_mark_and_goes_with_it() {
+    let (_server, mut owner, _, mut others) = server_with(&["Harbour", "Mia"]).await;
+    let mut mia = others.pop().unwrap();
+    let bot = others.pop().unwrap();
+    owner
+        .acted(json!({"k": "bot", "user": bot.id, "on": true}))
+        .await;
+    let frame = member_frame(&mut mia, &bot.id).await;
+    assert_eq!(frame["bot_by"], owner.id.as_str());
+    assert!(frame["bot_at"].as_i64().unwrap() > 1_700_000_000_000);
+    owner
+        .acted(json!({"k": "bot", "user": bot.id, "on": false}))
+        .await;
+    let frame = member_frame(&mut mia, &bot.id).await;
+    assert!(frame.get("bot_by").is_none() && frame.get("bot_at").is_none());
+}
+
+/// What a bot reads is told to anyone who asks, and only of the channels
+/// the asker may view. Asked about someone who is no bot, or nobody, or
+/// in a form that is no id, the same answer.
+#[tokio::test]
+async fn what_a_bot_reads_is_told_of_channels_the_asker_sees() {
+    let (_server, mut owner, _, mut others) = server_with(&["Harbour", "Mia"]).await;
+    let mut mia = others.pop().unwrap();
+    let mut bot = others.pop().unwrap();
+    owner
+        .act(json!({"k": "channel_create", "name": "ops", "kind": "text",
+                    "view": [format!("u:{}", bot.id)]}))
+        .await;
+    let ops = owner.recv_t("channel").await["channel"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    owner
+        .act(
+            json!({"k": "channel_create", "name": "staff", "kind": "text",
+                    "view": ["r:admin"]}),
+        )
+        .await;
+    let staff = owner.recv_t("channel").await["channel"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for user in [
+        mia.id.clone(),
+        "ab".repeat(32),
+        "nobody".to_owned(),
+        String::new(),
+    ] {
+        mia.send(json!({"t": "bot_reads", "user": user})).await;
+        let error = mia.recv_t("error").await;
+        assert_eq!(error["code"], "not_found");
+        assert_eq!(error["message"], "Bot not found.");
+    }
+    owner
+        .acted(json!({"k": "bot", "user": bot.id, "on": true}))
+        .await;
+    let reads = |frame: Value| -> Vec<String> {
+        frame["channels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c.as_str().unwrap().to_owned())
+            .collect()
+    };
+    // The owner sees every channel, so sees that the bot reads ops and
+    // not staff.
+    owner.send(json!({"t": "bot_reads", "user": bot.id})).await;
+    let all = reads(owner.recv_t("bot_reads").await);
+    assert!(all.contains(&ops) && !all.contains(&staff));
+    // Mia sees neither, and is told of neither.
+    mia.send(json!({"t": "bot_reads", "user": bot.id})).await;
+    let hers = reads(mia.recv_t("bot_reads").await);
+    assert!(!hers.contains(&ops) && !hers.contains(&staff));
+    assert_eq!(hers.len() + 1, all.len());
+    // The bot may ask about itself.
+    bot.send(json!({"t": "bot_reads", "user": bot.id})).await;
+    assert_eq!(reads(bot.recv_t("bot_reads").await), all);
+    // A field of the wrong kind is no request.
+    mia.send(json!({"t": "bot_reads", "user": 5})).await;
+    assert_ne!(mia.recv_t("error").await["code"], "");
+}
+
 // ---------------------------------------------------------------- step 6
 //
 // Progress and kept panels (`docs/design/bots-proposal.md` §14).

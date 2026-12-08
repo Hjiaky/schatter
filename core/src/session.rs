@@ -1185,6 +1185,14 @@ fn check(
         {
             return Event::Unreadable("an edit larger than a message can be".into());
         }
+        Frame::BotReads { user, channels } if !crate::wire::bot_reads_sound(user, channels) => {
+            return Event::Unreadable("an answer about a bot larger than one can be".into());
+        }
+        // Each channel once: a client counts them.
+        Frame::BotReads { channels, .. } => {
+            let mut seen = std::collections::HashSet::new();
+            channels.retain(|c| seen.insert(c.clone()));
+        }
         Frame::Members { members } => members.retain(|m| m.sound()),
         Frame::Member { member } => member.mend(),
         Frame::Cases {

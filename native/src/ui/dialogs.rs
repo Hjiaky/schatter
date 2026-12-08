@@ -99,6 +99,9 @@ pub struct InviteDialog {
     pub code: Option<String>,
     pub expires: Option<i64>,
     pub uses: Option<u32>,
+    /// An invite for a bot: one use, with an end; whoever joins by it is
+    /// marked a bot (feature `bot_invite`, owner and admins).
+    pub bot: bool,
 }
 
 pub struct CreateChannel {
@@ -536,6 +539,7 @@ impl Client {
             code: None,
             expires: Some(7 * 86400),
             uses: None,
+            bot: false,
         };
         self.open(Dialog::Invite(d), tx);
         self.make_invite();
@@ -547,14 +551,17 @@ impl Client {
         };
         d.code = None;
         let (server, expires, uses) = (d.server.clone(), d.expires, d.uses);
-        self.act(
-            &server,
+        let action = if d.bot {
+            Action::BotInvite {
+                expires_in: Some(expires.unwrap_or(86400)),
+            }
+        } else {
             Action::InviteCreate {
                 max_uses: uses,
                 expires_in: expires,
-            },
-            Acting::Invite,
-        );
+            }
+        };
+        self.act(&server, action, Acting::Invite);
     }
 
     pub(super) fn create_channel_go(&mut self, tx: &mut Tx) {
@@ -1270,13 +1277,40 @@ impl Client {
         let th = &self.th;
         let name = self.server(&d.server).map(|s| s.name()).unwrap_or_default();
         let link = d.code.as_ref().map(|c| format!("{}/#invite={c}", d.server));
+        // Whom it is for: people, or one program that is marked a bot.
+        let for_bots = self
+            .server(&d.server)
+            .is_some_and(|s| s.has("bot") && s.has("bot_invite") && s.can_manage());
+        let mut whom = parts::seg(th);
+        for (label, bot) in [
+            (t("native.invite.people"), false),
+            (t("native.invite.bot"), true),
+        ] {
+            whom = whom.child(
+                parts::seg_option(format!("dlg-for-{bot}"), label, d.bot == bot, th).on_press(
+                    move |s: &mut Client| {
+                        if let Some(Dialog::Invite(d)) = &mut s.dialog {
+                            d.bot = bot;
+                            // An invite for a bot has an end, and a short one.
+                            if bot && d.expires.is_none_or(|e| e > 7 * 86400) {
+                                d.expires = Some(86400);
+                            }
+                        }
+                        s.make_invite();
+                    },
+                ),
+            );
+        }
         let mut expires = parts::seg(th);
+        let never = (!d.bot).then(|| (t("dialogs.invite.expiresNever"), None));
         for (label, value) in [
             (t("dialogs.invite.expiresHour"), Some(3600)),
             (t("dialogs.invite.expiresDay"), Some(86400)),
             (t("dialogs.invite.expiresWeek"), Some(7 * 86400)),
-            (t("dialogs.invite.expiresNever"), None),
-        ] {
+        ]
+        .into_iter()
+        .chain(never)
+        {
             expires = expires.child(
                 parts::seg_option(format!("dlg-exp-{value:?}"), label, d.expires == value, th)
                     .on_press(move |s: &mut Client| {
@@ -1342,8 +1376,13 @@ impl Client {
                     ),
                 th,
             ))
+            .children(for_bots.then(|| parts::field(t("native.invite.for"), whom, th)))
+            .children(
+                d.bot
+                    .then(|| parts::words(t("dialogs.bots.inviteLead"), th.text_2).wrap()),
+            )
             .child(parts::field(t("dialogs.invite.expiresLabel"), expires, th))
-            .child(parts::field(t("dialogs.invite.usesLabel"), uses, th))
+            .children((!d.bot).then(|| parts::field(t("dialogs.invite.usesLabel"), uses, th)))
     }
 
     fn create_channel_view(&self, d: &CreateChannel, cx: &mut Cx<Client>) -> El {
@@ -1807,7 +1846,11 @@ impl Client {
                                     )
                                     .child(parts::hint(
                                         tp(
-                                            "dialogs.modInvites.line",
+                                            if i.bot {
+                                                "dialogs.modInvites.lineBot"
+                                            } else {
+                                                "dialogs.modInvites.line"
+                                            },
                                             &[
                                                 ("name", &name_of(&i.created_by)),
                                                 ("uses", &uses),
@@ -3083,6 +3126,17 @@ fn describe(e: &AuditEntry, name_of: &dyn Fn(&str) -> String) -> String {
         "voice_kick" => tp("dialogs.audit.voiceKick", &[("name", &user())]),
         "invite_create" => t("dialogs.audit.inviteCreate"),
         "invite_revoke" => t("dialogs.audit.inviteRevoke"),
+        "bot" => match action.get("on").and_then(|v| v.as_bool()) {
+            Some(true) => tp("dialogs.audit.botOn", &[("name", &user())]),
+            Some(false) => tp("dialogs.audit.botOff", &[("name", &user())]),
+            None => t("dialogs.audit.unknown"),
+        },
+        "bot_invite" => t("dialogs.audit.botInvite"),
+        // Written by the server under whoever came in: whose invite it was
+        // is its word.
+        "bot_join" if !s("by").is_empty() => {
+            tp("dialogs.audit.botJoin", &[("name", &name_of(&s("by")))])
+        }
         "channel_create" => match s("kind").as_str() {
             "text" => tp(
                 "dialogs.audit.channelText",

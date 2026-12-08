@@ -74,6 +74,21 @@
   });
   const fresh = $derived(!!card && !!asked && asked.id === card.id && card.conn.presence[card.id] !== asked.before);
 
+  // Of a bot, the card says who added it and what it reads. What it reads is asked for once,
+  // for a card that was asked for, like the presence above.
+  let readsOpen = $state(false);
+  let readsAsked = $state.raw<{ anchor: HTMLElement; id: string } | null>(null);
+  $effect(() => {
+    const c = card;
+    readsOpen = false;
+    if (!c?.pinned || !c.conn.has('bot_invite') || !untrack(() => c.conn.members[c.id]?.bot)) return;
+    if (untrack(() => readsAsked?.anchor === c.anchor && readsAsked.id === c.id)) return;
+    readsAsked = { anchor: c.anchor, id: c.id };
+    c.conn.loadBotReads(c.id);
+    const by = untrack(() => c.conn.members[c.id]?.bot_by);
+    if (by) c.conn.knowName(by);
+  });
+
   const status = $derived.by((): { text: string; live: boolean } => {
     if (!card) return { text: '', live: false };
     const { conn, id } = card;
@@ -436,6 +451,46 @@
         </button>
       {/snippet}
       {#snippet extra()}
+        {#if member?.bot && conn.has('bot_invite')}
+          {@const reads = conn.botReads[id]}
+          {@const named = (reads ?? []).map((c) => conn.channel(c)).filter((c) => !!c && c.kind !== 'dm')}
+          <!-- What a bot is to the people who share the server with it, one line each in a well. -->
+          <div class="facts" data-testid="bot-facts">
+            <dl>
+              {#if member.bot_by}
+                <div>
+                  <dt>{t('people.botAddedBy')}</dt>
+                  <dd class="cut" data-testid="bot-added-by">
+                    {member.bot_at
+                      ? t('people.botAddedByValue', { name: conn.memberName(member.bot_by), date: formatDayShort(member.bot_at) })
+                      : conn.memberName(member.bot_by)}
+                  </dd>
+                </div>
+              {/if}
+              {#if reads}
+                <div>
+                  <dt>{t('people.botReads')}</dt>
+                  <dd>
+                    {#if named.length}
+                      <button class="link" data-testid="bot-reads" aria-expanded={readsOpen} onclick={() => (readsOpen = !readsOpen)}>
+                        {tn('people.botReadsValue', named.length)}
+                      </button>
+                    {:else}
+                      <span data-testid="bot-reads">{t('people.botReadsNone')}</span>
+                    {/if}
+                  </dd>
+                </div>
+              {/if}
+            </dl>
+            {#if readsOpen && named.length}
+              <ul class="reads" aria-label={t('people.botReadsList', { name })} data-testid="bot-reads-list">
+                {#each named as c (c!.id)}
+                  <li class="truncate">{c!.kind === 'voice' ? c!.name : `# ${c!.name}`}</li>
+                {/each}
+              </ul>
+            {/if}
+          </div>
+        {/if}
         {#if pokeText !== null && !self}
           <form
             class="poke"
@@ -844,6 +899,39 @@
     box-shadow: inset 0 0 0 1px var(--ring);
     font-size: var(--fs-s);
     color: var(--text-2);
+  }
+
+  /* On a card the well is as wide as the card; a long name is cut, not the line broken. */
+  [data-testid='bot-facts'] {
+    width: auto;
+    margin: 0;
+  }
+
+  .facts dd.cut {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .facts .link {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--text);
+    font: inherit;
+    cursor: pointer;
+    text-decoration: underline;
+    text-decoration-color: var(--text-3);
+    text-underline-offset: 2px;
+  }
+
+  .reads {
+    display: grid;
+    gap: 2px;
+    margin: var(--s2) 0 0;
+    padding: 0;
+    list-style: none;
+    color: var(--text);
   }
 
   .facts .label {

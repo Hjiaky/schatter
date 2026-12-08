@@ -177,7 +177,7 @@ try {
     step('a message offers no reply, reaction, edit or deletion, and the composer no file');
 
     await olivia.getByTestId('server-menu').click();
-    await offersOnly(olivia, 'the menu of the owner', ['menu-invite', 'menu-new-text', 'menu-rename'], ['menu-groups', 'menu-notifications', 'menu-moderation', 'open-files']);
+    await offersOnly(olivia, 'the menu of the owner', ['menu-invite', 'menu-new-text', 'menu-rename'], ['menu-groups', 'menu-notifications', 'menu-moderation', 'open-files', 'menu-bots']);
     await olivia.getByTestId('menu-rename').click();
     await offersOnly(olivia, 'the settings of the server', ['server-name'], ['icon-file', /^sound-/, 'tables-switch', 'cases-settings']);
     await olivia.keyboard.press('Escape');
@@ -265,7 +265,7 @@ try {
 
     const asked = (t) => waitFor(`the unsigned "${t}"`, () => sentOf(olivia, t).length === 1);
     await olivia.getByTestId('server-menu').click();
-    await offersOnly(olivia, 'the menu of the owner', ['menu-invite', 'menu-new-text', 'menu-rename'], ['menu-groups', 'menu-notifications', 'menu-moderation', 'open-files']);
+    await offersOnly(olivia, 'the menu of the owner', ['menu-invite', 'menu-new-text', 'menu-rename'], ['menu-groups', 'menu-notifications', 'menu-moderation', 'open-files', 'menu-bots']);
     await olivia.getByTestId('menu-invite').click();
     await olivia.getByTestId('invite-create').click();
     await asked('invite_create');
@@ -327,6 +327,9 @@ try {
       voice_text: [/^open-chat-/],
       card: [/^card-picture$/],
       cases_switch: [/^open-collection$/, /^cases-settings$/],
+      // The list of bots needs both: the mark, and the invites and answers that came with it.
+      bot: [/^menu-bots$/],
+      bot_invite: [/^menu-bots$/],
     };
     const FRAMES = {
       act: ['act'],
@@ -345,6 +348,7 @@ try {
       table: ['table_join', 'table_send'],
       card: ['set_card'],
       cases: ['case_open', 'case_wear', 'case_drop'],
+      bot_invite: ['bot_reads'],
       kept: ['kept_get'],
     };
     // Every test id on the page that one of the patterns picks.

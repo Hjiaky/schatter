@@ -246,6 +246,16 @@
               {t('sidebar.menu.groups')}
             </button>
           {/if}
+          {#if ready && conn.canManageBots}
+            <button
+              class="menu-item"
+              role="menuitem"
+              data-testid="menu-bots"
+              onclick={() => menu(() => (app.dialog = { kind: 'bots', conn }))}
+            >
+              {t('sidebar.menu.bots')}
+            </button>
+          {/if}
           {#if ready && conn.has('read')}
             <button
               class="menu-item"
