@@ -268,6 +268,16 @@ fn main() {
         // Draws what Rune would, and what two themes are made of: liquid
         // metal, and clear glass.
         .compositor(effects::Effects::default())
+        // Text as heavy as the web client's. Rune's default is Chromium's
+        // weight on Windows and CoreText's on macOS; on Linux Chromium
+        // draws lighter, hinted with whole pens, and Rune's default
+        // carried a sixth more ink than it beside the web (`compare.sh`).
+        // Hinted draws from outlines, so text that zooms stays sharp.
+        .font_smoothing(if cfg!(target_os = "linux") {
+            rune::FontSmoothing::Hinted
+        } else {
+            rune::FontSmoothing::default()
+        })
         // The program's own arguments are not Rune's.
         .args(Vec::new())
         .on_focus(|s: &mut ui::Client, active, tx| s.fronted(active, tx))
