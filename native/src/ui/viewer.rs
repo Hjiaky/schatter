@@ -456,6 +456,7 @@ impl Client {
                     .key("viewer-scale")
                     .role("button")
                     .focusable(true)
+                    .press_on_return()
                     .center()
                     .min_w(4.5 * FS_S)
                     .h(H_ICON)
@@ -622,11 +623,13 @@ impl Client {
                     .named(words)
                     .child(icon(name, 22.0, on_media));
                 if there {
-                    b.focusable(true).on_press(move |s: &mut Client| {
-                        if let Some(Dialog::Picture(v)) = &mut s.dialog {
-                            v.step(by);
-                        }
-                    })
+                    b.focusable(true)
+                        .press_on_return()
+                        .on_press(move |s: &mut Client| {
+                            if let Some(Dialog::Picture(v)) = &mut s.dialog {
+                                v.step(by);
+                            }
+                        })
                 } else {
                     // At the end: not there, and nothing to press.
                     b.opacity(0.0).disabled(true)

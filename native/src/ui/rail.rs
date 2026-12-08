@@ -6,7 +6,7 @@ use rune::{Cursor, Cx, El, ScrollSpec, SurfaceFit, col, el, text};
 use super::dialogs::AddServer;
 use super::i18n::t;
 use super::icons::icon_hover;
-use super::parts::{self, Reach, initials};
+use super::parts::{self, Named, Reach, initials};
 use super::theme::*;
 use super::{Client, Dialog, Menu, MenuKind};
 use crate::fetch::Wanted;
@@ -49,17 +49,18 @@ impl Client {
             ));
         let mut tile = el()
             .key("rail-dms")
-            .role("button")
+            .reachable()
             .cursor(Cursor::Pointer)
-            .label(t("sidebar.section.directMessages"))
-            .help(t("sidebar.section.directMessages"))
+            .named(t("sidebar.section.directMessages"))
             .child(tile);
         if active {
-            tile = tile.children(super::material::metal(
-                super::material::Metal::Rim(2.5),
-                radius,
-                th,
-            ));
+            tile = tile
+                .current(rune::Current::Page)
+                .children(super::material::metal(
+                    super::material::Metal::Rim(2.5),
+                    radius,
+                    th,
+                ));
         }
         if mentions > 0 {
             tile = tile.child(
@@ -67,7 +68,7 @@ impl Client {
                     .padding(2.0)
                     .radius(H_COUNT / 2.0 + 2.0)
                     .border(2.0, th.surface_rail)
-                    .child(parts::count(mentions, th)),
+                    .child(parts::mentions(mentions, th)),
             );
         } else if unread && !active {
             tile = tile.child(el().absolute(-10.0, 17.0).child(parts::dot(th)));
@@ -142,14 +143,18 @@ impl Client {
                 .key(format!("server-{key}"))
                 .reachable()
                 .cursor(Cursor::Pointer)
-                .help(name)
+                // Named by its name, not by what the tile shows (initials
+                // or a picture), as the web's `aria-label`.
+                .named(name)
                 .child(tile);
             if active {
-                server = server.children(super::material::metal(
-                    super::material::Metal::Rim(2.5),
-                    radius,
-                    th,
-                ));
+                server = server
+                    .current(rune::Current::Page)
+                    .children(super::material::metal(
+                        super::material::Metal::Rim(2.5),
+                        radius,
+                        th,
+                    ));
             }
             if mentions > 0 {
                 // A ring in the rail's tone around the count, two pixels wide.
@@ -158,7 +163,7 @@ impl Client {
                         .padding(2.0)
                         .radius(H_COUNT / 2.0 + 2.0)
                         .border(2.0, th.surface_rail)
-                        .child(parts::count(mentions, th)),
+                        .child(parts::mentions(mentions, th)),
                 );
             }
             if mentions == 0 && unread && (self.dm_view || !active) {
@@ -177,13 +182,14 @@ impl Client {
         }
         let column = column.child(
             el().key("add-server")
+                .reachable()
                 .size(H_CONTROL, H_CONTROL)
                 .radius(H_CONTROL / 2.0)
                 .center()
                 .cursor(Cursor::Pointer)
                 .hover_fill(th.fill)
                 .hover_group()
-                .help(t("sidebar.addServer"))
+                .named(t("sidebar.addServer"))
                 .child(icon_hover("plus", 18.0, th.text_3, th.text))
                 .on_press_tx(|s: &mut Client, tx| {
                     s.open(Dialog::AddServer(AddServer::new()), tx);

@@ -274,6 +274,9 @@ fn main() {
         .on_close_request(|s: &mut ui::Client, tx| s.close_asked(tx))
         // Started once more: Rune shows the window and brings it forward.
         .on_reopen(|s: &mut ui::Client, _, _| s.reopened())
+        // Where the desktop draws no menu of its own for a text field
+        // (Linux), the program draws one.
+        .on_field_menu(|s: &mut ui::Client, request, _| s.field_menu(request))
         .on_ready(|window| {
             attention::remember(window);
             #[cfg(target_os = "linux")]

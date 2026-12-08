@@ -765,8 +765,14 @@ tried", and that list is what stands between this and 0.1.0.
   list and between the pages of the settings; a menu opened with the keys
   has them. Escape closes what is open, innermost first: an explanation,
   a menu, a dialog, the soundboard. A question (delete, leave) has its
-  answer under the keys when it is asked. The ring around what has the
-  keys is the web client's, two pixels of the accent.
+  answer under the keys when it is asked, and the keys go back to what
+  opened a dialog or a menu when it closes. Inside messages too (the
+  author, a reply's quote, Show more, a code block's Copy, Send again),
+  and the rail, the direct messages, the bell's entries and the seats
+  of a voice channel. The ring around what has the keys is the web
+  client's, two pixels of the accent. A text field's right click (or
+  the Menu key) gives Cut, Copy, Paste and Select all: the desktop's own
+  menu on Windows and macOS, one drawn in the window on Linux.
 - **The desktop.** A tray icon (show, mute, deafen, leave, quit) that the
   window can be closed into. Keys that mute and deafen while another
   program is in front. On Windows, built but not run there (see "Not

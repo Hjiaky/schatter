@@ -139,6 +139,7 @@ pub fn field(key: impl Into<String>, hex: &str, th: &Theme) -> El {
         .key(key)
         .role("button")
         .focusable(true)
+        .press_on_return()
         .self_start()
         .w(34.0)
         .h(27.0)

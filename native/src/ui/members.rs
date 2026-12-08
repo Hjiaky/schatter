@@ -680,6 +680,7 @@ impl Client {
             .key("card-more")
             .role("button")
             .focusable(true)
+            .press_on_return()
             .center()
             .size(H_CONTROL, H_CONTROL)
             .radius(RADIUS_S)
@@ -876,13 +877,20 @@ impl Client {
         {
             let u2 = u.clone();
             out.push(
-                item("card-copy", t("people.copyIdentity"), false).on_press_tx(
-                    move |this: &mut Client, tx| {
-                        tx.copy(u2.clone());
-                        this.say_notice(t("common.copied"));
-                        this.menu = None;
+                item(
+                    "card-copy",
+                    if self.copied.as_deref() == Some("card-copy") {
+                        t("common.copied")
+                    } else {
+                        t("people.copyIdentity")
                     },
-                ),
+                    false,
+                )
+                .on_press_tx(move |this: &mut Client, tx| {
+                    // The menu stays, and its entry says so, as the web's.
+                    tx.copy(u2.clone());
+                    this.copied = Some("card-copy".into());
+                }),
             );
         }
         // Of someone who is no longer a member there is nothing more to do.

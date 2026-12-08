@@ -13,7 +13,7 @@ use rune::{Cursor, Cx, El, KeyEvent, Phase, Tx, col, el, row, text};
 use schatter_core::wire::{Action, Message};
 
 use super::i18n::{language, t, tn, tp};
-use super::parts::{self, Kind, Named};
+use super::parts::{self, Kind, Named, Reach};
 use super::theme::*;
 use super::{Acting, Client, Menu, MenuKind, cut};
 use crate::net::{Cmd, Key, Started, games_off};
@@ -499,6 +499,7 @@ impl Client {
                 .key(format!("game-pick-{id}"))
                 .role("menuitemradio")
                 .focusable(true)
+                .press_on_return()
                 .center_y()
                 .gap(S2)
                 .w_full()
@@ -539,7 +540,7 @@ impl Client {
                     |key: &'static str, sign: &'static str, help: String, to: u32, may: bool| {
                         let b = el()
                             .key(key)
-                            .role("button")
+                            .reachable()
                             .center()
                             .size(H_ICON, H_ICON)
                             .radius(RADIUS_S)

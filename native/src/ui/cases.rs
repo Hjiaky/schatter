@@ -2028,6 +2028,7 @@ impl Client {
                 .label(said)
                 .checked(picked)
                 .focusable(true)
+                .press_on_return()
                 .grow(1.0)
                 .min_w(0.0)
                 .radius(RADIUS_S)

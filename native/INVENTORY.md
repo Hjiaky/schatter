@@ -88,7 +88,8 @@ added when it was made true again.
 - A covered file that is no picture can be uncovered.
 - A notification for a message of files alone names them.
 - The line to write in says "Ephemeral message to …" in that mode.
-- "Copied" is said after copying a code block and an identity key; the
+- "Copied" is what a code block's Copy, the identity key's Copy and the
+  person menu's "Copy identity key" then say, as their own words; the
   whole key is a tooltip on the short one in a person's card; an emoji
   says its name on hover; the time of a row says its day on hover.
 - Escape puts the soundboard away; a file that is no sound is said to be
@@ -727,7 +728,7 @@ Not in the Svelte slice at all (so no rows): typing indicators, an unread divide
 |---|---|---|---|---|---|
 | `**bold**`, `*italic*`, `` `code` ``, nesting to depth 8, at most 100 pieces | markup.ts:23-28, 150-224 | markup.rs:46-48, 345-; rich.rs:168-177 | present | | - |
 | Code block between ``` lines (language name not shown) | markup.ts:233-269; Rich.svelte:50-54 | markup.rs:488-; rich.rs:396-413 | present | | - |
-| Code block "Copy" button on hover | Rich.svelte:20-22, 53 | rich.rs:414-431 | present | built with this inventory: says "Copied" | |
+| Code block "Copy" button on hover | Rich.svelte:20-22, 53 | rich.rs:414-431 | present | its label turns to "Copied" (kept with the message's state, until another of its blocks is copied); reached with Tab, which shows it | |
 | Long code lines scroll sideways | Rich.svelte:89-101 | native/src/ui/rich.rs:473-486 (`scroll_x`, no wrap) | present | - | - |
 | Quote lines `> ` | markup.ts:262-266; Rich.svelte:55-56, 69-74 | rich.rs:386-395 | present | | - |
 | Bare http(s) addresses become links (word start, trailing punctuation off, taken whole) | markup.ts:49-125 | markup.rs:76-190 | present | | - |
@@ -1228,7 +1229,7 @@ Things the brief asked about that the Svelte client itself does **not** have (so
 | Feature | Electron (file:line) | Native (file:line) | Status | What is missing | Size |
 |---|---|---|---|---|---|
 | "Show card" (first entry when the menu was opened by right click) | PC:321-325, 529-531 (`people.showCard`) | native/src/ui/members.rs:755-764 | present | Opens the card where the menu was | - |
-| "Copy identity key" → clipboard; entry text turns to "Copied" | PC:327-329, 532-534 (`people.copyIdentity`, `common.copied`) | native/src/ui/members.rs:765-776 | present | Says "Copied" as a notice, the entry text does not change | - |
+| "Copy identity key" → clipboard; entry text turns to "Copied" | PC:327-329, 532-534 (`people.copyIdentity`, `common.copied`) | native/src/ui/members.rs:765-776 | present | The menu stays open and the entry says "Copied", as on the web | - |
 | "Connection details" expander (chevron), only if server has `presence` and they are a member | PC:535-539 (`people.connection`) | native/src/ui/members.rs:777-793 | present | - | - |
 | Presence re-asked every 4 s while details are open | PC:106-116 | native/src/ui.rs:2941-2955 | present | - | - |
 | Fact: "Connected for" {span} | PC:551-555 (`people.connectedFor`) | native/src/ui/members.rs:800-805 | present | - | - |
@@ -1509,7 +1510,7 @@ Things asked about that **neither** client has (so no row): delete account/ident
 | Card picture: band preview (picture or worn skin), Choose, Remove, hints `settings.card.hint/hintSet`, error; only where a server offers it (`cardOffered`); `set_card` | SettingsDialog.svelte:196-219, 405-422; app.svelte.ts:804-830; look.ts:45-68 (`cardCut`, `fitsCard`) | native/src/ui/card.rs:251 (`card_section`), settings.rs:548 | present | the band shows what the server in view holds, else the copy kept here, else what is worn or the key's picture; the error is a line under it, as on the web; the file dialog has no type filter | |
 | Identity heading, explanation with term tip (`settings.identity.about`, `keyTip`) | SettingsDialog.svelte:425-430 | settings.rs:539-579 | present |  |  |
 | Public key shown short (`shortId`), full key as tooltip, term tip `pubKeyTip` | SettingsDialog.svelte:432-437 | native/src/ui/settings.rs (`set-id-short`, tooltip: the whole key) | present | built with this inventory | |
-| Copy key to clipboard, button turns to "Copied" | SettingsDialog.svelte:226-228, 438 | settings.rs:572-578 (`tx.copy`, notice `common.copied`) | present | Feedback is a notice instead of the button's label |  |
+| Copy key to clipboard, button turns to "Copied" | SettingsDialog.svelte:226-228, 438 | settings.rs:572-578 (`tx.copy`, notice `common.copied`) | present | The button's label turns to "Copied" until the settings close |  |
 | Export identity: file `schatter-identity-<8 hex>.json`, `{type:'schatter-identity', v:1, secret, name}` | SettingsDialog.svelte:230-240, 441; identity.ts:83-86 | settings.rs:288-312, 580-604; core/src/identity.rs:111-122 | present | Native writes the file private (0600) and shows where `identity.json` is kept (`native.identity.file`) |  |
 | Import identity from file (.json filter); error `core.identity.notFile` (not JSON / wrong type) or `core.identity.damaged` (bad secret); name kept if file has none or an unusable one; status line `settings.identity.imported` | SettingsDialog.svelte:242-256, 442-453; identity.ts:88-104; app.svelte.ts:1064-1081 | settings.rs (`import_identity`, `import_failure`); core/src/identity.rs; net.rs | present | `notFile` for what is no identity file, `damaged` for one whose secret is not 64 hex digits (`a_file_that_is_no_identity_says_so`); the old picture is let go with the old key | |
 | Leaves voice on import, reconnects everywhere as the new identity | app.svelte.ts:1067 | net.rs:2203-2222 (`forget_voice`, `end_call`, reconnect of every server) | present |  |  |

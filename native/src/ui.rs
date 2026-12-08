@@ -1021,6 +1021,10 @@ pub enum MenuKind {
     Share,
     /// The notifications, under the bell in the channel's header.
     Inbox,
+    /// A text field's own menu (Cut, Copy, Paste, Select all), where the
+    /// desktop has none to show (Linux): drawn as the others are, at the
+    /// pointer or under the field, as a browser draws its own.
+    Field(Box<rune::FieldMenuRequest>),
 }
 
 /// A file chosen to go with the next message.
@@ -1170,6 +1174,9 @@ pub struct Client {
     dialog_under: Option<(Box<Dialog>, Option<String>)>,
     /// Whose kept card was given the keys, so that it is given them once.
     card_focused: Option<String>,
+    /// The button that copied last, which says so (`copied` of the web's
+    /// settings and person menu) until a dialog or a menu opens or closes.
+    copied: Option<String>,
     /// Whose card is open (`PersonCard.svelte`), and what it stands by.
     card: Option<members::Card>,
     /// The pointer resting on people, and the card that passed by.
@@ -1462,6 +1469,7 @@ impl Client {
             dialog_opener: None,
             dialog_under: None,
             card_focused: None,
+            copied: None,
             card: None,
             rest: card::Rest::default(),
             own: card::Own::default(),
@@ -3663,6 +3671,7 @@ impl Client {
 
     pub fn open(&mut self, dialog: Dialog, tx: &mut Tx) {
         self.trace(|| format!("dialog {}", dialog.name()));
+        self.copied = None;
         // Where the keys go back to when it closes: what had them, or,
         // from a menu's entry, what opened the menu. A dialog opened from
         // another keeps the first one's.
@@ -3731,6 +3740,7 @@ impl Client {
     }
 
     pub fn close(&mut self, tx: &mut Tx) {
+        self.copied = None;
         if self.dialog_under.is_some() {
             self.dialog.take();
             self.back_to_under();
@@ -4292,6 +4302,9 @@ impl Client {
         // keyboard opened it. The line to write in does not take them
         // back while it is open.
         let menu_open = self.menu.is_some();
+        if menu_open != self.menu_seen {
+            self.copied = None;
+        }
         if menu_open && !self.menu_seen {
             self.menu_opener = tx.focused().map(str::to_owned);
             tx.focus_when_shown("menu", tx.focus_visible());
@@ -4493,6 +4506,17 @@ impl Client {
 
     /// The program was started once more, and this one is shown in its
     /// place. What shows the window is Rune's to do: false.
+    /// A text field's menu, asked for where the desktop shows none: at
+    /// the pointer, or under the field for the Menu key.
+    pub fn field_menu(&mut self, request: rune::FieldMenuRequest) {
+        let at = request.point();
+        self.trace(|| "field menu".into());
+        self.menu = Some(Menu {
+            at: Some((at.x, at.y)),
+            kind: MenuKind::Field(Box::new(request)),
+        });
+    }
+
     pub fn reopened(&mut self) -> bool {
         self.trace(|| "reopened".into());
         false

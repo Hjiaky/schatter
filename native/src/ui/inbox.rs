@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use super::i18n::{t, tn, tp};
 use super::icons::icon;
-use super::parts::{self, Face, Kind, Named};
+use super::parts::{self, Face, Kind, Named, Reach};
 use super::theme::*;
 use super::{Client, Dialog, Key, Menu, MenuKind, cut, time};
 use crate::inbox::{self as list, Entry};
@@ -242,7 +242,8 @@ impl Client {
         }
         let mut head = row()
             .key(format!("{kind}-fold-{}", s.key))
-            .role("button")
+            .reachable()
+            .expanded(!folded)
             .hover_group()
             .center_y()
             .gap(S1)
@@ -274,7 +275,7 @@ impl Client {
                 c.save_prefs();
             });
         if folded && pings > 0 {
-            head = head.child(el().mr(S2).child(parts::count(pings, th)));
+            head = head.child(el().mr(S2).child(parts::mentions(pings, th)));
         } else if folded && rows.iter().any(|r| r.unread) {
             head = head.child(el().mr(S3).child(parts::dot(th)));
         }
@@ -294,6 +295,7 @@ impl Client {
             let menu_anchor = format!("dm-{}", r.peer);
             let mut line = row()
                 .key(format!("dm-{}", r.peer))
+                .reachable()
                 .hover_group()
                 .center_y()
                 .gap(S2)
@@ -307,7 +309,7 @@ impl Client {
                     s.open_person_menu(&menu_k, &menu_peer, (p.x, p.y), Some(&menu_anchor));
                 });
             line = if active {
-                line.fill(th.fill)
+                line.fill(th.fill).current(rune::Current::Page)
             } else {
                 line.hover_fill(th.surface)
             };
@@ -337,7 +339,7 @@ impl Client {
                     .min_w(0.0),
                 );
             if r.mentions > 0 {
-                line = line.child(parts::count(r.mentions, th));
+                line = line.child(parts::mentions(r.mentions, th));
             } else if r.unread {
                 line = line.child(parts::dot(th));
             }
@@ -472,6 +474,8 @@ impl Client {
                     row()
                         .key(format!("dm-new-{id}"))
                         .role("menuitem")
+                        .focusable(true)
+                        .press_on_return()
                         .center_y()
                         .gap(S3)
                         .min_h(H_ROW)
@@ -750,7 +754,7 @@ impl Client {
         let menu_anchor = anchor.clone();
         let mut entry = row()
             .key(anchor.clone())
-            .role("button")
+            .reachable()
             .items_start()
             .gap(S3)
             .padding(S2)

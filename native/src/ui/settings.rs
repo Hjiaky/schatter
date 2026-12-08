@@ -641,11 +641,22 @@ impl Client {
                                     ),
                             )
                             .child(
-                                parts::btn("set-id-copy", t("common.copy"), Kind::Quiet, th)
-                                    .on_press_tx(move |this: &mut Client, tx| {
+                                parts::btn(
+                                    "set-id-copy",
+                                    if self.copied.as_deref() == Some("set-id-copy") {
+                                        t("common.copied")
+                                    } else {
+                                        t("common.copy")
+                                    },
+                                    Kind::Quiet,
+                                    th,
+                                )
+                                .on_press_tx(
+                                    move |this: &mut Client, tx| {
                                         tx.copy(copy.clone());
-                                        this.say_notice(t("common.copied"));
-                                    }),
+                                        this.copied = Some("set-id-copy".into());
+                                    },
+                                ),
                             ),
                     )
                     .child(
@@ -2263,6 +2274,8 @@ impl Client {
             let is_open = Some(i) == open;
             let head = row()
                 .key(format!("changelog-{i}"))
+                .reachable()
+                .expanded(is_open)
                 .role("button")
                 .cursor(Cursor::Pointer)
                 .gap(S2)

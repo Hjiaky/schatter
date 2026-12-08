@@ -13,7 +13,7 @@ use super::chat::{MsgRow, Played, size};
 use super::i18n::{t, tp};
 use super::icons::icon;
 use super::markup::{Block, Inline};
-use super::parts::{self, Named};
+use super::parts::{self, Named, Reach};
 use super::theme::*;
 use super::viewer::{Save, ViewPic, Viewer, given};
 use super::{Client, Dialog};
@@ -568,6 +568,8 @@ pub fn blocks(m: &MsgRow, th: &Theme) -> El {
             }
             Block::Pre(code) => {
                 let copy = code.clone();
+                let copied = format!("{}:copied:{i}", m.id);
+                let mine = format!("{}:", m.id);
                 let lead = lead.take();
                 out = out.child(
                     col()
@@ -595,7 +597,7 @@ pub fn blocks(m: &MsgRow, th: &Theme) -> El {
                         )
                         .child(
                             el().key(format!("copy-{}-{i}", m.id))
-                                .role("button")
+                                .reachable()
                                 .pin(None, None, Some(S1), Some(S1))
                                 .px(S2)
                                 .py(2.0)
@@ -604,14 +606,25 @@ pub fn blocks(m: &MsgRow, th: &Theme) -> El {
                                 .cursor(Cursor::Pointer)
                                 .group_opacity(0.0, 1.0)
                                 .child(
-                                    text(t("common.copy"))
-                                        .font(text_of(14.0).lh(23.0))
-                                        .color(th.text_2)
-                                        .nowrap(),
+                                    text(if m.revealed.contains(&copied) {
+                                        t("common.copied")
+                                    } else {
+                                        t("common.copy")
+                                    })
+                                    .font(text_of(14.0).lh(23.0))
+                                    .color(th.text_2)
+                                    .nowrap(),
                                 )
                                 .on_press_tx(move |s: &mut Client, tx| {
+                                    // The button says so, as the web's
+                                    // does, until another of the message's
+                                    // blocks is copied.
                                     tx.copy(copy.clone());
-                                    s.say_notice(t("common.copied"));
+                                    s.revealed.retain(|r| {
+                                        !(r.starts_with(&mine) && r.contains(":copied:"))
+                                    });
+                                    s.revealed.insert(copied.clone());
+                                    s.rebuild();
                                 }),
                         ),
                 );
@@ -705,6 +718,7 @@ pub fn files(m: &MsgRow, th: &Theme) -> El {
                 .key(tile_key)
                 .role("button")
                 .focusable(true)
+                .press_on_return()
                 .size(w, h)
                 .radius(RADIUS)
                 .clip_rounded(RADIUS)

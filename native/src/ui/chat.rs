@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use super::i18n::{t, tn, tp};
 use super::icons::icon;
 use super::markup::{self, Block};
-use super::parts::{self, Face, Named};
+use super::parts::{self, Face, Named, Reach};
 use super::theme::*;
 use super::{Attachment, Client, EphItem, Pending, cut, time};
 use crate::fetch::{MetaFile, Progress, Upload, Wanted};
@@ -2644,6 +2644,13 @@ impl Client {
         });
         if let Some(at) = at {
             self.open_card(&key, user, super::members::CardAnchor::Rect(at));
+        } else if let Some(focused) = tx.focused() {
+            // Pressed from the keyboard: beside the name that has focus.
+            self.open_card(
+                &key,
+                user,
+                super::members::CardAnchor::Key(focused.to_owned()),
+            );
         }
     }
 
@@ -2765,6 +2772,7 @@ impl Client {
             footer = footer.child(
                 row()
                     .key("chat-present")
+                    .reachable()
                     .w_full()
                     .pb(S2)
                     .justify_center()
@@ -3630,7 +3638,8 @@ fn eph_message(e: Rc<EphRow>, th: &Theme) -> El {
                 .nowrap()
                 .cursor(Cursor::Pointer)
                 .has_popup(rune::HasPopup::Dialog)
-                .on_background_press_tx(move |s: &mut Client, tx| s.card_from_chat(&by_card, tx))
+                .reachable()
+                .on_press_tx(move |s: &mut Client, tx| s.card_from_chat(&by_card, tx))
                 .on_secondary_press(move |s: &mut Client, p, _tx| {
                     s.menu_from_chat(&by_menu, (p.x, p.y))
                 }),
@@ -3652,6 +3661,7 @@ fn eph_message(e: Rc<EphRow>, th: &Theme) -> El {
         head = head.child(
             underlined(t("chat.eph.stop"), th.text_2)
                 .key(format!("chat-eph-stop-{id}"))
+                .reachable()
                 .cursor(Cursor::Pointer)
                 .on_press(move |s: &mut Client| s.stop_eph(&id)),
         );
@@ -3695,6 +3705,7 @@ fn eph_message(e: Rc<EphRow>, th: &Theme) -> El {
                     el().key(format!("chat-eph-pic-{id}-{i}"))
                         .role("button")
                         .focusable(true)
+                        .press_on_return()
                         .size(bw, bh)
                         .radius(RADIUS_S)
                         .clip_rounded(RADIUS_S)
@@ -3952,8 +3963,7 @@ pub fn size_gb(n: u64) -> String {
 fn cancel_link(key: &'static str, th: &Theme) -> El {
     underlined(t("common.cancel"), th.text)
         .key(key)
-        .role("button")
-        .focusable(true)
+        .reachable()
         .cursor(Cursor::Pointer)
 }
 
@@ -4031,6 +4041,7 @@ fn message(m: Rc<MsgRow>, th: &Theme) -> El {
         body = body.child(
             row()
                 .key(format!("chat-quote-{}", m.id))
+                .reachable()
                 .center_y()
                 .gap(S1)
                 .cursor(Cursor::Pointer)
@@ -4059,7 +4070,8 @@ fn message(m: Rc<MsgRow>, th: &Theme) -> El {
                         .nowrap()
                         .cursor(Cursor::Pointer)
                         .has_popup(rune::HasPopup::Dialog)
-                        .on_background_press_tx({
+                        .reachable()
+                        .on_press_tx({
                             let author = author.clone();
                             move |s: &mut Client, tx| s.card_from_chat(&author, tx)
                         })
@@ -4082,6 +4094,7 @@ fn message(m: Rc<MsgRow>, th: &Theme) -> El {
         body = body.child(
             parts::small(t("chat.blocked"), th.text_3)
                 .key(format!("chat-blocked-{}", m.id))
+                .reachable()
                 .cursor(Cursor::Pointer)
                 .on_press(move |s: &mut Client| {
                     s.revealed.insert(format!("{id}:blocked"));
@@ -4188,12 +4201,14 @@ fn message(m: Rc<MsgRow>, th: &Theme) -> El {
                 .child(
                     underlined(t("chat.sendAgain"), th.danger)
                         .key(format!("chat-again-{}", m.id))
+                        .reachable()
                         .cursor(Cursor::Pointer)
                         .on_press_tx(move |s: &mut Client, tx| s.send_again(&again, tx)),
                 )
                 .child(
                     underlined(t("chat.discard"), th.danger)
                         .key(format!("chat-discard-{}", m.id))
+                        .reachable()
                         .cursor(Cursor::Pointer)
                         .on_press(move |s: &mut Client| {
                             if let Some((key, _)) = s.rows_for.clone()
@@ -4360,6 +4375,7 @@ fn more_toggle(m: &MsgRow, th: &Theme) -> El {
         th.accent,
     )
     .key(format!("chat-more-{}", m.id))
+    .reachable()
     .cursor(Cursor::Pointer)
     .on_press(move |s: &mut Client| {
         if !s.expanded.remove(&id) {

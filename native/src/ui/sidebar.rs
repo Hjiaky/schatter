@@ -147,6 +147,8 @@ impl Client {
         Some(
             col()
                 .key("banner")
+                .reachable()
+                .expanded(!folded)
                 .px(S2)
                 .pb(S2)
                 .cursor(Cursor::Pointer)
@@ -309,7 +311,7 @@ impl Client {
             }
             row = row.child(tools);
             if mentions > 0 {
-                row = row.child(parts::count(mentions, th));
+                row = row.child(parts::mentions(mentions, th));
             } else if unread && !active {
                 row = row.child(parts::dot(th));
             }
@@ -339,6 +341,8 @@ impl Client {
             let mut row = rune::row()
                 .key(format!("voice-{id}"))
                 .reachable()
+                // Pressed while one is in it, as the web's `aria-pressed`.
+                .checked(here)
                 .hover_group()
                 .center_y()
                 .gap(S2)
@@ -394,8 +398,7 @@ impl Client {
                 let c = id.clone();
                 let mut button = rune::row()
                     .key(format!("voice-chat-{id}"))
-                    .role("button")
-                    .focusable(true)
+                    .reachable()
                     .hover_group()
                     .center()
                     .gap(S1)
@@ -408,12 +411,12 @@ impl Client {
                     .mr(if can_manage { 0.0 } else { S1 })
                     .on_press_tx(move |s: &mut Client, tx| s.open_channel(c.clone(), tx));
                 button = if open {
-                    button.fill(th.fill)
+                    button.fill(th.fill).current(rune::Current::Page)
                 } else {
                     button.hover_fill(th.fill)
                 };
                 if mentions > 0 {
-                    button = button.child(parts::count(mentions, th));
+                    button = button.child(parts::mentions(mentions, th));
                 }
                 let strong = open || unread || mentions > 0;
                 button = button.child(super::icons::icon_hover(
@@ -470,7 +473,7 @@ impl Client {
             .cursor(Cursor::Pointer)
             .on_press_tx(move |s: &mut Client, tx| s.open_channel(channel.clone(), tx));
         if active {
-            row.fill(th.fill)
+            row.fill(th.fill).current(rune::Current::Page)
         } else {
             row.hover_fill(th.surface)
         }
@@ -693,10 +696,8 @@ impl Client {
                     .radius(RADIUS)
                     .fill(th.surface)
                     .cursor(Cursor::Pointer)
-                    .role("button")
-                    .focusable(true)
-                    .label(t("sidebar.dismiss"))
-                    .help(t("sidebar.dismiss"))
+                    .reachable()
+                    .named(t("sidebar.dismiss"))
                     .child(parts::hint(text, th))
                     .on_press(|s: &mut Client| s.voice_failure = None),
             );
@@ -823,7 +824,8 @@ impl Client {
             Some(why) => why.clone(),
             None if muted => t("sidebar.voice.unmute"),
             None => t("sidebar.voice.mute"),
-        });
+        })
+        .checked(muted);
         let mic_button = if quiet {
             mic_button
                 .disabled(true)
@@ -852,6 +854,7 @@ impl Client {
             } else {
                 t("sidebar.voice.deafen")
             })
+            .checked(deafened)
             .on_press(|s: &mut Client| s.toggle_deafen()),
         );
         if board {
@@ -874,6 +877,7 @@ impl Client {
                     th,
                 )
                 .named(t("sidebar.voice.soundboard"))
+                .expanded(open)
                 .press_on_down()
                 .on_press(move |s: &mut Client| s.board_open = !open)
             });
@@ -983,6 +987,7 @@ impl Client {
         let speaking = self.levels.get(&self.me).copied().unwrap_or(0.0) > 0.5;
         row()
             .key("me")
+            .reachable()
             .hover_group()
             .h(48.0)
             .mx(S2)

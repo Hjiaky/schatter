@@ -1098,6 +1098,7 @@ impl Client {
             FileAsk::Rename(_) => t("common.name"),
             _ => tp("files.nameInside", &[("folder", &cut(&d.folder, 80))]),
         };
+        let empty = field.text.trim().is_empty();
         let field = boxed(
             field,
             "dlg-files-ask-field",
@@ -1114,12 +1115,16 @@ impl Client {
             .child(parts::words(label, th.text).wrap())
             .child(boxed_field(field_label, field, th))
             .children(d.problem.clone().map(|p| parts::error_text(p, th)))
-            .child(
-                row().justify_end().gap(S2).child(cancel).child(
-                    parts::small_btn("dlg-files-prompt-ok", t("files.ok"), Kind::Primary, th)
-                        .on_press_tx(|s: &mut Client, tx| s.files_ask_go(tx)),
-                ),
-            )
+            .child(row().justify_end().gap(S2).child(cancel).child({
+                let ok = parts::small_btn("dlg-files-prompt-ok", t("files.ok"), Kind::Primary, th);
+                // Nothing to press with no name, as the web's
+                // `disabled={!text.trim()}`.
+                if empty {
+                    faded(ok, th)
+                } else {
+                    ok.on_press_tx(|s: &mut Client, tx| s.files_ask_go(tx))
+                }
+            }))
     }
 
     fn files_upload_pick(&mut self, tx: &mut Tx) {
@@ -1363,7 +1368,39 @@ impl Client {
             MenuKind::Games(key) => self.games_menu(key, cx),
             MenuKind::Share => self.share_menu(cx),
             MenuKind::Inbox => self.inbox_panel(cx),
+            MenuKind::Field(request) => self.field_menu_items(request),
         }
+    }
+
+    /// The entries of a text field's menu, as Rune made them; a pick is
+    /// handed back to Rune, which does it on the field.
+    fn field_menu_items(&self, request: &rune::FieldMenuRequest) -> Vec<El> {
+        let th = &self.th;
+        let mut out = Vec::new();
+        for entry in request.menu().entries() {
+            match entry {
+                rune::PopupEntry::Item(item) => {
+                    let id = item.id().to_owned();
+                    let entry =
+                        parts::menu_item(format!("field-{id}"), None, item.title(), false, th);
+                    out.push(if item.is_enabled() {
+                        entry.on_press_tx(move |s: &mut Client, tx| {
+                            tx.resolve_field_menu(Some(&id));
+                            s.menu = None;
+                        })
+                    } else {
+                        entry.disabled(true).opacity(0.5).cursor(Cursor::Default)
+                    });
+                }
+                rune::PopupEntry::Separator if !out.is_empty() => {
+                    out.push(el().h(1.0).mx(S2).my(S1).fill(th.fill));
+                }
+                // Spelling's languages, and what Rune may add: not offered
+                // here.
+                _ => {}
+            }
+        }
+        out
     }
 
     fn menu_popover(&self, items: Vec<El>, _cx: &mut Cx<Client>) -> El {
@@ -1937,6 +1974,10 @@ impl Client {
         let mut list = None;
         let toggle = |c: &mut Client, open: Option<String>| {
             if let Some(Dialog::Invite(d)) = &mut c.dialog {
+                // Not while a link is being made (`disabled={creating}`).
+                if open.is_some() && d.asked && d.code.is_none() {
+                    return;
+                }
                 d.open = match open.as_deref() {
                     Some("dlg-invite-expires") => Some("dlg-invite-expires"),
                     Some("dlg-invite-uses") => Some("dlg-invite-uses"),
@@ -1981,6 +2022,13 @@ impl Client {
             },
             toggle,
         );
+        // Faded and out of the way of Tab while a link is being made.
+        let (expires, uses) = if creating {
+            let off = |e: El| e.disabled(true).opacity(0.5).cursor(Cursor::Default);
+            (off(expires), off(uses))
+        } else {
+            (expires, uses)
+        };
         // One button: Copy once there is a link, Create before.
         let button = match &link {
             Some(link) => {
@@ -2441,7 +2489,11 @@ impl Client {
         let owner = state.me.role == Role::Owner;
         let member_invites = state.server.member_invites;
         let name_of = |u: &str| cut(&state.name_of(u), 32);
-        let mut tabs = parts::seg(th);
+        // Tabs, as the web's `role="tablist"`, and as the settings' are.
+        let mut tabs = parts::seg(th)
+            .role("tablist")
+            .label(t("dialogs.moderation.title"))
+            .focus_group();
         for (i, (label, tab)) in [
             (t("dialogs.moderation.tabBans"), ModTab::Bans),
             (t("dialogs.moderation.tabInvites"), ModTab::Invites),
@@ -2452,8 +2504,10 @@ impl Client {
         {
             let k = key.clone();
             tabs = tabs.child(
-                parts::seg_option(format!("dlg-tab-{i}"), label, d.tab == tab, th).on_press(
-                    move |s: &mut Client| {
+                parts::seg_option(format!("dlg-tab-{i}"), label, d.tab == tab, th)
+                    .role("tab")
+                    .focus_selected(d.tab == tab)
+                    .on_press(move |s: &mut Client| {
                         let request = match tab {
                             ModTab::Bans => Request::BansGet,
                             ModTab::Invites => Request::InviteList,
@@ -2471,8 +2525,7 @@ impl Client {
                             // The log is read from its newest entry again.
                             d.audit_asked = None;
                         }
-                    },
-                ),
+                    }),
             );
         }
         // Rows are told apart by their place in the list: what a server
@@ -3242,7 +3295,9 @@ impl Client {
                     // Return in the name's field saves, and the dialog
                     // closes, as on the web.
                     .default_button();
-                if problem.is_some() {
+                // An empty name has nothing to save either (the web's
+                // `disabled={!name.trim()}`).
+                if problem.is_some() || d.name.text.trim().is_empty() {
                     faded(save, th)
                 } else {
                     save.on_press_tx(|s: &mut Client, tx| s.rename_server_go(tx))

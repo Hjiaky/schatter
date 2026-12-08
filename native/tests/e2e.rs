@@ -727,6 +727,35 @@ async fn the_program_from_the_outside() {
         "told of being active more than once in half a minute"
     );
     screenshot("2-text");
+    // The line's own menu, which the program draws where the desktop has
+    // none (Linux): from the Menu key, Cut takes what is chosen away, and
+    // Paste, the one entry that can be pressed then, puts it back.
+    app.forget();
+    xdotool(&["type", "--delay", "20", "cut and pasted"]);
+    xdotool(&["key", "ctrl+a"]);
+    xdotool(&["key", "Menu"]);
+    app.expect(&mut bot, "the line's menu", |l| l == "TRACE field menu")
+        .await;
+    std::thread::sleep(Duration::from_millis(300));
+    screenshot("2b-field-menu");
+    xdotool(&["key", "Return"]);
+    std::thread::sleep(Duration::from_millis(300));
+    xdotool(&["key", "Menu"]);
+    app.expect(&mut bot, "the line's menu again", |l| {
+        l == "TRACE field menu"
+    })
+    .await;
+    std::thread::sleep(Duration::from_millis(300));
+    xdotool(&["key", "Return"]);
+    std::thread::sleep(Duration::from_millis(300));
+    xdotool(&["key", "Return"]);
+    let pasted: Message = bot
+        .wait("the message cut and pasted", |f| match f {
+            Frame::Message { m } if m.author == mo => Some(m.clone()),
+            _ => None,
+        })
+        .await;
+    assert_eq!(pasted.content, "cut and pasted");
 
     // ---- pool for two at this window: two games on the game thread, in
     // lockstep, each saying the hash of its table after every shot

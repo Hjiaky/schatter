@@ -325,9 +325,19 @@ pub fn count(n: u32, th: &Theme) -> El {
         )
 }
 
-/// `.dot`: something new, without a number.
+/// `.count` of mentions, named for a screen reader as the web's
+/// (`aria-label` of "N mentions").
+pub fn mentions(n: u32, th: &Theme) -> El {
+    count(n, th).label(super::i18n::tn("sidebar.mentions", i64::from(n), &[]))
+}
+
+/// `.dot`: something new, without a number ("Unread", as the web says
+/// it).
 pub fn dot(th: &Theme) -> El {
-    el().size(6.0, 6.0).radius(3.0).fill(th.accent)
+    el().size(6.0, 6.0)
+        .radius(3.0)
+        .fill(th.accent)
+        .label(super::i18n::t("sidebar.unread"))
 }
 
 /// `.swatch`: a colour somebody chose.

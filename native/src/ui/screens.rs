@@ -16,7 +16,7 @@ use schatter_core::wire::ChannelKind;
 
 use super::i18n::{t, tp};
 use super::icons::icon;
-use super::parts::{self, Kind, Named, small};
+use super::parts::{self, Kind, Named, Reach, small};
 use super::theme::*;
 use super::{Client, cut};
 use crate::net::Cmd;
@@ -346,6 +346,7 @@ impl Client {
                 .cursor(Cursor::Pointer)
                 .role("button")
                 .focusable(true)
+                .press_on_return()
                 .label(t("voice.preview.openLabel"))
                 .help(t("voice.preview.open"))
                 .on_press(|s: &mut Client| s.own_large = true)
@@ -714,7 +715,8 @@ impl Client {
             let seat = format!("stage-user-{user}");
             col()
                 .key(seat.clone())
-                .role("button")
+                .reachable()
+                .has_popup(rune::HasPopup::Dialog)
                 .items_center()
                 .gap(S1)
                 .w_full()
@@ -726,11 +728,19 @@ impl Client {
                 // Whoever sits here opens their card.
                 .on_press_tx({
                     let (k, u) = (k.clone(), u.clone());
+                    let seat = seat.clone();
                     move |s: &mut Client, tx| {
-                        let at = tx
-                            .press_point()
-                            .map_or([0.0; 4], |p| [p.window_x - p.x, p.window_y - p.y, p.w, p.h]);
-                        s.open_card(&k, &u, super::members::CardAnchor::Rect(at));
+                        // From the keyboard, beside the seat.
+                        let anchor = match tx.press_point() {
+                            Some(p) => super::members::CardAnchor::Rect([
+                                p.window_x - p.x,
+                                p.window_y - p.y,
+                                p.w,
+                                p.h,
+                            ]),
+                            None => super::members::CardAnchor::Key(seat.clone()),
+                        };
+                        s.open_card(&k, &u, anchor);
                     }
                 })
                 .on_secondary_press(move |s: &mut Client, p, _tx| {
@@ -848,7 +858,7 @@ impl Client {
                 .center();
             let tv = if here && *sharer != me {
                 let u = sharer.clone();
-                tv.role("button")
+                tv.reachable()
                     .cursor(Cursor::Pointer)
                     .named(tp("sidebar.screen.watch", &[("name", &name)]))
                     .on_press(move |s: &mut Client| s.toggle_watch(Some(u.clone())))
