@@ -109,6 +109,11 @@ pub struct State {
     pub voice: BTreeMap<String, VoiceState>,
     pub file_key: String,
     logs: HashMap<String, Log>,
+    /// The messages kept at the top of a channel (feature `kept`), by
+    /// channel: only of channels known here, at most
+    /// [`schatter_proto::panel::MAX_KEPT`] each, one per author, each signed
+    /// by a member marked a bot now and carrying a panel.
+    kept: HashMap<String, Vec<Message>>,
     /// Names of people who wrote here and are no longer members.
     former: HashMap<String, String>,
     /// Bytes of `members` and of `voice`, as weighed here.
@@ -128,6 +133,7 @@ impl State {
             voice: BTreeMap::new(),
             file_key: String::new(),
             logs: HashMap::new(),
+            kept: HashMap::new(),
             former: HashMap::new(),
             members_bytes: 0,
             voice_bytes: 0,
@@ -186,6 +192,25 @@ impl State {
             .chain(self.dms.iter().map(|d| d.channel.as_str()))
             .collect();
         self.logs.retain(|id, _| known.contains(id.as_str()));
+        let channels: HashSet<&str> = self.channels.iter().map(|c| c.id.as_str()).collect();
+        self.kept.retain(|id, _| channels.contains(id.as_str()));
+        self.prune_kept();
+    }
+
+    /// Lets go of the kept messages whose author is no longer marked a
+    /// bot, or no longer a member, as the server does.
+    fn prune_kept(&mut self) -> bool {
+        let members = &self.members;
+        let mut changed = false;
+        self.kept.retain(|_, list| {
+            let before = list.len();
+            list.retain(|m| {
+                members.get(&m.author).is_some_and(|a| a.bot) && crate::panel::of(m, true).is_some()
+            });
+            changed |= list.len() != before;
+            !list.is_empty()
+        });
+        changed
     }
 
     /// Takes in a member, or one again, within [`MAX_MEMBERS_BYTES`].
@@ -278,6 +303,21 @@ impl State {
         crate::press::target(&self.panel(m)?, button)
     }
 
+    /// The panels kept at the top of `channel` (feature `kept`), the one
+    /// kept first first, each with the message it stands in: at most
+    /// [`schatter_proto::panel::MAX_KEPT`], each in its newest edit, and
+    /// only while [`State::panel`] would draw it. Draw them above the
+    /// channel's messages; they may be in its log too. Asked for with
+    /// [`crate::Handle::ask_kept`], and again after each `ready`.
+    pub fn kept(&self, channel: &str) -> Vec<(&Message, crate::Panel)> {
+        self.kept
+            .get(channel)
+            .into_iter()
+            .flatten()
+            .filter_map(|m| Some((m, self.panel(m)?)))
+            .collect()
+    }
+
     /// What to call someone: their name, their former name, or the start
     /// of their key.
     pub fn name_of(&self, user: &str) -> String {
@@ -341,6 +381,8 @@ impl State {
                     self.put_member(member.clone());
                 }
                 changed.members = true;
+                // A bot unmarked or gone keeps nothing.
+                changed.messages |= self.prune_kept();
             }
             Frame::Members { members } => {
                 for m in members {
@@ -373,6 +415,7 @@ impl State {
             Frame::ChannelDeleted { id } => {
                 self.channels.retain(|c| c.id != *id);
                 self.logs.remove(id);
+                self.kept.remove(id);
                 let gone: Vec<String> = self
                     .voice
                     .values()
@@ -494,6 +537,30 @@ impl State {
                     changed.messages = true;
                 }
             }
+            // What is kept is taken whole, for a channel (not a
+            // conversation) known here, and only what would be drawn.
+            Frame::Kept { channel, messages } => {
+                if self.channels.iter().any(|c| c.id == *channel) {
+                    let mut authors = HashSet::new();
+                    let list: Vec<Message> = messages
+                        .iter()
+                        .filter(|m| {
+                            m.channel == *channel
+                                && m.fits()
+                                && crate::panel::of(m, self.is_bot(&m.author)).is_some()
+                                && authors.insert(m.author.clone())
+                        })
+                        .take(schatter_proto::panel::MAX_KEPT)
+                        .cloned()
+                        .collect();
+                    if list.is_empty() {
+                        self.kept.remove(channel);
+                    } else {
+                        self.kept.insert(channel.clone(), list);
+                    }
+                    changed.messages = true;
+                }
+            }
             Frame::Edited {
                 channel,
                 id,
@@ -515,6 +582,25 @@ impl State {
                     self.settle(channel);
                     changed.messages = true;
                 }
+                // A kept one follows its edits, checked the same way; a
+                // version that is not signed, or has no panel, is let go.
+                if let Some(list) = self.kept.get_mut(channel)
+                    && let Some(at) = list.iter().position(|m| m.id == *id)
+                    && fits
+                    && !older_edit(&list[at], edit.ts)
+                {
+                    let mut m = list.remove(at);
+                    m.content = content.clone();
+                    m.meta = meta.clone();
+                    m.edit = Some(edit.clone());
+                    m.verified = verify::message(&server_id, &m);
+                    if crate::panel::of(&m, true).is_some() {
+                        list.insert(at, m);
+                    } else if list.is_empty() {
+                        self.kept.remove(channel);
+                    }
+                    changed.messages = true;
+                }
             }
             Frame::Deleted {
                 channel,
@@ -523,6 +609,13 @@ impl State {
                 verified,
                 ..
             } => {
+                if let Some(list) = self.kept.get_mut(channel) {
+                    list.retain(|m| m.id != *id);
+                    if list.is_empty() {
+                        self.kept.remove(channel);
+                    }
+                    changed.messages = true;
+                }
                 if let Some(log) = self.logs.get_mut(channel)
                     && let Some(at) = log.messages.iter().position(|m| m.id == *id)
                 {
@@ -533,6 +626,10 @@ impl State {
                 }
             }
             Frame::Purged { user, since_seq } => {
+                for list in self.kept.values_mut() {
+                    list.retain(|m| m.author != *user || m.seq <= *since_seq);
+                }
+                self.kept.retain(|_, list| !list.is_empty());
                 // What they wrote in channels; a conversation between two
                 // is not a moderator's to reach into.
                 let dms: HashSet<&str> = self.dms.iter().map(|d| d.channel.as_str()).collect();

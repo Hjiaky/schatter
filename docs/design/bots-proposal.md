@@ -6,7 +6,8 @@ and the list of bots, in the server, the core and both clients; how it works now
 `bots/example`** (the wire of §12; `docs/ARCHITECTURE.md` → "Panels"); the native client does
 not draw panels yet. **Step 3, presses, is built in the server, the core, `bots/example` and the
 web client** (the wire of §13; `docs/ARCHITECTURE.md` → "Presses"); the native client does not
-press yet. The rest is a proposal, with a mock of it on the specimen page
+press yet. **Step 6 is built in the server, the core and the web client** (progress and
+kept panels, the wire of §14); the native client draws neither yet. The rest is a proposal, with a mock of it on the specimen page
 (`client/src/specimen/Bots.svelte`, made-up data, no protocol). Written 2026-12-07 against commit `53fb4a3`. Every frame,
 name and number below is a sketch to be argued with, not a description of the code. What exists
 today: `core/` is written so that a bot can stand on it (`docs/ARCHITECTURE.md` → "The Rust
@@ -201,7 +202,7 @@ it leaves open under Known gaps. Size is relative: S a few days of work, L sever
 | 3 | **Presses. Built in the server, the core, `bots/example` and the web client.** There is: feature `press` with the wire of §13, the signed string in `proto`, a budget of the member's, nothing kept; `Handle::press` and `State::press` in the core, which checks the presser's signature, the time and repeats before a bot is told; `bots/example`, whose buttons and choice edit its panel and name who pressed; pressing in the web client with its states (yours, waiting, "No answer from *name*.", "*name* is not connected."). Not there yet: pressing in the native client. What is left open is Known gap 35 in `docs/ARCHITECTURE.md`. | Bots one can answer with a button. | feature `press`, one signed string, a budget | M |
 | 4 | **The assistant.** A bot in this repository that answers when named in a channel and in a conversation with it, by a model its operator points it at; answers arrive by edits, "Stop" is a press, and each answer says what was read. | The first bot most servers will want. Needs steps 1 to 3 and no commands. | none; a budget for a bot's edits | M |
 | 5 | **Commands.** Declared by the bot, the palette, arguments as fields, the quiet line in the channel. | Orders without guessing at syntax. | declared commands, `meta.cmd` | L |
-| 6 | **Progress, and a panel that stays.** | What the two bots below stand on; useful alone for anything that runs for a while. | `progress` block, one kept panel per bot and channel | S |
+| 6 | **Progress, and a panel that stays. Built in the server, the core and the web client.** There is: feature `progress`, a block counted on by each client's clock (§14.1); feature `kept`, a bot's panel message kept at the top of a channel by a person who may manage messages there, by a signed and logged action, one per bot, three a channel (§14.2); in the core `Block::Progress`, `State::kept`, `Handle::ask_kept` and `Handle::keep`; in the web client the bar with one clock for the page, the kept panels above the messages, folding, and keep and let go in a message's toolbar. Not there yet: the native client. | What the two bots below stand on; useful alone for anything that runs for a while. | `progress` block, one kept panel per bot and channel | S |
 | 7 | **Music.** A bot that speaks in a voice channel: files of this server, decoded and sent as Opus; its queue in a kept panel. | Music in a voice channel. | none for clients | L |
 | 8 | **Film.** A bot that shares a picture into a voice channel: a file of this server as H.264, with sound. | Watching together. | none for clients | L |
 | 9 | **Later, each on its own.** Presses everyone sees and that are counted (polls). A press that carries a number (dragging to a place in a film). Bots that moderate. | | | |
@@ -396,3 +397,123 @@ presser                                         server                          
   the database decides at the request, as for sending a panel.
 - What the server tells the presser is how many connections took the press, not that the bot
   acted on it: only the bot's edit or reply says that.
+
+## 14. Progress and kept panels, as built (step 6)
+
+Fixed here so that server, core and both clients are built to the same thing. Where this and §11
+differ, this holds. The numbers are in `proto::panel`, which the server and the core both take.
+
+### 14.1 The `progress` block
+
+Feature `progress` in the server's list. A panel (§12) may carry, besides the kinds of §12:
+
+```
+{"k": "progress", "at": n, "of": n, "since"?: ts}          at most one in a panel
+```
+
+- `at` and `of` are whole seconds: JSON integers (`3.0`, `"3"` and `-1` are not), `of` from 1 to
+  86 400 (a day: a film is a few hours), `at` from 0 to `of`.
+- `since`, if there, is a time as the server writes one: an integer of unix milliseconds from 0
+  to `MAX_TIME_MS` (`proto`), as `ts` everywhere else.
+- No other key. A second `progress` block in one panel is refused.
+- **Without `since` the bar stands** at `at` (paused, or a bot that edits as it goes). **With
+  `since`, a client counts on by its own clock**: it shows `at + ⌊(now − since) / 1000⌋`, never
+  less than `at` (a `since` in the future, or a clock behind, holds the bar at `at`, it never runs
+  backwards) and never more than `of` (a `since` far in the past shows the end). It counts in
+  64-bit integers, saturating, or in doubles, which hold every number above exactly. A bar at
+  `of` asks for no more ticks, and so does one whose `since` lies more than a minute ahead: it
+  stands until something else draws it again, so that no timer waits for a date a server made up.
+  The bot sends no edit per second (the media spike, finding 9: the
+  day's text would not have room); it edits when it pauses, seeks or moves on.
+- A client that does not know the kind leaves the block out and draws the rest (§12), so a
+  server may hand a panel with progress to old clients: both parsers here, from before this step,
+  do so (checked against both as they were before this step). A server from before this step
+  refuses the block ("Invalid panel."), as any kind it does not know; a bot asks for the feature
+  first. (This server under `--only-features` lists less and takes the block all the same, as
+  `docs/ARCHITECTURE.md` → "Versions" has it for every feature.)
+
+**Drawn** as on the specimen page: a thin bar and the two times, `m:ss / m:ss` (`h:mm:ss` from an
+hour on), in `--text-2`, never the accent, which says "yours". In the web client one timer
+counts for every bar on the page, ticks once a second only while a counting bar is on screen and
+the tab is visible. When someone asks for reduced motion the times still move once a second and the
+bar does not glide between them. `data-testid="panel-progress"`
+with `data-at` (the second shown), `data-of` and `data-running`.
+
+### 14.2 A kept panel
+
+Feature `kept` in the server's list. One message of a bot, with a panel, may be **kept** at the
+top of a channel's writing; it shows there in its newest edit, so a bot changes it by editing as
+ever.
+
+Kept by a person, never by the bot, by a signed action:
+
+```
+act {"k": "keep", "channel": id, "msg": id, "on": true|false}
+```
+
+- **Who:** a member who is not marked a bot, not timed out, may view the channel and may manage
+  messages there (`manage_messages`; owner, admins, and moderators by default), all decided from
+  the database at this request. Whoever may not view the channel is answered as if it were not
+  there ("Channel not found."); whoever may view it and not manage messages, or is a bot, is
+  refused (`forbidden`).
+- **Where:** a text or a voice channel (a voice channel is written in like one); not a
+  conversation between two ("Panels are kept in channels only."). Keeping a panel is moderating
+  a room; a conversation has nobody to moderate it, and its two people see each message anyway.
+- **What:** `on: true` names a message in this channel, not deleted ("Message not found."
+  otherwise), whose author is marked a bot now and which carries a panel ("Only a bot's panel is
+  kept." otherwise). **One per bot and channel:** keeping another message of the same bot there
+  replaces the one kept. **At most 3 per channel** (`proto::panel::MAX_KEPT`): a fourth bot's is
+  refused ("A channel keeps at most 3 panels."). `on: false` lets go of that message.
+- **What changes nothing tells nobody:** keeping what is kept, or letting go of what is not, is
+  confirmed (`acted`) and nothing else: not written, not logged, not broadcast.
+- **Logged** like its neighbours, signed, in the audit log, as about the channel: admins read it,
+  and moderators who may see the channel.
+- **It ends** when the message is deleted (by anyone, a purge included), when an edit takes its
+  panel away, when the author's mark goes, when the author leaves or is removed, and when the
+  channel is deleted. An ending is not announced: everyone who could see the kept panel saw its
+  cause (`deleted`, `purged`, `edited`, `member`, `channel_deleted`) and stops drawing it. Endings
+  are not logged; they are the effects of what was.
+
+How a client learns what is kept, bounded and only for who may see it:
+
+```
+kept_get {"channel": id}                                     → kept, to this connection
+kept     {"channel": id, "messages": [message, …]}          0 to 3, the one kept first first
+```
+
+- `kept_get` is a read, on the reading budget, answered to the asking connection. Refused like
+  `history` for a channel one may not view, and for a conversation.
+- `kept` always carries the whole list of the channel, as messages are carried everywhere (signed
+  fields, files, reactions as the reader sees them). It is the answer to `kept_get`, and it goes
+  to every connection that may view the channel whenever a `keep` changes the list.
+- Not in `ready`: a client asks for the channel it opens, and again after each `ready` and
+  reconnect. `ready` does not grow by it.
+
+**The core and the clients** take from `kept` at most 3 messages, only for a channel they know,
+only those of that channel whose signature holds, whose author is marked a bot now and whose
+panel reads by the rules of §12 and §14.1; the rest is left out (a server can name a person's
+message, or a hundred). They keep the list up from `edited` (checked against the author, as in
+the log; a version without a panel, or not signed, leaves the list), `deleted`, `purged`, and a
+`member` frame that takes the mark away or says the bot is gone.
+
+**Drawn** at the top of the channel's writing, above the list of messages, as on the specimen
+page: a tone apart (`--surface-side`), the bot's square and name, "bot" and "kept here", its
+text, its panel. It folds to one line (the bot's name and its text) and unfolds again; folded or
+not is the reader's, remembered per channel in this browser. The menu of a bot's message with a
+panel offers "Keep at the top" and, on the kept one, "Let go", in its toolbar, to whoever may. In
+the web client: `data-testid` `kept` (per kept panel, with `data-id`, and the class `folded`),
+`kept-fold`, `message-keep`, `message-unkeep`.
+
+**Decided while building it:**
+
+- Who keeps is as proposed: a person who may manage messages there, never a bot (its own or
+  another's). The architecture's rule that authority is the database's at each request decides
+  it there; nothing about it is remembered from when someone connected.
+- Channels only. A conversation between two has nobody who looks after it, and both see each
+  message as it comes.
+- The table is a row per bot and channel (`kept`, migration 19). Every way of ending one deletes
+  its row, and the list is read joined against messages and members, so a row whose reason went
+  is never sent even if one way was missed.
+- The `kept` frame sent on a change is the same for everyone who may view the channel; it carries
+  no reader's view (pings, one's own reactions). `kept_get` answers with it.
+- Folding is per channel, not per panel: the reader folds what is kept there, all of it.

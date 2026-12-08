@@ -1387,6 +1387,17 @@ impl Conn {
                 Ok(())
             }
 
+            ClientMsg::KeptGet { channel } => {
+                self.read()?;
+                let target = self.channel(&me, &channel, ChannelKind::Text, Perm::View)?;
+                if target.kind == ChannelKind::Dm {
+                    return Err(Reject::bad("Panels are kept in channels only."));
+                }
+                let messages = app.db.kept_messages(&channel, &self.user)?;
+                app.send_to(self.session, &ServerMsg::Kept { channel, messages });
+                Ok(())
+            }
+
             ClientMsg::Edit {
                 channel,
                 id,
@@ -2960,6 +2971,63 @@ impl Conn {
                 }
             }
 
+            // A panel kept at the top of a channel is a judgement about a
+            // room, made by someone who looks after it: never by the bot,
+            // which would keep itself in sight, and never in a conversation
+            // between two, which nobody looks after.
+            Action::Keep { channel, msg, on } => {
+                if me.bot {
+                    return Err(Reject::forbidden());
+                }
+                let target = self.channel(me, &channel, ChannelKind::Text, Perm::View)?;
+                if target.kind == ChannelKind::Dm {
+                    return Err(Reject::bad("Panels are kept in channels only."));
+                }
+                if !app.allowed(me, Perm::ManageMessages, &channel) {
+                    return Err(Reject::forbidden());
+                }
+                let audit = &audit.about(&channel);
+                let kept = app.db.kept_rows(&channel)?;
+                let is_kept = kept.iter().any(|(_, m)| *m == msg);
+                let done = if on {
+                    let message = match app.db.message_ref(&msg)? {
+                        Some(m) if m.channel == channel => m,
+                        _ => return Err(Reject::not_found("Message")),
+                    };
+                    let by_bot = app.db.user(&message.author)?.is_some_and(|a| a.bot);
+                    if !by_bot || !carries_panel(message.meta.as_deref()) {
+                        return Err(Reject::bad("Only a bot's panel is kept."));
+                    }
+                    if is_kept {
+                        self.unchanged(audit);
+                        return Ok(());
+                    }
+                    let most = schatter_proto::panel::MAX_KEPT;
+                    let replaces = kept.iter().any(|(bot, _)| *bot == message.author);
+                    if !replaces && kept.len() >= most {
+                        return Err(Reject::bad(format!(
+                            "A channel keeps at most {most} panels."
+                        )));
+                    }
+                    let (bot, by) = (&message.author, &me.id);
+                    self.commit(audit, |tx| db::keep(tx, &channel, bot, &msg, by, now))?
+                } else {
+                    if !is_kept {
+                        self.unchanged(audit);
+                        return Ok(());
+                    }
+                    self.commit(audit, |tx| db::unkeep(tx, &channel, &msg))?
+                };
+                if done.is_some() {
+                    let messages = app.db.kept_messages(&channel, "")?;
+                    let kept = ServerMsg::Kept {
+                        channel: channel.clone(),
+                        messages,
+                    };
+                    app.broadcast_channel(&channel, &kept);
+                }
+            }
+
             // Whether a member is a program is said by an admin, never by
             // the member: the mark is what tells people that nobody reads
             // along there but a machine, and anyone could claim that.
@@ -3157,6 +3225,10 @@ impl Conn {
         let keep: Vec<&str> = info.files.iter().map(|f| f.h.as_str()).collect();
         let gone = app.db.edit_message(id, content, meta, ts, sig, &keep)?;
         app.files.remove(&app.db, &gone);
+        // A kept panel ends with its panel; everyone who saw it sees the edit.
+        if !info.ui {
+            app.db.unkeep_message(id)?;
+        }
         app.broadcast_channel(
             channel,
             &ServerMsg::Edited {
@@ -4044,6 +4116,13 @@ fn check_inline_file(
         }
         _ => Err(refuse()),
     }
+}
+
+/// Whether a stored `meta` carries a panel. What is stored was checked when
+/// it was taken (`check_meta`), so the key is enough.
+fn carries_panel(meta: Option<&str>) -> bool {
+    meta.and_then(|m| serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(m).ok())
+        .is_some_and(|m| m.contains_key(schatter_proto::panel::KEY))
 }
 
 /// Whether a moderator is shown an entry of the audit log: what was done

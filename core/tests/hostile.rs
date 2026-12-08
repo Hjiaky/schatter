@@ -3101,8 +3101,8 @@ async fn a_panel_is_a_bots_and_whole_or_not_at_all() {
         ));
     }
     // An unknown kind beside a known one: left out, the rest drawn.
-    let later = json!({"ui": {"v": 1, "blocks": [{"k": "progress", "at": 1, "of": 2}, status]}})
-        .to_string();
+    let later =
+        json!({"ui": {"v": 1, "blocks": [{"k": "later", "at": 1, "of": 2}, status]}}).to_string();
     messages.push(signed_with_meta(
         &key,
         &bot,
@@ -3655,4 +3655,255 @@ async fn a_flood_of_presses_is_passed_on_once_and_holds_nothing_back() {
             .await
             .is_ok()
     );
+}
+
+/// A progress (§14.1) of absurd numbers is no panel; one that is sound but
+/// starts in the future, or far in the past, is held between `at` and
+/// `of` and never runs backwards, overflows or asks for ticks without end.
+#[tokio::test]
+async fn progress_with_absurd_numbers_draws_no_panel_and_never_runs_back() {
+    use schatter_core::State;
+    use schatter_core::panel::{Block, Progress};
+
+    let key = me();
+    let bot = me();
+    let progress = |p: Value| {
+        json!({"ui": {"v": 1, "blocks": [{"k": "status", "state": "busy", "text": "Playing"}, p]}})
+            .to_string()
+    };
+    let absurd = [
+        r#"{"k":"progress","at":2,"of":1}"#.to_owned(),
+        r#"{"k":"progress","at":0,"of":0}"#.to_owned(),
+        r#"{"k":"progress","at":0,"of":86401}"#.to_owned(),
+        r#"{"k":"progress","at":0,"of":18446744073709551615}"#.to_owned(),
+        r#"{"k":"progress","at":0,"of":184467440737095516150000}"#.to_owned(),
+        r#"{"k":"progress","at":-5,"of":10}"#.to_owned(),
+        r#"{"k":"progress","at":1e3,"of":2e3}"#.to_owned(),
+        r#"{"k":"progress","at":0,"of":10,"since":-1}"#.to_owned(),
+        r#"{"k":"progress","at":0,"of":10,"since":9223372036854775807}"#.to_owned(),
+        r#"{"k":"progress","at":0,"of":10,"since":1e400}"#.to_owned(),
+        r#"{"k":"progress","at":0,"of":10,"since":"soon"}"#.to_owned(),
+        r#"{"k":"progress","at":0,"of":10,"rate":1000}"#.to_owned(),
+    ];
+    let mut messages: Vec<Value> = absurd
+        .iter()
+        .enumerate()
+        .map(|(n, p)| {
+            let meta = format!(
+                r#"{{"ui":{{"v":1,"blocks":[{{"k":"status","state":"busy","text":"Playing"}},{p}]}}}}"#
+            );
+            signed_with_meta(&key, &bot, &format!("msg3{n:015}"), &meta, "Low Tide")
+        })
+        .collect();
+    // Sound, but counted from a time far ahead, and from the beginning.
+    let ahead = schatter_proto::MAX_TIME_MS;
+    for (n, since) in [ahead, 0].into_iter().enumerate() {
+        let meta = progress(json!({"k": "progress", "at": 7, "of": 10, "since": since}));
+        messages.push(signed_with_meta(
+            &key,
+            &bot,
+            &format!("msg4{n:015}"),
+            &meta,
+            "Low Tide",
+        ));
+    }
+    for (n, m) in messages.iter_mut().enumerate() {
+        m["seq"] = json!(n + 1);
+    }
+    let frames: Vec<Value> = messages
+        .iter()
+        .map(|m| json!({"t": "message", "m": m}))
+        .collect();
+    let bot_id = bot.id().to_owned();
+    let options = server(move |mut ws| async move {
+        let hello = hear(&mut ws).await;
+        let nonce = "ab".repeat(32);
+        let proof = schatter_proto::server_proof_payload(hello["nonce"].as_str().unwrap(), &nonce);
+        say(
+            &mut ws,
+            json!({"t": "challenge", "v": 1, "server": info(key.id()), "nonce": nonce,
+                   "sig": key.sign(&proof)}),
+        )
+        .await;
+        let auth = hear(&mut ws).await;
+        let user = auth["user"].as_str().unwrap().to_owned();
+        let mut ready = ready(key.id(), &user);
+        ready["channels"] = json!([{"id": "c", "name": "c", "kind": "text"}]);
+        ready["members"] = json!([{"id": bot_id, "name": "Tuner", "role": "member", "bot": true}]);
+        say(&mut ws, ready).await;
+        for frame in frames {
+            say(&mut ws, frame).await;
+        }
+        park(ws).await;
+    })
+    .await;
+    let (mut session, ready) = connect(&options).await.unwrap();
+    let mut state = State::new(ready);
+    for _ in 0..messages.len() {
+        match next(&mut session).await {
+            Event::Frame(frame @ Frame::Message { .. }) => {
+                state.apply(&frame);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    let log = &state.log("c").unwrap().messages;
+    for m in log.iter().take(absurd.len()) {
+        assert!(m.verified);
+        assert_eq!(state.panel(m), None, "{:?}", m.meta);
+    }
+    let held = |m| -> Progress {
+        let panel = state.panel(m).expect("a sound progress");
+        match panel.blocks[1] {
+            Block::Progress(p) => p,
+            ref other => panic!("{other:?}"),
+        }
+    };
+    let future = held(&log[absurd.len()]);
+    let past = held(&log[absurd.len() + 1]);
+    for now in [i64::MIN, -1, 0, 1_765_000_000_000, ahead - 1, ahead] {
+        // From a time to come: it stands at `at`, never less.
+        assert_eq!(future.at_time(now), 7);
+        assert!(past.at_time(now) >= 7 && past.at_time(now) <= 10);
+    }
+    // Past every time there is, both are at their end, and nothing overflows.
+    assert_eq!(future.at_time(i64::MAX), 10);
+    assert_eq!(past.at_time(i64::MAX), 10);
+    assert_eq!(past.at_time(1_765_000_000_000), 10);
+    assert!(!past.moving(1_765_000_000_000));
+    // From a date a server made up, far ahead: no clock waits for it.
+    assert!(!future.moving(1_765_000_000_000));
+    assert!(future.moving(ahead - 1_000));
+}
+
+/// What is kept (§14.2) is taken only as far as it can be: a list longer
+/// than a channel keeps is not taken at all, and of one that fits, only the
+/// messages of that channel, signed by a member marked a bot now, with a
+/// panel, one per bot. A person's message named as kept is left out. A
+/// conversation or a channel not known keeps nothing.
+#[tokio::test]
+async fn a_server_cannot_keep_a_persons_words_or_keep_without_end() {
+    use schatter_core::State;
+
+    let key = me();
+    let bot = me();
+    let other_bot = me();
+    let person = me();
+    let panel =
+        json!({"ui": {"v": 1, "blocks": [{"k": "status", "state": "busy", "text": "Playing"}]}})
+            .to_string();
+    let good = signed_with_meta(&key, &bot, "keep00000000000000a", &panel, "Low Tide");
+    let second = signed_with_meta(&key, &bot, "keep00000000000000b", &panel, "Paper Boats");
+    let theirs = signed_with_meta(&key, &other_bot, "keep00000000000000c", &panel, "Film");
+    let persons = signed_with_meta(&key, &person, "keep00000000000000d", &panel, "Mine");
+    let plain = signed_with_meta(&key, &bot, "keep00000000000000e", "{}", "No panel");
+    let mut forged = good.clone();
+    forged["id"] = json!("keep00000000000000f");
+    let mut elsewhere = good.clone();
+    elsewhere["channel"] = json!("v");
+    // As many as fit in a frame a session takes.
+    let many: Vec<Value> = (0..20_000).map(|_| good.clone()).collect();
+    let unpanelled = |id: &str, author: &Identity| {
+        let edit = author.sign(&schatter_proto::edit_payload(
+            key.id(),
+            "c",
+            id,
+            6,
+            "{}",
+            "Over",
+        ));
+        json!({"t": "edited", "channel": "c", "id": id, "content": "Over", "meta": "{}",
+               "edit": {"ts": 6, "sig": edit}})
+    };
+    let frames = vec![
+        // 1: twenty thousand. 2: four, one more than a channel keeps.
+        json!({"t": "kept", "channel": "c", "messages": many}),
+        json!({"t": "kept", "channel": "c", "messages": [good, second, theirs, persons]}),
+        // 3: a person's words, and a bot's the server signed itself.
+        json!({"t": "kept", "channel": "c", "messages": [persons, forged, theirs]}),
+        // 4: a message of another channel, and one without a panel.
+        json!({"t": "kept", "channel": "c", "messages": [elsewhere, plain, good]}),
+        // 5: two of one bot.
+        json!({"t": "kept", "channel": "c", "messages": [good, second, theirs]}),
+        // 6: a conversation, and a channel there is not.
+        json!({"t": "kept", "channel": "d", "messages": [theirs]}),
+        json!({"t": "kept", "channel": "nowhere", "messages": [theirs]}),
+        // 7: an edit by its bot takes the panel away; 8: the other bot's
+        // mark goes.
+        unpanelled("keep00000000000000a", &bot),
+        json!({"t": "member", "member": {"id": other_bot.id(), "name": "Projector",
+                                         "role": "member"}}),
+    ];
+    let (bot_id, other_id, person_id) = (
+        bot.id().to_owned(),
+        other_bot.id().to_owned(),
+        person.id().to_owned(),
+    );
+    let me_id = me().id().to_owned();
+    let options = server(move |mut ws| async move {
+        let hello = hear(&mut ws).await;
+        let nonce = "ab".repeat(32);
+        let proof = schatter_proto::server_proof_payload(hello["nonce"].as_str().unwrap(), &nonce);
+        say(
+            &mut ws,
+            json!({"t": "challenge", "v": 1, "server": info(key.id()), "nonce": nonce,
+                   "sig": key.sign(&proof)}),
+        )
+        .await;
+        let auth = hear(&mut ws).await;
+        let user = auth["user"].as_str().unwrap().to_owned();
+        let mut ready = ready(key.id(), &user);
+        ready["channels"] = json!([{"id": "c", "name": "c", "kind": "text"},
+                                   {"id": "v", "name": "v", "kind": "voice"}]);
+        ready["members"] = json!([
+            {"id": bot_id, "name": "Tuner", "role": "member", "bot": true},
+            {"id": other_id, "name": "Projector", "role": "member", "bot": true},
+            {"id": person_id, "name": "Mia", "role": "member"},
+        ]);
+        ready["dms"] = json!([{"channel": "d", "peer": me_id}]);
+        say(&mut ws, ready).await;
+        for frame in frames {
+            say(&mut ws, frame).await;
+        }
+        park(ws).await;
+    })
+    .await;
+    let (mut session, ready) = connect(&options).await.unwrap();
+    let mut state = State::new(ready);
+    // Twenty thousand: not a list a channel keeps; not even looked at.
+    match next(&mut session).await {
+        Event::Unreadable(why) => assert!(why.contains("kept"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+    assert!(matches!(next(&mut session).await, Event::Unreadable(_)));
+    let mut apply = async |state: &mut State| match next(&mut session).await {
+        Event::Frame(frame) => {
+            state.apply(&frame);
+        }
+        other => panic!("{other:?}"),
+    };
+    let ids = |state: &State, channel: &str| -> Vec<String> {
+        state
+            .kept(channel)
+            .iter()
+            .map(|(m, _)| m.id.clone())
+            .collect()
+    };
+    apply(&mut state).await;
+    assert_eq!(ids(&state, "c"), ["keep00000000000000c"]);
+    apply(&mut state).await;
+    assert_eq!(ids(&state, "c"), ["keep00000000000000a"]);
+    apply(&mut state).await;
+    assert_eq!(
+        ids(&state, "c"),
+        ["keep00000000000000a", "keep00000000000000c"]
+    );
+    apply(&mut state).await;
+    apply(&mut state).await;
+    assert!(ids(&state, "d").is_empty(), "a conversation keeps nothing");
+    assert!(ids(&state, "nowhere").is_empty());
+    apply(&mut state).await;
+    assert_eq!(ids(&state, "c"), ["keep00000000000000c"]);
+    apply(&mut state).await;
+    assert!(ids(&state, "c").is_empty());
 }
