@@ -83,8 +83,13 @@ impl Client {
         if !open {
             chevron = chevron.group_opacity(0.0, 1.0);
         }
+        // A button that opens the server's menu (`aria-haspopup="menu"`),
+        // reached with Tab as the web's is.
         let mut title = row()
             .key("server-name")
+            .reachable()
+            .has_popup(rune::HasPopup::Menu)
+            .expanded(open)
             .w_full()
             .h(H_CONTROL)
             .px(S2)

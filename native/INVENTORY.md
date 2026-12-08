@@ -830,7 +830,7 @@ Native today: `Dialog::Picture` (dialogs.rs:2917-2946): the name as title, a clo
 |---|---|---|---|---|---|
 | Copied selection formatted per message (`formatCopy`, `blocksText`, `selectedIn`) | copy.ts:15-92 | native/src/ui/rich.rs:441-486, 258 (`copy_prefix`); native/src/ui/chat.rs:2411 | present | `ui/copy.rs` | - |
 | Popovers close on a press outside or Escape; a press on the opener is the opener's (`dismissable`) | actions.ts:11-40 | dialogs.rs:1238-1240; ui.rs:3042-3057 | present | | - |
-| Field focused (and selected) when it appears (`autofocus`) | actions.ts:42-47 | emoji.rs:54-56 | present | | - |
+| Field focused (and selected) when it appears (`autofocus`) | actions.ts:42-47 | emoji.rs:54-56; dialogs.rs (`ServerSettings::new`, `files_ask`: `set_selection` over the whole name) | present | | - |
 | Clock times as the language writes them (`formatTime`) | util.ts:166, 172 | time.rs:20-36 | present | | - |
 | Full date and time (`formatFull`) | util.ts:170, 313 | time.rs:81-83 | present | No seconds | - |
 | Day labels (`formatDay`, `dayKey`) | util.ts:315-326 | native/src/ui/time.rs:141-152 (`day`, weekday from `date_with_weekday` 127) | present | - | - |
@@ -1218,7 +1218,7 @@ Things the brief asked about that the Svelte client itself does **not** have (so
 | Own card: button "Collection" with count of waiting cases (if `cases_switch`) | PC:398-405 (`people.collection`, `cases.waiting`) | native/src/ui/members.rs:526-542; native/src/ui/cases.rs:698-706 | present | - | - |
 | "More about {name}" (⋯) button opens the menu from the card | PC:315-319, 424-435 (`people.more`) | native/src/ui/members.rs:572-605 | present | - | - |
 | Per-person volume slider (0–MAX_VOLUME %, step 5) in the card while in the same call; label "{name}: {percent} %" | PC:459-473 (`sidebar.volume.label`) | native/src/ui/members.rs:648-668, 707-723 | present | - | - |
-| Card closes on Escape (menu first, then card), focus returns to the opener | PC:263-276 | native/src/ui.rs:4571-4572 | present | Focus return not applicable | - |
+| Card closes on Escape (menu first, then card), focus returns to the opener | PC:263-276 | ui.rs (`cancel`: the card's anchor has the keys back; `poll`: a kept card has them as it opens) | present | | - |
 | Card closes on a press elsewhere; a press inside pins it | PC:250-260 | native/src/ui/members.rs:678-694 (`on_any_press`) | present | - | - |
 | Card/menu close when a dialog opens or the server disconnects/is removed | PC:133-137 | native/src/ui.rs (`close_person_of`, from `Update::Status` and `remove_server`) | present | built with this inventory | |
 | Card label for screen readers "Card of {name}" | PC:365 (`people.card.label`) | native/src/ui/members.rs:671-672 | present | - | - |
@@ -1475,7 +1475,7 @@ Things asked about that **neither** client has (so no row): delete account/ident
 | Press beside the panel closes | Modal.svelte:50 | dialogs.rs:1581 (`modal_tx(true, …)`) | present |  |  |
 | Close button (x) with label `common.close` | Modal.svelte:54 | dialogs.rs:1597-1615 (`title`) | present |  |  |
 | Tab / Shift+Tab kept inside the dialog (focus trap) | Modal.svelte:23-38 | dialogs.rs (`dialog_view`: `modal_tx`; Rune `El::modal` traps focus), tests/look.rs (a hundred Tab and a hundred Shift+Tab in the settings: `dialog-focus settings false` is never said) | present | Tried | |
-| Focus goes into the dialog on open, back to where it was on close | Modal.svelte:41-45 | Rune modal (first text field, else first Tab stop; focus returns) | present | Native opens on the first text field; where there is none (confirm, moderation) the first Tab stop gets it, not the panel | |
+| Focus goes into the dialog on open, back to where it was on close | Modal.svelte:41-45 | ui.rs (`Client::open`: `dialog_opener`, a menu's opener from a menu's entry; `close`: `focus_when_shown`); dialogs.rs (`dialog_view`: a dialog with no field focuses its panel, ringless and out of the Tab order; the confirmation its button, ringed) | present | | |
 | Background inert, veil | Modal.svelte:50, 63-74 | dialogs.rs:1582-1591 (`material::veil`) | present |  |  |
 | Sizes: default 416, `wide` 520, `large` 720, `huge` 920; max height 720; content scrolls | Modal.svelte:76-100, 115 | dialogs.rs (`dialog_view`, `scrolled`) | present | Widths follow the web (416 / 520 / 720 / 920; moderation and channel settings 520; files 920; collection 960). The head stays and the rest scrolls once the dialog is taller than the window lets it be: server settings, groups, moderate (`scrolled`), notifications, channel settings and files; the moderation list scrolls under its tabs | |
 | Dialog is `role=dialog aria-modal`, named by its title | Modal.svelte:51 | dialogs.rs (`dialog_view`: the panel's `.label` is the title, which `title()` hands over) | present | | |

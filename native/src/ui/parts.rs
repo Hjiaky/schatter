@@ -178,7 +178,8 @@ pub fn hint(label: impl Into<String>, th: &Theme) -> El {
 
 /// `.error-text`.
 pub fn error_text(label: impl Into<String>, th: &Theme) -> El {
-    small(label, th.danger).wrap()
+    // Said as it shows (`role="alert"`, as the web's are).
+    small(label, th.danger).wrap().role("alert")
 }
 
 /// A notice where it is seen inside a dialog, as the web client's file
@@ -188,7 +189,7 @@ pub fn status_text(key: &str, label: impl Into<String>, th: &Theme) -> El {
     el().key(key.to_owned())
         .role("status")
         .w_full()
-        .child(error_text(label, th))
+        .child(small(label, th.danger).wrap())
 }
 
 /// A text field as `.input` is: on the tone of a control, with a ring in
@@ -475,6 +476,7 @@ pub fn select(key: impl Into<String>, chosen: impl Into<String>, th: &Theme) -> 
     row()
         .key(key)
         .role("combobox")
+        .press_on_return()
         .focusable(true)
         .center_y()
         .gap(S2)

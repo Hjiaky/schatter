@@ -1158,6 +1158,18 @@ pub struct Client {
     /// Whether the menu that is open was seen by `poll`: one that opens
     /// while the keys drive is given them.
     menu_seen: bool,
+    /// What had the keys when the open menu opened, to have them back
+    /// when it closes (a web menu's trigger).
+    menu_opener: Option<String>,
+    /// What had the keys when the open dialog opened (before a menu, the
+    /// menu's opener), to have them back when it closes (`Modal.svelte`'s
+    /// `previous?.focus()`).
+    dialog_opener: Option<String>,
+    /// The dialog the open one was opened over ([`Client::open_over`]),
+    /// shown again when it closes, and that one's opener.
+    dialog_under: Option<(Box<Dialog>, Option<String>)>,
+    /// Whose kept card was given the keys, so that it is given them once.
+    card_focused: Option<String>,
     /// Whose card is open (`PersonCard.svelte`), and what it stands by.
     card: Option<members::Card>,
     /// The pointer resting on people, and the card that passed by.
@@ -1446,6 +1458,10 @@ impl Client {
             dialog: None,
             menu: None,
             menu_seen: false,
+            menu_opener: None,
+            dialog_opener: None,
+            dialog_under: None,
+            card_focused: None,
             card: None,
             rest: card::Rest::default(),
             own: card::Own::default(),
@@ -3645,8 +3661,24 @@ impl Client {
         }
     }
 
-    pub fn open(&mut self, dialog: Dialog, _tx: &mut Tx) {
+    pub fn open(&mut self, dialog: Dialog, tx: &mut Tx) {
         self.trace(|| format!("dialog {}", dialog.name()));
+        // Where the keys go back to when it closes: what had them, or,
+        // from a menu's entry, what opened the menu. A dialog opened from
+        // another keeps the first one's.
+        self.dialog_under = None;
+        if self.dialog.is_none() {
+            self.dialog_opener = if self.menu.is_some() {
+                self.menu_opener.clone()
+            } else {
+                tx.focused().map(str::to_owned)
+            };
+        }
+        // The confirmation's button has the keys, ringed however it was
+        // opened, as the web's script focus is: else nothing seems to.
+        if matches!(dialog, Dialog::Confirm(_)) {
+            tx.focus_when_shown("dlg-confirm-go", true);
+        }
         self.cases_closing();
         self.end_mic_test();
         self.menu = None;
@@ -3672,7 +3704,38 @@ impl Client {
         }
     }
 
+    /// Opens `dialog` over the one that is open, which comes back when it
+    /// closes, either way (the web's modal inside a modal: the file
+    /// browser's question whether to delete).
+    pub fn open_over(&mut self, dialog: Dialog, tx: &mut Tx) {
+        let under = self.dialog.take();
+        let opener = self.dialog_opener.take();
+        self.open(dialog, tx);
+        self.dialog_under = under.map(|d| (Box::new(d), opener));
+    }
+
+    /// The dialog under the one closing, back, if there is one: true then.
+    fn back_to_under(&mut self) -> bool {
+        let Some((under, opener)) = self.dialog_under.take() else {
+            return false;
+        };
+        let mut under = *under;
+        // Its file menu, which opened what closed, is shut.
+        if let Dialog::Files(d) = &mut under {
+            d.menu = None;
+        }
+        self.dialog = Some(under);
+        self.dialog_opener = opener;
+        self.trace(|| "dialog back".to_owned());
+        true
+    }
+
     pub fn close(&mut self, tx: &mut Tx) {
+        if self.dialog_under.is_some() {
+            self.dialog.take();
+            self.back_to_under();
+            return;
+        }
         // An explanation open in it goes with it.
         self.term_hover = None;
         self.end_mic_test();
@@ -3680,15 +3743,23 @@ impl Client {
         // The viewer gives the keys back to the picture it was opened from
         // (the web's `previous?.focus()`), with the ring only if the keys
         // were what was last used.
+        // Any other dialog to what had the keys when it opened, the same
+        // way; the line to write in does not take them meanwhile.
+        let opener = self.dialog_opener.take();
         if let Some(Dialog::Picture(v)) = &self.dialog
             && let Some(opener) = &v.opener
         {
             tx.focus_when_shown(opener.clone(), tx.focus_visible());
+            self.focused = true;
+        } else if let Some(opener) = opener.filter(|_| self.dialog.is_some()) {
+            tx.focus_when_shown(opener, tx.focus_visible());
+            self.focused = true;
+        } else {
+            self.focused = false;
         }
         if self.dialog.take().is_some() {
             self.trace(|| "dialog closed".to_owned());
         }
-        self.focused = false;
     }
 
     fn act(
@@ -4222,14 +4293,40 @@ impl Client {
         // back while it is open.
         let menu_open = self.menu.is_some();
         if menu_open && !self.menu_seen {
+            self.menu_opener = tx.focused().map(str::to_owned);
             tx.focus_when_shown("menu", tx.focus_visible());
             self.focused = true;
         }
-        // Closed again: the line to write in may have the keys back.
+        // Closed again: the keys go back to what opened it, unless a
+        // dialog opened from it has them; with nothing to go back to, the
+        // line to write in may have them.
         if !menu_open && self.menu_seen {
-            self.focused = false;
+            // A press elsewhere that closed it keeps the keys where it put
+            // them, as a web menu's restore leaves focus that moved out.
+            let left = tx
+                .focused()
+                .is_some_and(|k| !tx.focus_within("menu") && k != "menu");
+            match self.menu_opener.take() {
+                Some(opener) if self.dialog.is_none() && !left => {
+                    tx.focus_when_shown(opener, tx.focus_visible());
+                }
+                _ => self.focused = false,
+            }
         }
         self.menu_seen = menu_open;
+        // A card that is kept has the keys as it opens, so that Tab goes
+        // through what is on it (`cardBox.focus()` in `PersonCard.svelte`),
+        // ringed only where the keyboard opened it.
+        let kept = self
+            .card
+            .as_ref()
+            .filter(|c| c.pinned)
+            .map(|c| c.user.clone());
+        if kept.is_some() && kept != self.card_focused && self.menu.is_none() {
+            tx.focus_when_shown("person-card", tx.focus_visible());
+            self.focused = true;
+        }
+        self.card_focused = kept;
         // The server passes on nothing of this person: the net thread
         // takes no microphone and stops a sound.
         let silenced = self.silenced().is_some();
@@ -5051,9 +5148,16 @@ impl Client {
             self.trace(|| "term closed".into());
             return true;
         }
-        // The menu first, then the card, and nothing behind them.
-        if self.mention.take().is_some() || self.menu.take().is_some() || self.card.take().is_some()
-        {
+        // The menu first, then the card, and nothing behind them. A card
+        // gives the keys back to what it was opened from.
+        if self.mention.take().is_some() || self.menu.take().is_some() {
+            return true;
+        }
+        if let Some(card) = self.card.take() {
+            if let members::CardAnchor::Key(k) = card.anchor {
+                tx.focus_when_shown(k, tx.focus_visible());
+                self.focused = true;
+            }
             return true;
         }
         // A panel that lies over the window in a narrow one.

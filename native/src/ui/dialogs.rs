@@ -13,7 +13,7 @@ use schatter_core::wire::{
 use schatter_core::State;
 
 use super::i18n::{t, tn, tp};
-use super::parts::{self, Kind, Named, small};
+use super::parts::{self, Kind, Named, Reach, small};
 use super::theme::*;
 use super::{Acting, Client, Dialog, MenuKind, cut, time};
 use crate::fetch::Progress;
@@ -375,8 +375,10 @@ impl ServerSettings {
             s.and_then(|s| s.state.as_ref())
                 .map_or("", |state| state.server.name.as_str()),
         );
-        // The name has the keys when the dialog opens, as on the web.
+        // The name has the keys when the dialog opens, all of it chosen,
+        // so that what is typed replaces it, as on the web (`select()`).
         name.focused = true;
+        name.set_selection(0, name.text.len());
         let slots = s.map_or([0; 3], |s| {
             let sl = s.soundboard.slots;
             [sl.member, sl.moderator, sl.admin]
@@ -667,6 +669,7 @@ impl Client {
         let Some(Dialog::Confirm(c)) = self.dialog.take() else {
             return;
         };
+        let back = self.back_to_under();
         match c.then {
             Then::DeleteChannel { server, channel } => {
                 self.act(
@@ -695,7 +698,10 @@ impl Client {
             }
             Then::Nothing => {}
         }
-        self.focused = false;
+        if !back {
+            self.dialog_opener = None;
+            self.focused = false;
+        }
     }
 
     pub(super) fn open_invite(&mut self, server: Key, tx: &mut Tx) {
@@ -923,8 +929,10 @@ impl Client {
             FileAsk::Rename(f) => f.name.as_str(),
             _ => "",
         });
-        // A list of folders to move into has no field to write in.
+        // A list of folders to move into has no field to write in. The
+        // name to change is chosen whole, as on the web.
         field.focused = !matches!(ask, FileAsk::Move(_));
+        field.set_selection(0, field.text.len());
         d.ask = Some(Box::new((ask, field)));
         d.problem = None;
     }
@@ -1015,7 +1023,19 @@ impl Client {
         _cx: &mut Cx<Client>,
     ) -> El {
         let th = &self.th;
-        let panel = col().gap(S2).padding(S3).radius(RADIUS).fill(th.fill);
+        // Escape, or a press beside it, takes back the question, not the
+        // browser: the web's question is a modal of its own.
+        let panel = col()
+            .gap(S2)
+            .padding(S3)
+            .radius(RADIUS)
+            .fill(th.fill)
+            .modal(true, |s: &mut Client| {
+                if let Some(Dialog::Files(d)) = &mut s.dialog {
+                    d.ask = None;
+                    d.problem = None;
+                }
+            });
         let cancel = parts::small_btn("dlg-files-ask-cancel", t("common.cancel"), Kind::Quiet, th)
             .on_press(|s: &mut Client| {
                 if let Some(Dialog::Files(d)) = &mut s.dialog {
@@ -1707,6 +1727,32 @@ impl Client {
         // A key of its own for each, so that one opened from another is a
         // new dialog and not the old one changing its shape. Escape and a
         // press beside it close it; what is behind takes nothing.
+        // A dialog with no field to write in and no button to start on
+        // has the keys itself when it opens, ringless and out of the Tab
+        // order, as `Modal.svelte`'s panel (`tabindex="-1"`): Tab then
+        // goes to its first control, and the close button is not where
+        // Return or Space would close it.
+        let fieldless = matches!(
+            dialog,
+            Dialog::Invite(_)
+                | Dialog::Notifications(_)
+                | Dialog::Moderation(_)
+                | Dialog::Groups(_)
+                | Dialog::ChannelSettings(_)
+                | Dialog::Files(_)
+                | Dialog::Settings(_)
+                | Dialog::Collection(_)
+                | Dialog::GiftCases(_)
+        );
+        let panel = if fieldless {
+            panel
+                .focusable(true)
+                .tab_index(-1)
+                .no_focus_ring()
+                .autofocus()
+        } else {
+            panel
+        };
         let panel = panel
             .key(format!("dlg-{}", dialog.name()))
             .label(cut(&self.dialog_label.take(), 120))
@@ -3354,7 +3400,7 @@ impl Client {
         let node = |key: String, on: bool| {
             row()
                 .key(key)
-                .role("button")
+                .reachable()
                 .center_y()
                 .gap(S2)
                 .min_h(H_ICON)
@@ -3481,6 +3527,7 @@ impl Client {
             small(format!("{label}{arrow}"), th.text_3)
                 .nowrap()
                 .key(format!("dlg-sort-{i}"))
+                .reachable()
                 .cursor(Cursor::Pointer)
                 .on_press(move |s: &mut Client| {
                     if let Some(Dialog::Files(d)) = &mut s.dialog {
@@ -3541,6 +3588,8 @@ impl Client {
                     el(),
                 )
                 .key(format!("dlg-fsub-{i}"))
+                .reachable()
+                .label(cut(f.rsplit('/').next().unwrap_or(""), 64))
                 .cursor(Cursor::Pointer)
                 .hover_fill(th.fill)
                 .on_press(move |s: &mut Client| {
@@ -3593,7 +3642,9 @@ impl Client {
                     cell(time::day(e.ts)).help(time::full(e.ts)),
                     cell(cut(&state.name_of(&e.uploader), 32)),
                     el().key(opener.clone())
-                        .role("button")
+                        .reachable()
+                        .has_popup(rune::HasPopup::Menu)
+                        .expanded(open)
                         .center()
                         .size(H_ICON, H_ICON)
                         .radius(RADIUS_S)
@@ -3757,7 +3808,8 @@ impl Client {
                                 name: from.clone(),
                             },
                         };
-                        s.open(Dialog::Confirm(confirm), tx);
+                        // Over the browser, which comes back after it.
+                        s.open_over(Dialog::Confirm(confirm), tx);
                     },
                 ),
             );
