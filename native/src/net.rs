@@ -1608,7 +1608,7 @@ impl Worker {
         };
         let outbox = conn.outbox.clone();
         if outbox
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
                 (n < OUTBOX).then_some(n + 1)
             })
             .is_err()
@@ -5165,7 +5165,7 @@ impl Decoding {
     /// A place among the [`MAX_DECODERS`], if one is free.
     fn begin(running: &Arc<AtomicUsize>) -> Option<Self> {
         running
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
                 (n < MAX_DECODERS).then_some(n + 1)
             })
             .ok()

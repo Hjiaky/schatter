@@ -307,7 +307,9 @@ fn record_room(seconds: f32) -> Vec<f32> {
     let _ = child.wait();
     read.expect("the room's sound");
     bytes
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
         .collect()
 }
@@ -316,9 +318,9 @@ fn record_room(seconds: f32) -> Vec<f32> {
 /// what is played may be held up or filled in, which turns the phase, so
 /// a whole second is no one sine.
 fn clean_share(pcm: &[f32], hz: f32) -> f32 {
-    let frames = pcm.chunks_exact(FRAME);
+    let frames = pcm.as_chunks::<FRAME>().0;
     let all = frames.len().max(1);
-    let clean = frames.filter(|f| purity(f, hz) > 0.8).count();
+    let clean = frames.iter().filter(|f| purity(&f[..], hz) > 0.8).count();
     clean as f32 / all as f32
 }
 
@@ -857,7 +859,9 @@ async fn the_windows_build_in_use() {
     );
     let colours: std::collections::HashSet<_> = last
         .bgra
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .step_by(97)
         .map(|p| (p[0] >> 4, p[1] >> 4, p[2] >> 4))
         .collect();

@@ -74,7 +74,9 @@ fn pump(for_: Duration) {
 fn share(picture: &Picture, (r, g, b): (u8, u8, u8)) -> f32 {
     let hits = picture
         .bgra
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .filter(|p| (p[2], p[1], p[0], p[3]) == (r, g, b, 255))
         .count();
     hits as f32 / (picture.width * picture.height).max(1) as f32
@@ -124,7 +126,7 @@ fn each_way_reads_the_desktop() {
             picture.bgra.len(),
             picture.width as usize * picture.height as usize * 4
         );
-        assert!(picture.bgra.chunks_exact(4).all(|p| p[3] == 255));
+        assert!(picture.bgra.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
         // The window covers the primary monitor, whatever else there is.
         let primary = (screen.0 as f32 * screen.1 as f32) / (picture.width * picture.height) as f32;
         assert!(

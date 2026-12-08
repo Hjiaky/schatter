@@ -284,7 +284,7 @@ impl Mixer {
             let left = clip.pcm.get(clip.at..).unwrap_or_default();
             let take = left.len().min(frames);
             if !silent || clip.always {
-                for (frame, sample) in out.chunks_exact_mut(2).zip(&left[..take]) {
+                for (frame, sample) in out.as_chunks_mut::<2>().0.iter_mut().zip(&left[..take]) {
                     let sample = sample * clip.gain;
                     frame[0] += sample;
                     frame[1] += sample;

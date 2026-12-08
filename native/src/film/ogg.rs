@@ -373,10 +373,8 @@ fn packet(c: &mut Chosen, bytes: &[u8]) -> Read<bool> {
             }
             // A count of zero says "unknown": the headers end where the
             // frames begin.
-            if n <= c.headers || (c.headers == 0 && bytes.first().is_some_and(|b| b & 0x7f <= 6)) {
-                return Ok(false);
-            }
-            Ok(true)
+            Ok(!(n <= c.headers
+                || (c.headers == 0 && bytes.first().is_some_and(|b| b & 0x7f <= 6))))
         }
     }
 }

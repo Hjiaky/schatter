@@ -585,7 +585,12 @@ fn boxes_hold(bytes: &[u8], depth: usize, items: bool, file: u64) -> bool {
             // into as much as its size says.
             b"stsz" => match body.get(4..8) {
                 Some([0, 0, 0, 0]) => {
-                    table_fits(body, 8, 4) && body[12..].chunks_exact(4).all(|b| within(b, file))
+                    table_fits(body, 8, 4)
+                        && body[12..]
+                            .as_chunks::<4>()
+                            .0
+                            .iter()
+                            .all(|b| within(b, file))
                 }
                 Some(b) => body.len() >= 12 && within(b, file),
                 None => false,

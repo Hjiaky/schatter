@@ -140,7 +140,7 @@ impl Stretch {
             let here = &self.input[start * 2..(start + HOP) * 2];
             let (mut dot, mut energy) = (0.0f32, 0.0f32);
             // Every second frame, both channels at once.
-            for (a, b) in here.chunks_exact(4).zip(like.chunks_exact(4)) {
+            for (a, b) in here.as_chunks::<4>().0.iter().zip(like.as_chunks::<4>().0) {
                 let x = a[0] + a[1];
                 dot += x * (b[0] + b[1]);
                 energy += x * x;

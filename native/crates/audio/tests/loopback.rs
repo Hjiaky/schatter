@@ -35,7 +35,7 @@ fn the_screens_sound_leaves_this_programs_own_out_where_windows_can() {
     drop(devices);
     drop(sound);
     let got = got.lock().unwrap();
-    let left: Vec<f32> = got.chunks_exact(2).map(|f| f[0]).collect();
+    let left: Vec<f32> = got.as_chunks::<2>().0.iter().map(|f| f[0]).collect();
     if !own {
         let peak = left.iter().fold(0f32, |m, s| m.max(s.abs()));
         println!(

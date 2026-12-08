@@ -883,7 +883,7 @@ pub fn paint(look: &Look, w: u32, h: u32, foil: bool) -> Option<Vec<u8>> {
     resvg::render(&tree, at, &mut pixmap.as_mut());
     let mut rgba = pixmap.take();
     // tiny-skia keeps its colours premultiplied; Rune takes them straight.
-    for px in rgba.chunks_exact_mut(4) {
+    for px in rgba.as_chunks_mut::<4>().0 {
         let a = u32::from(px[3]);
         if a != 0 && a != 255 {
             for c in &mut px[..3] {

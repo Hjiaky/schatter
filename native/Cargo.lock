@@ -4287,12 +4287,6 @@ dependencies = [
 
 [[package]]
 name = "pollster"
-version = "0.2.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5da3b0203fd7ee5720aa0b5e790b591aa5d3f41c3ed2c34a3a393382198af2f7"
-
-[[package]]
-name = "pollster"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7e9b9cf600136f5b976fbc5727d58c26e1ecab8ee23088d44ef1c7af793550ab"
@@ -4785,7 +4779,7 @@ dependencies = [
  "objc2-metal 0.3.2",
  "parley",
  "png 0.18.0",
- "pollster 1.0.3",
+ "pollster",
  "raw-window-handle",
  "rfd",
  "rune-core",
@@ -4883,7 +4877,7 @@ dependencies = [
  "objc2-metal 0.3.2",
  "objc2-quartz-core 0.3.2",
  "parking_lot",
- "pollster 1.0.3",
+ "pollster",
  "raw-window-metal",
  "rune-core",
  "rune-motion",
@@ -4933,7 +4927,7 @@ dependencies = [
  "objc2-io-surface",
  "objc2-metal 0.3.2",
  "opuscule",
- "pollster 1.0.3",
+ "pollster",
  "rune-core",
  "rune-gpu",
  "rune-image",
@@ -5413,7 +5407,6 @@ dependencies = [
  "memmap2",
  "openh264",
  "pipewire",
- "pollster 0.2.5",
  "serde_json",
  "vp8-decoder",
  "vp8-encoder",

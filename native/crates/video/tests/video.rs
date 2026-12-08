@@ -412,7 +412,7 @@ fn pictures_survive_the_codec() {
 fn busy(step: u32) -> Picture {
     let (w, h) = (640usize, 360usize);
     let mut bgra = vec![0u8; w * h * 4];
-    for (i, px) in bgra.chunks_exact_mut(4).enumerate() {
+    for (i, px) in bgra.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         let (x, y) = (i % w, i / w);
         for (c, v) in px[..3].iter_mut().enumerate() {
             *v = (100 + (x / 16 + y / 16) % 8 * 3 + c) as u8;
@@ -1010,7 +1010,9 @@ fn a_painted_window_is_captured() {
     let share = |picture: &schatter_video::Picture| {
         let painted = picture
             .bgra
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .filter(|p| (p[2], p[1], p[0], p[3]) == (0x33, 0x66, 0x99, 255))
             .count();
         painted as f32 / (picture.width * picture.height).max(1) as f32

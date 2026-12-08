@@ -53,7 +53,7 @@ fn the_window_is_drawn() {
     capturer.aim(&format!("window:{id}"), false).unwrap();
     let picture = capturer.grab().unwrap();
     let mut colours = std::collections::HashSet::new();
-    for p in picture.bgra.chunks_exact(4) {
+    for p in picture.bgra.as_chunks::<4>().0 {
         colours.insert((p[0], p[1], p[2]));
     }
     println!(

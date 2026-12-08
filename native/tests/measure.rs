@@ -1595,8 +1595,8 @@ async fn native(
         for (name, sharers, stream, fill) in cases {
             watch_screens(&mut app, &mut out, main, dwell, name, sharers, stream, fill).await;
         }
-        for k in 4..10 {
-            let _ = main.members[k].todo.send(Do::Leave);
+        for member in &main.members[4..10] {
+            let _ = member.todo.send(Do::Leave);
         }
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
