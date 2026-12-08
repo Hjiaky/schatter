@@ -759,11 +759,22 @@ pub struct Client {
     game_sound: bool,
     /// Whether the game's panel has the keys (it says so itself).
     pub game_keys: bool,
-    /// The game picked in the Games menu (`play::GAMES`), how many each
+    /// The game picked in the Games menu (`play::App::id`), how many each
     /// was last set to be played by, and the keys the game was told are down.
-    game_pick: &'static str,
-    game_seats: HashMap<&'static str, u32>,
+    game_pick: String,
+    game_seats: HashMap<String, u32>,
     game_held: Vec<i32>,
+    /// What can be opened: the built-in games, then the apps folder as it
+    /// was read last (when the program started, and each time the Games
+    /// menu opened), never read while drawing; how many of its files were
+    /// left out, and where it is.
+    apps: Vec<crate::play::App>,
+    apps_left_out: usize,
+    apps_dir: Option<std::path::PathBuf>,
+    /// The app asked to be opened here (`App::id`), while its module is
+    /// read: what comes back for another, or after something else was
+    /// opened or closed, opens nothing.
+    app_opening: Option<String>,
 }
 
 impl Client {
@@ -889,9 +900,13 @@ impl Client {
             tables: HashMap::new(),
             game_sound: true,
             game_keys: false,
-            game_pick: crate::play::GAMES[0].id,
+            game_pick: crate::play::GAMES[0].id.to_owned(),
             game_seats: HashMap::new(),
             game_held: Vec::new(),
+            apps: crate::play::apps(&crate::apps::Listing::default()),
+            apps_left_out: 0,
+            apps_dir: None,
+            app_opening: None,
             screen_muted: Default::default(),
             notes: std::collections::VecDeque::new(),
             next_note: 0,
@@ -964,6 +979,8 @@ impl Client {
     /// Once the window runs: the server asked for at the start, and the
     /// keys to the field that asks for a name where there is none.
     pub fn started(&mut self, start: Start, tx: &mut Tx) {
+        // What the apps folder holds, for invitations to its apps.
+        self.send(Cmd::ListApps);
         if !start.address.is_empty() {
             let (invite, claim) = split_code(&start.invite);
             self.send(Cmd::Connect {
@@ -1193,6 +1210,8 @@ impl Client {
             }
             Update::Game(started) => self.game_started(*started, tx),
             Update::GameOver { server, table, why } => self.game_over(&server, &table, &why),
+            Update::Apps { listing, dir } => self.apps_listed(listing, dir),
+            Update::AppOpened { app, wasm, players } => self.app_opened(app, wasm, players, tx),
             Update::Voice(voice) => {
                 if !voice.connected {
                     self.levels.clear();

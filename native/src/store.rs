@@ -386,8 +386,6 @@ impl Store {
     /// the directory, made if it is missing, private to its owner as the
     /// directory is. Something else of that name, a link among them, is
     /// not made private nor taken: what is behind a link is not ours.
-    // Until the window lists the apps.
-    #[allow(dead_code)]
     pub fn apps_dir(&self) -> Result<PathBuf, String> {
         let dir = self.dir.join("apps");
         let fail = |e: std::io::Error| format!("{}: {e}", dir.display());

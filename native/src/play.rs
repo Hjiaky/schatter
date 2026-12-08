@@ -13,17 +13,18 @@ use std::sync::Arc;
 use rune::{El, FillRule, LineCap, Path, canvas, el, text};
 use schatter_game::{Event, GameHandle, Input, Picture, Shape, input};
 
+use crate::apps::{AppFile, Listing};
+
 use crate::ui::theme::{rgba, text_of};
 
 /// Where a game is played.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Kind {
-    /// So many players at this window.
-    HotSeat { game: &'static str, players: u32 },
+    /// So many players at this window; one alone.
+    HotSeat { game: App, players: u32 },
     /// At a table on a server, with the people there.
     Table {
-        /// The game's id (`GAMES`).
-        game: &'static str,
+        game: App,
         server: crate::net::Key,
         table: String,
         /// This client's seat; `None` for someone who watches.
@@ -94,21 +95,28 @@ pub struct Looked {
 }
 
 impl Play {
-    /// `game` for `players` at this window.
-    pub fn hot_seat(game: &'static GameInfo, players: u32) -> Result<Self, String> {
+    /// `game` for `players` at this window, from `wasm`, its bytes as
+    /// they were read when it was opened. One player is alone, over the
+    /// loopback, with the app's blob; two or more are hot-seat, and keep
+    /// nothing (whose would it be?).
+    pub fn here(game: &App, wasm: Arc<[u8]>, players: u32) -> Result<Self, String> {
         let players = game.seats(players);
-        let handle = schatter_game::hot_seat(Arc::from(game.wasm), players as usize)?;
+        let handle = if players == 1 {
+            alone(wasm, game.blob())?
+        } else {
+            schatter_game::hot_seat(wasm, players as usize)?
+        };
         Ok(Self::new(
             Kind::HotSeat {
-                game: game.id,
+                game: game.clone(),
                 players,
             },
             handle,
         ))
     }
 
-    /// The id of the game played (`GAMES`).
-    pub fn game(&self) -> &'static str {
+    /// What is played.
+    pub fn game(&self) -> &App {
         match &self.kind {
             Kind::HotSeat { game, .. } | Kind::Table { game, .. } => game,
         }
@@ -256,13 +264,23 @@ impl Play {
             key,
         });
     }
+
+    /// A character typed (`typed`): for an app that takes text.
+    pub fn text(&self, character: i32) {
+        self.handle.input(Input {
+            kind: input::TEXT,
+            x: 0,
+            y: 0,
+            key: character,
+        });
+    }
 }
 
 /// A game this program ships: a module built from `games/<id>`, named in
 /// invitations by `name` and by the SHA-256 of its bytes. A new game is a
 /// line in `GAMES`, its module in `crates/game/modules` and its words in
 /// the locales (`games.name.<id>` and the keys beside it).
-pub struct GameInfo {
+pub struct Builtin {
     pub id: &'static str,
     /// As an invitation names it.
     pub name: &'static str,
@@ -273,8 +291,8 @@ pub struct GameInfo {
     pub max: u32,
 }
 
-pub static GAMES: [GameInfo; 2] = [
-    GameInfo {
+pub static GAMES: [Builtin; 2] = [
+    Builtin {
         id: "pool",
         name: "Pool",
         wasm: schatter_game::POOL,
@@ -282,7 +300,7 @@ pub static GAMES: [GameInfo; 2] = [
         min: 2,
         max: 2,
     },
-    GameInfo {
+    Builtin {
         id: "schrottdrift",
         name: "Schrottdrift",
         wasm: schatter_game::SCHROTTDRIFT,
@@ -292,21 +310,147 @@ pub static GAMES: [GameInfo; 2] = [
     },
 ];
 
-impl GameInfo {
+impl Builtin {
     /// The SHA-256 of its module, hex.
     pub fn hash(&self) -> &'static str {
         self.sha256.trim()
     }
+}
 
-    /// `n` players, held to how many the game takes.
-    pub fn seats(&self, n: u32) -> u32 {
-        n.clamp(self.min, self.max)
+/// The game with this id, if this program has it compiled in.
+pub fn game(id: &str) -> Option<&'static Builtin> {
+    GAMES.iter().find(|g| g.id == id)
+}
+
+/// Where the bytes of something that can be opened come from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// Compiled in: `GAMES`, by id.
+    Builtin(&'static str),
+    /// A file of the apps folder, read again when it is opened.
+    Folder(AppFile),
+}
+
+/// Something the Games menu can open: a game this program ships, or a
+/// module of the apps folder. Its name and seats are what the program
+/// says of a built-in game and what the module says of itself (or its
+/// file's name and one seat); its hash is that of the bytes as they were
+/// read last, when listed or when opened.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct App {
+    /// As an invitation names it.
+    pub name: String,
+    /// SHA-256 of the module, hex.
+    pub sha256: String,
+    pub min: u32,
+    pub max: u32,
+    pub source: Source,
+}
+
+impl std::hash::Hash for App {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        self.name.hash(h);
+        self.sha256.hash(h);
+        (self.min, self.max).hash(h);
+        match &self.source {
+            Source::Builtin(id) => id.hash(h),
+            Source::Folder(file) => file.path.hash(h),
+        }
     }
 }
 
-/// The game with this id, if this program has it.
-pub fn game(id: &str) -> Option<&'static GameInfo> {
-    GAMES.iter().find(|g| g.id == id)
+impl App {
+    pub fn builtin(game: &'static Builtin) -> Self {
+        Self {
+            name: game.name.into(),
+            sha256: game.hash().into(),
+            min: game.min,
+            max: game.max,
+            source: Source::Builtin(game.id),
+        }
+    }
+
+    pub fn folder(file: &AppFile) -> Self {
+        let (min, max) = file.seats();
+        Self {
+            name: file.name().into(),
+            sha256: file.sha256.clone(),
+            min,
+            max,
+            source: Source::Folder(file.clone()),
+        }
+    }
+
+    /// What it is known by in the window: a built-in game's id, or
+    /// `app:` and the path of its file.
+    pub fn id(&self) -> String {
+        match &self.source {
+            Source::Builtin(id) => (*id).to_owned(),
+            Source::Folder(file) => format!("app:{}", file.path.display()),
+        }
+    }
+
+    /// The built-in game this is, if it is one.
+    pub fn shipped(&self) -> Option<&'static Builtin> {
+        match &self.source {
+            Source::Builtin(id) => game(id),
+            Source::Folder(_) => None,
+        }
+    }
+
+    /// The file of the folder this is, if it is one.
+    pub fn file(&self) -> Option<&AppFile> {
+        match &self.source {
+            Source::Folder(file) => Some(file),
+            Source::Builtin(_) => None,
+        }
+    }
+
+    /// Where the person's own seat keeps its blob: beside a folder app's
+    /// file; none for a built-in game, which has no file.
+    pub fn blob(&self) -> Option<std::path::PathBuf> {
+        self.file().map(AppFile::blob)
+    }
+
+    /// `n` players, held to how many it takes.
+    pub fn seats(&self, n: u32) -> u32 {
+        n.clamp(self.min, self.max)
+    }
+
+    /// This app as its file is now: `bytes` read when it was opened, with
+    /// their hash. What the module says of itself is read again from
+    /// them, as the file may have changed since it was listed. A built-in
+    /// game stays as it is.
+    pub fn opened(&self, bytes: &[u8], sha256: String) -> Self {
+        let Source::Folder(file) = &self.source else {
+            return self.clone();
+        };
+        let mut file = file.clone();
+        file.about = schatter_game::manifest::read(bytes);
+        file.sha256 = sha256;
+        Self::folder(&file)
+    }
+
+    /// Its module's bytes, where they can be had without the disk: a
+    /// built-in game's.
+    pub fn compiled_in(&self) -> Option<&'static [u8]> {
+        self.shipped().map(|g| g.wasm)
+    }
+}
+
+/// What can be opened: the games this program ships, first, then the
+/// folder's files, but none with the hash of a built-in game (that one
+/// stands, under its own name).
+pub fn apps(listing: &Listing) -> Vec<App> {
+    let mut apps: Vec<App> = GAMES.iter().map(App::builtin).collect();
+    apps.extend(
+        listing
+            .apps
+            .iter()
+            .filter(|f| GAMES.iter().all(|g| g.hash() != f.sha256))
+            .map(App::folder),
+    );
+    apps
 }
 
 /// An invitation to a game: what `meta.game` of a message says.
@@ -329,11 +473,11 @@ struct Meta {
 impl Invitation {
     /// An invitation to `game` for `seats` players, as this client plays
     /// it, at `table`.
-    pub fn to(game: &GameInfo, seats: u32, table: &str, channel: &str) -> Self {
+    pub fn to(game: &App, seats: u32, table: &str, channel: &str) -> Self {
         Self {
             v: 1,
-            name: game.name.into(),
-            wasm: game.hash().into(),
+            name: game.name.clone(),
+            wasm: game.sha256.clone(),
             table: table.into(),
             channel: channel.into(),
             seats: game.seats(seats),
@@ -383,12 +527,19 @@ impl Invitation {
         Self::read(meta).filter(|i| i.channel == channel)
     }
 
-    /// The game of this program the invitation is for, if it has it: the
-    /// name, the module's hash, and a number of players the game takes.
-    pub fn playable(&self) -> Option<&'static GameInfo> {
-        GAMES.iter().find(|g| {
-            g.name == self.name && g.hash() == self.wasm && (g.min..=g.max).contains(&self.seats)
+    /// What of `apps` (built-in games and the folder's last listing) the
+    /// invitation is for, if this program has it: the module's hash, the
+    /// name that module goes by, and a number of players it takes.
+    pub fn playable<'a>(&self, apps: &'a [App]) -> Option<&'a App> {
+        apps.iter().find(|g| {
+            g.sha256 == self.wasm && g.name == self.name && (g.min..=g.max).contains(&self.seats)
         })
+    }
+
+    /// The first 8 digits of the hash it names: enough for two people to
+    /// tell whether they hold the same file.
+    pub fn short_hash(&self) -> &str {
+        self.wasm.get(..8).unwrap_or(&self.wasm)
     }
 }
 
@@ -400,7 +551,32 @@ pub fn new_table_id() -> Option<String> {
     Some(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// The keys a game gets.
+/// One seat at this window, alone: an identity made for this run, the
+/// loopback, and `blob` for the app to keep what it saves in. Started as
+/// `schatter_game::hot_seat` starts a game, with one seat and a blob.
+fn alone(wasm: Arc<[u8]>, blob: Option<std::path::PathBuf>) -> Result<GameHandle, String> {
+    use sha2::Digest;
+    let identity = schatter_core::Identity::generate("Player 1").map_err(|e| e.to_string())?;
+    let table = hex(&sha2::Sha256::digest(identity.id().as_bytes()))[..24].to_owned();
+    let setup = schatter_game::Setup {
+        wasm,
+        server: "alone".into(),
+        table,
+        seats: vec![identity.id().to_owned()],
+        locals: vec![(0, identity)],
+        blob,
+    };
+    let hub = schatter_game::Loopback::new();
+    let handle = GameHandle::spawn(setup, |_| Box::new(hub.link()));
+    hub.attach(handle.inlet());
+    Ok(handle)
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The key a game gets for `key` (input kind 4), if it gets one.
 pub fn key_code(key: &rune::Key) -> Option<i32> {
     use rune::Key;
     Some(match key {
@@ -410,12 +586,40 @@ pub fn key_code(key: &rune::Key) -> Option<i32> {
         Key::Down => input::DOWN_KEY,
         Key::Enter => input::ENTER,
         Key::Escape => input::ESCAPE,
+        Key::Backspace => input::BACKSPACE,
+        Key::Tab => input::TAB,
+        Key::Delete => input::DELETE,
         Key::Text(k) if k == " " => input::SPACE,
         Key::Text(k) if k.len() == 1 && k.bytes().all(|b| b.is_ascii_alphanumeric()) => {
             i32::from(k.as_bytes()[0].to_ascii_lowercase())
         }
         _ => return None,
     })
+}
+
+/// Characters handed over for one key, at most: what a dead key and the
+/// key after it make is one or two.
+pub const TYPED: usize = 16;
+
+/// The characters `key` typed (input kind 8): each a Unicode scalar
+/// value, Space among them, never a control character, at most
+/// [`TYPED`]. A key that is not text types none.
+///
+/// Rune hands over typed text as the layout made it: a dead key gives
+/// nothing, and the key after it the character they make together (two,
+/// where they make none). An input method is on only for a text field or
+/// a caret the window marks (`ime_cursor`), which a panel is not: what one
+/// composes does not reach a game.
+pub fn typed(key: &rune::Key) -> Vec<i32> {
+    match key {
+        rune::Key::Text(text) => text
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(TYPED)
+            .map(|c| c as i32)
+            .collect(),
+        _ => Vec::new(),
+    }
 }
 
 /// `0xaarrggbb`, as a game says a colour.
@@ -633,7 +837,175 @@ mod tests {
         assert_eq!(key_code(&Key::Text("A".into())), Some(i32::from(b'a')));
         assert_eq!(key_code(&Key::Text("ä".into())), None);
         assert_eq!(key_code(&Key::Text("ab".into())), None);
-        assert_eq!(key_code(&Key::Tab), None);
+        assert_eq!(key_code(&Key::Home), None);
+        assert_eq!(key_code(&Key::Function(5)), None);
+        // An app that takes text edits it with these, as kind 4.
+        assert_eq!(key_code(&Key::Backspace), Some(input::BACKSPACE));
+        assert_eq!(key_code(&Key::Tab), Some(input::TAB));
+        assert_eq!(key_code(&Key::Delete), Some(input::DELETE));
+        assert_eq!([input::BACKSPACE, input::TAB, input::DELETE], [8, 9, 127]);
+    }
+
+    #[test]
+    fn what_is_typed_goes_as_characters_and_never_as_control() {
+        use rune::Key;
+        assert_eq!(input::TEXT, 8);
+        // Space too, and a letter as it was typed: a game reads the same
+        // press as kind 4, lowercased.
+        assert_eq!(typed(&Key::Text(" ".into())), [32]);
+        assert_eq!(typed(&Key::Text("A".into())), [65]);
+        assert_eq!(key_code(&Key::Text("A".into())), Some(i32::from(b'a')));
+        // What a keyboard makes beyond ASCII, a dead key and its letter
+        // among it, and what lies beyond the first plane.
+        assert_eq!(typed(&Key::Text("é".into())), [0xe9]);
+        assert_eq!(typed(&Key::Text("ß".into())), [0xdf]);
+        assert_eq!(typed(&Key::Text("😀".into())), [0x1f600]);
+        assert_eq!(typed(&Key::Text("´a".into())), [0xb4, 97]);
+        // Control characters never; nor keys that are not text.
+        assert_eq!(typed(&Key::Text("\u{7}x\n\u{7f}\u{9b}".into())), [120]);
+        for none in [
+            Key::Enter,
+            Key::Backspace,
+            Key::Tab,
+            Key::Delete,
+            Key::Escape,
+            Key::Left,
+        ] {
+            assert!(typed(&none).is_empty(), "{none:?}");
+        }
+        // However much text comes with one key, so many characters at most.
+        assert_eq!(typed(&Key::Text("x".repeat(1000))).len(), TYPED);
+        // Every one is a scalar value a module can turn back into one.
+        for c in typed(&Key::Text("aé😀 ".into())) {
+            assert!(char::from_u32(c as u32).is_some());
+        }
+    }
+
+    fn file(dir: &str, name: &str, sha256: &str, about: Option<(&str, u32, u32)>) -> AppFile {
+        AppFile {
+            file: name.into(),
+            path: std::path::Path::new(dir).join(format!("{name}.wasm")),
+            sha256: sha256.into(),
+            about: about.map(|(name, min, max)| schatter_game::About {
+                name: name.into(),
+                min,
+                max,
+                about: String::new(),
+            }),
+        }
+    }
+
+    #[test]
+    fn one_list_built_in_games_first_and_none_twice() {
+        let pool = GAMES[0].hash();
+        let listing = Listing {
+            apps: vec![
+                // Pool from the folder: the same bytes, another name.
+                file("/apps", "my-pool", pool, Some(("Billiards", 1, 4))),
+                file("/apps", "notes", &"a".repeat(64), None),
+                file(
+                    "/apps",
+                    "board",
+                    &"b".repeat(64),
+                    Some(("Whiteboard", 1, 8)),
+                ),
+            ],
+            left_out: 3,
+        };
+        let list = apps(&listing);
+        let ids: Vec<String> = list.iter().map(App::id).collect();
+        assert_eq!(
+            ids,
+            [
+                "pool",
+                "schrottdrift",
+                "app:/apps/notes.wasm",
+                "app:/apps/board.wasm"
+            ]
+        );
+        // The built-in pool stands, by its own name and seats, and has no
+        // blob; the folder's file of that hash is not listed.
+        assert_eq!(list[0].name, "Pool");
+        assert_eq!((list[0].min, list[0].max), (2, 2));
+        assert_eq!(list[0].blob(), None);
+        assert!(list[0].compiled_in().is_some());
+        assert!(list.iter().filter(|a| a.sha256 == pool).count() == 1);
+        // A file without words of its own: its name, for one.
+        assert_eq!(list[2].name, "notes");
+        assert_eq!((list[2].min, list[2].max), (1, 1));
+        assert_eq!(
+            list[2].blob(),
+            Some(std::path::PathBuf::from("/apps/notes.data"))
+        );
+        assert!(list[2].compiled_in().is_none());
+        assert_eq!(list[3].name, "Whiteboard");
+        assert_eq!(list[3].seats(0), 1);
+        assert_eq!(list[3].seats(99), 8);
+        // Nothing in the folder: the built-in games alone.
+        assert_eq!(apps(&Listing::default()).len(), GAMES.len());
+    }
+
+    #[test]
+    fn an_app_opened_is_named_by_its_file_as_it_is_then() {
+        let listed = App::folder(&file(
+            "/apps",
+            "board",
+            &"b".repeat(64),
+            Some(("Whiteboard", 1, 8)),
+        ));
+        // Changed since it was listed: no words in it now, another hash.
+        let opened = listed.opened(b"\0asm\x01\0\0\0", "c".repeat(64));
+        assert_eq!(opened.sha256, "c".repeat(64));
+        assert_eq!(opened.name, "board");
+        assert_eq!((opened.min, opened.max), (1, 1));
+        assert_eq!(opened.id(), listed.id());
+        assert_eq!(opened.blob(), listed.blob());
+        // A built-in game is what it is.
+        let pool = App::builtin(&GAMES[0]);
+        assert_eq!(pool.opened(b"anything", "d".repeat(64)), pool);
+    }
+
+    #[test]
+    fn an_invitation_to_an_app_is_held_to_what_the_file_says() {
+        let hash = "b".repeat(64);
+        let listing = Listing {
+            apps: vec![file("/apps", "board", &hash, Some(("Whiteboard", 1, 8)))],
+            left_out: 0,
+        };
+        let list = apps(&listing);
+        let board = &list[2];
+        let id = new_table_id().unwrap();
+        let invitation = Invitation::to(board, 4, &id, "c0ffee");
+        assert_eq!(invitation.wasm, hash);
+        assert_eq!(invitation.name, "Whiteboard");
+        let read = Invitation::read_in(&invitation.meta(), "c0ffee").unwrap();
+        assert_eq!(read.playable(&list), Some(board));
+        assert_eq!(read.short_hash(), "bbbbbbbb");
+        let with = |change: &dyn Fn(&mut Invitation)| {
+            let mut i = invitation.clone();
+            change(&mut i);
+            Invitation::read(&i.meta()).and_then(|i| i.playable(&list).cloned())
+        };
+        // That hash under another name: not the file's, not playable.
+        assert_eq!(with(&|i| i.name = "Pool".into()), None);
+        assert_eq!(with(&|i| i.name = "whiteboard".into()), None);
+        // More seats than the file takes.
+        assert_eq!(with(&|i| i.seats = 9), None);
+        assert_eq!(with(&|i| i.seats = 8).map(|a| a.id()), Some(board.id()));
+        // Another hash under its name.
+        assert_eq!(with(&|i| i.wasm = "c".repeat(64)), None);
+        // In another channel it is no invitation here.
+        assert_eq!(Invitation::read_in(&invitation.meta(), "beef"), None);
+        // A built-in game's name with the app's hash is not pool either.
+        let mut pool = invitation.clone();
+        pool.name = "Pool".into();
+        pool.seats = 2;
+        assert_eq!(pool.playable(&list), None);
+        // From a listing without the file: only the built-in games.
+        assert_eq!(read.playable(&apps(&Listing::default())), None);
+        assert_eq!(read.playable(&[]), None);
+        let pool = Invitation::to(&list[0], 2, &id, "c0ffee");
+        assert_eq!(pool.playable(&[]), None);
     }
 
     #[test]
@@ -722,11 +1094,15 @@ mod tests {
     fn an_invitation_says_what_it_says_and_nothing_else() {
         let id = new_table_id().unwrap();
         assert!(schatter_proto::valid_id(&id));
-        let invitation = Invitation::to(&GAMES[0], 2, &id, "c0ffee");
+        let apps = apps(&Listing::default());
+        let invitation = Invitation::to(&apps[0], 2, &id, "c0ffee");
         let meta = invitation.meta();
         assert!(!meta.contains('\n'));
         assert_eq!(Invitation::read(&meta), Some(invitation.clone()));
-        assert_eq!(invitation.playable().map(|g| g.id), Some("pool"));
+        assert_eq!(
+            invitation.playable(&apps).map(App::id).as_deref(),
+            Some("pool")
+        );
         assert!(
             invitation
                 .text("Mo")
@@ -734,22 +1110,23 @@ mod tests {
         );
         // Every game this program ships is one it can be invited to, by
         // as many as the game takes and no more.
-        for game in &GAMES {
-            assert_eq!(game.hash().len(), 64);
+        for shipped in &GAMES {
+            assert_eq!(shipped.hash().len(), 64);
+            let game = &App::builtin(shipped);
             for (asked, seats) in [(0, game.min), (game.max, game.max), (99, game.max)] {
                 let i = Invitation::to(game, asked, &id, "c0ffee");
                 assert_eq!(i.seats, seats);
                 assert_eq!(
                     Invitation::read(&i.meta())
-                        .and_then(|i| i.playable())
-                        .map(|g| g.id),
-                    Some(game.id)
+                        .and_then(|i| i.playable(&apps).cloned())
+                        .map(|g| g.id()),
+                    Some(shipped.id.to_owned())
                 );
             }
             let mut many = Invitation::to(game, game.max, &id, "c0ffee");
             many.seats = game.max + 1;
-            assert!(many.playable().is_none(), "{}", game.id);
-            assert_eq!(super::game(game.id).map(|g| g.name), Some(game.name));
+            assert!(many.playable(&apps).is_none(), "{}", shipped.id);
+            assert_eq!(super::game(shipped.id).map(|g| g.name), Some(shipped.name));
         }
         assert!(game("chess").is_none());
 
@@ -778,7 +1155,7 @@ mod tests {
         assert_eq!(with(&|i| i.seats = 17), None);
         // Another version of pool reads, and is not playable here.
         let other = with(&|i| i.wasm = "0".repeat(64)).unwrap();
-        assert!(other.playable().is_none());
+        assert!(other.playable(&apps).is_none());
     }
 
     // fix-12: games. An invitation is offered only in the channel it is
@@ -786,7 +1163,7 @@ mod tests {
     #[test]
     fn an_invitation_is_one_only_in_its_own_channel() {
         let id = new_table_id().unwrap();
-        let meta = Invitation::to(&GAMES[0], 2, &id, "c0ffee").meta();
+        let meta = Invitation::to(&App::builtin(&GAMES[0]), 2, &id, "c0ffee").meta();
         assert_eq!(
             Invitation::read_in(&meta, "c0ffee").map(|i| i.table),
             Some(id)

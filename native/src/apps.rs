@@ -7,8 +7,6 @@
 //! regular files (links are not followed) ending in `.wasm` of at most
 //! `schatter_game::ends::MODULE` bytes by their size before a byte is
 //! read, at most [`MAX_APPS`] of them, by name.
-// Until the window lists them.
-#![allow(dead_code)]
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};

@@ -28,17 +28,28 @@ fn shown() -> &'static Mutex<std::collections::VecDeque<(u32, u32)>> {
     SHOWN.get_or_init(Mutex::default)
 }
 
-fn sender() -> Option<&'static SyncSender<Note>> {
-    static SENDER: OnceLock<Option<SyncSender<Note>>> = OnceLock::new();
+/// What the `notify` thread is asked to do on the session's bus.
+enum Job {
+    Note(Note),
+    /// Show this folder in the file manager.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    Folder(std::path::PathBuf),
+}
+
+fn sender() -> Option<&'static SyncSender<Job>> {
+    static SENDER: OnceLock<Option<SyncSender<Job>>> = OnceLock::new();
     SENDER
         .get_or_init(|| {
-            let (tx, rx) = sync_channel::<Note>(4);
+            let (tx, rx) = sync_channel::<Job>(4);
             std::thread::Builder::new()
                 .name("notify".into())
                 .spawn(move || {
                     let mut bus = None;
-                    while let Ok(note) = rx.recv() {
-                        show(&mut bus, &note);
+                    while let Ok(job) = rx.recv() {
+                        match job {
+                            Job::Note(note) => show(&mut bus, &note),
+                            Job::Folder(dir) => show_folder_now(&mut bus, &dir),
+                        }
                     }
                 })
                 .ok()?;
@@ -57,11 +68,11 @@ pub fn notify(title: &str, body: &str, tag: u32) {
             .collect::<String>()
     };
     if let Some(tx) = sender() {
-        let _ = tx.try_send(Note {
+        let _ = tx.try_send(Job::Note(Note {
             title: cut(title, 200),
             body: cut(body, 400),
             tag,
-        });
+        }));
     }
 }
 
@@ -160,6 +171,63 @@ fn listen_for_clicks(asks: UnboundedSender<Ask>) {
 
 #[cfg(not(target_os = "linux"))]
 fn show(_: &mut Option<()>, _: &Note) {}
+
+/// Asks the desktop's file manager to show `dir`
+/// (`org.freedesktop.FileManager1.ShowFolders`), from the `notify`
+/// thread: nothing is run, no shell, and a file manager that does not
+/// answer holds up nobody. False where this desktop has no such thing to
+/// ask, or the request was not taken (the queue of 4 is full).
+pub fn show_folder(dir: &std::path::Path) -> bool {
+    cfg!(target_os = "linux")
+        && sender().is_some_and(|tx| tx.try_send(Job::Folder(dir.to_owned())).is_ok())
+}
+
+#[cfg(target_os = "linux")]
+fn show_folder_now(bus: &mut Option<zbus::blocking::Connection>, dir: &std::path::Path) {
+    if bus.is_none() {
+        *bus = zbus::blocking::Connection::session().ok();
+    }
+    let Some(connection) = bus else { return };
+    let uri = file_uri(dir);
+    let sent = connection.call_method(
+        Some("org.freedesktop.FileManager1"),
+        "/org/freedesktop/FileManager1",
+        Some("org.freedesktop.FileManager1"),
+        "ShowFolders",
+        &(vec![uri.as_str()], ""),
+    );
+    if let Err(e) = sent {
+        log::info!(
+            "the file manager was not asked to show {}: {e}",
+            dir.display()
+        );
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn show_folder_now(_: &mut Option<()>, _: &std::path::Path) {}
+
+/// `file://` and the path, every byte but the unreserved ones and `/`
+/// written as `%xx`.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn file_uri(path: &std::path::Path) -> String {
+    #[cfg(unix)]
+    let bytes = {
+        use std::os::unix::ffi::OsStrExt;
+        path.as_os_str().as_bytes().to_vec()
+    };
+    #[cfg(not(unix))]
+    let bytes = path.to_string_lossy().into_owned().into_bytes();
+    let mut uri = String::from("file://");
+    for b in bytes {
+        if b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.' | b'~') {
+            uri.push(char::from(b));
+        } else {
+            uri.push_str(&format!("%{b:02X}"));
+        }
+    }
+    uri
+}
 
 // ------------------------------------------------------- tray and keys
 

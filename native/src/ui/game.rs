@@ -4,9 +4,12 @@
 //! game itself runs on a thread of its own (`play.rs`, `crates/game`):
 //! its players at this window, or a table on a server that someone invited
 //! to with a message. Which games there are is `play::GAMES`: the menu has
-//! a row for each. The window only takes its newest picture when it
-//! draws, and never waits for it.
+//! a row for each, and under them, as "Your apps", one for each module of
+//! the apps folder (`apps.rs`), as it was read last on the blocking pool.
+//! The window only takes its newest picture when it draws, and never
+//! waits for it, nor for the disk.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use rune::{Cursor, Cx, El, KeyEvent, Phase, Tx, col, el, row};
@@ -17,7 +20,7 @@ use super::parts::{self, Kind, Named};
 use super::theme::*;
 use super::{Acting, Client, Menu, MenuKind, cut};
 use crate::net::{Cmd, GAMES_OFF, Key, Started};
-use crate::play::{self, GameInfo, Invitation, Play};
+use crate::play::{self, App, Invitation, Play};
 
 /// The height of a line of running text and of small text, as the window
 /// had them before (1.618 of the size).
@@ -30,8 +33,9 @@ pub struct RowGame {
     pub server: Key,
     pub table: String,
     pub channel: String,
-    /// The game's id, where this program has it, and how many play.
-    pub game: &'static str,
+    /// The game or app it is for, where this program has it (with that
+    /// hash, under that name, for that many), and how many play.
+    pub game: Option<App>,
     pub seats: u32,
     /// What the row says instead of a button, when there is no joining.
     pub note: Option<String>,
@@ -48,10 +52,19 @@ impl Client {
         // One for a table in another channel is none.
         let invitation = Invitation::read_in(m.meta.as_deref()?, &m.channel)?;
         let s = self.server(server)?;
+        let game = invitation.playable(&self.apps).cloned();
         let note = if !s.has("table") {
             Some(t("native.game.noteOff"))
-        } else if invitation.playable().is_none() {
-            Some(t("native.game.noteMissing"))
+        } else if game.is_none() {
+            // The name it claims, and enough of the hash for two people
+            // to tell whether they hold the same file.
+            Some(tp(
+                "native.game.noteMissing",
+                &[
+                    ("name", &invitation.name),
+                    ("hash", invitation.short_hash()),
+                ],
+            ))
         } else if m.author == self.me {
             Some(t("native.game.noteMine"))
         } else if self.play.as_ref().is_some_and(|p| {
@@ -63,7 +76,7 @@ impl Client {
         };
         Some(RowGame {
             server: server.to_owned(),
-            game: invitation.playable().map_or("", |g| g.id),
+            game,
             seats: invitation.seats,
             table: invitation.table,
             channel: invitation.channel,
@@ -102,36 +115,94 @@ impl Client {
         self.rebuild();
     }
 
-    /// The game picked in the Games menu.
-    pub(super) fn picked_game(&self) -> &'static GameInfo {
-        play::game(self.game_pick).unwrap_or(&play::GAMES[0])
+    /// The game picked in the Games menu: a built-in one, or an app of the
+    /// folder as it was listed last.
+    pub(super) fn picked_game(&self) -> &App {
+        let pick = &self.game_pick;
+        self.apps
+            .iter()
+            .find(|a| a.id() == *pick)
+            .unwrap_or(&self.apps[0])
     }
 
     /// How many play `game` when it is started from here: what was set,
     /// held to what the game takes.
-    pub(super) fn seats_for(&self, game: &GameInfo) -> u32 {
-        game.seats(self.game_seats.get(game.id).copied().unwrap_or(game.min))
+    pub(super) fn seats_for(&self, game: &App) -> u32 {
+        game.seats(self.game_seats.get(&game.id()).copied().unwrap_or(game.min))
     }
 
-    /// Starts the game picked for its players at this window, or ends the
-    /// one there is.
+    /// What the folder holds now: kept as the latest listing, whether the
+    /// menu is still open or not. It opens nothing.
+    pub(super) fn apps_listed(
+        &mut self,
+        listing: crate::apps::Listing,
+        dir: Result<std::path::PathBuf, String>,
+    ) {
+        self.apps = play::apps(&listing);
+        self.apps_left_out = listing.left_out;
+        match dir {
+            Ok(dir) => self.apps_dir = Some(dir),
+            Err(why) => self.trace(|| format!("apps folder {}", cut(&why, 256))),
+        }
+        // Invitations say whether they can be taken up.
+        self.rebuild();
+    }
+
+    /// Starts the game picked for its players at this window (an app for
+    /// one, alone), or ends the one there is. A built-in game starts at
+    /// once; an app's module is read first, on the blocking pool.
     pub(super) fn toggle_game(&mut self, tx: &mut Tx) {
         if self.play.is_some() {
             self.close_game(tx);
             return;
         }
-        let game = self.picked_game();
-        match Play::hot_seat(game, self.seats_for(game)) {
+        let game = self.picked_game().clone();
+        self.open_here(game, tx);
+    }
+
+    /// Opens `game` at this window, for as many as were set.
+    fn open_here(&mut self, game: App, tx: &mut Tx) {
+        let players = self.seats_for(&game);
+        let Some(wasm) = game.compiled_in() else {
+            self.trace(|| format!("app opening {}", game.id()));
+            self.app_opening = Some(game.id());
+            self.send(Cmd::OpenApp { app: game, players });
+            return;
+        };
+        self.start_here(&game, Arc::from(wasm), players, tx);
+    }
+
+    fn start_here(&mut self, game: &App, wasm: Arc<[u8]>, players: u32, tx: &mut Tx) {
+        match Play::here(game, wasm, players) {
             Ok(play) => {
-                self.trace(|| format!("game started {} hot-seat", game.id));
+                let how = match &play.kind {
+                    play::Kind::HotSeat { players: 1, .. } => "alone",
+                    _ => "hot-seat",
+                };
+                self.trace(|| format!("game started {} {how}", game.id()));
                 self.open_game(play, tx);
             }
             Err(why) => self.say_notice(why),
         }
     }
 
+    /// An app's module was read: it opens, if it is still the one asked
+    /// for and nothing else was opened or closed meanwhile.
+    pub(super) fn app_opened(&mut self, app: App, wasm: Arc<[u8]>, players: u32, tx: &mut Tx) {
+        if self.app_opening.as_deref() != Some(app.id().as_str()) {
+            self.trace(|| format!("app opened late {}", app.id()));
+            return;
+        }
+        self.app_opening = None;
+        if self.play.is_some() {
+            return;
+        }
+        self.start_here(&app, wasm, players, tx);
+    }
+
     /// Ends the game on screen; one at a table is left.
     pub(super) fn close_game(&mut self, _tx: &mut Tx) {
+        self.app_opening = None;
         if let Some(play) = self.play.take() {
             if play.table().is_some() {
                 self.send(Cmd::LeaveTable);
@@ -146,6 +217,7 @@ impl Client {
     /// Shows `play` in the panel, in place of a game there was, and gives
     /// it the keys. The window looks at it from then on (`play_tick`).
     fn open_game(&mut self, play: Play, tx: &mut Tx) {
+        self.app_opening = None;
         if let Some(old) = self.play.replace(play)
             && old
                 .table()
@@ -171,7 +243,7 @@ impl Client {
         self.trace(|| {
             format!(
                 "game started {} table seat={}",
-                started.game,
+                started.game.id(),
                 started.seat.map_or(-1, i64::from)
             )
         });
@@ -217,12 +289,13 @@ impl Client {
             self.say_notice(t("native.game.off"));
             return;
         }
-        let game = self.picked_game();
+        let game = self.picked_game().clone();
+        let seats = self.seats_for(&game);
         self.send(Cmd::Invite {
             server,
             channel,
-            game: game.id,
-            seats: self.seats_for(game),
+            game,
+            seats,
         });
     }
 
@@ -237,6 +310,9 @@ impl Client {
             seats,
             ..
         } = g;
+        let Some(game) = game else {
+            return;
+        };
         let here = self
             .play
             .as_ref()
@@ -358,6 +434,11 @@ impl Client {
                     at: None,
                     kind: MenuKind::Games(k.clone()),
                 });
+                // The folder is read as the menu opens, off this thread;
+                // the menu shows the last listing until the new one comes.
+                if !open {
+                    s.send(Cmd::ListApps);
+                }
             }),
         )
         .children(menu)
@@ -388,7 +469,7 @@ impl Client {
         };
         if let Some(play) = &self.play {
             return vec![
-                head(t(&format!("games.name.{}", play.game()))),
+                head(app_name(play.game())),
                 item(
                     "game-sound-menu".into(),
                     if self.game_sound {
@@ -432,7 +513,7 @@ impl Client {
                 ));
             }
         } else if let Some(g) = newest {
-            let name = t(&format!("games.name.{}", g.game));
+            let name = g.game.as_ref().map(app_name).unwrap_or_default();
             items.push(
                 item(
                     "game-join-newest".into(),
@@ -444,96 +525,188 @@ impl Client {
                 }),
             );
         }
-        let picked = self.picked_game();
-        for game in &play::GAMES {
-            let seats = if game.min == game.max {
-                tn("games.seats", i64::from(game.min), &[])
-            } else {
-                tp(
-                    "games.seatsRange",
-                    &[
-                        ("min", &game.min.to_string()),
-                        ("max", &game.max.to_string()),
-                    ],
-                )
-            };
-            let label = format!("{}  ·  {seats}", t(&format!("games.name.{}", game.id)));
-            if game.id != picked.id {
-                let id = game.id;
-                items.push(
-                    item(format!("game-pick-{id}"), label)
-                        .on_press(move |s: &mut Client| s.game_pick = id),
-                );
-                continue;
-            }
-            // The one picked: in the accent, with what can be done with it.
+        let picked = self.picked_game().id();
+        let (shipped, folder): (Vec<&App>, Vec<&App>) =
+            self.apps.iter().partition(|a| a.shipped().is_some());
+        for game in shipped {
+            items.extend(self.game_rows(game, game.id() == picked, tables && channel_here));
+        }
+        // The folder's files, under a heading of their own: each by the
+        // name its module claims and its file's name, as plain text, never
+        // among the games that came with the program.
+        items.push(head(t("native.apps.heading")));
+        for game in &folder {
+            items.extend(self.game_rows(game, game.id() == picked, tables && channel_here));
+        }
+        if self.apps_left_out > 0 {
+            items.push(hint(tn(
+                "native.apps.leftOut",
+                self.apps_left_out as i64,
+                &[],
+            )));
+        }
+        if folder.is_empty() {
+            let path = self
+                .apps_dir
+                .as_ref()
+                .map_or_else(|| "apps".to_owned(), |d| d.display().to_string());
+            items.push(hint(tp("native.apps.where", &[("path", &path)])));
+        }
+        items.push(
+            item("apps-folder".into(), t("native.apps.folder")).on_press(|s: &mut Client| {
+                s.menu = None;
+                s.send(Cmd::ShowAppsFolder);
+            }),
+        );
+        items
+    }
+
+    /// The row of `game` in the Games menu; for the one `picked`, what can
+    /// be done with it under it: how many play, inviting the channel
+    /// (where `invite`, and for two or more), and opening it here (alone
+    /// for one, else its players at this window). An app for one only
+    /// opens at its row.
+    fn game_rows(&self, game: &App, picked: bool, invite: bool) -> Vec<El> {
+        let th = &self.th;
+        let item = |id: String, label: String| parts::menu_item(id, None, label, false, th).px(S2);
+        let hint = |label: String| {
+            el().px(S2).pt(S1).pb(S2).child(
+                parts::small(label, th.text_3)
+                    .font(TEXT_S.lh(LINE_S))
+                    .wrap()
+                    .w_full(),
+            )
+        };
+        let mut items = Vec::new();
+        let id = game.id();
+        // A key for the row that tells two files apart, and stays one key.
+        let key = match game.shipped() {
+            Some(g) => g.id.to_owned(),
+            None => format!(
+                "app-{}",
+                self.apps.iter().position(|a| a.id() == id).unwrap_or(0)
+            ),
+        };
+        let seats = if game.min == game.max {
+            tn("games.seats", i64::from(game.min), &[])
+        } else {
+            tp(
+                "games.seatsRange",
+                &[
+                    ("min", &game.min.to_string()),
+                    ("max", &game.max.to_string()),
+                ],
+            )
+        };
+        let label = match game.file() {
+            // The first digits of its hash, as an invitation to it is
+            // shown to whoever lacks it.
+            Some(file) => format!(
+                "{}  ·  {}.wasm  ·  {seats}  ·  {}",
+                game.name,
+                file.file,
+                file.short_hash()
+            ),
+            None => format!("{}  ·  {seats}", app_name(game)),
+        };
+        if game.file().is_some() && game.max == 1 {
+            let game = game.clone();
+            items.push(item(format!("game-pick-{key}"), label).on_press_tx(
+                move |s: &mut Client, tx| {
+                    s.menu = None;
+                    s.game_pick = game.id();
+                    s.open_here(game.clone(), tx);
+                },
+            ));
+            return items;
+        }
+        if !picked {
             items.push(
-                el().key(format!("game-pick-{}", game.id))
-                    .px(S2)
-                    .pt(S2)
-                    .child(
-                        parts::words(label, th.accent)
-                            .font(TEXT_M.lh(LINE))
-                            .wrap()
-                            .w_full(),
-                    ),
+                item(format!("game-pick-{key}"), label)
+                    .on_press(move |s: &mut Client| s.game_pick = id.clone()),
             );
-            items.push(hint(t(&format!("games.about.{}", game.id))));
-            if game.max > game.min {
-                let n = self.seats_for(game);
-                let id = game.id;
-                let step = |key: &'static str, sign: &'static str, help: String, to: u32| {
-                    parts::small_btn(key, sign, Kind::Plain, th)
-                        .label(help.clone())
-                        .help(help)
-                        .on_press(move |s: &mut Client| {
-                            s.game_seats.insert(id, to);
-                        })
-                };
-                items.push(
-                    row()
-                        .center_y()
-                        .gap(S2)
-                        .px(S2)
-                        .pb(S1)
-                        .child(
-                            parts::small(t("games.players"), th.text_3)
-                                .font(TEXT_S.lh(LINE_S))
-                                .grow(1.0),
-                        )
-                        .child(step(
-                            "game-seats-fewer",
-                            "\u{2212}",
-                            t("games.fewer"),
-                            game.seats(n.saturating_sub(1)),
-                        ))
-                        .child(
-                            el().key("game-seats")
-                                .child(parts::words(n.to_string(), th.text).font(TEXT_M.lh(LINE))),
-                        )
-                        .child(step(
-                            "game-seats-more",
-                            "+",
-                            t("games.more"),
-                            game.seats(n + 1),
-                        )),
-                );
-            }
-            if tables && channel_here {
-                items.push(item("game-invite".into(), t("games.invite")).on_press_tx(
-                    |s: &mut Client, tx| {
-                        s.menu = None;
-                        s.invite_game(tx);
-                    },
-                ));
-            }
-            items.push(item("game-here".into(), t("games.playHere")).on_press_tx(
+            return items;
+        }
+        // The one picked: in the accent, with what can be done with it.
+        items.push(
+            el().key(format!("game-pick-{key}")).px(S2).pt(S2).child(
+                parts::words(label, th.accent)
+                    .font(TEXT_M.lh(LINE))
+                    .wrap()
+                    .w_full(),
+            ),
+        );
+        let about = match (game.shipped(), game.file()) {
+            (Some(g), _) => t(&format!("games.about.{}", g.id)),
+            (None, Some(file)) => file
+                .about
+                .as_ref()
+                .map(|a| a.about.clone())
+                .unwrap_or_default(),
+            (None, None) => String::new(),
+        };
+        if !about.is_empty() {
+            items.push(hint(about));
+        }
+        let n = self.seats_for(game);
+        if game.max > game.min {
+            let step = |key: &'static str, sign: &'static str, help: String, to: u32| {
+                let id = id.clone();
+                parts::small_btn(key, sign, Kind::Plain, th)
+                    .label(help.clone())
+                    .help(help)
+                    .on_press(move |s: &mut Client| {
+                        s.game_seats.insert(id.clone(), to);
+                    })
+            };
+            items.push(
+                row()
+                    .center_y()
+                    .gap(S2)
+                    .px(S2)
+                    .pb(S1)
+                    .child(
+                        parts::small(t("games.players"), th.text_3)
+                            .font(TEXT_S.lh(LINE_S))
+                            .grow(1.0),
+                    )
+                    .child(step(
+                        "game-seats-fewer",
+                        "\u{2212}",
+                        t("games.fewer"),
+                        game.seats(n.saturating_sub(1)),
+                    ))
+                    .child(
+                        el().key("game-seats")
+                            .child(parts::words(n.to_string(), th.text).font(TEXT_M.lh(LINE))),
+                    )
+                    .child(step(
+                        "game-seats-more",
+                        "+",
+                        t("games.more"),
+                        game.seats(n + 1),
+                    )),
+            );
+        }
+        if invite && n >= 2 {
+            items.push(item("game-invite".into(), t("games.invite")).on_press_tx(
                 |s: &mut Client, tx| {
                     s.menu = None;
-                    s.toggle_game(tx);
+                    s.invite_game(tx);
                 },
             ));
         }
+        let here = if n == 1 {
+            t("native.apps.open")
+        } else {
+            t("games.playHere")
+        };
+        items.push(
+            item("game-here".into(), here).on_press_tx(|s: &mut Client, tx| {
+                s.menu = None;
+                s.toggle_game(tx);
+            }),
+        );
         items
     }
 
@@ -553,9 +726,11 @@ impl Client {
         // is the root's, known from its first layout on.
         let window_h = cx.layout_size("schatter").map_or(860.0, |size| size[1]);
         let by_height = ((window_h * 0.72 - 96.0) / aspect).max(0.0);
-        let id = play.game();
-        let game = t(&format!("games.name.{id}"));
-        let keys = t(&format!("games.keys.{id}"));
+        let app = play.game();
+        let game = app_name(app);
+        // Words of a built-in game's own; an app has none but these.
+        let id = app.shipped().map(|g| g.id);
+        let keys = id.map_or_else(String::new, |id| t(&format!("games.keys.{id}")));
         let name = |server: Option<&str>, user: &str| {
             server
                 .and_then(|k| self.server(k))
@@ -563,22 +738,35 @@ impl Client {
                 .map_or_else(String::new, |st| cut(&st.name_of(user), 32))
         };
         let (title, status) = match &play.kind {
+            play::Kind::HotSeat { players: 1, .. } => (
+                game.clone(),
+                match (&play.status, &picture) {
+                    (Some(status), _) => status.clone(),
+                    (None, Some(_)) => String::new(),
+                    (None, None) => t("games.starting"),
+                },
+            ),
             play::Kind::HotSeat { players, .. } => (
                 tp(
                     "games.hotSeat",
                     &[("game", &game), ("n", &players.to_string())],
                 ),
-                match (&play.status, &picture) {
-                    (Some(status), _) => status.clone(),
-                    (None, Some(p)) if p.your_turn => tp(
+                match (&play.status, &picture, id) {
+                    (Some(status), _, _) => status.clone(),
+                    (None, Some(p), Some(id)) if p.your_turn => tp(
                         &format!("games.seatTurn.{id}"),
                         &[
                             ("n", &p.seat.map_or(0, |s| s + 1).to_string()),
                             ("keys", &keys),
                         ],
                     ),
-                    (None, Some(_)) => t(&format!("games.moving.{id}")),
-                    (None, None) => t("games.starting"),
+                    (None, Some(p), None) if p.your_turn => tp(
+                        "native.apps.seatTurn",
+                        &[("n", &p.seat.map_or(0, |s| s + 1).to_string())],
+                    ),
+                    (None, Some(_), Some(id)) => t(&format!("games.moving.{id}")),
+                    (None, Some(_), None) => String::new(),
+                    (None, None, _) => t("games.starting"),
                 },
             ),
             play::Kind::Table {
@@ -598,18 +786,34 @@ impl Client {
                     Some(_) => tp("games.with", &[("game", &game), ("names", &names)]),
                     None => tp("games.watching", &[("game", &game), ("names", &names)]),
                 };
-                let status = match (&play.status, &picture) {
-                    (Some(status), _) => status.clone(),
-                    (None, Some(p)) if p.your_turn => {
+                let status = match (&play.status, &picture, id) {
+                    (Some(status), _, _) => status.clone(),
+                    (None, Some(p), Some(id)) if p.your_turn => {
                         tp(&format!("games.yourTurn.{id}"), &[("keys", &keys)])
                     }
-                    (None, Some(_)) => t("games.waiting"),
-                    (None, None) => t("games.starting"),
+                    (None, Some(p), None) if p.your_turn => t("native.apps.yourTurn"),
+                    (None, Some(_), _) => t("games.waiting"),
+                    (None, None, _) => t("games.starting"),
                 };
                 (title, status)
             }
         };
         let over = play.over;
+        // What runs, said where the module cannot draw: an app of the
+        // folder by its file, so that it cannot pass for a game of the
+        // program or one of its dialogs.
+        let from = app.file().map(|file| {
+            parts::small(
+                tp(
+                    "native.apps.from",
+                    &[("file", &format!("{}.wasm", file.file))],
+                ),
+                th.text_3,
+            )
+            .font(TEXT_S.lh(LINE_S))
+            .wrap()
+            .w_full()
+        });
         let sound = if self.game_sound {
             t("games.soundOn")
         } else {
@@ -683,17 +887,28 @@ impl Client {
                     if m.ctrl || m.alt || m.cmd || m.logo {
                         return false;
                     }
-                    match (play::key_code(&event.key), &s.play) {
-                        (Some(code), Some(play)) => {
-                            play.key(code);
-                            if !s.game_held.contains(&code) && s.game_held.len() < 16 {
-                                s.game_held.push(code);
-                            }
-                            tx.live_only();
-                            true
-                        }
-                        _ => false,
+                    let Some(play) = &s.play else {
+                        return false;
+                    };
+                    // A key goes as the key (kind 4) a game knows, and
+                    // what it typed as characters (kind 8) for an app that
+                    // takes text: both for one press, a letter or Space.
+                    let code = play::key_code(&event.key);
+                    let typed = play::typed(&event.key);
+                    if code.is_none() && typed.is_empty() {
+                        return false;
                     }
+                    if let Some(code) = code {
+                        play.key(code);
+                        if !s.game_held.contains(&code) && s.game_held.len() < 16 {
+                            s.game_held.push(code);
+                        }
+                    }
+                    for character in typed {
+                        play.text(character);
+                    }
+                    tx.live_only();
+                    true
                 })
                 // A game that goes by how long a key is held (walking) is
                 // told when it is let go of.
@@ -748,6 +963,7 @@ impl Client {
                                 .on_press_tx(|s: &mut Client, tx| s.close_game(tx)),
                         ),
                 )
+                .children(from)
                 .child(row().w_full().justify_center().child(table))
                 .child(
                     parts::words(status, if over { th.accent } else { th.text })
@@ -756,6 +972,15 @@ impl Client {
                         .w_full(),
                 ),
         )
+    }
+}
+
+/// What a game or app is called in the window: a built-in game in the
+/// window's words, an app by the name its module claims.
+pub(super) fn app_name(app: &App) -> String {
+    match app.shipped() {
+        Some(g) => t(&format!("games.name.{}", g.id)),
+        None => app.name.clone(),
     }
 }
 
