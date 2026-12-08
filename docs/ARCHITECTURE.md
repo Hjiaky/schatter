@@ -1322,7 +1322,8 @@ versions the server does not (`native/README.md`). It runs on Linux
   another at once because it simulated less than its clock asked (pool
   does 40 ms of table a call); then it is called again, at most 8 times in
   one go, each call with its own fuel. A module gets
-  six imports (draw, send, log, finish, random, sound) and nothing else; no
+  six imports (draw, send, log, finish, random, sound), and an app two
+more (load, save: below), and nothing else; no
   floats, no start function, no second memory, no SIMD or threads. Its ends:
   2 MB of module, 16 MB of memory, 20 million units of fuel per call (out
   of fuel once stops the game; what that is in time depends on the code
@@ -1334,7 +1335,10 @@ versions the server does not (`native/README.md`). It runs on Linux
   shapes a frame, messages of at most 4096 bytes, 10 at once and 10 a
   second, log lines of 256 bytes, 5 a second, sounds 16 at once and 60 a
   second, frames at least 4 ms apart. Input is the pointer (moved, pressed,
-  let go of), a key pressed and a key let go of, the wheel, and once the
+  let go of), a key pressed and a key let go of (Backspace, Tab and Delete
+  among them), a character typed (never a control character: the host
+  drops any other before the module sees it; a key that composed several
+  gives each; the panel takes no input method), the wheel, and once the
   window's language. A game does not send sound: it names one of
   the host's few sounds (a ball on a ball, a cushion, a pocket, a cue, and
   Schrottdrift's cascade, fuse chime, heavy blast, drone motor and flyover;
@@ -1370,6 +1374,44 @@ versions the server does not (`native/README.md`). It runs on Linux
   offering a game there, and a game under way there ends saying why. A
   lost connection ends a game at a table on that server: what was missed
   meanwhile cannot be caught up yet.
+- **Apps** (`native/src/apps.rs`, `docs/design/apps-proposal.md`). An app
+  is a module for the same host, put by the person in `apps/` in the
+  program's directory (made private, as the directory is; a link there is
+  not taken). Nothing is ever taken from a message or a server. The folder
+  is read on the blocking pool when the program starts and when the Games
+  menu opens, one reading at a time and one more waiting; a reading looks
+  at the first 256 entries, takes regular files ending in `.wasm` (links,
+  directories, pipes and devices are passed by) of at most 2 MB by their
+  size, reads each to 2 MB and a byte, and lists 32 at most, by name; what
+  is left out for size, number or reading is counted and said in one line.
+  A file's name is shown cut to 32 characters, without control characters
+  or any that turn text around. Each is named by its SHA-256 and by what
+  its custom section `schatter-app` says (`manifest.rs`: at most 1 kB of
+  JSON, read without running anything, every field held to a form; without
+  one, the file's name and one seat). A file with the hash of a built-in
+  game is that game and is not listed again. Its module is read again, the
+  same way, when it is opened, invited to or joined, and the hash it has
+  then is what is invited, sealed and checked on joining (a file changed
+  since it was listed is not joined). An app for one runs alone over the
+  loopback, with an identity made for that run; one for several is invited
+  to and played at a table as a game is. The panel names a folder app's
+  file, outside what the app draws. "Open apps folder" asks the file
+  manager over D-Bus, on the `notify` thread; where it cannot, the window
+  says where the folder is.
+- **An app's blob.** An app may keep up to 64 kB on this machine and
+  nowhere else (`load`, `save`; `crates/game/src/blob.rs`), in
+  `<file>.data` beside its module: only the player's own seat at a folder
+  app has one (at one window, the first seat saves and the others only
+  load; a watcher and a built-in game have none). It is read at each
+  `load`, on the game thread: a regular file of at most 64 kB, checked
+  again once opened (on Unix opened without waiting, and the same file as
+  was looked at), read to 64 kB and a byte; anything else is nothing kept.
+  A save goes through a temporary file of its own (mode 0600), is synced
+  and renamed into place; length 0 removes the file. Two saves at once,
+  then one every 5 seconds, per run; a refused save is 0, never a fault.
+  `load` costs 1 000 units of fuel and 4 a byte it may write, `save` 4 a
+  byte it writes. What is kept differs between the people at a table and
+  is never shared state.
 - **Coming back.** The voice channel is joined again with the connection.
   A voice connection that worked and then broke, or that the server starts
   over (`renegotiate`), is made again, at most five times in a row with
@@ -1409,7 +1451,8 @@ It holds to the rules of the core, with these ends of its own:
   `keys`, and the tray's (ksni); `updates` and `asks`, which hand the
   window what the connection and the desktop say; `game` while a game is
   open; and tokio's blocking pool, for decoding pictures and sounds,
-  opening and closing the sound card, reading, hashing and making the
+  opening and closing the sound card, reading the apps folder and an
+  app's module, reading, hashing and making the
   thumbnail of a file to upload, and reading and writing the files the
   person sends ephemerally, saves or plays from their own sounds.
 - **Queues:** 1024 updates between the connection and the window (when
@@ -1442,7 +1485,11 @@ It holds to the rules of the core, with these ends of its own:
 - **Ephemeral messages:** 32 transfers and 64 MB of files on their way in,
   128 MB of whole files and 200 messages a server in the window; a file
   that does not fit is said not to have arrived.
-- **Games:** one at a time, at one table on one server at most.
+- **Games:** one at a time, at one table on one server at most; an app is
+  a game here. One reading of the apps folder running and one waiting, one
+  app being opened, 32 apps listed of 256 entries looked at; at most 16
+  typed characters handed on for one key; the `notify` thread's queue of
+  4 also carries the asks to show the apps folder.
 
 ## Roles
 

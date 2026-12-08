@@ -1,6 +1,11 @@
 # Design: small apps in the native client (proposal)
 
-Status: **proposal, nothing built.** Written 2026-12-08 against commit `53fb4a3`. Every statement
+Status: **built** (2026-12-08), steps 1 to 4 of §7, as `docs/ARCHITECTURE.md` → "The native
+client" → Apps now says. Differences from what is below: the folder is also read once when the
+program starts; an app whose file has the hash of a built-in game is that game; an app for
+several played at one window keeps no blob; and the notepad (`games/notepad`) found what the
+interface still lacks: measuring text (shape 6 is drawn in a proportional face), a way for an
+idle app to sleep rather than ask for frames, Home and End. Written 2026-12-08 against commit `53fb4a3`. Every statement
 about this repository names the file and line it was checked against at that commit; what was
 not checked says so. The owner's answers of that day are in §8; the questions still open are
 in §9.
