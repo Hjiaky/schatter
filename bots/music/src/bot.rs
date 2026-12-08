@@ -284,11 +284,9 @@ impl Bot {
                 reference: Some(id),
                 message,
                 ..
-            } => {
-                if self.face.as_ref().is_some_and(|f| f.id == *id) {
-                    eprintln!("the server refused the panel: {message}");
-                    self.face = None;
-                }
+            } if self.face.as_ref().is_some_and(|f| f.id == *id) => {
+                eprintln!("the server refused the panel: {message}");
+                self.face = None;
             }
             _ => {}
         }
