@@ -874,7 +874,7 @@ nothing (a deafened client hears nothing either way) and lets a program
 that never listens, such as a bot that plays music or a film, stay in a
 busy channel all evening: it joins deafened, and only its own share's
 slots count towards starting over. Its share is not ended, and its
-viewers not lost, by people coming and going (Known gaps 38 for someone
+viewers not lost, by people coming and going (Known gaps 40 for someone
 who listens).
 
 Moving to another voice channel is a leave for those who see only the old
@@ -2638,7 +2638,7 @@ numbers:
     so a client that drew a kept panel and missed its cause shows it until
     it asks again (after a reconnect it does). The native client draws
     neither progress nor kept panels yet; the core gives it both.
-38. Someone who shares and listens loses their share's viewers about
+40. Someone who shares and listens loses their share's viewers about
     every hundred arrivals in their channel: their connection is started over
     (`renegotiate`, see [Voice](#voice)), the share ends with it, and "a
     watch ends with the share", so everyone watching has to watch again.
@@ -2647,7 +2647,7 @@ numbers:
     library recycles a slot only when the other side offers it) or keeping
     the watches of a share across a quick rejoin, which needs the web
     client to take a watch back it did not ask for anew.
-39. A bot that plays was measured on one machine over loopback only
+41. A bot that plays was measured on one machine over loopback only
     (`docs/design/bots-media-spike.md`): not over a real network with loss,
     not with many listeners, not in Firefox or Safari, not for hours. What
     it says a track is (the title from the file's tags) is the uploader's
