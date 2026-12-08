@@ -5,11 +5,21 @@ It connects to a server with a key of its own, joins by an invite the
 first time, and when someone names it in a channel (mentions it) it
 answers with a message that carries a **panel**: two fields (who asked,
 and where), a status, two buttons and a choice. A second later it edits
-the answer once, and the status goes from busy to done.
+the answer, and the status goes from busy to done.
 
-The buttons and the choice cannot be pressed yet: presses are step 3 of
-the roadmap in `docs/design/bots-proposal.md`. What a panel may hold is
-§12 there.
+Where the server lists `press`, the buttons and the choice can be
+pressed, and each press edits the panel and names who pressed it:
+
+- **Again** makes it busy again for a second.
+- **Stop** stops it ("Stopped by *name*") and puts **Undo** in its place.
+  Only whoever stopped it may undo that; anyone else who presses Undo is
+  told so in the panel. This is how a bot checks who pressed: the core
+  has checked the presser's signature, and the press names them.
+- **Size** (the choice) says which size was chosen, and by whom.
+
+A press for a panel that is not the bot's own, or that it sent before it
+last connected, is left alone. What a panel may hold is §12 of
+`docs/design/bots-proposal.md`, a press §13.
 
 ## Commands
 
@@ -61,7 +71,8 @@ mark, as with a role.
 
 `cargo test -p schatter-example-bot` runs the binary against a real
 server (`tests/e2e.rs`): it joins by an invite, is marked, answers when
-named, changes its answer once, and comes back with its key without an
-invite; and, marked, it declares its two commands and answers a run of
-each with a panel, while a run that does not fit is refused by the
-server.
+named, changes its answer, is pressed (each button and the choice, and an
+Undo by someone who did not stop it, which it refuses), and comes back
+with its key without an invite; and, marked, it declares its two commands
+and answers a run of each with a panel, while a run that does not fit is
+refused by the server.

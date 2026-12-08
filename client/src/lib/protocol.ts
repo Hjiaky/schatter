@@ -125,6 +125,10 @@ export interface Member {
   skin?: WornSkin;
   /** A program, as an admin of the server stated (feature `bot`). The server's word, like a role. */
   bot?: true;
+  /** Of a bot: who stated it, by marking or by the invite it came in by (feature `bot_invite`). */
+  bot_by?: string;
+  /** Of a bot: since when it is marked. */
+  bot_at?: number;
 }
 
 /**
@@ -217,6 +221,8 @@ export interface InviteInfo {
   max_uses: number | null;
   uses: number;
   expires_at: number | null;
+  /** Whoever comes in by it is marked a bot (feature `bot_invite`). */
+  bot?: true;
 }
 
 /** How someone got here; for moderators. */
@@ -257,6 +263,7 @@ export type Action =
   | { k: 'unban'; user: string }
   | { k: 'voice_mute'; user: string; on: boolean }
   | { k: 'bot'; user: string; on: boolean }
+  | { k: 'bot_invite'; expires_in?: number }
   | { k: 'voice_kick'; user: string }
   | { k: 'invite_revoke'; code: string }
   | { k: 'invite_create'; max_uses?: number; expires_in?: number }
@@ -478,10 +485,12 @@ export type ClientMsg =
   | { t: 'block'; user: string; on: boolean }
   | { t: 'dm_policy'; allow: 'everyone' | 'nobody' }
   | { t: 'poke'; to: string; id: string; ts: number; text: string; sig: string }
+  | { t: 'press'; channel: string; msg: string; button: string; id: string; ts: number; sig: string }
   | { t: 'dm_archive'; channel: string; on: boolean; seq?: number }
   | { t: 'notify_set'; scope: string; level: NotifyLevel | null }
   | { t: 'set_name'; name: string }
   | { t: 'presence_get'; user: string }
+  | { t: 'bot_reads'; user: string }
   | { t: 'active' }
   | { t: 'set_avatar'; data?: string }
   | { t: 'set_icon'; data?: string }
@@ -562,6 +571,7 @@ export type ServerMsg =
   | { t: 'dm_settings'; blocked: string[]; dm_open: boolean }
   | { t: 'poke'; from: string; id: string; ts: number; text: string; sig: string }
   | { t: 'poked'; id: string }
+  | { t: 'press_sent'; id: string; to: number }
   | { t: 'member'; member: Member }
   | { t: 'channel'; channel: Channel }
   | { t: 'channel_deleted'; id: string }
@@ -576,6 +586,7 @@ export type ServerMsg =
   | { t: 'audit'; entries: AuditEntry[]; more: boolean; next?: number }
   | { t: 'member_info'; info: MemberInfo }
   | { t: 'presence'; presence: Presence }
+  | { t: 'bot_reads'; user: string; channels: string[] }
   | { t: 'voice_state'; state: VoiceState }
   | { t: 'voice_answer'; sdp: string }
   | { t: 'voice_offer'; sdp: string; screen?: ScreenSlots }
@@ -807,6 +818,14 @@ export const gamePayload = (serverId: string, tableId: string, moduleSha256: str
 /** A poke names who it is for, so a server cannot hand it to someone else. */
 export const pokePayload = (serverId: string, to: string, pokeId: string, ts: number, text: string) =>
   `schatter-poke-v1\n${serverId}\n${to}\n${pokeId}\n${ts}\n${text}`;
+
+/**
+ * A press of a button of a bot's panel (feature `press`, `proto::press_payload`): the presser
+ * names the message and the button (or the option of a choice), so a server cannot turn it into
+ * another press. Nothing is kept: it goes to the bot's connections alone.
+ */
+export const pressPayload = (serverId: string, channel: string, msg: string, button: string, pressId: string, ts: number) =>
+  `schatter-press-v1\n${serverId}\n${channel}\n${msg}\n${button}\n${pressId}\n${ts}`;
 
 /**
  * Whether each of these is a string on one line. Every signed string is lines, and only the field

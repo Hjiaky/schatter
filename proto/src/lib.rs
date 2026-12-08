@@ -119,6 +119,29 @@ pub fn poke_payload(server_id: &str, to: &str, id: &str, ts: i64, text: &str) ->
     format!("schatter-poke-v1\n{server_id}\n{to}\n{id}\n{ts}\n{text}")
 }
 
+/// A press of a button of a bot's panel (feature `press`;
+/// `docs/design/bots-proposal.md` §13): the presser states that they
+/// pressed `button` of the message `msg` in `channel`, once (`id`, chosen
+/// by the presser), on this server. A choice is pressed with the id of the
+/// option chosen. Naming the message and the button keeps a server from
+/// turning one press into another; naming the server keeps it from
+/// carrying the press to another server.
+pub fn press_payload(
+    server_id: &str,
+    channel: &str,
+    msg: &str,
+    button: &str,
+    id: &str,
+    ts: i64,
+) -> String {
+    format!("schatter-press-v1\n{server_id}\n{channel}\n{msg}\n{button}\n{id}\n{ts}")
+}
+
+/// How far (unix ms, either way) the time of a press may lie from the
+/// clock of whoever takes it: the server refuses one further off, and the
+/// Rust core passes none on. Ten minutes, as for an ephemeral message.
+pub const PRESS_SLACK_MS: i64 = 10 * 60 * 1000;
+
 /// A bot's list of commands (`commands_set`, feature `commands`): the bot
 /// states it, once, to this server, at `ts`. `commands` is compact JSON
 /// (see [`command`]) and validated to hold no line break.
@@ -295,6 +318,28 @@ mod tests {
             auth_payload("srv", "h", "n"),
         ] {
             assert!(!other.starts_with("schatter-game-"));
+        }
+    }
+
+    #[test]
+    fn a_press_is_signed_under_its_own_prefix() {
+        assert_eq!(
+            press_payload(
+                "srv",
+                "chan",
+                "msg0000000000000001",
+                "again",
+                "prs0000000000000001",
+                7
+            ),
+            "schatter-press-v1\nsrv\nchan\nmsg0000000000000001\nagain\nprs0000000000000001\n7"
+        );
+        for other in [
+            message_payload("srv", "c", "i", 0, ""),
+            act_payload("srv", "i", 0, ""),
+            poke_payload("srv", "t", "i", 0, ""),
+        ] {
+            assert!(!other.starts_with("schatter-press-"));
         }
     }
 

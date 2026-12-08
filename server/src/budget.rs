@@ -144,6 +144,10 @@ pub struct Budgets {
     pub new_dms: TokenBucket,
     /// Pokes: each one rings on someone else's devices.
     pub pokes: TokenBucket,
+    /// Presses of a bot's panel: each is passed on to the bot's
+    /// connections, and costs the server a look into the database and at
+    /// a stored panel.
+    pub presses: TokenBucket,
     /// Bytes of ephemeral messages handed on, as the frames that carry
     /// them go out, counted once for every connection they go to: nothing
     /// of them is stored, but each costs the server what it sends out.
@@ -208,6 +212,11 @@ impl Budgets {
             // a noise of it. Whoever is poked by someone they do not want
             // to hear from blocks them.
             pokes: TokenBucket::new(3.0, 1.0 / 20.0),
+            // Ten in a row, then one a second: going through the options
+            // of a choice, or pressing again when a bot is slow, and no
+            // more. Each reaches only the bot, which may be busy with
+            // what every press asks of it.
+            presses: TokenBucket::new(10.0, 1.0),
             // 640 MB at once (8 MB of files, as base64 in frames, to
             // about sixty connections), then 256 kB a second, which is
             // about 900 MB an hour.
@@ -257,6 +266,7 @@ impl Budgets {
             &self.commands,
             &self.new_dms,
             &self.pokes,
+            &self.presses,
             &self.relay,
             &self.reads,
             &self.tables,

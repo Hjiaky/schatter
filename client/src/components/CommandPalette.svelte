@@ -47,6 +47,7 @@
       aria-selected={i === at}
       data-testid="command-option"
       data-name={e.command.name}
+      data-bot={e.bot}
       onpointerdown={(ev) => ev.preventDefault()}
       onclick={() => onchoose(e)}
     >

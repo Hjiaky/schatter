@@ -12,6 +12,8 @@ if [ -n "${1:-}" ]; then
   export E2E_SHOTS=$(cd "$1" && pwd)
 fi
 cargo build
+# The bot whose panel is drawn (bots/example), in the workspace above.
+cargo build --manifest-path ../Cargo.toml -p schatter-example-bot
 cargo test --test e2e --test look --no-run
 # A click on a notification, and the tray's menu, with stand-ins for what
 # shows them.

@@ -14,7 +14,7 @@ use tokio::sync::mpsc;
 use crate::app::{App, CaseChange, Out, Outbox, Perm};
 use crate::auth;
 use crate::budget::{Budgets, TokenBucket};
-use crate::db::{self, Audit, InsertMessage, NewMessage, Page};
+use crate::db::{self, Admitted, Audit, InsertMessage, NewMessage, Page};
 use crate::ephemeral;
 use crate::files::Refused;
 use crate::proto::*;
@@ -533,16 +533,17 @@ fn admit(app: &App, asking: &Asking, ip: Option<IpAddr>) -> Reply<(Member, bool)
                     "This server is admitting new people slowly right now. Try again later.",
                 ));
             }
+            // A code has one form; what has another is not looked up.
+            let code = invite.as_deref().filter(|code| auth::is_code(code));
             if !claims_ownership && !app.cfg.open {
-                // A code has one form; what has another is not looked up.
                 // The use and the member are written together.
-                let code = invite.as_deref().filter(|code| auth::is_code(code));
                 match code {
                     Some(_) if !joins.has_one() => return Err(often()),
                     // Used only while its maker may still invite (R01-1),
                     // and written with the member in one transaction
-                    // (R03-9).
-                    Some(code) if app.db.admit_invited(user, &name, code)? => {}
+                    // (R03-9); an invite for a bot marks them in it too.
+                    Some(code)
+                        if app.db.admit_invited(user, &name, code, false)? != Admitted::No => {}
                     _ => {
                         return Err(Reject::new(
                             "invite_required",
@@ -551,7 +552,20 @@ fn admit(app: &App, asking: &Asking, ip: Option<IpAddr>) -> Reply<(Member, bool)
                     }
                 }
             } else {
-                app.db.admit_user(user, &name, None)?;
+                // An open server needs no invite, and takes one only to
+                // mark a bot: a program its admin let in that way is not
+                // let in unmarked because the door was open anyway. One
+                // that marks nobody (used, run out, or not for a bot)
+                // leaves the newcomer to come in as anyone does.
+                let marked = match code {
+                    Some(code) if !claims_ownership => {
+                        app.db.admit_invited(user, &name, code, true)? == Admitted::Bot
+                    }
+                    _ => false,
+                };
+                if !marked {
+                    app.db.admit_user(user, &name, None)?;
+                }
             }
             joins.take();
             // As the database has them now: someone who comes back may
@@ -1016,6 +1030,31 @@ impl Conn {
                 Ok(())
             }
 
+            // What a bot reads, so that whoever shares a channel with it
+            // can know. Asked about anyone else, or someone not there,
+            // the same answer. Only channels the asker may view are
+            // named: a bot does not tell what else there is.
+            ClientMsg::BotReads { user } => {
+                if !auth::is_hex(&user, 64) {
+                    return Err(Reject::not_found("Bot"));
+                }
+                self.read()?;
+                let bot = app
+                    .db
+                    .user(&user)?
+                    .filter(|m| m.bot)
+                    .ok_or_else(|| Reject::not_found("Bot"))?;
+                let channels = app
+                    .db
+                    .channels(&me.id)?
+                    .into_iter()
+                    .filter(|c| app.can(&me, Perm::View, c) && app.can(&bot, Perm::View, c))
+                    .map(|c| c.id)
+                    .collect();
+                app.send_to(self.session, &ServerMsg::BotReads { user, channels });
+                Ok(())
+            }
+
             ClientMsg::Active => Ok(()),
 
             ClientMsg::PresenceGet { user } => {
@@ -1426,6 +1465,17 @@ impl Conn {
                 sig,
             } => self
                 .poke(&me, &to, &id, ts, &text, &sig)
+                .map_err(|r| r.with_ref(&id)),
+
+            ClientMsg::Press {
+                channel,
+                msg,
+                button,
+                id,
+                ts,
+                sig,
+            } => self
+                .press(&me, &channel, &msg, &button, &id, ts, &sig)
                 .map_err(|r| r.with_ref(&id)),
 
             ClientMsg::DmPolicy { allow } => {
@@ -1946,6 +1996,102 @@ impl Conn {
         Ok(())
     }
 
+    /// Passes a press of a bot's panel on to the bot's connections
+    /// (feature `press`). Nothing is kept or logged, and nobody else is
+    /// told. What the presser may not see, a message that is not there or
+    /// not a bot's, and a button its stored panel does not hold are all
+    /// refused alike, as a message that is not there: nothing is learnt
+    /// from pressing about what one cannot see.
+    #[allow(clippy::too_many_arguments)]
+    fn press(
+        &self,
+        me: &Member,
+        channel: &str,
+        msg: &str,
+        button: &str,
+        id: &str,
+        ts: i64,
+        sig: &str,
+    ) -> Reply {
+        let app = &self.app;
+        // The form of every field first: nothing that cannot be is looked
+        // up, and none of it can break a line of the signed string.
+        if !valid_id(id) {
+            return Err(Reject::bad("Invalid press id."));
+        }
+        let channel_form = !channel.is_empty()
+            && channel.len() <= 64
+            && channel
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+        if !channel_form || !valid_id(msg) || !schatter_proto::panel::valid_id(button) {
+            return Err(Reject::not_found("Message"));
+        }
+        check_ts(ts)?;
+        // A press is of now: one from another time could be a recording
+        // handed in again.
+        if ts.abs_diff(db::now_ms()) > schatter_proto::PRESS_SLACK_MS.unsigned_abs() {
+            return Err(Reject::bad("Your clock is too far off to press."));
+        }
+        active(me)?;
+        // Every attempt that is well formed costs a press, found or not,
+        // so the budget says nothing about what is there either.
+        if !self.budgets.presses.take() {
+            return Err(Reject::new("rate_limited", "You are pressing too often."));
+        }
+        let payload = auth::press_payload(app.key.id(), channel, msg, button, id, ts);
+        if !auth::verify(&self.user, &payload, sig) {
+            return Err(Reject::new("bad_signature", "Signature check failed."));
+        }
+        // Authority, from the database at this request: the presser may
+        // see the channel (or is one of the two of the conversation), the
+        // message is there, its author is a member marked a bot now and is
+        // not the presser, and its stored panel holds this button.
+        let missing = || Reject::not_found("Message");
+        self.channel(me, channel, ChannelKind::Text, Perm::View)
+            .map_err(|_| missing())?;
+        let message = match app.db.message_ref(msg)? {
+            Some(m) if m.channel == channel && m.author != me.id => m,
+            _ => return Err(missing()),
+        };
+        match app.db.user(&message.author)? {
+            Some(author) if author.bot => {}
+            _ => return Err(missing()),
+        }
+        if !message
+            .meta
+            .as_deref()
+            .is_some_and(|meta| crate::press::pressable(meta, button))
+        {
+            return Err(missing());
+        }
+        // Not told why, as with a message: a block is the blocker's own
+        // business.
+        if app.db.blocked_by(&message.author)?.contains(&self.user) {
+            return Err(Reject::new("blocked", "This press cannot be delivered."));
+        }
+        let to = app.send_to_user_counted(
+            &message.author,
+            &ServerMsg::Press {
+                channel: channel.to_owned(),
+                msg: msg.to_owned(),
+                button: button.to_owned(),
+                id: id.to_owned(),
+                ts,
+                from: self.user.clone(),
+                sig: sig.to_owned(),
+            },
+        );
+        app.send_to(
+            self.session,
+            &ServerMsg::PressSent {
+                id: id.to_owned(),
+                to,
+            },
+        );
+        Ok(())
+    }
+
     /// A signed action: checked, applied and acknowledged with `acted`.
     fn act(&self, me: &Member, id: &str, ts: i64, act: &str, sig: &str) -> Reply {
         self.limit(&self.budgets.actions)?;
@@ -2158,6 +2304,8 @@ impl Conn {
                 card: None,
                 skin: None,
                 bot: false,
+                bot_by: None,
+                bot_at: None,
                 ..member.clone()
             },
         });
@@ -2197,6 +2345,8 @@ impl Conn {
                             card: None,
                             skin: None,
                             bot: false,
+                            bot_by: None,
+                            bot_at: None,
                             ..me.clone()
                         },
                     });
@@ -2843,10 +2993,48 @@ impl Conn {
                     return Err(Reject::bad("A bot holds no role. Take theirs away first."));
                 }
                 if self
-                    .commit(audit, |tx| db::set_user_bot(tx, &user, on))?
+                    .commit(audit, |tx| db::set_user_bot(tx, &user, on, &me.id))?
                     .is_some()
                 {
                     self.broadcast_member(&user)?;
+                }
+            }
+
+            // An invite that marks whoever it lets in as a bot: the way to
+            // add a program that has no key here yet. For one use and not
+            // for long, since it lets in whoever holds it, and it is an
+            // admin's word that whoever that is, is a program.
+            Action::BotInvite { expires_in } => {
+                require(me, Role::Admin)?;
+                active(me)?;
+                let seconds = match expires_in {
+                    None => BOT_INVITE_DEFAULT_S,
+                    Some(s) if (1..=BOT_INVITE_MAX_S).contains(&s) => s,
+                    Some(_) => {
+                        return Err(Reject::bad("An invite for a bot lasts a week at most."));
+                    }
+                };
+                let expires_at = now.saturating_add(seconds.saturating_mul(1000));
+                if !valid_time(expires_at) {
+                    return Err(Reject::bad("An invite for a bot lasts a week at most."));
+                }
+                if app.db.live_bot_invites_by(&me.id)? >= MAX_BOT_INVITES
+                    || app.db.live_invites_by(&me.id)? >= MAX_INVITES_PER_MOD
+                {
+                    return Err(Reject::bad(format!(
+                        "You have {MAX_BOT_INVITES} invites for bots that still work. \
+                         Revoke some first."
+                    )));
+                }
+                let code = auth::random_code();
+                if self
+                    .commit(audit, |tx| {
+                        db::drop_dead_invites(tx, &me.id)?;
+                        db::insert_bot_invite(tx, &code, &me.id, expires_at)
+                    })?
+                    .is_some()
+                {
+                    app.send_to(self.session, &ServerMsg::Invite { code });
                 }
             }
 
@@ -4004,7 +4192,7 @@ fn audit_shown(entry: &AuditEntry, seen: &std::collections::HashSet<String>) -> 
     match act["k"].as_str() {
         Some(
             "leave" | "role" | "timeout" | "kick" | "ban" | "unban" | "voice_mute" | "voice_kick"
-            | "invite_create" | "invite_revoke" | "bot",
+            | "invite_create" | "invite_revoke" | "bot" | "bot_invite" | "bot_join",
         ) => true,
         Some("message_delete") => act["channel"].as_str().is_some_and(|c| seen.contains(c)),
         _ => false,

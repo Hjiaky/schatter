@@ -433,10 +433,11 @@ and starting the previous binary; what was written after the migration is
 lost. A stored value that an older binary would misread (a new role, say)
 comes with a new schema version, even if no table changes, so that the older
 binary refuses the database: version 16 marks that the role `regular` may be
-stored. Version 17 adds the mark of a bot (see [Roles](#roles)).
-Version 20 adds the lists of commands bots declare (see
-[Commands](#commands); on its own branch the migration is the eighteenth,
-and takes its number when the two before it are merged).
+stored. Version 17 adds the mark of a bot (see [Roles](#roles)), version 18
+who stated it and when, and invites for bots, which an older binary would
+take for plain ones (see [Bots](#bots)). Version 20 adds the lists of
+commands bots declare (see [Commands](#commands); until the migration 19 of
+kept panels is merged before it, it is the nineteenth).
 A server lists its
 capabilities in `features` (in `/api/info` and the handshake) and a client
 offers only what is listed, because one client talks to servers of many
@@ -1084,6 +1085,10 @@ It holds the server to what the server holds clients to:
   given only for a message whose signature held and whose author is marked
   a bot now (`State::panel`); see [Panels](#panels).
 
+- **Presses.** Sent signed (`Handle::press`); passed on to a bot only with
+  the presser's signature over what they name, of now and once a session
+  (`press::fresh`, `press::Seen`), and asked of what the bot knows
+  (`State::press`, `press::target`); see [Presses](#presses).
 - **Commands.** A bot declares its list with `Handle::set_commands`
   (signed, refused here if the server would refuse it) and types a run
   with `command::Run::of`, against its own list; a client asks with
@@ -1273,6 +1278,11 @@ versions the server does not (`native/README.md`). It runs on Linux
   would write as `%xx` written so. A long message, ephemeral or not, is
   cut until it is opened. A mention goes to whom was picked in the list
   of members; a name typed and not picked stays text.
+- **A bot's panel** (`ui/panel.rs`) is the core's `State::panel`, drawn
+  under the text as plain text in a few elements and part of what tells
+  a row changed, so an edit or the mark going redraws it; none on a
+  message folded away. It starts no thread, queue or picture; until
+  presses its buttons and choice are drawn disabled.
 - **Pokes** are shown and sent as in the web client, only where the
   server lists them: 4 shown for a server, none from someone blocked, and
   one id rung for once while the program runs (of the last 200 that
@@ -1532,6 +1542,42 @@ role; `on: false` takes it back. The member then carries `bot: true` in
 - **Said again, it changes nothing**: confirmed to who asked, not logged and
   not passed on. Moderators read the action in the audit log, since it is
   about a person.
+- **Who added it travels with the mark** (feature `bot_invite`). A bot
+  carries `bot_by`, the key of whoever stated it (by the action, or by
+  making the invite it came in by), and `bot_at`, since when, in `ready`
+  and in `member` frames, to everyone who sees the member: the mark is an
+  admin vouching for a program, and whoever shares a channel with it
+  should know who vouched. Both go with the mark, and are absent of a bot
+  marked by version 17.
+- **An invite for a bot** (`{"k":"bot_invite","expires_in"?}`, owner and
+  admins) is for one use and lasts a day unless said, a week at most; an
+  admin holds at most 20 that still work, counted with their other
+  invites. It is answered with `invite {code}` like `invite_create` and
+  listed with `bot: true` in `invites`; a server that does not know the
+  action refuses it, so no client is handed a plain invite for one.
+  Whoever is *newly admitted* by it (a stranger, or someone who left or
+  was removed and comes back, which is a new membership) is a bot from the
+  first moment, with no role, stated by the invite's maker; the use, the
+  member, the mark and an audit entry `{"k":"bot_join","user","by",
+  "invite"}` are written in one transaction. That entry is the server's
+  word (`sig: null`, under the newcomer, who signed only the login); the
+  maker's own signed `bot_invite` entry stands beside it. Someone who is a
+  member already and presents it is let in as ever, unmarked, and the
+  invite is not used. A banned key is refused before the invite is looked
+  at. It lets in only while its maker is an admin or the owner, decided at
+  the use, like every invite: an admin who lost the role opens no door for
+  a bot, and gets it back with the role. An `--open` server, which needs no
+  invite, takes one for a bot all the same, to mark the program; any other
+  code there is ignored as before, and one that marks nobody (used, run
+  out) lets the newcomer in unmarked, which their `ready` says.
+- **What a bot reads** (`bot_reads {user}` → `bot_reads {user, channels}`,
+  feature `bot_invite`, on the reads budget): the ids of the channels the
+  bot may view, of those the asker may view, in the order of the list.
+  Anyone may ask, since anyone may share a channel with it; nobody is told
+  of a channel they cannot see, so an admin sees all of it and a member
+  their part. Asked about someone who is no bot, the same answer as about
+  nobody. A client cannot work this out itself: it knows only what it may
+  do, not the lists.
 - **Both clients draw a bot as a square** where a person is a disc, with no
   colour and no face, its name a tone back and followed by "bot", and list
   bots apart from people. The web client shows a bot's own picture in grey
@@ -1582,9 +1628,59 @@ meta: {"ui": {"v": 1, "blocks": [ … ]}}            1 to 6 blocks
   core sends one with `Handle::say_panel` and changes it with
   `Handle::edit_panel`, which refuse what the server would.
   `bots/example` is such a bot.
-- **Until presses exist** (step 3, feature `press`) buttons and choices are
-  drawn and cannot be pressed. Each client draws them as the specimen page
-  has them, in work of its own; the native client from `State::panel`.
+- **Pressing** is feature `press` ([Presses](#presses)). Where a server
+  does not list it, buttons and choices are drawn and cannot be pressed.
+  Each client draws them as the specimen page has them, in work of its
+  own; the native client from `State::panel`.
+
+#### Presses
+
+Someone presses a button of a bot's panel, or chooses an option of its
+choice, and the bot is told who did, signed (feature `press`). The wire is
+fixed in [design/bots-proposal.md](design/bots-proposal.md) §13.
+
+```
+press      {channel, msg, button, id, ts, sig}           presser → server
+press      {channel, msg, button, id, ts, from, sig}     server → the bot's connections
+press_sent {id, to}                                       server → the presser's connection
+```
+
+- **Signed** by the presser as
+  `schatter-press-v1\n{server_id}\n{channel_id}\n{msg_id}\n{button_id}\n{press_id}\n{ts}`
+  (`proto::press_payload`). A choice is pressed with the id of its option.
+  Naming message and button keeps a server from turning one press into
+  another or pressing in anyone's name.
+- **The server checks every field** before it looks anything up: the id as
+  a message id, the channel as 1 to 64 hex digits, the message as an id,
+  the button as a panel id, the time within ten minutes of its own clock
+  (`proto::PRESS_SLACK_MS`), the signature. Then, from the database at this
+  request: the presser may view the channel or is one of the two of the
+  conversation, the message is there in that channel and is not the
+  presser's, its author is marked a bot now, and the panel in its stored
+  `meta` is sound and holds the button (`press::pressable`). All of that is
+  refused in the same words as a message that is not there, so pressing
+  tells nobody what they may not see. A timed-out presser presses nothing;
+  a bot that blocked the presser is not reached.
+- **Nothing is kept or logged.** The press goes to the bot's connections and
+  nobody else's; `to` is how many took it, 0 when the bot is not connected,
+  and nothing is queued for later. It costs a press of the member's budget
+  (`presses`: ten, then one a second), every well-formed attempt alike.
+  Replays are not refused here, since nothing is kept to know them by: the
+  time bounds them, and the bot is held to cope.
+- **The Rust core** passes a press on only when the presser's signature
+  holds over exactly what it names, the time is within ten minutes of its
+  own clock, and it is the first time this session sees that presser's id
+  (`press::Seen`, 4096 at most). `State::press` says whether it is for this
+  bot's own signed message and a button or option its panel holds, and
+  which (`press::Pressed`). `Handle::press` sends one. `bots/example`
+  edits its panel for each press and names who pressed; what one person
+  stopped, nobody else may undo.
+- **The web client** sends a press where the server lists `press`, for a
+  bot's panel that is not its own: the pressed button (or the choice) takes
+  the accent and the waiting indicator; the other buttons of that panel
+  wait. It ends with the bot's edit of that message or a new message of the
+  bot in that channel, at once in "*name* is not connected." when `to` is
+  0, and in "No answer from *name*." on a refusal or after 15 seconds.
 
 #### Commands
 
@@ -1780,8 +1876,9 @@ What the rules above amount to today:
   the server stops reading from them, so a flood backs up into the sender's
   own buffers. Stricter budgets apply to what is stored or fans out to
   everyone: messages, reactions, renames, voice joins, muting, actions, new
-  conversations, pokes (three, then one every twenty seconds), a bot's list
-  of commands (four, then one a minute); and to what is large to put together: pages of history,
+  conversations, pokes (three, then one every twenty seconds), presses of a
+  bot's panel (ten, then one a second), a bot's list of commands (four,
+  then one a minute); and to what is large to put together: pages of history,
   messages by id, lists, the audit log, the files of a channel, who
   reacted, who is who (`members_get`), presence, member details, access
   lists, read marks. The budgets are the member's (`budget.rs`): their
@@ -1809,7 +1906,7 @@ What the rules above amount to today:
   lies between 1970 and the last date a browser can show, so a signature the
   server accepted is one every client can check. A member blocks at most
   1000 people and holds at most 50 invites that still work (a moderator
-  1000); the lists of invites and of bans show the newest 1000. A server has
+  1000, of them at most 20 for bots); the lists of invites and of bans show the newest 1000. A server has
   at most 500 channels and 250 groups, a member is in at most 50 groups, a
   voice channel holds 50 people. A member is part of at most 100
   conversations in which nothing was ever written; opening one more lets
@@ -1897,7 +1994,8 @@ What the rules above amount to today:
   off every access list (a list that named only them is left to the
   admins, never empty), and the invites they made stop working. An invite
   lets someone in only while its maker could make it again: a member, not
-  timed out, and a moderator unless members may invite; decided at each
+  timed out, and a moderator unless members may invite (an admin, for an
+  invite for a bot); decided at each
   use, in the one transaction that takes the use and writes the member,
   so a use is never spent on nobody. A ban is lifted or replaced only by
   someone at or above the rank of who made it. A
@@ -2419,7 +2517,15 @@ numbers:
     unsigned: a server can show a square for anyone, and only who reads the
     audit log (moderators and above) can check that an admin signed it. A
     bot keeps the cases and the item it had when it was marked, and the
-    owner can still give it cases.
+    owner can still give it cases. `bot_by` and `bot_at` are the server's
+    word in the same way. An invite for a bot is a bearer token for a
+    day or a week: whoever gets hold of it first comes in marked, and a
+    person who does is shown as a program until an admin takes the mark
+    away. A client that does not know the feature lists such an invite
+    as a plain one for one use, without saying that it marks. What a
+    bot reads is asked, not told: a card shows it as it was when opened.
+    A former member who comes back by an invite for a bot is marked like
+    a stranger.
 33. A key that stands twice in `meta` is not refused. The server reads it
     with `serde_json`, which keeps the last; the Rust core does the same
     and the web client's `JSON.parse` too, so every client here reads the
@@ -2431,14 +2537,31 @@ numbers:
     holds them to saying the same: a client that draws the panel and one
     that shows only the text can tell their people different things. The
     text is signed with the panel, so it is the bot's either way.
-35. A command's text and its `cmd` are both the runner's word, and nothing
+35. A press is checked by the bot, and the server keeps nothing of it, so
+    some of what a press could be is left to the bot. A server can hand a
+    press it saw to the bot again for as long as it is fresh (ten minutes):
+    the core passes it on once a session, but a bot that connects again,
+    or one with more than 4096 fresh presses, takes it again unless it
+    keeps a `press::Seen` of its own across sessions. A server can also
+    withhold a press, or tell the presser `to` 0 or more than took it;
+    `press_sent` is its word alone. `State::press` knows only the messages
+    in the bot's log, so a press of a panel the bot sent before it last
+    connected is not recognised until the bot fetches that message, and
+    `bots/example` does not. A press whose clock is more than ten minutes
+    off the server's or the bot's is refused, by the server, or dropped,
+    by the core, so a bot whose clock is off loses presses its server
+    took. In the web client a choice presses on choosing, and a browser
+    that fires `change` while the arrow keys move through a closed menu
+    presses the first option reached; the waiting press keeps the others
+    from going out. The native client does not press yet.
+36. A command's text and its `cmd` are both the runner's word, and nothing
     holds them to saying the same: a client without commands shows the
     text, one with them draws the quiet line from `cmd`. Whether a run fits
     is checked against the list stored when it is sent; a list changed
     later can make old runs read as not fitting, and the web client then
     draws them as their text. The client checks a run against a list only
     for the place whose lists it last asked for.
-36. A server can withhold a bot's list, or hand out an older one it once
+37. A server can withhold a bot's list, or hand out an older one it once
     stored: the signature proves the bot declared it, not that it is the
     newest. Nothing is told when a list changes, so a palette open across
     the change shows the old one until it opens again.

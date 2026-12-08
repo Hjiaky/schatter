@@ -1,7 +1,9 @@
 //! The example bot, as its binary, against a real server: it joins by an
 //! invite, is marked a bot by the owner, answers when named with a panel
-//! and changes it once from busy to done; and it comes back with its key
-//! without an invite.
+//! and changes it from busy to done; a press of each of its buttons and of
+//! its choice edits the panel and names who pressed, and what one person
+//! stopped another cannot undo; and it comes back with its key without an
+//! invite.
 
 // Tests may end on what they did not expect; the code they test may not.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -12,7 +14,7 @@ use std::process::{Child, Command};
 use std::time::Duration;
 
 use clap::Parser;
-use schatter_core::panel::{Block, Status};
+use schatter_core::panel::{Block, Button, Status};
 use schatter_core::wire::{Action, ChannelKind, Frame, Message};
 use schatter_core::{Event, Identity, Options, Panel, Session, State};
 use schatter_server::Server;
@@ -137,8 +139,61 @@ async fn ask(session: &mut Session, state: &mut State, channel: &str, harbour: &
     answer
 }
 
+/// The line of a panel's fields labelled `label`.
+fn field(panel: &Panel, label: &str) -> Option<String> {
+    panel.blocks.iter().find_map(|b| match b {
+        Block::Fields(rows) => rows
+            .iter()
+            .find(|r| r.label == label)
+            .map(|r| r.value.clone()),
+        _ => None,
+    })
+}
+
+/// `presser` presses `button` of the answer `id`; the press reaches the
+/// bot, and `owner` sees the edit it answers with. Returns the panel then.
+#[allow(clippy::too_many_arguments)]
+async fn press(
+    presser: &mut Session,
+    owner: &mut Session,
+    state: &mut State,
+    channel: &str,
+    id: &str,
+    button: &str,
+    names: &str,
+) -> Panel {
+    let press = presser.press(channel, id, button).await.unwrap();
+    let to = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            match presser.next().await.expect("session ended") {
+                Event::Frame(Frame::PressSent { id, to }) if id == press => return to,
+                Event::Frame(Frame::Error {
+                    reference: Some(r),
+                    message,
+                    ..
+                }) if r == press => panic!("refused: {message}"),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("timed out");
+    assert_eq!(to, 1, "the bot is connected once");
+    // The edit that names this press.
+    until(owner, state, |f, state| match f {
+        Frame::Edited { id: edited, .. } if edited == id => {
+            let panel = state.panel(&kept(state, channel, id))?;
+            field(&panel, "Last press")
+                .is_some_and(|last| last.contains(names))
+                .then_some(panel)
+        }
+        _ => None,
+    })
+    .await
+}
+
 #[tokio::test(flavor = "multi_thread")]
-async fn the_example_bot_answers_with_a_panel_and_changes_it_once() {
+async fn the_example_bot_answers_with_a_panel_and_is_pressed() {
     let dir = Dir(std::env::temp_dir().join(format!(
         "schatter-bot-{}",
         hex(&schatter_server::auth::random_bytes::<8>())
@@ -206,7 +261,100 @@ async fn the_example_bot_answers_with_a_panel_and_changes_it_once() {
         state.is_bot(&harbour).then_some(())
     })
     .await;
-    ask(&mut owner, &mut state, &general, &harbour).await;
+    let answer = ask(&mut owner, &mut state, &general, &harbour).await;
+
+    // Its buttons and its choice do something, and say who pressed.
+    owner
+        .act(&Action::InviteCreate {
+            max_uses: Some(1),
+            expires_in: None,
+        })
+        .await
+        .unwrap();
+    let code = until(&mut owner, &mut state, |f, _| match f {
+        Frame::Invite { code } => Some(code.clone()),
+        _ => None,
+    })
+    .await;
+    let mia = Identity::generate("Mia").unwrap();
+    let mut joining = Options::new(&format!("http://{addr}"));
+    joining.invite = Some(code);
+    let (mut mia, _) = Session::connect(&mia, &joining).await.unwrap();
+    let g = general.as_str();
+    // Olivia presses from another connection, while this one watches.
+    let mut olivia_too = owner_too(&addr, &olivia).await;
+    let panel = press(
+        &mut olivia_too,
+        &mut owner,
+        &mut state,
+        g,
+        &answer,
+        "large",
+        "Olivia chose Large",
+    )
+    .await;
+    assert_eq!(
+        field(&panel, "Size").as_deref(),
+        Some("Large, chosen by Olivia")
+    );
+    // Stopped by Olivia: Mia may not undo it, Olivia may.
+    let panel = press(
+        &mut olivia_too,
+        &mut owner,
+        &mut state,
+        g,
+        &answer,
+        "stop",
+        "Olivia pressed Stop",
+    )
+    .await;
+    assert_eq!(status(&panel), Some(Status::Failed));
+    let undo = panel.blocks.iter().any(
+        |b| matches!(b, Block::Buttons(items) if items.contains(&Button::new("undo", "Undo"))),
+    );
+    assert!(undo, "{panel:?}");
+    let panel = press(
+        &mut mia,
+        &mut owner,
+        &mut state,
+        g,
+        &answer,
+        "undo",
+        "Only Olivia can undo this, not Mia",
+    )
+    .await;
+    assert_eq!(status(&panel), Some(Status::Failed));
+    let panel = press(
+        &mut olivia_too,
+        &mut owner,
+        &mut state,
+        g,
+        &answer,
+        "undo",
+        "Olivia pressed Undo",
+    )
+    .await;
+    assert_eq!(status(&panel), Some(Status::Done));
+    // Again: busy, then done again.
+    let panel = press(
+        &mut mia,
+        &mut owner,
+        &mut state,
+        g,
+        &answer,
+        "again",
+        "Mia pressed Again",
+    )
+    .await;
+    assert_eq!(status(&panel), Some(Status::Busy));
+    until(&mut owner, &mut state, |f, state| match f {
+        Frame::Edited { id, .. } if *id == answer => {
+            (status(&state.panel(&kept(state, g, &answer))?) == Some(Status::Done)).then_some(())
+        }
+        _ => None,
+    })
+    .await;
+
     // It keeps the key of the server it met, to know it again.
     assert!(dir.0.join("harbour.key.server").exists());
 
@@ -225,6 +373,15 @@ async fn the_example_bot_answers_with_a_panel_and_changes_it_once() {
     })
     .await;
     ask(&mut owner, &mut state, &general, &harbour).await;
+}
+
+/// Another connection of the owner, to press from while the first one
+/// watches.
+async fn owner_too(addr: &SocketAddr, olivia: &Identity) -> Session {
+    Session::connect(olivia, &Options::new(&format!("http://{addr}")))
+        .await
+        .unwrap()
+        .0
 }
 
 fn hex(bytes: &[u8]) -> String {

@@ -1,13 +1,14 @@
 //! A small bot on `schatter-core`: it connects to a server with a key of
 //! its own, joins by an invite the first time, and answers whoever names
 //! it in a channel with a message that carries a panel (fields, a status,
-//! two buttons and a choice), which it then changes once by an edit, from
-//! busy to done. Once marked, it declares two commands and answers each
-//! run with a panel (`commands.rs`). See `README.md` for how to run it.
+//! two buttons and a choice), which it then changes by an edit, from busy
+//! to done. Its buttons and its choice can be pressed: each press edits the
+//! panel and names who pressed. "Stop" stops it, and only whoever stopped
+//! it may undo that, to show how a bot checks who pressed. Once marked, it declares two
+//! commands and answers each run with a panel (`commands.rs`). See
+//! `README.md` for how to run it.
 //!
-//! It shows how a bot stands on the core and nothing more: the buttons and
-//! the choice cannot be pressed yet (that is step 3 of the roadmap in
-//! `docs/design/bots-proposal.md`).
+//! It shows how a bot stands on the core and nothing more.
 
 mod commands;
 
@@ -18,8 +19,10 @@ use std::time::Duration;
 
 use clap::Parser;
 use schatter_core::panel::{Button, Status};
+use schatter_core::press::Pressed;
 use schatter_core::wire::{Frame, Message};
 use schatter_core::{Error, Event, Handle, Identity, Options, Panel, Session, State};
+use tokio::sync::mpsc;
 
 /// How long the answer stays busy before it says it is done.
 const BUSY_FOR: Duration = Duration::from_secs(1);
@@ -117,6 +120,9 @@ async fn run(args: &Args, identity: &Identity) -> ExitCode {
                 if !ready.me.bot {
                     eprintln!("{NOT_A_BOT}");
                 }
+                if !ready.server.has("press") {
+                    eprintln!("this server passes on no presses (it does not list `press`)");
+                }
                 serve(session, State::new(ready)).await;
                 eprintln!(
                     "the connection is gone; again in {}s",
@@ -150,7 +156,26 @@ struct Pending {
     place: String,
 }
 
-/// Answers whoever names the bot, until the session ends.
+/// An answer the server has, and what its panel says now.
+struct Answer {
+    channel: String,
+    asker: String,
+    place: String,
+    done: bool,
+    /// The size chosen, and by whom.
+    size: Option<(String, String)>,
+    /// Who stopped it: their key, and their name.
+    stopped: Option<(String, String)>,
+    /// What the last press did, in a line.
+    last: Option<String>,
+}
+
+/// Answers kept, to be pressed: bounded by what the server lets a member
+/// send, and cleared past this.
+const MOST_ANSWERS: usize = 256;
+
+/// Answers whoever names the bot, and whoever presses its panels, until
+/// the session ends.
 async fn serve(mut session: Session, mut state: State) {
     let handle = session.handle();
     let me = session.user_id().to_owned();
@@ -159,7 +184,25 @@ async fn serve(mut session: Session, mut state: State) {
     if marked {
         commands::declare(&handle).await;
     }
-    while let Some(event) = session.next().await {
+    let mut answers: HashMap<String, Answer> = HashMap::new();
+    // Answers whose time to be busy is over, by id.
+    let (ready_tx, mut ready_rx) = mpsc::channel::<String>(64);
+    loop {
+        let event = tokio::select! {
+            event = session.next() => match event {
+                Some(event) => event,
+                None => return,
+            },
+            Some(id) = ready_rx.recv() => {
+                if let Some(answer) = answers.get_mut(&id)
+                    && !answer.done
+                {
+                    answer.done = true;
+                    show(&handle, &id, answer).await;
+                }
+                continue;
+            }
+        };
         let frame = match event {
             Event::Frame(frame) => frame,
             Event::Closed(_) => return,
@@ -189,12 +232,22 @@ async fn serve(mut session: Session, mut state: State) {
             Frame::Message { m } if m.author == me => {
                 // Ours, as the server keeps it: now it can be changed.
                 if let Some(answer) = pending.remove(&m.id) {
-                    let handle = handle.clone();
-                    let id = m.id.clone();
-                    tokio::spawn(async move {
-                        tokio::time::sleep(BUSY_FOR).await;
-                        finish(&handle, &id, &answer).await;
-                    });
+                    if answers.len() >= MOST_ANSWERS {
+                        answers.clear();
+                    }
+                    answers.insert(
+                        m.id.clone(),
+                        Answer {
+                            channel: answer.channel,
+                            asker: answer.asker,
+                            place: answer.place,
+                            done: false,
+                            size: None,
+                            stopped: None,
+                            last: None,
+                        },
+                    );
+                    later(&ready_tx, &m.id);
                 }
             }
             Frame::Message { m } if named(m, &me) => {
@@ -202,7 +255,7 @@ async fn serve(mut session: Session, mut state: State) {
                 let place = state
                     .channel(&m.channel)
                     .map_or_else(|| "a conversation".to_owned(), |c| format!("#{}", c.name));
-                match answer(&handle, m, &asker, &place).await {
+                match ask(&handle, m, &asker, &place).await {
                     Ok(id) => {
                         // Bounded by what the server lets a member send;
                         // an answer the server refused is never seen back.
@@ -221,6 +274,29 @@ async fn serve(mut session: Session, mut state: State) {
                     Err(why) => eprintln!("could not answer: {why}"),
                 }
             }
+            // The session checked the presser's signature; the state says
+            // whether it is for one of our own panels, and what it pressed.
+            Frame::Press {
+                channel,
+                msg,
+                button,
+                from,
+                ..
+            } => {
+                let Some(pressed) = state.press(channel, msg, button) else {
+                    eprintln!("a press for a panel that is not ours, or not here");
+                    continue;
+                };
+                let Some(answer) = answers.get_mut(msg) else {
+                    eprintln!("a press for an answer from before this connection");
+                    continue;
+                };
+                let name = state.name_of(from);
+                if press(answer, &pressed, from, &name) {
+                    later(&ready_tx, msg);
+                }
+                show(&handle, msg, answer).await;
+            }
             Frame::Error {
                 code,
                 message,
@@ -236,6 +312,54 @@ async fn serve(mut session: Session, mut state: State) {
             }
             _ => {}
         }
+    }
+}
+
+/// Says, after a while, that the answer `id` is done.
+fn later(ready: &mpsc::Sender<String>, id: &str) {
+    let ready = ready.clone();
+    let id = id.to_owned();
+    tokio::spawn(async move {
+        tokio::time::sleep(BUSY_FOR).await;
+        let _ = ready.send(id).await;
+    });
+}
+
+/// What a press by `from` (called `name`) does to an answer. Whether the
+/// answer is to be busy again for a while.
+fn press(answer: &mut Answer, pressed: &Pressed, from: &str, name: &str) -> bool {
+    match pressed {
+        Pressed::Button(b) if b.id == "again" => {
+            answer.done = false;
+            answer.stopped = None;
+            answer.last = Some(format!("{name} pressed Again"));
+            true
+        }
+        Pressed::Button(b) if b.id == "stop" => {
+            answer.stopped = Some((from.to_owned(), name.to_owned()));
+            answer.last = Some(format!("{name} pressed Stop"));
+            false
+        }
+        // Only whoever stopped it may undo that: the press names who
+        // pressed, and the bot holds them to it.
+        Pressed::Button(b) if b.id == "undo" => match &answer.stopped {
+            Some((stopper, _)) if stopper == from => {
+                answer.stopped = None;
+                answer.last = Some(format!("{name} pressed Undo"));
+                false
+            }
+            Some((_, stopper)) => {
+                answer.last = Some(format!("Only {stopper} can undo this, not {name}"));
+                false
+            }
+            None => false,
+        },
+        Pressed::Option { choice, option } if choice == "size" => {
+            answer.size = Some((option.label.clone(), name.to_owned()));
+            answer.last = Some(format!("{name} chose {}", option.label));
+            false
+        }
+        _ => false,
     }
 }
 
@@ -256,40 +380,71 @@ fn named(m: &Message, me: &str) -> bool {
         .is_some_and(|at| at.iter().any(|user| user.as_str() == Some(me)))
 }
 
-/// The panel of an answer, busy or done.
-fn panel(asker: &str, place: &str, done: bool) -> Panel {
-    let (state, text) = if done {
-        (Status::Done, "Done")
+/// The panel of an answer as it stands. An edit replaces the whole panel,
+/// so it says everything again.
+fn panel(answer: &Answer) -> Panel {
+    let (state, text) = match (&answer.stopped, answer.done) {
+        (Some((_, by)), _) => (Status::Failed, format!("Stopped by {by}")),
+        (None, true) => (Status::Done, "Done".to_owned()),
+        (None, false) => (Status::Busy, "Working on it".to_owned()),
+    };
+    let mut fields = vec![
+        ("Asked by".to_owned(), answer.asker.clone()),
+        ("Where".to_owned(), answer.place.clone()),
+    ];
+    if let Some((size, by)) = &answer.size {
+        fields.push(("Size".to_owned(), format!("{size}, chosen by {by}")));
+    }
+    if let Some(last) = &answer.last {
+        fields.push(("Last press".to_owned(), last.clone()));
+    }
+    let second = if answer.stopped.is_some() {
+        Button::new("undo", "Undo")
     } else {
-        (Status::Busy, "Working on it")
+        Button::danger("stop", "Stop")
     };
     Panel::new()
-        .fields([("Asked by", asker), ("Where", place)])
+        .fields(fields)
         .status(state, text)
-        .buttons([
-            Button::new("again", "Again"),
-            Button::danger("stop", "Stop"),
-        ])
+        .buttons([Button::new("again", "Again"), second])
         .choice("size", "Size", [("small", "Small"), ("large", "Large")])
 }
 
-async fn answer(
+/// The text beside the panel, for whoever draws none.
+fn text(answer: &Answer) -> String {
+    match (&answer.stopped, answer.done) {
+        (Some((_, by)), _) => format!("Stopped by {by}: what {} asked.", answer.asker),
+        (None, true) => format!("Done with what {} asked.", answer.asker),
+        (None, false) => format!("Working on what {} asked.", answer.asker),
+    }
+}
+
+async fn ask(
     handle: &Handle,
     m: &Message,
     asker: &str,
     place: &str,
 ) -> schatter_core::Result<String> {
-    let text = format!("Working on what {asker} asked.");
+    let answer = Answer {
+        channel: m.channel.clone(),
+        asker: asker.to_owned(),
+        place: place.to_owned(),
+        done: false,
+        size: None,
+        stopped: None,
+        last: None,
+    };
     handle
-        .say_panel(&m.channel, &text, &panel(asker, place, false))
+        .say_panel(&m.channel, &text(&answer), &panel(&answer))
         .await
 }
 
-async fn finish(handle: &Handle, id: &str, answer: &Pending) {
-    let text = format!("Done with what {} asked.", answer.asker);
-    // An edit replaces the whole panel, so it says everything again.
-    let done = panel(&answer.asker, &answer.place, true);
-    if let Err(why) = handle.edit_panel(&answer.channel, id, &text, &done).await {
+/// Edits the answer `id` to say what it says now.
+async fn show(handle: &Handle, id: &str, answer: &Answer) {
+    if let Err(why) = handle
+        .edit_panel(&answer.channel, id, &text(answer), &panel(answer))
+        .await
+    {
         eprintln!("could not change the answer: {why}");
     }
 }

@@ -3188,6 +3188,475 @@ async fn a_panel_is_a_bots_and_whole_or_not_at_all() {
     assert_eq!(state.panel(first), None);
 }
 
+/// Who added a bot is a key, said of a bot, at a time a message could
+/// name. What else a server writes there is no one, and costs nothing
+/// else of what it sent. What a bot reads is a list of ids no longer
+/// than a client keeps channels, about a key; each channel counted once.
+#[tokio::test]
+async fn who_added_a_bot_and_what_it_reads_are_held_to_what_they_can_be() {
+    let by = "dd".repeat(32);
+    let by_server = by.clone();
+    let options = server(move |mut ws| async move {
+        let by = by_server;
+        let key = me();
+        let hello = hear(&mut ws).await;
+        let nonce = "ab".repeat(32);
+        let proof = schatter_proto::server_proof_payload(hello["nonce"].as_str().unwrap(), &nonce);
+        say(
+            &mut ws,
+            json!({"t": "challenge", "v": 1, "server": info(key.id()), "nonce": nonce,
+                   "sig": key.sign(&proof)}),
+        )
+        .await;
+        let auth = hear(&mut ws).await;
+        let user = auth["user"].as_str().unwrap().to_owned();
+        let mut first = ready(key.id(), &user);
+        let said = [
+            (json!(true), json!(by), json!(1_700_000_000_000i64)),
+            // Not a bot: nothing is said of who added it.
+            (json!(false), json!(by), json!(1_700_000_000_000i64)),
+            (json!(true), json!("someone"), json!(-1)),
+            (json!(true), json!({"id": by}), json!(i64::MAX)),
+            (
+                json!(true),
+                json!(by.to_uppercase()),
+                json!("1700000000000"),
+            ),
+            (json!(true), json!(null), json!(1.5)),
+        ];
+        first["members"] = said
+            .iter()
+            .enumerate()
+            .map(|(i, (bot, by, at))| {
+                json!({"id": format!("{i:02x}").repeat(32), "name": "X", "role": "member",
+                       "bot": bot, "bot_by": by, "bot_at": at})
+            })
+            .collect();
+        say(&mut ws, first).await;
+        // Answers about what a bot reads: too many, about no key, and one
+        // that names a channel twice.
+        let many: Vec<String> = (0..2001).map(|i| format!("c{i}")).collect();
+        say(
+            &mut ws,
+            json!({"t": "bot_reads", "user": "aa".repeat(32), "channels": many}),
+        )
+        .await;
+        say(
+            &mut ws,
+            json!({"t": "bot_reads", "user": "harbour", "channels": []}),
+        )
+        .await;
+        say(
+            &mut ws,
+            json!({"t": "bot_reads", "user": "aa".repeat(32), "channels": ["c".repeat(300)]}),
+        )
+        .await;
+        say(
+            &mut ws,
+            json!({"t": "bot_reads", "user": "aa".repeat(32), "channels": ["c1", "c2", "c1"]}),
+        )
+        .await;
+        park(ws).await;
+    })
+    .await;
+    let (mut session, ready) = connect(&options).await.unwrap();
+    let told: Vec<(Option<String>, Option<i64>)> = ready
+        .members
+        .iter()
+        .map(|m| (m.bot_by.clone(), m.bot_at))
+        .collect();
+    assert_eq!(
+        told,
+        [
+            (Some(by.clone()), Some(1_700_000_000_000)),
+            (None, None),
+            (None, None),
+            (None, None),
+            (None, None),
+            (None, None),
+        ]
+    );
+    for _ in 0..3 {
+        assert!(matches!(next(&mut session).await, Event::Unreadable(_)));
+    }
+    match next(&mut session).await {
+        Event::Frame(Frame::BotReads { channels, .. }) => assert_eq!(channels, ["c1", "c2"]),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The clock as a press is signed by.
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
+}
+
+/// A press frame as a server hands it to a bot: `signer` signs what is
+/// named in `signed` (channel, message, button, id, ts), and the frame
+/// names `named`.
+fn press_frame(
+    server: &str,
+    from: &str,
+    signer: &Identity,
+    signed: (&str, &str, &str, &str, i64),
+    named: (&str, &str, &str, &str, i64),
+) -> Value {
+    let (c, m, b, i, ts) = signed;
+    let sig = signer.sign(&schatter_proto::press_payload(server, c, m, b, i, ts));
+    let (c, m, b, i, ts) = named;
+    json!({"t": "press", "channel": c, "msg": m, "button": b, "id": i, "ts": ts,
+           "from": from, "sig": sig})
+}
+
+/// The handshake, as `key`, for the known `user`, with a ready of the
+/// channel `c` and these members.
+async fn handshake_with(ws: &mut Ws, key: &Identity, members: Value) {
+    let hello = hear(ws).await;
+    let nonce = "ab".repeat(32);
+    let proof = schatter_proto::server_proof_payload(hello["nonce"].as_str().unwrap(), &nonce);
+    say(
+        ws,
+        json!({"t": "challenge", "v": 1, "server": info(key.id()), "nonce": nonce,
+               "sig": key.sign(&proof)}),
+    )
+    .await;
+    let auth = hear(ws).await;
+    let user = auth["user"].as_str().unwrap().to_owned();
+    let mut ready = ready(key.id(), &user);
+    ready["me"]["bot"] = json!(true);
+    ready["channels"] = json!([{"id": "c", "name": "c", "kind": "text"}]);
+    ready["members"] = members;
+    say(ws, ready).await;
+}
+
+/// A server cannot press in anyone's name, nor turn one press into
+/// another, nor hand in an old one or the same one twice; and what the
+/// session passes on is still asked whether it is for this bot's message
+/// and a button its panel holds.
+#[tokio::test]
+async fn a_press_is_whoever_signed_it_for_what_they_signed_of_now_and_once() {
+    use schatter_core::State;
+    use schatter_core::press::Pressed;
+
+    let key = me();
+    let bot = Identity::generate("Harbour").unwrap();
+    let other = Identity::generate("Lighthouse").unwrap();
+    let mia = Identity::generate("Mia").unwrap();
+    let panel = json!({"ui": {"v": 1, "blocks": [
+        {"k": "buttons", "items": [{"id": "again", "label": "Again"},
+                                   {"id": "stop", "label": "Stop", "tone": "danger"}]},
+        {"k": "choice", "id": "size", "label": "Size",
+         "options": [{"id": "small", "label": "Small"}, {"id": "large", "label": "Large"}]},
+    ]}})
+    .to_string();
+    let mine = "msg0000000000000001";
+    let theirs = "msg0000000000000002";
+    let mut own = signed_with_meta(&key, &bot, mine, &panel, "Build");
+    own["seq"] = json!(1);
+    let mut others = signed_with_meta(&key, &other, theirs, &panel, "Build");
+    others["seq"] = json!(2);
+    let members = json!([
+        {"id": bot.id(), "name": "Harbour", "role": "member", "bot": true},
+        {"id": other.id(), "name": "Lighthouse", "role": "member", "bot": true},
+        {"id": mia.id(), "name": "Mia", "role": "member"},
+    ]);
+    let (server_id, mia_id) = (key.id().to_owned(), mia.id().to_owned());
+    let (asked_tx, asked_rx) = tokio::sync::oneshot::channel::<Value>();
+    let options = server(move |mut ws| async move {
+        handshake_with(&mut ws, &key, members).await;
+        let sid = key.id().to_owned();
+        let m = mia.id().to_owned();
+        let now = now_ms();
+        say(&mut ws, json!({"t": "message", "m": own})).await;
+        say(&mut ws, json!({"t": "message", "m": others})).await;
+        fn ok<'a>(b: &'a str, i: &'a str, ts: i64) -> (&'a str, &'a str, &'a str, &'a str, i64) {
+            ("c", "msg0000000000000001", b, i, ts)
+        }
+        let frames = vec![
+            // 1: signed by the server in Mia's name.
+            press_frame(
+                &sid,
+                &m,
+                &key,
+                ok("stop", "prs0000000000000001", now),
+                ok("stop", "prs0000000000000001", now),
+            ),
+            // 2: Mia's, for another button than the frame names.
+            press_frame(
+                &sid,
+                &m,
+                &mia,
+                ok("stop", "prs0000000000000002", now),
+                ok("again", "prs0000000000000002", now),
+            ),
+            // 3: Mia's, for another message.
+            press_frame(
+                &sid,
+                &m,
+                &mia,
+                ok("stop", "prs0000000000000003", now),
+                ("c", theirs, "stop", "prs0000000000000003", now),
+            ),
+            // 4: Mia's, for another server.
+            press_frame(
+                "other",
+                &m,
+                &mia,
+                ok("stop", "prs0000000000000004", now),
+                ok("stop", "prs0000000000000004", now),
+            ),
+            // 5: Mia's, with an id and a button no presser may name.
+            press_frame(
+                &sid,
+                &m,
+                &mia,
+                ok("stop", "short", now),
+                ok("stop", "short", now),
+            ),
+            press_frame(
+                &sid,
+                &m,
+                &mia,
+                ok("Stop", "prs0000000000000005", now),
+                ok("Stop", "prs0000000000000005", now),
+            ),
+            // 6: Mia's, but of another time.
+            press_frame(
+                &sid,
+                &m,
+                &mia,
+                ok("stop", "prs0000000000000006", now - 11 * 60_000),
+                ok("stop", "prs0000000000000006", now - 11 * 60_000),
+            ),
+            press_frame(
+                &sid,
+                &m,
+                &mia,
+                ok("stop", "prs0000000000000007", now + 11 * 60_000),
+                ok("stop", "prs0000000000000007", now + 11 * 60_000),
+            ),
+            // 7: as it should be, then the same again.
+            press_frame(
+                &sid,
+                &m,
+                &mia,
+                ok("stop", "prs0000000000000008", now),
+                ok("stop", "prs0000000000000008", now),
+            ),
+            press_frame(
+                &sid,
+                &m,
+                &mia,
+                ok("stop", "prs0000000000000008", now),
+                ok("stop", "prs0000000000000008", now),
+            ),
+            // 8: signed and of now, but for another bot's message, for the
+            // choice itself, for a message not here, and an option.
+            press_frame(
+                &sid,
+                &m,
+                &mia,
+                ("c", theirs, "stop", "prs0000000000000009", now),
+                ("c", theirs, "stop", "prs0000000000000009", now),
+            ),
+            press_frame(
+                &sid,
+                &m,
+                &mia,
+                ok("size", "prs0000000000000010", now),
+                ok("size", "prs0000000000000010", now),
+            ),
+            press_frame(
+                &sid,
+                &m,
+                &mia,
+                (
+                    "c",
+                    "msg0000000000000099",
+                    "stop",
+                    "prs0000000000000011",
+                    now,
+                ),
+                (
+                    "c",
+                    "msg0000000000000099",
+                    "stop",
+                    "prs0000000000000011",
+                    now,
+                ),
+            ),
+            press_frame(
+                &sid,
+                &m,
+                &mia,
+                ok("large", "prs0000000000000012", now),
+                ok("large", "prs0000000000000012", now),
+            ),
+        ];
+        for frame in frames {
+            say(&mut ws, frame).await;
+        }
+        // What this side pressed, and answers to it that cannot be.
+        let asked = hear(&mut ws).await;
+        let id = asked["id"].as_str().unwrap_or_default().to_owned();
+        let _ = asked_tx.send(asked);
+        say(&mut ws, json!({"t": "press_sent", "id": id, "to": -1})).await;
+        say(&mut ws, json!({"t": "press_sent", "id": id, "to": "all"})).await;
+        say(&mut ws, json!({"t": "press_sent", "id": id, "to": 1})).await;
+        park(ws).await;
+    })
+    .await;
+    let (mut session, ready) = Session::connect(&bot, &options).await.unwrap();
+    let mut state = State::new(ready);
+    for _ in 0..2 {
+        let event = next(&mut session).await;
+        let Event::Frame(frame) = event else {
+            panic!("{event:?}")
+        };
+        state.apply(&frame);
+    }
+    let forged = || Event::Forged {
+        what: "press",
+        user: mia_id.clone(),
+    };
+    for n in 0..6 {
+        assert_eq!(next(&mut session).await, forged(), "{n}");
+    }
+    for n in 0..2 {
+        match next(&mut session).await {
+            Event::Unreadable(why) => assert!(why.contains("another time"), "{n}: {why}"),
+            other => panic!("{n}: {other:?}"),
+        }
+    }
+    let pressed = |event: Event, state: &State| match event {
+        Event::Frame(Frame::Press {
+            channel,
+            msg,
+            button,
+            from,
+            ..
+        }) => {
+            assert_eq!(from, mia_id);
+            state.press(&channel, &msg, &button)
+        }
+        other => panic!("{other:?}"),
+    };
+    match pressed(next(&mut session).await, &state) {
+        Some(Pressed::Button(b)) => assert_eq!(b.id, "stop"),
+        other => panic!("{other:?}"),
+    }
+    match next(&mut session).await {
+        Event::Unreadable(why) => assert!(why.contains("second time"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+    for n in 0..3 {
+        assert_eq!(pressed(next(&mut session).await, &state), None, "{n}");
+    }
+    match pressed(next(&mut session).await, &state) {
+        Some(Pressed::Option { choice, option }) => {
+            assert_eq!((choice.as_str(), option.id.as_str()), ("size", "large"))
+        }
+        other => panic!("{other:?}"),
+    }
+
+    // Pressing: what no server takes is not sent, and what is sent is
+    // signed for exactly what it names.
+    assert!(session.press("c", "short", "stop").await.is_err());
+    assert!(session.press("c", mine, "Stop").await.is_err());
+    assert!(session.press("c\nx", mine, "stop").await.is_err());
+    let id = session.press("c", theirs, "small").await.unwrap();
+    let asked = asked_rx.await.unwrap();
+    assert_eq!(asked["t"], "press");
+    assert_eq!(asked["id"], id.as_str());
+    let payload = schatter_proto::press_payload(
+        &server_id,
+        "c",
+        theirs,
+        "small",
+        &id,
+        asked["ts"].as_i64().unwrap(),
+    );
+    assert!(schatter_proto::verify(
+        bot.id(),
+        &payload,
+        asked["sig"].as_str().unwrap()
+    ));
+    for _ in 0..2 {
+        match next(&mut session).await {
+            Event::Unreadable(_) => {}
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!(
+        next(&mut session).await,
+        Event::Frame(Frame::PressSent { id, to: 1 })
+    );
+}
+
+/// A flood of presses, the same one again and again or each signed by
+/// nobody, is taken one by one and passed on once; nothing it leaves
+/// behind grows past its bound.
+#[tokio::test]
+async fn a_flood_of_presses_is_passed_on_once_and_holds_nothing_back() {
+    use schatter_core::press::Seen;
+    let key = me();
+    let bot = Identity::generate("Harbour").unwrap();
+    let mia = Identity::generate("Mia").unwrap();
+    let members = json!([{"id": bot.id(), "name": "Harbour", "role": "member", "bot": true}]);
+    let mia_id = mia.id().to_owned();
+    const AGAIN: usize = 500;
+    const DISTINCT: usize = Seen::MOST + 100;
+    let options = server(move |mut ws| async move {
+        handshake_with(&mut ws, &key, members).await;
+        let sid = key.id().to_owned();
+        let now = now_ms();
+        let one = |i: &str| {
+            let at = ("c", "msg0000000000000001", "stop", i, now);
+            press_frame(&sid, mia.id(), &mia, at, at)
+        };
+        let first = one("prs0000000000000000");
+        for _ in 0..=AGAIN {
+            say(&mut ws, first.clone()).await;
+        }
+        // More different presses than are remembered: what is remembered
+        // stays within its bound, and the oldest go first.
+        for n in 1..=DISTINCT {
+            say(&mut ws, one(&format!("prs{n:016}"))).await;
+        }
+        park(ws).await;
+    })
+    .await;
+    let (mut session, _) = Session::connect(&bot, &options).await.unwrap();
+    assert!(matches!(
+        next(&mut session).await,
+        Event::Frame(Frame::Press { .. })
+    ));
+    for _ in 0..AGAIN {
+        match next(&mut session).await {
+            Event::Unreadable(why) => assert!(why.contains("second time")),
+            other => panic!("{other:?}"),
+        }
+    }
+    for n in 1..=DISTINCT {
+        match next(&mut session).await {
+            Event::Frame(Frame::Press { from, id, .. }) => {
+                assert_eq!(from, mia_id);
+                assert_eq!(id, format!("prs{n:016}"));
+            }
+            other => panic!("{n}: {other:?}"),
+        }
+    }
+    // And the session is still there.
+    assert!(
+        session
+            .press("c", "msg0000000000000001", "stop")
+            .await
+            .is_ok()
+    );
+}
+
 /// A list of commands as `bot` signs it for `server` at `ts`.
 fn declared(server: &str, bot: &Identity, ts: i64, commands: &str) -> Value {
     let sig = bot.sign(&schatter_proto::commands_payload(server, ts, commands));

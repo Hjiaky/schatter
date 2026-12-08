@@ -154,6 +154,13 @@ export function readMember(v: unknown, limits: NameLimits = NAME_LIMITS): Member
   if (v.gone === true) m.gone = true;
   // Only a plain yes: a word or a number in its place marks nobody.
   if (v.bot === true) m.bot = true;
+  // Who added a bot, and since when: said of a bot only, as a key and a time.
+  if (m.bot) {
+    const by = userId(v.bot_by);
+    if (by) m.bot_by = by;
+    const at = time(v.bot_at);
+    if (at !== undefined) m.bot_at = at;
+  }
   const until = time(v.muted_until);
   if (until !== undefined) m.muted_until = until;
   const groups = list(v.groups, shortId, 256);
@@ -387,7 +394,9 @@ function readInvite(v: unknown): InviteInfo | undefined {
   const at = time(v.created_at);
   const uses = int(v.uses);
   if (!code || !by || at === undefined || uses === undefined) return undefined;
-  return { code, created_by: by, created_at: at, uses, max_uses: int(v.max_uses) ?? null, expires_at: time(v.expires_at) ?? null };
+  const invite: InviteInfo = { code, created_by: by, created_at: at, uses, max_uses: int(v.max_uses) ?? null, expires_at: time(v.expires_at) ?? null };
+  if (v.bot === true) invite.bot = true;
+  return invite;
 }
 
 function readBan(v: unknown, limits: NameLimits): Ban | undefined {
@@ -598,6 +607,12 @@ export function readFrame(raw: unknown, info: ServerInfo | null = null): ServerM
       const presence = readPresence(f.presence);
       return presence ? { t: 'presence', presence } : null;
     }
+    case 'bot_reads': {
+      // A channel id at most as many times as a client keeps channels, each once.
+      const user = userId(f.user);
+      const channels = list(f.channels, channelId, 2000);
+      return user && channels ? { t: 'bot_reads', user, channels: [...new Set(channels)] } : null;
+    }
     case 'voice_state': {
       const state = readVoiceState(f.state);
       return state ? { t: 'voice_state', state } : null;
@@ -632,6 +647,8 @@ export function readFrame(raw: unknown, info: ServerInfo | null = null): ServerM
       return need({ t: 'commands_ok' as const, ts: time(f.ts)! });
     case 'poked':
       return need({ t: 'poked' as const, id: line(f.id, 64)! });
+    case 'press_sent':
+      return need({ t: 'press_sent' as const, id: line(f.id, 64)!, to: int(f.to)! });
     case 'eph_sent':
       return need({ t: 'eph_sent' as const, id: line(f.id, 64)!, to: int(f.to)!, relay: bool(f.relay)! });
     case 'eph_ack':

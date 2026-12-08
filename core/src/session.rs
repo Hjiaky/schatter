@@ -544,6 +544,35 @@ impl Handle {
         Ok(id)
     }
 
+    /// Presses `button` of the panel of the bot's message `msg` in
+    /// `channel`: a button by its id, a choice by the id of the option
+    /// chosen. Returns the press's id, which the server answers with
+    /// [`crate::wire::Frame::PressSent`] (`to` 0: the bot is not
+    /// connected) or refuses with an `error` that refers to it. Needs the
+    /// feature `press`. See [`crate::press`].
+    pub async fn press(&self, channel: &str, msg: &str, button: &str) -> Result<String> {
+        check_line(channel)?;
+        if !proto::valid_id(msg) {
+            return Err(Error::Invalid("a message id that is none"));
+        }
+        if !proto::panel::valid_id(button) {
+            return Err(Error::Invalid("a button id that is none"));
+        }
+        let id = new_id()?;
+        let ts = now_ms();
+        let payload = proto::press_payload(self.server_id(), channel, msg, button, &id, ts);
+        self.request(Request::Press {
+            channel: channel.to_owned(),
+            msg: msg.to_owned(),
+            button: button.to_owned(),
+            id: id.clone(),
+            ts,
+            sig: self.shared.identity.sign(&payload),
+        })
+        .await?;
+        Ok(id)
+    }
+
     /// Deletes a message: one's own, or as a moderator.
     pub async fn delete(&self, channel: &str, id: &str) -> Result<()> {
         check_line(channel)?;
@@ -1001,6 +1030,7 @@ async fn run(
     let mut unreadable = 0u32;
     let mut tables = Tables::default();
     let mut channels = Channels::default();
+    let mut presses = crate::press::Seen::default();
     // When the server was last heard from: anything counts, a pong too.
     let mut heard = tokio::time::Instant::now();
     let mut paused = false;
@@ -1045,7 +1075,7 @@ async fn run(
                     Ok(frame) => {
                         unreadable = 0;
                         let me = shared.identity.id();
-                        check(&shared.server_id, me, frame, now_ms(), &mut shelf, &mut seen, &mut channels)
+                        check(&shared.server_id, me, frame, now_ms(), &mut shelf, (&mut seen, &mut presses), &mut channels)
                     }
                     Err(why) => {
                         unreadable += 1;
@@ -1137,7 +1167,7 @@ fn check(
     mut frame: Frame,
     now: i64,
     shelf: &mut Shelf,
-    seen: &mut Seen,
+    (seen, presses): (&mut Seen, &mut crate::press::Seen),
     channels: &mut Channels,
 ) -> Event {
     match &mut frame {
@@ -1206,6 +1236,14 @@ fn check(
         {
             return Event::Unreadable("an edit larger than a message can be".into());
         }
+        Frame::BotReads { user, channels } if !crate::wire::bot_reads_sound(user, channels) => {
+            return Event::Unreadable("an answer about a bot larger than one can be".into());
+        }
+        // Each channel once: a client counts them.
+        Frame::BotReads { channels, .. } => {
+            let mut seen = std::collections::HashSet::new();
+            channels.retain(|c| seen.insert(c.clone()));
+        }
         Frame::Members { members } => members.retain(|m| m.sound()),
         Frame::Member { member } => member.mend(),
         Frame::Cases {
@@ -1245,6 +1283,31 @@ fn check(
             // on its own, as one short line.
             if !poke_text_ok(text) {
                 return Event::Unreadable("a poke longer than a line".into());
+            }
+        }
+        // A press is someone's only with their signature over exactly what
+        // it names; of now, so that one recorded cannot be handed in again
+        // later; and once, so that one cannot be handed in twice.
+        Frame::Press {
+            channel,
+            msg,
+            button,
+            id,
+            ts,
+            from,
+            sig,
+        } => {
+            if !verify::press(server_id, channel, msg, button, id, *ts, from, sig) {
+                return Event::Forged {
+                    what: "press",
+                    user: brief(from, 64),
+                };
+            }
+            if !crate::press::fresh(*ts, now) {
+                return Event::Unreadable("a press from another time".into());
+            }
+            if !presses.first(from, id, *ts, now) {
+                return Event::Unreadable("a press a second time".into());
             }
         }
         // An ephemeral message is only someone's words, so one they did not

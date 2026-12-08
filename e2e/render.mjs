@@ -22,6 +22,8 @@ let browser;
 // What a hostile server needs to know to write a message "from" someone: the frames it has seen.
 const seen = { serverId: '', me: null, last: null, commands: null };
 let toPage = () => {};
+// What the page sends, before the server has it: false keeps it from the server.
+let fromPage = () => true;
 
 // What a hostile server sends instead: every member wears a group whose colour carries CSS.
 function hostile(text) {
@@ -50,7 +52,9 @@ try {
   await context.routeWebSocket(/\/ws/, (ws) => {
     const real = ws.connectToServer();
     toPage = (frame) => ws.send(JSON.stringify(frame));
-    ws.onMessage((m) => real.send(m));
+    ws.onMessage((m) => {
+      if (fromPage(m)) real.send(m);
+    });
     real.onMessage((m) => ws.send(typeof m === 'string' ? hostile(m) : m));
   });
   const fetched = [];
@@ -170,7 +174,8 @@ try {
     throw new Error(`a panel was panelsOf as ${JSON.stringify(parts)}`);
   }
   if (!parts.text.includes('panel of a person')) throw new Error('the text of a panel message is gone');
-  // Not pressable yet, and honest about it: said to be unavailable, and not a stop for Tab.
+  // Not pressable by whoever wrote it (the server refuses a press of one's own panel), and honest
+  // about it: said to be unavailable, and not a stop for Tab.
   if (parts.disabled.some(([a, t]) => a !== 'true' || t !== -1) || parts.select !== true) {
     throw new Error(`buttons that cannot be pressed are drawn as if they could: ${JSON.stringify(parts)}`);
   }
@@ -178,7 +183,7 @@ try {
   await mine.getByTestId('panel-button').first().click({ force: true });
   await olivia.waitForTimeout(200);
   if ((await olivia.locator('[data-testid="message"]').count()) !== pressedBefore) throw new Error('a button that cannot be pressed did something');
-  step('a bot\'s panel is drawn: fields, status with its state, buttons and a menu, none of them pressable yet');
+  step('a bot\'s panel is drawn: fields, status with its state, buttons and a menu, none of them pressable by its own author');
 
   // The buttons ride the bottom edge of the row: the middle of the button is the row's end.
   const edge = await mine.evaluate((el) => {
@@ -276,6 +281,90 @@ try {
   if (!(await mine.isVisible())) throw new Error('the message went with its panel');
   step('when a member is no longer marked a bot their panels are no longer drawn');
 
+  // --- presses: a server that answers a press with nonsense, or never (bots-proposal, section 13) ------------------
+  //
+  // A panel of another member, a bot, signed with a key made here. The page presses it; what it
+  // sends is kept from the real server, and the stand-in answers with what no server would.
+  const harbourSecret = ed25519.utils.randomSecretKey();
+  const harbourId = hex(ed25519.getPublicKey(harbourSecret));
+  const signAs = (text) => hex(ed25519.sign(new TextEncoder().encode(text), harbourSecret));
+  toPage({ t: 'member', member: { id: harbourId, name: 'Harbour', role: 'member', online: true, bot: true } });
+  const fromHarbour = (content, ui) => {
+    const id = (++counter).toString(16).padStart(8, '0') + Date.now().toString(16).padStart(16, '0');
+    const meta = JSON.stringify({ ui });
+    const ts = Date.now();
+    const payload = `schatter-msg-v2\n${seen.serverId}\n${seen.last.channel}\n${id}\n${ts}\n${meta}\n${content}`;
+    toPage({ t: 'message', m: { seq: seen.last.seq + 1000 + counter, id, channel: seen.last.channel, author: harbourId, content, meta, ts, at: ts, sig: signAs(payload) } });
+    return { id, row: messageRow(olivia, content) };
+  };
+  const presses = [];
+  fromPage = (m) => {
+    if (typeof m === 'string' && m.includes('"t":"press"')) {
+      presses.push(JSON.parse(m));
+      return false;
+    }
+    return true;
+  };
+  const { row: theirs } = fromHarbour('a bot to press', panel(state, buttons, choice));
+  await theirs.getByTestId('panel').waitFor();
+  const deploy = theirs.locator('[data-testid="panel-button"][data-id="deploy"]');
+  if (await deploy.getAttribute('aria-disabled')) throw new Error('the panel of a bot cannot be pressed on a server that lists presses');
+  const asked = Date.now();
+  await deploy.click();
+  await waitFor('the press to go out', () => presses.length === 1);
+  const press = presses[0];
+  const signedFor = `schatter-press-v1\n${seen.serverId}\n${seen.last.channel}\n${press.msg}\n${press.button}\n${press.id}\n${press.ts}`;
+  if (press.button !== 'deploy' || !ed25519.verify(Uint8Array.from(press.sig.match(/../g).map((h) => parseInt(h, 16))), new TextEncoder().encode(signedFor), Uint8Array.from(seen.me.id.match(/../g).map((h) => parseInt(h, 16))))) {
+    throw new Error(`the press is not signed for what it names: ${JSON.stringify(press)}`);
+  }
+  // Pressed: hers (the accent) and waiting; the other buttons wait too.
+  const look = () =>
+    theirs.evaluate((el) => [...el.querySelectorAll('[data-testid="panel-button"]')].map((b) => [b.dataset.id, b.getAttribute('aria-pressed'), b.getAttribute('aria-busy'), b.getAttribute('aria-disabled')]));
+  const waiting = await look();
+  if (JSON.stringify(waiting) !== JSON.stringify([['deploy', 'true', 'true', null], ['rollback', 'false', null, 'true']])) throw new Error(`a press waiting is drawn as ${JSON.stringify(waiting)}`);
+  // Forced: a button that waits is said to be unavailable, and Playwright would wait with it.
+  await theirs.locator('[data-testid="panel-button"][data-id="rollback"]').click({ force: true });
+  await olivia.waitForTimeout(200);
+  if (presses.length !== 1) throw new Error(`a second press went out while the first waited: ${JSON.stringify(presses)}`);
+  // Nonsense in answer: a count that is none, an answer to another press, a frame of no shape.
+  for (const nonsense of [
+    { t: 'press_sent', id: press.id, to: -1 },
+    { t: 'press_sent', id: press.id, to: 'nobody' },
+    { t: 'press_sent', id: press.id, to: 0.5 },
+    { t: 'press_sent', id: 'nopressofyours0001', to: 0 },
+    { t: 'press_sent', id: press.id },
+    { t: 'press', channel: seen.last.channel, msg: press.msg, button: 'deploy', id: press.id, ts: press.ts, from: seen.me.id, sig: press.sig },
+  ]) {
+    toPage(nonsense);
+  }
+  await olivia.waitForTimeout(500);
+  if ((await theirs.getByTestId('panel-said').count()) || !(await theirs.locator('[aria-busy="true"]').count())) throw new Error('an answer that cannot be ended the wait');
+  step('a press goes out signed for what it names, is drawn as hers and waiting, and an answer of nonsense changes nothing');
+  // Never answered: after its time, it says so, and the button is as it was.
+  await theirs.getByTestId('panel-said').filter({ hasText: 'No answer from Harbour.' }).waitFor({ timeout: 20000 });
+  if (Date.now() - asked < 14000) throw new Error('"no answer" was said before the time was up');
+  const after = await look();
+  if (after.some(([, pressed, busy, disabled]) => pressed !== null || busy !== null || disabled !== null)) throw new Error(`after no answer the buttons are ${JSON.stringify(after)}`);
+  step('a press nobody answers ends after its time in "No answer from Harbour."');
+  // A new press takes the line of the last one away. (An edit of the bot ending a press is
+  // e2e/smoke.mjs, against the example bot.)
+  await theirs.locator('[data-testid="panel-button"][data-id="deploy"]').click();
+  await waitFor('the second press', () => presses.length === 2);
+  if (await theirs.getByTestId('panel-said').count()) throw new Error('the line of the last press stayed through a new one');
+  // Not connected: said at once.
+  toPage({ t: 'press_sent', id: presses[1].id, to: 0 });
+  await theirs.getByTestId('panel-said').filter({ hasText: 'Harbour is not connected.' }).waitFor({ timeout: 2000 });
+  // A choice presses on choosing, and its answer ends it.
+  await theirs.getByTestId('panel-choice').locator('select').selectOption('b');
+  await waitFor('the choice to be pressed', () => presses.length === 3 && presses[2].button === 'b');
+  await theirs.locator('[data-testid="panel-choice"] select.mine').waitFor();
+  toPage({ t: 'press_sent', id: presses[2].id, to: 1 });
+  const { row: reply } = fromHarbour('Morning it is', panel(state));
+  await reply.waitFor();
+  await theirs.locator('[data-testid="panel-choice"] select.mine').waitFor({ state: 'detached' });
+  if (await theirs.getByTestId('panel-said').count()) throw new Error('a reply of the bot did not end the press');
+  step('a press of a bot that is not connected says so at once; a choice presses on choosing, and the bot\'s reply ends it');
+  fromPage = () => true;
 
   // --- commands: what a bot's list and a command message may make the page draw (section 15) -----------------------
   //

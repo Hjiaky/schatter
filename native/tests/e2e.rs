@@ -1384,9 +1384,85 @@ async fn the_program_from_the_outside() {
     })
     .await;
 
+    // ---- a bot's panel: bots/example joins, Olivia marks it a bot and
+    // names it, it answers with a panel and changes it once (busy, then
+    // done); the window draws it under the text
+    let example = example_bot(&server.url(), &invite, &scratch.join("example.key"));
+    let example_id = bot
+        .wait("the example bot", |f| match f {
+            Frame::Member { member } if member.name == "Example" && member.online => {
+                Some(member.id.clone())
+            }
+            _ => None,
+        })
+        .await;
+    bot.session
+        .act(&Action::Bot {
+            user: example_id.clone(),
+            on: true,
+        })
+        .await
+        .unwrap();
+    bot.until("the mark", |b| b.state.is_bot(&example_id)).await;
+    bot.session
+        .say(
+            &general,
+            "@Example how is the build?",
+            Some(&format!(r#"{{"at":["{example_id}"]}}"#)),
+        )
+        .await
+        .unwrap();
+    let first = app
+        .expect(&mut bot, "a panel at work", |l| {
+            l.starts_with("TRACE panel general Example ") && l.contains("status=busy")
+        })
+        .await;
+    assert!(
+        first.contains("fields=2") && first.contains("buttons=2") && first.contains("choice="),
+        "{first}"
+    );
+    app.expect(&mut bot, "the panel changed by its edit", |l| {
+        l.starts_with("TRACE panel general Example ") && l.contains("status=done")
+    })
+    .await;
+    bot.run(Duration::from_millis(500)).await;
+    screenshot("13-panel");
+    drop(example);
+
     drop(app);
     server.stop().await;
     let _ = std::fs::remove_dir_all(&scratch);
+}
+
+/// `bots/example`, built by `./e2e.sh` in the workspace above (or where
+/// `SCHATTER_EXAMPLE_BOT` says), joining by `invite`; ended with the test.
+struct ExampleBot(Child);
+
+impl Drop for ExampleBot {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn example_bot(server: &str, invite: &str, key: &std::path::Path) -> ExampleBot {
+    let binary = std::env::var_os("SCHATTER_EXAMPLE_BOT").map_or_else(
+        || {
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../target/debug/schatter-example-bot")
+        },
+        std::path::PathBuf::from,
+    );
+    let child = Command::new(&binary)
+        .args([
+            "--server", server, "--invite", invite, "--name", "Example", "--key",
+        ])
+        .arg(key)
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .unwrap_or_else(|e| panic!("{}: {e} (./e2e.sh builds it)", binary.display()));
+    ExampleBot(child)
 }
 
 /// `App::expect` while no bot is connected.

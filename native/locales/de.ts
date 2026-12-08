@@ -34,4 +34,7 @@ export default {
   'native.game.noteHere': 'Du sitzt an diesem Tisch.',
   'native.game.noGame': 'In diesem Kanal gibt es kein Spiel zum Mitspielen.',
   'native.audit.serverWord': 'nicht signiert: nur der Server sagt das',
+  'native.invite.for': 'Für',
+  'native.invite.people': 'Menschen',
+  'native.invite.bot': 'Einen Bot',
 };

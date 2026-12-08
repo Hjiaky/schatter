@@ -117,6 +117,10 @@ pub struct MsgRow {
     pub revealed: Vec<String>,
     /// An invitation to a game, and what can be done about it here.
     pub game: Option<super::game::RowGame>,
+    /// What a bot shows beyond the text: only of a signed message whose
+    /// author is marked a bot now, and not while the message is folded
+    /// away (`State::panel`, [`panel_of`]).
+    pub panel: Option<Rc<schatter_core::Panel>>,
     /// Stands for all of the above, to tell rows that changed.
     pub sig: u64,
 }
@@ -635,6 +639,8 @@ impl Client {
                 .filter(|r| r.starts_with(&m.id))
                 .cloned()
                 .collect();
+            let folded = blocked.contains(&m.author)
+                && !self.revealed.contains(&format!("{}:blocked", m.id));
             let row = MsgRow {
                 id: m.id.clone(),
                 author: m.author.clone(),
@@ -668,8 +674,7 @@ impl Client {
                 can_delete,
                 can_react: can_react && pend.is_none(),
                 can_reply: can_reply && pend.is_none(),
-                blocked: blocked.contains(&m.author)
-                    && !self.revealed.contains(&format!("{}:blocked", m.id)),
+                blocked: folded,
                 long,
                 expanded,
                 names,
@@ -680,6 +685,7 @@ impl Client {
                 } else {
                     None
                 },
+                panel: panel_of(state, m, pend.is_some(), folded),
                 sig: 0,
             };
             built.push(Row::Msg(Rc::new(row)));
@@ -2052,6 +2058,7 @@ impl MsgRow {
             me: m.me.clone(),
             revealed: m.revealed.clone(),
             game: m.game.clone(),
+            panel: m.panel.clone(),
             sig: m.sig,
         }
     }
@@ -2093,6 +2100,8 @@ impl MsgRow {
         self.names.hash(&mut h);
         self.revealed.hash(&mut h);
         self.game.hash(&mut h);
+        // An edit of the panel, or the mark going, is another row.
+        format!("{:?}", self.panel).hash(&mut h);
         h.finish()
     }
 }
@@ -2173,6 +2182,7 @@ impl Client {
                 .cloned()
                 .collect(),
             game: None,
+            panel: None,
             sig: 0,
         };
         let files: Vec<EphFileRow> = e
@@ -2624,6 +2634,26 @@ fn underlined(label: impl Into<String>, colour: Color) -> El {
     text(label).font(TEXT_S).color(colour).spans([line])
 }
 
+/// What a press on a bot's panel does: nothing yet, so its buttons and
+/// choices are drawn and cannot be pressed (presses come with feature
+/// `press`, through the core).
+const PRESS: Option<super::panel::Press> = None;
+
+/// The panel a message draws: the core's (signed, its author marked a bot
+/// now, sound), and none for a message still on its way out or folded away
+/// as of someone blocked. Otherwise the text stands alone.
+fn panel_of(
+    state: &schatter_core::State,
+    m: &Message,
+    pending: bool,
+    folded: bool,
+) -> Option<Rc<schatter_core::Panel>> {
+    if pending || folded {
+        return None;
+    }
+    state.panel(m).map(Rc::new)
+}
+
 /// One message, drawn.
 fn message(m: Rc<MsgRow>, th: &Theme) -> El {
     // The row is a hover group: the toolbar and the time in the gutter
@@ -2739,6 +2769,9 @@ fn message(m: Rc<MsgRow>, th: &Theme) -> El {
         }
         if let Some(game) = &m.game {
             body = body.child(super::game::invitation(&m.id, game, th));
+        }
+        if let Some(panel) = &m.panel {
+            body = body.child(super::panel::panel(&m.id, panel, PRESS, th));
         }
     }
     if let Some(edited) = &m.edited {
@@ -3112,5 +3145,142 @@ mod tests {
     fn a_countdown_is_minutes_or_hours() {
         assert_eq!(countdown(Duration::from_millis(59_001)), "1:00");
         assert_eq!(countdown(Duration::from_secs(3723)), "1:02:03");
+    }
+
+    // ---- a bot's panel in the row
+
+    const BOT: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    fn bot_state() -> schatter_core::State {
+        let ready: schatter_core::wire::Ready = serde_json::from_value(json!({
+            "me": {"id": "a".repeat(64), "name": "Me", "role": "member"},
+            "server": {"id": "s", "name": "S"},
+            "members": [{"id": BOT, "name": "Harbour", "role": "member", "bot": true}],
+        }))
+        .unwrap();
+        schatter_core::State::new(ready)
+    }
+
+    fn panel_at(state: schatter_core::panel::Status) -> schatter_core::Panel {
+        use schatter_core::panel::Button;
+        schatter_core::Panel::new()
+            .fields([("Asked by", "Olivia")])
+            .status(state, "The build")
+            .buttons([Button::new("again", "Again")])
+            .choice("size", "Size", [("s", "Small"), ("l", "Large")])
+    }
+
+    fn bot_message(meta: Option<String>, verified: bool) -> Message {
+        Message {
+            seq: 1,
+            id: "m1".into(),
+            channel: "general".into(),
+            author: BOT.into(),
+            content: "The build is running.".into(),
+            meta,
+            ts: 1,
+            at: 1,
+            sig: String::new(),
+            edit: None,
+            reactions: Vec::new(),
+            ping: false,
+            files: Vec::new(),
+            verified,
+        }
+    }
+
+    fn row_of(panel: Option<Rc<schatter_core::Panel>>) -> MsgRow {
+        let mut row = MsgRow {
+            id: "m1".into(),
+            author: BOT.into(),
+            name: "Harbour".into(),
+            face: None,
+            bot: true,
+            face_hash: None,
+            head: true,
+            time: "12:00".into(),
+            full: String::new(),
+            blocks: Rc::new(Vec::new()),
+            verified: true,
+            edited: None,
+            pending: false,
+            failed: None,
+            reactions: Vec::new(),
+            quote: None,
+            files: Vec::new(),
+            ping: false,
+            marked: false,
+            mine: false,
+            can_edit: false,
+            can_delete: false,
+            can_react: false,
+            can_reply: false,
+            blocked: false,
+            long: false,
+            expanded: false,
+            names: BTreeMap::new(),
+            me: "a".repeat(64),
+            revealed: Vec::new(),
+            game: None,
+            panel,
+            sig: 0,
+        };
+        row.sig = row.signature();
+        row
+    }
+
+    #[test]
+    fn a_row_has_the_panel_of_a_signed_message_of_a_bot_only() {
+        use schatter_core::panel::Status;
+        let mut state = bot_state();
+        let meta = panel_at(Status::Busy).to_meta().unwrap();
+        let m = bot_message(Some(meta.clone()), true);
+        assert_eq!(
+            panel_of(&state, &m, false, false).as_deref(),
+            Some(&panel_at(Status::Busy))
+        );
+        // Not while it is on its way out, nor folded away.
+        assert!(panel_of(&state, &m, true, false).is_none());
+        assert!(panel_of(&state, &m, false, true).is_none());
+        // Not of a message whose signature failed.
+        assert!(
+            panel_of(
+                &state,
+                &bot_message(Some(meta.clone()), false),
+                false,
+                false
+            )
+            .is_none()
+        );
+        // Not of a broken one: the text stands alone.
+        let broken = meta.replace("\"v\":1", "\"v\":2");
+        assert!(panel_of(&state, &bot_message(Some(broken), true), false, false).is_none());
+        // The mark goes, and the panel with it.
+        if let Some(member) = state.members.get_mut(BOT) {
+            member.bot = false;
+        }
+        assert!(panel_of(&state, &m, false, false).is_none());
+    }
+
+    #[test]
+    fn a_change_of_the_panel_is_another_row() {
+        use schatter_core::panel::Status;
+        let busy = row_of(Some(Rc::new(panel_at(Status::Busy))));
+        let done = row_of(Some(Rc::new(panel_at(Status::Done))));
+        let none = row_of(None);
+        assert_ne!(busy.sig, done.sig, "an edit of the panel redraws");
+        assert_ne!(busy.sig, none.sig, "the mark going redraws");
+        assert_eq!(busy.sig, row_of(Some(Rc::new(panel_at(Status::Busy)))).sig);
+        // A row cloned keeps it.
+        assert_eq!(MsgRow::clone_of(&busy).panel, busy.panel);
+    }
+
+    #[test]
+    fn a_row_with_a_panel_is_drawn() {
+        use schatter_core::panel::Status;
+        let th = Theme::new(&super::super::theme::Look::default(), false);
+        for state in [Status::Idle, Status::Busy, Status::Done, Status::Failed] {
+            let _ = message(Rc::new(row_of(Some(Rc::new(panel_at(state))))), &th);
+        }
     }
 }

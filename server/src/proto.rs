@@ -74,6 +74,8 @@ pub const FEATURES: &[&str] = &[
     "regular",
     "bot",
     "panel",
+    "bot_invite",
+    "press",
     "commands",
 ];
 
@@ -97,6 +99,11 @@ pub const MAX_EMPTY_DMS: usize = 100;
 /// members may invite, and a moderator or above.
 pub const MAX_INVITES_PER_MEMBER: usize = 50;
 pub const MAX_INVITES_PER_MOD: usize = 1000;
+/// Invites for bots one admin holds that still work. Each is for one use.
+pub const MAX_BOT_INVITES: usize = 20;
+/// How long an invite for a bot lasts if not said, and at most (seconds).
+pub const BOT_INVITE_DEFAULT_S: i64 = 24 * 60 * 60;
+pub const BOT_INVITE_MAX_S: i64 = 7 * 24 * 60 * 60;
 /// People in one voice channel. Everyone hears everyone through the
 /// server, and each coming and going costs all the others a track.
 pub const MAX_VOICE_MEMBERS: usize = 50;
@@ -353,6 +360,14 @@ pub struct Member {
     /// own word. A bot holds no role.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub bot: bool,
+    /// Of a bot: who stated it, by the action or by making the invite it
+    /// came in by (feature `bot_invite`). Absent for everyone else, and
+    /// for a bot marked by a version that did not keep it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bot_by: Option<String>,
+    /// Of a bot: since when it is marked (unix ms).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bot_at: Option<i64>,
 }
 
 /// What an item looks like, as far as the server knows: nothing. The
@@ -524,6 +539,9 @@ pub struct InviteInfo {
     pub max_uses: Option<u32>,
     pub uses: u32,
     pub expires_at: Option<i64>,
+    /// Whoever comes in by it is marked a bot (feature `bot_invite`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub bot: bool,
 }
 
 /// How someone got here; for moderators.
@@ -784,6 +802,11 @@ pub enum ClientMsg {
     PresenceGet {
         user: String,
     },
+    /// The channels the bot `user` may view, of those the asker may view
+    /// (feature `bot_invite`).
+    BotReads {
+        user: String,
+    },
     /// The person at this client did something. Sent sparingly.
     Active,
     /// Sets (base64 of a PNG, JPEG or GIF file) or removes the own picture.
@@ -903,6 +926,19 @@ pub enum ClientMsg {
         ts: i64,
         #[serde(default)]
         text: String,
+        sig: String,
+    },
+    /// Press `button` (a button, or an option of a choice) of the panel
+    /// of the message `msg` in `channel` (feature `press`). Nothing is
+    /// kept; the press goes to the connections of the message's author, a
+    /// bot. `sig` is over [`crate::auth::press_payload`]; `id` is the
+    /// presser's. Answered with `press_sent`.
+    Press {
+        channel: String,
+        msg: String,
+        button: String,
+        id: String,
+        ts: i64,
         sig: String,
     },
     /// Who may start a conversation with me: `everyone` or `nobody`.
@@ -1191,6 +1227,13 @@ pub enum Action {
         user: String,
         on: bool,
     },
+    /// Makes an invite for a bot: one use, for `expires_in` seconds
+    /// (a day if absent, a week at most); whoever comes in by it is
+    /// marked a bot, stated by its maker. Owner and admins.
+    BotInvite {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expires_in: Option<i64>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1358,6 +1401,24 @@ pub enum ServerMsg {
     Poked {
         id: String,
     },
+    /// Someone pressed `button` of the panel of this bot's message `msg`
+    /// in `channel`. Sent to the bot's connections only. `sig` is by
+    /// `from` over [`crate::auth::press_payload`].
+    Press {
+        channel: String,
+        msg: String,
+        button: String,
+        id: String,
+        ts: i64,
+        from: String,
+        sig: String,
+    },
+    /// The press `id` was handed to `to` connections of the bot: 0 means
+    /// it is not connected, and the press went nowhere.
+    PressSent {
+        id: String,
+        to: usize,
+    },
     /// The user's own block list or conversation setting changed.
     DmSettings {
         blocked: Vec<String>,
@@ -1434,6 +1495,11 @@ pub enum ServerMsg {
     },
     Presence {
         presence: Presence,
+    },
+    /// Answer to `bot_reads`: ids of channels, in the order of the list.
+    BotReads {
+        user: String,
+        channels: Vec<String>,
     },
     VoiceState {
         state: VoiceState,

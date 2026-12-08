@@ -18,7 +18,7 @@ import { spawn } from 'node:child_process';
 import { mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fan, mix, sentence, typing } from '../client/scripts/sounds.mjs';
-import { askForHandle, chromium, connected, enter, hears, loudness, messageRow, microphone, say, soundDir, startServer, step, steps, waitFor } from './common.mjs';
+import { askForHandle, chromium, connected, enter, hears, loudness, messageRow, microphone, say, soundDir, startBot, startServer, step, steps, waitFor } from './common.mjs';
 
 const shotsAt = process.argv.indexOf('--shots');
 const shots = shotsAt > 0 ? resolve(process.argv[shotsAt + 1]) : null;
@@ -1756,6 +1756,77 @@ try {
   if ((await squareOf(olivia, gusId).count()) > 0) throw new Error('someone who is no longer a bot is still drawn as one');
   step('an admin says that a member is a bot: a square, apart from people, with no role on offer');
 
+  // --- looking after bots ------------------------------------------------------
+  // The server's list of bots: Olivia marks Gus from it and reads who added him and what he
+  // reads; his card says the same to everyone. Then she makes an invite for a bot, a program
+  // comes in by it and is a bot from the first moment; she takes the marks away again and the
+  // program leaves.
+  await olivia.getByTestId('server-menu').click();
+  await olivia.getByTestId('menu-bots').click();
+  const botList = olivia.getByTestId('bots');
+  await botList.getByTestId('bots-empty').waitFor();
+  await botList.getByTestId('bot-add').click();
+  await botList.getByTestId('bot-pick').selectOption(gusId);
+  await botList.getByTestId('bot-mark').click();
+  const botRow = (id) => botList.locator(`[data-testid="bot-row"][data-user="${id}"]`);
+  await waitFor('the list of bots to say who added Gus and what he reads', async () => {
+    const said = await botRow(gusId).getByTestId('bot-line').innerText().catch(() => '');
+    return said.includes('Olivia') && /channel/.test(said);
+  });
+  await botList.getByTestId('bot-way-invite').click();
+  await botList.getByTestId('bot-invite-make').click();
+  const botLink = await waitFor('an invite for a bot', async () => botList.getByTestId('bot-invite-link').inputValue());
+  await botList.getByTestId('bot-invite-for').waitFor();
+  await shot(olivia, 'bots-settings');
+  const harbour = await person('Harbour', botLink);
+  await harbour.getByTestId('members-bots').waitFor();
+  await waitFor('the program to be listed as a bot', async () => (await botList.getByTestId('bot-row').count()) === 2);
+  const harbourId = await botList.locator(`[data-testid="bot-row"]:not([data-user="${gusId}"])`).getAttribute('data-user');
+  await waitFor('the list to say whose invite let the program in', async () =>
+    (await botRow(harbourId).getByTestId('bot-line').innerText()).includes('Olivia'),
+  );
+  // The same invite lets nobody else in: it was for one.
+  const secondBot = await browser.newContext();
+  await askForHandle(secondBot);
+  const secondPage = await secondBot.newPage();
+  await secondPage.goto(botLink);
+  await secondPage.getByTestId('name-input').fill('Second');
+  await secondPage.getByTestId('name-submit').click();
+  await secondPage.getByTestId('composer').waitFor({ state: 'attached', timeout: 3000 }).then(
+    () => {
+      throw new Error('an invite for a bot let a second one in');
+    },
+    () => {},
+  );
+  await secondBot.close();
+  await olivia.keyboard.press('Escape');
+  await botList.waitFor({ state: 'detached' });
+  // The card of a bot, for someone who did not add it.
+  await gus.getByTestId(`member-${harbourId}`).click();
+  const harbourCard = gus.locator(`[data-testid="person-card"][data-user="${harbourId}"]`);
+  await waitFor('the card of the program to say who added it', async () =>
+    (await harbourCard.getByTestId('bot-added-by').innerText().catch(() => '')).includes('Olivia'),
+  );
+  await harbourCard.getByTestId('bot-reads').click();
+  await harbourCard.getByTestId('bot-reads-list').getByText('# general').waitFor();
+  await shot(gus, 'bot-card-facts');
+  await gus.keyboard.press('Escape');
+  await harbourCard.waitFor({ state: 'detached' });
+  // Taken away from the list; the program then leaves.
+  await olivia.getByTestId('server-menu').click();
+  await olivia.getByTestId('menu-bots').click();
+  await botRow(gusId).getByTestId('bot-remove').click();
+  await botRow(gusId).waitFor({ state: 'detached' });
+  await botRow(harbourId).getByTestId('bot-remove').click();
+  await botList.getByTestId('bots-empty').waitFor();
+  await olivia.keyboard.press('Escape');
+  await harbour.getByTestId('server-menu').click();
+  await harbour.getByTestId('menu-leave').click();
+  await harbour.getByTestId('confirm-action').click();
+  await olivia.getByTestId(`member-${harbourId}`).waitFor({ state: 'detached' });
+  await harbour.context().close();
+  step('the list of bots: marking a member, an invite that marks the program it lets in, who added it, what it reads');
+
   // The keyboard: Enter on a person opens the card and the focus goes into it; its last button
   // opens the menu, the arrow keys walk it, and Escape closes the menu first, then the card,
   // and gives the focus back each time.
@@ -2791,6 +2862,91 @@ try {
     await context.close();
   }
 
+  // --- the example bot, pressed --------------------------------------------
+  // `bots/example` against this server: it joins by an invite, is refused its panel until an
+  // admin marks it, then answers when named with a panel that is drawn and can be pressed.
+  {
+    await olivia.getByTestId('channel-general').click();
+    await olivia.getByTestId('server-menu').click();
+    await olivia.getByTestId('menu-invite').click();
+    await olivia.getByTestId('invite-uses').selectOption('1');
+    await olivia.getByTestId('invite-create').click();
+    const link = await waitFor('an invite for the bot', async () => {
+      const value = await olivia.getByTestId('invite-link').inputValue();
+      return /#invite=/.test(value) && value !== inviteLink ? value : null;
+    });
+    await olivia.keyboard.press('Escape');
+    const code = decodeURIComponent(link.split('#invite=')[1].split('&')[0]);
+    const harbour = startBot(port, code);
+    try {
+      const harbourId = await waitFor('the bot to join', () =>
+        olivia.evaluate(() => Object.values(window.__schatter.active.members).find((m) => m.name === 'Harbour' && m.online)?.id ?? null),
+      );
+      const fromHarbour = `[data-testid="message"][data-author="${harbourId}"]`;
+      const name = async (text) => {
+        await olivia.getByTestId('composer').pressSequentially(`${text} @Harb`);
+        await olivia.getByTestId('mention-list').getByText('@Harbour').waitFor();
+        await olivia.getByTestId('composer').press('Enter');
+        await olivia.getByTestId('composer').press('Enter');
+      };
+      // Not marked: the server refuses its panel, and nothing is drawn.
+      await name('Build, please');
+      await waitFor('the bot to be refused its panel', () => harbour.log.includes('Only a bot sends a panel.'));
+      if (await olivia.locator(fromHarbour).count()) throw new Error('a member who is no bot was let through with a panel');
+      step('a member who is no bot is refused a panel by the server');
+
+      await olivia.getByTestId(`member-${harbourId}`).click({ button: 'right' });
+      await olivia.locator(`[data-testid="person-menu"][data-user="${harbourId}"]`).getByTestId('make-bot').click();
+      await olivia.locator(`[data-testid="member-${harbourId}"] .avatar.bot`).waitFor();
+      await name('Build, please');
+      const row = olivia.locator(fromHarbour).last();
+      await row.getByTestId('author-bot').waitFor();
+      const panel = row.getByTestId('panel');
+      for (const part of ['panel-fields', 'panel-status', 'panel-buttons', 'panel-choice']) await panel.getByTestId(part).first().waitFor();
+      await panel.locator('[data-testid="panel-status"][data-state="done"]').waitFor();
+      const fields = () => panel.getByTestId('panel-fields').innerText();
+      if (!(await fields()).includes('Olivia')) throw new Error(`the panel does not name who asked: ${await fields()}`);
+      step('the example bot is marked, answers when named, and its panel is drawn');
+
+      // A press: the button is hers at once (the accent), and the bot's edit ends the wait and
+      // says who pressed.
+      const stop = panel.locator('[data-testid="panel-button"][data-id="stop"]');
+      if (await stop.getAttribute('aria-disabled')) throw new Error('a server with presses still draws the buttons as not pressable');
+      const sentBefore = olivia.sent.filter((f) => f.includes('"t":"press"')).length;
+      await stop.click();
+      await waitFor('the press to be sent', () => olivia.sent.filter((f) => f.includes('"t":"press"')).length === sentBefore + 1);
+      await panel.locator('[data-testid="panel-status"][data-state="failed"]').waitFor();
+      await waitFor('the panel to name who pressed', async () => (await fields()).includes('Olivia pressed Stop'));
+      await panel.locator('[data-testid="panel-button"][aria-busy="true"]').waitFor({ state: 'detached' });
+      // The keyboard presses as the pointer does.
+      const undo = panel.locator('[data-testid="panel-button"][data-id="undo"]');
+      await undo.focus();
+      await olivia.keyboard.press('Enter');
+      await panel.locator('[data-testid="panel-status"][data-state="done"]').waitFor();
+      await waitFor('the undo to be named', async () => (await fields()).includes('Olivia pressed Undo'));
+      // A choice presses on choosing.
+      await panel.getByTestId('panel-choice').locator('select').selectOption('large');
+      await waitFor('the choice to be named', async () => (await fields()).includes('Large, chosen by Olivia'));
+      await shot(olivia, 'bot-pressed');
+      step('a press of a button, by pointer and by keyboard, and a choice: the bot edits its panel and names who pressed');
+
+      // The bot gone: said at once, not after a wait.
+      harbour.stop();
+      await olivia.locator(`[data-testid="member-${harbourId}"]`).first().waitFor();
+      await waitFor('the bot to be gone', () =>
+        olivia.evaluate((id) => !window.__schatter.active.members[id]?.online, harbourId),
+      );
+      const asked = Date.now();
+      await panel.locator('[data-testid="panel-button"][data-id="again"]').click();
+      await panel.getByTestId('panel-said').filter({ hasText: 'Harbour is not connected.' }).waitFor({ timeout: 5000 });
+      if (Date.now() - asked > 5000) throw new Error('"not connected" took as long as a wait for an answer');
+      if (await panel.locator('[aria-busy="true"]').count()) throw new Error('a press nobody took still waits');
+      await shot(olivia, 'bot-not-connected');
+      step('a press of a bot that is not connected says so at once');
+    } finally {
+      harbour.stop();
+    }
+  }
 
   {
     // --- commands -------------------------------------------------------------
@@ -2807,9 +2963,9 @@ try {
       }
     });
     if (!botBin) throw new Error('No example bot binary found. Run `cargo build` first.');
-    const botKey = join(dataDir, '..', `harbour-${randomBytes(4).toString('hex')}.key`);
+    const botKey = join(dataDir, '..', `quay-${randomBytes(4).toString('hex')}.key`);
     const code = inviteLink.split('#invite=')[1];
-    const harbourProcess = spawn(botBin, ['--server', `http://127.0.0.1:${port}`, '--invite', code, '--key', botKey, '--name', 'Harbour'], { stdio: 'ignore' });
+    const harbourProcess = spawn(botBin, ['--server', `http://127.0.0.1:${port}`, '--invite', code, '--key', botKey, '--name', 'Quay'], { stdio: 'ignore' });
     try {
       await connected(olivia).catch(() => {});
       await olivia.getByTestId('channel-general').click();
@@ -2818,12 +2974,21 @@ try {
         olivia.evaluate(() => {
           const conn = window.__schatter.active;
           const all = conn ? Object.values(conn.members) : [];
-          return all.find((m) => m.name === 'Harbour' && m.online)?.id ?? null;
+          return all.find((m) => m.name === 'Quay' && m.online)?.id ?? null;
         }),
       );
       await olivia.getByTestId(`member-${harbourId}`).click({ button: 'right' });
       await olivia.locator(`[data-testid="person-menu"][data-user="${harbourId}"]`).getByTestId('make-bot').click();
-      await olivia.getByTestId('members-bots').waitFor();
+      await olivia.locator(`[data-testid="member-${harbourId}"] .avatar.bot`).waitFor();
+      // Other bots may have commands here too: Quay's are reached by the arrow keys.
+      const mine = `[data-testid="command-option"][data-bot="${harbourId}"]`;
+      const toMine = async (name) => {
+        const bots = await palette.locator('[data-testid="command-option"]').evaluateAll((os) => os.map((o) => `${o.dataset.bot} ${o.dataset.name}`));
+        const at = bots.indexOf(`${harbourId} ${name}`);
+        if (at < 0) throw new Error(`Quay's ${name} is not offered: ${bots}`);
+        for (let i = 0; i < at; i++) await olivia.keyboard.press('ArrowDown');
+        await olivia.keyboard.press('Enter');
+      };
 
       const composer = olivia.getByTestId('composer');
       const palette = olivia.getByTestId('command-palette');
@@ -2833,20 +2998,20 @@ try {
         await composer.pressSequentially('/');
         await palette.waitFor();
         await olivia.waitForTimeout(300);
-        return (await palette.locator('[data-testid="command-option"][data-name="deploy"]').count()) > 0;
+        return (await palette.locator(`${mine}[data-name="deploy"]`).count()) > 0;
       });
-      await palette.getByTestId('command-bot').filter({ hasText: 'Harbour' }).locator('.avatar.bot').waitFor();
-      if ((await palette.getByTestId('command-option').count()) !== 2) throw new Error('the palette does not offer the two commands of the bot');
+      await palette.getByTestId('command-bot').filter({ hasText: 'Quay' }).locator('.avatar.bot').waitFor();
+      if ((await palette.locator(mine).count()) !== 2) throw new Error('the palette does not offer the two commands of the bot');
       await shot(olivia, 'command-palette');
       await composer.pressSequentially('de');
-      await waitFor('the palette to be filtered', async () => (await palette.getByTestId('command-option').count()) === 1);
+      await waitFor('the palette to be filtered', async () => (await palette.locator(mine).count()) === 1);
       await olivia.keyboard.press('Escape');
       await palette.waitFor({ state: 'detached' });
       if ((await composer.inputValue()) !== '/de') throw new Error('Escape on the palette changed the text');
       await composer.pressSequentially('p');
       await palette.waitFor();
-      await olivia.keyboard.press('Enter');
-      const form = olivia.locator('[data-testid="command-form"][data-name="deploy"]');
+      await toMine('deploy');
+      const form = olivia.locator(`[data-testid="command-form"][data-name="deploy"][data-bot="${harbourId}"]`);
       await form.waitFor();
       if ((await form.getByTestId('command-field').count()) !== 2) throw new Error('the command has not its two fields');
       await form.locator('[data-testid="command-field"][data-name="target"][data-need="true"]').waitFor();
@@ -2856,7 +3021,8 @@ try {
       if (!(await composer.inputValue()).startsWith('/deploy')) throw new Error(`Escape gave back "${await composer.inputValue()}"`);
       await composer.fill('');
       await composer.pressSequentially('/deploy');
-      await olivia.keyboard.press('Enter');
+      await palette.waitFor();
+      await toMine('deploy');
       await form.waitFor();
       // A needed field left empty: the form says so and sends nothing.
       await olivia.keyboard.press('Enter');

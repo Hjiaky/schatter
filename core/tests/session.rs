@@ -1123,6 +1123,159 @@ async fn a_bot_sends_a_panel_and_changes_it_by_an_edit() {
     assert_eq!(m.content, "Build of main: done");
 }
 
+/// An admin's invite for a bot lets a program in marked as one, says who
+/// added it, and anyone may ask what it reads.
+#[tokio::test]
+async fn a_bot_comes_in_by_an_invite_for_one() {
+    let (server, olivia, mut owner, ready) = with_owner().await;
+    assert!(ready.server.has("bot_invite"));
+    let general = channel(&ready, ChannelKind::Text);
+    owner
+        .act(&Action::BotInvite {
+            expires_in: Some(600),
+        })
+        .await
+        .unwrap();
+    let code = wait(&mut owner, |f| match f {
+        Frame::Invite { code } => Some(code.clone()),
+        _ => None,
+    })
+    .await;
+    owner.request(Request::InviteList).await.unwrap();
+    let invites = wait(&mut owner, |f| match f {
+        Frame::Invites { invites } => Some(invites.clone()),
+        _ => None,
+    })
+    .await;
+    assert!(
+        invites
+            .iter()
+            .any(|i| i.code == code && i.bot && i.max_uses == Some(1))
+    );
+    let harbour = Identity::generate("Harbour").unwrap();
+    let mut options = server.options();
+    options.invite = Some(code);
+    let (bot, ready) = Session::connect(&harbour, &options).await.unwrap();
+    assert!(ready.me.bot);
+    assert_eq!(ready.me.bot_by.as_deref(), Some(olivia.id()));
+    assert!(ready.me.bot_at.is_some());
+    let mut bot: common::Client = bot.into();
+    bot.request(Request::BotReads {
+        user: harbour.id().to_owned(),
+    })
+    .await
+    .unwrap();
+    let reads = wait(&mut bot, |f| match f {
+        Frame::BotReads { channels, .. } => Some(channels.clone()),
+        _ => None,
+    })
+    .await;
+    assert!(reads.contains(&general));
+}
+
+#[tokio::test]
+async fn a_press_goes_to_the_bot_signed_and_the_bot_knows_what_was_pressed() {
+    use schatter_core::panel::{Button, Status};
+    use schatter_core::press::Pressed;
+    use schatter_core::{Panel, State};
+
+    let (server, _olivia, mut owner, ready) = with_owner().await;
+    assert!(ready.server.has("press"));
+    let general = channel(&ready, ChannelKind::Text);
+    let (harbour, first, _) = join(&server, &mut owner, "Harbour").await;
+    let (mo_id, mut mo, _) = join(&server, &mut owner, "Mo").await;
+    owner
+        .act(&Action::Bot {
+            user: harbour.id().to_owned(),
+            on: true,
+        })
+        .await
+        .unwrap();
+    // The bot as it comes back marked, keeping what it is told.
+    let (bot, ready) = Session::connect(&harbour, &server.options()).await.unwrap();
+    let mut bot: Client = bot.into();
+    let mut state = State::new(ready);
+    assert!(state.is_bot(harbour.id()));
+    let panel = Panel::new()
+        .status(Status::Idle, "Ready")
+        .buttons([Button::new("retry", "Retry")])
+        .choice("target", "Target", [("linux", "Linux"), ("mac", "Mac")]);
+    let id = bot.say_panel(&general, "Build", &panel).await.unwrap();
+    let frame = wait(&mut bot, |f| match f {
+        Frame::Message { m } if m.id == id => Some(f.clone()),
+        _ => None,
+    })
+    .await;
+    state.apply(&frame);
+
+    // A button: the bot is told, signed, and knows it is its own.
+    let press = mo.press(&general, &id, "retry").await.unwrap();
+    let to = wait(&mut mo, |f| match f {
+        Frame::PressSent { id, to } if *id == press => Some(*to),
+        _ => None,
+    })
+    .await;
+    // Both connections of the bot took it.
+    assert_eq!(to, 2);
+    let (from, pressed) = wait(&mut bot, |f| match f {
+        Frame::Press {
+            channel,
+            msg,
+            button,
+            from,
+            ..
+        } => Some((from.clone(), state.press(channel, msg, button))),
+        _ => None,
+    })
+    .await;
+    assert_eq!(from, mo_id.id());
+    assert!(matches!(pressed, Some(Pressed::Button(b)) if b.id == "retry"));
+
+    // An option of the choice.
+    mo.press(&general, &id, "mac").await.unwrap();
+    let pressed = wait(&mut bot, |f| match f {
+        Frame::Press {
+            channel,
+            msg,
+            button,
+            ..
+        } => Some(state.press(channel, msg, button)),
+        _ => None,
+    })
+    .await;
+    assert!(
+        matches!(&pressed, Some(Pressed::Option { choice, option }) if choice == "target" && option.id == "mac"),
+        "{pressed:?}"
+    );
+
+    // What the panel does not hold is refused, as a message not there.
+    let press = mo.press(&general, &id, "target").await.unwrap();
+    let code = wait(&mut mo, |f| match f {
+        Frame::Error {
+            code, reference, ..
+        } if reference.as_deref() == Some(press.as_str()) => Some(code.clone()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(code, "not_found");
+
+    // The bot gone: nobody took it.
+    drop(bot);
+    drop(first);
+    loop {
+        let press = mo.press(&general, &id, "retry").await.unwrap();
+        let to = wait(&mut mo, |f| match f {
+            Frame::PressSent { id, to } if *id == press => Some(*to),
+            _ => None,
+        })
+        .await;
+        if to == 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+}
+
 #[tokio::test]
 async fn a_bot_declares_commands_and_a_command_reaches_it_typed() {
     use schatter_core::State;

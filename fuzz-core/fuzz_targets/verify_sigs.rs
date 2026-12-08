@@ -73,6 +73,7 @@ fuzz_target!(|i: Input| {
     let _ = verify::reaction(&i.server, &i.channel, &i.id, &i.author, &i.content, i.on, i.ts, &i.sig);
     let _ = verify::reaction_item(&i.server, &i.channel, &i.id, &r);
     let _ = verify::poke(&i.server, &i.channel, &i.author, &i.id, i.ts, &i.content, &i.sig);
+    let _ = verify::press(&i.server, &i.channel, &i.id, &i.content, &i.id, i.ts, &i.author, &i.sig);
     let _ = verify::deleted(&i.server, &i.channel, &i.id, &i.author, i.ts, &i.sig);
     let _ = verify::audit(&i.server, &AuditEntry {
         seq: 0, id: i.id.clone(), actor: i.author.clone(), ts: i.ts, at: 0,

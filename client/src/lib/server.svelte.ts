@@ -18,6 +18,7 @@ import {
   messagePayloadV2,
   PROTOCOL_VERSION,
   pokePayload,
+  pressPayload,
   rankOf,
   reactPayload,
   serverProofPayload,
@@ -354,8 +355,38 @@ const MAX_KEY = 128;
 const MAX_REACTIONS = 64;
 const MAX_EMOJI = 64;
 /** The most entries of each list a server adds to one frame at a time. */
-const KEPT = { members: MAX_MEMBERS, formerNames: MAX_FORMER, voice: MAX_MEMBERS, presence: MAX_MEMBERS, memberInfo: MAX_MEMBERS } as const;
+/** What bots read is kept for as many bots as are asked after on one connection, with room to spare. */
+const MAX_BOT_READS = 256;
+const KEPT = {
+  members: MAX_MEMBERS,
+  formerNames: MAX_FORMER,
+  voice: MAX_MEMBERS,
+  presence: MAX_MEMBERS,
+  memberInfo: MAX_MEMBERS,
+  botReads: MAX_BOT_READS,
+} as const;
 type Kept = keyof typeof KEPT;
+
+/** A press of ours waiting for its bot (feature `press`). */
+export interface Pressing {
+  /** The press's own id, which the server's answer names. */
+  id: string;
+  channel: string;
+  /** The button, or the option of a choice, pressed. */
+  button: string;
+  /** Whose panel it is. */
+  bot: string;
+}
+/** How a press ended without an answer: nobody took it, or nothing came back. */
+export interface PressEnd {
+  bot: string;
+  why: 'offline' | 'silent';
+}
+/** How long a press waits for its bot before it says that no answer came. */
+export const PRESS_WAIT_MS = 15_000;
+/** Presses waiting at once, and ends remembered: one per panel, each over in seconds. */
+const MAX_PRESSING = 16;
+const MAX_PRESS_ENDED = 64;
 
 /** Pokes shown at once; an older one gives way to a newer. */
 const MAX_POKES_SHOWN = 4;
@@ -483,6 +514,11 @@ export class ServerConn {
   private inviteAsked: { key: string; until: number } | null = null;
   /** The options of the invite being made right now, so that it is asked for once. */
   private invitePending: string | null = null;
+  /** The last invite for a bot made here, and the action asking for one, while it is on its way. */
+  botInvite = $state<{ code: string; until: number } | null>(null);
+  botInviteError = $state<string | null>(null);
+  private botInviteAct: string | null = null;
+  private botInviteLife = 0;
   /** An edit the server refused: the message and the text, for the composer to take back. */
   editRefused = $state<{ channel: string; id: string; content: string } | null>(null);
   private edits = new Map<string, string>();
@@ -496,6 +532,9 @@ export class ServerConn {
   memberInfo = $state<Record<string, MemberInfo>>({});
   /** How members are connected, as last asked. */
   presence = $state<Record<string, Presence>>({});
+  /** The channels each bot reads, of those we may view, as last asked (feature `bot_invite`). */
+  botReads = $state<Record<string, string[]>>({});
+  private botReadsAsked = new Set<string>();
   /** Replied-to messages that are not in the loaded part of a channel. */
   previews = $state<Record<string, Preview>>({});
   /** Message the view should scroll to and mark, after a jump. */
@@ -532,7 +571,7 @@ export class ServerConn {
 
   private hooks: ConnHooks;
   /** How many entries each list in `KEPT` has: counting 200 000 keys on every frame would cost more than the frame. */
-  private held: Record<Kept, number> = { members: 0, formerNames: 0, voice: 0, presence: 0, memberInfo: 0 };
+  private held: Record<Kept, number> = { members: 0, formerNames: 0, voice: 0, presence: 0, memberInfo: 0, botReads: 0 };
   private ws: WebSocket | null = null;
   private phase: 'hello' | 'auth' | 'ready' = 'hello';
   private clientNonce = '';
@@ -703,6 +742,18 @@ export class ServerConn {
 
   get canModerate(): boolean {
     return !!this.me && rankOf(this.me.role) >= 1 && this.has('mod');
+  }
+
+  /** Whether this server can be told about bots by us here: who is one, and invites for them. */
+  get canManageBots(): boolean {
+    return this.canManage && this.has('bot') && this.has('bot_invite') && this.has('act');
+  }
+
+  /** The members an admin marked as programs, by name. */
+  get bots(): Member[] {
+    return Object.values(this.members)
+      .filter((m) => m.bot)
+      .sort((a, b) => a.name.localeCompare(b.name));
   }
 
   get canInvite(): boolean {
@@ -1154,6 +1205,12 @@ export class ServerConn {
       case 'poke':
         this.onPoke(msg);
         break;
+      case 'press_sent': {
+        const at = this.pressedMessage(msg.id);
+        // Nobody took it: said at once, and nothing waits for an answer that cannot come.
+        if (at && msg.to === 0) this.endPress(at, 'offline');
+        break;
+      }
       case 'poked': {
         const to = this.pokesSent.get(msg.id);
         this.pokesSent.delete(msg.id);
@@ -1238,6 +1295,7 @@ export class ServerConn {
           ours.text = this.wordsOf(msg.content, msg.meta);
           this.saveMineSoon();
         }
+        this.botSaid(msg.channel, null, msg.id);
         if (item) {
           item.content = msg.content;
           item.meta = msg.meta;
@@ -1365,6 +1423,11 @@ export class ServerConn {
       case 'presence':
         this.put('presence', msg.presence?.user, msg.presence);
         break;
+      case 'bot_reads':
+        // Only what was asked: an answer nobody asked for takes no room.
+        if (!this.botReadsAsked.delete(msg.user)) break;
+        this.put('botReads', msg.user, msg.channels);
+        break;
       case 'member_info':
         if (!this.put('memberInfo', msg.info?.user, msg.info)) break;
         if (msg.info.invited_by) this.wantName(msg.info.invited_by);
@@ -1412,6 +1475,12 @@ export class ServerConn {
         this.hooks.onInfo(this);
         break;
       case 'invite':
+        // The answer to an invite for a bot: the server answers in the order it was asked.
+        if (this.botInviteAct) {
+          this.botInviteAct = null;
+          this.botInvite = { code: msg.code, until: Date.now() + this.botInviteLife * 1000 };
+          break;
+        }
         this.lastInvite = msg.code;
         if (this.inviteAsked) this.invitesMade.set(this.inviteAsked.key, { code: msg.code, until: this.inviteAsked.until });
         this.inviteAsked = null;
@@ -1458,6 +1527,10 @@ export class ServerConn {
           this.hooks.onTableError(this, msg.ref, msg.message || msg.code);
           break;
         }
+        if (msg.ref && this.pressedMessage(msg.ref)) {
+          this.endPress(this.pressedMessage(msg.ref)!, 'silent');
+          break;
+        }
         if (msg.ref && this.pokesSent.has(msg.ref)) {
           const to = this.pokesSent.get(msg.ref)!;
           this.pokesSent.delete(msg.ref);
@@ -1493,6 +1566,11 @@ export class ServerConn {
           this.edits.delete(msg.ref);
           const channel = Object.keys(this.logs).find((c) => this.logs[c].items.some((x) => x.id === msg.ref));
           if (channel) this.editRefused = { channel, id: msg.ref, content };
+        }
+        if (msg.ref && msg.ref === this.botInviteAct) {
+          this.botInviteAct = null;
+          this.botInviteError = msg.message || msg.code;
+          break;
         }
         if (msg.ref && msg.ref === this.inviteAct) {
           this.inviteAct = null;
@@ -1947,6 +2025,11 @@ export class ServerConn {
     }, 0);
   }
 
+  /** Asks once who someone named somewhere is (who added a bot, say), if they are not a member. */
+  knowName(id: string): void {
+    this.wantName(id);
+  }
+
   /** Ask once, in one frame per batch of messages, who an unknown author is. */
   private wantName(id: string): void {
     if (this.members[id] || this.askedNames.has(id)) return;
@@ -1968,6 +2051,7 @@ export class ServerConn {
     const ch = this.channels.find((c) => c.id === m.channel);
     if (!ch) return;
     if (m.seq > ch.last_seq) ch.last_seq = m.seq;
+    if (m.author !== this.me?.id) this.botSaid(m.channel, m.author, null);
 
     const timer = this.sendTimers.get(m.id);
     if (timer) {
@@ -3247,6 +3331,23 @@ export class ServerConn {
     this.send({ t: 'sound_slots', ...slots });
   }
 
+  /** Asks which of the channels we may view the bot `user` reads. */
+  loadBotReads(user: string): void {
+    if (this.has('bot_invite') && this.send({ t: 'bot_reads', user })) ServerConn.ask(this.botReadsAsked, user);
+  }
+
+  /**
+   * Makes an invite for a bot: one use, for `expiresIn` seconds; whoever comes in by it is marked
+   * a bot. Never handed out again, since it is for one program.
+   */
+  createBotInvite(expiresIn: number): void {
+    if (!this.canManageBots || (this.botInviteAct && this.connected)) return;
+    this.botInvite = null;
+    this.botInviteError = null;
+    this.botInviteLife = expiresIn;
+    this.botInviteAct = this.act({ k: 'bot_invite', expires_in: expiresIn });
+  }
+
   loadPresence(user: string): void {
     if (this.has('presence') && this.send({ t: 'presence_get', user })) ServerConn.ask(this.presenceAsked, user);
   }
@@ -3442,6 +3543,66 @@ export class ServerConn {
     }
     this.pendingDm = user;
     this.send({ t: 'dm_open', user });
+  }
+
+  /**
+   * Presses of ours waiting for their bot, by message (feature `press`; bots-proposal §13): one at
+   * a time for a panel. Each ends with the bot's edit of that message or a new message of the bot
+   * in that channel, with a refusal, at once when nobody took it, or after `PRESS_WAIT_MS`.
+   */
+  pressing = $state<Record<string, Pressing>>({});
+  /** How a press of ours ended without an answer, by message, until the bot says something there. */
+  pressEnded = $state<Record<string, PressEnd>>({});
+  private pressTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  /**
+   * Presses `button` (a button's id, or the id of an option chosen) of the panel of the bot's
+   * message `msg`. Whether it is pressable at all is the caller's: a panel drawn from a signed
+   * message of a member marked a bot now. False when nothing was sent.
+   */
+  press(channel: string, msg: string, button: string): boolean {
+    if (!this.info || !this.has('press') || this.pressing[msg]) return false;
+    if (Object.keys(this.pressing).length >= MAX_PRESSING) return false;
+    const item = this.logs[channel]?.items.find((x) => x.id === msg);
+    if (!item || item.author === this.me?.id) return false;
+    const id = ulid();
+    const ts = Date.now();
+    const sig = sign(this.hooks.identity(), pressPayload(this.info.id, channel, msg, button, id, ts));
+    if (!this.send({ t: 'press', channel, msg, button, id, ts, sig })) return false;
+    delete this.pressEnded[msg];
+    this.pressing[msg] = { id, channel, button, bot: item.author };
+    this.pressTimers.set(
+      msg,
+      setTimeout(() => this.endPress(msg, 'silent'), PRESS_WAIT_MS),
+    );
+    return true;
+  }
+
+  /** The press waiting on `msg` is over: answered (`why` absent), or not. */
+  private endPress(msg: string, why?: PressEnd['why']): void {
+    const p = this.pressing[msg];
+    if (!p) return;
+    clearTimeout(this.pressTimers.get(msg));
+    this.pressTimers.delete(msg);
+    delete this.pressEnded[msg];
+    delete this.pressing[msg];
+    if (!why) return;
+    const ended = Object.keys(this.pressEnded);
+    if (ended.length >= MAX_PRESS_ENDED) delete this.pressEnded[ended[0]];
+    this.pressEnded[msg] = { bot: p.bot, why };
+  }
+
+  /** The message `id` that a press of ours waits on, by the press's id. */
+  private pressedMessage(pressId: string): string | undefined {
+    return Object.keys(this.pressing).find((msg) => this.pressing[msg].id === pressId);
+  }
+
+  /** The bot said something in `channel`: a new message, or an edit of `msg`. */
+  private botSaid(channel: string, author: string | null, msg: string | null): void {
+    for (const [at, p] of Object.entries(this.pressing)) {
+      if (p.channel === channel && (at === msg || p.bot === author)) this.endPress(at);
+    }
+    if (msg && this.pressEnded[msg]) delete this.pressEnded[msg];
   }
 
   /** Pokes that reached us and are not dismissed yet, newest last. */

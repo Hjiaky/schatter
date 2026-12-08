@@ -1,4 +1,4 @@
-//! Who said what. Every message, edit, reaction, poke, deletion and action
+//! Who said what. Every message, edit, reaction, poke, press, deletion and action
 //! carries its maker's signature; these check them. A [`crate::Session`]
 //! does so for everything that passes through it.
 //!
@@ -132,6 +132,33 @@ pub fn poke(
         return false;
     }
     proto::verify(from, &proto::poke_payload(server_id, to, id, ts, text), sig)
+}
+
+/// Whether `from` pressed `button` of the message `msg` in `channel`, as
+/// the press `id` made at `ts`. Every field is held to the form a server
+/// holds a presser to before the signature counts.
+#[allow(clippy::too_many_arguments)]
+pub fn press(
+    server_id: &str,
+    channel: &str,
+    msg: &str,
+    button: &str,
+    id: &str,
+    ts: i64,
+    from: &str,
+    sig: &str,
+) -> bool {
+    if !line(server_id)
+        || !channel_ok(channel)
+        || !proto::valid_id(msg)
+        || !proto::panel::valid_id(button)
+        || !proto::valid_id(id)
+        || !time(ts)
+    {
+        return false;
+    }
+    let payload = proto::press_payload(server_id, channel, msg, button, id, ts);
+    proto::verify(from, &payload, sig)
 }
 
 /// Whether `by` signed the deletion of this message.

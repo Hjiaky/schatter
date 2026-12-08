@@ -14,6 +14,7 @@ pub mod files;
 pub mod limits;
 pub mod media;
 pub mod panel;
+pub mod press;
 pub mod proto;
 pub mod tables;
 pub mod tls;

@@ -5,6 +5,7 @@ const de: Record<keyof typeof en, string> = {
   'sidebar.menu.invite': 'Leute einladen',
   'sidebar.menu.files': 'Dateien',
   'sidebar.menu.groups': 'Gruppen und Zugriff',
+  'sidebar.menu.bots': 'Bots',
   'sidebar.menu.notifications': 'Benachrichtigungen',
   'sidebar.menu.moderation': 'Moderation',
   'sidebar.menu.serverSettings': 'Servereinstellungen',

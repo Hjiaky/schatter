@@ -16,6 +16,7 @@ pub mod icons;
 pub mod markup;
 pub mod material;
 pub mod members;
+pub mod panel;
 pub mod parts;
 pub mod rail;
 pub mod rich;
@@ -155,6 +156,8 @@ pub struct Server {
     /// is not asked for again meanwhile.
     pub paging: Option<(String, Instant)>,
     pub presence: HashMap<String, Presence>,
+    /// What each bot reads of what this member may see, as last asked.
+    pub bot_reads: HashMap<String, Vec<String>>,
     /// Authors whose names were asked for.
     pub asked_names: HashSet<String>,
     /// Actions sent and not yet answered, by id: what they were.
@@ -241,6 +244,7 @@ impl Server {
             asked_previews: HashSet::new(),
             paging: None,
             presence: HashMap::new(),
+            bot_reads: HashMap::new(),
             asked_names: HashSet::new(),
             acting: HashMap::new(),
             marked: None,
@@ -1575,6 +1579,13 @@ impl Client {
                         if m.verified { "signed" } else { "UNSIGNED" },
                         m.content.replace('\n', " ")
                     );
+                    if let Some(p) = state.panel(m) {
+                        println!(
+                            "TRACE panel {channel} {} {}",
+                            state.name_of(&m.author),
+                            panel::summary(&p)
+                        );
+                    }
                     if let Some(invitation) =
                         m.meta.as_deref().and_then(crate::play::Invitation::read)
                     {
@@ -1773,6 +1784,13 @@ impl Client {
                     s.presence.insert(presence.user.clone(), presence.clone());
                 }
             }
+            // Held by the core to a key and to as many channels as are
+            // kept; here to as many bots as anyone opens the cards of.
+            Frame::BotReads { user, channels } => {
+                if s.bot_reads.len() < 256 || s.bot_reads.contains_key(user) {
+                    s.bot_reads.insert(user.clone(), channels.clone());
+                }
+            }
             Frame::Acted { id } => {
                 if let Some(what) = s.acting.remove(id)
                     && what == Acting::Leave
@@ -1788,8 +1806,28 @@ impl Client {
                     d.code = Some(cut(code, 200));
                 }
             }
-            Frame::Edited { id, content, .. } if trace => {
+            Frame::Edited {
+                id,
+                channel,
+                content,
+                ..
+            } if trace => {
                 println!("TRACE edited {id} {}", content.replace('\n', " "));
+                // What the edit left of a bot's panel, as the window draws it.
+                if let Some(state) = self.server(&key).and_then(|s| s.state.as_ref())
+                    && let Some(m) = state
+                        .log(channel)
+                        .and_then(|log| log.messages.iter().find(|m| m.id == *id))
+                    && state.is_bot(&m.author)
+                {
+                    let summary = state.panel(m).map(|p| panel::summary(&p));
+                    println!(
+                        "TRACE panel {} {} {}",
+                        state.channel(channel).map_or("?", |c| c.name.as_str()),
+                        state.name_of(&m.author),
+                        summary.as_deref().unwrap_or("none")
+                    );
+                }
             }
             Frame::Reaction {
                 id,

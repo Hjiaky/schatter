@@ -158,7 +158,7 @@
     {/each}
   </ul>
 {/if}
-<div class="command" data-testid="command-form" data-name={command.name}>
+<div class="command" data-testid="command-form" data-name={command.name} data-bot={bot}>
   <span class="who" title={conn.memberName(bot)}>
     <Avatar id={bot} name={conn.memberName(bot)} size={18} src={conn.avatarOf(bot)} bot />
   </span>
