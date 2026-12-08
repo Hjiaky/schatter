@@ -3,7 +3,9 @@
 Status: **step 1 of §9 is built** (the mark, in the server, the core and both clients; how it
 works now is in `docs/ARCHITECTURE.md` → "Bots", and what of step 1 is not there is listed in
 §9). **Step 2 is built in the server, the core and `bots/example`** (the wire of §12;
-`docs/ARCHITECTURE.md` → "Panels"); drawing panels in the clients is not part of that. The rest is a proposal, with a mock of it on the specimen page
+`docs/ARCHITECTURE.md` → "Panels"); drawing panels in the clients is not part of that. **Step 5,
+commands, is built in the server, the core, `bots/example` and the web client** (the wire of §15;
+`docs/ARCHITECTURE.md` → "Commands"); the native client is not part of that. The rest is a proposal, with a mock of it on the specimen page
 (`client/src/specimen/Bots.svelte`, made-up data, no protocol). Written 2026-12-07 against commit `53fb4a3`. Every frame,
 name and number below is a sketch to be argued with, not a description of the code. What exists
 today: `core/` is written so that a bot can stand on it (`docs/ARCHITECTURE.md` → "The Rust
@@ -193,7 +195,7 @@ it leaves open under Known gaps. Size is relative: S a few days of work, L sever
 | 2 | **Panels. Built in the server, the core and `bots/example`.** There is: feature `panel`, `meta.ui` checked by the server as §12 has it, `core::panel::Panel` read only from a signed message of a member marked a bot now, sent and edited by `Handle::say_panel` and `Handle::edit_panel`, and `bots/example`, which answers when named with a panel and edits it once. Not there yet in this part: drawing, in the web client and the native one. Buttons do nothing yet. | Bots that report: builds, rotas, anything stated in lines. | `meta.ui`, checked | M |
 | 3 | **Presses.** | Bots one can answer with a button. | feature `press`, one signed string, a budget | M |
 | 4 | **The assistant.** A bot in this repository that answers when named in a channel and in a conversation with it, by a model its operator points it at; answers arrive by edits, "Stop" is a press, and each answer says what was read. | The first bot most servers will want. Needs steps 1 to 3 and no commands. | none; a budget for a bot's edits | M |
-| 5 | **Commands.** Declared by the bot, the palette, arguments as fields, the quiet line in the channel. | Orders without guessing at syntax. | declared commands, `meta.cmd` | L |
+| 5 | **Commands. Built in the server, the core, `bots/example` and the web client.** There is: feature `commands`, a list declared and signed by the bot and checked by the server as §15 has it, `bot_commands` asked for when the palette opens, a command as a message whose `cmd` the server checks against the list stored now, `core::command` (`Handle::set_commands`, `bot_commands`, `run`, `Run::of`, `State::command`), `bots/example` with `/deploy` and `/roll`, and in the web client the palette, the fields and the quiet line. Not there yet: the native client, and a bot's commands on its card (§3.2). | Orders without guessing at syntax. | declared commands, `meta.cmd` | L |
 | 6 | **Progress, and a panel that stays.** | What the two bots below stand on; useful alone for anything that runs for a while. | `progress` block, one kept panel per bot and channel | S |
 | 7 | **Music.** A bot that speaks in a voice channel: files of this server, decoded and sent as Opus; its queue in a kept panel. | Music in a voice channel. | none for clients | L |
 | 8 | **Film.** A bot that shares a picture into a voice channel: a file of this server as H.264, with sound. | Watching together. | none for clients | L |

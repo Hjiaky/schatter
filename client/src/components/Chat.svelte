@@ -501,6 +501,10 @@
     conn.has('commands') && !editing && !eph && !chosen && /^\/[a-z0-9]{0,24}$/.test(draft) && draft !== paletteShut ? draft.slice(1) : null,
   );
   const paletteOpen = $derived(paletteQuery !== null);
+  // Put away for the text it was put away at: any change to the text ends that.
+  $effect(() => {
+    if (paletteShut !== null && draft !== paletteShut) paletteShut = null;
+  });
   // Asked for each time it opens: a bot's list may have changed since.
   $effect(() => {
     if (paletteOpen) untrack(() => conn.askCommands(channel.id));

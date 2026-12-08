@@ -1105,6 +1105,13 @@ pub enum Frame {
         text: V<Str>,
         sig: Sig,
     },
+    /// A bot's list of commands (feature `commands`).
+    CommandsSet {
+        ts: V<Num>,
+        commands: V<Str>,
+        sig: Sig,
+    },
+    BotCommands(V<Str>),
     Eph {
         channel: V<Str>,
         id: V<Str>,
@@ -1293,6 +1300,17 @@ impl Frame {
                 let text = o.s("text", text, c);
                 let s = sig.make(c, |ts| p::poke_payload(sid, &to, &id, ts, &text), ts);
                 o.raw("sig", js(&s));
+            }
+            CommandsSet { ts, commands, sig } => {
+                o = Obj::new("commands_set");
+                let ts = o.n("ts", ts, c);
+                let commands = o.s("commands", commands, c);
+                let s = sig.make(c, |ts| p::commands_payload(sid, ts, &commands), ts);
+                o.raw("sig", js(&s));
+            }
+            BotCommands(ch) => {
+                o = Obj::new("bot_commands");
+                o.s("channel", ch, c);
             }
             Eph {
                 channel,

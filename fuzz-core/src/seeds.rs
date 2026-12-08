@@ -51,6 +51,10 @@ pub fn frames() -> Vec<String> {
             r##"{{"t":"poke","from":"{user}","id":"pok0000000000000001","ts":5,"text":"over here","sig":"{sig}"}}"##
         ),
         r##"{"t":"poked","id":"pok0000000000000001"}"##.into(),
+        format!(
+            r##"{{"t":"bot_commands","channel":"c1","bots":[{{"bot":"{user}","ts":5,"commands":"{{\"v\":1,\"list\":[{{\"name\":\"deploy\",\"desc\":\"Deploy\",\"args\":[{{\"name\":\"target\",\"kind\":\"choice\",\"need\":true,\"options\":[{{\"id\":\"a\",\"label\":\"A\"}},{{\"id\":\"b\",\"label\":\"B\"}}]}}]}}]}}","sig":"{sig}"}}],"more":false}}"##
+        ),
+        r##"{"t":"commands_ok","ts":5}"##.into(),
         r##"{"t":"acl","channel":"c1","lists":{"view":["r:mod","u:x"]}}"##.into(),
         r##"{"t":"read","channel":"c1","seq":4}"##.into(),
         r##"{"t":"notify","scope":"server","level":null}"##.into(),
