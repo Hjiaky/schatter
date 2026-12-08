@@ -25,6 +25,8 @@ COPY Cargo.toml Cargo.lock ./
 COPY proto/ proto/
 COPY core/ core/
 COPY server/ server/
+# A member of the workspace, which Cargo reads even when it builds only the server.
+COPY bots/ bots/
 COPY --from=client /src/client/dist client/dist
 RUN cargo build --release --locked -p schatter-server
 

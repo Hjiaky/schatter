@@ -52,6 +52,14 @@ fuzz_target!(|data: &[u8]| {
                 Frame::Cases { add: Some(item), .. } | Frame::CaseOpened { item } => {
                     let _ = item.sound();
                 }
+                // A panel that is read at all is one a server would take.
+                Frame::Message { m } => {
+                    if let Some(panel) = m.meta.as_deref().and_then(schatter_core::Panel::read)
+                        && panel.check().is_err()
+                    {
+                        violated("panel", || format!("a panel read past its bounds: {panel:?}"));
+                    }
+                }
                 Frame::Eph { e } => {
                     let _ = schatter_core::ephemeral::files(e.meta.as_deref());
                     let _ = schatter_core::ephemeral::fresh(e, i64::MAX);

@@ -491,8 +491,40 @@ pub enum Meta {
         here: Option<Any>,
         files: Option<Vec<MetaFile>>,
         dir: Option<V<Str>>,
+        ui: Option<Ui>,
         extra: Option<(Str, Any)>,
     },
+}
+
+/// A panel (`meta.ui`): one of a few written out (the last has an id
+/// twice, which the server refuses), one with a key put in at its top, or
+/// any value at all.
+#[derive(Arbitrary, Debug, Clone)]
+pub enum Ui {
+    Valid(u8),
+    Spoiled(u8, Str, Any),
+    Raw(Any),
+}
+
+const PANELS: [&str; 3] = [
+    r#"{"v":1,"blocks":[{"k":"status","state":"busy","text":"Building"}]}"#,
+    r#"{"v":1,"blocks":[{"k":"fields","rows":[["Branch","main"]]},{"k":"buttons","items":[{"id":"stop","label":"Stop","tone":"danger"}]},{"k":"choice","id":"t","label":"T","options":[{"id":"a","label":"A"},{"id":"b","label":"B"}]}]}"#,
+    r#"{"v":1,"blocks":[{"k":"buttons","items":[{"id":"a","label":"A"}]},{"k":"buttons","items":[{"id":"a","label":"A"}]}]}"#,
+];
+
+impl Ui {
+    fn render(&self, c: &Ctx) -> String {
+        let panel = |n: &u8| PANELS[usize::from(*n) % PANELS.len()];
+        match self {
+            Ui::Valid(n) => panel(n).to_owned(),
+            Ui::Spoiled(n, k, v) => panel(n).replacen(
+                r#""v":1"#,
+                &format!(r#""v":1,{}:{}"#, js(&k.render(c)), v.json(c)),
+                1,
+            ),
+            Ui::Raw(v) => v.json(c),
+        }
+    }
 }
 
 #[derive(Arbitrary, Debug, Clone)]
@@ -519,6 +551,7 @@ impl Meta {
                 here,
                 files,
                 dir,
+                ui,
                 extra,
             } => {
                 let mut o = Obj { fields: Vec::new() };
@@ -540,6 +573,9 @@ impl Meta {
                 }
                 if let Some(d) = dir {
                     o.s("dir", d, c);
+                }
+                if let Some(ui) = ui {
+                    o.raw("ui", ui.render(c));
                 }
                 if let Some((k, v)) = extra {
                     o.raw(&k.render(c), v.json(c));
