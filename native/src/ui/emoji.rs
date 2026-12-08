@@ -85,10 +85,12 @@ pub struct Picker {
     pub channel: String,
     pub message: String,
     pub search: TextEdit,
+    /// The key of the button it was opened from, which it opens beside.
+    pub opener: String,
 }
 
 impl Picker {
-    pub fn new(server: String, channel: String, message: String) -> Self {
+    pub fn new(server: String, channel: String, message: String, opener: String) -> Self {
         // The search has the keys from the start.
         let mut search = TextEdit::new("");
         search.focused = true;
@@ -97,6 +99,7 @@ impl Picker {
             channel,
             message,
             search,
+            opener,
         }
     }
 }

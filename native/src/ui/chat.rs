@@ -4151,12 +4151,15 @@ fn message(m: Rc<MsgRow>, th: &Theme) -> El {
         }
         if m.can_react {
             let id = m.id.clone();
+            let opener = format!("chat-radd-{}", m.id);
             chips = chips.child(
-                parts::chip(format!("chat-radd-{}", m.id), false, th)
+                parts::chip(opener.clone(), false, th)
                     .help(t("chat.reactionAdd"))
                     .label(t("chat.reactionAdd"))
                     .child(icon("smile", 14.0, th.text_3))
-                    .on_press_tx(move |s: &mut Client, tx| s.pick_reaction(id.clone(), tx)),
+                    .on_press_tx(move |s: &mut Client, tx| {
+                        s.pick_reaction(id.clone(), opener.clone(), tx)
+                    }),
             );
         }
         body = body.child(chips);
@@ -4212,10 +4215,13 @@ fn message(m: Rc<MsgRow>, th: &Theme) -> El {
     if m.can_react {
         any = true;
         let id = m.id.clone();
+        let opener = format!("chat-t-react-{}", m.id);
         tools = tools.child(
-            parts::icon_btn(format!("chat-t-react-{}", m.id), "smile", false, th)
+            parts::icon_btn(opener.clone(), "smile", false, th)
                 .named(t("chat.reactionAdd"))
-                .on_press_tx(move |s: &mut Client, tx| s.pick_reaction(id.clone(), tx)),
+                .on_press_tx(move |s: &mut Client, tx| {
+                    s.pick_reaction(id.clone(), opener.clone(), tx)
+                }),
         );
     }
     if m.can_reply {
@@ -4301,11 +4307,13 @@ impl Client {
         });
     }
 
-    fn pick_reaction(&mut self, id: String, tx: &mut Tx) {
+    /// Opens the emoji picker for message `id` beside `opener`, the
+    /// button it was asked for with.
+    fn pick_reaction(&mut self, id: String, opener: String, tx: &mut Tx) {
         let Some((key, channel)) = self.rows_for.clone() else {
             return;
         };
-        let picker = super::emoji::Picker::new(key, channel, id);
+        let picker = super::emoji::Picker::new(key, channel, id, opener);
         self.open(super::Dialog::Emoji(picker), tx);
     }
 

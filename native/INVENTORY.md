@@ -793,7 +793,7 @@ Native today: `Dialog::Picture` (dialogs.rs:2917-2946): the name as title, a clo
 
 | Feature | Electron (file:line) | Native (file:line) | Status | What is missing | Size |
 |---|---|---|---|---|---|
-| Floating picker at the foot on the right | EmojiPicker.svelte:61, 87-98 | emoji.rs:136-141; dialogs.rs:1221-1247 | present | | - |
+| Floating picker at the foot on the right | EmojiPicker.svelte:61, 87-98 | dialogs.rs (`dialog_view`, `Dialog::Emoji`) | differs | Opens above the button it was asked for with, its right edge in line (below where there is no room); at the foot on the right only when that button is gone | - |
 | Search field, focused at once (`chat.emoji.search`) | EmojiPicker.svelte:62-71 | emoji.rs:54-56, 142-159 | present | | - |
 | Search by all words of the name, at most 120 hits | EmojiPicker.svelte:38-45 | emoji.rs:69-70, 119-125 | present | | - |
 | `chat.emoji.none` when nothing fits | EmojiPicker.svelte:75 | emoji.rs:126-127 | present | | - |

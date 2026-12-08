@@ -1682,11 +1682,18 @@ impl Client {
             Dialog::Collection(d) => (self.collection_view(d, cx), 960.),
             Dialog::GiftCases(d) => (self.gift_cases_view(d, cx), 416.),
         };
-        // The emoji picker floats over the window without a veil, at its
-        // foot on the right, as the web client's does.
+        // The emoji picker floats over the window without a veil, beside
+        // the button it was opened from: above it, its right edges in line,
+        // below where there is no room. Where that button is not there
+        // (its message scrolled away), at the window's foot on the right,
+        // where the web client always puts it.
         let float = width == 0.;
         let panel = if float {
-            col().child(body)
+            let mut panel = col().child(body);
+            if let Dialog::Emoji(p) = dialog {
+                panel = panel.anchored(p.opener.clone(), Side::Top, Align::End, S1);
+            }
+            panel
         } else {
             // `.panel`: the main surface, a larger corner than a float's.
             parts::float_r(true, RADIUS_L, th)
