@@ -2992,3 +2992,198 @@ async fn only_a_plain_yes_marks_a_bot() {
         other => panic!("{other:?}"),
     }
 }
+
+/// A message `author` signed in channel `c` with `meta`.
+fn signed_with_meta(
+    server: &Identity,
+    author: &Identity,
+    id: &str,
+    meta: &str,
+    text: &str,
+) -> Value {
+    let sig = author.sign(&schatter_proto::message_payload_v2(
+        server.id(),
+        "c",
+        id,
+        5,
+        meta,
+        text,
+    ));
+    json!({"seq": 1, "id": id, "channel": "c", "author": author.id(),
+           "content": text, "meta": meta, "ts": 5, "at": 5, "sig": sig})
+}
+
+/// A panel is drawn only from a message its author signed, by a member
+/// marked a bot now, and only whole: a server that hands over a panel by
+/// someone else, one past its bounds, one of the wrong shape or one nested
+/// as deep as it likes has the text drawn alone, and costs nothing more.
+#[tokio::test]
+async fn a_panel_is_a_bots_and_whole_or_not_at_all() {
+    use schatter_core::State;
+    use schatter_core::panel::{Block, Status};
+
+    let key = me();
+    let bot = me();
+    let person = me();
+    let good = json!({"ui": {"v": 1, "blocks": [
+        {"k": "fields", "rows": [["Branch", "main"]]},
+        {"k": "status", "state": "busy", "text": "Building"},
+        {"k": "buttons", "items": [{"id": "stop", "label": "Stop", "tone": "danger"}]},
+        {"k": "choice", "id": "t", "label": "Target",
+         "options": [{"id": "a", "label": "A"}, {"id": "b", "label": "B"}]},
+    ]}})
+    .to_string();
+    let status = json!({"k": "status", "state": "done", "text": "ok"});
+    let mut deep = String::new();
+    // Far deeper than any reader of JSON goes, inside what a message holds.
+    for _ in 0..30_000 {
+        deep.push('[');
+    }
+    let broken: Vec<String> = vec![
+        // Past a bound.
+        json!({"ui": {"v": 1, "blocks": vec![status.clone(); 7]}}).to_string(),
+        json!({"ui": {"v": 1, "blocks": [{"k": "fields", "rows": vec![json!(["a", "b"]); 9]}]}})
+            .to_string(),
+        json!({"ui": {"v": 1, "blocks": [{"k": "status", "state": "done", "text": "x".repeat(121)}]}})
+            .to_string(),
+        json!({"ui": {"v": 1, "blocks": [{"k": "buttons", "items":
+            (0..6).map(|n| json!({"id": format!("b{n}"), "label": "B"})).collect::<Vec<_>>()}]}})
+        .to_string(),
+        json!({"ui": {"v": 1, "blocks": [{"k": "buttons", "items":
+            [{"id": "a", "label": "A"}, {"id": "a", "label": "B"}]}]}})
+        .to_string(),
+        // Of the wrong shape.
+        json!({"ui": {"v": 2, "blocks": [status]}}).to_string(),
+        json!({"ui": {"v": 1, "blocks": [status], "color": "red"}}).to_string(),
+        json!({"ui": {"v": 1, "blocks": [status, {"k": "status", "state": "done"}]}}).to_string(),
+        json!({"ui": {"v": 1, "blocks": [{"k": "status", "state": "done", "text": "<b>x</b>",
+                                           "html": true}]}})
+        .to_string(),
+        json!({"ui": {"v": 1, "blocks": [status, 1]}}).to_string(),
+        json!({"ui": "panel"}).to_string(),
+        json!({"ui": {"v": 1, "blocks": [{"k": "progress", "at": 1}]}}).to_string(),
+        // Nested as deep as a server likes, in the panel and around it.
+        format!(r#"{{"ui":{deep}"#),
+        format!(r#"{{"ui":{{"v":1,"blocks":[{deep}]}}}}"#),
+        format!(r#"{{"x":{deep}"#),
+    ];
+    let mut messages = vec![
+        // 0: as it should be. 1: by someone who is no bot.
+        signed_with_meta(&key, &bot, "msg0000000000000000", &good, "Build"),
+        signed_with_meta(&key, &person, "msg0000000000000001", &good, "Build"),
+    ];
+    // 2: the server's own signature in the bot's name.
+    let mut forged = signed_with_meta(&key, &bot, "msg0000000000000002", &good, "Build");
+    forged["sig"] = json!(key.sign(&schatter_proto::message_payload_v2(
+        key.id(),
+        "c",
+        "msg0000000000000002",
+        5,
+        &good,
+        "Build",
+    )));
+    messages.push(forged);
+    // 3: signed, but with nothing to stand for whoever draws no panel.
+    messages.push(signed_with_meta(
+        &key,
+        &bot,
+        "msg0000000000000003",
+        &good,
+        " ",
+    ));
+    for (n, meta) in broken.iter().enumerate() {
+        messages.push(signed_with_meta(
+            &key,
+            &bot,
+            &format!("msg1{n:015}"),
+            meta,
+            "Build",
+        ));
+    }
+    // An unknown kind beside a known one: left out, the rest drawn.
+    let later = json!({"ui": {"v": 1, "blocks": [{"k": "progress", "at": 1, "of": 2}, status]}})
+        .to_string();
+    messages.push(signed_with_meta(
+        &key,
+        &bot,
+        "msg2000000000000000",
+        &later,
+        "Build",
+    ));
+    for (n, m) in messages.iter_mut().enumerate() {
+        m["seq"] = json!(n + 1);
+    }
+    let frames: Vec<Value> = messages
+        .iter()
+        .map(|m| json!({"t": "message", "m": m}))
+        .chain([json!({"t": "member", "member":
+                {"id": bot.id(), "name": "Harbour", "role": "member"}})])
+        .collect();
+    let (bot_id, person_id) = (bot.id().to_owned(), person.id().to_owned());
+    let options = server(move |mut ws| async move {
+        let hello = hear(&mut ws).await;
+        let nonce = "ab".repeat(32);
+        let proof = schatter_proto::server_proof_payload(hello["nonce"].as_str().unwrap(), &nonce);
+        say(
+            &mut ws,
+            json!({"t": "challenge", "v": 1, "server": info(key.id()), "nonce": nonce,
+                   "sig": key.sign(&proof)}),
+        )
+        .await;
+        let auth = hear(&mut ws).await;
+        let user = auth["user"].as_str().unwrap().to_owned();
+        let mut ready = ready(key.id(), &user);
+        ready["channels"] = json!([{"id": "c", "name": "c", "kind": "text"}]);
+        ready["members"] = json!([
+            {"id": bot_id, "name": "Harbour", "role": "member", "bot": true},
+            {"id": person_id, "name": "Mia", "role": "member"},
+        ]);
+        say(&mut ws, ready).await;
+        for frame in frames {
+            say(&mut ws, frame).await;
+        }
+        park(ws).await;
+    })
+    .await;
+    let (mut session, ready) = connect(&options).await.unwrap();
+    let mut state = State::new(ready);
+    let count = messages.len();
+    for _ in 0..count {
+        match next(&mut session).await {
+            Event::Frame(frame @ Frame::Message { .. }) => {
+                state.apply(&frame);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    let log = &state.log("c").unwrap().messages;
+    assert_eq!(log.len(), count);
+    let panels: Vec<_> = log.iter().map(|m| state.panel(m)).collect();
+    let drawn = panels[0].as_ref().expect("the bot's panel");
+    assert_eq!(drawn.blocks.len(), 4);
+    assert!(matches!(
+        drawn.blocks[1],
+        Block::Status {
+            state: Status::Busy,
+            ..
+        }
+    ));
+    for (n, panel) in panels.iter().enumerate().skip(1).take(count - 2) {
+        assert!(panel.is_none(), "message {n}: {panel:?}");
+    }
+    let last = panels[count - 1].as_ref().expect("the known block");
+    assert_eq!(last.blocks.len(), 1);
+    // Every text stands, whatever its panel.
+    assert!(log.iter().all(|m| !m.content.is_empty()));
+
+    // The mark goes: so does the panel, and the text stands.
+    match next(&mut session).await {
+        Event::Frame(frame @ Frame::Member { .. }) => {
+            state.apply(&frame);
+        }
+        other => panic!("{other:?}"),
+    }
+    let first = &state.log("c").unwrap().messages[0];
+    assert!(first.verified);
+    assert_eq!(state.panel(first), None);
+}

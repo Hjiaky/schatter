@@ -2,7 +2,8 @@
 
 Status: **step 1 of §9 is built** (the mark, in the server, the core and both clients; how it
 works now is in `docs/ARCHITECTURE.md` → "Bots", and what of step 1 is not there is listed in
-§9). The rest is a proposal, with a mock of it on the specimen page
+§9). **Step 2 is built in the server, the core and `bots/example`** (the wire of §12;
+`docs/ARCHITECTURE.md` → "Panels"); drawing panels in the clients is not part of that. The rest is a proposal, with a mock of it on the specimen page
 (`client/src/specimen/Bots.svelte`, made-up data, no protocol). Written 2026-12-07 against commit `53fb4a3`. Every frame,
 name and number below is a sketch to be argued with, not a description of the code. What exists
 today: `core/` is written so that a bot can stand on it (`docs/ARCHITECTURE.md` → "The Rust
@@ -189,7 +190,7 @@ it leaves open under Known gaps. Size is relative: S a few days of work, L sever
 |---|---|---|---|---|
 | 0 | **The look.** Done: this proposal and the mock on the specimen page. Left: the decisions of §10 and §11. | Nothing yet | none | |
 | 1 | **A bot is a bot. Built, in part.** There is: the mark, the square everywhere a disc would be, the section in the member list, the card and menu without roles, marking from a person's menu, the line in the audit log. Not there yet: Server settings → Bots, an invite that marks whoever joins by it, and on the card who added the bot and what it reads. | Bots that exist today as plain members can be told apart. | feature `bot`, one action | M |
-| 2 | **Panels.** `fields`, `status`, `buttons`, `choice`, drawn; buttons do nothing yet. With it, `bots/example` on `core/`: a bot that posts a panel. | Bots that report: builds, rotas, anything stated in lines. | `meta.ui`, checked | M |
+| 2 | **Panels. Built in the server, the core and `bots/example`.** There is: feature `panel`, `meta.ui` checked by the server as §12 has it, `core::panel::Panel` read only from a signed message of a member marked a bot now, sent and edited by `Handle::say_panel` and `Handle::edit_panel`, and `bots/example`, which answers when named with a panel and edits it once. Not there yet in this part: drawing, in the web client and the native one. Buttons do nothing yet. | Bots that report: builds, rotas, anything stated in lines. | `meta.ui`, checked | M |
 | 3 | **Presses.** | Bots one can answer with a button. | feature `press`, one signed string, a budget | M |
 | 4 | **The assistant.** A bot in this repository that answers when named in a channel and in a conversation with it, by a model its operator points it at; answers arrive by edits, "Stop" is a press, and each answer says what was read. | The first bot most servers will want. Needs steps 1 to 3 and no commands. | none; a budget for a bot's edits | M |
 | 5 | **Commands.** Declared by the bot, the palette, arguments as fields, the quiet line in the channel. | Orders without guessing at syntax. | declared commands, `meta.cmd` | L |
@@ -297,3 +298,19 @@ as one line with its state, buttons riding the bottom edge of the row at `--h-sm
 as a menu. Until presses exist (step 3, feature `press`) buttons and choices are drawn and
 cannot be pressed. In the web client: `data-testid` `panel`, `panel-fields`, `panel-status`
 (with `data-state`), `panel-buttons`, `panel-button` (with `data-id`), `panel-choice`.
+
+**Decided while building it** (where the above left a question open):
+
+- A label, value or text also holds nothing that turns a line around or breaks it: direction
+  overrides and isolates (U+202A–202E, U+2066–2069) and the line and paragraph separators
+  (U+2028, U+2029), as the server already keeps them out of topics and file names. Joiners and
+  the like stay, for scripts and emoji. Both server and core take this from `proto::panel`.
+- A panel's text that is white space only is refused by the check that already holds for every
+  message ("Message is empty."); a message whose only other content is files, with an empty
+  text, is refused as "Invalid panel.". The core, too, draws no panel beside an empty text.
+- "Wherever a message carries `meta`" is a message in a channel or a conversation. An ephemeral
+  message carries no panel: its `meta` is files and nothing else, and stays so.
+- An edit by someone whose mark was taken away may not keep a panel either: it carries `ui` or
+  it does not, and with `ui` it is refused. Without, it is taken and the panel is gone.
+- A key twice in `meta` is not refused (every reader here keeps the last); this is Known gap 33
+  in `docs/ARCHITECTURE.md`.

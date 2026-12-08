@@ -6,7 +6,7 @@
 
 mod common;
 
-use common::{channel, join, start, start_with, wait, with_owner};
+use common::{Client, channel, join, start, start_with, wait, with_owner};
 use schatter_core::wire::{Action, ChannelKind, Frame, Request, Role};
 use schatter_core::{Error, Event, Identity, Options, Session, verify};
 
@@ -972,4 +972,153 @@ async fn tls_older_than_1_3_is_refused() {
         "{refused:?}"
     );
     assert!(!agreed.await.unwrap(), "a TLS 1.2 connection came up");
+}
+
+#[tokio::test]
+async fn a_bot_sends_a_panel_and_changes_it_by_an_edit() {
+    use schatter_core::panel::{Block, Button, Status};
+    use schatter_core::{Panel, State};
+
+    let (server, olivia, mut owner, ready) = with_owner().await;
+    assert!(ready.server.has("panel"));
+    let general = channel(&ready, ChannelKind::Text);
+    let (harbour, mut bot, _) = join(&server, &mut owner, "Harbour").await;
+    let (_mo, mut mo, _) = join(&server, &mut owner, "Mo").await;
+    let panel = |state: Status, text: &str| {
+        Panel::new()
+            .fields([("Branch", "main"), ("Took", "3 min")])
+            .status(state, text)
+            .buttons([
+                Button::new("retry", "Retry"),
+                Button::danger("stop", "Stop"),
+            ])
+            .choice("target", "Target", [("linux", "Linux"), ("mac", "Mac")])
+    };
+
+    // Not yet a bot: the server says so.
+    let busy = panel(Status::Busy, "Building");
+    let id = bot
+        .say_panel(&general, "Build of main", &busy)
+        .await
+        .unwrap();
+    let why = wait(&mut bot, |f| match f {
+        Frame::Error {
+            message, reference, ..
+        } if reference.as_deref() == Some(id.as_str()) => Some(message.clone()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(why, "Only a bot sends a panel.");
+
+    owner
+        .act(&Action::Bot {
+            user: harbour.id().to_owned(),
+            on: true,
+        })
+        .await
+        .unwrap();
+    // Whoever looks on, with what the server says of its members.
+    let (watching, ready) = Session::connect(&olivia, &server.options()).await.unwrap();
+    let mut watching: Client = watching.into();
+    let mut state = State::new(ready);
+    assert!(state.is_bot(harbour.id()));
+
+    // Sent, and drawn from what came back.
+    let id = bot
+        .say_panel(&general, "Build of main", &busy)
+        .await
+        .unwrap();
+    let frame = wait(&mut watching, |f| match f {
+        Frame::Message { m } if m.id == id => Some(f.clone()),
+        _ => None,
+    })
+    .await;
+    state.apply(&frame);
+    let m = state
+        .log(&general)
+        .unwrap()
+        .messages
+        .last()
+        .unwrap()
+        .clone();
+    assert!(m.verified);
+    assert_eq!(state.panel(&m), Some(busy));
+
+    // Changed by a signed edit.
+    let done = panel(Status::Done, "Built");
+    bot.edit_panel(&general, &id, "Build of main: done", &done)
+        .await
+        .unwrap();
+    let frame = wait(&mut watching, |f| match f {
+        Frame::Edited { id: edited, .. } if *edited == id => Some(f.clone()),
+        _ => None,
+    })
+    .await;
+    state.apply(&frame);
+    let m = state
+        .log(&general)
+        .unwrap()
+        .messages
+        .last()
+        .unwrap()
+        .clone();
+    assert!(m.verified);
+    let drawn = state.panel(&m).unwrap();
+    assert_eq!(drawn, done);
+    assert!(matches!(
+        drawn.blocks[1],
+        Block::Status {
+            state: Status::Done,
+            ..
+        }
+    ));
+
+    // What the server would refuse is not sent.
+    let twice = Panel::new().buttons([Button::new("a", "A"), Button::new("a", "B")]);
+    assert!(matches!(
+        bot.say_panel(&general, "Twice", &twice).await,
+        Err(Error::Invalid(_))
+    ));
+    assert!(matches!(
+        bot.say_panel(&general, " ", &done).await,
+        Err(Error::Invalid(_))
+    ));
+
+    // Someone who is no bot is refused, however the panel was made.
+    let id = mo
+        .say(&general, "Mine", Some(&done.to_meta().unwrap()))
+        .await
+        .unwrap();
+    let why = wait(&mut mo, |f| match f {
+        Frame::Error {
+            message, reference, ..
+        } if reference.as_deref() == Some(id.as_str()) => Some(message.clone()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(why, "Only a bot sends a panel.");
+
+    // The mark goes: the panel is no longer drawn, the text stands.
+    owner
+        .act(&Action::Bot {
+            user: harbour.id().to_owned(),
+            on: false,
+        })
+        .await
+        .unwrap();
+    let frame = wait(&mut watching, |f| match f {
+        Frame::Member { member } if member.id == harbour.id() => Some(f.clone()),
+        _ => None,
+    })
+    .await;
+    state.apply(&frame);
+    let m = state
+        .log(&general)
+        .unwrap()
+        .messages
+        .last()
+        .unwrap()
+        .clone();
+    assert_eq!(state.panel(&m), None);
+    assert_eq!(m.content, "Build of main: done");
 }

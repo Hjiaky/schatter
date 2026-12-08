@@ -1,0 +1,49 @@
+# The example bot
+
+A small bot on `schatter-core` (`core/`), to show how a bot stands on it.
+It connects to a server with a key of its own, joins by an invite the
+first time, and when someone names it in a channel (mentions it) it
+answers with a message that carries a **panel**: two fields (who asked,
+and where), a status, two buttons and a choice. A second later it edits
+the answer once, and the status goes from busy to done.
+
+The buttons and the choice cannot be pressed yet: presses are step 3 of
+the roadmap in `docs/design/bots-proposal.md`. What a panel may hold is
+§12 there.
+
+## Running it
+
+```bash
+cargo run -p schatter-example-bot -- \
+  --server https://chat.example.org \
+  --invite <code> \
+  --key example-bot.key
+```
+
+| Option | Environment | Default | What it is |
+|---|---|---|---|
+| `--server` | `SCHATTER_BOT_SERVER` | (needed) | The server, as people open it. `http://` only for one on this machine. |
+| `--key` | `SCHATTER_BOT_KEY` | `example-bot.key` | The bot's key. Made on the first start if the file is not there, readable by its owner only, and kept: it *is* the bot. The file is the one the web client exports, so the same identity can be opened there. |
+| `--invite` | `SCHATTER_BOT_INVITE` | none | An invite code, to join the first time. Not needed afterwards. |
+| `--name` | `SCHATTER_BOT_NAME` | `Example` | The name it joins under when its key is made (it is kept in the key file). |
+
+Next to the key, in `<key>.server`, it keeps the key of the server it
+met first, and refuses another one at that address later (delete the
+file if the server was really replaced). When the connection goes, it
+connects again after five seconds; a refusal (no invite, a banned key,
+another server) ends it. It writes what happens to standard error.
+
+## An admin has to say it is a bot
+
+A server takes a panel only from a member an admin marked a bot (feature
+`bot`): in the web client, in the bot's menu in the member list. Until
+then the server refuses each answer with "Only a bot sends a panel.", and
+the bot says so on standard error. Who leaves and joins again loses the
+mark, as with a role.
+
+## Tested
+
+`cargo test -p schatter-example-bot` runs the binary against a real
+server (`tests/e2e.rs`): it joins by an invite, is marked, answers when
+named, changes its answer once, and comes back with its key without an
+invite.

@@ -48,6 +48,7 @@ where it is going. Sections marked **planned** are not implemented.
   │ desktop.rs  desktop app packages from data/desktop (scanned at start)  │
   │ proto.rs  every frame of the protocol, the features, the fixed limits  │
   │ ws.rs     handshake, request dispatch, permissions, every check        │
+  │ panel.rs  the check of a bot's panel in a message's meta               │
   │ budget.rs what one member may ask for in a given time                  │
   │ cases.rs  cases: the dice, and the time in voice that earns them       │
   │ app.rs    sessions, presence, voice membership, broadcast              │
@@ -65,7 +66,8 @@ where it is going. Sections marked **planned** are not implemented.
 Beside them, in Rust: `proto/` (`schatter-proto`) holds what both sides must
 agree on byte for byte, the strings that get signed, and the server takes
 them from there; `core/` (`schatter-core`) is the core of a client that is
-not a browser. See [The Rust core](#the-rust-core).
+not a browser. See [The Rust core](#the-rust-core). `bots/example` is a
+small bot on the core (see [Panels](#panels)).
 
 The client holds the user's key, a list of servers, and one connection per
 server. All servers are connected at once; one identity spans them. How it
@@ -172,7 +174,9 @@ receipt, so a compromised or malicious server can withhold or reorder messages
 but not put words in anyone's mouth.
 
 A message may carry `meta`: a compact JSON string with structured data next to
-the text (what it replies to, whom it pings, which files it carries). It is then
+the text (what it replies to, `re`; whom it pings, `at`, `all`, `here`;
+which files it carries and where, `files`, `dir`; and, from a bot, a panel,
+`ui`: see [Panels](#panels)). It is then
 signed as `schatter-msg-v2\n{server_id}\n{channel_id}\n{msg_id}\n{ts}\n{meta}\n{content}`
 and stored and passed on byte for byte, so no rules for canonical JSON are
 needed.
@@ -1071,6 +1075,10 @@ It holds the server to what the server holds clients to:
   there for the program; see
   [Ephemeral messages](#ephemeral-messages).
 
+- **Panels.** What a bot shows beyond text, typed (`panel::Panel`) and
+  given only for a message whose signature held and whose author is marked
+  a bot now (`State::panel`); see [Panels](#panels).
+
 - **Cards and cases.** Read, held to what they can be, and passed on;
   the requests and the two actions are there to be sent. A member's
   `card` that is no hash and a `skin` outside its ranges (tier 0 to 4,
@@ -1517,6 +1525,53 @@ role; `on: false` takes it back. The member then carries `bot: true` in
   inside the square; the native client shows none. Neither offers a bot a
   role. The Rust core reads the mark only from a plain `true`: anything else
   a server writes there marks nobody and costs no frame.
+
+#### Panels
+
+A bot's message may carry a panel (feature `panel`): a short list of
+blocks that the client draws in its own design, with no colour, size,
+picture or markup of the bot's. The wire is fixed in
+[design/bots-proposal.md](design/bots-proposal.md) §12; the numbers and
+the rules for a text and an id are in `proto::panel`, which the server and
+the Rust core both take.
+
+```
+meta: {"ui": {"v": 1, "blocks": [ … ]}}            1 to 6 blocks
+{"k": "fields",  "rows": [[label, value], …]}       1 to 8 rows
+{"k": "status",  "state": "idle"|"busy"|"done"|"failed", "text": text}
+{"k": "buttons", "items": [{"id", "label", "tone"?: "danger"}, …]}   1 to 5
+{"k": "choice",  "id", "label", "options": [{"id", "label"}, …]}     2 to 12
+```
+
+- **The server checks all of it** in `check_meta`, on `send` and on `edit`,
+  in channels and in conversations: no key and no kind that is not written
+  down, `v` the number 1, at most two blocks of buttons and two of choices,
+  a label 1 to 40 characters and a value or status text 1 to 120 (no
+  control character, not white space alone, nothing that turns the line
+  around or breaks it), an id 1 to 32 of `a-z0-9_-` and different from
+  every other id of the panel, and a text beside the panel that is not
+  empty, since a client that draws none shows that. Then, from the
+  database at this request, that the author is marked a bot. It refuses
+  with "Invalid panel." or "Only a bot sends a panel." (`bad_request`) and
+  otherwise stores and passes on `meta` byte for byte, as signed, on the
+  budgets of any message. A panel changes by a signed edit, which may also
+  drop it; an edit by someone whose mark was taken away cannot keep or add
+  one. An ephemeral message carries no panel: its `meta` holds files only.
+- **What was stored stays stored.** When the mark goes, the panels of that
+  member's messages are not taken out of the database; clients stop
+  drawing them, which is the rule below.
+- **The Rust core** reads a panel (`State::panel`, typed as
+  `core::panel::Panel`) only from a message whose signature held and whose
+  author is marked a bot now, with a text that is not empty. It holds a
+  server to the same bounds: a panel that breaks any, or a block of a known
+  kind in the wrong form, is no panel; a block of a kind it does not know
+  is left out and the rest kept; nothing left is no panel. A bot on the
+  core sends one with `Handle::say_panel` and changes it with
+  `Handle::edit_panel`, which refuse what the server would.
+  `bots/example` is such a bot.
+- **Until presses exist** (step 3, feature `press`) buttons and choices are
+  drawn and cannot be pressed. Each client draws them as the specimen page
+  has them, in work of its own; the native client from `State::panel`.
 
 ## Security notes
 
@@ -2295,6 +2350,17 @@ numbers:
     audit log (moderators and above) can check that an admin signed it. A
     bot keeps the cases and the item it had when it was marked, and the
     owner can still give it cases.
+33. A key that stands twice in `meta` is not refused. The server reads it
+    with `serde_json`, which keeps the last; the Rust core does the same
+    and the web client's `JSON.parse` too, so every client here reads the
+    `ui` (or `re`, or `at`) the server checked. A client whose reader
+    keeps the first could be shown a panel, a reply or a ping the server
+    never looked at. Closing it means refusing a key twice at any depth,
+    which `serde_json` cannot be asked to do.
+34. A panel and the text beside it are both the bot's word, and nothing
+    holds them to saying the same: a client that draws the panel and one
+    that shows only the text can tell their people different things. The
+    text is signed with the panel, so it is the bot's either way.
 
 ## Encryption
 

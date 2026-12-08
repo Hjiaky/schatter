@@ -12,6 +12,7 @@ pub mod ephemeral;
 pub mod files;
 pub mod limits;
 pub mod media;
+pub mod panel;
 pub mod proto;
 pub mod tables;
 pub mod tls;

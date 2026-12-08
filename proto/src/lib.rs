@@ -8,6 +8,8 @@
 
 use ed25519_dalek::{Signature, VerifyingKey};
 
+pub mod panel;
+
 pub const PROTOCOL_VERSION: u32 = 1;
 
 /// The latest time anyone may name (unix ms): the last one a JavaScript

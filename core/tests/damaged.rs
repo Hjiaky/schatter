@@ -13,7 +13,7 @@ use std::time::Instant;
 use schatter_core::state::{self, State};
 use schatter_core::voice::{Output, Voice, VoiceEvent};
 use schatter_core::wire::{Frame, ScreenSlots};
-use schatter_core::{Address, Identity};
+use schatter_core::{Address, Identity, Panel};
 use str0m::change::SdpOffer;
 use str0m::{Candidate, Rtc};
 
@@ -88,6 +88,10 @@ fn frames() -> Vec<String> {
         format!(r##"{{"t":"member","member":{member}}}"##),
         format!(
             r##"{{"t":"member","member":{{"id":"{user}","name":"Mia","role":"regular","online":true}}}}"##
+        ),
+        // A bot's message with a panel of every kind of block.
+        format!(
+            r##"{{"t":"message","m":{{"seq":4,"id":"msg0000000000000002","channel":"c1","author":"{user}","content":"Build","meta":"{{\"ui\":{{\"v\":1,\"blocks\":[{{\"k\":\"fields\",\"rows\":[[\"Branch\",\"main\"]]}},{{\"k\":\"status\",\"state\":\"busy\",\"text\":\"Building\"}},{{\"k\":\"buttons\",\"items\":[{{\"id\":\"stop\",\"label\":\"Stop\",\"tone\":\"danger\"}}]}},{{\"k\":\"choice\",\"id\":\"t\",\"label\":\"Target\",\"options\":[{{\"id\":\"a\",\"label\":\"A\"}},{{\"id\":\"b\",\"label\":\"B\"}}]}}]}}}}","ts":5,"at":6,"sig":"{sig}"}}}}"##
         ),
         // A bot, and what a server may write where yes or no belongs.
         format!(
@@ -364,7 +368,7 @@ fn every_kind_of_frame_is_read() {
 fn damaged_frames_are_refused_or_read_never_more() {
     let mut rng = Rng(0x5eed_5eed_5eed_5eed);
     let frames = frames();
-    let (mut read, mut refused) = (0u32, 0u32);
+    let (mut read, mut refused, mut panels) = (0u32, 0u32, 0u32);
     let mut state = honest_state();
     for n in 0..150_000 {
         let text = &frames[n % frames.len()];
@@ -376,6 +380,14 @@ fn damaged_frames_are_refused_or_read_never_more() {
         match Frame::parse(&damaged) {
             Ok(frame) => {
                 read += 1;
+                // A panel that is read at all is one the server would take.
+                if let Frame::Message { m } = &frame
+                    && let Some(meta) = &m.meta
+                    && let Some(panel) = Panel::read(meta)
+                {
+                    assert!(panel.check().is_ok(), "{panel:?}");
+                    panels += 1;
+                }
                 // fix-07: what is read is also taken in, and the state
                 // stays within its bounds.
                 state.apply(&frame);
@@ -395,8 +407,13 @@ fn damaged_frames_are_refused_or_read_never_more() {
         read > 1000 && refused > 1000,
         "{read} read, {refused} refused"
     );
+    assert!(panels > 100, "{panels} panels read");
     // Deep nesting ends in an error, not in the stack.
     assert!(Frame::parse(&"[".repeat(1_000_000)).is_err());
+    assert_eq!(
+        Panel::read(&format!(r#"{{"ui":{}"#, "[".repeat(60_000))),
+        None
+    );
     assert!(
         Frame::parse(&format!(
             r#"{{"t":"invite","code":{}"#,

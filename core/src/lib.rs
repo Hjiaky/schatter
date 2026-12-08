@@ -9,6 +9,7 @@
 //! - [`wire`]: the frames of the protocol.
 //! - [`verify`]: the signature checks, for whoever keeps messages.
 //! - [`ephemeral`]: messages kept by nobody, and their files on the way in.
+//! - [`panel`]: what a bot shows beyond text, read strictly and built to be sent.
 //! - [`voice`]: a voice connection: microphone, the others' voices, screens.
 //! - [`http`]: plain HTTP to a server, for pictures, files and uploads.
 //!
@@ -21,6 +22,7 @@ pub mod ephemeral;
 mod error;
 pub mod http;
 mod identity;
+pub mod panel;
 mod session;
 pub mod state;
 mod tls;
@@ -31,5 +33,6 @@ pub mod wire;
 pub use address::Address;
 pub use error::{Error, Result};
 pub use identity::Identity;
+pub use panel::Panel;
 pub use session::{Closed, Event, Handle, Options, Session, Timeouts, new_id};
 pub use state::State;

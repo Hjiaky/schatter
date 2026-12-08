@@ -73,6 +73,7 @@ pub const FEATURES: &[&str] = &[
     "cases_switch",
     "regular",
     "bot",
+    "panel",
 ];
 
 pub const MAX_TOPIC_LEN: usize = 200;
