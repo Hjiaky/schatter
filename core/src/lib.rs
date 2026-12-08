@@ -10,6 +10,7 @@
 //! - [`verify`]: the signature checks, for whoever keeps messages.
 //! - [`ephemeral`]: messages kept by nobody, and their files on the way in.
 //! - [`panel`]: what a bot shows beyond text, read strictly and built to be sent.
+//! - [`command`]: the commands a bot declares, and a command as a message runs it.
 //! - [`voice`]: a voice connection: microphone, the others' voices, screens.
 //! - [`http`]: plain HTTP to a server, for pictures, files and uploads.
 //!
@@ -18,6 +19,7 @@
 //! it keeps has an end; what goes wrong comes back as an [`Error`].
 
 mod address;
+pub mod command;
 pub mod ephemeral;
 mod error;
 pub mod http;

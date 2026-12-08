@@ -1122,3 +1122,132 @@ async fn a_bot_sends_a_panel_and_changes_it_by_an_edit() {
     assert_eq!(state.panel(&m), None);
     assert_eq!(m.content, "Build of main: done");
 }
+
+#[tokio::test]
+async fn a_bot_declares_commands_and_a_command_reaches_it_typed() {
+    use schatter_core::State;
+    use schatter_core::command::{Command, Kind, Run, Value};
+    use schatter_core::panel::Choosable;
+
+    let (server, _olivia, mut owner, ready) = with_owner().await;
+    assert!(ready.server.has("commands"));
+    let general = channel(&ready, ChannelKind::Text);
+    let (harbour, mut bot, _) = join(&server, &mut owner, "Harbour").await;
+    let (mo_id, mut mo, mo_ready) = join(&server, &mut owner, "Mo").await;
+    let list = vec![
+        Command::new("deploy", "Deploy a branch")
+            .arg(
+                "target",
+                Kind::Choice(vec![
+                    Choosable {
+                        id: "staging".into(),
+                        label: "Staging".into(),
+                    },
+                    Choosable {
+                        id: "live".into(),
+                        label: "Live".into(),
+                    },
+                ]),
+                true,
+            )
+            .arg("who", Kind::Member, false),
+        Command::new("ping", "Say pong"),
+    ];
+
+    // Not yet a bot: the server says so.
+    bot.set_commands(&list).await.unwrap();
+    let why = wait(&mut bot, |f| match f {
+        Frame::Error { message, .. } => Some(message.clone()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(why, "Only a bot declares commands.");
+
+    owner
+        .act(&Action::Bot {
+            user: harbour.id().to_owned(),
+            on: true,
+        })
+        .await
+        .unwrap();
+    // Whoever looks on hears of the mark, and keeps what it knows.
+    let mut state = State::new(mo_ready);
+    let marked = wait(&mut mo, |f| match f {
+        Frame::Member { member } if member.id == harbour.id() && member.bot => Some(f.clone()),
+        _ => None,
+    })
+    .await;
+    state.apply(&marked);
+    let ts = bot.set_commands(&list).await.unwrap();
+    let ok = wait(&mut bot, |f| match f {
+        Frame::CommandsOk { ts } => Some(*ts),
+        _ => None,
+    })
+    .await;
+    assert_eq!(ok, ts);
+
+    // Asked for, checked and read.
+    mo.bot_commands(&general).await.unwrap();
+    let bots = wait(&mut mo, |f| match f {
+        Frame::BotCommands { bots, .. } => Some(bots.clone()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(bots.len(), 1);
+    assert_eq!(bots[0].bot, harbour.id());
+    assert_eq!(bots[0].list, list);
+
+    // Run, received by the bot as the message it is, and typed by it.
+    let wanted = Run::new(harbour.id(), "deploy")
+        .with("target", Value::Str("live".into()))
+        .with("who", Value::Str(mo_id.id().to_owned()));
+    let id = mo.run(&general, &wanted, "/deploy live").await.unwrap();
+    let frame = wait(&mut bot, |f| match f {
+        Frame::Message { m } if m.id == id => Some(f.clone()),
+        _ => None,
+    })
+    .await;
+    let Frame::Message { m } = &frame else {
+        unreachable!()
+    };
+    let run = Run::of(m, harbour.id(), &list).expect("a run that fits");
+    assert_eq!(run.choice("target"), Some("live"));
+    assert_eq!(run.member("who"), Some(mo_id.id()));
+    // Whoever looks on draws it as a command of a bot marked now.
+    let seen = wait(&mut mo, |f| match f {
+        Frame::Message { m } if m.id == id => Some(f.clone()),
+        _ => None,
+    })
+    .await;
+    state.apply(&seen);
+    let m = state
+        .log(&general)
+        .unwrap()
+        .messages
+        .last()
+        .unwrap()
+        .clone();
+    assert_eq!(state.command(&m), Some(wanted));
+
+    // What does not fit is refused by the server.
+    let wrong = Run::new(harbour.id(), "deploy").with("target", Value::Str("moon".into()));
+    let id = mo.run(&general, &wrong, "/deploy moon").await.unwrap();
+    let why = wait(&mut mo, |f| match f {
+        Frame::Error {
+            message, reference, ..
+        } if reference.as_deref() == Some(id.as_str()) => Some(message.clone()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(why, "Invalid command.");
+    // What the server would refuse in any list is not sent.
+    let broken = Run::new("not a key", "deploy");
+    assert!(matches!(
+        mo.run(&general, &broken, "/x").await,
+        Err(Error::Invalid(_))
+    ));
+    assert!(matches!(
+        bot.set_commands(&[Command::new("Ping", "x")]).await,
+        Err(Error::Invalid(_))
+    ));
+}

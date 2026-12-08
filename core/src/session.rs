@@ -135,6 +135,8 @@ const MAX_QUEUED: usize = MAX_FRAME;
 /// passed on as nobody's word but the server's, so that one frame cannot
 /// ask for a hundred thousand checks.
 const MAX_CHECKED: usize = 1000;
+/// Bots in one answer to `bot_commands`: four times what a server lists.
+const MAX_BOT_LISTS: usize = 4 * schatter_proto::command::MAX_BOTS;
 /// Messages whose channel is remembered, so that the list of who reacted
 /// to one can be checked.
 const MAX_CHANNELS_SEEN: usize = 4096;
@@ -421,6 +423,52 @@ impl Handle {
     ) -> Result<()> {
         let meta = panel_meta(content, panel)?;
         self.edit(channel, id, content, Some(&meta)).await
+    }
+
+    /// Sets this bot's list of commands, replacing the last (feature
+    /// `commands`; only a member an admin marked a bot may). Signed now;
+    /// returns the time it was signed at, which `commands_ok` names. An
+    /// empty list takes the commands away. A list the server would refuse
+    /// is not sent ([`crate::command::check`]).
+    pub async fn set_commands(&self, list: &[crate::command::Command]) -> Result<i64> {
+        let commands = crate::command::to_json(list)?;
+        let ts = now_ms();
+        let payload = proto::commands_payload(self.server_id(), ts, &commands);
+        self.request(Request::CommandsSet {
+            ts,
+            sig: self.shared.identity.sign(&payload),
+            commands,
+        })
+        .await?;
+        Ok(ts)
+    }
+
+    /// Asks for the lists of commands of the bots that may see `channel`
+    /// (a channel or a conversation); answered with
+    /// [`crate::wire::Frame::BotCommands`]. Nothing is told when a list
+    /// changes: ask again when the commands are wanted.
+    pub async fn bot_commands(&self, channel: &str) -> Result<()> {
+        check_line(channel)?;
+        self.request(Request::BotCommands {
+            channel: channel.to_owned(),
+        })
+        .await
+    }
+
+    /// Runs a command: a message whose `meta` is `run` and whose text is
+    /// `content`, the readable line ("/deploy staging") that clients
+    /// without commands show. Returns the message's id.
+    pub async fn run(
+        &self,
+        channel: &str,
+        run: &crate::command::Run,
+        content: &str,
+    ) -> Result<String> {
+        if content.trim().is_empty() {
+            return Err(Error::Invalid("a command needs a readable line"));
+        }
+        let meta = run.to_meta()?;
+        self.say(channel, content, Some(&meta)).await
     }
 
     /// Replaces the text of one's own message.
@@ -1273,6 +1321,29 @@ fn check(
             for e in entries.iter_mut().take(MAX_CHECKED) {
                 e.verified = verify::audit(server_id, e);
             }
+        }
+        // Lists of commands: only what each bot signed and what is a list,
+        // each bot once. A server lists sixteen; more than four times that
+        // is no answer to read.
+        Frame::BotCommands { channel, bots, .. } => {
+            if bots.len() > MAX_BOT_LISTS || channel.len() > crate::wire::MAX_ID_BYTES {
+                return Event::Unreadable("more lists of commands than there are".into());
+            }
+            let mut seen = HashSet::new();
+            bots.retain_mut(|d| {
+                if !verify::commands(server_id, &d.bot, d.ts, &d.commands, &d.sig)
+                    || !seen.insert(d.bot.clone())
+                {
+                    return false;
+                }
+                match crate::command::read(&d.commands) {
+                    Some(list) => {
+                        d.list = list;
+                        true
+                    }
+                    None => false,
+                }
+            });
         }
         _ => {}
     }
