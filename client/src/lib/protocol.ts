@@ -123,6 +123,8 @@ export interface Member {
   card?: string;
   /** The item they wear on their card. */
   skin?: WornSkin;
+  /** A program, as an admin of the server stated (feature `bot`). The server's word, like a role. */
+  bot?: true;
 }
 
 /**
@@ -254,6 +256,7 @@ export type Action =
   | { k: 'ban'; user: string; until?: number; reason?: string; purge?: number; block_addr?: boolean }
   | { k: 'unban'; user: string }
   | { k: 'voice_mute'; user: string; on: boolean }
+  | { k: 'bot'; user: string; on: boolean }
   | { k: 'voice_kick'; user: string }
   | { k: 'invite_revoke'; code: string }
   | { k: 'invite_create'; max_uses?: number; expires_in?: number }

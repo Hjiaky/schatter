@@ -161,7 +161,7 @@
                 app.selectChannel(on, c.id);
               }}
             >
-              <Avatar id={c.peer ?? ''} {name} size={20} src={on.avatarOf(c.peer ?? '')} />
+              <Avatar id={c.peer ?? ''} {name} size={20} src={on.avatarOf(c.peer ?? '')} bot={on.isBot(c.peer ?? '')} />
               <span class="truncate">{name}</span>
               {#if on.mentions[c.id]}
                 <span class="count" data-testid="dm-badge" aria-label={tn('sidebar.mentions', on.mentions[c.id])}>
@@ -492,6 +492,7 @@
                       size={24}
                       src={conn.avatarOf(o.user)}
                       speaking={here && !!voice.speaking[o.user]}
+                      bot={conn.isBot(o.user)}
                     />
                     <span class="truncate">{conn.memberName(o.user)}</span>
                     {#if quiet}

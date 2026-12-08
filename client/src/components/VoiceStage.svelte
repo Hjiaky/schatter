@@ -102,7 +102,7 @@
   {@const speaking = here && !!voice.speaking[o.user]}
   <!-- Whoever sits here opens their card: with their volume, for someone in the call. -->
   <button class="who" use:card={{ conn, id: o.user }}>
-  <Avatar id={o.user} name={conn.memberName(o.user)} size={disc} src={conn.avatarOf(o.user)} {speaking} />
+  <Avatar id={o.user} name={conn.memberName(o.user)} size={disc} src={conn.avatarOf(o.user)} {speaking} bot={conn.isBot(o.user)} />
   <span class="name" class:speaking>
     <span class="truncate">{conn.memberName(o.user)}</span>
     {#if quiet}

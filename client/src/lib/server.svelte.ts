@@ -805,6 +805,11 @@ export class ServerConn {
     return [this.info?.limits?.avatar ?? 256 * 1024, this.info?.limits?.avatar_side ?? 1024];
   }
 
+  /** Whether an admin of this server marked them as a program. */
+  isBot(user: string): boolean {
+    return this.members[user]?.bot === true;
+  }
+
   memberName(id: string): string {
     return this.members[id]?.name ?? this.formerNames[id] ?? `${id.slice(0, 8)}…`;
   }
@@ -3308,6 +3313,11 @@ export class ServerConn {
 
   voiceMute(user: string, on: boolean): void {
     this.act({ k: 'voice_mute', user, on });
+  }
+
+  /** States that a member is a program, or no longer one (owner and admins). */
+  setBot(user: string, on: boolean): void {
+    this.act({ k: 'bot', user, on });
   }
 
   voiceKick(user: string): void {

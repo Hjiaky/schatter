@@ -1717,6 +1717,44 @@ try {
   await card.waitFor({ state: 'detached' });
   step('a right click on a person opens their menu, and the menu leads to the card');
 
+  // --- a bot ----------------------------------------------------------------
+  // The owner says that Gus is a program. Everyone sees a square where his disc was, his name
+  // says what he is, the list keeps him apart from people, and nothing offers him a role.
+  const squareOf = (page, id) => page.locator(`[data-testid="member-${id}"] .avatar.bot`);
+  await olivia.getByTestId(`member-${gusId}`).click({ button: 'right' });
+  await menuOf(gusId).getByTestId('make-bot').click();
+  for (const page of [olivia, gus]) {
+    await page.getByTestId('members-bots').waitFor();
+    await squareOf(page, gusId).waitFor();
+  }
+  const shape = await squareOf(olivia, gusId).evaluate((el) => getComputedStyle(el).borderRadius);
+  if (shape === '50%') throw new Error('a bot is drawn as a disc, like a person');
+  await olivia.locator(`[data-testid="message"][data-author="${gusId}"] [data-testid="author-bot"]`).last().waitFor();
+  await olivia.locator(`[data-testid="message"][data-author="${gusId}"] .avatar.bot`).last().waitFor();
+  await olivia.getByTestId(`member-${gusId}`).click({ button: 'right' });
+  await menuOf(gusId).getByTestId('remove-bot').waitFor();
+  for (const role of ['make-admin', 'make-mod', 'make-regular']) {
+    if ((await menuOf(gusId).getByTestId(role).count()) > 0) throw new Error(`the menu of a bot offers ${role}`);
+  }
+  await shot(olivia, 'bot-menu');
+  await olivia.keyboard.press('Escape');
+  await menuOf(gusId).waitFor({ state: 'detached' });
+  // Gus cannot say it of himself, nor take it back: his own menu has neither.
+  await gus.getByTestId(`member-${gusId}`).click({ button: 'right' });
+  await gus.locator(`[data-testid="person-menu"][data-user="${gusId}"]`).waitFor();
+  if ((await gus.locator('[data-testid="remove-bot"], [data-testid="make-bot"]').count()) > 0) throw new Error('a member is offered to say whether they are a bot');
+  await gus.keyboard.press('Escape');
+  await olivia.getByTestId(`member-${gusId}`).click();
+  await cardOf(gusId).locator('.avatar.bot').waitFor();
+  await shot(olivia, 'bot-card');
+  await olivia.keyboard.press('Escape');
+  await card.waitFor({ state: 'detached' });
+  await olivia.getByTestId(`member-${gusId}`).click({ button: 'right' });
+  await menuOf(gusId).getByTestId('remove-bot').click();
+  for (const page of [olivia, gus]) await page.getByTestId('members-bots').waitFor({ state: 'detached' });
+  if ((await squareOf(olivia, gusId).count()) > 0) throw new Error('someone who is no longer a bot is still drawn as one');
+  step('an admin says that a member is a bot: a square, apart from people, with no role on offer');
+
   // The keyboard: Enter on a person opens the card and the focus goes into it; its last button
   // opens the menu, the arrow keys walk it, and Escape closes the menu first, then the card,
   // and gives the focus back each time.

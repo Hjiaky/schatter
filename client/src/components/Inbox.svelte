@@ -89,7 +89,7 @@
             {@const name = conn?.memberName(e.from) ?? `${e.from.slice(0, 8)}…`}
             <li>
               <button class="entry" class:unread={!e.read} data-testid="inbox-entry" data-kind={e.kind} use:person={conn ? { conn, id: e.from, click: false } : null} onclick={() => choose(e)}>
-                <Avatar id={e.from} {name} size={32} src={conn?.pictureUrl(conn.members[e.from]?.avatar)} />
+                <Avatar id={e.from} {name} size={32} src={conn?.pictureUrl(conn.members[e.from]?.avatar)} bot={conn?.isBot(e.from)} />
                 <span class="words">
                   <span class="what truncate">{t(WHAT[e.kind], { name, emoji: e.emoji })}</span>
                   <span class="where truncate">{where(e)} · <time datetime={new Date(e.at).toISOString()}>{when(e.at)}</time></span>

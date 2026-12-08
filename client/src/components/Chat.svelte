@@ -774,14 +774,17 @@
           {#if head}
             <!-- The picture is a second way to the author's card, for the pointer; the name is the button. -->
             <span class="face" data-testid="author-face" use:person={{ conn, id: m.author, hover: false, quiet: true }}>
-              <Avatar id={m.author} name={conn.memberName(m.author)} size={36} src={conn.avatarOf(m.author)} />
+              <Avatar id={m.author} name={conn.memberName(m.author)} size={36} src={conn.avatarOf(m.author)} bot={conn.isBot(m.author)} />
             </span>
           {/if}
         </div>
         <div class="body">
           {#if head}
             <div class="meta">
-              <span class="author truncate" data-testid="author" use:person={{ conn, id: m.author, hover: false }}>{conn.memberName(m.author)}</span>
+              <span class="author truncate" class:by-bot={conn.isBot(m.author)} data-testid="author" use:person={{ conn, id: m.author, hover: false }}>{conn.memberName(m.author)}</span>
+              {#if conn.isBot(m.author)}
+                <span class="kind" data-testid="author-bot">{t('people.bot')}</span>
+              {/if}
               {#if conn.nameTag(m.author)}
                 <span class="mono hint" data-testid="author-key" title={t('people.sameName')}>{conn.nameTag(m.author)}</span>
               {/if}
@@ -1388,6 +1391,17 @@
     font-weight: var(--w-strong);
     cursor: pointer;
     border-radius: var(--radius-xs);
+  }
+
+  /* A bot's name stands a tone back from a person's, and says what it is. */
+  .author.by-bot {
+    color: var(--text-2);
+  }
+
+  .kind {
+    font-size: var(--fs-s);
+    color: var(--text-3);
+    flex: none;
   }
 
   /* A person: their card opens on a click (lib/people.svelte.ts). */

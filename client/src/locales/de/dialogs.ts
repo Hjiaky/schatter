@@ -158,6 +158,8 @@ const de: Record<keyof typeof en, string> = {
   'dialogs.audit.unban': 'hat die Sperre von {name} aufgehoben',
   'dialogs.audit.voiceMuted': 'hat {name} im Sprachkanal stummgeschaltet',
   'dialogs.audit.voiceUnmuted': 'hat {name} wieder sprechen lassen',
+  'dialogs.audit.botOn': 'hat gesagt, dass {name} ein Bot ist',
+  'dialogs.audit.botOff': 'hat gesagt, dass {name} kein Bot ist',
   'dialogs.audit.voiceKick': 'hat {name} vom Sprachkanal getrennt',
   'dialogs.audit.inviteCreate': 'hat eine Einladung erstellt',
   'dialogs.audit.inviteRevoke': 'hat eine Einladung widerrufen',

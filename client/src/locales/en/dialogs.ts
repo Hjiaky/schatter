@@ -156,6 +156,8 @@ export default {
   'dialogs.audit.unban': 'lifted the ban on {name}',
   'dialogs.audit.voiceMuted': 'muted {name} in voice',
   'dialogs.audit.voiceUnmuted': 'let {name} speak again',
+  'dialogs.audit.botOn': 'said that {name} is a bot',
+  'dialogs.audit.botOff': 'said that {name} is not a bot',
   'dialogs.audit.voiceKick': 'disconnected {name} from voice',
   'dialogs.audit.inviteCreate': 'created an invite',
   'dialogs.audit.inviteRevoke': 'revoked an invite',

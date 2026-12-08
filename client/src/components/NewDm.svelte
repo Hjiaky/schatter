@@ -60,7 +60,7 @@
       {/if}
       {#each g.members as m (m.id)}
         <button class="menu-item" data-testid="dm-new-{m.id}" onclick={() => open(g.conn, m.id)}>
-          <Avatar id={m.id} name={m.name} size={24} dim={!m.online} src={g.conn.pictureUrl(m.avatar)} />
+          <Avatar id={m.id} name={m.name} size={24} dim={!m.online} src={g.conn.pictureUrl(m.avatar)} bot={m.bot} />
           <span class="truncate" class:away={!m.online}>{m.name}</span>
         </button>
       {/each}

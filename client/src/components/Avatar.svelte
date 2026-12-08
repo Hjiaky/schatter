@@ -9,6 +9,7 @@
     speaking = false,
     dim = false,
     src,
+    bot = false,
   }: {
     id: string;
     name: string;
@@ -17,13 +18,15 @@
     dim?: boolean;
     /** Their picture; without one, or if it does not load, a face shows, or the initials where faces are switched off. */
     src?: string;
+    /** A program, not a person: a square in the tone of a control, with no colour and no face. */
+    bot?: boolean;
   } = $props();
 
   let broken = $state<string>();
 
   // Without a picture a small face stands for the person, and its mouth
   // moves while they speak. It follows that they speak, not what they say.
-  const face = $derived(app.settings.data.faces && !(src && broken !== src));
+  const face = $derived(!bot && app.settings.data.faces && !(src && broken !== src));
   let frame = $state(-1);
   $effect(() => {
     if (!speaking || !face || app.settings.data.lessMotion) return;
@@ -44,6 +47,8 @@
   class:speaking
   class:dim
   class:face
+  class:bot
+  class:small={size < 24}
   data-face={face ? faceOf(id, frame < 0 ? '_' : TALKING[frame]) : undefined}
   style:--h={hue}
   style:width="{size}px"
@@ -89,6 +94,25 @@
     font-size: 0.9em;
     letter-spacing: -0.04em;
     white-space: nowrap;
+  }
+
+  /* People are discs and carry the colour. A bot is a square and carries none, not even in a
+     picture of its own: the shape has to hold against one that imitates a person's.
+     docs/design/bots-proposal.md, section 3.1. */
+  .avatar.bot {
+    border-radius: var(--radius-s);
+    background: var(--fill-hover);
+    color: var(--text-2);
+    font-family: var(--mono);
+  }
+
+  .avatar.bot.small {
+    border-radius: var(--radius-xs);
+  }
+
+  .avatar.bot img {
+    border-radius: inherit;
+    filter: grayscale(1);
   }
 
   .avatar.speaking {

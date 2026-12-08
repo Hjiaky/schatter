@@ -27,11 +27,31 @@
   // Only where the server has that role: on one without it everybody would be a guest.
   // Asked once for the list, not once for each row: the answer looks at every member.
   const hasRegular = $derived(conn.hasRegular);
+  // Bots are listed apart from people, last of all: connected ones first.
+  const people = $derived(sorted.filter((m) => !m.bot));
+  const bots = $derived(sorted.filter((m) => m.bot).sort((a, b) => Number(b.online) - Number(a.online)));
   const isGuest = (m: Member) => hasRegular && rankOf(m.role) < rankOf('regular');
-  const online = $derived(sorted.filter((m) => m.online && !isGuest(m)));
-  const offline = $derived(sorted.filter((m) => !m.online && !isGuest(m)));
+  const online = $derived(people.filter((m) => m.online && !isGuest(m)));
+  const offline = $derived(people.filter((m) => !m.online && !isGuest(m)));
   // Online guests first, then the rest by name (sorted already is).
-  const guests = $derived(sorted.filter(isGuest).sort((a, b) => Number(b.online) - Number(a.online)));
+  const guests = $derived(people.filter(isGuest).sort((a, b) => Number(b.online) - Number(a.online)));
+  const BOTS_KEY = 'schatter.botsOpen';
+  let botsOpen = $state(readBotsOpen());
+  function readBotsOpen(): boolean {
+    try {
+      return localStorage.getItem(BOTS_KEY) !== '0';
+    } catch {
+      return true;
+    }
+  }
+  function toggleBots() {
+    botsOpen = !botsOpen;
+    try {
+      localStorage.setItem(BOTS_KEY, botsOpen ? '1' : '0');
+    } catch {
+      // Not kept; it is only a convenience.
+    }
+  }
   const GUESTS_KEY = 'schatter.guestsOpen';
   let guestsOpen = $state(readOpen());
   function readOpen(): boolean {
@@ -72,7 +92,7 @@
               data-testid="member-{m.id}"
               use:person={{ conn, id: m.id }}
             >
-              <Avatar id={m.id} name={m.name} size={28} dim={!m.online} src={conn.pictureUrl(m.avatar)} />
+              <Avatar id={m.id} name={m.name} size={28} dim={!m.online} src={conn.pictureUrl(m.avatar)} bot={m.bot} />
               <span class="truncate">{m.name}</span>
               {#if conn.nameTag(m.id)}
                 <span class="mono hint" data-testid="name-key" title={t('people.sameName')}>{conn.nameTag(m.id)}</span>
@@ -82,6 +102,8 @@
               {/each}
               {#if timedOut(m)}
                 <span class="role">{t('people.timedOut')}</span>
+              {:else if m.bot && !m.online}
+                <span class="role">{t('people.botAway')}</span>
               {:else if rankOf(m.role) > rankOf('regular')}
                 <span class="role">{t(ROLE_LABEL[m.role])}</span>
               {/if}
@@ -105,6 +127,17 @@
       {/if}
     </section>
   {/if}
+  {#if bots.length > 0}
+    <section class="bots" class:last={guests.length === 0} aria-label={t('people.group.bots')}>
+      <button class="label head fold" data-testid="members-bots" aria-expanded={botsOpen} onclick={toggleBots}>
+        <span class="chev" class:open={botsOpen} aria-hidden="true">›</span>
+        {t('people.group.bots')} — {bots.length}
+      </button>
+      {#if botsOpen}
+        {@render rows(bots)}
+      {/if}
+    </section>
+  {/if}
 </div>
 
 <style>
@@ -124,6 +157,11 @@
   }
 
   .guests {
+    margin-top: auto;
+  }
+
+  /* Bots stand last, under the guests; alone, they take the guests' place at the bottom. */
+  .bots.last {
     margin-top: auto;
   }
 

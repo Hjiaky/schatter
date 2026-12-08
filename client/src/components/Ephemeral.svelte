@@ -37,7 +37,7 @@
 <article class="eph" class:mine={e.mine} data-testid="eph" data-id={e.id} data-author={e.author}>
   <div class="gutter">
     <span class="face" use:person={{ conn, id: e.author, hover: false, quiet: true }}>
-      <Avatar id={e.author} name={conn.memberName(e.author)} size={36} src={conn.avatarOf(e.author)} />
+      <Avatar id={e.author} name={conn.memberName(e.author)} size={36} src={conn.avatarOf(e.author)} bot={conn.isBot(e.author)} />
     </span>
   </div>
   <div class="body">

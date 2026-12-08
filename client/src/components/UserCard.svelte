@@ -25,6 +25,7 @@
     live = false,
     speaking = false,
     away = false,
+    bot = false,
     actions,
     extra,
   }: {
@@ -50,6 +51,8 @@
     live?: boolean;
     speaking?: boolean;
     away?: boolean;
+    /** A program: a square where a person's disc is, and no colour on the card. */
+    bot?: boolean;
     actions?: Snippet;
     extra?: Snippet;
   } = $props();
@@ -58,12 +61,12 @@
 </script>
 
 <article class="float ground card" aria-label={name}>
-  <div class="band" style:background-image={picture}>
+  <div class="band" class:grey={bot} style:background-image={picture}>
     {#if !background}<SkinBand seed={seed ?? id} {tier} {heat} />{/if}
   </div>
   <header>
-    <span class="disc rides">
-      <Avatar {id} {name} size={64} {src} {speaking} dim={away} />
+    <span class="disc rides" class:square={bot}>
+      <Avatar {id} {name} size={64} {src} {speaking} dim={away} {bot} />
     </span>
     <div class="who">
       <h3 class="truncate selectable">{name}</h3>
@@ -127,6 +130,15 @@
     display: grid;
     border-radius: 50%;
     background: var(--surface);
+  }
+
+  .disc.square {
+    border-radius: var(--radius-s);
+  }
+
+  /* A bot carries no colour, on its card either. */
+  .band.grey {
+    filter: grayscale(1);
   }
 
   h3 {

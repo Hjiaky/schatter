@@ -383,7 +383,8 @@
       seed={look.seed}
       tier={look.tier}
       heat={look.heat}
-      role={member && (member.muted_until ?? 0) > now ? t('people.timedOut') : member && member.role !== 'member' && member.role !== 'regular' ? t(ROLE_LABEL[member.role]) : undefined}
+      role={member && (member.muted_until ?? 0) > now ? t('people.timedOut') : member?.bot ? t('people.bot') : member && member.role !== 'member' && member.role !== 'regular' ? t(ROLE_LABEL[member.role]) : undefined}
+      bot={member?.bot}
       groups={conn.groups.filter((g) => member?.groups?.includes(g.id))}
       status={status.text}
       live={status.live}
@@ -609,7 +610,14 @@
           {blocked ? t('people.unblock') : t('people.block')}
         </button>
       {/if}
-      {#if isOwner && !aboutSelf && about.role !== 'admin'}
+      {#if conn.has('bot') && conn.canManage && !aboutSelf && rankOf(about.role) < myRank && (about.bot || about.role === 'member')}
+        <button class="menu-item" role="menuitem" data-testid={about.bot ? 'remove-bot' : 'make-bot'} onclick={() => act(() => conn.setBot(id, !about.bot))}>
+          {about.bot ? t('people.removeBot') : t('people.makeBot')}
+        </button>
+      {/if}
+      {#if about.bot}
+        <!-- A bot holds no role: nothing here offers one. -->
+      {:else if isOwner && !aboutSelf && about.role !== 'admin'}
         <button class="menu-item" role="menuitem" data-testid="make-admin" onclick={() => setRole('admin')}>
           {t('people.makeAdmin')}
         </button>
@@ -618,7 +626,7 @@
           {t('people.removeAdmin')}
         </button>
       {/if}
-      {#if conn.hasRegular && !aboutSelf && myRank >= rankOf('mod') && rankOf(about.role) < myRank && rankOf(about.role) <= rankOf('regular')}
+      {#if !about.bot && conn.hasRegular && !aboutSelf && myRank >= rankOf('mod') && rankOf(about.role) < myRank && rankOf(about.role) <= rankOf('regular')}
         {#if about.role === 'member'}
           <button class="menu-item" role="menuitem" data-testid="make-regular" onclick={() => setRole('regular')}>
             {t('people.makeRegular')}
@@ -629,7 +637,7 @@
           </button>
         {/if}
       {/if}
-      {#if conn.has('mod') && conn.canManage && !aboutSelf && rankOf(about.role) < myRank}
+      {#if !about.bot && conn.has('mod') && conn.canManage && !aboutSelf && rankOf(about.role) < myRank}
         {#if about.role === 'member' || about.role === 'regular'}
           <button class="menu-item" role="menuitem" data-testid="make-mod" onclick={() => setRole('mod')}>
             {t('people.makeMod')}

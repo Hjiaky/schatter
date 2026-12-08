@@ -111,6 +111,9 @@
         return a.on ? t('dialogs.audit.voiceMuted', { name: who }) : t('dialogs.audit.voiceUnmuted', { name: who });
       case 'voice_kick':
         return t('dialogs.audit.voiceKick', { name: who });
+      case 'bot':
+        if (typeof a.on !== 'boolean') return t('dialogs.audit.unknown');
+        return a.on ? t('dialogs.audit.botOn', { name: who }) : t('dialogs.audit.botOff', { name: who });
       case 'invite_create':
         return t('dialogs.audit.inviteCreate');
       case 'invite_revoke':
