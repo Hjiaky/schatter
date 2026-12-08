@@ -330,6 +330,7 @@ try {
       // The list of bots needs both: the mark, and the invites and answers that came with it.
       bot: [/^menu-bots$/],
       bot_invite: [/^menu-bots$/],
+      commands: [/^command-palette$/],
     };
     const FRAMES = {
       act: ['act'],
@@ -351,6 +352,7 @@ try {
       cases: ['case_open', 'case_wear', 'case_drop'],
       bot_invite: ['bot_reads'],
       kept: ['kept_get'],
+      commands: ['bot_commands'],
     };
     // Every test id on the page that one of the patterns picks.
     const shown = (page) =>
@@ -370,6 +372,11 @@ try {
       await row.hover();
       await add();
       await page.getByTestId('composer').pressSequentially('@e');
+      await page.waitForTimeout(300);
+      await add();
+      await page.getByTestId('composer').fill('');
+      // A stroke at the start of an empty line: the palette, where commands are listed.
+      await page.getByTestId('composer').pressSequentially('/');
       await page.waitForTimeout(300);
       await add();
       await page.getByTestId('composer').fill('');

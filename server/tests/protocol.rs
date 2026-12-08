@@ -14400,3 +14400,467 @@ async fn who_may_not_view_a_channel_learns_nothing_of_what_is_kept_there() {
     assert_eq!(owner.kept(&text).await.unwrap(), Vec::<String>::new());
     assert_eq!(owner.kept(&backroom).await.unwrap(), Vec::<String>::new());
 }
+
+// ---------------------------------------------------------------- commands
+
+/// A list of two commands, one with a list and a member to name.
+fn a_list() -> Value {
+    json!({"v": 1, "list": [
+        {"name": "deploy", "desc": "Deploy a branch", "args": [
+            {"name": "target", "kind": "choice", "need": true, "options": [
+                {"id": "staging", "label": "Staging"}, {"id": "live", "label": "Live"}]},
+            {"name": "who", "kind": "member"},
+            {"name": "times", "kind": "number"},
+            {"name": "note", "kind": "text"},
+        ]},
+        {"name": "where", "desc": "Say where", "args": [
+            {"name": "place", "kind": "channel", "need": true}]},
+    ]})
+}
+
+impl Client {
+    /// Sends `commands` (as written) signed at `ts`; `commands_ok` or the
+    /// error.
+    async fn set_commands(&mut self, ts: i64, commands: &str) -> Value {
+        let sig = self.sign(&auth::commands_payload(&self.server_id, ts, commands));
+        self.send(json!({"t": "commands_set", "ts": ts, "commands": commands, "sig": sig}))
+            .await;
+        loop {
+            let frame = self.recv().await;
+            if frame["t"] == "commands_ok" || frame["t"] == "error" {
+                return frame;
+            }
+        }
+    }
+
+    /// `bot_commands` for `channel`, or the error.
+    async fn bot_commands(&mut self, channel: &str) -> Value {
+        self.send(json!({"t": "bot_commands", "channel": channel}))
+            .await;
+        loop {
+            let frame = self.recv().await;
+            if frame["t"] == "bot_commands" || frame["t"] == "error" {
+                return frame;
+            }
+        }
+    }
+
+    /// Runs `cmd` with `content` as the readable line.
+    async fn run_command(&mut self, channel: &str, content: &str, cmd: &Value) -> Value {
+        self.send_raw_meta(channel, content, &json!({"cmd": cmd}).to_string())
+            .await
+    }
+}
+
+fn refused_as(answer: &Value, code: &str, why: &str) {
+    assert_eq!(answer["t"], "error", "{answer}");
+    assert_eq!(answer["code"], code, "{answer}");
+    assert_eq!(answer["message"], why, "{answer}");
+}
+
+#[tokio::test]
+async fn a_bot_declares_its_commands_and_a_command_is_a_message_that_fits_them() {
+    let (_server, mut owner, ready, mut others) = server_with(&["Harbour", "Mia"]).await;
+    assert!(
+        ready["server"]["features"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("commands"))
+    );
+    let mut mia = others.pop().unwrap();
+    let mut bot = others.pop().unwrap();
+    let text = channel_id(&ready, "text");
+    let list = a_list().to_string();
+
+    // Someone who is no bot declares nothing, however well it is made.
+    let answer = mia.set_commands(FILE_TS, &list).await;
+    refused_as(&answer, "bad_request", "Only a bot declares commands.");
+    let answer = bot.set_commands(FILE_TS, &list).await;
+    refused_as(&answer, "bad_request", "Only a bot declares commands.");
+
+    owner
+        .acted(json!({"k": "bot", "user": bot.id, "on": true}))
+        .await;
+    let harbour = bot.id.clone();
+    assert_eq!(member_frame(&mut bot, &harbour).await["bot"], true);
+
+    // Every bound one past its end, and every form not written down.
+    let long = |n: usize| "a".repeat(n);
+    let command = |name: &str| json!({"name": name, "desc": "D"});
+    let arg = |name: &str| json!({"name": name, "kind": "text"});
+    let options = |n: usize| {
+        (0..n)
+            .map(|i| json!({"id": format!("o{i}"), "label": "O"}))
+            .collect::<Vec<_>>()
+    };
+    let broken: Vec<Value> = vec![
+        json!({"v": 2, "list": []}),
+        json!({"v": 1}),
+        json!({"v": 1, "list": [], "x": 1}),
+        json!({"v": 1, "list": (0..21).map(|i| command(&format!("c{i}"))).collect::<Vec<_>>()}),
+        json!({"v": 1, "list": [command(""), ]}),
+        json!({"v": 1, "list": [command(&long(25))]}),
+        json!({"v": 1, "list": [command("Deploy")]}),
+        json!({"v": 1, "list": [command("de-ploy")]}),
+        json!({"v": 1, "list": [command("a"), command("a")]}),
+        json!({"v": 1, "list": [{"name": "a", "desc": ""}]}),
+        json!({"v": 1, "list": [{"name": "a", "desc": " "}]}),
+        json!({"v": 1, "list": [{"name": "a", "desc": long(101)}]}),
+        json!({"v": 1, "list": [{"name": "a", "desc": "a\u{202E}b"}]}),
+        json!({"v": 1, "list": [{"name": "a", "desc": "a\tb"}]}),
+        json!({"v": 1, "list": [{"name": "a", "desc": "D", "x": 1}]}),
+        json!({"v": 1, "list": [{"name": "a", "desc": "D",
+            "args": (0..5).map(|i| arg(&format!("a{i}"))).collect::<Vec<_>>()}]}),
+        json!({"v": 1, "list": [{"name": "a", "desc": "D", "args": [arg("x"), arg("x")]}]}),
+        json!({"v": 1, "list": [{"name": "a", "desc": "D", "args": [arg(&long(25))]}]}),
+        json!({"v": 1, "list": [{"name": "a", "desc": "D",
+            "args": [{"name": "x", "kind": "role"}]}]}),
+        json!({"v": 1, "list": [{"name": "a", "desc": "D",
+            "args": [{"name": "x", "kind": "text", "need": "yes"}]}]}),
+        json!({"v": 1, "list": [{"name": "a", "desc": "D",
+            "args": [{"name": "x", "kind": "text", "x": 1}]}]}),
+        json!({"v": 1, "list": [{"name": "a", "desc": "D",
+            "args": [{"name": "x", "kind": "text", "options": options(2)}]}]}),
+        json!({"v": 1, "list": [{"name": "a", "desc": "D",
+            "args": [{"name": "x", "kind": "choice"}]}]}),
+        json!({"v": 1, "list": [{"name": "a", "desc": "D",
+            "args": [{"name": "x", "kind": "choice", "options": options(1)}]}]}),
+        json!({"v": 1, "list": [{"name": "a", "desc": "D",
+            "args": [{"name": "x", "kind": "choice", "options": options(13)}]}]}),
+        json!({"v": 1, "list": [{"name": "a", "desc": "D",
+            "args": [{"name": "x", "kind": "choice", "options": [
+                {"id": "o", "label": "O"}, {"id": "o", "label": "P"}]}]}]}),
+        json!({"v": 1, "list": [{"name": "a", "desc": "D",
+            "args": [{"name": "x", "kind": "choice", "options": [
+                {"id": "o", "label": long(41)}, {"id": "p", "label": "P"}]}]}]}),
+        json!({"v": 1, "list": [{"name": "a", "desc": "D",
+            "args": [{"name": "x", "kind": "choice", "options": [
+                {"id": "O", "label": "O"}, {"id": "p", "label": "P"}]}]}]}),
+        json!([]),
+    ];
+    for list in &broken {
+        let answer = bot.set_commands(FILE_TS, &list.to_string()).await;
+        refused_as(&answer, "bad_request", "Invalid list of commands.");
+    }
+    // Larger than a list may be, and not on one line.
+    let big = format!(r#"{{"v":1,"list":[]{}}}"#, " ".repeat(16 * 1024));
+    let answer = bot.set_commands(FILE_TS, &big).await;
+    refused_as(&answer, "bad_request", "Invalid list of commands.");
+    let answer = bot.set_commands(FILE_TS, "{\"v\":1,\n\"list\":[]}").await;
+    refused_as(&answer, "bad_request", "Invalid list of commands.");
+    // Every bound at its end is taken: twenty commands, four arguments,
+    // twelve options, names of 24 and descriptions of 100.
+    let at_ends = json!({"v": 1, "list": (0..20).map(|i| json!({
+        "name": format!("{}{i:02}", long(22)), "desc": long(100),
+        "args": [
+            {"name": long(24), "kind": "choice", "need": true, "options": options(12)},
+            arg("b"), arg("c"), arg("d"),
+        ]})).collect::<Vec<_>>()});
+    // A signature that does not hold is refused before anything is kept
+    // (and costs one of the four sets there are at once).
+    let sig = bot.sign("something else");
+    bot.send(json!({"t": "commands_set", "ts": FILE_TS, "commands": list, "sig": sig}))
+        .await;
+    let answer = bot.recv_t("error").await;
+    assert_eq!(answer["code"], "bad_signature", "{answer}");
+
+    let answer = bot.set_commands(FILE_TS, &at_ends.to_string()).await;
+    assert_eq!(answer["t"], "commands_ok", "{answer}");
+    let answer = bot.set_commands(FILE_TS + 1, &list).await;
+    assert_eq!(answer, json!({"t": "commands_ok", "ts": FILE_TS + 1}));
+    // An older list is not put back.
+    let answer = bot.set_commands(FILE_TS, &list).await;
+    refused_as(&answer, "bad_request", "A newer list of commands exists.");
+
+    // Asked for, the list comes as the bot signed it, never in `ready`.
+    let answer = mia.bot_commands(&text).await;
+    assert_eq!(answer["more"], false, "{answer}");
+    let bots = answer["bots"].as_array().unwrap();
+    assert_eq!(bots.len(), 1, "{answer}");
+    assert_eq!(bots[0]["bot"], bot.id.as_str());
+    assert_eq!(bots[0]["commands"], list.as_str());
+    assert_eq!(bots[0]["ts"], FILE_TS + 1);
+    assert!(auth::verify(
+        &bot.id,
+        &auth::commands_payload(&mia.server_id, FILE_TS + 1, &list),
+        bots[0]["sig"].as_str().unwrap()
+    ));
+
+    // A place one may not see is answered like one that is not there; so
+    // is a place the bot may not see, which is simply without it.
+    owner
+        .act(json!({"k": "channel_create", "name": "staff", "kind": "text", "view": ["r:mod"]}))
+        .await;
+    let seen = owner
+        .resynced(|r| channel_named(r, "staff").is_some())
+        .await;
+    let staff = channel_named(&seen, "staff").unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let hidden = mia.bot_commands(&staff).await;
+    let nowhere = mia.bot_commands("0123456789abcdef").await;
+    refused_as(&hidden, "not_found", "Channel not found.");
+    assert_eq!(hidden, nowhere);
+    let answer = owner.bot_commands(&staff).await;
+    assert_eq!(answer["bots"], json!([]), "{answer}");
+
+    // A run that fits.
+    let deploy = |args: Value| json!({"bot": harbour, "name": "deploy", "args": args});
+    let answer = mia
+        .run_command(
+            &text,
+            "/deploy staging",
+            &deploy(json!({"target": "staging",
+            "who": owner.id, "times": 2.5, "note": "now"})),
+        )
+        .await;
+    assert_eq!(answer["t"], "message", "{answer}");
+    let ran = answer["m"]["id"].as_str().unwrap().to_owned();
+    // The bot receives it as the message it is.
+    let seen = bot.answer_to(&ran, "message").await;
+    assert_eq!(seen["m"]["author"], mia.id.as_str());
+
+    // Runs that do not fit.
+    let invalid = |answer: &Value| refused_as(answer, "bad_request", "Invalid command.");
+    let unknown = |answer: &Value| refused_as(answer, "not_found", "Command not found.");
+    let staff_arg = json!({"bot": harbour, "name": "where", "args": {"place": staff}});
+    for (cmd, check) in [
+        // Not a bot, nobody at all, a command it did not declare.
+        (
+            json!({"bot": mia.id, "name": "deploy", "args": {"target": "live"}}),
+            &unknown as &dyn Fn(&Value),
+        ),
+        (
+            json!({"bot": "a".repeat(64), "name": "deploy", "args": {}}),
+            &unknown,
+        ),
+        (
+            json!({"bot": harbour, "name": "launch", "args": {}}),
+            &unknown,
+        ),
+        // A needed one missing, one not declared, wrong kinds.
+        (deploy(json!({})), &invalid),
+        (deploy(json!({"target": "live", "extra": 1})), &invalid),
+        (deploy(json!({"target": "moon"})), &invalid),
+        (deploy(json!({"target": 1})), &invalid),
+        (deploy(json!({"target": "live", "times": "2"})), &invalid),
+        (deploy(json!({"target": "live", "times": 1e16})), &invalid),
+        (deploy(json!({"target": "live", "note": ""})), &invalid),
+        (
+            deploy(json!({"target": "live", "note": long(201)})),
+            &invalid,
+        ),
+        (deploy(json!({"target": "live", "note": "a\nb"})), &invalid),
+        // A member who is none, a channel the sender cannot see, one that
+        // is not there.
+        (
+            deploy(json!({"target": "live", "who": "b".repeat(64)})),
+            &invalid,
+        ),
+        (deploy(json!({"target": "live", "who": "nobody"})), &invalid),
+        (staff_arg.clone(), &invalid),
+        (
+            json!({"bot": harbour, "name": "where", "args": {"place": "0123456789abcdef"}}),
+            &invalid,
+        ),
+        // Not the form of a command at all.
+        (json!({"bot": harbour, "name": "deploy"}), &invalid),
+        (json!({"bot": "B", "name": "deploy", "args": {}}), &invalid),
+        (
+            json!({"bot": harbour, "name": "Deploy", "args": {}}),
+            &invalid,
+        ),
+        (
+            json!({"bot": harbour, "name": "deploy", "args": {}, "x": 1}),
+            &invalid,
+        ),
+        (json!("deploy"), &invalid),
+    ] {
+        let answer = mia.run_command(&text, "/deploy", &cmd).await;
+        check(&answer);
+    }
+    // A channel the owner may see is fine for the owner.
+    let answer = owner.run_command(&text, "/where staff", &staff_arg).await;
+    assert_eq!(answer["t"], "message", "{answer}");
+    // A bot that cannot read the place is no bot to run there.
+    let answer = owner
+        .run_command(&staff, "/deploy live", &deploy(json!({"target": "live"})))
+        .await;
+    unknown(&answer);
+    // A command is a line and nothing else.
+    let with_ping = json!({"cmd": deploy(json!({"target": "live"})), "at": [owner.id]});
+    let answer = mia
+        .send_raw_meta(&text, "/deploy", &with_ping.to_string())
+        .await;
+    invalid(&answer);
+    // It cannot be edited, into or out of a command.
+    let answer = mia.edit_raw_meta(&text, &ran, "/deploy live", "{}").await;
+    refused_as(&answer, "bad_request", "A command cannot be edited.");
+    let plain = mia.send_raw_meta(&text, "plain", "{}").await;
+    let plain = plain["m"]["id"].as_str().unwrap().to_owned();
+    let answer = mia
+        .edit_raw_meta(
+            &text,
+            &plain,
+            "/deploy",
+            &json!({"cmd": deploy(json!({"target": "live"}))}).to_string(),
+        )
+        .await;
+    refused_as(&answer, "bad_request", "A command cannot be edited.");
+
+    // In a conversation with the bot, a command runs; in one without it,
+    // the bot cannot read it.
+    mia.send(json!({"t": "dm_open", "user": bot.id})).await;
+    let with_bot = mia.recv_t("dm").await["dm"]["channel"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let answer = mia
+        .run_command(
+            &with_bot,
+            "/deploy live",
+            &deploy(json!({"target": "live"})),
+        )
+        .await;
+    assert_eq!(answer["t"], "message", "{answer}");
+    let answer = mia.bot_commands(&with_bot).await;
+    assert_eq!(answer["bots"].as_array().unwrap().len(), 1, "{answer}");
+    mia.send(json!({"t": "dm_open", "user": owner.id})).await;
+    let with_owner = mia.recv_t("dm").await["dm"]["channel"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let answer = mia
+        .run_command(
+            &with_owner,
+            "/deploy live",
+            &deploy(json!({"target": "live"})),
+        )
+        .await;
+    unknown(&answer);
+    let answer = mia.bot_commands(&with_owner).await;
+    assert_eq!(answer["bots"], json!([]), "{answer}");
+
+    // The list goes with the mark: asked for, it is gone, and running a
+    // command of it is refused, also once the mark is back.
+    owner
+        .acted(json!({"k": "bot", "user": bot.id, "on": false}))
+        .await;
+    assert!(member_frame(&mut mia, &harbour).await.get("bot").is_none());
+    let answer = mia.bot_commands(&text).await;
+    assert_eq!(answer["bots"], json!([]), "{answer}");
+    let answer = mia
+        .run_command(&text, "/deploy live", &deploy(json!({"target": "live"})))
+        .await;
+    unknown(&answer);
+    owner
+        .acted(json!({"k": "bot", "user": bot.id, "on": true}))
+        .await;
+    assert_eq!(member_frame(&mut mia, &harbour).await["bot"], true);
+    let answer = mia.bot_commands(&text).await;
+    assert_eq!(answer["bots"], json!([]), "{answer}");
+}
+
+#[tokio::test]
+async fn setting_commands_is_on_a_budget_and_the_same_list_again_changes_nothing() {
+    let (_server, mut owner, ready, mut others) = server_with(&["Harbour", "Mia"]).await;
+    let mut mia = others.pop().unwrap();
+    let mut bot = others.pop().unwrap();
+    let text = channel_id(&ready, "text");
+    owner
+        .acted(json!({"k": "bot", "user": bot.id, "on": true}))
+        .await;
+    let list = a_list().to_string();
+    let answer = bot.set_commands(FILE_TS, &list).await;
+    assert_eq!(answer["t"], "commands_ok", "{answer}");
+    // The same list again is confirmed, and not written: what is asked
+    // for is still the first, as signed then.
+    let answer = bot.set_commands(FILE_TS + 1, &list).await;
+    assert_eq!(answer["t"], "commands_ok", "{answer}");
+    let answer = mia.bot_commands(&text).await;
+    assert_eq!(answer["bots"][0]["ts"], FILE_TS, "{answer}");
+    // An empty list takes the commands away.
+    let answer = bot.set_commands(FILE_TS + 2, r#"{"v":1,"list":[]}"#).await;
+    assert_eq!(answer["t"], "commands_ok", "{answer}");
+    let answer = mia.bot_commands(&text).await;
+    assert_eq!(answer["bots"], json!([]), "{answer}");
+    // Four at once, then one a minute, over every connection of the bot
+    // and across reconnects.
+    let answer = bot.set_commands(FILE_TS + 3, &list).await;
+    assert_eq!(answer["t"], "commands_ok", "{answer}");
+    let answer = bot.set_commands(FILE_TS + 4, &list).await;
+    refused_as(&answer, "rate_limited", "Slow down a little.");
+    // Nothing that is refused before it costs is counted: a list that
+    // is no list is still answered as one.
+    let answer = bot.set_commands(FILE_TS + 4, "[]").await;
+    refused_as(&answer, "bad_request", "Invalid list of commands.");
+}
+
+#[tokio::test]
+async fn a_bot_lists_at_most_sixteen_and_a_bot_that_leaves_takes_its_commands() {
+    let names: Vec<String> = (0..18).map(|i| format!("Bot {i}")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let (_server, mut owner, ready, mut bots) = server_with(&names).await;
+    let text = channel_id(&ready, "text");
+    let list = a_list().to_string();
+    for bot in &mut bots {
+        owner
+            .acted(json!({"k": "bot", "user": bot.id, "on": true}))
+            .await;
+        let answer = bot.set_commands(FILE_TS, &list).await;
+        assert_eq!(answer["t"], "commands_ok", "{answer}");
+    }
+    let answer = owner.bot_commands(&text).await;
+    let listed = answer["bots"].as_array().unwrap();
+    assert_eq!(listed.len(), 16, "{answer}");
+    assert_eq!(answer["more"], true);
+    let mut ids: Vec<&str> = listed.iter().map(|b| b["bot"].as_str().unwrap()).collect();
+    let sorted = {
+        let mut s = ids.clone();
+        s.sort();
+        s
+    };
+    assert_eq!(ids, sorted);
+    ids.clear();
+    // Two leave: sixteen are left, and nothing more.
+    for _ in 0..2 {
+        let mut bot = bots.pop().unwrap();
+        bot.acted_or_closed(json!({"k": "leave"})).await;
+    }
+    let answer = owner.bot_commands(&text).await;
+    assert_eq!(answer["bots"].as_array().unwrap().len(), 16, "{answer}");
+    assert_eq!(answer["more"], false);
+}
+
+#[tokio::test]
+async fn a_command_message_is_neither_kept_nor_pressed() {
+    // A command's meta is `cmd` alone, so it never carries a panel: even a
+    // bot's own command message cannot be kept at the top of a channel,
+    // and nothing in it can be pressed.
+    let (_server, mut owner, ready, mut others) = server_with(&["Harbour", "Mia"]).await;
+    let mut mia = others.pop().unwrap();
+    let mut bot = others.pop().unwrap();
+    let text = channel_id(&ready, "text");
+    owner
+        .acted(json!({"k": "bot", "user": bot.id, "on": true}))
+        .await;
+    let answer = bot.set_commands(FILE_TS, &a_list().to_string()).await;
+    assert_eq!(answer["t"], "commands_ok", "{answer}");
+    let cmd = json!({"bot": bot.id, "name": "deploy", "args": {"target": "live"}});
+    let answer = bot.run_command(&text, "/deploy live", &cmd).await;
+    assert_eq!(answer["t"], "message", "{answer}");
+    let own = answer["m"]["id"].as_str().unwrap().to_owned();
+    // A panel beside a command is no command at all.
+    let both = json!({"cmd": cmd, "ui": a_panel()}).to_string();
+    let answer = bot.send_raw_meta(&text, "/deploy live", &both).await;
+    refused_as(&answer, "bad_request", "Invalid command.");
+    owner.act(keep(&text, &own, true)).await;
+    let refused = owner.recv_t("error").await;
+    assert_eq!(
+        refused["message"], "Only a bot's panel is kept.",
+        "{refused}"
+    );
+    let answer = mia.press(&text, &own, "retry").await;
+    assert_eq!(answer["t"], "error", "{answer}");
+}

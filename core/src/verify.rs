@@ -229,3 +229,17 @@ pub fn ephemeral(server_id: &str, e: &Ephemeral) -> bool {
         proto::ephemeral_payload(server_id, &e.channel, &e.id, e.ts, e.ttl, meta, &e.content);
     proto::verify(&e.author, &payload, &e.sig)
 }
+
+/// Longest list of commands taken into a signed string: four times what a
+/// server takes from a bot.
+const MAX_COMMANDS_LEN: usize = 4 * schatter_proto::command::MAX_LIST_BYTES;
+
+/// Whether `bot` signed this list of commands for this server at `ts`.
+pub fn commands(server_id: &str, bot: &str, ts: i64, commands: &str, sig: &str) -> bool {
+    line(server_id)
+        && proto::is_hex(bot, 64)
+        && time(ts)
+        && commands.len() <= MAX_COMMANDS_LEN
+        && line(commands)
+        && proto::verify(bot, &proto::commands_payload(server_id, ts, commands), sig)
+}

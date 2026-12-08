@@ -48,6 +48,7 @@ fuzz_target!(|i: Input| {
         p::game_payload(&i.server, &i.a, &i.b, i.n, &i.c),
         p::poke_payload(&i.server, &i.a, &i.b, i.ts, &i.c),
         p::press_payload(&i.server, &i.a, &i.b, &i.d, &i.c, i.ts),
+        p::commands_payload(&i.server, i.ts, &i.c),
     ];
     let _ = p::is_hex(&i.a, i.a.len());
     let _ = p::valid_id(&i.a);

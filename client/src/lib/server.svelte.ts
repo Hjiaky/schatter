@@ -64,6 +64,7 @@ import { PANEL_LIMITS, readPanel } from './panel';
 import { forgetJson, formatBytes, loadJson, randomHex, refusedHere, saveJson, shortId, ulid } from './util';
 import { CONNECT_TIMEOUT_MS, RETRY_LIMIT, nextRetry } from './retry';
 import { t, tn } from './i18n.svelte';
+import { commandsPayload, fits, readList, readRun, runMeta, COMMAND_LIMITS, type BotCommands, type Run } from './command';
 
 export interface UiMessage extends Message {
   /** Sent optimistically, not yet confirmed by the server. */
@@ -491,6 +492,12 @@ export class ServerConn {
   dmOpen = $state(true);
   /** Access lists by channel (`''`: server defaults), as last fetched. Admins. */
   acl = $state<Record<string, Partial<Record<Perm, string[]>>>>({});
+  /**
+   * The lists of commands of the bots that may see the place last asked about (feature
+   * `commands`), each signed by its bot and read strictly: one place at a time, asked for again
+   * whenever the palette opens. `bots` is null while the answer is on its way.
+   */
+  commands = $state<{ channel: string; bots: BotCommands[] | null } | null>(null);
   /** Unread messages that ping us, per channel. */
   mentions = $state<Record<string, number>>({});
   /** Notification level by scope (`server` or a channel id). */
@@ -1173,6 +1180,11 @@ export class ServerConn {
       case 'ready':
         // What we may see or do changed: the server tells us everything again.
         this.onReady(msg, true);
+        break;
+      case 'bot_commands':
+        this.takeCommands(msg.channel, msg.bots);
+        break;
+      case 'commands_ok':
         break;
       case 'acl':
         // The server's own list, or that of a channel there is: as many as there are channels.
@@ -2369,13 +2381,63 @@ export class ServerConn {
     this.ensureHistory(channelId);
   }
 
-  sendMessage(channelId: string, content: string, fields: MetaFields = {}): void {
+  // -------------------------------------------------------------- commands
+
+  /** Asks for the commands of the bots that may see `channelId`; the answer lands in `commands`. */
+  askCommands(channelId: string): void {
+    if (!this.has('commands')) return;
+    this.commands = { channel: channelId, bots: this.commands?.channel === channelId ? this.commands.bots : null };
+    this.send({ t: 'bot_commands', channel: channelId });
+  }
+
+  /**
+   * An answer to `bot_commands`, for the place last asked about: only a list its bot signed for
+   * this server, that reads as section 15 has it and is not empty, of a member marked a bot now,
+   * each bot once. Nothing a bot sends opens or changes the composer: this is only kept.
+   */
+  private takeCommands(channel: string, bots: { bot: string; ts: number; commands: string; sig: string }[]): void {
+    const serverId = this.info?.id;
+    if (!serverId || this.commands?.channel !== channel) return;
+    const kept: BotCommands[] = [];
+    for (const b of bots.slice(0, 4 * COMMAND_LIMITS.bots)) {
+      if (kept.some((k) => k.bot === b.bot) || !this.isBot(b.bot)) continue;
+      if (!signedBy(b.bot, commandsPayload(serverId, b.ts, b.commands), b.sig)) continue;
+      const list = readList(b.commands);
+      if (list?.length) kept.push({ bot: b.bot, ts: b.ts, commands: list });
+    }
+    this.commands = { channel, bots: kept };
+  }
+
+  /**
+   * The command a message runs, to be drawn as one quiet line: only from a message whose
+   * signature held, that was never edited (a command cannot be), whose author is not blocked,
+   * whose `meta` is a run in its form naming a member marked a bot now, and, where the bot's
+   * list for this place is known here, that fits it. Otherwise its text stands alone.
+   */
+  commandOf(m: UiMessage): Run | null {
+    if (m.verified !== true || m.edit || m.pending || m.failed || !m.content.trim() || this.blocked.includes(m.author)) return null;
+    const run = readRun(m.meta);
+    if (!run || !this.isBot(run.bot)) return null;
+    const known = this.commands?.channel === m.channel ? this.commands.bots?.find((b) => b.bot === run.bot) : undefined;
+    if (known) {
+      const command = known.commands.find((c) => c.name === run.name);
+      if (!command || !fits(run, command)) return null;
+    }
+    return run;
+  }
+
+  /** Runs a command: a message whose `meta` is `run` alone and whose text is the readable line. */
+  runCommand(channelId: string, run: Run, content: string): void {
+    this.sendMessage(channelId, content, {}, runMeta(run));
+  }
+
+  sendMessage(channelId: string, content: string, fields: MetaFields = {}, rawMeta?: string): void {
     const text = content.trim();
     if ((!text && !fields.files?.length) || !this.info || !this.me) return;
     const identity = this.hooks.identity();
     const id = ulid();
     const ts = Date.now();
-    const meta = encodeMeta(this.has('mention') ? fields : { re: fields.re });
+    const meta = rawMeta ?? encodeMeta(this.has('mention') ? fields : { re: fields.re });
     const lim = this.info.limits;
     if (lim?.files_per_msg && (fields.files?.length ?? 0) > lim.files_per_msg) {
       throw new Error(tn('core.msg.filesPerMsg', lim.files_per_msg));

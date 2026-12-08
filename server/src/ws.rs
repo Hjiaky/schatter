@@ -1527,6 +1527,25 @@ impl Conn {
                 Ok(())
             }
 
+            ClientMsg::CommandsSet { ts, commands, sig } => {
+                self.set_commands(&me, ts, &commands, &sig)
+            }
+
+            ClientMsg::BotCommands { channel } => {
+                self.read()?;
+                self.channel(&me, &channel, ChannelKind::Text, Perm::View)?;
+                let (bots, more) = self.bots_here(&channel)?;
+                app.send_to(
+                    self.session,
+                    &ServerMsg::BotCommands {
+                        channel,
+                        bots,
+                        more,
+                    },
+                );
+                Ok(())
+            }
+
             ClientMsg::AclGet { channel } => {
                 require(&me, Role::Admin)?;
                 self.read()?;
@@ -3184,6 +3203,14 @@ impl Conn {
         let info = meta.map(check_meta).transpose()?.unwrap_or_default();
         check_content(content, !info.files.is_empty())?;
         check_panel(me, content, &info)?;
+        let was_command = message
+            .meta
+            .as_deref()
+            .and_then(|m| serde_json::from_str::<serde_json::Value>(m).ok())
+            .is_some_and(|m| m.get(schatter_proto::command::KEY).is_some());
+        if info.cmd.is_some() || was_command {
+            return Err(Reject::bad("A command cannot be edited."));
+        }
         // An edit may drop files, never add or change one: each of its
         // entries is one of the stored meta's, as signed, in the same order.
         // Only the latest meta is stored, and edits only shrink the list, so
@@ -3393,6 +3420,106 @@ impl Conn {
         Ok(())
     }
 
+    /// A bot sets its list of commands (§15): checked whole, stored as
+    /// signed, told to nobody. The same list again is not written again.
+    fn set_commands(&self, me: &Member, ts: i64, commands: &str, sig: &str) -> Reply {
+        let app = &self.app;
+        if !me.bot {
+            return Err(Reject::bad("Only a bot declares commands."));
+        }
+        check_ts(ts)?;
+        let Some(list) = crate::command::read_list(commands) else {
+            return Err(Reject::bad("Invalid list of commands."));
+        };
+        // What is above costs nothing but reading the frame (which the
+        // budget `requests` paid for); what follows checks a signature,
+        // asks the database and may write.
+        self.limit(&self.budgets.commands)?;
+        let payload = auth::commands_payload(app.key.id(), ts, commands);
+        if !auth::verify(&self.user, &payload, sig) {
+            return Err(Reject::new("bad_signature", "Signature check failed."));
+        }
+        let stored = app.db.commands_of(&me.id)?;
+        if stored.as_ref().is_some_and(|s| ts <= s.ts) {
+            return Err(Reject::bad("A newer list of commands exists."));
+        }
+        let same = match &stored {
+            Some(s) => s.commands == commands,
+            None => list.is_empty(),
+        };
+        if !same {
+            let row = (!list.is_empty()).then_some((ts, commands, sig));
+            app.db.set_commands(&me.id, row)?;
+        }
+        app.send_to(self.session, &ServerMsg::CommandsOk { ts });
+        Ok(())
+    }
+
+    /// The lists of the members marked a bot now that may see `channel`
+    /// now, by id, at most [`schatter_proto::command::MAX_BOTS`]; and
+    /// whether there were more.
+    fn bots_here(&self, channel: &str) -> Reply<(Vec<db::Declared>, bool)> {
+        use schatter_proto::command::MAX_BOTS;
+        let app = &self.app;
+        let mut found = Vec::new();
+        let mut after = String::new();
+        loop {
+            let page = app.db.declared_after(&after, 64)?;
+            let Some(last) = page.last() else {
+                return Ok((found, false));
+            };
+            after.clone_from(&last.bot);
+            for declared in page {
+                let sees = app
+                    .db
+                    .user(&declared.bot)?
+                    .is_some_and(|bot| bot.bot && app.allowed(&bot, Perm::View, channel));
+                if !sees {
+                    continue;
+                }
+                if found.len() == MAX_BOTS {
+                    return Ok((found, true));
+                }
+                found.push(declared);
+            }
+        }
+    }
+
+    /// A command (§15): the bot is a member marked a bot now who may see
+    /// the place, it declared the command, and what is passed fits it:
+    /// members that are members, channels the sender may see.
+    fn check_command(&self, me: &Member, channel: &str, run: &crate::command::Run) -> Reply {
+        let app = &self.app;
+        let unknown = || Reject::not_found("Command");
+        let bot = app.db.user(&run.bot)?.ok_or_else(unknown)?;
+        if !bot.bot || !app.allowed(&bot, Perm::View, channel) {
+            return Err(unknown());
+        }
+        let declared = app.db.commands_of(&bot.id)?.ok_or_else(unknown)?;
+        let list = crate::command::read_list(&declared.commands).unwrap_or_default();
+        let command = list
+            .iter()
+            .find(|c| c.name == run.name)
+            .ok_or_else(unknown)?;
+        let invalid = || Reject::bad("Invalid command.");
+        let named = crate::command::fits(run, command).ok_or_else(invalid)?;
+        for member in &named.members {
+            if app.db.user(member)?.is_none() {
+                return Err(invalid());
+            }
+        }
+        for id in &named.channels {
+            let seen = app
+                .db
+                .channel(id)?
+                .is_some_and(|c| c.kind != ChannelKind::Dm && app.can(me, Perm::View, &c));
+            if !seen {
+                return Err(invalid());
+            }
+        }
+        Ok(())
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn send_message(
         &self,
@@ -3443,6 +3570,9 @@ impl Conn {
         // author signed.
         if !auth::verify(&self.user, &payload, sig) {
             return Err(Reject::new("bad_signature", "Signature check failed."));
+        }
+        if let Some(run) = &info.cmd {
+            self.check_command(me, channel, run)?;
         }
         let mut mentions = self.check_mentions(me, channel, &info)?;
         if info.here {
@@ -4300,6 +4430,8 @@ struct MetaInfo {
     dir: String,
     /// Whether it carries a panel (`ui`), which only a bot may send.
     ui: bool,
+    /// The command it runs (`cmd`), read for its form.
+    cmd: Option<crate::command::Run>,
 }
 
 impl Default for MetaInfo {
@@ -4312,6 +4444,7 @@ impl Default for MetaInfo {
             files: Vec::new(),
             dir: "/".to_owned(),
             ui: false,
+            cmd: None,
         }
     }
 }
@@ -4495,6 +4628,15 @@ fn check_meta(meta: &str) -> Reply<MetaInfo> {
         Some(ui) if crate::panel::valid(ui) => true,
         Some(_) => return Err(Reject::bad("Invalid panel.")),
     };
+    // A command is a line and nothing else: it pings nobody, replies to
+    // nothing and carries neither files nor a panel.
+    let cmd = match map.get(schatter_proto::command::KEY) {
+        None => None,
+        Some(cmd) => match crate::command::read_run(cmd) {
+            Some(run) if map.len() == 1 => Some(run),
+            _ => return Err(Reject::bad("Invalid command.")),
+        },
+    };
     Ok(MetaInfo {
         re,
         at,
@@ -4503,6 +4645,7 @@ fn check_meta(meta: &str) -> Reply<MetaInfo> {
         files,
         dir: dir.to_owned(),
         ui,
+        cmd,
     })
 }
 

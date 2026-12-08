@@ -21,6 +21,22 @@ A press for a panel that is not the bot's own, or that it sent before it
 last connected, is left alone. What a panel may hold is §12 of
 `docs/design/bots-proposal.md`, a press §13.
 
+## Commands
+
+Once an admin has marked it a bot, it declares two commands (feature
+`commands`, §15 of the proposal), and answers each run with a panel:
+
+| Command | Arguments | Answer |
+|---|---|---|
+| `/deploy` | `target`: Staging or Live, needed; `who`: a member | "Deployed to Live for *who* (not really).", with both as fields |
+| `/roll` | `sides`: a number, 6 unless given | "*name* rolled 4 of 6.", with both as fields |
+
+In the web client, `/` at the start of an empty composer opens the
+palette with them. A run the server finds does not fit (an option that
+is none, a member who is none) is refused there and never reaches the
+bot; the core gives the bot only runs that fit what it declared
+(`Run::of`).
+
 ## Running it
 
 ```bash
@@ -57,4 +73,6 @@ mark, as with a role.
 server (`tests/e2e.rs`): it joins by an invite, is marked, answers when
 named, changes its answer, is pressed (each button and the choice, and an
 Undo by someone who did not stop it, which it refuses), and comes back
-with its key without an invite.
+with its key without an invite; and, marked, it declares its two commands
+and answers a run of each with a panel, while a run that does not fit is
+refused by the server.

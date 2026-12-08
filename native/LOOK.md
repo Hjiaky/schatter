@@ -140,7 +140,9 @@ or does something the web client cannot:
   bottom edge (reactions do not ride it here either); a status at work
   is a still ring, and a press waiting a still dot in the accent, not the
   web's breathing dot, so a panel asks for no frames. A choice opens the
-  window's own list, not the system's.
+  window's own list, not the system's. A progress bar steps once a second
+  and does not glide; the fold of what is kept is remembered in
+  `settings.json`, not in a browser.
 - **The font** is Inter, which Rune brings, where the web takes the
   system's; code is in the system's monospace.
 - **Things move**: Rune eases new rows of the chat in and fades what a

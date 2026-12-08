@@ -16,9 +16,10 @@ use std::time::{Duration, Instant};
 
 use clap::Parser;
 use schatter_audio::{FRAME, MonoDecoder, VoiceEncoder, purity};
+use schatter_core::panel::{Progress, Status as PanelStatus};
 use schatter_core::voice::{Call, Source, TrackId, TrackKind, VideoCodec, VoiceEvent};
 use schatter_core::wire::{Action, ChannelKind, Frame, Message};
-use schatter_core::{Event, Identity, Options, Session, State};
+use schatter_core::{Event, Identity, Options, Panel, Session, State};
 use schatter_game::{GameHandle, Inlet, Input, Link, POOL, POOL_SHA256, Setup, input};
 use schatter_server::Server;
 use schatter_server::config::Config;
@@ -1496,6 +1497,85 @@ async fn the_program_from_the_outside() {
     bot.run(Duration::from_millis(300)).await;
     screenshot("16-press-offline");
 
+    // ---- a progress that runs, and a panel kept at the top (features
+    // `progress` and `kept`): Tuner, made of the core and marked a bot,
+    // plays something; Olivia keeps its panel; the window counts the bar
+    // on by its own clock of a second, folds what is kept, and follows the
+    // bot's edit that pauses it
+    let tuner = Identity::generate("Tuner").unwrap();
+    let mut options = Options::new(&server.url());
+    options.invite = Some(invite.clone());
+    let (tuner_session, tuner_ready) = Session::connect(&tuner, &options).await.unwrap();
+    let tuner_id = tuner_ready.me.id.clone();
+    bot.session
+        .act(&Action::Bot {
+            user: tuner_id.clone(),
+            on: true,
+        })
+        .await
+        .unwrap();
+    bot.until("Tuner marked", |b| b.state.is_bot(&tuner_id))
+        .await;
+    let playing = |progress| {
+        Panel::new()
+            .status(PanelStatus::Busy, "Playing in general")
+            .progress(progress)
+    };
+    let started = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+    app.forget();
+    let low_tide = tuner_session
+        .say_panel(
+            &general,
+            "Low Tide",
+            &playing(Progress::running(30, 200, started)),
+        )
+        .await
+        .unwrap();
+    app.expect(&mut bot, "a progress that runs", |l| {
+        l == "TRACE panel general Tuner status=busy progress=30/200+"
+    })
+    .await;
+    bot.session.keep(&general, &low_tide, true).await.unwrap();
+    app.expect(&mut bot, "the panel kept at the top", |l| {
+        l == "TRACE kept general Tuner:status=busy progress=30/200+"
+    })
+    .await;
+    bot.run(Duration::from_millis(2500)).await;
+    settle(&mut bot).await;
+    screenshot("17-kept-progress");
+    // Folded to one line, and open again.
+    click(KEPT_FOLD.0, KEPT_FOLD.1);
+    app.expect(&mut bot, "folded", |l| l == "TRACE kept folded true")
+        .await;
+    settle(&mut bot).await;
+    screenshot("18-kept-folded");
+    click(KEPT_FOLD_FOLDED.0, KEPT_FOLD_FOLDED.1);
+    app.expect(&mut bot, "open again", |l| l == "TRACE kept folded false")
+        .await;
+    // Paused by the bot's edit: it stands where the bot says.
+    tuner_session
+        .edit_panel(
+            &general,
+            &low_tide,
+            "Low Tide",
+            &playing(Progress::new(95, 200)),
+        )
+        .await
+        .unwrap();
+    app.expect(&mut bot, "paused", |l| {
+        l == "TRACE panel general Tuner status=busy progress=95/200"
+    })
+    .await;
+    settle(&mut bot).await;
+    screenshot("19-kept-paused");
+    // Let go of: the top is empty again.
+    bot.session.keep(&general, &low_tide, false).await.unwrap();
+    app.expect(&mut bot, "let go of", |l| l == "TRACE kept general ")
+        .await;
+    drop(tuner_session);
+
     drop(app);
     server.stop().await;
     let _ = std::fs::remove_dir_all(&scratch);
@@ -1531,6 +1611,22 @@ fn example_bot(server: &str, invite: &str, key: &std::path::Path) -> ExampleBot 
         .unwrap_or_else(|e| panic!("{}: {e} (./e2e.sh builds it)", binary.display()));
     ExampleBot(child)
 }
+
+/// Waits for the window to show what it drew last: on a virtual display
+/// with Vulkan on the CPU, a frame can stay unshown until the next one
+/// is drawn, so the pointer is moved a little over an empty part of the
+/// sidebar, which draws one.
+async fn settle(bot: &mut Bot) {
+    xdotool(&["mousemove", "300", "600"]);
+    bot.run(Duration::from_millis(300)).await;
+    xdotool(&["mousemove", "302", "602"]);
+    bot.run(Duration::from_millis(500)).await;
+}
+
+/// Where the fold of the first panel kept at the top is, open and folded
+/// (the panel is the first thing under the header).
+const KEPT_FOLD: (u32, u32) = (1220, 157);
+const KEPT_FOLD_FOLDED: (u32, u32) = (1220, 151);
 
 /// `App::expect` while no bot is connected.
 async fn app_expect_alone(app: &mut App, what: &str, fits: impl Fn(&str) -> bool) -> String {

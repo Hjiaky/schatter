@@ -337,6 +337,18 @@ pub enum Request {
     CaseDrop {
         id: String,
     },
+    /// A bot's list of commands (feature `commands`); made and signed by
+    /// [`crate::Handle::set_commands`].
+    CommandsSet {
+        ts: i64,
+        commands: String,
+        sig: String,
+    },
+    /// The lists of the bots that may see `channel`; made by
+    /// [`crate::Handle::bot_commands`].
+    BotCommands {
+        channel: String,
+    },
     /// Sit down at a table (feature `table`); easier made with
     /// [`crate::Handle::table_join`], which the session then keeps track of.
     TableJoin {
@@ -1616,6 +1628,20 @@ pub enum Frame {
     /// frame with the same item as `add` does.
     CaseOpened {
         item: Item,
+    },
+    /// The list of commands this bot sent at `ts` is its list now.
+    CommandsOk {
+        ts: i64,
+    },
+    /// The lists of commands of the bots that may see `channel`. Only
+    /// those whose bot signed them and that are lists as §15 has it are
+    /// passed on ([`crate::command::Declared::list`] filled in), each bot
+    /// once; `more`: the server had more than it lists.
+    BotCommands {
+        channel: String,
+        bots: Vec<crate::command::Declared>,
+        #[serde(default)]
+        more: bool,
     },
     /// A frame of a type this version does not know. Skipped, not an
     /// error: the protocol grows.

@@ -20,7 +20,7 @@ const EVIL = 'http://evil.invalid/overlay.png';
 const COLOUR = `#000; position: fixed; inset: 0; z-index: 2147483647; background-image: url(${EVIL})`;
 let browser;
 // What a hostile server needs to know to write a message "from" someone: the frames it has seen.
-const seen = { serverId: '', me: null, last: null };
+const seen = { serverId: '', me: null, last: null, commands: null };
 let toPage = () => {};
 // What the page sends, before the server has it: false keeps it from the server.
 let fromPage = () => true;
@@ -40,6 +40,7 @@ function hostile(text) {
     for (const m of [msg.me, ...msg.members]) m.groups = [...(m.groups ?? []), 'evil'];
   }
   if (msg.t === 'message') seen.last = msg.m;
+  if (msg.t === 'bot_commands' && seen.commands) msg.bots = seen.commands;
   if (msg.t === 'member' && !msg.member.gone) msg.member.groups = [...(msg.member.groups ?? []), 'evil'];
   return JSON.stringify(msg);
 }
@@ -488,6 +489,106 @@ try {
   if (await theirs.getByTestId('panel-said').count()) throw new Error('a reply of the bot did not end the press');
   step('a press of a bot that is not connected says so at once; a choice presses on choosing, and the bot\'s reply ends it');
   fromPage = () => true;
+
+  // --- commands: what a bot's list and a command message may make the page draw (section 15) -----------------------
+  //
+  // The runner is Olivia, and so is the bot: marked by a `member` frame, signing its own list.
+  // The server's answers to `bot_commands` are rewritten to carry the lists written here.
+  bot(true);
+  const sendMeta = (content, meta, tamper = false) => {
+    const id = (++counter).toString(16).padStart(8, '0') + Date.now().toString(16).padStart(16, '0');
+    const text = JSON.stringify(meta);
+    const ts = Date.now();
+    const payload = `schatter-msg-v2\n${seen.serverId}\n${seen.last.channel}\n${id}\n${ts}\n${tamper ? '{}' : text}\n${content}`;
+    toPage({ t: 'message', m: { seq: seen.last.seq + 1000 + counter, id, channel: seen.last.channel, author: seen.me.id, content, meta: text, ts, at: ts, sig: sign(payload) } });
+    return messageRow(olivia, content);
+  };
+  const me = seen.me.id;
+  const lineOf = (id) => olivia.locator(`[data-testid="command-line"][data-id="${id}"]`);
+  const ran = sendMeta('/deploy loud', { cmd: { bot: me, name: 'deploy', args: { note: rough.slice(0, 200), n: 2 } } });
+  const ranLine = olivia.locator('[data-testid="command-line"]').last();
+  await ranLine.waitFor();
+  const ranWords = await ranLine.evaluate((el) => ({
+    text: el.querySelector('.body').textContent.replace(/\s+/g, ' '),
+    odd: [...el.querySelectorAll('*')].map((n) => n.tagName.toLowerCase()).filter((t) => !['div', 'p', 'span', 'time', 'button', 'svg', 'path', 'use', 'img', 'article'].includes(t)),
+    links: el.querySelectorAll('a, [href]').length,
+    pictures: [...el.querySelectorAll('img')].filter((i) => i.src.startsWith('http://evil')).length,
+    bold: el.querySelector('b, strong, code') !== null,
+    script: window.__panel,
+  }));
+  if (!ranWords.text.includes(`Olivia ran deploy ${rough.slice(0, 200).replace(/\s+/g, ' ')} 2`) || ranWords.odd.length || ranWords.links || ranWords.pictures || ranWords.bold || ranWords.script) {
+    throw new Error(`a command's words were read as more than text: ${JSON.stringify(ranWords)}`);
+  }
+  if ((await ran.count()) !== 0) throw new Error('a command was drawn as a message besides its quiet line');
+  if (fetched.length) throw new Error(`a command fetched ${fetched.join(', ')}`);
+  step('a command is one quiet line, its words the plain text they are, fetching nothing');
+
+  // A command that does not check out is its text alone: not signed as it stands, for nobody marked, more than cmd,
+  // past a bound, of no form.
+  const lines = await olivia.locator('[data-testid="command-line"]').count();
+  const stranger = 'ab'.repeat(32);
+  const unfit = [
+    ['forged command', { cmd: { bot: me, name: 'deploy', args: {} } }, true],
+    ['command for nobody marked', { cmd: { bot: stranger, name: 'deploy', args: {} } }],
+    ['command with more', { cmd: { bot: me, name: 'deploy', args: {} }, at: [me] }],
+    ['command of five', { cmd: { bot: me, name: 'deploy', args: { a: 1, b: 2, c: 3, d: 4, e: 5 } } }],
+    ['command too long', { cmd: { bot: me, name: 'deploy', args: { a: 'x'.repeat(201) } } }],
+    ['command nested', { cmd: { bot: me, name: 'deploy', args: { a: [[['x']]] } } }],
+    ['command named Deploy', { cmd: { bot: me, name: 'Deploy', args: {} } }],
+    ['command turned', { cmd: { bot: me, name: 'deploy', args: { a: 'x‮y' } } }],
+  ];
+  for (const [content, meta, tamper] of unfit) await sendMeta(content, meta, tamper).waitFor();
+  if ((await olivia.locator('[data-testid="command-line"]').count()) !== lines) throw new Error('a command that does not check out was drawn as one');
+  step('a command that is forged, for nobody marked, carries more, breaks a bound or has no form is its text alone');
+
+  // The palette: only a list its bot signed, of a member marked a bot, within its bounds; every word plain text.
+  const list = (commands) => JSON.stringify({ v: 1, list: commands });
+  const roughList = list([
+    { name: 'deploy', desc: rough.slice(0, 100), args: [{ name: 'target', kind: 'choice', need: true, options: [{ id: 'a', label: rough.slice(0, 40) }, { id: 'b', label: '<b>b</b>' }] }] },
+  ]);
+  const declared = (commands, by = me, sig = null) => ({ bot: by, ts: 5, commands, sig: sig ?? sign(`schatter-commands-v1\n${seen.serverId}\n5\n${commands}`) });
+  seen.commands = [
+    declared(roughList),
+    // Forged: signed for another list.
+    { ...declared(list([{ name: 'forged', desc: 'F' }])), sig: declared(roughList).sig },
+    // For someone nobody marked.
+    declared(list([{ name: 'stranger', desc: 'S' }]), stranger, '00'.repeat(64)),
+    // Past a bound, signed.
+    declared(list(Array.from({ length: 21 }, (_, i) => ({ name: `c${i}`, desc: 'D' })))),
+  ];
+  // Nothing a bot sends opens the composer: a list that arrives unasked opens no palette.
+  toPage({ t: 'bot_commands', channel: seen.last.channel, bots: seen.commands, more: false });
+  await olivia.waitForTimeout(300);
+  if (await olivia.getByTestId('command-palette').count()) throw new Error('a list that came unasked opened the palette');
+  await olivia.getByTestId('composer').fill('');
+  await olivia.getByTestId('composer').pressSequentially('/');
+  const palette = olivia.getByTestId('command-palette');
+  await palette.locator('[data-testid="command-option"]').first().waitFor();
+  const offered = await palette.evaluate((el) => ({
+    names: [...el.querySelectorAll('[data-testid="command-option"]')].map((b) => b.dataset.name),
+    desc: el.querySelector('.what')?.textContent,
+    links: el.querySelectorAll('a, [href]').length,
+    bold: el.querySelector('b, strong, code') !== null,
+  }));
+  if (offered.names.join() !== 'deploy' || offered.desc !== rough.slice(0, 100) || offered.links || offered.bold) {
+    throw new Error(`the palette offered what it should not, or read it as more than text: ${JSON.stringify(offered)}`);
+  }
+  await olivia.keyboard.press('Enter');
+  const form = olivia.getByTestId('command-form');
+  await form.waitFor();
+  const labels = await form.locator('option').allTextContents();
+  if (!labels.includes(rough.slice(0, 40)) || !labels.includes('<b>b</b>') || (await form.locator('b').count())) throw new Error(`the options were read as more than text: ${labels}`);
+  await olivia.keyboard.press('Escape');
+  await form.waitFor({ state: 'detached' });
+  await olivia.getByTestId('composer').fill('');
+  if (fetched.length) throw new Error(`the palette fetched ${fetched.join(', ')}`);
+  step('the palette offers only a list its marked bot signed, within its bounds, and draws its words as text');
+
+  // The mark goes: the quiet line goes with it, and the text stands.
+  bot(false);
+  await waitFor('the quiet lines to go', async () => (await olivia.locator('[data-testid="command-line"]').count()) === 0);
+  await messageRow(olivia, '/deploy loud').waitFor();
+  step('when the bot is no longer marked, its commands are their text alone');
 
   console.log(`\nAll ${steps.length} steps passed.`);
 } catch (error) {
