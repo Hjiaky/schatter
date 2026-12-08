@@ -4147,6 +4147,7 @@ async fn command_messages_that_do_not_fit_are_their_text_alone() {
     let log = &state.log("c").unwrap().messages;
     assert!(log.iter().all(|m| state.command(m).is_none()));
     assert!(log.iter().all(|m| !m.content.is_empty()));
+}
 
 /// A server asked for a piece of a file sends other bytes than asked for:
 /// another piece, more, less, a whole file, a range it does not name, or
