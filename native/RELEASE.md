@@ -1427,9 +1427,18 @@ the screen); `stage.rs` tests the dropping, the sizes and the buffer, and
   were wrong in each of five runs, three of them with Rune from git
   without the copy (so not the copy's other changes), after it none in
   five, and a move draws about ten frames where it drew about four. The
-  Wayland frame counts above (4.2 to 5.2 a second in the busy channel)
-  were measured before the fix and not again; with it Wayland draws the
-  train too, as X11 does. The start (a window in 24 ms, usable in 72)
+  Wayland numbers above were measured before the fix. Measured again
+  with it (a new build, on a day when the machine was slower: X11 once,
+  then Wayland twice), the busy channel draws 11.9 frames a second on
+  Wayland both times, as X11 does, and every size still gets its frame
+  rate; in per cent of a core, X11 and then Wayland's two runs: 34, and
+  36 and 37, for 1280 × 720 at 30; 42, and 46 and 47, for 1920 × 1080 at
+  30; 69, and 73 and 90, at 60; 58, and 68 and 71, for six screens; 75,
+  and 72 and 78, filling the window. So Wayland costs some points more
+  than X11 (two to five for one screen at 30, about ten for six), which
+  X11's shared memory and Wayland's larger window may each be part of;
+  the 90 is one run, with the frames drawn the same (58 a second), and
+  was not explained. The start (a window in 24 ms, usable in 72)
   is Sway's tree asked, not X's.
 
   Rune's `rune` and `rune-image` are built from a copy
