@@ -30,6 +30,19 @@ pub mod ends {
     /// million of a tight loop about 25 ms (some 70 ms in a debug build).
     /// `tests/pool.rs` (`what_a_shot_costs`) and `tests/hostile.rs` print
     /// it again. A call that needs more is stopped, and the game with it.
+    ///
+    /// "An instruction" is one of WebAssembly, not of the source: a loop
+    /// written in WAT that looks at a byte, counts lines and characters
+    /// and copies it (some 27 instructions) costs 32 units a byte, and
+    /// `load` and that parse of a 64 kB blob 2.4 million in all (1.7 ms in
+    /// a release build). Code from Rust spends far more on a byte than
+    /// its source suggests: the notepad, as built, starts with a page of
+    /// 16 000 bytes for 9.1 million units (some 570 a byte; 5.8 ms in a
+    /// release build, 13 ms in a debug one), most of a call's 20 million
+    /// but within it. So `game_start`, where an app loads, gets the same
+    /// fuel as any call; an app whose reading of a full blob costs more
+    /// than some 300 units a byte does not start, and says so.
+    /// `tests/hostile.rs` (`what_loading_a_blob_costs`) prints these.
     pub const FUEL: u64 = 20_000_000;
     /// What a call of an import costs in fuel, before what it reads or
     /// writes. A call into the host does far more than an instruction:
