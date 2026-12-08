@@ -1,0 +1,28 @@
+[package]
+name = "media-spike"
+version = "0.0.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+publish = false
+description = "Spike: can a program on schatter-core be heard and seen in a voice channel?"
+
+# Not part of the repository's workspace: a throwaway with its own lockfile.
+[workspace]
+
+[dependencies]
+schatter-core = { path = "../../core" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "process", "io-util", "io-std"] }
+# libopus, built from its source by audiopus_sys when the system has none (BSD-3-Clause).
+opus = "0.4"
+# Reading music files: pure Rust (MPL-2.0).
+symphonia = { version = "0.5", default-features = false, features = ["mp3", "flac", "ogg", "vorbis", "wav", "pcm", "aac", "isomp4", "mkv", "alac"] }
+# Resampling to 48 kHz: pure Rust (MIT).
+rubato = "0.16"
+# H.264, built from Cisco's source by openh264-sys2 (BSD-2-Clause); the same as native/.
+openh264 = "0.9"
+libc = "0.2"
+anyhow = "1"
+serde_json = "1"
+
+[profile.release]
+debug = 1

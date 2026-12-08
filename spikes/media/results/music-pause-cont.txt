@@ -1,0 +1,68 @@
+REPORT {
+  "bitrate": 128000,
+  "bot_events": [],
+  "encode": {
+    "cpu_percent_of_one_core": 0.9468396312684365,
+    "cpu_s": 0.577761543,
+    "frames": 3051
+  },
+  "listener_tracks": [
+    "ZAe Audio Voice(\"8525154e278f299c3719773fb6d2703ffaecd9e6a84ce95ad580da43b699f3d2\")"
+  ],
+  "native_model": {
+    "cut_from_full_queue_ms": 0.0,
+    "dropped_by_decode_budget_ms": 0.0,
+    "longest_queue_ms": 70.0,
+    "silent_ms_while_stream_ran": 5500.0,
+    "underruns": 2
+  },
+  "pauses": [
+    {
+      "at_s": 20.0,
+      "for_s": 5.0,
+      "from_ms": 19981
+    },
+    {
+      "at_s": 40.0,
+      "for_s": 0.5,
+      "from_ms": 44981
+    }
+  ],
+  "read": {
+    "decode_and_resample_cpu_s": 0.31274813,
+    "file": "media/music.ogg",
+    "seconds_of_sound": 180.0,
+    "wall_s": 0.31277866
+  },
+  "server_cpu_s_total": 0.45,
+  "stamp_gaps": false,
+  "through_server": {
+    "bot_late_against_schedule_ms": {
+      "max": 2.181,
+      "min": 0.613,
+      "p50": 1.359,
+      "p95": 1.816,
+      "p99": 1.904
+    },
+    "bytes_differ": 0,
+    "drift_ms_per_minute": 0.001,
+    "duplicates": 0,
+    "latency_ms": {
+      "max": 2.61,
+      "min": 0.157,
+      "p50": 1.293,
+      "p95": 1.538,
+      "p99": 2.33
+    },
+    "lost": 0,
+    "lost_of": 2999,
+    "marked_not_contiguous": 0,
+    "not_matched": 0,
+    "received": 3000,
+    "reordered": 0,
+    "rfc3550_jitter_ms": 0.517,
+    "seconds": 65.481,
+    "sent": 3000
+  },
+  "what": "music"
+}

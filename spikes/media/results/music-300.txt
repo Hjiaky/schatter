@@ -1,0 +1,57 @@
+REPORT {
+  "bitrate": 128000,
+  "bot_events": [],
+  "encode": {
+    "cpu_percent_of_one_core": 0.8551322177928377,
+    "cpu_s": 2.5741190019999998,
+    "frames": 15051
+  },
+  "listener_tracks": [
+    "dAR Audio Voice(\"b246118839d29c8bb669430769a77f6634f655eaa4b81dd1275284c91a00c668\")"
+  ],
+  "native_model": {
+    "cut_from_full_queue_ms": 0.0,
+    "dropped_by_decode_budget_ms": 0.0,
+    "longest_queue_ms": 70.0,
+    "silent_ms_while_stream_ran": 0.0,
+    "underruns": 0
+  },
+  "pauses": [],
+  "read": {
+    "decode_and_resample_cpu_s": 0.296268576,
+    "file": "media/music.flac",
+    "seconds_of_sound": 179.97333333333333,
+    "wall_s": 0.296385651
+  },
+  "server_cpu_s_total": 1.96,
+  "stamp_gaps": false,
+  "through_server": {
+    "bot_late_against_schedule_ms": {
+      "max": 3.888,
+      "min": 0.357,
+      "p50": 0.975,
+      "p95": 1.424,
+      "p99": 1.505
+    },
+    "bytes_differ": 0,
+    "drift_ms_per_minute": -0.006,
+    "duplicates": 0,
+    "latency_ms": {
+      "max": 4.458,
+      "min": 0.098,
+      "p50": 1.263,
+      "p95": 1.539,
+      "p99": 2.305
+    },
+    "lost": 0,
+    "lost_of": 14999,
+    "marked_not_contiguous": 0,
+    "not_matched": 0,
+    "received": 15000,
+    "reordered": 0,
+    "rfc3550_jitter_ms": 0.457,
+    "seconds": 299.98,
+    "sent": 15000
+  },
+  "what": "music"
+}
