@@ -327,6 +327,7 @@ try {
       voice_text: [/^open-chat-/],
       card: [/^card-picture$/],
       cases_switch: [/^open-collection$/, /^cases-settings$/],
+      commands: [/^command-palette$/],
     };
     const FRAMES = {
       act: ['act'],
@@ -345,6 +346,7 @@ try {
       table: ['table_join', 'table_send'],
       card: ['set_card'],
       cases: ['case_open', 'case_wear', 'case_drop'],
+      commands: ['bot_commands'],
     };
     // Every test id on the page that one of the patterns picks.
     const shown = (page) =>
@@ -364,6 +366,11 @@ try {
       await row.hover();
       await add();
       await page.getByTestId('composer').pressSequentially('@e');
+      await page.waitForTimeout(300);
+      await add();
+      await page.getByTestId('composer').fill('');
+      // A stroke at the start of an empty line: the palette, where commands are listed.
+      await page.getByTestId('composer').pressSequentially('/');
       await page.waitForTimeout(300);
       await add();
       await page.getByTestId('composer').fill('');
