@@ -506,8 +506,9 @@ pub enum Ui {
     Raw(Any),
 }
 
-const PANELS: [&str; 3] = [
+const PANELS: [&str; 4] = [
     r#"{"v":1,"blocks":[{"k":"status","state":"busy","text":"Building"}]}"#,
+    r#"{"v":1,"blocks":[{"k":"status","state":"busy","text":"Playing"},{"k":"progress","at":30,"of":200,"since":1700000000000}]}"#,
     r#"{"v":1,"blocks":[{"k":"fields","rows":[["Branch","main"]]},{"k":"buttons","items":[{"id":"stop","label":"Stop","tone":"danger"}]},{"k":"choice","id":"t","label":"T","options":[{"id":"a","label":"A"},{"id":"b","label":"B"}]}]}"#,
     r#"{"v":1,"blocks":[{"k":"buttons","items":[{"id":"a","label":"A"}]},{"k":"buttons","items":[{"id":"a","label":"A"}]}]}"#,
 ];
@@ -849,6 +850,7 @@ pub enum Act {
     Tables(V<bool>),
     Cases(Option<V<bool>>, Option<V<Str>>),
     CaseGift(V<Str>, V<Num>),
+    Keep(V<Str>, V<Str>, V<bool>),
     Unknown(Str),
     Raw(Str),
 }
@@ -1050,6 +1052,14 @@ impl Act {
                     o.n("n", n, c);
                 }),
             ),
+            Keep(ch, msg, on) => (
+                "keep",
+                Box::new(move |o| {
+                    o.s("channel", ch, c);
+                    o.s("msg", msg, c);
+                    o.b("on", on, c);
+                }),
+            ),
             Unknown(k) => {
                 let k = k.render(c);
                 let mut o = Obj::act(&k);
@@ -1163,6 +1173,7 @@ pub enum Frame {
         limit: Option<V<Num>>,
     },
     MessagesGet(V<Str>, V<Vec<Str>>),
+    KeptGet(V<Str>),
     DmOpen(V<Str>),
     Block(V<Str>, V<bool>),
     DmPolicy(V<Str>),
@@ -1490,6 +1501,10 @@ impl Frame {
                 o = Obj::new("messages_get");
                 o.s("channel", ch, c);
                 o.list("ids", ids, c);
+            }
+            KeptGet(ch) => {
+                o = Obj::new("kept_get");
+                o.s("channel", ch, c);
             }
             DmOpen(u) => {
                 o = Obj::new("dm_open");

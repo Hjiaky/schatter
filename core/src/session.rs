@@ -698,6 +698,33 @@ impl Handle {
 }
 
 impl Handle {
+    /// Asks which panels are kept at the top of `channel` (feature
+    /// `kept`). The answer is a [`Frame::Kept`], which [`crate::State`]
+    /// takes in; [`crate::State::kept`] gives what to draw.
+    pub async fn ask_kept(&self, channel: &str) -> Result<()> {
+        check_line(channel)?;
+        self.request(Request::KeptGet {
+            channel: channel.to_owned(),
+        })
+        .await
+    }
+
+    /// Keeps the panel of a bot's message `msg` at the top of `channel`
+    /// (`on`), in the place of that bot's kept one, or lets it go (feature
+    /// `kept`). Only for who may manage messages there and is no bot, in a
+    /// channel, not a conversation; the server decides. Returns the id of
+    /// the action, which the server confirms with `acted` or refuses.
+    pub async fn keep(&self, channel: &str, msg: &str, on: bool) -> Result<String> {
+        self.act(&Action::Keep {
+            channel: channel.to_owned(),
+            msg: msg.to_owned(),
+            on,
+        })
+        .await
+    }
+}
+
+impl Handle {
     /// Sits down at table `id` (made if there is none), bound to
     /// `channel`. The server answers with `table`; from then on, until a
     /// `table` with nobody in it, this session takes the table's frames.
@@ -1340,6 +1367,18 @@ fn check(
         Frame::History { messages, .. } | Frame::Messages { messages, .. } => {
             messages.retain(|m| m.sound());
             for m in messages.iter_mut().take(MAX_CHECKED) {
+                m.verified = verify::message(server_id, m);
+                channels.note(m);
+            }
+        }
+        // A channel keeps at most so many panels: a list of more is no
+        // list a server sends, and is not looked through.
+        Frame::Kept { messages, .. } => {
+            if messages.len() > proto::panel::MAX_KEPT {
+                return Event::Unreadable("more kept panels than a channel keeps".into());
+            }
+            messages.retain(|m| m.sound());
+            for m in messages.iter_mut() {
                 m.verified = verify::message(server_id, m);
                 channels.note(m);
             }

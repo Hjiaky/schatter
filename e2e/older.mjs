@@ -351,6 +351,7 @@ try {
       card: ['set_card'],
       cases: ['case_open', 'case_wear', 'case_drop'],
       bot_invite: ['bot_reads'],
+      kept: ['kept_get'],
       commands: ['bot_commands'],
     };
     // Every test id on the page that one of the patterns picks.

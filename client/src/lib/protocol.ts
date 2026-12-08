@@ -264,6 +264,7 @@ export type Action =
   | { k: 'voice_mute'; user: string; on: boolean }
   | { k: 'bot'; user: string; on: boolean }
   | { k: 'bot_invite'; expires_in?: number }
+  | { k: 'keep'; channel: string; msg: string; on: boolean }
   | { k: 'voice_kick'; user: string }
   | { k: 'invite_revoke'; code: string }
   | { k: 'invite_create'; max_uses?: number; expires_in?: number }
@@ -470,6 +471,7 @@ export type ClientMsg =
   | { t: 'member_info'; user: string }
   | { t: 'history'; channel: string; before?: number; after?: number; around?: string; limit?: number }
   | { t: 'messages_get'; channel: string; ids: string[] }
+  | { t: 'kept_get'; channel: string }
   | { t: 'edit'; channel: string; id: string; ts: number; content: string; meta?: string; sig: string }
   | { t: 'react'; channel: string; id: string; emoji: string; on: boolean; ts: number; sig: string }
   | { t: 'reactions_get'; id: string }
@@ -558,6 +560,7 @@ export type ServerMsg =
   | { t: 'file_changed'; channel: string; msg: string; files: FileRef[] }
   | { t: 'history'; channel: string; messages: Message[]; more: boolean; more_after?: boolean }
   | { t: 'messages'; channel: string; messages: Message[]; gone: string[] }
+  | { t: 'kept'; channel: string; messages: Message[] }
   | { t: 'edited'; channel: string; id: string; content: string; meta?: string; edit: { ts: number; sig: string } }
   | { t: 'reaction'; channel: string; id: string; user: string; emoji: string; on: boolean; ts: number; sig: string }
   | { t: 'reactions'; id: string; items: Reaction[] }

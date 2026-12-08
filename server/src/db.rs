@@ -322,9 +322,23 @@ ALTER TABLE users   ADD COLUMN bot_by TEXT;
 ALTER TABLE users   ADD COLUMN bot_at INTEGER;
 ALTER TABLE invites ADD COLUMN bot    INTEGER NOT NULL DEFAULT 0;
 "#,
-    // 20 (19 is the kept panels', which goes before this when merged;
-    // until then this is the nineteenth): the
-    // list of commands a bot declared (feature `commands`), as it signed
+    // 19: the panels kept at the top of a channel (feature `kept`), one
+    // per bot and channel, at most `proto::panel::MAX_KEPT` a channel.
+    // A row ends with its message, its panel, the bot's mark, the bot's
+    // membership and the channel (`prune_kept`).
+    r#"
+CREATE TABLE kept (
+    channel_id TEXT NOT NULL,
+    bot        TEXT NOT NULL,
+    msg_id     TEXT NOT NULL,
+    by_user    TEXT NOT NULL,
+    ts         INTEGER NOT NULL,
+    PRIMARY KEY (channel_id, bot)
+) WITHOUT ROWID;
+CREATE INDEX kept_by_msg ON kept (msg_id);
+CREATE INDEX kept_by_bot ON kept (bot);
+"#,
+    // 20: the list of commands a bot declared (feature `commands`), as it signed
     // it, one per bot. It goes with the mark: taking the mark away,
     // leaving and being removed delete it.
     r#"
@@ -1859,6 +1873,47 @@ impl Db {
             .optional()?)
     }
 
+    /// The messages whose panels are kept at the top of `channel`, the one
+    /// kept first first, as `me` reads them. Only rows that still hold: a
+    /// message not deleted, in that channel, by a member marked a bot now.
+    pub fn kept_messages(&self, channel: &str, me: &str) -> Result<Vec<Message>> {
+        let conn = self.conn();
+        let cols = MESSAGE_COLUMNS
+            .split(", ")
+            .map(|c| format!("m.{c}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut stmt = conn.prepare_cached(&format!(
+            "SELECT {cols} FROM kept k
+             JOIN messages m ON m.id = k.msg_id AND m.channel_id = k.channel_id
+                 AND m.author = k.bot AND m.del_ts IS NULL
+             JOIN users u ON u.id = k.bot AND u.bot = 1 AND u.status = 'member'
+             WHERE k.channel_id = ?1
+             ORDER BY k.ts, k.bot LIMIT ?2"
+        ))?;
+        let most = i64::try_from(schatter_proto::panel::MAX_KEPT).unwrap_or(i64::MAX);
+        let mut messages = stmt
+            .query_map(params![channel, most], row_to_message)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        attach_reader_view(&conn, &mut messages, me)?;
+        Ok(messages)
+    }
+
+    /// What is kept at the top of `channel`, as `(bot, msg)`, the one kept
+    /// first first; rows that no longer hold are let go on the way.
+    pub fn kept_rows(&self, channel: &str) -> Result<Vec<(String, String)>> {
+        kept_rows(&self.conn(), channel)
+    }
+
+    /// Lets go of whatever keeps `msg`: an edit took its panel away.
+    /// Whether anything was kept.
+    pub fn unkeep_message(&self, msg: &str) -> Result<bool> {
+        Ok(self
+            .conn()
+            .execute("DELETE FROM kept WHERE msg_id = ?1", [msg])?
+            > 0)
+    }
+
     /// Replaces text and metadata with an edit. The earlier text is not kept:
     /// people edit to take back what they wrote.
     /// `keep`: the hashes of the files the edited message still lists; the
@@ -2257,6 +2312,8 @@ pub fn set_user_bot(conn: &Connection, id: &str, on: bool, by: &str) -> Result<(
     if !on {
         conn.execute("DELETE FROM bot_commands WHERE user = ?1", [id])?;
     }
+    // A panel is kept only while its author is a bot.
+    conn.execute("DELETE FROM kept WHERE bot = ?1", [id])?;
     Ok(())
 }
 
@@ -2280,6 +2337,7 @@ pub fn set_user_gone(conn: &Connection, id: &str, status: &str) -> Result<()> {
     )?;
     conn.execute("DELETE FROM bot_commands WHERE user = ?1", [id])?;
     conn.execute("DELETE FROM group_members WHERE user = ?1", [id])?;
+    conn.execute("DELETE FROM kept WHERE bot = ?1", [id])?;
     // They are taken off every access list, or coming back would put them
     // into the private channels again. A list that names nobody else is
     // left to the admins: with no entry it would be no list, and the
@@ -2562,12 +2620,73 @@ pub fn delete_message(
         params![id, by, ts, sig],
     )?;
     conn.execute("DELETE FROM reactions WHERE msg_id = ?1", [id])?;
+    conn.execute("DELETE FROM kept WHERE msg_id = ?1", [id])?;
     conn.execute(
         "DELETE FROM mentions WHERE (channel, seq) IN
              (SELECT channel_id, seq FROM messages WHERE id = ?1)",
         [id],
     )?;
     drop_files_of_message(conn, id, &[])
+}
+
+/// What is kept at the top of `channel`, as `(bot, msg)`, once rows that no
+/// longer hold are let go (`prune_kept`).
+pub fn kept_rows(conn: &Connection, channel: &str) -> Result<Vec<(String, String)>> {
+    prune_kept(conn, channel)?;
+    let mut stmt =
+        conn.prepare_cached("SELECT bot, msg_id FROM kept WHERE channel_id = ?1 ORDER BY ts, bot")?;
+    let rows = stmt
+        .query_map([channel], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(rows)
+}
+
+/// Lets go of the rows of `channel` that no longer hold: their message is
+/// deleted or elsewhere, or its author is no longer a bot or a member.
+/// Every way that ends one also deletes its row; this is the net under
+/// them.
+fn prune_kept(conn: &Connection, channel: &str) -> Result<()> {
+    conn.execute(
+        "DELETE FROM kept WHERE channel_id = ?1 AND NOT EXISTS (
+             SELECT 1 FROM messages m JOIN users u ON u.id = m.author
+             WHERE m.id = kept.msg_id AND m.channel_id = kept.channel_id
+               AND m.author = kept.bot AND m.del_ts IS NULL
+               AND u.bot = 1 AND u.status = 'member')",
+        [channel],
+    )?;
+    Ok(())
+}
+
+/// Keeps `msg` of `bot` at the top of `channel`, in the place of what that
+/// bot had kept there.
+pub fn keep(
+    conn: &Connection,
+    channel: &str,
+    bot: &str,
+    msg: &str,
+    by: &str,
+    ts: i64,
+) -> Result<()> {
+    conn.execute(
+        "INSERT INTO kept (channel_id, bot, msg_id, by_user, ts) VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT (channel_id, bot) DO UPDATE SET
+             msg_id = excluded.msg_id, by_user = excluded.by_user, ts = excluded.ts",
+        params![channel, bot, msg, by, ts],
+    )?;
+    Ok(())
+}
+
+/// Lets go of `msg` at the top of `channel`. Fails with [`Gone`] if it is
+/// not kept there (any more): two who let go at once must not both log it.
+pub fn unkeep(conn: &Connection, channel: &str, msg: &str) -> Result<()> {
+    if conn.execute(
+        "DELETE FROM kept WHERE channel_id = ?1 AND msg_id = ?2",
+        [channel, msg],
+    )? == 0
+    {
+        return Err(Gone("Kept panel").into());
+    }
+    Ok(())
 }
 
 /// The most of one member's messages a purge walks in one transaction
@@ -2655,6 +2774,11 @@ pub fn purge_messages(
         ),
         params![user, since_seq, upto, by, now_ms()],
     )?;
+    conn.execute(
+        "DELETE FROM kept WHERE bot = ?1
+             AND msg_id IN (SELECT id FROM messages WHERE author = ?1 AND del_ts IS NOT NULL)",
+        [user],
+    )?;
     Ok(Purge {
         since_seq,
         more,
@@ -2724,6 +2848,7 @@ pub fn delete_channel(conn: &Connection, id: &str) -> Result<(bool, Vec<String>)
         conn.execute(&format!("DELETE FROM {table} WHERE channel = ?1"), [id])?;
     }
     conn.execute("DELETE FROM notify_prefs WHERE scope = ?1", [id])?;
+    conn.execute("DELETE FROM kept WHERE channel_id = ?1", [id])?;
     conn.execute("DELETE FROM messages WHERE channel_id = ?1", [id])?;
     let existed = conn.execute("DELETE FROM channels WHERE id = ?1", [id])? > 0;
     Ok((existed, drop_files_of_channel(conn, id)?))

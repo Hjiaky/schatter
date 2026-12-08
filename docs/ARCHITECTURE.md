@@ -435,9 +435,9 @@ comes with a new schema version, even if no table changes, so that the older
 binary refuses the database: version 16 marks that the role `regular` may be
 stored. Version 17 adds the mark of a bot (see [Roles](#roles)), version 18
 who stated it and when, and invites for bots, which an older binary would
-take for plain ones (see [Bots](#bots)). Version 20 adds the lists of
-commands bots declare (see [Commands](#commands); until the migration 19 of
-kept panels is merged before it, it is the nineteenth).
+take for plain ones (see [Bots](#bots)); version 19 the panels kept at the
+top of a channel (see [Panels](#panels)); version 20 the lists of commands
+bots declare (see [Commands](#commands)).
 A server lists its
 capabilities in `features` (in `/api/info` and the handshake) and a client
 offers only what is listed, because one client talks to servers of many
@@ -864,6 +864,22 @@ timeout: it outlasts leaving voice, a restart and leaving the server. A
 member's own mute (`voice_state` with `muted`) is held to as well: their
 microphone is not passed on, while a share of theirs still is.
 
+Every track the server adds to a connection stays in its offers and
+answers, stopped or not, so after about a hundred lines (`MAX_LINES` in
+`server/src/voice.rs`, a voice 1, a picture 4, less a few per connection)
+the server ends the connection with `renegotiate` and the client joins
+again with none; the clients here do that by themselves, and the web
+client starts a running share again and watches again what it watched.
+Someone deafened is sent no sound, and so a voice that arrives while they
+are deafened is given no line at all until they listen again; lines that
+are there stay through deafening and listening again. That costs people
+nothing (a deafened client hears nothing either way) and lets a program
+that never listens, such as a bot that plays music or a film, stay in a
+busy channel all evening: it joins deafened, and only its own share's
+slots count towards starting over. Its share is not ended, and its
+viewers not lost, by people coming and going (Known gaps 40 for someone
+who listens).
+
 Moving to another voice channel is a leave for those who see only the old
 one; joining the same channel again as one was, or starting a running share
 again, tells nobody. Leaving the server ends voice at once (`voice_closed` with
@@ -977,7 +993,13 @@ bot or a command line: no window, no microphone, no codec.
 - **Voice.** The WebRTC connection (str0m, the library the server uses),
   as a state machine without a socket, and a task that runs it on one:
   microphone up, voices and watched screens down, as encoded frames.
-  Only Opus, VP8 and H.264 are taken. A STUN request from an address the
+  Only Opus, VP8 and H.264 are taken. A voice and a screen's sound are
+  stamped straight after the frame before (`send_voice`,
+  `send_screen_audio`) or at a time the sender names (`send_voice_at`,
+  `send_screen_audio_at`), never back in time: a sender that pauses and
+  sends nothing meanwhile says so, and a browser plays the pause as a
+  pause instead of stretching the sound to catch up with frames it takes
+  for late (measured in `docs/design/bots-media-spike.md` §5). A STUN request from an address the
   server did not name as a candidate is dropped before the engine sees
   it: the server is ICE-lite and asks nothing, and such a request would
   leave the engine another candidate for good.
@@ -1281,8 +1303,12 @@ versions the server does not (`native/README.md`). It runs on Linux
 - **A bot's panel** (`ui/panel.rs`) is the core's `State::panel`, drawn
   under the text as plain text in a few elements and part of what tells
   a row changed, so an edit or the mark going redraws it; none on a
-  message folded away. It starts no thread, queue or picture; until
-  presses its buttons and choice are drawn disabled.
+  message folded away. It starts no thread, queue or picture. Pressing
+  (`press` listed, someone else's message) goes through the core's
+  `press`: one waiting press a panel and 16 a server (`ui/panel.rs`
+  `Presses`), each ended by the bot's edit or next message there, by
+  `press_sent` with 0 or an error at once, or after 15 s by the window's
+  clock of a second; 64 ends kept, and an answer for no press dropped.
 - **Pokes** are shown and sent as in the web client, only where the
   server lists them: 4 shown for a server, none from someone blocked, and
   one id rung for once while the program runs (of the last 200 that
@@ -1682,6 +1708,79 @@ press_sent {id, to}                                       server → the presser
   bot in that channel, at once in "*name* is not connected." when `to` is
   0, and in "No answer from *name*." on a refusal or after 15 seconds.
 
+**How far along** (feature `progress`, the wire in
+[design/bots-proposal.md](design/bots-proposal.md) §14.1): a panel may
+hold one block `{"k": "progress", "at": n, "of": n, "since"?: ts}` of
+whole seconds, `of` from 1 to a day (86 400), `at` from 0 to `of`, and
+`since` a time as the server writes one (unix ms, 0 to `MAX_TIME_MS`).
+The server refuses anything else, a fraction or a sign included, and a
+second progress, in `check_meta` with the rest ("Invalid panel."). With
+`since` a client counts on from `at` by its own clock, so that a bot
+sends no edit per second (the day's text would not have room for one,
+`docs/design/bots-media-spike.md` finding 9); without it the bar stands.
+What is shown is `at` plus the whole seconds since `since`, never less
+than `at` and never more than `of` (`proto::panel::progress_at`, in
+saturating integers; `progressAt` in the web client), so a `since` in
+the future holds the bar and one long past shows the end. A clock waits
+only for a `since` at most a minute ahead (`Progress::moving`,
+`progressMoving`). Clients from before this step leave the block out as a
+kind they do not know and draw the rest. The web client draws a thin bar
+and the two times in `--text-2`, with one timer for every bar on the
+page, running once a second only while a moving bar is in sight and the
+tab is visible; under reduced motion the bar does not glide between
+seconds. The core reads it as `Block::Progress(Progress)` and builds it
+with `Panel::progress`.
+
+**A panel that stays** (feature `kept`, §14.2): a person keeps a bot's
+message with a panel at the top of a channel's writing by a signed
+action, `{"k": "keep", "channel": …, "msg": …, "on": true|false}`, and
+the message shows there in its newest edit, so the bot changes it by
+editing as ever.
+
+- **Who keeps:** a member who is not a bot and not timed out, may view
+  the channel and may manage messages there, all from the database at the
+  request. The bot never keeps its own, nor anyone's: what stays in sight
+  of a room is decided by who looks after the room. Whoever may not view
+  the channel is answered as if it were not there; the rest without the
+  right are refused (`forbidden`).
+- **Where:** text and voice channels, not a conversation between two,
+  which nobody looks after and where each message is seen anyway.
+- **What:** a message of that channel, not deleted, whose author is
+  marked a bot now and which carries a panel. One per bot and channel
+  (keeping another of the same bot replaces it), at most three per
+  channel (`proto::panel::MAX_KEPT`). The table `kept` holds a row per
+  bot and channel, so it has an end with the channels.
+- **What changes nothing tells nobody:** keeping what is kept, or letting
+  go of what is not, is confirmed and nothing else. What changes is
+  logged, signed, as about the channel (admins, and moderators who may
+  see it, read it), and the whole list goes to everyone who may view the
+  channel as a `kept` frame.
+- **It ends** with the message (a deletion or a purge), with its panel (an
+  edit without one), with the mark, with the membership and with the
+  channel; every way of ending one deletes its row, and reading the list
+  joins against the messages and the members, as a net under them. An
+  ending is not announced and not logged: who could see the panel saw its
+  cause, and every client lets go of it from that frame.
+- **How clients learn it:** not in `ready`. `kept_get {channel}` (on the
+  reading budget, refused for a channel one may not view and for a
+  conversation) is answered with `kept {channel, messages}`, at most three
+  messages, the one kept first first, as messages are carried everywhere.
+  The web client asks for the channel it opens, and again after each
+  `ready`.
+- **The core and the clients** take from `kept` only what they would draw:
+  at most three, for a channel they know (not a conversation), each a
+  message of that channel, signed, by a member marked a bot now, with a
+  panel, one per bot; a longer list is not read at all. They follow its
+  edits (checked against its author), and let it go on `deleted`,
+  `purged`, an edit without a panel or not signed, a `member` frame that
+  takes the mark away or says the bot is gone, and `channel_deleted`. The
+  core gives it as `State::kept(channel)`; `Handle::ask_kept` asks and
+  `Handle::keep` keeps or lets go. The web client draws the kept panels
+  above the messages, a tone apart, with the bot's square, "bot" and
+  "kept here", each folding to one line (the reader's choice, per channel,
+  in this browser); a bot's message with a panel offers "Keep at the top"
+  or "Let go" in its toolbar to whoever may.
+
 #### Commands
 
 A bot may declare commands (feature `commands`), and a command is a
@@ -1723,7 +1822,8 @@ send, meta {"cmd": {"bot", "name", "args": {name: value}}}       nothing else in
   there, a text of 1 to 200 characters, a number within 2⁵³ − 1, a member
   who is one, a channel the sender may see, an option there is ("Invalid
   command."). A command cannot be edited, into or out of one. An
-  ephemeral message carries none.
+  ephemeral message carries none. Holding `cmd` alone, it never carries a
+  panel, so it can be neither kept nor pressed, a bot's own included.
 - **The Rust core** passes on a list only when its bot signed it and it
   reads as §15 has it; a bot types a run with `command::Run::of` against
   its own list, only from a message whose signature held, never edited,
@@ -1737,6 +1837,42 @@ send, meta {"cmd": {"bot", "name", "args": {name: value}}}       nothing else in
   a member marked a bot now, and fitting the bot's list where the client
   knows it; otherwise the text alone. In a conversation it is one's own
   message.
+
+#### In voice
+
+A bot in a voice channel is an occupant like anyone: it needs `view` to
+join and `speak` to be heard (`share` and `speak` to show a picture), and
+the server treats it as a person in voice; the clients only draw it as a
+square. What it plays it makes itself, since the core carries media and
+makes none (`docs/design/bots-media-spike.md` measured that this works
+through the server as it is). `bots/media` is what such a bot stands on:
+
+- **A seat** (`seat.rs`) joins the channel **deafened** (a bot that plays
+  never listens, and a deafened connection is given no lines for those who
+  arrive, see [Voice](#voice)), starts a share if it shows a picture, and
+  joins again by itself when the call breaks or the server starts it over,
+  after waits that double from 1 to 30 s, within the member's `voice`
+  budget; a call ended on purpose (removed, the channel gone, no access)
+  is not joined again.
+- **A clock** (`clock.rs`) maps media time to when it is due from one
+  point, so nothing drifts, and a pause shows in the stamps
+  (`send_voice_at`, `send_screen_audio_at`): a browser plays on after it
+  instead of stretching the sound.
+- **Decoding ahead** (`ahead.rs`) runs on a thread into a queue with an
+  end; a pool bounds how many such threads one bot has.
+- **Files** (`files.rs`) are those a signed message names, fetched from
+  `/f/` with the bot's file key and taken only at the size and SHA-256 the
+  uploader signed and of a type the bot plays: the server can withhold a
+  file, not swap it.
+- **Its panel** is edited when what it says changes, at most one edit per
+  two seconds and a few thousand a day (`limits.rs`): every edit counts
+  against the member's text of the day.
+
+`bots/music` plays music files into a voice channel (symphonia, rubato,
+libopus, no system library); what it does and what an admin must do is
+its README. Who may pause or skip for everyone is whoever is in that call
+and may speak there, as the bot's state of the voice channel shows it
+(not listen-only, not muted by a moderator); the panel names who did.
 
 ## Security notes
 
@@ -2506,7 +2642,7 @@ numbers:
     seed unless `SCHATTER_FUZZ_SEED` names another, and CI names none;
     `core/tests/damaged.rs` draws from a fixed seed; the libFuzzer targets
     in `fuzz/`, `fuzz-core/` and `fuzz-markup/` are neither built nor run
-    by CI. Nineteen of the 47 kinds of frame have no case in
+    by CI. Nineteen of the 49 kinds of frame have no case in
     `core/tests/hostile.rs` (among them `eph_piece`, `eph_end`, `files`,
     `file_ticket`, `presence` and `acl`).
 
@@ -2554,17 +2690,50 @@ numbers:
     that fires `change` while the arrow keys move through a closed menu
     presses the first option reached; the waiting press keeps the others
     from going out. The native client does not press yet.
-36. A command's text and its `cmd` are both the runner's word, and nothing
+36. How far along something is, is the bot's word and each reader's
+    clock. `since` is a time the bot names, not one the server checks
+    against its own, and a client counts from it by a clock that may be
+    off: two people can see different seconds, and a bot can say that
+    something runs which stands. A `since` more than a minute ahead stands
+    until something else draws the bar again.
+37. Kept panels, as built in step 6. The bound of three a channel is
+    checked before the action's transaction, as the bound of groups is,
+    so two people keeping at once in a full channel can leave a fourth
+    row; the list that is sent is cut at three, and the fourth is never
+    shown. The `kept` frame sent to everyone on a change carries no
+    reader's view (whether a message pings them, which reactions are
+    theirs); the answer to `kept_get` does. An ending is not announced,
+    so a client that drew a kept panel and missed its cause shows it until
+    it asks again (after a reconnect it does). The native client draws
+    neither progress nor kept panels yet; the core gives it both.
+38. A command's text and its `cmd` are both the runner's word, and nothing
     holds them to saying the same: a client without commands shows the
     text, one with them draws the quiet line from `cmd`. Whether a run fits
     is checked against the list stored when it is sent; a list changed
     later can make old runs read as not fitting, and the web client then
     draws them as their text. The client checks a run against a list only
     for the place whose lists it last asked for.
-37. A server can withhold a bot's list, or hand out an older one it once
+39. A server can withhold a bot's list, or hand out an older one it once
     stored: the signature proves the bot declared it, not that it is the
     newest. Nothing is told when a list changes, so a palette open across
     the change shows the old one until it opens again.
+40. Someone who shares and listens loses their share's viewers about
+    every hundred arrivals in their channel: their connection is started over
+    (`renegotiate`, see [Voice](#voice)), the share ends with it, and "a
+    watch ends with the share", so everyone watching has to watch again.
+    A sharer who is deafened (a film bot) is not started over by arrivals.
+    Closing it for everyone means taking stopped lines back (the voice
+    library recycles a slot only when the other side offers it) or keeping
+    the watches of a share across a quick rejoin, which needs the web
+    client to take a watch back it did not ask for anew.
+41. A bot that plays was measured on one machine over loopback only
+    (`docs/design/bots-media-spike.md`): not over a real network with loss,
+    not with many listeners, not in Firefox or Safari, not for hours. What
+    it says a track is (the title from the file's tags) is the uploader's
+    word through the bot's, shown as plain text. Its buttons cannot be
+    pressed until the server has presses, and its panel shows no progress
+    until the `progress` block exists; until then words after its name do
+    what the buttons will.
 
 ## Encryption
 

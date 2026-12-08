@@ -97,6 +97,11 @@ fn frames() -> Vec<String> {
         format!(
             r##"{{"t":"message","m":{{"seq":4,"id":"msg0000000000000002","channel":"c1","author":"{user}","content":"Build","meta":"{{\"ui\":{{\"v\":1,\"blocks\":[{{\"k\":\"fields\",\"rows\":[[\"Branch\",\"main\"]]}},{{\"k\":\"status\",\"state\":\"busy\",\"text\":\"Building\"}},{{\"k\":\"buttons\",\"items\":[{{\"id\":\"stop\",\"label\":\"Stop\",\"tone\":\"danger\"}}]}},{{\"k\":\"choice\",\"id\":\"t\",\"label\":\"Target\",\"options\":[{{\"id\":\"a\",\"label\":\"A\"}},{{\"id\":\"b\",\"label\":\"B\"}}]}}]}}}}","ts":5,"at":6,"sig":"{sig}"}}}}"##
         ),
+        // What is kept at the top of a channel: a bot's message whose panel
+        // shows how far along it is.
+        format!(
+            r##"{{"t":"kept","channel":"c1","messages":[{{"seq":5,"id":"msg0000000000000003","channel":"c1","author":"{user}","content":"Low Tide","meta":"{{\"ui\":{{\"v\":1,\"blocks\":[{{\"k\":\"status\",\"state\":\"busy\",\"text\":\"Playing\"}},{{\"k\":\"progress\",\"at\":30,\"of\":200,\"since\":1765000000000}}]}}}}","ts":5,"at":6,"sig":"{sig}"}}]}}"##
+        ),
         // A bot, and what a server may write where yes or no belongs.
         format!(
             r##"{{"t":"member","member":{{"id":"{user}","name":"Harbour","role":"member","online":true,"bot":true}}}}"##

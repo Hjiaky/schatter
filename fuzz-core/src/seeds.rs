@@ -27,6 +27,9 @@ pub fn frames() -> Vec<String> {
         format!(
             r##"{{"t":"history","channel":"c1","messages":[{message},{message}],"more":true,"more_after":true}}"##
         ),
+        format!(
+            r##"{{"t":"kept","channel":"c1","messages":[{{"seq":5,"id":"msg0000000000000003","channel":"c1","author":"{user}","content":"Low Tide","meta":"{{\"ui\":{{\"v\":1,\"blocks\":[{{\"k\":\"progress\",\"at\":30,\"of\":200,\"since\":1765000000000}}]}}}}","ts":5,"at":6,"sig":"{sig}"}}]}}"##
+        ),
         format!(r##"{{"t":"messages","channel":"c1","messages":[{message}],"gone":["x"]}}"##),
         format!(
             r##"{{"t":"edited","channel":"c1","id":"m","content":"c","meta":"{{}}","edit":{{"ts":7,"sig":"{sig}"}}}}"##

@@ -258,11 +258,11 @@ try {
   step('labels with marks, links, mentions and HTML are drawn as the plain text they are, and fetch nothing');
 
   // A kind this client does not know is left out, the rest drawn; nothing left is the text alone.
-  const later = send('later panel', panel({ k: 'progress', value: 3 }, state));
+  const later = send('later panel', panel({ k: 'later', value: 3 }, state));
   await later.getByTestId('panel').waitFor();
   const kinds = await later.evaluate((el) => [...el.querySelectorAll('[data-testid^="panel-"]')].map((n) => n.getAttribute('data-testid')));
   if (kinds.join() !== 'panel-status') throw new Error(`an unknown kind was not left out: ${kinds}`);
-  const nothing = send('nothing panel', panel({ k: 'progress', value: 3 }, { k: 'chart' }));
+  const nothing = send('nothing panel', panel({ k: 'later', value: 3 }, { k: 'chart' }));
   await nothing.waitFor();
   if ((await panelsOf(nothing)) !== 0) throw new Error('a panel of nothing known was panelsOf');
   step('a block of an unknown kind is left out and the rest drawn; a panel with nothing left is the text alone');
@@ -275,11 +275,135 @@ try {
   if (groups.join() !== 'false,true') throw new Error(`of two groups of buttons one rides, the last: ${groups}`);
   step('of two groups of buttons the last rides the edge');
 
+  // --- progress and kept panels (docs/design/bots-proposal.md, section 14) ------------------------
+  //
+  // A progress of absurd numbers is no panel at all; a sound one with a `since` far ahead stands at
+  // `at`, one from long ago at its end, and neither runs backwards nor past its end.
+  const MAX_TIME = 8_640_000_000_000_000;
+  const progressOf = async (row) => {
+    const bar = row.getByTestId('panel-progress');
+    await bar.waitFor();
+    return bar.evaluate((el) => ({ at: Number(el.dataset.at), of: Number(el.dataset.of), text: el.textContent.trim(), width: el.querySelector('.fill').style.width }));
+  };
+  const absurd = {
+    'at past of': { k: 'progress', at: 9, of: 8 },
+    'of of nought': { k: 'progress', at: 0, of: 0 },
+    'of past a day': { k: 'progress', at: 0, of: 86_401 },
+    'of of 2^60': { k: 'progress', at: 0, of: 2 ** 60 },
+    'a negative at': { k: 'progress', at: -5, of: 10 },
+    'a fraction': { k: 'progress', at: 0.5, of: 10 },
+    'a since before 1970': { k: 'progress', at: 0, of: 10, since: -1 },
+    'a since past every date': { k: 'progress', at: 0, of: 10, since: MAX_TIME + 1 },
+    'a since in words': { k: 'progress', at: 0, of: 10, since: 'now' },
+    'a speed': { k: 'progress', at: 0, of: 10, speed: 1000 },
+  };
+  n = 0;
+  for (const [what, p] of Object.entries(absurd)) {
+    const row = send(`absurd progress ${++n}`, panel(state, p));
+    await row.waitFor();
+    await olivia.waitForTimeout(50);
+    if ((await panelsOf(row)) !== 0) throw new Error(`${what}: a panel was drawn`);
+  }
+  const twice = send('two progress bars', panel({ k: 'progress', at: 0, of: 10 }, { k: 'progress', at: 0, of: 10 }));
+  await twice.waitFor();
+  if ((await panelsOf(twice)) !== 0) throw new Error('a panel with two progress blocks was drawn');
+  const ahead = send('progress from far ahead', panel(state, { k: 'progress', at: 7, of: 10, since: MAX_TIME }));
+  const behind = send('progress from long ago', panel(state, { k: 'progress', at: 7, of: 10, since: 0 }));
+  const [a, b] = [await progressOf(ahead), await progressOf(behind)];
+  await olivia.waitForTimeout(1500);
+  const [a2, b2] = [await progressOf(ahead), await progressOf(behind)];
+  if (a.at !== 7 || a2.at !== 7 || b.at !== 10 || b2.at !== 10 || b.width !== '100%' || !b.text.includes('0:10 / 0:10')) {
+    throw new Error(`a progress from far ahead or long ago was drawn as ${JSON.stringify({ a, a2, b, b2 })}`);
+  }
+  const wideBars = await olivia.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+  if (wideBars > 0) throw new Error(`a progress made the page ${wideBars}px too wide`);
+  step(`${n + 1} progress blocks of absurd numbers are not drawn; one from far ahead stands at its start, one from long ago at its end`);
+
+  // One clock for all of them, and none in a tab that is hidden.
+  const running = send('progress that runs', panel(state, { k: 'progress', at: 0, of: 3600, since: Date.now() }));
+  await progressOf(running);
+  // Out of sight, nothing ticks for it (the bar from far ahead asks for no clock at all); in
+  // sight, the one clock runs.
+  await olivia.locator('.messages').evaluate((el) => (el.scrollTop = 0));
+  await olivia.waitForTimeout(400);
+  const outOfSight = await olivia.evaluate(() => document.documentElement.dataset.progressTicking);
+  await running.scrollIntoViewIfNeeded();
+  await waitFor('the one clock to run', async () => (await olivia.evaluate(() => document.documentElement.dataset.progressTicking)) === '1');
+  const intervals = await olivia.evaluate(() => document.querySelectorAll('[data-testid="panel-progress"][data-running="true"]').length);
+  await olivia.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  if ((await olivia.evaluate(() => document.documentElement.dataset.progressTicking)) !== '0') throw new Error('a hidden tab still ticks for its progress bars');
+  await olivia.evaluate(() => {
+    delete document.visibilityState;
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await waitFor('the clock to run again', async () => (await olivia.evaluate(() => document.documentElement.dataset.progressTicking)) === '1');
+  if (outOfSight === '1') throw new Error('a clock ticks for progress bars none of which is in sight');
+  step(`${intervals} running bars share one clock, which runs only while one is in sight and stops while the tab is hidden`);
+
+  // What is kept: only a bot's signed message with a panel, of the channel it is kept for, at most
+  // three; a longer list, a forged one, one of another channel or of a conversation draws nothing.
+  const channelId = seen.last.channel;
+  /** A message of Olivia's as the server would carry it, signed (or, with `tamper`, signed for other meta). */
+  const signedMessage = (content, ui, tamper = false, channel = channelId) => {
+    const id = (++counter).toString(16).padStart(8, '0') + Date.now().toString(16).padStart(16, '0');
+    const meta = JSON.stringify({ ui });
+    const ts = Date.now();
+    const signed = tamper ? JSON.stringify({ ui: { v: 1, blocks: [] } }) : meta;
+    const payload = `schatter-msg-v2\n${seen.serverId}\n${channel}\n${id}\n${ts}\n${signed}\n${content}`;
+    return { seq: seen.last.seq + 1000 + counter, id, channel, author: seen.me.id, content, meta, ts, at: ts, sig: sign(payload) };
+  };
+  const keptCount = () => olivia.getByTestId('kept').count();
+  const keptPanel = panel(state, { k: 'progress', at: 30, of: 200, since: Date.now() });
+  const good = signedMessage('kept by a bot', keptPanel);
+  const quiet = async (frame) => {
+    toPage(frame);
+    await olivia.waitForTimeout(300);
+  };
+  await quiet({ t: 'kept', channel: channelId, messages: [good, good, good, good] });
+  if ((await keptCount()) !== 0) throw new Error('a list of four kept panels was drawn');
+  await quiet({ t: 'kept', channel: channelId, messages: [signedMessage('forged kept', keptPanel, true)] });
+  await quiet({ t: 'kept', channel: channelId, messages: [signedMessage('elsewhere kept', keptPanel, false, 'f'.repeat(24))] });
+  await quiet({ t: 'kept', channel: channelId, messages: [signedMessage('kept without a panel', { v: 2, blocks: [] })] });
+  await quiet({ t: 'kept', channel: 'f'.repeat(24), messages: [good] });
+  if ((await keptCount()) !== 0) throw new Error('a forged kept panel, or one of another channel, was drawn');
+  toPage({ t: 'kept', channel: channelId, messages: [good] });
+  await olivia.locator(`[data-testid="kept"][data-id="${good.id}"] [data-testid="panel-progress"]`).waitFor();
+  // Two of one bot: the first alone.
+  await quiet({ t: 'kept', channel: channelId, messages: [good, signedMessage('kept twice', keptPanel)] });
+  if ((await keptCount()) !== 1) throw new Error('two kept panels of one bot were drawn');
+  const roughKept = signedMessage(`kept ${rough}`, panel({ k: 'status', state: 'done', text: rough.slice(0, 120) }));
+  toPage({ t: 'kept', channel: channelId, messages: [roughKept] });
+  await olivia.locator(`[data-testid="kept"][data-id="${roughKept.id}"]`).waitFor();
+  const keptMade = await olivia.getByTestId('kept').evaluate((el) => ({
+    script: window.__panel,
+    imgs: el.querySelectorAll('img:not(.avatar img)').length,
+    status: el.querySelector('[data-testid="panel-status"] .said').textContent,
+  }));
+  await olivia.waitForTimeout(300);
+  if (keptMade.script || keptMade.status !== rough.slice(0, 120) || fetched.length) throw new Error(`a kept panel was read as more than text: ${JSON.stringify(keptMade)}`);
+  const keptWide = await olivia.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+  if (keptWide > 0) throw new Error(`a kept panel made the page ${keptWide}px too wide`);
+  step('a kept list of four, a forged one, one of another channel or without a panel draws nothing; one per bot; labels stay text');
+
+  // An edit that is not signed takes it away; so does a deletion.
+  toPage({ t: 'kept', channel: channelId, messages: [good] });
+  await olivia.locator(`[data-testid="kept"][data-id="${good.id}"]`).waitFor();
+  toPage({ t: 'edited', channel: channelId, id: good.id, content: 'kept, edited', meta: good.meta, edit: { ts: Date.now(), sig: '00'.repeat(64) } });
+  await olivia.locator('[data-testid="kept"]').waitFor({ state: 'detached' });
+  toPage({ t: 'kept', channel: channelId, messages: [good] });
+  await olivia.locator(`[data-testid="kept"][data-id="${good.id}"]`).waitFor();
+  step('an edit nobody signed takes a kept panel away');
+
   // When the mark goes, the panels go, and the text stands.
   bot(false);
   await waitFor('the panels to go', async () => (await olivia.getByTestId('panel').count()) === 0);
   if (!(await mine.isVisible())) throw new Error('the message went with its panel');
   step('when a member is no longer marked a bot their panels are no longer drawn');
+  if ((await olivia.getByTestId('kept').count()) !== 0) throw new Error('a kept panel stayed when its author was no longer a bot');
+  step('when the mark goes, so does the kept panel');
 
   // --- presses: a server that answers a press with nonsense, or never (bots-proposal, section 13) ------------------
   //
