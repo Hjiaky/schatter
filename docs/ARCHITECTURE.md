@@ -1400,18 +1400,21 @@ more (load, save: below), and nothing else; no
   says where the folder is.
 - **An app's blob.** An app may keep up to 64 kB on this machine and
   nowhere else (`load`, `save`; `crates/game/src/blob.rs`), in
-  `<file>.data` beside its module: only the player's own seat at a folder
-  app has one (at one window, the first seat saves and the others only
-  load; a watcher and a built-in game have none). It is read at each
-  `load`, on the game thread: a regular file of at most 64 kB, checked
-  again once opened (on Unix opened without waiting, and the same file as
-  was looked at), read to 64 kB and a byte; anything else is nothing kept.
-  A save goes through a temporary file of its own (mode 0600), is synced
-  and renamed into place; length 0 removes the file. Two saves at once,
-  then one every 5 seconds, per run; a refused save is 0, never a fault.
-  `load` costs 1 000 units of fuel and 4 a byte it may write, `save` 4 a
-  byte it writes. What is kept differs between the people at a table and
-  is never shared state.
+  `<file>.data` beside its module (`.data` in the case of `.wasm`'s
+  letters, so that no two modules of one folder share a blob): only the
+  player's own seat at a folder app has one (at one window, the first seat
+  saves and the others only load; a watcher and a built-in game have
+  none). It is read at each `load`, on the game thread: a regular file of
+  at most 64 kB, checked again once opened (on Unix opened without
+  waiting, the same file as was looked at, and no other name linked to
+  it), read to 64 kB and a byte; anything else is nothing kept. A save
+  goes through a temporary file of its own (mode 0600), is synced and
+  renamed into place; length 0 removes the file. Two saves at once, then
+  one every 5 seconds, per run; a refused save is 0, never a fault. Every
+  `load` costs the fuel of reading a whole blob, 1 000 units and 4 for
+  each of 64 kB, whatever room it gives (so at most 76 in one call);
+  `save` 1 000 and 4 a byte it writes. What is kept differs between the
+  people at a table and is never shared state.
 - **Coming back.** The voice channel is joined again with the connection.
   A voice connection that worked and then broke, or that the server starts
   over (`renegotiate`), is made again, at most five times in a row with
@@ -2291,7 +2294,16 @@ numbers:
     oldest are fetched again in a circle; with more than 256 MB of
     thumbnails the oldest stay blank until half of that is free again.
     `verify_memory.sh`, which measures this, has not run since the cache
-    was last changed. The lockfile holds no crate with an advisory that
+    was last changed. An app's blob is refused when another name links to
+    the same file (a hard link to `identity.json` would hand the key to the
+    app) on Unix only: Windows has no stable way to count a file's links,
+    so there such a blob is read. A blob or a module is looked at, then
+    opened without a guard against links: swapped for one in between, the
+    open goes through it (no bytes do: the file opened is checked to be
+    the one looked at), which can reach a device or a path that blocks. A
+    save cut short by the program's death leaves its temporary file beside
+    the blob. Names shown for apps keep invisible format characters (U+200B
+    and the like), so one app can pass for another of the list. The lockfile holds no crate with an advisory that
     the root lock has closed, but keeps `wasmi` 2.0.2 and `spin` 0.9.8,
     which were yanked.
 
