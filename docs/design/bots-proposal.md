@@ -174,23 +174,43 @@ with a panel and a press with an edit, and is what the end-to-end tests run agai
 - **Payments.**
 - **Pictures in panels.** A bot attaches files like anyone.
 
-## 9. Steps
+## 9. Roadmap
 
-Each is usable alone. From step 1 on, each brings its tests where a client misbehaves
-(`server/tests/protocol.rs`), where a server does (`core/tests/hostile.rs`, a line in
-`core/tests/damaged.rs`), and what a hostile server can make the page draw (`e2e/render.mjs`).
+Each step is usable alone and ends on `main`. From step 1 on, each brings its tests where a
+client misbehaves (`server/tests/protocol.rs`), where a server does (`core/tests/hostile.rs`, a
+line in `core/tests/damaged.rs`), and what a hostile server can make the page draw
+(`e2e/render.mjs`); each is built in the web client and in the native one; and each lists what
+it leaves open under Known gaps. Size is relative: S a few days of work, L several weeks.
 
-| | What | Protocol |
-|---|---|---|
-| 0 | Every part of §3 to §6 on the specimen page, with made-up data. The look is judged before anything is fixed. | none |
-| 1 | The mark, the square, the section in the member list, the card. | feature `bot`, one action |
-| 2 | Panels, shown. Buttons are drawn and do nothing yet. | `meta.ui`, checked |
-| 3 | Presses. | feature `press`, one signed string, a budget |
-| 4 | Commands and the palette. | declared commands, `meta.cmd` |
-| 5 | The example bot; the native client draws and does all of it. | none |
+| | Step | What people get | Protocol | Size |
+|---|---|---|---|---|
+| 0 | **The look.** Done: this proposal and the mock on the specimen page. Left: the decisions of §10 and §11. | Nothing yet | none | |
+| 1 | **A bot is a bot.** The mark, the square everywhere a disc would be, the section in the member list, the card, Server settings → Bots. | Bots that exist today as plain members can be told apart, and what they read is in sight. | feature `bot`, one action | M |
+| 2 | **Panels.** `fields`, `status`, `buttons`, `choice`, drawn; buttons do nothing yet. With it, `bots/example` on `core/`: a bot that posts a panel. | Bots that report: builds, rotas, anything stated in lines. | `meta.ui`, checked | M |
+| 3 | **Presses.** | Bots one can answer with a button. | feature `press`, one signed string, a budget | M |
+| 4 | **The assistant.** A bot in this repository that answers when named in a channel and in a conversation with it, by a model its operator points it at; answers arrive by edits, "Stop" is a press, and each answer says what was read. | The first bot most servers will want. Needs steps 1 to 3 and no commands. | none; a budget for a bot's edits | M |
+| 5 | **Commands.** Declared by the bot, the palette, arguments as fields, the quiet line in the channel. | Orders without guessing at syntax. | declared commands, `meta.cmd` | L |
+| 6 | **Progress, and a panel that stays.** | What the two bots below stand on; useful alone for anything that runs for a while. | `progress` block, one kept panel per bot and channel | S |
+| 7 | **Music.** A bot that speaks in a voice channel: files of this server, decoded and sent as Opus; its queue in a kept panel. | Music in a voice channel. | none for clients | L |
+| 8 | **Film.** A bot that shares a picture into a voice channel: a file of this server as H.264, with sound. | Watching together. | none for clients | L |
+| 9 | **Later, each on its own.** Presses everyone sees and that are counted (polls). A press that carries a number (dragging to a place in a film). Bots that moderate. | | | |
 
-The native client is the largest cost not visible in this table: it is to do what the web client
-does, so every step has a second half there.
+Why this order: steps 1 to 3 are what every bot needs, and after them a bot is already worth
+having. The assistant comes before commands because it needs none, and it tries panels, presses
+and edits under real use before more is built on them. Music and film come last because their
+cost is not in the interface: `core/` has no codec, so a bot that is heard or seen needs an
+encoder of its own and a way to read media files, and that is most of steps 7 and 8.
+
+What can go wrong with this plan:
+
+- **Everything is built twice.** The native client is to do what the web client does. Steps 1,
+  2 and 5 have the most to draw and so the most to repeat.
+- **Steps 7 and 8 may turn out to be one piece of work or three.** Nothing here was measured:
+  whether a bot can keep a film's picture and sound together through the server as it is, and
+  what a file's decoding costs the machine the bot runs on, is not known until it is tried. A
+  spike before step 7 is the cheap way to find out.
+- **The assistant is only as private as its operator makes it.** The repository can ship the
+  bot; which model it asks, and where that runs, is the operator's choice and their note (§11).
 
 ## 10. Open
 
