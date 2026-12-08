@@ -331,7 +331,8 @@ themes, `src/effects.rs`), comes from the same repository and moves with it.
 
 Two of Rune's crates, `rune` and `rune-image`, are not taken from git but
 from a copy at the same commit with three changes to its CPU painter and
-its X11 frames (`../third_party/rune`, whose `README.md` says what they
+its X11 frames, and a fix to how a moving window drawn on the CPU asks
+for its next frame on Wayland (`../third_party/rune`, whose `README.md` says what they
 are, and `RUNE-CHANGES.md` why): `[patch."https://github.com/anomalyco/rune"]`
 in `Cargo.toml`. In `Cargo.lock` those two entries have no `source` line,
 and nothing else differs. Moving Rune to another commit means a new copy

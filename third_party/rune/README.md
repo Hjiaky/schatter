@@ -1,4 +1,4 @@
-# Rune's `rune` and `rune-image`, with three changes
+# Rune's `rune` and `rune-image`, with four changes
 
 This is a copy of two crates of [Rune](https://github.com/anomalyco/rune),
 `rune` and `rune-image`, as they are at commit
@@ -23,7 +23,9 @@ dependency by two lines: the entries `rune` and `rune-image` have no
 The copy is Rune's but for three changes to its CPU painter and its X11
 frames, which make watching a shared screen without a graphics card cost
 about a third of a core where it cost 84 to 88 % (`native/RUNE-CHANGES.md`
-has the measurements), and for one attribute in
+has the measurements), a fourth, a fix of a few lines to how a window
+drawn on the CPU asks for its next frame on Wayland, and for one
+attribute in
 `platform/wayland/primary_selection/machine.rs` that allows Rune's own
 warning at this commit (`Availability::Unavailable` is constructed only by
 its tests): a path dependency shows Rune's warnings where the git
@@ -61,34 +63,59 @@ changed; a tile repaints only when a row it can sample has a newer stamp.
 A screen where every row changes (a film, a scrolled page) gains nothing
 from this. `rows_tests.rs` compares 60 frames with paintings from scratch.
 
-The commits were made as a trial on another branch and taken over as
-they were; the names of their subjects are from then. A fourth change, a
-streaming picture drawn from its own buffer instead of a copy in the
-atlas, was measured there and not kept: it gained a few points inside the
-spread of the runs, and it changed what `Pixels::replace` hands back and
-when.
+**4. Motion's next frame on Wayland** (`window/linux/cpu_frame.rs`:
+`settle`, `next_frame`; `window/linux/cpu_frame_tests.rs`). A window
+drawn on the CPU that is still moving after a frame (a hover's fade, a
+scroll's glide) has to ask for the next one. With no compositor pacing it
+(X11, or a Wayland frame that sent nothing) a timer a refresh interval
+on asks; where the frame went to a Wayland compositor, Rune meant the
+compositor's frame callback to pace the next frame (`winit` holds a
+redraw until the callback comes) but asked for no redraw, so none came:
+the motion stopped after its first step until something else woke the
+window. In Schatter that is the window's clock, once a second, so a
+message row the pointer had left kept its hover fill and toolbar, part
+faded, for up to a second (`native/RELEASE.md`). `settle` now asks for
+the redraw there, as Rune's GPU frames do (`host::draw`). It is upstream's
+fault, not the other changes': the program built against Rune from git,
+without the copy, shows it the same. `native/tests/hover.rs`, run by
+`native/wayland.sh`, moves a virtual pointer over the message list of
+the program in a headless Sway and compares the screen a second after
+each move with the picture it should be: before the change 5 to 7 of 47
+were wrong in each of five runs (three of them against Rune from git),
+after it none of 47 in each of five; `next_frame`'s test is in
+`cpu_frame_tests.rs`, which `native/rune-tests.sh` runs.
+
+The first three commits were made as a trial on another branch and taken
+over as they were; the names of their subjects are from then. Another
+change, a streaming picture drawn from its own buffer instead of a copy
+in the atlas, was measured there and not kept: it gained a few points
+inside the spread of the runs, and it changed what `Pixels::replace`
+hands back and when.
 
 ## Their tests
 
 Rune's own tests read files across its whole repository, so they do not
 build here. `native/rune-tests.sh` lays the two crates over a copy of
 cargo's checkout of Rune at the pinned commit (any build of `native/`
-fetches it) and runs the painter's, the X11 frames' and the image atlas's
-tests there, in Rune's workspace and lock, then the X11 test on four Xvfb
+fetches it) and runs the painter's, the X11 frames', the Linux CPU
+window's frames' and the image atlas's tests there, in Rune's workspace and lock, then the X11 test on four Xvfb
 servers: with MIT-SHM, without it, over TCP and with `RUNE_X11_SHM=0`.
 
 ## Moving the pin
 
 Rune moves fast and has no releases; by 8 December 2026 its `dev` had
-over a thousand commits more than the pin, and every file the changes
-touch had changed. Moving the pin is a fresh copy of the two crates at the
+over a thousand commits more than the pin, and every file the first three
+changes touch had changed. Moving the pin is a fresh copy of the two crates at the
 new commit, this `Cargo.toml` made again from Rune's root manifest, the
-`workspace = "../.."` line in each copied manifest, and the three changes
-made again (`git apply --3way` of each commit's diff applied, at that
-date, with a few conflicts each, and change 3's atlas part done again by
-hand, since the atlas moved to `atlas.rs`). Upstream has since added
+`workspace = "../.."` line in each copied manifest, and the four changes
+made again (the first three: `git apply --3way` of each commit's diff
+applied, at that date, with a few conflicts each, and change 3's atlas
+part done again by hand, since the atlas moved to `atlas.rs`; the fourth
+is a few lines, made again by hand). Upstream has since added
 `Pixels::update_rects` (a producer's changed rectangles); change 3 should
-look at building on it. Then `native/rune-tests.sh`, the checks in
+look at building on it; change 4 is gone once Rune's `settle` for a CPU
+frame asks for the next one where the compositor paces it. Then
+`native/rune-tests.sh`, the checks in
 `native/README.md`, and `measure.sh` once to see the gain kept. Every
 `rev` in `native/Cargo.toml` moves together, and `native/Cargo.lock`
 keeps the two lines without `source`.
@@ -97,8 +124,8 @@ keeps the two lines without `source`.
 
 A copy is the simplest way to carry them, not the best: it costs the
 repository Rune's two crates whole, and a move of the pin is a new copy
-rather than a rebase. A fork of Rune holding the three changes as commits,
+rather than a rebase. A fork of Rune holding the four changes as commits,
 taken as the git dependency, is the better home once there is one; and
 each change, and the allowed warning, should be dropped as soon as Rune
 itself has it. Rune takes issues rather than pull requests; asking its
-authors for the three, with the numbers and the tests, is still open.
+authors for the four, with the numbers and the tests, is still open.

@@ -1214,8 +1214,14 @@ picture that changed repaints only the tiles over the rows that changed,
 which the atlas finds by comparing each row as it copies it, instead of
 hashing every texel each frame. Watching a shared screen without a
 graphics card took 84 to 88 % of a core before them and takes about a
-third with them (`native/RUNE-CHANGES.md`, which also has a fourth
-change that was measured and dropped). `native/Cargo.toml` takes the
+third with them (`native/RUNE-CHANGES.md`, which also has a change
+that was measured and dropped). A fourth change carried is a fix of a few
+lines to Rune's own code: on Wayland a window drawn on the CPU that was
+still moving after a frame asked for no next one, so a hover's fade
+stopped after its first step until the window's clock woke it a second
+later, and a row the pointer had left kept its toolbar meanwhile; it now
+asks, as Rune's GPU frames do (`native/tests/hover.rs`, run by
+`native/wayland.sh`, which found it). `native/Cargo.toml` takes the
 copy with a `[patch]` of Rune's git URL, so `Cargo.lock` differs only in
 the two entries having no source; `native/rune-tests.sh` runs Rune's own
 tests of what was changed, in a checkout of Rune with the copy laid over
@@ -3403,7 +3409,7 @@ numbers:
     they came shows what the server wrote.
 36. Rune's two crates built from a copy (`third_party/rune/`,
     `native/RUNE-CHANGES.md`) are carried by hand: every move of Rune's pin
-    is a fresh copy of them at the new commit with the three changes made
+    is a fresh copy of them at the new commit with the four changes made
     again, then `native/rune-tests.sh`, the native checks and a
     measurement, and nothing does it for us; while it is not done, the
     copy keeps Rune's fixes in those two crates out. X11 frames go through

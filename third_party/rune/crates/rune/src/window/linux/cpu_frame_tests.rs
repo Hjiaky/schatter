@@ -1,4 +1,4 @@
-use super::clear_corners;
+use super::{NextFrame, clear_corners, next_frame};
 
 const W: u32 = 64;
 const H: u32 = 48;
@@ -76,4 +76,14 @@ fn a_radius_between_pixels_clears_no_pixel_whose_centre_is_past_the_arcs_centre(
     assert_eq!(pixel(&bytes, 0, H - 1), [0; 4]);
     assert_eq!(pixel(&bytes, 8, H - 1), [200; 4]);
     assert_eq!(pixel(&bytes, 0, H - 9), [200; 4]);
+}
+
+// Schatter's copy: motion that went to a pacing compositor asks for its next frame; before, it
+// asked for none, and a hover's fade on Wayland stopped after its first step.
+#[test]
+fn motion_asks_for_its_next_frame_paced_or_by_the_clock() {
+    assert_eq!(next_frame(false, true), NextFrame::Redraw);
+    assert_eq!(next_frame(false, false), NextFrame::Timer);
+    assert_eq!(next_frame(true, true), NextFrame::Rest);
+    assert_eq!(next_frame(true, false), NextFrame::Rest);
 }

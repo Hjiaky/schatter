@@ -458,11 +458,40 @@ impl FrameHost for CpuWindowFrame<'_> {
         // redraw until then), if this frame sent it anything; otherwise the display's refresh
         // interval from now, as nothing else paces a CPU frame.
         let paced = self.sent && l.native.mode.cpu().is_some_and(|cpu| cpu.frames.paced());
-        if !self.host.idle && !paced {
-            let hz = l.window.current_monitor().and_then(|m| m.refresh_rate_millihertz()).map_or(60., |mhz| f64::from(mhz) / 1000.);
-            l.backoff_step(BackoffEvent::At(crate::time::now() + std::time::Duration::from_secs_f64(1. / hz.clamp(24., 480.))));
+        match next_frame(self.host.idle, paced) {
+            NextFrame::Rest => {}
+            // Schatter's copy: the redraw is asked for here, as a GPU frame's settle does
+            // (`host::draw`); winit holds it until the frame callback comes. Without it nothing
+            // asked, and motion on Wayland stopped after its first frame until something else
+            // woke the window (`native/tests/hover.rs`).
+            NextFrame::Redraw => l.request_redraw(),
+            NextFrame::Timer => {
+                let hz = l.window.current_monitor().and_then(|m| m.refresh_rate_millihertz()).map_or(60., |mhz| f64::from(mhz) / 1000.);
+                l.backoff_step(BackoffEvent::At(crate::time::now() + std::time::Duration::from_secs_f64(1. / hz.clamp(24., 480.))));
+            }
         }
         self.host.meter.set_pacing(l.pacing_state(!self.host.idle));
+    }
+}
+
+/// How the next CPU frame of a window that is still moving is asked for (Schatter's copy).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum NextFrame {
+    /// Nothing moves: none is.
+    Rest,
+    /// A redraw now, which the compositor's frame callback paces.
+    Redraw,
+    /// A timer, a refresh interval from now.
+    Timer,
+}
+
+/// The frame just drawn left the window `idle` or not; `paced`: it went to a compositor that
+/// paces frames (a Wayland frame callback was asked for with it).
+pub(super) const fn next_frame(idle: bool, paced: bool) -> NextFrame {
+    match (idle, paced) {
+        (true, _) => NextFrame::Rest,
+        (false, true) => NextFrame::Redraw,
+        (false, false) => NextFrame::Timer,
     }
 }
 

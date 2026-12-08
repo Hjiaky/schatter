@@ -19,9 +19,10 @@ rsync -a --delete --exclude target ../third_party/rune/crates/rune/ "$work"/crat
 rsync -a --delete --exclude target ../third_party/rune/crates/rune-image/ "$work"/crates/rune-image/
 cd "$work"
 export RUSTUP_TOOLCHAIN=${RUSTUP_TOOLCHAIN:-stable}
-# The CPU painter (render::cpu_boot), the X11 frames (platform::cpu_frames) and
-# the image atlas.
-cargo test --locked -p rune --lib "$@" -- render::cpu_boot platform::cpu_frames
+# The CPU painter (render::cpu_boot), the X11 frames (platform::cpu_frames),
+# how a moving CPU window asks for its next frame (window::linux::cpu_frame)
+# and the image atlas.
+cargo test --locked -p rune --lib "$@" -- render::cpu_boot platform::cpu_frames window::linux::cpu_frame
 cargo test --locked -p rune-image --lib "$@"
 # X11 frames on real servers, where Xvfb is installed: one with MIT-SHM (frames
 # go through shared memory), one without it, one reached over TCP (a remote

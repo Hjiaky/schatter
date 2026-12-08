@@ -1411,18 +1411,26 @@ the screen); `stage.rs` tests the dropping, the sizes and the buffer, and
   toolbar change in steps. With the pointer parked off the list the same
   X11 run drew 2.8 frames a second (Wayland 4.4); with it over the list
   8.8 (9.9 in the measurement above; Wayland 4.2 to 5.2 in five runs). So the 10 against
-  4 is the pointer, not the messages. What is not explained: on Wayland
-  the pointer over the list makes no such train (a move to another row
-  is one frame, 4 ms after the move, in five of five tries) while the
-  row's hover fill and toolbar do appear (a screenshot 700 ms after the
-  move shows them). Whether Wayland skips the step-wise change or
-  stops drawing after its first step was not settled: in one of four
-  screenshots the toolbar of the row the pointer had left was still
-  there 700 ms later, in the others not; Rune's copy was not changed or
-  instrumented. A person on Wayland sees every message at once either
-  way; what is open is the hover's fade, to be looked at by someone with a
-  Wayland desktop and a pointer. The start (a window in 24 ms, usable
-  in 72) is Sway's tree asked, not X's.
+  4 is the pointer, not the messages. That Wayland drew no such train
+  (a move to another row was one frame, 4 ms after the move, in five of
+  five tries) was a fault, Rune's, and it is fixed in the copy (its
+  change 4): a window drawn on the CPU that was still moving after a
+  frame it sent to a Wayland compositor asked for no next frame, leaving
+  it to the compositor's frame callback, which paces only a redraw that
+  is asked for. The fade stopped after its first step and went on at the
+  window's next wake, its clock once a second, where it jumped to its
+  end; so a row the pointer had left kept its fill and toolbar, part
+  faded, for up to a second (the toolbar seen 700 ms after a move in one
+  of four screenshots). `tests/hover.rs`, run by `wayland.sh`, moves a
+  virtual pointer over the list 47 times and compares the screen a
+  second after each move with what it should be: before the fix 5 to 7
+  were wrong in each of five runs, three of them with Rune from git
+  without the copy (so not the copy's other changes), after it none in
+  five, and a move draws about ten frames where it drew about four. The
+  Wayland frame counts above (4.2 to 5.2 a second in the busy channel)
+  were measured before the fix and not again; with it Wayland draws the
+  train too, as X11 does. The start (a window in 24 ms, usable in 72)
+  is Sway's tree asked, not X's.
 
   Rune's `rune` and `rune-image` are built from a copy
   (`../third_party/rune`) with three of the four changes this section
@@ -1435,8 +1443,9 @@ the screen); `stage.rs` tests the dropping, the sizes and the buffer, and
   drawing a picture from its own buffer instead of copying it into Rune's
   atlas, was tried and not kept: it gained a few points, inside the
   spread of the runs but for the filled window, and it changed what
-  `Pixels::replace` hands back and when. What remains slow: the decoder
-  and the conversion to RGBA (OpenH264, `schatter_video`) are now the
+  `Pixels::replace` hands back and when. (The copy also carries a fix of
+  Rune's own, its change 4: the Wayland frames above.) What remains
+  slow: the decoder and the conversion to RGBA (OpenH264, `schatter_video`) are now the
   largest part (in the run again, 14 of 32.5 % at 1280 × 720, 39 of
   70.9 % at 1920 × 1080 and 60 a second and 42 of 75.2 % for the filled
   window, where Rune's painting threads took 5, 11 and 16 %); and a

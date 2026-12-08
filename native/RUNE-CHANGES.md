@@ -393,3 +393,31 @@ the git dependency, with the three commits rebased at each move of the
 pin, is the better home than the copy, once there is one; move the pin
 often, so that each rebase stays small, and drop each change (and the
 allowed warning) as Rune takes it.
+
+## A fourth change, a fix
+
+Later, and not part of the trial: the copy also carries a fix of a few
+lines to Rune's own code, change 4 in `../third_party/rune/README.md`.
+On Wayland a window drawn on the CPU that was still moving after a frame
+asked for no next frame: `settle` in `window/linux/cpu_frame.rs` left the
+next one to the compositor's frame callback, which paces a redraw that
+is asked for and asks for none. The motion stopped after its first step,
+and went on only when something else woke the window; in Schatter the
+window's clock, once a second. A person saw it as a message row's hover
+fill and toolbar left behind, part faded, for up to a second after the
+pointer moved to another row (on X11 a timer asks, and the fade is a
+train of frames). `settle` now asks for the redraw, as Rune's GPU frames
+do.
+
+`tests/hover.rs` (run by `wayland.sh`) found it and guards it: the
+program in a headless Sway, a virtual pointer moved over the message
+list 47 times (from row to row, quickly and slowly, off the list and
+back, and while a message arrives), and a second after each move the
+screen compared with the picture it should be. Before the fix 6 and 5
+of 47 were wrong in two runs with the copy (a third stopped at its first
+wrong picture), and 7, 5 and 7 in three with Rune from git without the
+copy, every one right again three seconds later; so the fault is Rune's, not the
+three changes'. After it none of 47 was wrong in each of five runs, and
+a move draws about ten frames where it drew about four. Rune should be
+asked for it with the other three, and it is dropped as soon as Rune's
+`settle` asks for the frame itself.
