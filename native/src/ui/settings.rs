@@ -3,8 +3,8 @@
 //! `settings.json`; the name and the picture go to every server.
 
 use rune::{
-    Align, Cursor, Cx, Drag, El, FileDialogOptions, KeyEvent, Link, Phase, ScrollSpec, Shadow,
-    Span, TextEdit, TextStyle, Tx, col, el, rich, row, text, text_input,
+    Align, Cursor, Cx, Drag, El, FileDialogOptions, KeyEvent, Link, Phase, ScrollSpec, Span,
+    TextEdit, TextStyle, Tx, col, el, rich, row, text, text_input,
 };
 
 use super::i18n::{LOCALES, t, tp};
@@ -1811,12 +1811,7 @@ impl Client {
                 .w_full()
                 .h_full()
                 .radius(RADIUS_S)
-                .clip_rounded(RADIUS_S)
-                .box_shadow(Shadow {
-                    spread: 1.0,
-                    color: th.ring,
-                    ..Shadow::default()
-                });
+                .clip_rounded(RADIUS_S);
             // The system's choice: half of each.
             let picture = if id == "system" {
                 picture
@@ -1825,7 +1820,14 @@ impl Client {
             } else {
                 picture.child(look(&made(id), true))
             };
-            let mut frame = el().h(56.0).child(picture);
+            // `box-shadow: 0 0 0 1px var(--ring)`: a ring just outside the
+            // picture, drawn over it (the picture's clip would take a
+            // shadow of its own away).
+            let mut frame = el().h(56.0).child(picture).child(
+                el().pin(Some(-1.0), Some(-1.0), Some(-1.0), Some(-1.0))
+                    .radius(RADIUS_S + 1.0)
+                    .border(1.0, th.ring),
+            );
             if chosen {
                 frame = frame.child(
                     el().pin(Some(-4.0), Some(-4.0), Some(-4.0), Some(-4.0))

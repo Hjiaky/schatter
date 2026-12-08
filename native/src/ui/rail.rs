@@ -92,7 +92,7 @@ impl Client {
         .scroll(ScrollSpec::default());
         column = column
             .child(self.dms_tile())
-            .child(el().w(32.0).h(2.0).radius(1.0).fill(th.fill));
+            .child(el().w(24.0).h(2.0).radius(1.0).fill(th.fill));
         for s in &self.servers {
             let key = s.key.clone();
             let name = s.name();

@@ -1968,9 +1968,10 @@ impl Client {
             .on_press(|s: &mut Client| s.make_invite()),
         };
         let shown = match &link {
-            // Selectable, to be copied by hand as well (`user-select`).
+            // Selectable, to be copied by hand as well (`user-select`); in
+            // the web's `.mono`, the small size.
             Some(link) => text(link.clone())
-                .font(TEXT_M.mono())
+                .font(TEXT_S.mono())
                 .color(th.text)
                 .selectable(true),
             None => text(if creating {
@@ -1978,7 +1979,7 @@ impl Client {
             } else {
                 t("dialogs.invite.noLink")
             })
-            .font(TEXT_M.mono())
+            .font(TEXT_S.mono())
             .color(th.text_3),
         };
         col()

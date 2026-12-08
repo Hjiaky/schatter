@@ -240,7 +240,6 @@ impl Client {
                                 || s.eph_unseen.contains_key(&c.id),
                         )
                     }),
-                    c.can("manage_messages"),
                 )
             })
             .collect();
@@ -327,7 +326,7 @@ impl Client {
             true,
             th,
         ));
-        for (id, name, chat, managed) in voice {
+        for (id, name, chat) in voice {
             let here = self.voice.server.as_deref() == Some(key)
                 && self.voice.channel.as_deref() == Some(id.as_str());
             let (k, c) = (key.to_owned(), id.clone());
@@ -338,7 +337,10 @@ impl Client {
                 .center_y()
                 .gap(S2)
                 .h(H_ROW)
-                .px(S2)
+                // The web's row ends at its controls, each with a margin
+                // of 4 to its right; the chat button keeps one too where
+                // none follow.
+                .pl(S2)
                 .radius(RADIUS_S)
                 .cursor(Cursor::Pointer);
             row = if here {
@@ -397,6 +399,7 @@ impl Client {
                     .radius(RADIUS_S)
                     .cursor(Cursor::Pointer)
                     .named(tp("sidebar.channel.chat", &[("name", &name)]))
+                    .mr(if can_manage { 0.0 } else { S1 })
                     .on_press_tx(move |s: &mut Client, tx| s.open_channel(c.clone(), tx));
                 button = if open {
                     button.fill(th.fill)
@@ -418,20 +421,10 @@ impl Client {
                 }
                 row = row.child(button);
             }
-            let mut tools = rune::row().group_opacity(0.0, 1.0);
-            if files && managed && chat.is_some() {
-                let (k, c) = (key.to_owned(), id.clone());
-                tools = tools.child(
-                    parts::icon_btn(format!("files-{id}"), "file", false, th)
-                        .w(28.0)
-                        .h(H_SMALL)
-                        .named(tp("sidebar.channel.files", &[("name", &name)]))
-                        .on_press_tx(move |s: &mut Client, tx| {
-                            let d = FileBrowser::new(k.clone(), Some(c.clone()));
-                            s.open_files(d, tx);
-                        }),
-                );
-            }
+            // As on the web: settings and delete, and no files button
+            // (a voice channel's files are in the server's file browser),
+            // so that its chat button stands where the web's does.
+            let mut tools = rune::row().group_opacity(0.0, 1.0).gap(S1).pr(S1).ml(-S1);
             if can_manage && acl {
                 let (k, c) = (key.to_owned(), id.clone());
                 tools = tools.child(
@@ -447,8 +440,11 @@ impl Client {
             }
             if can_manage {
                 tools = tools.child(self.delete_channel_btn(key, &id, &name, true, cx));
+                row = row.child(tools);
+            } else if chat.is_none() {
+                row = row.pr(S2);
             }
-            list = list.child(row.child(tools));
+            list = list.child(row);
             list = list.children(self.occupants(key, &id, here, &me, cx));
         }
         list
