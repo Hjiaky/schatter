@@ -1322,6 +1322,17 @@ versions the server does not (`native/README.md`). It runs on Linux
   above the list, pressable, folded per channel in `settings.json` (at
   most 200 channels); keep and let go are offered in a message's toolbar
   to whoever may manage messages there.
+- **A bot's commands** (`ui/command.rs`, feature `commands`): `/` at the
+  start of an empty line opens the palette, whose lists are asked for each
+  time it opens, never pushed; only the answer for the place last asked
+  about is kept, at most 16 bots marked a bot now, each once. A chosen
+  command takes the line's place as fields (a member or channel completes
+  as a mention does, a needed choice starts on "Choose" and steps with the
+  arrows); Enter sends it as a message whose `meta` is the run alone, and
+  what is wrong is said on the line's notice. A run in a channel is one
+  quiet line from `State::command`, checked against the bot's list where
+  it is known, its options named by label; nothing a bot or server sends
+  opens or changes the line.
 - **Pokes** are shown and sent as in the web client, only where the
   server lists them: 4 shown for a server, none from someone blocked, and
   one id rung for once while the program runs (of the last 200 that

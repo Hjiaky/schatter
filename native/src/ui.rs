@@ -8,6 +8,7 @@
 //! obeyed, and cut to lengths a window can show.
 
 pub mod chat;
+pub mod command;
 pub mod dialogs;
 pub mod emoji;
 pub mod game;
@@ -678,6 +679,15 @@ pub struct Client {
     eph_ttl: u32,
     eph_picks: Vec<(crate::net::EphPick, u64)>,
     mention: Option<chat::Mention>,
+    /// The commands of the place last asked about (feature `commands`).
+    commands: Option<command::Lists>,
+    /// The entry of the palette the keyboard is on; the text at which
+    /// Escape put it away; whether its lists were asked for since it opened.
+    palette_at: usize,
+    palette_shut: Option<String>,
+    palette_asked: bool,
+    /// A chosen command, in place of the line.
+    command_form: Option<command::Form>,
     revealed: HashSet<String>,
     expanded: HashSet<String>,
     /// The messages of the rows as parsed, kept from one rebuild to the
@@ -867,6 +877,11 @@ impl Client {
             eph_ttl: 600,
             eph_picks: Vec::new(),
             mention: None,
+            commands: None,
+            palette_at: 0,
+            palette_shut: None,
+            palette_asked: false,
+            command_form: None,
             revealed: HashSet::new(),
             expanded: HashSet::new(),
             parsed: RefCell::default(),
@@ -1313,10 +1328,20 @@ impl Client {
                 self.rebuild();
             }
             Update::NotSent { server, id, why } => {
+                let mut command = false;
                 if let Some(s) = self.server_mut(&server)
                     && let Some(p) = s.pending.iter_mut().find(|p| p.id == id)
                 {
                     p.failed = Some(cut(&why, 200));
+                    command = p
+                        .meta
+                        .as_deref()
+                        .is_some_and(|m| schatter_core::command::Run::read(m).is_some());
+                }
+                // A command that did not go says so where the line says
+                // what went wrong.
+                if command {
+                    self.say_notice(cut(&why, 200));
                 }
                 self.rebuild();
             }
@@ -1517,6 +1542,10 @@ impl Client {
                     .join(", ")
             );
         }
+        let commands = match &frame {
+            Frame::BotCommands { channel, bots, .. } => Some((channel.clone(), bots.clone())),
+            _ => None,
+        };
         let pressed = match &frame {
             Frame::Message { m } if m.author != me => {
                 s.presses.said(&m.channel, Some(&m.author), None)
@@ -1655,6 +1684,15 @@ impl Client {
                         if m.verified { "signed" } else { "UNSIGNED" },
                         m.content.replace('\n', " ")
                     );
+                    if let Some(run) = state.command(m) {
+                        let member = |id: &str| state.members.get(id).map(|m| m.name.clone());
+                        let none = |_: &str| None;
+                        println!(
+                            "TRACE command {channel} {} ran {}",
+                            state.name_of(&m.author),
+                            command::run_words(&run, &member, &none, None).join(" ")
+                        );
+                    }
                     if let Some(p) = state.panel(m) {
                         println!(
                             "TRACE panel {channel} {} {}",
@@ -1946,10 +1984,16 @@ impl Client {
                     ));
                     return self.rebuild();
                 }
+                // A command refused is said on the line's notice too.
                 let known = reference.as_deref().is_some_and(|r| {
                     self.server(&key).is_some_and(|s| {
-                        s.pending.iter().any(|p| p.id == r)
-                            || s.ephemeral.iter().any(|e| e.mine && e.id == r)
+                        s.pending.iter().any(|p| {
+                            p.id == r
+                                && !p
+                                    .meta
+                                    .as_deref()
+                                    .is_some_and(|m| schatter_core::command::Run::read(m).is_some())
+                        }) || s.ephemeral.iter().any(|e| e.mine && e.id == r)
                     })
                 });
                 if let Some(r) = reference.as_deref()
@@ -2058,6 +2102,11 @@ impl Client {
             }
         }
         if pressed {
+            self.rebuild();
+        }
+        if let Some((channel, bots)) = commands
+            && self.take_commands(&key, &channel, &bots)
+        {
             self.rebuild();
         }
         if changed.voice {
