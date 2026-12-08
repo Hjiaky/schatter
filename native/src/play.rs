@@ -965,6 +965,58 @@ mod tests {
         assert_eq!(pool.opened(b"anything", "d".repeat(64)), pool);
     }
 
+    /// The notepad as a person gets it: a file in the folder, listed,
+    /// read again when opened, alone at this window with its blob, typed
+    /// into as the panel hands keys over (both kinds for one press); what
+    /// was typed is kept beside its file.
+    #[test]
+    fn the_notepad_from_the_folder_runs_alone_and_keeps_what_was_typed() {
+        let dir =
+            std::env::temp_dir().join(format!("schatter-native-notepad-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let module = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("crates/game/modules/notepad.wasm");
+        std::fs::copy(module, dir.join("notes.wasm")).unwrap();
+        let list = apps(&crate::apps::list(&dir));
+        let notes = list.iter().find(|a| a.file().is_some()).unwrap();
+        // Its own words: the name the module claims, for one.
+        assert_eq!(notes.name, "Notepad");
+        assert_eq!((notes.min, notes.max), (1, 1));
+        let (wasm, hash) = crate::apps::open(notes.file().unwrap()).unwrap();
+        let notes = notes.opened(&wasm, hash);
+        let mut play = Play::here(&notes, wasm, 1).unwrap();
+        assert!(matches!(play.kind, Kind::HotSeat { players: 1, .. }));
+        play.language(0);
+        for key in "Hi there".chars() {
+            let key = rune::Key::Text(key.to_string());
+            if let Some(code) = key_code(&key) {
+                play.key(code);
+            }
+            for c in typed(&key) {
+                play.text(c);
+            }
+        }
+        // Kind-4 letters and Space are left aside by it; kind 8 carries
+        // them. It saves once it has been quiet a moment.
+        let blob = dir.join("notes.data");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let kept = loop {
+            let looked = play.look();
+            assert!(!play.over, "{:?} {:?}", play.status, looked.events);
+            if let Ok(kept) = std::fs::read(&blob)
+                && !kept.is_empty()
+            {
+                break kept;
+            }
+            assert!(std::time::Instant::now() < deadline, "nothing was kept");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        };
+        assert_eq!(String::from_utf8_lossy(&kept), "Hi there");
+        drop(play);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn an_invitation_to_an_app_is_held_to_what_the_file_says() {
         let hash = "b".repeat(64);
