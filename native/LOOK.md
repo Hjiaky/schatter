@@ -137,9 +137,10 @@ or does something the web client cannot:
   dotted: Rune underlines no other way.
 - **Tooltips** are Rune's own, not the web's `.tip`.
 - **A bot's panel**: its buttons stay in the row instead of riding its
-  bottom edge (reactions do not ride it here either), and a status at work
-  is a still ring, not the web's breathing dot, so a panel asks for no
-  frames.
+  bottom edge (reactions do not ride it here either); a status at work
+  is a still ring, and a press waiting a still dot in the accent, not the
+  web's breathing dot, so a panel asks for no frames. A choice opens the
+  window's own list, not the system's.
 - **The font** is Inter, which Rune brings, where the web takes the
   system's; code is in the system's monospace.
 - **Things move**: Rune eases new rows of the chat in and fades what a

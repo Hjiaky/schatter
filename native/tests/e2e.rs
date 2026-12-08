@@ -1427,7 +1427,74 @@ async fn the_program_from_the_outside() {
     .await;
     bot.run(Duration::from_millis(500)).await;
     screenshot("13-panel");
+
+    // ---- pressing it (feature `press`): each press is answered by the
+    // bot's edit, which ends the wait. The buttons and the choice stay
+    // where they are as the panel grows: it grows above them, and the
+    // list keeps to its newest row.
+    let press = async |app: &mut App, bot: &mut Bot, at: (u32, u32), what: &str, state: &str| {
+        app.forget();
+        click(at.0, at.1);
+        app.expect(bot, &format!("a press of {what}"), |l| {
+            l.starts_with("TRACE press ") && l.ends_with(&format!(" {what}"))
+        })
+        .await;
+        app.expect(bot, "the bot took it", |l| l == "TRACE press_sent to=1")
+            .await;
+        app.expect(bot, "the press answered", |l| l == "TRACE press ended edit")
+            .await;
+        app.expect(bot, &format!("the panel {state}"), |l| {
+            l.starts_with("TRACE panel general Example ") && l.contains(&format!("status={state}"))
+        })
+        .await;
+    };
+    const AGAIN: (u32, u32) = (525, 728);
+    const SECOND: (u32, u32) = (589, 728);
+    const SIZE: (u32, u32) = (615, 802);
+    press(&mut app, &mut bot, AGAIN, "again", "busy").await;
+    app.expect(&mut bot, "done again", |l| {
+        l.starts_with("TRACE panel general Example ") && l.contains("status=done")
+    })
+    .await;
+    press(&mut app, &mut bot, SECOND, "stop", "failed").await;
+    screenshot("14-press-stopped");
+    // Undo stands where Stop stood.
+    press(&mut app, &mut bot, SECOND, "undo", "done").await;
+    // The choice opens its list; an option chosen is pressed.
+    app.forget();
+    click(SIZE.0, SIZE.1);
+    app.expect(&mut bot, "the list of the choice", |l| {
+        l == "TRACE press open size"
+    })
+    .await;
+    bot.run(Duration::from_millis(300)).await;
+    screenshot("15-press-choice");
+    xdotool(&["key", "Down"]);
+    xdotool(&["key", "Return"]);
+    app.expect(&mut bot, "an option chosen", |l| {
+        l.starts_with("TRACE press ") && (l.ends_with(" small") || l.ends_with(" large"))
+    })
+    .await;
+    app.expect(&mut bot, "the choice answered", |l| {
+        l == "TRACE press ended edit"
+    })
+    .await;
+    // The bot gone: said at once that it is not connected.
     drop(example);
+    bot.until("the bot gone", |b| {
+        b.state.members.get(&example_id).is_some_and(|m| !m.online)
+    })
+    .await;
+    app.forget();
+    click(AGAIN.0, AGAIN.1);
+    app.expect(&mut bot, "nobody took it", |l| l == "TRACE press_sent to=0")
+        .await;
+    app.expect(&mut bot, "said at once", |l| {
+        l == "TRACE press ended offline"
+    })
+    .await;
+    bot.run(Duration::from_millis(300)).await;
+    screenshot("16-press-offline");
 
     drop(app);
     server.stop().await;

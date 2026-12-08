@@ -189,6 +189,14 @@ pub enum Cmd {
     Monitor(bool),
     /// Take what the speakers play out of the microphone.
     EchoCancellation(bool),
+    /// Presses `button` (a button's id, or an option's) of the panel of
+    /// the bot's message `msg` in `channel` (feature `press`).
+    Press {
+        server: Key,
+        channel: String,
+        msg: String,
+        button: String,
+    },
     /// Asks `to` for their attention, with a line that may be empty.
     Poke {
         server: Key,
@@ -498,6 +506,18 @@ pub enum Update {
         server: Key,
         id: String,
         to: String,
+    },
+    /// A press of a bot's panel went out under `id`: the server answers
+    /// with `press_sent` or with an error that names it.
+    Pressing {
+        server: Key,
+        msg: String,
+        id: String,
+    },
+    /// A press of the panel of `msg` could not go out.
+    PressNotSent {
+        server: Key,
+        msg: String,
     },
     /// A message could not be sent.
     NotSent {
@@ -1937,6 +1957,32 @@ impl Worker {
                 if self.call.is_some() {
                     self.end_call().await;
                     self.join().await;
+                }
+            }
+            Cmd::Press {
+                server,
+                channel,
+                msg,
+                button,
+            } => {
+                let updates = self.updates.clone();
+                let (key, pressed) = (server.clone(), msg.clone());
+                let sending = self.send_to(&server, |handle| async move {
+                    let told = match handle.press(&channel, &msg, &button).await {
+                        Ok(id) => Update::Pressing {
+                            server: key,
+                            msg,
+                            id,
+                        },
+                        Err(_) => Update::PressNotSent { server: key, msg },
+                    };
+                    let _ = updates.send(told).await;
+                });
+                if !sending {
+                    self.tell(Update::PressNotSent {
+                        server,
+                        msg: pressed,
+                    });
                 }
             }
             Cmd::Poke { server, to, text } => {
