@@ -207,15 +207,26 @@ impl Client {
                 Part::Offline => head.child(small(t("people.group.offline"), th.text_3)),
                 // `.fold`: a button that opens and shuts them, with how
                 // many there are.
+                // The arrow turns a quarter when they are open (`.chev`);
+                // pointed at, it and the words are lit, with no fill.
                 Part::Guests => head
                     .key("members-guests")
-                    .gap(S1)
+                    .gap(S2)
                     .cursor(Cursor::Pointer)
-                    .child(small(if guests_open { "▾" } else { "▸" }, th.text_3))
-                    .child(small(
-                        format!("{} — {all}", t("people.group.guests")),
-                        th.text_3,
-                    ))
+                    .hover_group()
+                    .child(
+                        small("›", th.text_3)
+                            .group_color(th.text)
+                            .rotate(if guests_open {
+                                std::f32::consts::FRAC_PI_2
+                            } else {
+                                0.0
+                            }),
+                    )
+                    .child(
+                        small(format!("{} — {all}", t("people.group.guests")), th.text_3)
+                            .group_color(th.text),
+                    )
                     .on_press(|s: &mut Client| {
                         s.prefs.guests_open = !s.prefs.guests_open;
                         s.save_prefs();
@@ -224,6 +235,11 @@ impl Client {
             };
             if !first {
                 head = head.mt(S4);
+            }
+            // The guests sit at the foot of the column (`margin-top: auto`):
+            // what room is left goes above them.
+            if part == Part::Guests {
+                column = column.child(rune::spacer());
             }
             column = column.child(head);
             first = false;
