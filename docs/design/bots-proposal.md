@@ -6,13 +6,13 @@ and the list of bots, in the server, the core and both clients; how it works now
 core, both clients and `bots/example`** (the wires of §12 and §13; `docs/ARCHITECTURE.md` →
 "Panels", "Presses"). **Step 4, the assistant, is built** (`bots/assistant`; `docs/ARCHITECTURE.md` → "The
 assistant"); the card has no note of whoever added it, so the bot states where its answers are
-made itself. **Step 6 is built in the server, the core and both clients** (progress and
+made itself. **Step 5, commands, is built in the server, the core, `bots/example`
+and the web client** (the wire of §15; `docs/ARCHITECTURE.md` → "Commands"); the native client
+has no palette yet. **Step 6 is built in the server, the core and both clients** (progress and
 kept panels, the wire of §14). **Steps 7 and 8 are
 built** (`bots/music` and `bots/film` on `bots/media`, with `send_screen_audio_at` and
 `http::get_range` in the core and deafened connections given no new voice lines in the server;
-`docs/ARCHITECTURE.md` → "In voice"). **Step 5, commands, is built in the server, the core, `bots/example`
-and the web client** (the wire of §15; `docs/ARCHITECTURE.md` → "Commands"); the native client
-has no palette yet. The rest is a proposal, with a mock of it on the specimen page
+`docs/ARCHITECTURE.md` → "In voice"). The rest is a proposal, with a mock of it on the specimen page
 (`client/src/specimen/Bots.svelte`, made-up data, no protocol). Written 2026-12-07 against commit `53fb4a3`. Every frame,
 name and number below is a sketch to be argued with, not a description of the code. What exists
 today: `core/` is written so that a bot can stand on it (`docs/ARCHITECTURE.md` → "The Rust
