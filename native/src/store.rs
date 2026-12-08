@@ -148,9 +148,17 @@ pub struct Prefs {
     pub members_open: bool,
     /// Emoji used last, newest first.
     pub emoji: Vec<String>,
+    /// The channels whose kept panels are folded, as `server/channel`,
+    /// newest last: at most [`MAX_KEPT_FOLDED`].
+    pub kept_folded: Vec<String>,
     /// Closing the window keeps the program in the tray.
     pub tray: bool,
 }
+
+/// How many channels' folded kept panels are remembered, and how long a
+/// name of one may be.
+pub const MAX_KEPT_FOLDED: usize = 200;
+pub const MAX_KEPT_FOLDED_LEN: usize = 200;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Accent {
@@ -193,6 +201,7 @@ impl Default for Prefs {
             strip_location: true,
             members_open: true,
             emoji: Vec::new(),
+            kept_folded: Vec::new(),
             tray: true,
         }
     }
@@ -278,6 +287,10 @@ impl Prefs {
         self.share_target = short(&self.share_target, 64);
         self.emoji.retain(|e| !e.is_empty() && e.len() <= 32);
         self.emoji.truncate(16);
+        self.kept_folded
+            .retain(|k| !k.is_empty() && k.len() <= MAX_KEPT_FOLDED_LEN);
+        let over = self.kept_folded.len().saturating_sub(MAX_KEPT_FOLDED);
+        self.kept_folded.drain(..over);
         self
     }
 }
@@ -852,6 +865,26 @@ fn private(path: &Path, mode: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folded_kept_panels_are_held_to_their_bounds_as_read() {
+        let mut prefs = Prefs {
+            kept_folded: (0..1000).map(|i| format!("s/{i}")).collect(),
+            ..Prefs::default()
+        };
+        prefs.kept_folded.push(String::new());
+        prefs.kept_folded.push("x".repeat(10_000));
+        let prefs = prefs.sane();
+        assert_eq!(prefs.kept_folded.len(), MAX_KEPT_FOLDED);
+        // The newest kept.
+        assert_eq!(prefs.kept_folded.last().map(String::as_str), Some("s/999"));
+        assert!(
+            prefs
+                .kept_folded
+                .iter()
+                .all(|k| !k.is_empty() && k.len() <= MAX_KEPT_FOLDED_LEN)
+        );
+    }
 
     #[test]
     fn a_chosen_file_is_read_up_to_its_limit_and_no_further() {

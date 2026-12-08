@@ -662,8 +662,9 @@ pub struct Client {
 
     rows: std::rc::Rc<Vec<chat::Row>>,
     rows_for: Option<(Key, String)>,
-    /// The open list of a choice of a bot's panel: server, message, choice.
-    panel_menu: Option<(Key, String, String)>,
+    /// The open list of a choice of a bot's panel: server, message, choice,
+    /// and where that panel is drawn (`panel::panel`'s `place`).
+    panel_menu: Option<(Key, String, String, String)>,
     composer: TextEdit,
     /// What a field that is gone is given to write to (`Client::edit`).
     spare: TextEdit,
@@ -1192,13 +1193,23 @@ impl Client {
                     self.after_ready(tx);
                 }
                 self.tables_now(&server);
+                // What is kept is not in `ready`: asked for again.
+                if let Some(channel) = self.server(&server).and_then(|s| s.selected.clone()) {
+                    self.ask_kept(&server, &channel);
+                }
             }
             Update::Frame { server, frame } => {
                 // Whether the server has tables shows in these.
                 let tables = matches!(*frame, Frame::Server { .. } | Frame::Ready(_));
+                let ready = matches!(*frame, Frame::Ready(_));
                 self.frame(server.clone(), *frame, tx);
                 if tables {
                     self.tables_now(&server);
+                }
+                if ready
+                    && let Some(channel) = self.server(&server).and_then(|s| s.selected.clone())
+                {
+                    self.ask_kept(&server, &channel);
                 }
             }
             Update::Game(started) => self.game_started(*started, tx),
@@ -1495,6 +1506,17 @@ impl Client {
         let changed = state.apply(&frame);
         // Presses of one's own: answered by the bot's edit or its next
         // message there, said to have gone nowhere, or refused.
+        if trace && let Frame::Kept { channel, .. } = &frame {
+            let kept = state.kept(channel);
+            println!(
+                "TRACE kept {} {}",
+                state.channel(channel).map_or("?", |c| c.name.as_str()),
+                kept.iter()
+                    .map(|(m, p)| format!("{}:{}", state.name_of(&m.author), panel::summary(p)))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+        }
         let pressed = match &frame {
             Frame::Message { m } if m.author != me => {
                 s.presses.said(&m.channel, Some(&m.author), None)
@@ -2028,6 +2050,7 @@ impl Client {
                         | Frame::Eph { .. }
                         | Frame::EphSent { .. }
                         | Frame::EphEnd { .. }
+                        | Frame::Kept { .. }
                 ))
                 && touches(&frame, selected.as_deref())
             {
@@ -2201,6 +2224,11 @@ impl Client {
                 s.marked = None;
                 changed = true;
             }
+        }
+        // A progress that runs is drawn again each second, only while one
+        // drawn still moves.
+        if self.progress_moving() {
+            changed = true;
         }
         if changed {
             self.rebuild();
@@ -2549,7 +2577,8 @@ fn touches(frame: &Frame, selected: Option<&str>) -> bool {
         | Frame::Edited { channel, .. }
         | Frame::Deleted { channel, .. }
         | Frame::FileChanged { channel, .. }
-        | Frame::Reaction { channel, .. } => channel,
+        | Frame::Reaction { channel, .. }
+        | Frame::Kept { channel, .. } => channel,
         // About several channels, or none in particular.
         _ => return true,
     };

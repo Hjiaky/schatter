@@ -24,7 +24,7 @@ use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
 use rune::{Cursor, El, col, el, row, text};
-use schatter_core::panel::{Block, Button, Choice, Field, Panel, Status};
+use schatter_core::panel::{Block, Button, Choice, Field, Panel, Progress, Status};
 
 use super::Client;
 use super::i18n::t;
@@ -37,8 +37,9 @@ use super::theme::*;
 pub enum Act {
     /// A button, or an option of a choice, by its id: pressed.
     Press(String),
-    /// The list of the choice of this id: opened.
-    Open(String),
+    /// The list of a choice: opened, hung from its `.select` in the panel
+    /// drawn at `place` (see [`panel`]).
+    Open { choice: String, place: String },
 }
 
 /// What a press does: the message, and what was asked for.
@@ -52,20 +53,25 @@ pub struct Pressing<'a> {
     pub waiting: Option<&'a str>,
 }
 
-/// The panel of message `id`, drawn under its text; `said`, how the last
-/// press of it ended without an answer.
+/// The panel of message `id`, drawn under its text, its elements keyed by
+/// `place` (the message's id in the list; another where the same message
+/// is drawn twice, kept at the top); `said`, how the last
+/// press of it ended without an answer; `now`, the second its progress
+/// shows ([`Progress::at_time`] by the window's clock, [`shown_at`]).
 pub fn panel(
     id: &str,
+    place: &str,
     p: &Panel,
     pressing: Option<Pressing<'_>>,
     said: Option<&str>,
+    now: Option<u32>,
     th: &Theme,
 ) -> El {
-    let mut out = col().key(format!("chat-panel-{id}")).w_full().min_w(0.0);
+    let mut out = col().key(format!("chat-panel-{place}")).w_full().min_w(0.0);
     if let Some(said) = said {
         out = out.child(
             row()
-                .key(format!("chat-panel-{id}-said"))
+                .key(format!("chat-panel-{place}-said"))
                 .role("status")
                 .center_y()
                 .gap(S2)
@@ -75,12 +81,13 @@ pub fn panel(
         );
     }
     for (at, block) in p.blocks.iter().enumerate() {
-        let key = format!("chat-panel-{id}-{at}");
+        let key = format!("chat-panel-{place}-{at}");
         out = out.child(match block {
             Block::Fields(rows) => well(key, rows, th),
             Block::Status { state, text } => status(key, *state, text, th),
-            Block::Buttons(items) => buttons(key, id, items, pressing, th),
-            Block::Choice(choice) => menu(key, id, choice, pressing, th),
+            Block::Buttons(items) => buttons(key, id, place, items, pressing, th),
+            Block::Choice(choice) => menu(key, id, place, choice, pressing, th),
+            Block::Progress(progress) => bar(key, progress, now, th),
         });
     }
     out
@@ -148,6 +155,62 @@ pub fn state_word(state: Status) -> String {
     })
 }
 
+/// The second the progress of `p` shows at `now_ms`, if it has one.
+pub fn shown_at(p: &Panel, now_ms: i64) -> Option<u32> {
+    p.progress_block().map(|b| b.at_time(now_ms))
+}
+
+/// Whether the progress of `p` still moves at `now_ms`, and so wants the
+/// window's clock to draw it again each second.
+pub fn moving(p: &Panel, now_ms: i64) -> bool {
+    p.progress_block().is_some_and(|b| b.moving(now_ms))
+}
+
+/// Seconds as the web client writes them: `m:ss`, or `h:mm:ss` where the
+/// longest time shown is an hour or more.
+pub fn clock(seconds: u32, longest: u32) -> String {
+    let (h, m, s) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    if longest >= 3600 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{}:{s:02}", seconds / 60)
+    }
+}
+
+/// How far along something is: a thin track, its fill and the two times,
+/// in the tone of secondary text, never the accent (which would say
+/// "yours"). Held to `at`..`of` whatever second it is given.
+fn bar(key: String, p: &Progress, now: Option<u32>, th: &Theme) -> El {
+    const WIDTH: f32 = 300.0;
+    let of = p.of.max(1);
+    let at = now.unwrap_or(p.at).clamp(p.at.min(of), of);
+    let times = format!("{} / {}", clock(at, of), clock(of, of));
+    let part = f64::from(at) / f64::from(of);
+    // At most the track; at least nothing.
+    let filled = (part * f64::from(WIDTH)).clamp(0.0, f64::from(WIDTH)) as f32;
+    row()
+        .key(key)
+        .role("progressbar")
+        .label(times.clone())
+        .center_y()
+        .gap(S3)
+        .w_full()
+        .max_w(420.0)
+        .mt(S2)
+        .mb(S1)
+        .child(
+            el().w(WIDTH)
+                .shrink()
+                .min_w(0.0)
+                .h(4.0)
+                .radius(2.0)
+                .fill(th.fill_hover)
+                .clip_rounded(2.0)
+                .child(el().w(filled).h(4.0).radius(2.0).fill(th.text_2)),
+        )
+        .child(parts::small(times, th.text_2).nowrap())
+}
+
 /// The dot that says a press of one's own waits: in the accent, still (a
 /// panel asks for no frame of its own).
 fn waits(th: &Theme) -> El {
@@ -159,6 +222,7 @@ fn waits(th: &Theme) -> El {
 fn buttons(
     key: String,
     id: &str,
+    place: &str,
     items: &[Button],
     pressing: Option<Pressing<'_>>,
     th: &Theme,
@@ -180,7 +244,7 @@ fn buttons(
             .truncate()
             .min_w(0.0);
         let mut button = row()
-            .key(format!("chat-panel-{id}-b-{}", item.id))
+            .key(format!("chat-panel-{place}-b-{}", item.id))
             .role("button")
             .center_y()
             .gap(S2)
@@ -221,29 +285,46 @@ fn buttons(
 }
 
 /// The key of the `.select` of a choice, which its list hangs from.
-pub fn choice_key(id: &str, choice: &str) -> String {
-    format!("chat-panel-{id}-c-{choice}")
+pub fn choice_key(place: &str, choice: &str) -> String {
+    format!("chat-panel-{place}-c-{choice}")
 }
 
 /// A choice: its label above this window's `.select`, which rests on an
 /// empty line (nothing is chosen until it is pressed). Pressed, it opens
 /// its list ([`choice_list`]); an option chosen is pressed, and stays shown
 /// in the accent while it waits.
-fn menu(key: String, id: &str, choice: &Choice, pressing: Option<Pressing<'_>>, th: &Theme) -> El {
+fn menu(
+    key: String,
+    id: &str,
+    place: &str,
+    choice: &Choice,
+    pressing: Option<Pressing<'_>>,
+    th: &Theme,
+) -> El {
     let waiting = pressing.and_then(|p| p.waiting);
     let chosen = choice
         .options
         .iter()
         .find(|o| Some(o.id.as_str()) == waiting);
     let select = parts::select(
-        choice_key(id, &choice.id),
+        choice_key(place, &choice.id),
         chosen.map_or("", |o| o.label.as_str()),
         th,
     );
     let select = match pressing {
         Some(p) if waiting.is_none() => {
-            let (message, which, press) = (id.to_owned(), choice.id.clone(), p.press);
-            select.on_press(move |s: &mut Client| press(s, &message, Act::Open(which.clone())))
+            let (message, which, at, press) =
+                (id.to_owned(), choice.id.clone(), place.to_owned(), p.press);
+            select.on_press(move |s: &mut Client| {
+                press(
+                    s,
+                    &message,
+                    Act::Open {
+                        choice: which.clone(),
+                        place: at.clone(),
+                    },
+                )
+            })
         }
         Some(_) if chosen.is_some() => select
             .focusable(false)
@@ -286,12 +367,13 @@ fn menu(key: String, id: &str, choice: &Choice, pressing: Option<Pressing<'_>>, 
 /// closes it (`close`).
 pub fn choice_list(
     id: &str,
+    place: &str,
     choice: &Choice,
     press: Press,
     close: fn(&mut Client),
     th: &Theme,
 ) -> El {
-    let anchor = choice_key(id, &choice.id);
+    let anchor = choice_key(place, &choice.id);
     let options = choice
         .options
         .iter()
@@ -315,6 +397,12 @@ pub fn summary(p: &Panel) -> String {
             Block::Status { state, .. } => format!("status={}", state.as_str()),
             Block::Buttons(items) => format!("buttons={}", items.len()),
             Block::Choice(c) => format!("choice={}", c.options.len()),
+            Block::Progress(p) => format!(
+                "progress={}/{}{}",
+                p.at,
+                p.of,
+                if p.since.is_some() { "+" } else { "" }
+            ),
         })
         .collect::<Vec<_>>()
         .join(" ")
@@ -572,21 +660,73 @@ mod tests {
         fn press(_: &mut Client, _: &str, _: Act) {}
         fn close(_: &mut Client) {}
         let p = sample();
-        let _ = panel("m1", &p, None, None, &th);
+        let _ = panel("m1", "m1", &p, None, None, None, &th);
         for waiting in [None, Some("again"), Some("l"), Some("gone")] {
             let _ = panel(
                 "m1",
+                "kept-m1",
                 &p,
                 Some(Pressing { press, waiting }),
                 Some("No answer."),
+                Some(3),
                 &th,
             );
         }
         let Some(Block::Choice(choice)) = p.blocks.last() else {
             panic!()
         };
-        let _ = choice_list("m1", choice, press, close, &th);
+        let _ = choice_list("m1", "m1", choice, press, close, &th);
         assert_eq!(choice_key("m1", "size"), "chat-panel-m1-c-size");
+    }
+
+    #[test]
+    fn a_bar_is_held_to_its_bounds_at_any_clock() {
+        let since = 1_765_000_000_000_i64;
+        let running = Panel::new().progress(Progress::running(30, 200, since));
+        let standing = Panel::new().progress(Progress::new(30, 200));
+        // Counted on by the clock, a second at a time.
+        assert_eq!(shown_at(&running, since), Some(30));
+        assert_eq!(shown_at(&running, since + 999), Some(30));
+        assert_eq!(shown_at(&running, since + 1_000), Some(31));
+        // Never back before `at`, never past `of`, at absurd clocks.
+        for now in [i64::MIN, -1, 0, since - 1, since - 86_400_000] {
+            assert_eq!(shown_at(&running, now), Some(30), "{now}");
+        }
+        for now in [since + 170_000, since + 10_i64.pow(15), i64::MAX] {
+            assert_eq!(shown_at(&running, now), Some(200), "{now}");
+        }
+        // Standing: where it stands, whatever the clock.
+        for now in [i64::MIN, since, i64::MAX] {
+            assert_eq!(shown_at(&standing, now), Some(30));
+            assert!(!moving(&standing, now));
+        }
+        // Moving only until its end, and not for a start far ahead.
+        assert!(moving(&running, since));
+        assert!(!moving(&running, i64::MAX));
+        assert!(!moving(&running, since - 3_600_000));
+        assert!(moving(&running, since - 30_000));
+        assert_eq!(shown_at(&sample(), since), None);
+        assert!(!moving(&sample(), since));
+        // A second out of bounds is drawn held to them.
+        let th = Theme::new(&Look::default(), false);
+        let wide = Panel::new().progress(Progress::running(0, 86_400, since));
+        for now in [None, Some(0), Some(30), Some(200), Some(u32::MAX)] {
+            let _ = panel("m", "m", &running, None, None, now, &th);
+            let _ = panel("m", "m", &wide, None, None, now, &th);
+        }
+    }
+
+    #[test]
+    fn times_are_written_as_the_web_client_writes_them() {
+        assert_eq!(clock(0, 200), "0:00");
+        assert_eq!(clock(75, 200), "1:15");
+        assert_eq!(clock(599, 3599), "9:59");
+        assert_eq!(clock(75, 3600), "0:01:15");
+        assert_eq!(clock(86_400, 86_400), "24:00:00");
+        assert_eq!(
+            summary(&Panel::new().progress(Progress::running(1, 2, 3))),
+            "progress=1/2+"
+        );
     }
 
     const BOT: &str = "bot";
