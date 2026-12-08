@@ -35,12 +35,22 @@ fn image(rect: [f32; 4], uv: [u32; 4], page: usize, flags: u32, wrap: f32) -> In
 
 #[test]
 fn a_picture_that_changes_in_rows_never_leaves_a_stale_one() {
+    changes_in_rows(false);
+}
+
+#[test]
+fn a_picture_drawn_in_place_never_leaves_a_stale_row() {
+    changes_in_rows(true);
+}
+
+fn changes_in_rows(in_place: bool) {
     let (w, h) = (120u32, 90u32);
     let size = (300u32, 260u32);
     let mut rgba: Vec<u8> = (0..w * h * 4).map(|n| if n % 4 == 3 { 255 } else { (n * 31 % 251) as u8 }).collect();
     let pixels = Pixels::new();
     pixels.set(w, h, rgba.clone());
     let mut images = ImageAtlas::default();
+    images.draw_in_place(in_place);
     let atlas = Atlas::new();
     let clear = [0.2, 0.2, 0.25, 1.0];
     let mut painter = CpuPainter::new(3);
@@ -63,6 +73,7 @@ fn a_picture_that_changes_in_rows_never_leaves_a_stale_one() {
         }
         pixels.set(w, h, rgba.clone());
         let p = images.place(&pixels, [w as f32, h as f32]).expect("places");
+        assert_eq!(images.regions(p.page).next().expect("a region").data.is_some(), in_place, "drawn in place or copied");
         let skip = dice.next(7) == 0;
         if skip { images.end_frame(); continue; }
         // The same picture drawn four ways: pixel for pixel, nearest and twice as large,
@@ -130,4 +141,48 @@ fn rows_that_stay_the_same_keep_their_stamp() {
     pixels.set(w, h, rgba);
     images.place(&pixels, [8.0, 6.0]).expect("places");
     assert_eq!(images.regions(p.page).next().expect("a region").latest, latest);
+}
+
+#[test]
+fn a_stream_drawn_in_place_gets_its_buffers_back() {
+    // A producer that refills what `replace` hands back, the atlas drawing each frame in place:
+    // after the first frames every buffer comes back, as when the atlas copied them.
+    let (w, h) = (64u32, 48u32);
+    let pixels = Pixels::new();
+    let mut images = ImageAtlas::default();
+    images.draw_in_place(true);
+    let mut spare = Vec::new();
+    let mut back = 0;
+    for frame in 0..20u8 {
+        if spare.is_empty() { spare = vec![0; (w * h * 4) as usize]; } else { back += 1; }
+        spare.fill(frame);
+        spare = pixels.replace(w, h, spare);
+        let p = images.place(&pixels, [w as f32, h as f32]).expect("places");
+        let r = images.regions(p.page).next().expect("a region");
+        assert!(r.data.is_some_and(|d| d.iter().all(|&b| b == frame)), "frame {frame} is drawn from its own buffer");
+        images.end_frame();
+    }
+    assert!(back >= 17, "only {back} of 20 buffers came back");
+}
+
+#[test]
+fn a_frame_drawn_in_place_still_reaches_the_gpu_and_readers() {
+    let (w, h) = (40u32, 30u32);
+    let rgba: Vec<u8> = (0..w * h * 4).map(|n| (n * 7) as u8).collect();
+    let pixels = Pixels::new();
+    pixels.set(w, h, rgba.clone());
+    let mut images = ImageAtlas::default();
+    images.draw_in_place(true);
+    let p = images.place(&pixels, [w as f32, h as f32]).expect("places");
+    let page_w = images.pages[p.page].width as usize;
+    let slot = |page: &[u8]| -> Vec<u8> {
+        (0..h as usize).flat_map(|y| { let at = ((p.rect[1] as usize + y) * page_w + p.rect[0] as usize) * 4; page[at..at + w as usize * 4].to_vec() }).collect()
+    };
+    assert_eq!(slot(&images.read_page_rgba(p.page)), rgba, "a reader of the page sees the frame");
+    let mut uploaded = None;
+    images.drain_page_uploads(p.page, true, |_, y, _, rows, bytes| uploaded = Some((y, rows, bytes.to_vec())));
+    let (y, _, bytes) = uploaded.expect("an upload");
+    assert_eq!(y, 0);
+    assert_eq!(slot(&bytes), rgba, "the GPU gets the frame");
+    assert_eq!(slot(&images.pages[p.page].data), rgba, "and the page holds it from then on");
 }

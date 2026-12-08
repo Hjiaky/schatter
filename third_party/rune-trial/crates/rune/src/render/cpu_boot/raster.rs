@@ -521,6 +521,17 @@ impl Painter<'_, '_> {
     /// A `KIND_IMAGE` from its image page.
     fn image(&mut self, i: &Instance, r: [u32; 4], clip: &Clip) {
         let Some(page) = self.scene.images.get(i.params[0] as usize) else { return };
+        // A frame drawn in place (`Region::data`): the same texels, from its own buffer, at
+        // texel coordinates moved by its slot's origin (whole numbers, so exactly).
+        let (moved, view);
+        let (i, page) = match page.region(i).and_then(|g| Some((g.rect, g.data?))) {
+            Some((rect, data)) => {
+                view = super::Image { width: rect[2], data: std::borrow::Cow::Borrowed(data), dirty: None, regions: Vec::new() };
+                moved = Instance { uv: [i.uv[0] - rect[0] as f32, i.uv[1] - rect[1] as f32, i.uv[2], i.uv[3]], ..*i };
+                (&moved, &view)
+            }
+            None => (i, page),
+        };
         // Drawn straight into the window, nearest, untinted and whole: where an opaque texel
         // lands well inside the box and the clip, its bytes are a table's (`Opaque`).
         let fast = if self.depth == 0 && !slow_images() { Opaque::of(i) } else { None };

@@ -69,6 +69,9 @@ struct Frame {
     height: u32,
     generation: u64,
     data: FrameData,
+    /// A frame `replace` took away while a reader (an atlas drawing from it) still held it: it
+    /// goes back to the producer at a later `replace`, once nothing holds it.
+    spare: Option<Arc<Vec<u8>>>,
 }
 
 struct FrameInner {
@@ -76,6 +79,9 @@ struct FrameInner {
     /// Monotonic latest-wins ticket advanced by `Pixels::replace`/`set`, `store_mips`, and
     /// `ImageCache::rgba_into`, so an older off-thread mip build never overwrites a newer frame.
     ticket: AtomicU64,
+    /// An atlas draws its frames in place (`ImageAtlas::draw_in_place`): a frame `replace`
+    /// takes away while that atlas holds it waits in `Frame::spare`.
+    in_place: std::sync::atomic::AtomicBool,
 }
 
 /// Weak reference to a `Pixels`' frame storage and live source, used by off-thread
@@ -168,8 +174,9 @@ impl Pixels {
         Pixels {
             id: NEXT.fetch_add(1, Ordering::Relaxed),
             inner: Arc::new(FrameInner {
-                frame: Mutex::new(Frame { width: 0, height: 0, generation: 0, data: FrameData::Empty }),
+                frame: Mutex::new(Frame { width: 0, height: 0, generation: 0, data: FrameData::Empty, spare: None }),
                 ticket: AtomicU64::new(0),
+                in_place: std::sync::atomic::AtomicBool::new(false),
             }),
             source: rune_core::live::Source::new(0),
             url: None,
@@ -274,15 +281,23 @@ impl Pixels {
         // Allocate the new Arc outside the lock, then swap it in and reclaim or drop the replaced
         // holder outside the lock.
         let data = FrameData::Rgba(Arc::new(rgba.unwrap()));
-        let replaced = {
+        let (replaced, waited) = {
             let mut frame = self.inner.frame.lock().unwrap();
             self.advance_ticket();
             frame.width = width;
             frame.height = height;
             frame.generation += 1;
-            std::mem::replace(&mut frame.data, data)
+            match std::mem::replace(&mut frame.data, data) {
+                // An atlas draws from it (`ImageAtlas::draw_in_place`): it waits, and the one
+                // that waited before comes back, so a stream still allocates no buffers.
+                FrameData::Rgba(held) if Arc::strong_count(&held) > 1 && self.inner.in_place.load(Ordering::Relaxed) => (FrameData::Empty, frame.spare.replace(held)),
+                other => (other, None),
+            }
         };
-        let old = reclaim_rgba(replaced);
+        let old = match waited {
+            Some(waited) => Arc::into_inner(waited).unwrap_or_default(),
+            None => reclaim_rgba(replaced),
+        };
         self.source.notify();
         old
     }
@@ -549,6 +564,10 @@ struct Slot {
     rows: Vec<u64>,
     /// The largest of `rows`.
     latest: u64,
+    /// The frame it shows, drawn from where its `Pixels` holds it and not copied into the page
+    /// (`ImageAtlas::draw_in_place`); `synced` once a GPU upload copied it there after all.
+    own: Option<Arc<Vec<u8>>>,
+    synced: bool,
 }
 
 /// A slot's place on its page and when each of its rows last changed (`Slot::rows`).
@@ -558,6 +577,8 @@ pub struct Region<'a> {
     pub rect: [u32; 4],
     pub rows: &'a [u64],
     pub latest: u64,
+    /// Its texels, `rect[2] * 4` bytes a row, where they aren't in the page (`Slot::own`).
+    pub data: Option<&'a [u8]>,
 }
 
 pub use crate::shelf::ImagePage;
@@ -592,6 +613,9 @@ pub struct ImageAtlas {
     frame: u64,
     /// Counts the copies into slots: each changed row takes the next value (`Slot::rows`).
     stamp: u64,
+    /// Streaming frames are drawn from their own buffers, not copied into the page
+    /// (`draw_in_place`).
+    in_place: bool,
     /// Rects of touched slots replaced by a mid-frame resize, held until the frame finishes drawing.
     deferred_this_frame: Vec<(usize, u32, u32, u32)>,
     /// Deferred rects from the previous frame, released on the next `end_frame` or `rest`.
@@ -725,7 +749,7 @@ impl ImageAtlas {
                     page, x, y, w, h, generation: 0, frame: 0,
                     live: Arc::downgrade(&pixels.inner),
                     shown: false, touched: false, last_frame: self.frame, relocate: false,
-                    rows: Vec::new(), latest: 0,
+                    rows: Vec::new(), latest: 0, own: None, synced: false,
                 });
             } else if let Some(slot) = self.slots.get_mut(&key) {
                 slot.relocate = false;
@@ -737,11 +761,12 @@ impl ImageAtlas {
                 page, x, y, w, h, generation: 0, frame: 0,
                 live: Arc::downgrade(&pixels.inner),
                 shown: false, touched: false, last_frame: self.frame, relocate: false,
-                rows: Vec::new(), latest: 0,
+                rows: Vec::new(), latest: 0, own: None, synced: false,
             });
         }
         let slot = self.slots.get_mut(&key).unwrap();
         let stamp = &mut self.stamp;
+        let in_place = self.in_place;
         slot.touched = true;
         slot.last_frame = self.frame;
         self.pages[slot.page].touched = true;
@@ -754,13 +779,33 @@ impl ImageAtlas {
             *stamp += 1;
             // A slot copied into before holds its last frame: a row the same as there stays, and
             // keeps its stamp. A new slot, or one on a page without a copy, takes every row.
-            let fresh = slot.rows.len() != h as usize || page.data.is_empty();
+            let own = match &data { FrameData::Rgba(rgba) if in_place && !page.data.is_empty() => Some(Arc::clone(rgba)), _ => None };
+            // A slot whose last frame was drawn in place and that is copied now left the page's
+            // copy behind.
+            let left = own.is_none() && slot.own.is_some() && !slot.synced;
+            let fresh = slot.rows.len() != h as usize || page.data.is_empty() || left;
             if fresh {
                 slot.rows.clear();
                 slot.rows.resize(h as usize, *stamp);
                 slot.latest = *stamp;
             }
-            if !page.data.is_empty() {
+            if let Some(own) = own {
+                // Drawn from the frame itself: its rows are compared with the last frame's,
+                // which this slot holds until now, and nothing is copied.
+                let row = w as usize * 4;
+                let last = slot.own.take().filter(|last| !fresh && last.len() == own.len());
+                for line in 0..h as usize {
+                    let changed = last.as_ref().is_none_or(|last| last[line * row..(line + 1) * row] != own[line * row..(line + 1) * row]);
+                    if changed && !fresh {
+                        slot.rows[line] = *stamp;
+                        slot.latest = *stamp;
+                    }
+                }
+                slot.own = Some(own);
+                slot.synced = false;
+                pixels.inner.in_place.store(true, Ordering::Relaxed);
+            } else if !page.data.is_empty() {
+                slot.own = None;
                 let row = (page.width * 4) as usize;
                 for line in 0..h as usize {
                     let dst = (slot.y as usize + line) * row + slot.x as usize * 4;
@@ -774,6 +819,7 @@ impl ImageAtlas {
                     on_copy_row(line);
                 }
             } else {
+                slot.own = None;
                 page.queue_pending(crate::shelf::PendingWrite {
                     x: slot.x,
                     y: slot.y,
@@ -793,7 +839,33 @@ impl ImageAtlas {
     /// The slots on page `index` whose rows all have a stamp (`Slot::rows`), for a painter that
     /// tells which of an image's rows changed without reading its texels.
     pub fn regions(&self, index: usize) -> impl Iterator<Item = Region<'_>> {
-        self.slots.values().filter(move |s| s.page == index && s.rows.len() == s.h as usize).map(|s| Region { rect: [s.x, s.y, s.w, s.h], rows: &s.rows, latest: s.latest })
+        self.slots.values().filter(move |s| s.page == index && s.rows.len() == s.h as usize).map(|s| Region { rect: [s.x, s.y, s.w, s.h], rows: &s.rows, latest: s.latest, data: s.own.as_deref().map(Vec::as_slice) })
+    }
+
+    /// Whether a streaming frame (`Pixels::set`, `Pixels::replace`) on a page with a CPU copy is
+    /// drawn from the `Pixels`' own buffer rather than copied into the page: for a CPU painter
+    /// that reads `Region::data`. A GPU upload still copies it (`drain_page_uploads`), so the
+    /// page's texels stay whole for anything else that reads them. Off by default.
+    pub fn draw_in_place(&mut self, on: bool) {
+        self.in_place = on;
+    }
+
+    /// Copies the frames drawn in place on page `index` into the page, for a reader of its
+    /// texels (`Slot::own`).
+    fn sync_in_place(&mut self, index: usize) {
+        let Self { pages, slots, .. } = self;
+        let Some(page) = pages.get_mut(index) else { return };
+        if page.data.is_empty() { return; }
+        let stride = page.width as usize * 4;
+        for s in slots.values_mut().filter(|s| s.page == index && !s.synced) {
+            let Some(own) = &s.own else { continue };
+            let row = s.w as usize * 4;
+            for line in 0..s.h as usize {
+                let at = (s.y as usize + line) * stride + s.x as usize * 4;
+                if let (Some(to), Some(from)) = (page.data.get_mut(at..at + row), own.get(line * row..(line + 1) * row)) { to.copy_from_slice(from); }
+            }
+            s.synced = true;
+        }
     }
 
     /// Whether the atlas currently holds a slot for `pixels` at mip `level`.
@@ -951,6 +1023,7 @@ impl ImageAtlas {
         force_full: bool,
         mut upload: impl FnMut(u32, u32, u32, u32, &[u8]),
     ) {
+        self.sync_in_place(index);
         let Some(page) = self.pages.get_mut(index) else { return };
         if !page.is_active() {
             page.dirty = None;
@@ -1008,7 +1081,19 @@ impl ImageAtlas {
     pub fn read_page_rgba(&self, index: usize) -> Vec<u8> {
         let Some(page) = self.pages.get(index) else { return Vec::new() };
         if !page.is_active() { return Vec::new(); }
-        if !page.data.is_empty() { return page.data.clone(); }
+        if !page.data.is_empty() {
+            let mut out = page.data.clone();
+            let stride = page.width as usize * 4;
+            for s in self.slots.values().filter(|s| s.page == index && !s.synced) {
+                let Some(own) = &s.own else { continue };
+                let row = s.w as usize * 4;
+                for line in 0..s.h as usize {
+                    let at = (s.y as usize + line) * stride + s.x as usize * 4;
+                    if let (Some(to), Some(from)) = (out.get_mut(at..at + row), own.get(line * row..(line + 1) * row)) { to.copy_from_slice(from); }
+                }
+            }
+            return out;
+        }
         let mut out = vec![0u8; page.pixel_bytes()];
         let stride = page.width as usize * 4;
         let blit = |out: &mut [u8], x: u32, y: u32, w: u32, h: u32, bytes: &[u8]| {

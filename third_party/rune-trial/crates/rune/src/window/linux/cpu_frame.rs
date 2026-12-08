@@ -351,6 +351,8 @@ impl FrameHost for CpuWindowFrame<'_> {
             cpu.painter.fill_masks(&mut rt.text.atlas);
         }
         crate::marks::mark_once(&FIRST_MASKS, "frame.first.masks");
+        // This painter reads a streaming image from its own buffer (from the next frame on).
+        rt.images.draw_in_place(true);
         let scene = Scene::new(&rt.instances, &rt.text.atlas, &rt.images, (width, height), rt.clear_color())
             .srgb_blend(rt.srgb_blend())
             .fade_stops(rt.fade_stops())

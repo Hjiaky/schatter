@@ -44,7 +44,7 @@ fn rect(bounds: [f32; 4], fill: [f32; 4]) -> Instance {
 
 /// Paints `instances` both ways, once from scratch and once over the frame before with a
 /// retained painter, and says where the bytes differ.
-fn both_ways(case: usize, instances: &[Instance], images: &ImageAtlas, size: (u32, u32)) {
+fn both_ways(case: usize, instances: &[Instance], images: &ImageAtlas, size: (u32, u32)) -> Vec<u8> {
     let atlas = Atlas::new();
     let clear = [0.1, 0.12, 0.15, 1.0];
     let scene = Scene::new(instances, &atlas, images, size, clear).srgb_blend(true);
@@ -67,6 +67,7 @@ fn both_ways(case: usize, instances: &[Instance], images: &ImageAtlas, size: (u3
     }
     SLOW_IMAGES.store(false, Ordering::Relaxed);
     assert!(kept[0] == kept[1] && kept[0] == out[0], "case {case}: the retained painter differs");
+    out.into_iter().next().unwrap_or_default()
 }
 
 #[test]
@@ -109,8 +110,15 @@ fn an_opaque_image_drawn_whole_is_the_same_as_pixel_by_pixel() {
         vec![image([8.0, 8.0, 5.0, 5.0], p.rect, p.page, near, [9.0; 4], 1.0, NO_CLIP)],
     ];
     let before = WHOLE_PIXELS.load(Ordering::Relaxed);
+    let copied: Vec<Vec<u8>> = cases.iter().enumerate().map(|(n, instances)| both_ways(n, instances, &images, (210, 130))).collect();
+    // The same pictures drawn from their own buffers (`ImageAtlas::draw_in_place`).
+    let mut moved = ImageAtlas::default();
+    moved.draw_in_place(true);
+    let places = [moved.place(&opaque, [97.0, 61.0]), moved.place(&mixed, [40.0, 30.0]), moved.place(&big, [1100.0, 70.0])];
+    assert!(places.iter().all(|q| q.is_some_and(|q| moved.regions(q.page).any(|r| r.data.is_some()))), "drawn in place");
+    assert_eq!(places.map(|q| q.map(|q| (q.page, q.rect))), [Some((p.page, p.rect)), Some((m.page, m.rect)), Some((b.page, b.rect))], "placed where the copies were");
     for (n, instances) in cases.iter().enumerate() {
-        both_ways(n, instances, &images, (210, 130));
+        assert!(both_ways(100 + n, instances, &moved, (210, 130)) == copied[n], "case {n}: drawn in place, the bytes differ from the copy's");
     }
     // The cases took the row path (other tests may add to the count, never take from it).
     assert!(WHOLE_PIXELS.load(Ordering::Relaxed) - before > 50_000, "the opaque images were drawn pixel by pixel");
@@ -126,5 +134,5 @@ fn every_opaque_byte_comes_out_as_the_blend_puts_it() {
     let mut images = ImageAtlas::default();
     let p = images.place(&px, [256.0, 1.0]).expect("places");
     let stretched = image([0.0, 0.0, 256.0, 9.0], p.rect, p.page, sc::IMAGE_FLAG_NEAREST, [0.0; 4], 1.0, NO_CLIP);
-    both_ways(0, &[stretched], &images, (260, 10));
+    let _ = both_ways(0, &[stretched], &images, (260, 10));
 }
