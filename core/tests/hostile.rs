@@ -2992,3 +2992,100 @@ async fn only_a_plain_yes_marks_a_bot() {
         other => panic!("{other:?}"),
     }
 }
+
+/// Who added a bot is a key, said of a bot, at a time a message could
+/// name. What else a server writes there is no one, and costs nothing
+/// else of what it sent. What a bot reads is a list of ids no longer
+/// than a client keeps channels, about a key; each channel counted once.
+#[tokio::test]
+async fn who_added_a_bot_and_what_it_reads_are_held_to_what_they_can_be() {
+    let by = "dd".repeat(32);
+    let by_server = by.clone();
+    let options = server(move |mut ws| async move {
+        let by = by_server;
+        let key = me();
+        let hello = hear(&mut ws).await;
+        let nonce = "ab".repeat(32);
+        let proof = schatter_proto::server_proof_payload(hello["nonce"].as_str().unwrap(), &nonce);
+        say(
+            &mut ws,
+            json!({"t": "challenge", "v": 1, "server": info(key.id()), "nonce": nonce,
+                   "sig": key.sign(&proof)}),
+        )
+        .await;
+        let auth = hear(&mut ws).await;
+        let user = auth["user"].as_str().unwrap().to_owned();
+        let mut first = ready(key.id(), &user);
+        let said = [
+            (json!(true), json!(by), json!(1_700_000_000_000i64)),
+            // Not a bot: nothing is said of who added it.
+            (json!(false), json!(by), json!(1_700_000_000_000i64)),
+            (json!(true), json!("someone"), json!(-1)),
+            (json!(true), json!({"id": by}), json!(i64::MAX)),
+            (
+                json!(true),
+                json!(by.to_uppercase()),
+                json!("1700000000000"),
+            ),
+            (json!(true), json!(null), json!(1.5)),
+        ];
+        first["members"] = said
+            .iter()
+            .enumerate()
+            .map(|(i, (bot, by, at))| {
+                json!({"id": format!("{i:02x}").repeat(32), "name": "X", "role": "member",
+                       "bot": bot, "bot_by": by, "bot_at": at})
+            })
+            .collect();
+        say(&mut ws, first).await;
+        // Answers about what a bot reads: too many, about no key, and one
+        // that names a channel twice.
+        let many: Vec<String> = (0..2001).map(|i| format!("c{i}")).collect();
+        say(
+            &mut ws,
+            json!({"t": "bot_reads", "user": "aa".repeat(32), "channels": many}),
+        )
+        .await;
+        say(
+            &mut ws,
+            json!({"t": "bot_reads", "user": "harbour", "channels": []}),
+        )
+        .await;
+        say(
+            &mut ws,
+            json!({"t": "bot_reads", "user": "aa".repeat(32), "channels": ["c".repeat(300)]}),
+        )
+        .await;
+        say(
+            &mut ws,
+            json!({"t": "bot_reads", "user": "aa".repeat(32), "channels": ["c1", "c2", "c1"]}),
+        )
+        .await;
+        park(ws).await;
+    })
+    .await;
+    let (mut session, ready) = connect(&options).await.unwrap();
+    let told: Vec<(Option<String>, Option<i64>)> = ready
+        .members
+        .iter()
+        .map(|m| (m.bot_by.clone(), m.bot_at))
+        .collect();
+    assert_eq!(
+        told,
+        [
+            (Some(by.clone()), Some(1_700_000_000_000)),
+            (None, None),
+            (None, None),
+            (None, None),
+            (None, None),
+            (None, None),
+        ]
+    );
+    for _ in 0..3 {
+        assert!(matches!(next(&mut session).await, Event::Unreadable(_)));
+    }
+    match next(&mut session).await {
+        Event::Frame(Frame::BotReads { channels, .. }) => assert_eq!(channels, ["c1", "c2"]),
+        other => panic!("{other:?}"),
+    }
+}
