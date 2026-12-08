@@ -5769,8 +5769,31 @@ mod tests {
             while let Ok((mut stream, _)) = listener.accept().await {
                 count.fetch_add(1, Ordering::Relaxed);
                 tokio::spawn(async move {
-                    let mut request = [0u8; 4096];
-                    let _ = stream.read(&mut request).await;
+                    // The whole request is read before the answer: a
+                    // stream closed over bytes nobody read is reset on
+                    // Windows, and the client, rightly, asks once more.
+                    let mut request = Vec::new();
+                    let mut buffer = [0u8; 4096];
+                    loop {
+                        let head = request.windows(4).position(|w| w == b"\r\n\r\n");
+                        if let Some(head) = head {
+                            let text = String::from_utf8_lossy(&request[..head]).to_lowercase();
+                            let length = text
+                                .lines()
+                                .find_map(|line| line.strip_prefix("content-length:"))
+                                .and_then(|n| n.trim().parse::<usize>().ok())
+                                .unwrap_or(0);
+                            if request.len() >= head + 4 + length {
+                                break;
+                            }
+                        }
+                        match stream.read(&mut buffer).await {
+                            Ok(n) if n > 0 && request.len() < 1 << 20 => {
+                                request.extend_from_slice(&buffer[..n])
+                            }
+                            _ => break,
+                        }
+                    }
                     let _ = stream
                         .write_all(
                             b"HTTP/1.1 201 Created\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
