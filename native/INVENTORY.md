@@ -31,19 +31,19 @@ The words in the tables:
 
 ## Summary
 
-1143 lines in all: 1111 present, 1 partial, none absent, 1 that differs on purpose, none in work, 30 that only a browser needs. A line is one thing a person can see or do, or one frame of the protocol; some things stand in two tables (a request and the button that sends it), so the numbers say how much, not exactly how many. The one partial line is the sound of a share on Windows, written and never run there. (Before the last rows: 1104 present, 7 partial, 1 absent. Before the small items of dialogs, errors, the desktop and looks: 1081 present, 30 partial. Before the cost of watching screens was cut down: 1080 present, 29 partial, 2 in work. Before VP8, counted the same way as now: 1078 present, 31 partial, 1 absent. Before the cards: 1067 present, 35 partial, 8 absent. Before the channel permissions, the settings and the terms were closed, as counted then: 1054 present, 45 partial, 8 absent. Before films and the ten smaller items were merged: 1027 present, 44 partial, 30 in work. This morning: 1136 lines, 726 present, 156 partial, 68 absent, 152 in work.)
+1146 lines in all: 1114 present, 1 partial, none absent, 1 that differs on purpose, none in work, 30 that only a browser needs. A line is one thing a person can see or do, or one frame of the protocol; some things stand in two tables (a request and the button that sends it), so the numbers say how much, not exactly how many. The one partial line is the sound of a share on Windows, written and never run there. (Before the motion of cases and the film's controls, three lines more, and the four differences closed with it: 1110 present, 31 only for a browser. Before the last rows: 1104 present, 7 partial, 1 absent. Before the small items of dialogs, errors, the desktop and looks: 1081 present, 30 partial. Before the cost of watching screens was cut down: 1080 present, 29 partial, 2 in work. Before VP8, counted the same way as now: 1078 present, 31 partial, 1 absent. Before the cards: 1067 present, 35 partial, 8 absent. Before the channel permissions, the settings and the terms were closed, as counted then: 1054 present, 45 partial, 8 absent. Before films and the ten smaller items were merged: 1027 present, 44 partial, 30 in work. This morning: 1136 lines, 726 present, 156 partial, 68 absent, 152 in work.)
 
 | | present | partial | absent | differs | in work | n/a | lines |
 |---|---|---|---|---|---|---|---|
 | The Electron shell | 29 | 1 | 0 | 0 | 0 | 7 | 37 |
 | The app and the protocol | 277 | 0 | 0 | 0 | 0 | 15 | 292 |
-| The chat | 189 | 0 | 0 | 0 | 0 | 0 | 189 |
+| The chat | 190 | 0 | 0 | 0 | 0 | 0 | 190 |
 | Sidebar, voice, screens, soundboard | 192 | 0 | 0 | 1 | 0 | 4 | 197 |
-| People, files, games | 228 | 0 | 0 | 0 | 0 | 0 | 228 |
+| People, files, games | 230 | 0 | 0 | 0 | 0 | 0 | 230 |
 | Settings and dialogs | 196 | 0 | 0 | 0 | 0 | 4 | 200 |
-| **In all** | **1111** | **1** | **0** | **1** | **0** | **30** | **1143** |
+| **In all** | **1114** | **1** | **0** | **1** | **0** | **30** | **1146** |
 
-How it was counted: the first word of the status cell of every table row (`in work (…)` counts as in work), by a script over the tables after the merge of the cards, the channel permissions, the settings, VP8, the cost of watching screens, the small items, the last rows and the four differences closed after them (the archive of conversations a browser kept, counted until then as nothing the native client needs, is taken over now). Not counted: the rows that only head a group of the app's table, and four rows with no one status (the spoiler row, the helpers of `util.ts`, and two that neither client has). A few rows were added where the web client had something the tables lacked; the counts include them.
+How it was counted: the first word of the status cell of every table row (`in work (…)` counts as in work), by a script over the tables after the merge of the cards, the channel permissions, the settings, VP8, the cost of watching screens, the small items, the last rows, the four differences closed after them (the archive of conversations a browser kept, counted until then as nothing the native client needs, is taken over now) and the motion of cases and films. Not counted: the rows that only head a group of the app's table, and four rows with no one status (the spoiler row, the helpers of `util.ts`, and two that neither client has). A few rows were added where the web client had something the tables lacked; the counts include them.
 
 Nothing was found that a merge lost: where two sessions had built the same
 feature, the one that is in the tree is whole and wired (taskbar attention
@@ -161,10 +161,10 @@ at Rune.
 2. **Films of two more formats.** A film plays when its pictures are
    H.264, VP8 or VP9 (in MP4, in fragments or not, QuickTime, Matroska
    or WebM); AV1 and HEVC are a download (no decoder fits: RELEASE.md),
-   a film's sound in AC-3, E-AC-3 or ALAC is left out, and one file plays
-   at a time where the browser plays several. M for each of AV1 and the
-   files at a time; HEVC as the browser plays it needs the graphics
-   card's decoder. (Vorbis, FLAC and PCM in films and in the chat, and a
+   a film's sound in AC-3, E-AC-3 or ALAC is left out, and three files
+   play at once where the browser plays any number (each holds up to some
+   430 MB at worst: RELEASE.md). M for AV1; HEVC as the browser plays it
+   needs the graphics card's decoder. (Vorbis, FLAC and PCM in films and in the chat, and a
    sound of the chat up to 64 MiB as on the web, are built.)
 
 ### In work, and what the tree holds now
@@ -764,7 +764,8 @@ Not in the Svelte slice at all (so no rows): typing indicators, an unread divide
 | File over 64 MB: marked `chat.file.unchecked` with tooltip, fetched straight from the server | Attachments.svelte:52, 143-145, 152-161 | net.rs:678, 4486 (always checked; nothing over 2 GiB) | present | Not needed: native checks every download | - |
 | "Checking…" on the tile while it is fetched | Attachments.svelte:141-142 | native/src/ui/rich.rs:704-710 (`chat.file.checking`), native/src/ui/chat.rs:706-714 (`saving`) | present | - | - |
 | Failure shown under the tile | Attachments.svelte:165 | native/src/ui/rich.rs:763-790 (`Played::Failed` under the tile), native/src/ui/chat.rs:716-745 (`saved`; known reasons in words, others cut) | present | Reasons not in the known list stay English | - |
-| Play button for sound and film up to 64 MB, checked, played inline (`chat.file.play`) | Attachments.svelte:53, 75-80, 128-133, 146-150; files.ts:230-232 | native/src/film/, native/src/ui/film.rs, native/src/ui/rich.rs (`files`) | present | films of H.264, VP8 and VP9 (AV1 and HEVC are a download), a sound up to 64 MiB of any length, one file at a time | - |
+| Play button for sound and film up to 64 MB, checked, played inline (`chat.file.play`) | Attachments.svelte:53, 75-80, 128-133, 146-150; files.ts:230-232 | native/src/film/, native/src/ui/film.rs, native/src/ui/rich.rs (`files`) | present | films of H.264, VP8 and VP9 (AV1 and HEVC are a download), a sound up to 64 MiB of any length, three files at once (`film::Players`, a track of the mixer each) | - |
+| A film's controls come and go with the pointer, a menu of speeds (`playbackRate`, pitch kept), full screen, a player's keys (Space, K, ← →, ↑ ↓, M, F) | the browser's `<video controls>` | native/src/ui/film.rs (`controls`, `film_speeds_view`, `film_large`, `player_key`); native/src/film/mod.rs (`show_controls`, `set_rate`), film/stretch.rs | present | hidden controls still take a press; the menu holds the speeds alone (no picture-in-picture, no download); in a message under 400 points wide the volume is its button alone | - |
 
 ### Lightbox.svelte
 
@@ -1441,6 +1442,7 @@ Native has all of it: the UI in `native/src/ui/cases.rs` (dialog, scene, gift, n
 | Collection dialog (from own card, from the case news) | Collection.svelte:213; PC:399; Pk:36-39 | native/src/ui/cases.rs:698-706, 1255-1560; native/src/ui/members.rs:526-542 | present | - | - |
 | Open a case (button; "Open another"; asking state; 1 request `case_open`; gives up after a wait) | Collection.svelte:143-164, 233-235 | native/src/ui/cases.rs:724-762, 1328-1332, 622-640 | present | - | - |
 | Opening scene: latch, strip, reveal; sound by tier; calm under less-motion | CaseOpening.svelte:48-90, 181-195; unbox.ts | native/src/ui/cases.rs:189-250, 359-400, 490, 1579-1765; native/src/unbox.rs | present | - | - |
+| The crate squashes unevenly; the strip's mark jumps at each tile; each tile of the strip its own picture | CaseOpening.svelte:92-104, 118-121, 155-160 | native/src/ui/cases.rs (`squash`, `mark_jump`, `strip_asks`, `scene_view`); native/src/unbox.rs (`throw`: the strip thrown when a case is asked for) | present | the crate is made lower by its scale and wider by the room between its letters; the mark's jump is not clipped at the strip's edge, where the web's is; tiles flying past are drawn from a picture a quarter of their size | - |
 | Reveal: tier, finish, pattern, heat, odds | Collection.svelte:220-227 | native/src/ui/cases.rs:267-300, 1579-1765 | present | - | - |
 | Refusals said: no case, collection full ({max}), cases off, no answer, other | Collection.svelte:141, 177-186, 251-253 | native/src/ui/cases.rs:708-722 (`blocked`), 633, 739, 1374-1377 (`cases.refused.*`) | present | - | - |
 | Count of unopened cases held | Collection.svelte:244 | native/src/ui/cases.rs:1360-1362 (`cases.held`) | present | - | - |
@@ -1453,6 +1455,7 @@ Native has all of it: the UI in `native/src/ui/cases.rs` (dialog, scene, gift, n
 | How cases are earned: minutes in voice, per-day cap, today's count, whether one's group earns, timer with progress (running/paused/done) | Collection.svelte:372-398 | native/src/ui/cases.rs:2064-2145 (`how_view`) | present | - | - |
 | Gift cases (owner): member select (or fixed member from the person menu), count 1..limit, Give, result/refusal text | GiftCases.svelte:17-74; Dlg:363, 396-398 | native/src/ui/cases.rs:804-860, 1117-1250; native/src/ui/members.rs:1025-1028 | present | The count is a number field (`dialogs::number_box`); where it is none or above the limit the button says "Give cases" and does nothing, as the web's | - |
 | Skin band on every card: generated picture by seed/tier/heat (5 tiers, finishes, foil/glare) | SkinBand.svelte; skin.ts:7-103, 487; UC:62 | native/src/ui/cases.rs:860-930 (`band`, `card_picture`); native/src/skin.rs | present | - | - |
+| What moves over a band: the gloss under the pointer, the foil drifting and following the pointer, the stars of gold twinkling; still under less motion | SkinBand.svelte:27-34, 36-44, 80-140; skin.ts:38-52 | native/src/ui/sheen.rs (live values, one tick ten times a second, eight bands at most); native/src/ui/cases.rs (`band`) | present | laid over, not blended (`overlay`, `color-dodge`): LOOK.md; still too while the window is behind others | - |
 | Case news notice at the top (time / gift), Show / Dismiss | Pk:22-47 | native/src/ui/cases.rs:1022-1080 | present | - | - |
 ## Inventory: settings, dialogs, channel settings, moderation, changelog
 

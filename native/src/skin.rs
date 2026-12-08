@@ -186,17 +186,27 @@ pub fn skin_of(id: &str, tier: usize, heat: f64) -> Skin {
     }
 }
 
-/// Where the stars of the rarest tier stand (in per cent of the band),
-/// and which letter each is (`stars`).
-pub fn stars(seed: &str, count: usize) -> Vec<(f64, f64, char)> {
+/// A star of the rarest tier: where it stands (in per cent of the band),
+/// which letter it is, and how long after the others it twinkles, in
+/// milliseconds (`stars`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Star {
+    pub x: f64,
+    pub y: f64,
+    pub sign: char,
+    pub delay: f64,
+}
+
+/// The stars of `seed`, at most 64.
+pub fn stars(seed: &str, count: usize) -> Vec<Star> {
     let mut next = Dice::new(&format!("{seed}:stars"));
     (0..count.min(64))
         .map(|_| {
             let x = (next.next() * 96.0 + 2.0).round();
             let y = (next.next() * 80.0 + 6.0).round();
             let sign = ['*', '+', '.', '\''][((next.next() * 4.0).floor() as usize).min(3)];
-            let _delay = next.next();
-            (x, y, sign)
+            let delay = (next.next() * 2400.0).round();
+            Star { x, y, sign, delay }
         })
         .collect()
 }
@@ -666,8 +676,10 @@ fn body(skin: &Skin, id: &str) -> String {
 /// What a tier lays over its picture (`SkinBand.svelte`): firelight for
 /// the middle tier, a breath of foil for the two rarest (but on metal).
 /// The gloss that follows the pointer is left out: it shows only under
-/// the pointer there, and stands still nowhere.
-fn layers(tier: usize, metal: bool) -> String {
+/// the pointer there, and is drawn by the window (`ui/cases.rs`). So is
+/// the foil of a picture that is not `still`, which drifts and follows
+/// the pointer: without `foil`, it is left out here.
+fn layers(tier: usize, metal: bool, foil: bool) -> String {
     let mut out = String::new();
     if tier == 2 {
         // radial-gradient(120% 110% at 50% 125%, …), blended as a screen.
@@ -675,7 +687,7 @@ fn layers(tier: usize, metal: bool) -> String {
 <stop offset=\"0\" stop-color=\"rgb(255,170,70)\" stop-opacity=\"0.85\"/><stop offset=\"0.38\" stop-color=\"rgb(255,90,40)\" stop-opacity=\"0.35\"/><stop offset=\"0.66\" stop-color=\"#000\" stop-opacity=\"0\"/></radialGradient>\
 <g style=\"mix-blend-mode:screen\"><rect width=\"300\" height=\"96\" fill=\"url(#fl)\"/></g>";
     }
-    if tier >= 3 && !metal {
+    if tier >= 3 && !metal && foil {
         // repeating-linear-gradient(115deg, …) three times the band's size,
         // where the web client's foil rests (30 % 50 %), dodged into the
         // picture.
@@ -714,8 +726,9 @@ fn layers(tier: usize, metal: bool) -> String {
 }
 
 /// The whole picture of `look` as an SVG of 300 by 96, the tier's layers
-/// over it; `None` for liquid metal, which is drawn point by point.
-pub fn svg(look: &Look) -> Option<String> {
+/// over it (its foil only with `foil`); `None` for liquid metal, which is
+/// drawn point by point.
+pub fn svg(look: &Look, foil: bool) -> Option<String> {
     let skin = skin_of(&look.seed, look.tier(), look.heat());
     if skin.finish == "liquid metal" {
         return None;
@@ -723,7 +736,7 @@ pub fn svg(look: &Look) -> Option<String> {
     Some(format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 300 96\" preserveAspectRatio=\"xMidYMid slice\">{}{}</svg>",
         body(&skin, &look.seed),
-        layers(look.tier(), false)
+        layers(look.tier(), false, foil)
     ))
 }
 
@@ -854,11 +867,11 @@ fn cover(w: u32, h: u32) -> (f64, f64, f64) {
 pub const MAX_SIDE: (u32, u32) = (600, 192);
 
 /// The picture of `look`, `w` by `h` pixels (at most [`MAX_SIDE`]), as
-/// straight RGBA; `None` if resvg could not read it, which an SVG made
-/// here never is.
-pub fn paint(look: &Look, w: u32, h: u32) -> Option<Vec<u8>> {
+/// straight RGBA, its foil in it only with `foil`; `None` if resvg could
+/// not read it, which an SVG made here never is.
+pub fn paint(look: &Look, w: u32, h: u32, foil: bool) -> Option<Vec<u8>> {
     let (w, h) = (w.clamp(1, MAX_SIDE.0), h.clamp(1, MAX_SIDE.1));
-    let Some(svg) = svg(look) else {
+    let Some(svg) = svg(look, foil) else {
         return Some(metal(look, w, h));
     };
     use resvg::{tiny_skia, usvg};
@@ -889,12 +902,14 @@ pub const MAX_KEPT: usize = 128;
 /// Pictures waiting to be made: one more is asked for at a later drawing.
 pub const MAX_WAITING: usize = 32;
 
-/// A picture asked for: what, and how large.
+/// A picture asked for: what, how large, and whether its foil is in it
+/// (else the window draws it, moving).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Wanted {
     pub look: Look,
     pub w: u32,
     pub h: u32,
+    pub foil: bool,
 }
 
 type Job = (Wanted, Pixels);
@@ -946,7 +961,7 @@ impl Painter {
                 .name("skins".into())
                 .spawn(move || {
                     while let Ok((wanted, pixels)) = rx.recv() {
-                        if let Some(rgba) = paint(&wanted.look, wanted.w, wanted.h) {
+                        if let Some(rgba) = paint(&wanted.look, wanted.w, wanted.h, wanted.foil) {
                             let (w, h) =
                                 (wanted.w.clamp(1, MAX_SIDE.0), wanted.h.clamp(1, MAX_SIDE.1));
                             pixels.set(w, h, rgba);
@@ -1078,11 +1093,21 @@ mod tests {
                 "flames", "flames", "flames", "flames"
             ]
         );
-        let stars = stars("deadbeef", 3);
+        let stars: Vec<(f64, f64, char)> = stars("deadbeef", 3)
+            .iter()
+            .map(|s| (s.x, s.y, s.sign))
+            .collect();
         assert_eq!(
             stars,
             [(51.0, 21.0, '+'), (90.0, 20.0, '*'), (71.0, 69.0, '*')]
         );
+    }
+
+    /// The gold item `tests/look.rs` gives: one with stars and foil.
+    #[test]
+    fn the_gold_item_of_the_look_test_is_no_metal() {
+        let look = Look::of_item(4, 0xdead_beef, 731).unwrap();
+        assert_ne!(look.facts().0, "liquid metal");
     }
 
     #[test]
@@ -1110,11 +1135,11 @@ mod tests {
                 for heat in [0, 500, 1000] {
                     let look = Look::of_item(tier, seed.wrapping_mul(2_654_435_761), heat).unwrap();
                     let (finish, _) = look.facts();
-                    match svg(&look) {
+                    match svg(&look, true) {
                         Some(svg) => {
                             assert!(svg.len() < 64 * 1024, "{finish}: {} bytes", svg.len());
                             if seen.insert(finish) {
-                                let rgba = paint(&look, 60, 20).expect(finish);
+                                let rgba = paint(&look, 60, 20, true).expect(finish);
                                 assert_eq!(rgba.len(), 60 * 20 * 4);
                                 // Something is drawn: not all of it one colour.
                                 assert!(rgba.chunks(4).any(|p| p != &rgba[..4]), "{finish}");
@@ -1134,11 +1159,11 @@ mod tests {
             .filter_map(|i| Look::of_item(4, i, 1000))
             .find(|l| l.facts().0 == "liquid metal")
             .unwrap();
-        let rgba = paint(&look, 30, 30).unwrap();
+        let rgba = paint(&look, 30, 30, true).unwrap();
         assert_eq!(rgba.len(), 30 * 30 * 4);
         assert!(rgba.chunks(4).all(|p| p[3] == 255));
         // Larger than a band is made no larger than one.
-        assert_eq!(paint(&look, 5000, 5000).unwrap().len(), 600 * 192 * 4);
+        assert_eq!(paint(&look, 5000, 5000, true).unwrap().len(), 600 * 192 * 4);
     }
 
     #[test]
@@ -1150,6 +1175,7 @@ mod tests {
                 look: Look::of_item(0, seed, 0).unwrap(),
                 w: 4,
                 h: 2,
+                foil: true,
             };
             if painter.want(wanted).is_some() {
                 asked += 1;

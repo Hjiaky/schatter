@@ -28,6 +28,7 @@ pub mod reacted;
 pub mod rich;
 pub mod screens;
 pub mod settings;
+pub mod sheen;
 pub mod sidebar;
 pub mod soundboard;
 pub mod theme;
@@ -1098,6 +1099,14 @@ pub struct Client {
     stage_width: std::cell::Cell<f32>,
     fire_frame: usize,
     fire_due: f64,
+    /// The menu of speeds of a file that plays, by its controls' key, and
+    /// its player.
+    film_speeds: Option<(String, crate::film::Player)>,
+    /// The window was made full screen for the large view of a film, and
+    /// is made a window again when that closes; and whether it is full
+    /// screen now, as the last drawing saw.
+    film_full: bool,
+    window_full: std::cell::Cell<bool>,
     /// Pictures of the rows came since they were last made.
     pictures_came: bool,
     /// The messages of the rows as parsed, kept from one rebuild to the
@@ -1140,7 +1149,8 @@ pub struct Client {
     stage_seen: u64,
     /// The sound or film of the chat that plays, and what it counted when
     /// the window last looked (`Player::changes`).
-    pub(crate) player: crate::film::Player,
+    /// The files of the chat that play, each on a player of its own.
+    pub(crate) players: crate::film::Players,
     player_seen: u64,
 
     dialog: Option<Dialog>,
@@ -1297,7 +1307,7 @@ impl Client {
     pub fn new(
         net: mpsc::UnboundedSender<Cmd>,
         stage: Stage,
-        player: crate::film::Player,
+        players: crate::film::Players,
         store: Arc<Store>,
         me: String,
         start: Start,
@@ -1355,7 +1365,7 @@ impl Client {
         }
         {
             let app = app.clone();
-            player.on_change(move || app.wake());
+            players.on_change(move || app.wake());
         }
 
         let servers: Vec<Server> = store
@@ -1372,8 +1382,8 @@ impl Client {
         let mut this = Self {
             net,
             stage_seen: stage.changes(),
-            player_seen: player.changes(),
-            player,
+            player_seen: players.changes(),
+            players,
             stage,
             store,
             trace,
@@ -1412,6 +1422,9 @@ impl Client {
             stage_width: std::cell::Cell::new(0.0),
             fire_frame: 0,
             fire_due: 0.0,
+            film_speeds: None,
+            film_full: false,
+            window_full: std::cell::Cell::new(false),
             pictures_came: false,
             parsed: RefCell::default(),
             pictures: RefCell::default(),
@@ -3991,8 +4004,11 @@ pub fn view(s: &Client, cx: &mut Cx<Client>) -> El {
 }
 
 fn view_of(s: &Client, cx: &mut Cx<Client>) -> El {
-    // The screens in this view say so as they are put in it.
+    // The screens in this view say so as they are put in it, and so do
+    // the pictures out of cases that move.
     s.stage.begin_view();
+    s.cases.sheen.begin_view();
+    s.window_full.set(cx.is_full_screen());
     let clear = !cx.system_reduced_transparency();
     // Clear glass: whether what is behind the window shows, and how.
     let blur = theme::backdrop_for(&s.prefs.theme, clear);
@@ -4103,6 +4119,7 @@ fn view_of(s: &Client, cx: &mut Cx<Client>) -> El {
         .children(s.card_view(cx))
         .children(s.menu_view(cx))
         .children(s.dialog_view(cx))
+        .children(s.film_speeds_view())
         .children(s.own_large_view(cx))
         .children(s.pokes_view())
         .children(s.term_view(cx))
@@ -4314,7 +4331,7 @@ impl Client {
             changed = true;
         }
         // The file of the chat that plays started, paused, ended or failed.
-        let played = self.player.changes();
+        let played = self.players.changes();
         if played != self.player_seen {
             self.player_seen = played;
             self.player_sync();
@@ -4322,6 +4339,12 @@ impl Client {
         }
         changed |= self.play_tick(tx);
         changed |= self.animate(tx, clock);
+        // What lies over a picture out of a case and moves: live values
+        // only, nothing built again.
+        self.sheen_turn(tx, clock);
+        // The large view of a film closed, however it did: the window it
+        // made full screen is a window again.
+        self.film_turn(tx);
         if std::mem::take(&mut self.pictures_came) {
             self.rebuild();
             changed = true;
@@ -4442,7 +4465,7 @@ impl Client {
         if matches!(e.key, Pressed::Tab) && !m.ctrl {
             self.focused = true;
         }
-        if self.viewer_key(e) || self.film_key(e) {
+        if self.viewer_key(e) || self.film_key(e, tx) {
             return true;
         }
         match &e.key {

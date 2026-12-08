@@ -848,10 +848,13 @@ pub fn files(m: &MsgRow, th: &Theme) -> El {
                 match &f.played {
                     Some(Played::Checking) => {}
                     Some(Played::Now(_)) => {
+                        let id = key.clone();
                         tile = tile.child(
                             parts::icon_btn(format!("stop-{}-{i}", m.id), "x", false, th)
                                 .named(tp("native.file.stop", &[("name", &f.name)]))
-                                .on_press(|s: &mut Client| s.send(crate::net::Cmd::PlayFile(None))),
+                                .on_press(move |s: &mut Client| {
+                                    s.send(crate::net::Cmd::StopFile(id.clone()))
+                                }),
                         );
                     }
                     _ => {

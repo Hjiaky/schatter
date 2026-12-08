@@ -226,7 +226,7 @@ fn main() {
     }
 
     let stage = stage::Stage::default();
-    let player = film::Player::default();
+    let player = film::Players::default();
     let (cmds, updates) = net::start(
         identity,
         store.clone(),

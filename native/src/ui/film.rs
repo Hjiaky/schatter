@@ -7,17 +7,29 @@
 //! What moves while it plays (the picture, the time, the bars) is set by
 //! the `film` thread into Rune's live values (`crate::film`): the rows of
 //! the chat are built again only when it starts, pauses, ends or fails.
+//! So are the controls of a film coming and going: they show while the
+//! pointer moves over it and for [`crate::film::CONTROLS_STAY`] after, and
+//! always while it is held. A menu offers the speeds a browser's does; the
+//! large view makes the window full screen, and Escape a window again. The
+//! keys are a browser's player's: Space, ← →, ↑ ↓, M and F.
 
 use rune::{
-    Color, Cursor, Cx, Drag, El, Key as Pressed, KeyEvent, Phase as DragPhase, SurfaceFit, col, el,
-    row, text,
+    Align, Color, Cursor, Cx, Drag, El, Key as Pressed, KeyEvent, Phase as DragPhase,
+    PointerButton, PointerEvent, Side, Spring, SurfaceFit, Tx, col, el, row, text,
 };
 
-use super::i18n::{t, tp};
+use super::i18n::{self, t, tp};
+use super::icons::icon;
 use super::parts::{self, Named, small};
 use super::theme::*;
 use super::{Client, Dialog, cut};
-use crate::film::{BAR_H, KNOB, LINE_H, Phase, Player, Slider, Why, clock};
+use crate::film::{BAR_H, KNOB, LINE_H, Phase, Player, RATES, Slider, Why, clock};
+
+/// The narrowest film in a message whose controls have the volume's slider.
+const ROOM_FOR_VOLUME: f32 = 400.0;
+
+/// How the controls of a film come and go: a browser's fade.
+const FADE: Spring = Spring::new(0.2, 0.0);
 
 /// The widest a film is drawn in a message: the web's `video { max-width:
 /// min(100%, 420px) }`.
@@ -59,6 +71,7 @@ impl PartialEq for Now {
 }
 
 /// The film open large.
+#[derive(Clone)]
 pub struct FilmView {
     /// `message:hash`.
     pub id: String,
@@ -168,6 +181,21 @@ pub fn controls(
     on: Color,
     th: &Theme,
 ) -> El {
+    controls_in(key, now, large, film, on, th, true)
+}
+
+/// [`controls`], with the volume's slider only where `room` says there is
+/// room for it (a browser shows it on the speaker's hover where there is
+/// not; here the speaker turns the sound off and on, and ↑ ↓ set it).
+fn controls_in(
+    key: &str,
+    now: &Now,
+    large: bool,
+    film: Option<FilmView>,
+    on: Color,
+    th: &Theme,
+    room: bool,
+) -> El {
     let player = &now.player;
     let playing = matches!(now.phase, Phase::Playing | Phase::Loading);
     let button = |k: &str, name: &str| {
@@ -225,49 +253,71 @@ pub fn controls(
             t("native.film.seek"),
         ))
         .child(mute);
-    out = out.child(el().w(if large { 120.0 } else { 56.0 }).child(bar(
-        format!("film-volume-{key}"),
-        player,
-        volume,
-        on.alpha(0.3),
-        on,
-        t("native.film.volume"),
-    )));
+    if room {
+        out = out.child(el().w(if large { 120.0 } else { 56.0 }).child(bar(
+            format!("film-volume-{key}"),
+            player,
+            volume,
+            on.alpha(0.3),
+            on,
+            t("native.film.volume"),
+        )));
+    }
+    // The speeds, in a menu, as a browser's controls have them.
+    let (owner, p) = (key.to_owned(), player.clone());
+    out = out.child(
+        button("film-more", "more")
+            .named(t("native.film.speed"))
+            .on_press(move |s: &mut Client| {
+                if s.film_speeds.as_ref().is_some_and(|(k, _)| *k == owner) {
+                    s.close_speeds();
+                } else {
+                    s.close_speeds();
+                    s.film_speeds = Some((owner.clone(), p.clone()));
+                    p.hold_controls(true);
+                }
+            }),
+    );
     if let Some(view) = film {
         out = out.child(
             button("film-large", "expand")
                 .named(t("native.film.open"))
-                .on_press_tx(move |s: &mut Client, tx| {
-                    // The server of the rows shown, which a row does not
-                    // know itself.
-                    let Some((server, _)) = s.rows_for.clone() else {
-                        return;
-                    };
-                    s.open(
-                        Dialog::Film(FilmView {
-                            id: view.id.clone(),
-                            name: view.name.clone(),
-                            size: view.size,
-                            server,
-                            hash: view.hash.clone(),
-                        }),
-                        tx,
-                    );
-                }),
+                .on_press_tx(move |s: &mut Client, tx| s.film_large(&view, tx)),
         );
     }
-    out
+    // A control of the player has the keys: the player's keys but Space,
+    // which presses the control.
+    let p = player.clone();
+    out.on_key(move |s: &mut Client, e: &KeyEvent, tx: &mut Tx| {
+        !matches!(&e.key, Pressed::Text(t) if t == " ") && s.player_key(&p, e, None, tx)
+    })
 }
 
 /// A film in a message: its picture, the controls over its foot.
 pub fn film_box(key: &str, now: &Now, view: FilmView, th: &Theme) -> El {
     let (w, h) = box_size(now.size);
+    let large = view.clone();
+    let (p1, p2, p3) = (now.player.clone(), now.player.clone(), now.player.clone());
     let mut stage = el()
         .key(format!("film-{key}"))
         .size(w, h)
         .radius(RADIUS_S)
         .clip_rounded(RADIUS_S)
         .fill(Color::BLACK)
+        .focusable(true)
+        .on_key(move |s: &mut Client, e: &KeyEvent, tx: &mut Tx| {
+            s.player_key(&p1, e, Some(&large), tx)
+        })
+        .on_pointer_move_local(move |_: &mut Client, _: PointerEvent, tx: &mut Tx| {
+            p2.pointer_moved();
+            tx.live_only();
+        })
+        .on_hover_change(move |_: &mut Client, on: bool, tx: &mut Tx| {
+            if !on {
+                p3.pointer_left();
+            }
+            tx.live_only();
+        })
         .child(
             el().size(w, h)
                 .pixels_fit(now.player.pixels(), SurfaceFit::Fit),
@@ -284,7 +334,16 @@ pub fn film_box(key: &str, now: &Now, view: FilmView, th: &Theme) -> El {
         .px(S1)
         .py(S1)
         .fill(th.media_scrim)
-        .child(controls(key, now, false, Some(view), th.on_media, th));
+        .live_opacity(now.player.controls().smooth(FADE))
+        .child(controls_in(
+            key,
+            now,
+            false,
+            Some(view),
+            th.on_media,
+            th,
+            w >= ROOM_FOR_VOLUME,
+        ));
     let mut out = col().gap(S1).child(stage.child(foot));
     if let Some(format) = &now.mute {
         out = out.child(
@@ -299,17 +358,21 @@ pub fn film_box(key: &str, now: &Now, view: FilmView, th: &Theme) -> El {
 }
 
 impl Client {
-    /// Takes in how the player stands, when it changed: the rows of the
-    /// file that plays are built again, the trace told.
+    /// Takes in how the players stand, when one changed: the rows of the
+    /// files that play are built again, the trace told.
     pub(super) fn player_sync(&mut self) {
         use super::chat::Played;
-        let look = self.player.look();
+        let looks: Vec<(Player, crate::film::Look)> = self
+            .players
+            .iter()
+            .filter_map(|p| p.look().map(|l| (p.clone(), l)))
+            .collect();
         let before = self.more.played.clone();
-        // What played before and is no longer the player's is over.
-        self.more.played.retain(|id, p| {
-            !matches!(p, Played::Now(_)) || look.as_ref().is_some_and(|l| &l.id == id)
-        });
-        if let Some(l) = &look {
+        // What played before and is no longer a player's is over.
+        self.more
+            .played
+            .retain(|id, p| !matches!(p, Played::Now(_)) || looks.iter().any(|(_, l)| &l.id == id));
+        for (player, l) in &looks {
             let entry = match &l.phase {
                 Phase::Failed(why) => Played::Failed(why_words(why)),
                 phase => Played::Now(Box::new(Now {
@@ -318,11 +381,13 @@ impl Client {
                     mute: l.mute_because.clone(),
                     muted: l.muted,
                     duration_us: l.duration_us,
-                    player: self.player.clone(),
+                    player: player.clone(),
                 })),
             };
             if self.more.played.len() >= 32 {
-                self.more.played.retain(|id, _| *id == l.id);
+                self.more
+                    .played
+                    .retain(|id, _| looks.iter().any(|(_, l)| &l.id == id));
             }
             self.more.played.insert(l.id.clone(), entry);
         }
@@ -339,41 +404,180 @@ impl Client {
                 Some(Played::Checking) => "checking",
                 None => "stopped",
             };
-            if let Some(l) = &look {
-                let (was, is) = (said(before.get(&l.id)), said(self.more.played.get(&l.id)));
-                if was != is {
+            let mut ids: Vec<&String> = before.keys().chain(self.more.played.keys()).collect();
+            ids.sort();
+            ids.dedup();
+            for id in ids {
+                let (was, is) = (said(before.get(id)), said(self.more.played.get(id)));
+                if was != is && !(was == "checking" && is == "stopped") {
                     self.trace(|| format!("play {is}"));
                 }
-            } else {
-                self.trace(|| "play stopped".into());
             }
             self.rebuild();
         }
         // The large view of a film that is no longer played closes.
         if let Some(Dialog::Film(v)) = &self.dialog
-            && look
-                .as_ref()
-                .is_none_or(|l| l.id != v.id || l.size.is_none() && l.phase != Phase::Loading)
+            && looks
+                .iter()
+                .find(|(_, l)| l.id == v.id)
+                .is_none_or(|(_, l)| l.size.is_none() && l.phase != Phase::Loading)
         {
             self.dialog = None;
             self.trace(|| "dialog closed".into());
         }
     }
 
-    /// The keys of the large view: Space plays or pauses, ← → go five
-    /// seconds back or on, M turns the sound off or on.
-    pub(super) fn film_key(&mut self, e: &KeyEvent) -> bool {
-        if !matches!(self.dialog, Some(Dialog::Film(_))) || e.mods.cmd || e.mods.alt {
+    /// The keys of the large view, whatever has them: a browser's
+    /// player's ([`Client::player_key`]); Escape closes the menu of speeds
+    /// first.
+    pub(super) fn film_key(&mut self, e: &KeyEvent, tx: &mut Tx) -> bool {
+        if self.film_speeds.is_some() && matches!(e.key, Pressed::Escape) {
+            self.close_speeds();
+            return true;
+        }
+        let Some(Dialog::Film(v)) = &self.dialog else {
+            return false;
+        };
+        let Some(p) = self.players.of(&v.id) else {
+            return false;
+        };
+        self.player_key(&p, e, None, tx)
+    }
+
+    /// A browser's keys for the file that plays: Space (and K) plays or
+    /// pauses, ← → go five seconds back or on, ↑ ↓ make it louder or
+    /// quieter, M turns the sound off or on, F shows the film large and
+    /// full screen (`large`, from a film in a message) or back in its
+    /// message. Says whether the key was one of them.
+    pub(super) fn player_key(
+        &mut self,
+        p: &Player,
+        e: &KeyEvent,
+        large: Option<&FilmView>,
+        tx: &mut Tx,
+    ) -> bool {
+        if e.mods.cmd || e.mods.alt || e.mods.ctrl {
             return false;
         }
         match &e.key {
-            Pressed::Left => self.player.seek_by(-5_000_000),
-            Pressed::Right => self.player.seek_by(5_000_000),
-            Pressed::Text(s) if s == " " || s == "k" => self.player.toggle(),
-            Pressed::Text(s) if s == "m" => self.player.toggle_mute(),
+            Pressed::Left => p.seek_by(-5_000_000),
+            Pressed::Right => p.seek_by(5_000_000),
+            Pressed::Up => p.set_volume(p.bar(Slider::Volume).part() + 0.05),
+            Pressed::Down => p.set_volume(p.bar(Slider::Volume).part() - 0.05),
+            Pressed::Text(s) if s == " " || s == "k" => p.toggle(),
+            Pressed::Text(s) if s == "m" => p.toggle_mute(),
+            Pressed::Text(s) if s == "f" => match large {
+                Some(view) => self.film_large(view, tx),
+                None if matches!(self.dialog, Some(Dialog::Film(_))) => self.close(tx),
+                None => return false,
+            },
             _ => return false,
         }
+        // A key is a move too: the controls show.
+        if p.look().is_some_and(|l| l.size.is_some()) {
+            p.pointer_moved();
+        }
         true
+    }
+
+    /// Shows the film `view` large, and the window full screen, as a
+    /// browser's full screen shows a film: Escape (or closing it) makes it
+    /// a window again. A window that was full screen already stays so.
+    pub(super) fn film_large(&mut self, view: &FilmView, tx: &mut Tx) {
+        // The server of the rows shown, which a row does not know itself.
+        let Some((server, _)) = self.rows_for.clone() else {
+            return;
+        };
+        self.close_speeds();
+        self.open(
+            Dialog::Film(FilmView {
+                server,
+                ..view.clone()
+            }),
+            tx,
+        );
+        if matches!(self.dialog, Some(Dialog::Film(_))) && !self.window_full.get() {
+            tx.set_full_screen(true);
+            self.film_full = true;
+            self.trace(|| "film full screen".into());
+        }
+    }
+
+    /// From the window's turn: once the large view is gone, however it
+    /// went, the window it made full screen is a window again.
+    pub(super) fn film_turn(&mut self, tx: &mut Tx) {
+        if self.film_full && !matches!(self.dialog, Some(Dialog::Film(_))) {
+            self.film_full = false;
+            tx.set_full_screen(false);
+            self.trace(|| "film window".into());
+        }
+        // A menu of speeds whose file no longer plays goes.
+        if self
+            .film_speeds
+            .as_ref()
+            .is_some_and(|(_, p)| p.look().is_none())
+        {
+            self.close_speeds();
+        }
+    }
+
+    pub(super) fn close_speeds(&mut self) {
+        if let Some((_, p)) = self.film_speeds.take() {
+            p.hold_controls(false);
+        }
+    }
+
+    /// The menu of speeds, over the button that opened it (`Playback
+    /// speed` in a browser's menu of a player): the eight it offers, the one
+    /// it plays at ticked.
+    pub(super) fn film_speeds_view(&self) -> Option<El> {
+        let (key, player) = self.film_speeds.as_ref()?;
+        let look = player.look()?;
+        let th = &self.th;
+        let items = RATES.iter().map(|&rate| {
+            let words = if rate == 1.0 {
+                t("native.film.normal")
+            } else {
+                i18n::localized(&rate.to_string())
+            };
+            let on = look.rate == rate;
+            let p = player.clone();
+            parts::menu_item(format!("film-rate-{rate}"), None, words, false, th)
+                .checked(on)
+                .children(on.then(|| {
+                    row()
+                        .grow(1.0)
+                        .justify_end()
+                        .child(icon("check", 16.0, th.text))
+                }))
+                .on_press(move |s: &mut Client| {
+                    p.set_rate(rate);
+                    s.trace(|| format!("film speed {rate}"));
+                    s.close_speeds();
+                })
+        });
+        Some(
+            parts::popover(th)
+                .key("film-speeds")
+                .min_w(160.0)
+                .child(
+                    row()
+                        .px(S3)
+                        .py(S1)
+                        .child(small(t("native.film.speed"), th.text_3)),
+                )
+                .children(items)
+                .raise()
+                .on_background_press(|_: &mut Client| {})
+                .on_any_press(
+                    |s: &mut Client, _: PointerButton, p: PointerEvent, _: &mut Tx| {
+                        if p.x < 0.0 || p.y < 0.0 || p.x > p.w || p.y > p.h {
+                            s.close_speeds();
+                        }
+                    },
+                )
+                .anchored(format!("film-more-{key}"), Side::Top, Align::End, S1),
+        )
     }
 
     /// The film large, over the whole window, as the viewer shows a
@@ -439,6 +643,7 @@ impl Client {
         let foot = row()
             .px(S4)
             .py(S2)
+            .live_opacity(now.player.controls().smooth(FADE))
             .child(controls("large", &now, true, None, on_media, th));
         col()
             .key("film-view")
@@ -447,7 +652,30 @@ impl Client {
             .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
             .fill(th.media.alpha(0.92))
             .modal_tx(false, |s: &mut Client, tx| s.close(tx))
-            .child(header)
+            // The keys of a browser's player, whatever in it has them (a
+            // modal view keeps them from the window's own).
+            .focusable(true)
+            .on_key({
+                let p = now.player.clone();
+                move |s: &mut Client, e: &KeyEvent, tx: &mut Tx| s.player_key(&p, e, None, tx)
+            })
+            .on_pointer_move_local({
+                let p = now.player.clone();
+                move |_: &mut Client, _: PointerEvent, tx: &mut Tx| {
+                    p.pointer_moved();
+                    tx.live_only();
+                }
+            })
+            .on_hover_change({
+                let p = now.player.clone();
+                move |_: &mut Client, on: bool, tx: &mut Tx| {
+                    if !on {
+                        p.pointer_left();
+                    }
+                    tx.live_only();
+                }
+            })
+            .child(header.live_opacity(now.player.controls().smooth(FADE)))
             .child(stage)
             .child(foot)
             .children(now.mute.as_ref().map(|f| {

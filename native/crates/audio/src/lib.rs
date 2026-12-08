@@ -40,7 +40,7 @@ pub use devices::{Backend, Devices, OnFrame, Status, Tended, Told, choose, names
 pub use echo::EchoCanceller;
 #[cfg(windows)]
 pub use loopback::ShareSound;
-pub use mixer::Mixer;
+pub use mixer::{FILES, Mixer};
 
 /// Sample rate of everything in this crate, in Hz.
 pub const RATE: u32 = 48_000;

@@ -90,6 +90,8 @@ export default {
   'native.film.mute': 'Stumm schalten',
   'native.film.unmute': 'Ton einschalten',
   'native.film.open': 'Groß zeigen',
+  'native.film.speed': 'Wiedergabegeschwindigkeit',
+  'native.film.normal': 'Normal',
   'native.film.format': 'Dieser Film ist in {format}, das hier nicht abgespielt werden kann. Lade ihn stattdessen herunter.',
   'native.film.silent': 'Sein Ton ist in {format}, das hier nicht abgespielt werden kann: Der Film läuft ohne ihn.',
   'native.film.long': 'Dieser Film ist zu lang, um hier abgespielt zu werden. Lade ihn stattdessen herunter.',

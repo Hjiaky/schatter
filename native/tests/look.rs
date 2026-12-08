@@ -45,7 +45,11 @@ struct App {
 
 impl App {
     fn start(args: &[&str], dir: &std::path::Path) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_schatter-native"))
+        // `LOOK_APP` runs the steps that allow it on another build (one from
+        // before a change, to measure it against).
+        let program = std::env::var_os("LOOK_APP")
+            .unwrap_or_else(|| env!("CARGO_BIN_EXE_schatter-native").into());
+        let mut child = Command::new(program)
             .args(args)
             .arg("--trace")
             .env("SCHATTER_NATIVE_DIR", dir)
@@ -1059,10 +1063,178 @@ async fn the_collection() {
     screenshot("cases-5-worn");
 }
 
+/// A case opened and left open, with a gold item worn: what moves over the
+/// pictures (the foil, the stars, the gloss under the pointer) moves, and
+/// what that costs the processor while nothing else happens is printed
+/// (`LOOK_APP` measures another build the same way; the steps that read
+/// what only this build says are left out then).
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a display with a window manager and xdotool: run ./e2e.sh"]
+async fn a_case_open_and_idle() {
+    let _alone = ONE_WINDOW.lock().await;
+    let other = std::env::var_os("LOOK_APP").is_some();
+    let scratch = std::env::temp_dir().join(format!("schatter-idle-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::create_dir_all(&scratch).unwrap();
+    let (url, claim) = server(scratch.join("server"), "Harbour").await;
+    let olivia = Identity::generate("Olivia").unwrap();
+    let mut options = Options::new(&url);
+    options.claim = claim;
+    let (mut session, _) = Session::connect(&olivia, &options).await.unwrap();
+    session
+        .act(&Action::InviteCreate {
+            max_uses: None,
+            expires_in: None,
+        })
+        .await
+        .unwrap();
+    let invite = wait(&mut session, "an invite", |f| match f {
+        Frame::Invite { code } => Some(code.clone()),
+        _ => None,
+    })
+    .await;
+    let mut app = App::start(
+        &["--address", &url, "--invite", &invite, "--name", "Mo"],
+        &scratch.join("app"),
+    );
+    let mo = wait(&mut session, "Mo", |f| match f {
+        Frame::Member { member } if member.name == "Mo" => Some(member.id.clone()),
+        _ => None,
+    })
+    .await;
+    app.expect("in", |l| l.starts_with("TRACE cases n=0 "))
+        .await;
+    drop(app);
+    // A gold item, worn: written where the server keeps it, and told to
+    // the program when it connects again.
+    let db = scratch.join("server").join("schatter.db");
+    let wrote = Command::new("python3")
+        .arg("-c")
+        .arg(
+            "import sqlite3,sys\n\
+             c=sqlite3.connect(sys.argv[1])\n\
+             c.execute(\"INSERT INTO items (id,user,tier,seed,heat,at) VALUES ('g0ld',?,4,3735928559,731,0)\",(sys.argv[2],))\n\
+             c.execute(\"UPDATE users SET worn='g0ld' WHERE id=?\",(sys.argv[2],))\n\
+             c.commit()",
+        )
+        .arg(&db)
+        .arg(&mo)
+        .status()
+        .unwrap();
+    assert!(wrote.success());
+    let mut app = App::start(&[], &scratch.join("app"));
+    app.expect("the gold item", |l| {
+        l.starts_with("TRACE cases n=0 ") && l.contains(" items=1 ") && l.ends_with("worn=g0ld")
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    session
+        .act(&Action::CaseGift {
+            user: mo.clone(),
+            n: 1,
+        })
+        .await
+        .unwrap();
+    app.expect("the news", |l| l == "TRACE case news 1 gift")
+        .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    click(NEWS_SHOW.0, NEWS_SHOW.1);
+    app.expect("the collection", |l| l == "TRACE dialog collection")
+        .await;
+    if !other {
+        // The card's band, gold: its foil drifts and its stars twinkle.
+        app.expect("it moves", |l| {
+            l.strip_prefix("TRACE sheen ")
+                .and_then(|n| n.parse::<usize>().ok())
+                .is_some_and(|n| n >= 1)
+        })
+        .await;
+    }
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    screenshot("cases-6-held");
+    click(OPEN_HELD.0, OPEN_HELD.1);
+    app.expect("what was in it", |l| l.starts_with("TRACE case opened "))
+        .await;
+    if !other {
+        // The tiles had their pictures when they reached the mark: those
+        // that pass slowly at the end all, the rest nearly all (each is
+        // made small first, `RELEASE.md` says what a release build has).
+        app.expect("the strip's pictures", |l| {
+            let Some(rest) = l.strip_prefix("TRACE case strip ") else {
+                return false;
+            };
+            let numbers: Vec<u32> = rest
+                .split(|c: char| !c.is_ascii_digit())
+                .filter_map(|n| n.parse().ok())
+                .collect();
+            matches!(numbers[..], [pictured, seen, last, last_seen]
+                if seen > 0 && pictured * 4 >= seen * 3 && last_seen > 0 && last == last_seen)
+        })
+        .await;
+    }
+    app.expect("shown", |l| l.starts_with("TRACE case shown "))
+        .await;
+    // The pointer off every picture, and a moment for what still settles.
+    xdotool(&["mousemove", "5", "990"]);
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    screenshot("cases-7-idle");
+    let pid = app.child.id();
+    let cpu = |pid: u32| -> f64 {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+        let after = stat.rsplit_once(')').map_or("", |(_, rest)| rest);
+        let fields: Vec<&str> = after.split_whitespace().collect();
+        let ticks = |i: usize| {
+            fields
+                .get(i)
+                .and_then(|v| v.parse::<f64>().ok())
+                .unwrap_or(0.0)
+        };
+        // utime and stime, the 14th and 15th fields of the line.
+        (ticks(11) + ticks(12)) / 100.0
+    };
+    let measure = |what: &'static str| async move {
+        let (began, at) = (cpu(pid), Instant::now());
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        let used = (cpu(pid) - began) / at.elapsed().as_secs_f64() * 100.0;
+        println!("MEASURED {what}: {used:.1} % of a core");
+    };
+    measure("a case open and idle").await;
+    if !other {
+        // The pointer on the card's band: the gloss follows it, with no
+        // more than the live values set.
+        xdotool(&[
+            "mousemove",
+            &MINE_CARD.0.to_string(),
+            &MINE_CARD.1.to_string(),
+        ]);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        xdotool(&[
+            "mousemove",
+            &(MINE_CARD.0 + 60).to_string(),
+            &MINE_CARD.1.to_string(),
+        ]);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        screenshot("cases-8-gloss");
+    }
+    // Closed: nothing moves, nothing is woken for it.
+    xdotool(&["mousemove", "5", "990"]);
+    xdotool(&["key", "Escape"]);
+    app.expect("closed", |l| l == "TRACE dialog closed").await;
+    if !other {
+        app.expect("nothing moves", |l| l == "TRACE sheen 0").await;
+    }
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    measure("no case open").await;
+}
+
 /// Where the collection's buttons are, in the window as it opens.
 const NEWS_SHOW: (u32, u32) = (826, 128);
 const OPEN_CASE: (u32, u32) = (404, 545);
 const WEAR: (u32, u32) = (604, 458);
+/// With an item held: the button that opens a case, and the card in the
+/// right-hand column once a case was opened.
+const OPEN_HELD: (u32, u32) = (404, 519);
+const MINE_CARD: (u32, u32) = (1040, 575);
 
 /// Half a second of a tone, as a WAV: a sound for the soundboard.
 fn wav() -> Vec<u8> {
@@ -1258,10 +1430,17 @@ async fn the_chat_in_detail() {
 const FILM_PLAY: (u32, u32) = (685, 826);
 const FILM_PAUSE: (u32, u32) = (516, 778);
 const FILM_LARGE: (u32, u32) = (796, 778);
+/// The button of the menu of speeds, and in the menu, half and twice the
+/// speed.
+const FILM_MORE: (u32, u32) = (764, 778);
+const FILM_HALF: (u32, u32) = (700, 516);
+const FILM_TWICE: (u32, u32) = (700, 732);
 
 /// A film in the chat: played in its message, its pictures seen to move
-/// on (the trace counts what was shown), paused and played on, shown
-/// large, and over by itself.
+/// on (the trace counts what was shown), slower and faster from its menu
+/// of speeds, its controls gone while nothing moves over it, paused and
+/// played on, shown large with the window full screen and the keys of a
+/// browser's player, and over by itself.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs a display with a window manager and xdotool: run ./e2e.sh"]
 async fn a_film_in_the_chat() {
@@ -1345,20 +1524,66 @@ async fn a_film_in_the_chat() {
     );
     screenshot("film-2-playing");
 
-    // Paused, and played on.
+    // Slower, from the menu of speeds: half the speed, the sound with it.
+    click(FILM_MORE.0, FILM_MORE.1);
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    screenshot("film-3-speeds");
+    click(FILM_HALF.0, FILM_HALF.1);
+    app.expect("slower", |l| l == "TRACE film rate 0.5").await;
+    // Nothing moves over it: its controls go, as a browser's do; they
+    // come back with the pointer.
+    xdotool(&["mousemove", "690", "700"]);
+    app.expect("controls gone", |l| l == "TRACE film controls hidden")
+        .await;
+    screenshot("film-4-bare");
+    xdotool(&["mousemove", "700", "705"]);
+    app.expect("controls back", |l| l == "TRACE film controls shown")
+        .await;
+    // Paused, and played on; paused again.
     click(FILM_PAUSE.0, FILM_PAUSE.1);
     app.expect("paused", |l| l == "TRACE play paused").await;
     click(FILM_PAUSE.0, FILM_PAUSE.1);
     app.expect("played on", |l| l == "TRACE play playing").await;
-    // Shown large, and closed again with Escape.
+    click(FILM_PAUSE.0, FILM_PAUSE.1);
+    app.expect("paused again", |l| l == "TRACE play paused")
+        .await;
+    // Shown large, the window full screen; a browser's keys there: Space
+    // plays on and pauses, F goes back.
     click(FILM_LARGE.0, FILM_LARGE.1);
     app.expect("large", |l| l == "TRACE dialog film").await;
-    tokio::time::sleep(Duration::from_millis(2000)).await;
-    screenshot("film-3-large");
+    app.expect("full screen", |l| l == "TRACE film full screen")
+        .await;
+    tokio::time::sleep(Duration::from_millis(3000)).await;
+    screenshot("film-5-large");
+    xdotool(&["key", "space"]);
+    app.expect("on by a key", |l| l == "TRACE play playing")
+        .await;
+    xdotool(&["key", "space"]);
+    app.expect("paused by a key", |l| l == "TRACE play paused")
+        .await;
+    xdotool(&["key", "f"]);
+    app.expect("back", |l| l == "TRACE dialog closed").await;
+    app.expect("a window again", |l| l == "TRACE film window")
+        .await;
+    tokio::time::sleep(Duration::from_millis(3000)).await;
+    // Large again, and closed with Escape; then on at twice the speed to
+    // its end.
+    click(FILM_LARGE.0, FILM_LARGE.1);
+    app.expect("large again", |l| l == "TRACE dialog film")
+        .await;
+    tokio::time::sleep(Duration::from_millis(3000)).await;
     xdotool(&["key", "Escape"]);
     app.expect("closed", |l| l == "TRACE dialog closed").await;
+    app.expect("a window", |l| l == "TRACE film window").await;
+    tokio::time::sleep(Duration::from_millis(3000)).await;
+    click(FILM_PAUSE.0, FILM_PAUSE.1);
+    app.expect("on", |l| l == "TRACE play playing").await;
+    click(FILM_MORE.0, FILM_MORE.1);
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    click(FILM_TWICE.0, FILM_TWICE.1);
+    app.expect("faster", |l| l == "TRACE film rate 2").await;
     app.expect("over", |l| l == "TRACE play done").await;
-    screenshot("film-4-over");
+    screenshot("film-6-over");
 }
 
 /// Cards: the picture behind one's own, decided here before and brought
