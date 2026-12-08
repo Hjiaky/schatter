@@ -1689,3 +1689,76 @@ fn what_loading_a_blob_costs() {
 }
 
 static NOTEPAD: &[u8] = include_bytes!("../modules/notepad.wasm");
+
+#[test]
+fn load_is_paid_for_by_what_it_reads_not_by_the_room_it_was_given() {
+    // `load` reads the whole file, whatever room the module offers. Paid
+    // for by the room, `load(0, 0)` cost an import alone (1 000 units),
+    // and a loop of it read 64 kB from the disk some 20 000 times a call
+    // outside its fuel; at full room it is 76 times.
+    let dir = scratch("load-loop");
+    let path = dir.join("a.data");
+    std::fs::write(&path, vec![b'x'; ends::BLOB]).unwrap();
+    let game = |frame: String| {
+        Game::start_kept(
+            &Wat {
+                imports: r#"
+                  (import "schatter" "draw" (func $draw (param i32 i32)))
+                  (import "schatter" "load" (func $load (param i32 i32) (result i32)))"#,
+                frame,
+                ..Wat::default()
+            }
+            .bytes(),
+            1,
+            Some(0),
+            Ends::default(),
+            Some(Blob {
+                path: path.clone(),
+                save: false,
+            }),
+        )
+        .unwrap()
+    };
+    let read = ends::IMPORT + ends::BLOB as u64 * ends::IMPORT_BYTE;
+    for cap in [0, 1, 65536] {
+        let mut ten = game(format!(
+            "(local $n i32) (loop $l i32.const 0 i32.const {cap} call $load drop
+               (local.set $n (i32.add (local.get $n) (i32.const 1)))
+               (br_if $l (i32.lt_u (local.get $n) (i32.const 10)))) i32.const 0"
+        ));
+        let fuel = ten.frame(0).fuel;
+        assert!(ten.dead().is_none(), "{cap}: {:?}", ten.dead());
+        assert!(fuel >= 10 * read, "room {cap}: ten loads cost {fuel}");
+        let mut ever = game(format!(
+            "(loop $l i32.const 0 i32.const {cap} call $load drop br $l) i32.const 0"
+        ));
+        let started = Instant::now();
+        ever.frame(0);
+        let took = started.elapsed();
+        assert!(ever.dead().unwrap().contains("worked too long"));
+        println!("load with room {cap} for ever: stopped after {took:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[cfg(unix)]
+fn a_blob_file_hard_linked_to_another_file_is_nothing_saved() {
+    // `apps/notes.data` made a second name of `identity.json` (beside
+    // `apps/`, on the same disk) is no link by its type, but loading it
+    // would hand the app the key, and the app may send its blob to a
+    // table. A file with another name somewhere is not the app's.
+    let dir = scratch("hard");
+    let path = dir.join("a.data");
+    let other = dir.join("identity.json");
+    std::fs::write(&other, b"the secret key").unwrap();
+    std::fs::hard_link(&other, &path).unwrap();
+    let mut game = app(Some(&path), true);
+    assert_eq!(load(&mut game, 100), (0, vec![]));
+    // A save makes a file of its own, and the other is as it was.
+    assert_eq!(save(&mut game, b"mine"), 1);
+    assert_eq!(std::fs::read(&other).unwrap(), b"the secret key");
+    assert_eq!(load(&mut game, 100), (4, b"mine".to_vec()));
+    assert!(game.dead().is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
