@@ -253,3 +253,47 @@ Open, with what this proposal would choose:
    channel; the bot decides, and the panel names who pressed.
 8. **May an answering bot read a channel by default?** No: it reads the channels it is listed
    in, and a conversation with it. Its card and the top of its conversation say which.
+
+## 12. The wire of a panel, as it is to be built (step 2)
+
+Fixed here so that server, core and both clients are built to the same thing. Where this and §4
+differ, this holds.
+
+Feature `panel` in the server's list. A message's `meta` may carry `ui`, on `send` and on
+`edit`, wherever a message carries `meta`:
+
+```
+"ui": {"v": 1, "blocks": [ block, … ]}        1 to 6 blocks; no other key; v is the number 1
+
+{"k": "fields",  "rows": [[label, value], …]}                  1 to 8 rows of exactly two texts
+{"k": "status",  "state": "idle"|"busy"|"done"|"failed", "text": text}
+{"k": "buttons", "items": [{"id": id, "label": label, "tone"?: "danger"}, …]}    1 to 5 items
+{"k": "choice",  "id": id, "label": label, "options": [{"id": id, "label": label}, …]}   2 to 12
+```
+
+- `label`: 1 to 40 characters. `value` and a status's `text`: 1 to 120. Counted as Unicode
+  scalar values; no control character; not white space alone.
+- `id`: 1 to 32 of `a-z`, `0-9`, `_`, `-`. Every id of a panel (buttons, choices, options) is
+  different from every other.
+- At most 2 `buttons` blocks and 2 `choice` blocks in a panel.
+- A key that is not named above, in `ui`, a block, an item or an option, is refused; so is a
+  kind that is not named above. (`progress` joins in step 6, with a feature of its own.)
+- `content` of a message with a panel is not empty: it is what a client shows that draws no
+  panel.
+
+**The server** checks all of it in `check_meta`, and that the author is marked a bot now (from
+the database, at this request). Refused as `bad_request`: "Invalid panel." or "Only a bot sends
+a panel." Nothing else changes: `meta` is stored and passed on byte for byte, as signed.
+
+**The core and the clients** read a panel only from a message whose signature held and whose
+author is marked a bot now; when the mark goes, the panels of that member's messages are no
+longer drawn, and the text stands. They hold a server to the limits above: a panel that breaks
+any of them, or that has a known kind in a wrong form, is not drawn at all (the text alone). A
+block of a kind they do not know is left out and the rest drawn; a panel with nothing left is
+the text alone. Nothing in a panel is parsed as markup or as a link.
+
+**Drawn** as on the specimen page (`client/src/specimen/Bots.svelte`): fields as a well, status
+as one line with its state, buttons riding the bottom edge of the row at `--h-small`, a choice
+as a menu. Until presses exist (step 3, feature `press`) buttons and choices are drawn and
+cannot be pressed. In the web client: `data-testid` `panel`, `panel-fields`, `panel-status`
+(with `data-state`), `panel-buttons`, `panel-button` (with `data-id`), `panel-choice`.
