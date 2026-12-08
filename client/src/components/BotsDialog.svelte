@@ -3,7 +3,7 @@
   // and the two ways to add one. docs/design/bots-proposal.md, §7.
   import type { ServerConn } from '../lib/server.svelte';
   import { t, tn } from '../lib/i18n.svelte';
-  import { copyText, formatDayShort, formatFull } from '../lib/util';
+  import { copyText, formatDayPlain, formatFull } from '../lib/util';
   import Avatar from './Avatar.svelte';
   import Icon from './Icon.svelte';
   import Modal from './Modal.svelte';
@@ -47,7 +47,7 @@
     if (!m?.bot_by) return reads;
     return t('dialogs.bots.line', {
       name: conn.memberName(m.bot_by),
-      date: m.bot_at ? formatDayShort(m.bot_at) : '',
+      date: m.bot_at ? formatDayPlain(m.bot_at) : '',
       reads,
     }).trim();
   }
@@ -80,7 +80,7 @@
           <Avatar id={b.id} name={b.name} size={36} src={conn.avatarOf(b.id)} bot dim={!b.online} />
           <div class="what">
             <span class="truncate">{b.name}</span>
-            <span class="hint truncate" data-testid="bot-line">{line(b.id)}</span>
+            <span class="hint" data-testid="bot-line">{line(b.id)}</span>
           </div>
           <button
             class="btn danger"
@@ -168,6 +168,26 @@
 </Modal>
 
 <style>
+  .form {
+    display: grid;
+    gap: var(--s4);
+  }
+
+  .actions {
+    display: flex;
+    justify-content: flex-end;
+  }
+
+  .copy-row {
+    display: flex;
+    gap: var(--s2);
+  }
+
+  .copy-row .input {
+    flex: 1;
+    min-width: 0;
+  }
+
   .rows {
     display: grid;
     gap: var(--s3);

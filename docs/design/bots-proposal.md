@@ -1,8 +1,8 @@
 # Design: bots (proposal)
 
-Status: **step 1 of §9 is built** (the mark, in the server, the core and both clients; how it
-works now is in `docs/ARCHITECTURE.md` → "Bots", and what of step 1 is not there is listed in
-§9). The rest is a proposal, with a mock of it on the specimen page
+Status: **step 1 of §9 is built** (the mark, who added a bot, what it reads, invites for bots
+and the list of bots, in the server, the core and both clients; how it works now is in
+`docs/ARCHITECTURE.md` → "Bots"). The rest is a proposal, with a mock of it on the specimen page
 (`client/src/specimen/Bots.svelte`, made-up data, no protocol). Written 2026-12-07 against commit `53fb4a3`. Every frame,
 name and number below is a sketch to be argued with, not a description of the code. What exists
 today: `core/` is written so that a bot can stand on it (`docs/ARCHITECTURE.md` → "The Rust
@@ -161,9 +161,13 @@ presser                       server                              bot
 
 ## 7. Looking after bots
 
-Server settings → **Bots** (admins): the list with each bot's square, who added it, what it
-reads; "Add a bot" takes a public key or makes an invite that marks whoever joins by it; remove.
-Limiting a bot to channels is the channel settings that exist, reached from here.
+**Bots** (owner and admins; built as its own entry in the server's menu, since only the owner
+opens the server's settings): the list with each bot's square, who added it, what it reads;
+"Add a bot" marks a member who holds no role (picked from the members, which needs the key to
+have joined first) or makes an invite for a bot (one use, an hour to a week) that marks whoever
+is newly admitted by it; remove takes the mark away. In the native client an invite for a bot is
+made in its invite dialog, and the list is not built (marking stays in a person's menu).
+Limiting a bot to channels is the channel settings that exist.
 
 For whoever writes one: an example bot on `core/` in this repository, that answers a command
 with a panel and a press with an edit, and is what the end-to-end tests run against.
@@ -188,7 +192,7 @@ it leaves open under Known gaps. Size is relative: S a few days of work, L sever
 | | Step | What people get | Protocol | Size |
 |---|---|---|---|---|
 | 0 | **The look.** Done: this proposal and the mock on the specimen page. Left: the decisions of §10 and §11. | Nothing yet | none | |
-| 1 | **A bot is a bot. Built, in part.** There is: the mark, the square everywhere a disc would be, the section in the member list, the card and menu without roles, marking from a person's menu, the line in the audit log. Not there yet: Server settings → Bots, an invite that marks whoever joins by it, and on the card who added the bot and what it reads. | Bots that exist today as plain members can be told apart. | feature `bot`, one action | M |
+| 1 | **A bot is a bot. Built.** The mark, the square everywhere a disc would be, the section in the member list, the card and menu without roles, marking from a person's menu, the line in the audit log; the list of bots (web), an invite that marks whoever joins by it, and on the card who added the bot and what it reads. | Bots that exist today as plain members can be told apart. | features `bot`, `bot_invite`; two actions, `bot_reads` | M |
 | 2 | **Panels.** `fields`, `status`, `buttons`, `choice`, drawn; buttons do nothing yet. With it, `bots/example` on `core/`: a bot that posts a panel. | Bots that report: builds, rotas, anything stated in lines. | `meta.ui`, checked | M |
 | 3 | **Presses.** | Bots one can answer with a button. | feature `press`, one signed string, a budget | M |
 | 4 | **The assistant.** A bot in this repository that answers when named in a channel and in a conversation with it, by a model its operator points it at; answers arrive by edits, "Stop" is a press, and each answer says what was read. | The first bot most servers will want. Needs steps 1 to 3 and no commands. | none; a budget for a bot's edits | M |
