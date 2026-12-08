@@ -6,7 +6,7 @@ use schatter_core::wire::MAX_POKE_TEXT;
 use schatter_core::wire::{Action, Member, Request, Role};
 
 use super::dialogs::{Moderate, ModerateKind};
-use super::i18n::{t, tp};
+use super::i18n::{t, tn, tp};
 use super::parts::{self, Face, Kind, small};
 use super::theme::*;
 use super::{Acting, Client, Dialog, Menu, MenuKind, cut, time};
@@ -235,6 +235,19 @@ impl Client {
                                 request: Request::PresenceGet { user: u.clone() },
                             });
                         }
+                        // What a bot reads is asked once each time its card opens.
+                        if s.server(&k).is_some_and(|sv| {
+                            sv.has("bot_invite")
+                                && sv
+                                    .state
+                                    .as_ref()
+                                    .is_some_and(|st| st.members.get(&u).is_some_and(|m| m.bot))
+                        }) {
+                            s.send(Cmd::Request {
+                                server: k.clone(),
+                                request: Request::BotReads { user: u.clone() },
+                            });
+                        }
                     });
                 column = column.child(col().child(line).children(card));
             }
@@ -298,6 +311,53 @@ impl Client {
                         .children(m.bot.then(|| small(t("people.bot"), th.text_3))),
                 ),
         );
+        // Of a bot: who added it, and what it reads of what this member
+        // may see (feature `bot_invite`).
+        if m.bot && has("bot_invite") {
+            let mut facts: Vec<(String, String)> = vec![];
+            if let Some(by) = &m.bot_by {
+                let who = state
+                    .members
+                    .get(by)
+                    .map(|b| cut(&b.name, 32))
+                    .unwrap_or_else(|| by.chars().take(8).collect::<String>() + "…");
+                facts.push((
+                    t("people.botAddedBy"),
+                    match m.bot_at {
+                        Some(at) => tp(
+                            "people.botAddedByValue",
+                            &[("name", &who), ("date", &time::date(at))],
+                        ),
+                        None => who,
+                    },
+                ));
+            }
+            if let Some(reads) = s.bot_reads.get(user) {
+                let names: Vec<String> = reads
+                    .iter()
+                    .filter_map(|c| state.channel(c))
+                    .map(|c| cut(&c.name, 32))
+                    .collect();
+                facts.push((
+                    t("people.botReads"),
+                    if names.is_empty() {
+                        t("people.botReadsNone")
+                    } else {
+                        tn(
+                            "people.botReadsValue",
+                            i64::try_from(names.len()).unwrap_or(i64::MAX),
+                            &[],
+                        )
+                    },
+                ));
+                for name in names.into_iter().take(20) {
+                    facts.push((String::new(), format!("# {name}")));
+                }
+            }
+            if !facts.is_empty() {
+                out.push(fact_table(facts, th));
+            }
+        }
         // How they are connected (`.facts`), and more behind "Details".
         if presence_on && let Some(p) = &presence {
             let now = time::now_ms();
@@ -355,18 +415,27 @@ impl Client {
                             format!("{:.0} ms", r.clamp(0.0, 100_000.0))
                         }),
                     ));
-                    more.push((t("people.lossUp"), percent(v.loss_up)));
-                    more.push((t("people.lossDown"), percent(v.loss_down)));
+                    // What goes up and what comes down share a line, as on
+                    // the web (↑ sending, ↓ receiving).
+                    let both = |up: String, down: String| format!("↑ {up}  ↓ {down}");
                     more.push((
-                        t("people.sending"),
-                        format!("{}/s", super::chat::size(v.rate_up)),
+                        t("people.loss"),
+                        both(percent(v.loss_up), percent(v.loss_down)),
                     ));
                     more.push((
-                        t("people.receiving"),
-                        format!("{}/s", super::chat::size(v.rate_down)),
+                        t("people.rate"),
+                        both(
+                            format!("{}/s", super::chat::size(v.rate_up)),
+                            format!("{}/s", super::chat::size(v.rate_down)),
+                        ),
                     ));
-                    more.push((t("people.sentInAll"), super::chat::size(v.bytes_up)));
-                    more.push((t("people.receivedInAll"), super::chat::size(v.bytes_down)));
+                    more.push((
+                        t("people.total"),
+                        both(
+                            super::chat::size(v.bytes_up),
+                            super::chat::size(v.bytes_down),
+                        ),
+                    ));
                 }
                 out.push(fact_table(more, th));
             }
@@ -841,6 +910,8 @@ mod tests {
             card: None,
             skin: None,
             bot: false,
+            bot_by: None,
+            bot_at: None,
         }
     }
 
