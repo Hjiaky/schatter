@@ -1,8 +1,10 @@
 //! The music bot, as its binary, against a real server, with a listener on
 //! the core in the voice channel: a file attached where the bot is named
 //! is played there, deafened, in order and in time, and it is the file's
-//! sound; a pause is a pause in the stamps; someone who is not in the call
-//! cannot pause it; the panel says what happens; "stop" makes it leave.
+//! sound; a pause (by words) is a pause in the stamps, and a press of the
+//! panel's button plays on; someone who is not in the call cannot pause
+//! it; the panel says what happens and how far along; "stop" makes it
+//! leave.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -11,7 +13,7 @@ use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
 use schatter_bot_media::testing::{self, channel, wait};
-use schatter_core::panel::{Block, Status};
+use schatter_core::panel::{Block, Progress, Status};
 use schatter_core::voice::{Call, Source, VoiceEvent};
 use schatter_core::wire::{ChannelKind, Frame, Message};
 use schatter_core::{Event, Identity, Session, State};
@@ -158,6 +160,9 @@ async fn music_is_played_paused_by_who_may_and_stopped() {
     let mut left = false;
     let mut refused_owner = false;
     let mut statuses: Vec<(Status, String)> = Vec::new();
+    // How far along, with the status beside it, in the order shown.
+    let mut progress: Vec<(Status, Progress)> = Vec::new();
+    let mut panel_id: Option<String> = None;
     let mut mo_up = false;
     let deadline = Instant::now() + Duration::from_secs(45);
     let mut told_stop = false;
@@ -193,6 +198,14 @@ async fn music_is_played_paused_by_who_may_and_stopped() {
                         {
                             let m = mo_state.log(channel).and_then(|l| l.messages.iter().find(|m| m.id == *id)).cloned();
                             if let Some(panel) = m.and_then(|m| mo_state.panel(&m)) {
+                                panel_id = Some(id.clone());
+                                let status = panel.blocks.iter().find_map(|b| match b {
+                                    Block::Status { state, .. } => Some(*state),
+                                    _ => None,
+                                });
+                                if let (Some(status), Some(p)) = (status, panel.progress_block()) {
+                                    progress.push((status, *p));
+                                }
                                 for block in &panel.blocks {
                                     if let Block::Status { state, text } = block {
                                         told_stop |= *state == Status::Done && text.contains("Stopped");
@@ -228,7 +241,7 @@ async fn music_is_played_paused_by_who_may_and_stopped() {
             owner_tried = true;
             mention(&owner, &lounge, &bot_id, "pause").await;
         }
-        // Two seconds in: Mo pauses, and plays on after more than the two
+        // Two seconds in: Mo pauses by words, and plays on after more than the two
         // seconds the panel waits between edits, so the pause is shown.
         if n >= 100 && paused_at.is_none() {
             paused_at = Some(Instant::now());
@@ -236,7 +249,9 @@ async fn music_is_played_paused_by_who_may_and_stopped() {
         }
         if !played_on && paused_at.is_some_and(|t| t.elapsed() > Duration::from_millis(2500)) {
             played_on = true;
-            mention(&mo, &lounge, &bot_id, "play").await;
+            // Played on by a press of the panel's button, not by words.
+            let id = panel_id.clone().expect("a panel to press");
+            mo.handle().press(&lounge, &id, "play").await.unwrap();
         }
         // The tone is over (four seconds): stop.
         if played_on
@@ -320,5 +335,19 @@ async fn music_is_played_paused_by_who_may_and_stopped() {
     assert!(said(Status::Busy, "Playing in"), "{statuses:?}");
     assert!(said(Status::Idle, "Paused"), "{statuses:?}");
     assert!(said(Status::Done, "Stopped"), "{statuses:?}");
+    // How far along: of the track's four seconds, counted on by the
+    // clients while it plays, standing while it is paused.
+    assert!(
+        progress
+            .iter()
+            .any(|(s, p)| *s == Status::Busy && p.of == 4 && p.since.is_some()),
+        "{progress:?}"
+    );
+    assert!(
+        progress
+            .iter()
+            .any(|(s, p)| *s == Status::Idle && p.since.is_none() && p.at >= 1),
+        "{progress:?}"
+    );
     call.leave().await;
 }

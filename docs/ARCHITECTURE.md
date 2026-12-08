@@ -1803,8 +1803,11 @@ through the server as it is). `bots/media` is what such a bot stands on:
 
 `bots/music` plays music files into a voice channel (symphonia, rubato,
 libopus, no system library); what it does and what an admin must do is
-its README. Who may pause or skip for everyone is whoever is in that call
-and may speak there, as the bot's state of the voice channel shows it
+its README. Its buttons are pressed (feature `press`), its panel says how
+far along a track is (`progress` with `since`, so no edit per second), and
+a press, words after its name and, later, a command end in the same
+action. Who may pause or skip for everyone is whoever is in that call and
+may speak there, as the bot's state of the voice channel shows it
 (not listen-only, not muted by a moderator); the panel names who did.
 
 ## Security notes
@@ -2651,10 +2654,11 @@ numbers:
     (`docs/design/bots-media-spike.md`): not over a real network with loss,
     not with many listeners, not in Firefox or Safari, not for hours. What
     it says a track is (the title from the file's tags) is the uploader's
-    word through the bot's, shown as plain text. Its buttons cannot be
-    pressed until the server has presses, and its panel shows no progress
-    until the `progress` block exists; until then words after its name do
-    what the buttons will.
+    word through the bot's, shown as plain text. A press of its panel
+    from before it last connected is not recognised (it knows only the
+    panel it sent on this connection), and it does not keep a
+    `press::Seen` across connections; a press it takes twice pauses what
+    is paused, which changes nothing.
 
 ## Encryption
 

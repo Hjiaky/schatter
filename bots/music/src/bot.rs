@@ -2,9 +2,9 @@
 //! panel, and the loop that sends 20 ms of sound when it is due.
 //!
 //! Everything people ask ends in an [`Action`] with who asked and where,
-//! whether it came as words naming the bot (today), a press of a button or
-//! a command (once the server has them); [`Bot::act`] decides whether that
-//! person may, and does it.
+//! whether it came as words naming the bot, a press of a button of its
+//! panel, or a command (once the server has them); [`Bot::act`] decides
+//! whether that person may, and does it.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -17,7 +17,8 @@ use schatter_bot_media::limits::EditGate;
 use schatter_bot_media::opus::FRAME;
 use schatter_bot_media::seat::{Mode, Seat, SeatEvent};
 use schatter_bot_media::text;
-use schatter_core::panel::{Button, Status};
+use schatter_core::panel::{Button, Progress, Status};
+use schatter_core::press::Pressed;
 use schatter_core::wire::{ChannelKind, Frame, Message, Request};
 use schatter_core::{Event, Handle, Panel, Session, State};
 use tokio::sync::{Semaphore, mpsc};
@@ -243,6 +244,40 @@ impl Bot {
                 };
                 let action = self.understand(m);
                 self.act(asked, action).await;
+            }
+            // The session checked the presser's signature; the state says
+            // whether it is a button of our own panel. A press ends in the
+            // same action as words would, and is answered by an edit.
+            Frame::Press {
+                channel,
+                msg,
+                button,
+                from,
+                ..
+            } => {
+                let ours = self
+                    .face
+                    .as_ref()
+                    .is_some_and(|f| f.id == *msg && f.channel == *channel);
+                let Some(Pressed::Button(b)) = self.state.press(channel, msg, button) else {
+                    return;
+                };
+                if !ours {
+                    return;
+                }
+                let action = match b.id.as_str() {
+                    "pause" => Action::Pause,
+                    "play" => Action::Play,
+                    "skip" => Action::Skip,
+                    "stop" => Action::Stop,
+                    _ => return,
+                };
+                let asked = Asked {
+                    who: from.clone(),
+                    channel: channel.clone(),
+                };
+                self.act(asked, action).await;
+                self.faces.want();
             }
             Frame::Files { channel, entries } => {
                 let mut found = Vec::new();
@@ -834,6 +869,22 @@ impl Bot {
             panel = panel.fields(rows);
         }
         panel = panel.status(state, status);
+        // How far along: counted on by each client's clock while it plays,
+        // so the panel is edited when something changes, never to move it.
+        if let (None, Some(p), true) = (ended, &self.playing, self.state.server.has("progress")) {
+            let of = u32::try_from(p.track.info.length.as_secs())
+                .unwrap_or(u32::MAX)
+                .clamp(1, 86_400);
+            let at = u32::try_from(p.clock.position(Instant::now()).as_secs())
+                .unwrap_or(u32::MAX)
+                .min(of);
+            let running = p.held.is_none() && !p.clock.paused();
+            panel = panel.progress(if running {
+                Progress::running(at, of, now_ms())
+            } else {
+                Progress::new(at, of)
+            });
+        }
         if ended.is_none() {
             let toggle = match &self.playing {
                 Some(p) if p.held.is_some() => Button::new("play", "Play"),
@@ -910,6 +961,13 @@ fn pick(files: &[File], name: &str) -> Result<File, String> {
             "More than one file here is called something like \"{shown}\"; say which."
         )),
     }
+}
+
+/// Now, in unix milliseconds, as a panel's `since` is written.
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
 /// `m:ss`, or `h:mm:ss`.
