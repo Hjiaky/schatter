@@ -1325,6 +1325,61 @@ the screen); `stage.rs` tests the dropping, the sizes and the buffer, and
   Idle (0.2 %), the busy channel (4.8 %), the call (7.5 %) and the long
   history (4.0 s of processor) cost in that run what they did before.
 
+  **Under Wayland the same measurement** (`MEASURE_DISPLAY=wayland
+  MEASURE_ONLY=watch+quiet MEASURE_WEB=0 ./measure.sh`: the program a
+  native Wayland client of a headless Sway with the pixman renderer, an
+  output of 1600 × 1000, no `DISPLAY` set, so no X to fall back on; no
+  graphics card; the same four cores of a Xeon at 2.1 GHz), one run on
+  X11 and two on Wayland of one and the same build, the tree as it is
+  kept, one after the other (so the X11 column here is another run than
+  the one above it, and 27.6 % is not that run's 32.5 %):
+
+  | | X11 (MIT-SHM) | Wayland, first run | Wayland, second run |
+  |---|---|---|---|
+  | 1280 × 720 at 30 | 27.6 % | 28.2 % | 30.9 % |
+  | 1920 × 1080 at 30 | 34.7 % | 34.5 % | 38.4 % |
+  | 1920 × 1080 at 60 | 58.5 % (59.4 frames a second) | 62.7 % (59.0) | 66.4 % (58.5) |
+  | two screens of 1280 × 720 | 28.1 % | 30.0 % | 32.7 % |
+  | six screens of 1280 × 720 | 49.1 % | 51.5 % | 59.8 % |
+  | 1920 × 1080 at 30 filling the window (1600 × 1000) | 64.5 % (30.4 frames a second) | 60.0 % (30.3) | 67.4 % (30.3) |
+  | idle | 0.2 % | 0.1 % | 0.1 % |
+  | the busy channel | 4.1 % (9.9 frames a second) | 3.4 % (4.5) | 3.2 % (4.1) |
+  | the call | 6.9 % | 6.3 % | 6.7 % |
+  | memory after start | 140 MB | 162 MB | 163 MB |
+  | memory watching 1280 × 720 at 30 | 170 MB | 198 MB | 198 MB |
+  | memory watching six screens | 291 MB | 299 MB | 300 MB |
+  | memory with the window filled | 299 MB | 309 MB | 304 MB |
+
+  Wayland costs about what X11 costs, and a few points more at most sizes
+  (2 to 7 on the average of its two runs, the filled window 1 less), which
+  is about the spread between two runs of one build (six screens: 51.5
+  and 59.8 %); every size draws the pictures it is sent (30 frames a
+  second, 59 at 60), and the filled window draws all 30 as on X11. The
+  threads are the same as on X11 to within a point or two (1280 × 720 at
+  30, the run again: the decoder 14 %, the window's thread 6, Rune's
+  painting threads 5, the sound 4, the network 3; six screens: 36, 11, 6,
+  4, 3, the filled window 37, 9, 14, 4, 3), so the decoder is the largest
+  part there too, and what Rune's two changes act on (the painting
+  threads) is the same size as on X11. Wayland takes 5 to 29 MB more
+  than X11, 22 of them already after the start; it was not looked into
+  where they are. It was not run before the Rune changes (there is no such build
+  kept), so what the changes gained on Wayland is not measured: only that
+  the program as it is kept costs about what it does on X11, where they
+  gained a half to two thirds. On Wayland only the first and the third
+  change apply (frames already go to the compositor as `wl_shm` buffers),
+  so this is also what those two do without the second. Proof it ran
+  there: Sway's tree shows one window, shell `xdg_shell`, app id
+  `schatter-native`, pid the program's, 1600 × 1000; the program's
+  environment has no `DISPLAY` and no X socket is open; its frames are
+  a `rune-frame` memfd (the pool of `wl_shm`) and the work is on
+  `rune-cpu-paint` threads, `measure.sh`'s breakdown. Not the same as on
+  X11: the long history took 12.6 s and 5.9 and 6.2 s of processor in the two runs
+  (X11: 8.5 s and 3.8 s), because the wheel is a virtual pointer's here
+  (`wayland-input.py`), 40 notches and a pause a time, not xdotool's
+  clicks, and the busy channel drew 4 frames a second where X11 drew 10;
+  neither is a number to compare. The start (a window in 24 ms, usable
+  in 72) is Sway's tree asked, not X's.
+
   Rune's `rune` and `rune-image` are built from a copy
   (`../third_party/rune`) with three of the four changes this section
   named before as what would need a change in Rune: an opaque image drawn

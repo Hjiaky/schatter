@@ -3415,8 +3415,15 @@ numbers:
     Windows share (`render/cpu_boot`, called from
     `window/linux/cpu_frame.rs` and `window/win32/cpu_frame.rs`), while the
     second is in X11's frames alone (Wayland hands the compositor `wl_shm`
-    buffers, shared memory already; Windows draws into a DIB). Only X11
-    was measured.
+    buffers, shared memory already; Windows draws into a DIB). X11 and
+    Wayland were measured, Windows was not: the program as it is kept
+    costs about the same on both, watching a screen of 1280 × 720 at 30
+    takes 28 to 31 % of a core on Wayland (a headless Sway with the
+    pixman renderer, no graphics card, twice) and 28 % on X11
+    (`MEASURE_DISPLAY=wayland ./measure.sh`, `native/RELEASE.md` has the
+    table). There was no build from before the changes to run under
+    Wayland, so what they gained there is not a figure, and a real
+    compositor with a graphics card has not been run either.
 
 ## Encryption
 

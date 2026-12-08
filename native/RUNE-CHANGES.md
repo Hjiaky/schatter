@@ -236,6 +236,24 @@ filled window 75.2 % (32 frames); memory 140 MB after start and 276 MB
 watching six screens. That is the column "1+2+3", at its low end or
 under it.
 
+Under Wayland (`MEASURE_DISPLAY=wayland` of `measure.sh`, the same mode and
+machine: the program a native Wayland client of a headless Sway with the
+pixman renderer, no `DISPLAY`; RELEASE.md has the table and the proof), the
+build as it is kept, two runs, with an X11 run of the same build beside
+them: 1280 × 720 at 30 28.2 and 30.9 % (X11 27.6), 1920 × 1080 at 30 34.5
+and 38.4 % (34.7), at 60 62.7 and 66.4 % (58.5), two screens 30.0 and
+32.7 % (28.1), six 51.5 and 59.8 % (49.1), the filled window 60.0 and
+67.4 % (64.5), every size at the frame rate of X11, the filled window all
+30 pictures; idle 0.1 %, the busy channel 3.4 and 3.2 %, the call 6.3 and
+6.7 %; memory 162 MB after start and 300 MB watching six screens (X11:
+140 and 291). So the changes that apply there (1 and 3: the second is
+X11's alone) leave Wayland where X11 stands with all three, a few points
+above it at most sizes (about the spread between runs), and the decoder
+the largest part, as on X11. What is not measured is Wayland before the
+changes: no such build was kept, so the gain on Wayland is not a figure
+here, only that its cost now is close to X11's. A real compositor with a
+graphics card, and Windows, are not measured either.
+
 Each change alone, from the column before it (its first run):
 
 | | its share of 1280 × 720 at 30 | of the filled window |

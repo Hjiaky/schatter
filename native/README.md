@@ -397,7 +397,12 @@ Chromium against the same servers: `tests/measure.rs` says how, and
 `RELEASE.md` keeps the last table. `MEASURE_QUICK=1` runs a tenth of it
 in four minutes, `MEASURE_APP=FILE` another build of the program. It
 needs `xvfb openbox xdotool mesa-vulkan-drivers`, and for the web client
-what `interop.sh` needs.
+what `interop.sh` needs. `MEASURE_DISPLAY=wayland` (with `MEASURE_WEB=0`,
+the web client needs X) runs the program as a Wayland client of a
+headless Sway (pixman, no graphics card, 1600 × 1000, no `DISPLAY`)
+instead of on Xvfb: it needs `sway` and `python3` rather than `xvfb
+openbox xdotool`, and `wayland-input.py` gives it keys and the pointer
+(a virtual keyboard and pointer) where xdotool would.
 
 `share_target` checks that a window or monitor that is not there is never
 shared as the whole screen; without a display it says "not run" and

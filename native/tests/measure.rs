@@ -25,6 +25,8 @@
 //!
 //! Needs a display with a window manager, `xdotool`, and for the web
 //! client a built `../client/dist` and Playwright: run `./measure.sh`.
+//! `MEASURE_DISPLAY=wayland` runs the program as a Wayland client of a
+//! headless Sway, not of Xvfb (see `measure.sh`).
 //! `MEASURE_QUICK=1` runs a tenth of everything, to try the script itself;
 //! `MEASURE_WEB=0` leaves the web client out, `MEASURE_NATIVE=0` the
 //! program, `MEASURE_ONLY=watch` all but the program watching screens (`watch+quiet` with idle and the busy channel); `MEASURE_APP=FILE` measures another build of the program; `MEASURE_JSON=FILE` writes
@@ -811,11 +813,60 @@ fn xdotool(args: &[&str]) {
 
 const WINDOW: &str = "^(\\(\\d+\\) )?Schatter$";
 
+/// `MEASURE_DISPLAY=wayland`: the program is a Wayland client of a headless
+/// Sway, not an X11 one, and `wayland-input.py` (its FIFO is
+/// `MEASURE_WL_CTL`) gives it keys and the pointer where xdotool would.
+fn wayland() -> bool {
+    std::env::var("MEASURE_DISPLAY").as_deref() == Ok("wayland")
+}
+
+/// A line for `wayland-input.py`.
+fn wl(line: &str) {
+    use std::io::Write;
+    let fifo = std::env::var_os("MEASURE_WL_CTL").expect("MEASURE_WL_CTL: run ./measure.sh");
+    let mut fifo = std::fs::OpenOptions::new()
+        .write(true)
+        .open(fifo)
+        .expect("the input helper's FIFO");
+    writeln!(fifo, "{line}").expect("a line to the input helper");
+}
+
 /// A key into the program's window, which is brought to the front first:
-/// a browser that opened meanwhile would take it otherwise.
+/// a browser that opened meanwhile would take it otherwise (under Wayland
+/// the window is the only one, and has the keys).
 fn key(keys: &str) {
+    if wayland() {
+        wl(&format!("key {keys}"));
+        return;
+    }
     xdotool(&["search", "--name", WINDOW, "windowactivate", "--sync"]);
     xdotool(&["key", keys]);
+}
+
+/// The program's window on screen. Under Wayland it is asked of Sway,
+/// where its place is the output's own (no bar, no border).
+fn window_shown() -> bool {
+    if wayland() {
+        fn named(node: &serde_json::Value) -> bool {
+            let name = node["name"].as_str().unwrap_or("");
+            let ours =
+                name == "Schatter" || (name.starts_with('(') && name.ends_with(") Schatter"));
+            (ours && node["visible"].as_bool() == Some(true) && node["pid"].is_number())
+                || ["nodes", "floating_nodes"]
+                    .iter()
+                    .any(|k| node[k].as_array().is_some_and(|a| a.iter().any(named)))
+        }
+        return Command::new("swaymsg")
+            .args(["-t", "get_tree", "-r"])
+            .output()
+            .ok()
+            .and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok())
+            .is_some_and(|tree| named(&tree));
+    }
+    Command::new("xdotool")
+        .args(["search", "--onlyvisible", "--name", WINDOW])
+        .output()
+        .is_ok_and(|o| !o.stdout.is_empty())
 }
 
 // ---------------------------------------------------------------- the clients
@@ -1258,18 +1309,23 @@ async fn watch_screens(
             });
         if let Some((x, y)) = tile {
             let (x, y) = ((x as i32).to_string(), (y as i32).to_string());
-            xdotool(&["search", "--name", WINDOW, "windowactivate", "--sync"]);
-            xdotool(&[
-                "search",
-                "--name",
-                WINDOW,
-                "mousemove",
-                "--window",
-                "%1",
-                &x,
-                &y,
-            ]);
-            xdotool(&["click", "--repeat", "2", "--delay", "80", "1"]);
+            if wayland() {
+                wl(&format!("move {x} {y}"));
+                wl("click 2");
+            } else {
+                xdotool(&["search", "--name", WINDOW, "windowactivate", "--sync"]);
+                xdotool(&[
+                    "search",
+                    "--name",
+                    WINDOW,
+                    "mousemove",
+                    "--window",
+                    "%1",
+                    &x,
+                    &y,
+                ]);
+                xdotool(&["click", "--repeat", "2", "--delay", "80", "1"]);
+            }
             app.expect("the screen filling the screen", |l| {
                 l == "TRACE stage full true"
             })
@@ -1331,10 +1387,7 @@ async fn native(
         let shown = std::thread::spawn(move || {
             // Asked every few milliseconds: xdotool's own waiting looks twice a second.
             while began.elapsed() < Duration::from_secs(60) {
-                let found = Command::new("xdotool")
-                    .args(["search", "--onlyvisible", "--name", WINDOW])
-                    .output();
-                if found.is_ok_and(|o| !o.stdout.is_empty()) {
+                if window_shown() {
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(5));
@@ -1365,8 +1418,12 @@ async fn native(
     );
     out.put("start: messages in it", usable.as_secs_f64() * 1000.0, "ms");
     let pid = app.pid();
-    xdotool(&["search", "--name", WINDOW, "windowactivate", "--sync"]);
-    xdotool(&["mousemove", PLACE[0], PLACE[1]]);
+    if wayland() {
+        wl(&format!("move {} {}", PLACE[0], PLACE[1]));
+    } else {
+        xdotool(&["search", "--name", WINDOW, "windowactivate", "--sync"]);
+        xdotool(&["mousemove", PLACE[0], PLACE[1]]);
+    }
 
     if !watch_only() || quiet_too() {
         // ---- idle
@@ -1393,7 +1450,12 @@ async fn native(
         let cpu = cpu_secs(pid);
         let began = Instant::now();
         loop {
-            xdotool(&["click", "--repeat", "40", "--delay", "4", "4"]);
+            if wayland() {
+                wl("scroll 40");
+                std::thread::sleep(Duration::from_millis(200));
+            } else {
+                xdotool(&["click", "--repeat", "40", "--delay", "4", "4"]);
+            }
             app.read();
             let d = app.drawn;
             if (d.kept > 0 && !d.older) || began.elapsed() > Duration::from_secs(180) {
