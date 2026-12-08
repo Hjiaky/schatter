@@ -472,16 +472,17 @@ struct Meta {
 
 impl Invitation {
     /// An invitation to `game` for `seats` players, as this client plays
-    /// it, at `table`.
-    pub fn to(game: &App, seats: u32, table: &str, channel: &str) -> Self {
-        Self {
+    /// it, at `table`; none for one: an app for one is played alone.
+    pub fn to(game: &App, seats: u32, table: &str, channel: &str) -> Option<Self> {
+        let seats = game.seats(seats);
+        (seats >= 2).then(|| Self {
             v: 1,
             name: game.name.clone(),
             wasm: game.sha256.clone(),
             table: table.into(),
             channel: channel.into(),
-            seats: game.seats(seats),
-        }
+            seats,
+        })
     }
 
     /// The `meta` of the message that carries it.
@@ -506,7 +507,11 @@ impl Invitation {
         let sound = game.v == 1
             && !game.name.is_empty()
             && game.name.chars().count() <= 32
-            && !game.name.chars().any(char::is_control)
+            // Shown to whoever lacks the module, beside its hash.
+            && !game
+                .name
+                .chars()
+                .any(|c| c.is_control() || crate::fetch::turns(c))
             && game.wasm.len() == 64
             && game
                 .wasm
@@ -574,6 +579,19 @@ fn alone(wasm: Arc<[u8]>, blob: Option<std::path::PathBuf>) -> Result<GameHandle
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// What the panel hands `game` for `key`: the key (kind 4) and the
+/// characters it typed (kind 8). A built-in game gets what it got before
+/// apps came: no typed text, and not Backspace, Tab or Delete, so that Tab
+/// leaves its panel as it did. An app of the folder gets all of it.
+pub fn keys_for(game: &App, key: &rune::Key) -> (Option<i32>, Vec<i32>) {
+    if game.shipped().is_some() {
+        let code =
+            key_code(key).filter(|c| ![input::BACKSPACE, input::TAB, input::DELETE].contains(c));
+        return (code, Vec::new());
+    }
+    (key_code(key), typed(key))
 }
 
 /// The key a game gets for `key` (input kind 4), if it gets one.
@@ -965,6 +983,72 @@ mod tests {
         assert_eq!(pool.opened(b"anything", "d".repeat(64)), pool);
     }
 
+    // Review of the apps window: an invitation's name is now shown to
+    // whoever lacks the module, beside the digits of its hash; a name that
+    // turns the text around would turn those digits around with it.
+    #[test]
+    fn an_invitation_whose_name_turns_the_text_around_is_none() {
+        let id = new_table_id().unwrap();
+        let invitation = Invitation::to(&App::builtin(&GAMES[0]), 2, &id, "c0ffee").unwrap();
+        for name in ["Pool\u{202E}", "\u{2066}Pool", "a\u{2028}b", "a\u{2029}b"] {
+            let mut i = invitation.clone();
+            i.name = name.into();
+            assert_eq!(Invitation::read(&i.meta()), None, "{name:?}");
+        }
+    }
+
+    // Review of the apps window: Ctrl+Shift+O invites to whatever is
+    // picked, and an app for one is picked by opening it: no table is made
+    // and no invitation sent for one.
+    #[test]
+    fn nobody_is_invited_to_an_app_for_one() {
+        let id = new_table_id().unwrap();
+        let notes = App::folder(&file("/apps", "notes", &"a".repeat(64), None));
+        assert_eq!(Invitation::to(&notes, 4, &id, "c0ffee"), None);
+        let board = App::folder(&file(
+            "/apps",
+            "board",
+            &"b".repeat(64),
+            Some(("Whiteboard", 1, 8)),
+        ));
+        assert_eq!(Invitation::to(&board, 1, &id, "c0ffee"), None);
+        assert_eq!(
+            Invitation::to(&board, 2, &id, "c0ffee").map(|i| i.seats),
+            Some(2)
+        );
+    }
+
+    // Review of the apps window: Tab left a built-in game's panel before
+    // apps came, and Backspace, Delete and typed text never reached one;
+    // they are an app's, and pool and Schrottdrift are played as before.
+    #[test]
+    fn a_built_in_game_gets_the_keys_it_got_before() {
+        use rune::Key;
+        for shipped in &GAMES {
+            let game = App::builtin(shipped);
+            for key in [Key::Tab, Key::Backspace, Key::Delete] {
+                assert_eq!(keys_for(&game, &key), (None, Vec::new()), "{key:?}");
+            }
+            assert_eq!(
+                keys_for(&game, &Key::Text("A".into())),
+                (Some(i32::from(b'a')), Vec::new())
+            );
+            assert_eq!(
+                keys_for(&game, &Key::Text(" ".into())),
+                (Some(input::SPACE), Vec::new())
+            );
+            assert_eq!(keys_for(&game, &Key::Left), (Some(input::LEFT), Vec::new()));
+            assert_eq!(keys_for(&game, &Key::Text("é".into())), (None, Vec::new()));
+        }
+        let notes = App::folder(&file("/apps", "notes", &"a".repeat(64), None));
+        assert_eq!(keys_for(&notes, &Key::Tab), (Some(input::TAB), Vec::new()));
+        assert_eq!(
+            keys_for(&notes, &Key::Text("A".into())),
+            (Some(i32::from(b'a')), vec![65])
+        );
+        assert_eq!(keys_for(&notes, &Key::Text("é".into())), (None, vec![0xe9]));
+    }
+
     #[test]
     fn an_invitation_to_an_app_is_held_to_what_the_file_says() {
         let hash = "b".repeat(64);
@@ -975,7 +1059,7 @@ mod tests {
         let list = apps(&listing);
         let board = &list[2];
         let id = new_table_id().unwrap();
-        let invitation = Invitation::to(board, 4, &id, "c0ffee");
+        let invitation = Invitation::to(board, 4, &id, "c0ffee").unwrap();
         assert_eq!(invitation.wasm, hash);
         assert_eq!(invitation.name, "Whiteboard");
         let read = Invitation::read_in(&invitation.meta(), "c0ffee").unwrap();
@@ -1004,7 +1088,7 @@ mod tests {
         // From a listing without the file: only the built-in games.
         assert_eq!(read.playable(&apps(&Listing::default())), None);
         assert_eq!(read.playable(&[]), None);
-        let pool = Invitation::to(&list[0], 2, &id, "c0ffee");
+        let pool = Invitation::to(&list[0], 2, &id, "c0ffee").unwrap();
         assert_eq!(pool.playable(&[]), None);
     }
 
@@ -1095,7 +1179,7 @@ mod tests {
         let id = new_table_id().unwrap();
         assert!(schatter_proto::valid_id(&id));
         let apps = apps(&Listing::default());
-        let invitation = Invitation::to(&apps[0], 2, &id, "c0ffee");
+        let invitation = Invitation::to(&apps[0], 2, &id, "c0ffee").unwrap();
         let meta = invitation.meta();
         assert!(!meta.contains('\n'));
         assert_eq!(Invitation::read(&meta), Some(invitation.clone()));
@@ -1114,7 +1198,7 @@ mod tests {
             assert_eq!(shipped.hash().len(), 64);
             let game = &App::builtin(shipped);
             for (asked, seats) in [(0, game.min), (game.max, game.max), (99, game.max)] {
-                let i = Invitation::to(game, asked, &id, "c0ffee");
+                let i = Invitation::to(game, asked, &id, "c0ffee").unwrap();
                 assert_eq!(i.seats, seats);
                 assert_eq!(
                     Invitation::read(&i.meta())
@@ -1123,7 +1207,7 @@ mod tests {
                     Some(shipped.id.to_owned())
                 );
             }
-            let mut many = Invitation::to(game, game.max, &id, "c0ffee");
+            let mut many = Invitation::to(game, game.max, &id, "c0ffee").unwrap();
             many.seats = game.max + 1;
             assert!(many.playable(&apps).is_none(), "{}", shipped.id);
             assert_eq!(super::game(shipped.id).map(|g| g.name), Some(shipped.name));
@@ -1163,7 +1247,9 @@ mod tests {
     #[test]
     fn an_invitation_is_one_only_in_its_own_channel() {
         let id = new_table_id().unwrap();
-        let meta = Invitation::to(&App::builtin(&GAMES[0]), 2, &id, "c0ffee").meta();
+        let meta = Invitation::to(&App::builtin(&GAMES[0]), 2, &id, "c0ffee")
+            .unwrap()
+            .meta();
         assert_eq!(
             Invitation::read_in(&meta, "c0ffee").map(|i| i.table),
             Some(id)

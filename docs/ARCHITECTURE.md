@@ -1393,9 +1393,13 @@ more (load, save: below), and nothing else; no
   same way, when it is opened, invited to or joined, and the hash it has
   then is what is invited, sealed and checked on joining (a file changed
   since it was listed is not joined). An app for one runs alone over the
-  loopback, with an identity made for that run; one for several is invited
-  to and played at a table as a game is. The panel names a folder app's
-  file, outside what the app draws. "Open apps folder" asks the file
+  loopback, with an identity made for that run, and is never invited to;
+  one for several is invited to and played at a table as a game is. The
+  panel names a folder app's file, outside what the app draws, and hands
+  it typed text and Backspace, Tab and Delete; a built-in game gets the
+  keys it got before apps came, so that Tab leaves its panel. An
+  invitation's name, shown to whoever lacks its module, turns no text
+  around. "Open apps folder" asks the file
   manager over D-Bus, on the `notify` thread; where it cannot, the window
   says where the folder is.
 - **An app's blob.** An app may keep up to 64 kB on this machine and
@@ -1487,7 +1491,7 @@ It holds to the rules of the core, with these ends of its own:
   that does not fit is said not to have arrived.
 - **Games:** one at a time, at one table on one server at most; an app is
   a game here. One reading of the apps folder running and one waiting, one
-  app being opened, 32 apps listed of 256 entries looked at; at most 16
+  app's module being read and the newest asked for meanwhile waiting, 32 apps listed of 256 entries looked at; at most 16
   typed characters handed on for one key; the `notify` thread's queue of
   4 also carries the asks to show the apps folder.
 

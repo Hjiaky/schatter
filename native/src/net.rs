@@ -487,6 +487,43 @@ async fn module(app: &crate::play::App) -> Result<(crate::play::App, Arc<[u8]>),
     Ok((app.opened(&wasm, sha256), wasm))
 }
 
+/// One piece of work running and the newest asked for meanwhile: what is
+/// asked for while one runs takes the place of what was waiting.
+#[derive(Debug)]
+struct OneAndNext<T> {
+    running: bool,
+    next: Option<T>,
+}
+
+impl<T> Default for OneAndNext<T> {
+    fn default() -> Self {
+        Self {
+            running: false,
+            next: None,
+        }
+    }
+}
+
+impl<T> OneAndNext<T> {
+    /// `work` asked for: to be done now, if nothing runs; else it waits.
+    fn ask(&mut self, work: T) -> Option<T> {
+        if self.running {
+            self.next = Some(work);
+            None
+        } else {
+            self.running = true;
+            Some(work)
+        }
+    }
+
+    /// What ran is done: what waits runs next, if anything does.
+    fn done(&mut self) -> Option<T> {
+        let next = self.next.take();
+        self.running = next.is_some();
+        next
+    }
+}
+
 /// Sealed messages waiting between the game thread and the connection.
 const SEALED: usize = 64;
 
@@ -969,8 +1006,9 @@ struct Worker {
     /// a time, and at most one more waiting.
     apps_reading: Arc<AtomicBool>,
     apps_again: Arc<AtomicBool>,
-    /// Whether an app's module is being read to open it: one at a time.
-    app_opening: Arc<AtomicBool>,
+    /// An app's module being read to open it, one at a time, and the
+    /// newest asked for meanwhile, read after it.
+    app_opening: Arc<std::sync::Mutex<OneAndNext<(crate::play::App, u32)>>>,
 }
 
 /// The level of a frame in dBFS (RMS), at least -100.
@@ -2164,15 +2202,20 @@ impl Worker {
                 return;
             }
         };
-        self.leave_table().await;
-        let Some(handle) = self.handle(&server) else {
-            return;
-        };
         let Some(id) = crate::play::new_table_id() else {
             self.tell(Update::Notice("This system has no random numbers.".into()));
             return;
         };
-        let invitation = crate::play::Invitation::to(&game, seats, &id, &channel);
+        let Some(invitation) = crate::play::Invitation::to(&game, seats, &id, &channel) else {
+            self.tell(Update::Notice(
+                "An app for one is opened here, not invited to.".into(),
+            ));
+            return;
+        };
+        self.leave_table().await;
+        let Some(handle) = self.handle(&server) else {
+            return;
+        };
         // Seated before the invitation goes out: the one who invites has
         // the first seat.
         let said = match handle.table_join(&id, &channel).await {
@@ -2247,20 +2290,31 @@ impl Worker {
     }
 
     /// Reads an app's module on the blocking pool, to open it at this
-    /// window: one at a time; another asked for meanwhile is not read.
+    /// window: one at a time. The newest asked for meanwhile is read after
+    /// it (the window opens only the one it asked for last).
     fn open_app(&mut self, app: crate::play::App, players: u32) {
-        if self.app_opening.swap(true, Ordering::Relaxed) {
+        let first = match self.app_opening.lock() {
+            Ok(mut opening) => opening.ask((app, players)),
+            Err(_) => None,
+        };
+        let Some(mut next) = first else {
             return;
-        }
+        };
         let opening = self.app_opening.clone();
         let updates = self.updates.clone();
         tokio::spawn(async move {
-            let update = match module(&app).await {
-                Ok((app, wasm)) => Update::AppOpened { app, wasm, players },
-                Err(why) => Update::Notice(why),
-            };
-            opening.store(false, Ordering::Relaxed);
-            let _ = updates.send(update).await;
+            loop {
+                let (app, players) = next;
+                let update = match module(&app).await {
+                    Ok((app, wasm)) => Update::AppOpened { app, wasm, players },
+                    Err(why) => Update::Notice(why),
+                };
+                let _ = updates.send(update).await;
+                match opening.lock().ok().and_then(|mut o| o.done()) {
+                    Some(asked) => next = asked,
+                    None => break,
+                }
+            }
         });
     }
 
@@ -4039,6 +4093,25 @@ mod tests {
     use clap::Parser;
     use schatter_server::config::Config;
     use std::time::Duration;
+
+    // Review of the apps window: an app asked for while another's module
+    // was read was not read at all; the window, which opens only the one
+    // it asked for last, then opened neither.
+    #[test]
+    fn the_app_asked_for_last_is_read_after_the_one_being_read() {
+        let mut opening = OneAndNext::default();
+        assert_eq!(opening.ask("a"), Some("a"));
+        assert_eq!(opening.ask("b"), None);
+        assert_eq!(opening.ask("c"), None);
+        // One waits, the newest.
+        assert_eq!(opening.done(), Some("c"));
+        assert_eq!(opening.ask("d"), None);
+        assert_eq!(opening.done(), Some("d"));
+        assert_eq!(opening.done(), None);
+        // Nothing runs: the next is read at once.
+        assert_eq!(opening.ask("e"), Some("e"));
+        assert_eq!(opening.done(), None);
+    }
 
     #[test]
     fn a_server_cannot_make_a_download_endless() {
