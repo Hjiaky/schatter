@@ -50,7 +50,7 @@ export default {
   'native.game.noteHere': 'Du sitzt an diesem Tisch.',
   'native.game.noGame': 'In diesem Kanal gibt es kein Spiel zum Mitspielen.',
   'native.about.changesHint':
-    'Jede Version der Desktop-App, die neueste zuerst. Dieses Programm zählt seine eigenen Versionen: Hier läuft {version}, und keine von diesen ist sie. Der Web-Client bekommt dieselben Änderungen, wenn sein Server aktualisiert wird.',
+    'Jede Version der Desktop-App, die neueste zuerst. Dieses Programm zählt seine eigenen Versionen (dieses ist {version}) und wurde mit den Änderungen bis zur markierten gebaut. Der Web-Client bekommt dieselben Änderungen, wenn sein Server aktualisiert wird.',
   'native.about.notices':
     'Dieses Programm enthält Software anderer, unter deren eigenen Lizenzen. Ihre Hinweise stehen in {path}.',
   'native.about.noticesMissing':

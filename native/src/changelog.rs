@@ -191,10 +191,10 @@ fn item(line: &str) -> Option<&str> {
         .then(|| rest.trim_start())
 }
 
-/// Which release is opened first: the newest released one. It is not
-/// marked as this version: the notes count the desktop app's versions,
-/// and this program counts its own (`CARGO_PKG_VERSION`), so no entry of
-/// the notes is the one running here.
+/// Which release is opened first: the newest released one. The notes
+/// count the desktop app's versions and this program its own
+/// (`CARGO_PKG_VERSION`); what marks this build is that it was built
+/// with them, so the first entry is marked, as in a browser.
 pub fn newest(releases: &[Release]) -> Option<usize> {
     releases.iter().position(|r| !r.unreleased)
 }

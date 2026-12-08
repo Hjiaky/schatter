@@ -2245,8 +2245,10 @@ impl Client {
 
     /// The patch notes (`Changelog.svelte`), newest first: the newest
     /// release open, the others folded; a click on a release opens it and
-    /// folds the one open. None is marked "This version": the notes count
-    /// the desktop app's versions, this program its own.
+    /// folds the one open. The notes are the ones this program was built
+    /// with, so, as in a browser, the first is this build's: marked "This
+    /// version" with the accent's bar at its left (the web's
+    /// `.release.current`, on the ground the others have).
     fn notes_view(&self) -> El {
         let th = &self.th;
         let releases = notes();
@@ -2276,6 +2278,14 @@ impl Client {
                     .color(th.text),
                 )
                 .children(r.date.as_ref().map(|d| parts::small(d.clone(), th.text_2)))
+                .children((i == 0).then(|| {
+                    el().key("changelog-current")
+                        .self_center()
+                        .px(S2)
+                        .radius(999.0)
+                        .fill(th.accent)
+                        .child(parts::small(t("settings.about.current"), th.on_accent))
+                }))
                 .on_press(move |this: &mut Client| {
                     let now_open = this
                         .notes_open
@@ -2283,6 +2293,13 @@ impl Client {
                     this.notes_open = Some(if now_open == Some(i) { usize::MAX } else { i });
                 });
             let mut release = col().radius(RADIUS_S).fill(th.fill).child(head);
+            if i == 0 {
+                release = release.clip_rounded(RADIUS_S).child(
+                    el().pin(Some(0.0), Some(0.0), None, Some(0.0))
+                        .w(3.0)
+                        .fill(th.accent),
+                );
+            }
             if is_open {
                 let mut body = col().gap(S2).px(S3).pb(S3);
                 for g in &r.groups {

@@ -51,7 +51,7 @@ export default {
   'native.game.noteHere': 'You are at this table.',
   'native.game.noGame': 'No game to join in this channel.',
   'native.about.changesHint':
-    'Each version of the desktop app, newest first. This program counts its own versions: the one running is {version}, and none of these is it. The web client gets the same changes when its server is updated.',
+    'Each version of the desktop app, newest first. This program counts its own versions (this one is {version}) and was built with the changes up to the one marked. The web client gets the same changes when its server is updated.',
   'native.about.notices':
     'This program contains software of others, under their own licences. Their notices are in {path}.',
   'native.about.noticesMissing':

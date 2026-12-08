@@ -199,8 +199,10 @@ or does something the web client cannot:
 - **Messages**: "Blink the taskbar icon" keeps the web's heading and
   switches; its hint says that here the window's title blinks.
 - **About**: the web's lines and the patch notes, folded but for the
-  newest; none is marked "This version", since their numbers are the
-  desktop app's. The notes are plain text: bold and code are not set off.
+  newest. The first is marked "This version" with the accent's bar at
+  its left, as in a browser, since the notes are the ones the program was
+  built with; its ground stays the others'. The notes are plain text: bold
+  and code are not set off.
 - **What has the keys** is ringed as on the web (2 px of the accent, 2 px
   off). An entry of a menu and an emoji are told by their ground instead,
   as under the pointer. A click on a row of a list (a channel, a member, a
