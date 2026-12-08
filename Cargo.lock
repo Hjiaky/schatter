@@ -2269,6 +2269,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "schatter-example-bot"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "schatter-core",
+ "schatter-server",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "schatter-proto"
 version = "0.1.0"
 dependencies = [

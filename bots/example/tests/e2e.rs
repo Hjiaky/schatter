@@ -1,0 +1,232 @@
+//! The example bot, as its binary, against a real server: it joins by an
+//! invite, is marked a bot by the owner, answers when named with a panel
+//! and changes it once from busy to done; and it comes back with its key
+//! without an invite.
+
+// Tests may end on what they did not expect; the code they test may not.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
+use std::time::Duration;
+
+use clap::Parser;
+use schatter_core::panel::{Block, Status};
+use schatter_core::wire::{Action, ChannelKind, Frame, Message};
+use schatter_core::{Event, Identity, Options, Panel, Session, State};
+use schatter_server::Server;
+use schatter_server::config::Config;
+
+struct Dir(PathBuf);
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The bot's process, ended with the test however the test ends.
+struct Bot(Child);
+
+impl Drop for Bot {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn bot(addr: SocketAddr, key: &Path, invite: Option<&str>) -> Bot {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_schatter-example-bot"));
+    command
+        .arg("--server")
+        .arg(format!("http://{addr}"))
+        .arg("--key")
+        .arg(key)
+        .arg("--name")
+        .arg("Harbour");
+    if let Some(invite) = invite {
+        command.arg("--invite").arg(invite);
+    }
+    Bot(command.spawn().unwrap())
+}
+
+/// Takes frames into `state` until `pick` finds something in one.
+async fn until<T>(
+    session: &mut Session,
+    state: &mut State,
+    mut pick: impl FnMut(&Frame, &State) -> Option<T>,
+) -> T {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            match session.next().await.expect("session ended") {
+                Event::Frame(frame) => {
+                    state.apply(&frame);
+                    if let Some(found) = pick(&frame, state) {
+                        return found;
+                    }
+                }
+                Event::Closed(why) => panic!("closed: {why:?}"),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("timed out")
+}
+
+/// The message `id` as `state` keeps it.
+fn kept(state: &State, channel: &str, id: &str) -> Message {
+    state
+        .log(channel)
+        .unwrap()
+        .messages
+        .iter()
+        .find(|m| m.id == id)
+        .unwrap()
+        .clone()
+}
+
+fn status(panel: &Panel) -> Option<Status> {
+    panel.blocks.iter().find_map(|b| match b {
+        Block::Status { state, .. } => Some(*state),
+        _ => None,
+    })
+}
+
+/// Names the bot in `channel` and waits for its answer, busy and then
+/// done. Returns the answer's id.
+async fn ask(session: &mut Session, state: &mut State, channel: &str, harbour: &str) -> String {
+    let meta = format!(r#"{{"at":["{harbour}"]}}"#);
+    session
+        .say(channel, "@Harbour how is the build?", Some(&meta))
+        .await
+        .unwrap();
+    let answer = until(session, state, |f, _| match f {
+        Frame::Message { m } if m.author == harbour => Some(m.id.clone()),
+        _ => None,
+    })
+    .await;
+    let m = kept(state, channel, &answer);
+    assert!(m.verified);
+    let panel = state.panel(&m).expect("a panel");
+    assert_eq!(status(&panel), Some(Status::Busy));
+    let kinds: Vec<&str> = panel
+        .blocks
+        .iter()
+        .map(|b| match b {
+            Block::Fields(_) => "fields",
+            Block::Status { .. } => "status",
+            Block::Buttons(items) if items.len() == 2 => "two buttons",
+            Block::Buttons(_) => "buttons",
+            Block::Choice(_) => "choice",
+        })
+        .collect();
+    assert_eq!(kinds, ["fields", "status", "two buttons", "choice"]);
+    assert!(!m.content.trim().is_empty());
+
+    until(session, state, |f, _| match f {
+        Frame::Edited { id, .. } if *id == answer => Some(()),
+        _ => None,
+    })
+    .await;
+    let m = kept(state, channel, &answer);
+    assert!(m.verified);
+    assert!(m.edit.is_some());
+    assert_eq!(status(&state.panel(&m).unwrap()), Some(Status::Done));
+    answer
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_example_bot_answers_with_a_panel_and_changes_it_once() {
+    let dir = Dir(std::env::temp_dir().join(format!(
+        "schatter-bot-{}",
+        hex(&schatter_server::auth::random_bytes::<8>())
+    )));
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let server = Server::bind(Config::parse_from([
+        "schatter".to_owned(),
+        "--listen=127.0.0.1:0".to_owned(),
+        "--voice-port=0".to_owned(),
+        "--voice-ip=127.0.0.1".to_owned(),
+        format!("--data-dir={}", dir.0.join("data").display()),
+    ]))
+    .await
+    .unwrap();
+    let addr = server.addr;
+    let claim = server.claim_token.clone().unwrap();
+    tokio::spawn(server.serve(std::future::pending()));
+
+    let olivia = Identity::generate("Olivia").unwrap();
+    let mut options = Options::new(&format!("http://{addr}"));
+    options.claim = Some(claim);
+    let (mut owner, ready) = Session::connect(&olivia, &options).await.unwrap();
+    let general = ready
+        .channels
+        .iter()
+        .find(|c| c.kind == ChannelKind::Text)
+        .unwrap()
+        .id
+        .clone();
+    let mut state = State::new(ready);
+    owner
+        .act(&Action::InviteCreate {
+            max_uses: Some(1),
+            expires_in: None,
+        })
+        .await
+        .unwrap();
+    let code = until(&mut owner, &mut state, |f, _| match f {
+        Frame::Invite { code } => Some(code.clone()),
+        _ => None,
+    })
+    .await;
+
+    // It joins with the invite and makes its key.
+    let key = dir.0.join("harbour.key");
+    let running = bot(addr, &key, Some(&code));
+    let harbour = until(&mut owner, &mut state, |f, _| match f {
+        Frame::Member { member } if member.name == "Harbour" && member.online => {
+            Some(member.id.clone())
+        }
+        _ => None,
+    })
+    .await;
+    assert!(key.exists());
+
+    // An admin says it is a bot; named, it answers.
+    owner
+        .act(&Action::Bot {
+            user: harbour.clone(),
+            on: true,
+        })
+        .await
+        .unwrap();
+    until(&mut owner, &mut state, |_, state| {
+        state.is_bot(&harbour).then_some(())
+    })
+    .await;
+    ask(&mut owner, &mut state, &general, &harbour).await;
+    // It keeps the key of the server it met, to know it again.
+    assert!(dir.0.join("harbour.key.server").exists());
+
+    // Stopped and started again, it comes back with its key and needs no
+    // invite (the one it had is used up).
+    drop(running);
+    until(&mut owner, &mut state, |f, _| match f {
+        Frame::Member { member } if member.id == harbour && !member.online => Some(()),
+        _ => None,
+    })
+    .await;
+    let _running = bot(addr, &key, None);
+    until(&mut owner, &mut state, |f, _| match f {
+        Frame::Member { member } if member.id == harbour && member.online => Some(()),
+        _ => None,
+    })
+    .await;
+    ask(&mut owner, &mut state, &general, &harbour).await;
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
