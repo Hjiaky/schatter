@@ -412,6 +412,39 @@ async fn every_frame_both_ways() {
     })
     .await;
     assert_eq!(name, "Harbour");
+    // The owner says he is a program, and everyone hears it; a bot is
+    // given no role; then the owner takes it back.
+    for on in [true, false] {
+        owner
+            .act(&Action::Bot {
+                user: user.clone(),
+                on,
+            })
+            .await
+            .unwrap();
+        wait(&mut mo_session, |f| match f {
+            Frame::Member { member } if member.id == user && member.bot == on => Some(()),
+            _ => None,
+        })
+        .await;
+        if on {
+            let id = owner
+                .act(&Action::Role {
+                    user: user.clone(),
+                    role: Role::Mod,
+                })
+                .await
+                .unwrap();
+            let refused = wait(&mut owner, |f| match f {
+                Frame::Error {
+                    code, reference, ..
+                } if reference.as_deref() == Some(id.as_str()) => Some(code.clone()),
+                _ => None,
+            })
+            .await;
+            assert_eq!(refused, "bad_request");
+        }
+    }
     owner
         .act(&Action::Role {
             user: user.clone(),

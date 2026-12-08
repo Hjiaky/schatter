@@ -2922,3 +2922,73 @@ mod fix07 {
         );
     }
 }
+
+/// That a member is a bot is said with a plain yes. A server that writes
+/// anything else there has marked nobody, and what it sent is read all the
+/// same: a word in the wrong place must not cost the list of members.
+#[tokio::test]
+async fn only_a_plain_yes_marks_a_bot() {
+    let options = server(move |mut ws| async move {
+        let key = me();
+        let hello = hear(&mut ws).await;
+        let nonce = "ab".repeat(32);
+        let proof = schatter_proto::server_proof_payload(hello["nonce"].as_str().unwrap(), &nonce);
+        say(
+            &mut ws,
+            json!({"t": "challenge", "v": 1, "server": info(key.id()), "nonce": nonce,
+                   "sig": key.sign(&proof)}),
+        )
+        .await;
+        let auth = hear(&mut ws).await;
+        let user = auth["user"].as_str().unwrap().to_owned();
+        let mut first = ready(key.id(), &user);
+        let said = [
+            json!(true),
+            json!(false),
+            json!("true"),
+            json!(1),
+            json!(null),
+            json!([true]),
+            json!({"bot": true, "deep": [[[["x"]]]]}),
+            json!(1.5),
+        ];
+        first["members"] = said
+            .iter()
+            .enumerate()
+            .map(|(i, bot)| {
+                json!({"id": format!("{i:02x}").repeat(32), "name": "X", "role": "member",
+                       "online": true, "bot": bot})
+            })
+            .collect();
+        say(&mut ws, first).await;
+        // Said of the owner too: it is the server's word, and is read as said.
+        say(
+            &mut ws,
+            json!({"t": "member", "member":
+                   {"id": "cc".repeat(32), "name": "X", "role": "owner", "bot": true}}),
+        )
+        .await;
+        say(
+            &mut ws,
+            json!({"t": "member", "member":
+                   {"id": "cc".repeat(32), "name": "X", "role": "member", "bot": "yes"}}),
+        )
+        .await;
+        park(ws).await;
+    })
+    .await;
+    let (mut session, ready) = connect(&options).await.unwrap();
+    let marked: Vec<bool> = ready.members.iter().map(|m| m.bot).collect();
+    assert_eq!(
+        marked,
+        [true, false, false, false, false, false, false, false]
+    );
+    match next(&mut session).await {
+        Event::Frame(Frame::Member { member }) => assert!(member.bot),
+        other => panic!("{other:?}"),
+    }
+    match next(&mut session).await {
+        Event::Frame(Frame::Member { member }) => assert!(!member.bot),
+        other => panic!("{other:?}"),
+    }
+}

@@ -89,6 +89,13 @@ fn frames() -> Vec<String> {
         format!(
             r##"{{"t":"member","member":{{"id":"{user}","name":"Mia","role":"regular","online":true}}}}"##
         ),
+        // A bot, and what a server may write where yes or no belongs.
+        format!(
+            r##"{{"t":"member","member":{{"id":"{user}","name":"Harbour","role":"member","online":true,"bot":true}}}}"##
+        ),
+        format!(
+            r##"{{"t":"member","member":{{"id":"{user}","name":"Harbour","role":"member","online":true,"bot":{{"yes":[1,"x"]}}}}}}"##
+        ),
         // A role from a later server.
         format!(
             r##"{{"t":"member","member":{{"id":"{user}","name":"Max","role":"captain","online":true}}}}"##

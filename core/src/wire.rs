@@ -468,6 +468,12 @@ pub enum Action {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         group: Option<String>,
     },
+    /// States that the member `user` is a program, or no longer one
+    /// (feature `bot`; owner and admins, about a member who holds no role).
+    Bot {
+        user: String,
+        on: bool,
+    },
     /// The owner gives `user` `n` cases.
     CaseGift {
         user: String,
@@ -595,6 +601,54 @@ pub struct Member {
     /// The item they wear. Only ever within its ranges; see [`Skin`].
     #[serde(default)]
     pub skin: Option<Skin>,
+    /// A program, as an admin of the server stated. It is the server's
+    /// word, like a role. Only a plain `true` says so: anything else in
+    /// its place marks nobody.
+    #[serde(default, deserialize_with = "plainly_true")]
+    pub bot: bool,
+}
+
+/// `true` and nothing else. A server that writes a word or a number where
+/// yes or no belongs has not said yes, and the rest of what it sent is
+/// still read.
+fn plainly_true<'de, D: serde::Deserializer<'de>>(from: D) -> Result<bool, D::Error> {
+    use serde::de::{IgnoredAny, MapAccess, SeqAccess, Visitor};
+    struct Said;
+    impl<'de> Visitor<'de> for Said {
+        type Value = bool;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("anything")
+        }
+        fn visit_bool<E>(self, said: bool) -> Result<bool, E> {
+            Ok(said)
+        }
+        fn visit_i64<E>(self, _: i64) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_u64<E>(self, _: u64) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_f64<E>(self, _: f64) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_str<E>(self, _: &str) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_unit<E>(self) -> Result<bool, E> {
+            Ok(false)
+        }
+        // What is listed or nested is read past, piece by piece, and kept
+        // nowhere.
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<bool, A::Error> {
+            while seq.next_element::<IgnoredAny>()?.is_some() {}
+            Ok(false)
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<bool, A::Error> {
+            while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+            Ok(false)
+        }
+    }
+    from.deserialize_any(Said)
 }
 
 /// What an item looks like follows from these three; how is the
