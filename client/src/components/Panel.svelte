@@ -5,16 +5,23 @@
   // set as text, never parsed for marks, links or mentions, and it carries no colour or size of
   // its own. `panel` is what `readPanel` (lib/panel.ts) returned, so its limits hold here.
   //
-  // Without `onpress` buttons and choices are drawn and cannot be pressed (presses are a later
-  // step): they are said to be unavailable to a screen reader and left out of the tab order.
-  import type { Panel, PanelState } from '../lib/panel';
+  // Without `onpress` (a server that does not list `press`) buttons and choices are drawn and
+  // cannot be pressed: they are said to be unavailable to a screen reader and left out of the tab
+  // order. With it, a press is the person's own: the button pressed (or the choice) takes the
+  // accent and the one waiting indicator runs on it until `pressed` is null again; meanwhile the
+  // others wait (one press at a time for a panel). `said` is how the last press ended without an
+  // answer, in one line that a screen reader is told.
+  import { clockOf, progressAt, progressMoving, type Panel, type PanelState } from '../lib/panel';
+  import { ticker, ticking } from '../lib/ticker.svelte';
   import { t } from '../lib/i18n.svelte';
+  import Icon from './Icon.svelte';
 
   let {
     panel,
     rides = true,
     onpress,
     pressed = null,
+    said = null,
   }: {
     panel: Panel;
     /** Whether the buttons ride the bottom edge of the row; false where reactions already do, and they sit in the row. */
@@ -23,7 +30,15 @@
     onpress?: (id: string) => void;
     /** The button or option waiting for its answer. */
     pressed?: string | null;
+    /** How the last press ended without an answer ("No answer from Harbour."), or nothing. */
+    said?: string | null;
   } = $props();
+
+  const waiting = $derived(pressed !== null);
+  /** A press of someone who may press, and is not waiting for another one. */
+  const pressing = (id: string) => {
+    if (onpress && !waiting) onpress(id);
+  };
 
   // The last block of buttons rides the edge, after everything else; another one stays in the row.
   const edge = $derived(panel.blocks.reduce((at, b, i) => (b.k === 'buttons' ? i : at), -1));
@@ -45,12 +60,13 @@
         data-testid="panel-button"
         data-id={item.id}
         aria-pressed={pressed === null ? undefined : pressed === item.id}
-        aria-disabled={onpress ? undefined : 'true'}
+        aria-disabled={!onpress || (waiting && pressed !== item.id) ? 'true' : undefined}
+        aria-busy={pressed === item.id ? 'true' : undefined}
         tabindex={onpress ? undefined : -1}
         title={note}
-        onclick={() => onpress?.(item.id)}
+        onclick={() => pressing(item.id)}
       >
-        {#if pressed === item.id}<span class="breath"></span>{/if}
+        {#if pressed === item.id}<span class="breath" aria-hidden="true"></span><span class="sr">{t('chat.panel.waiting')}: </span>{/if}
         <span class="said">{item.label}</span>
       </button>
     {/each}
@@ -58,6 +74,11 @@
 {/snippet}
 
 <div class="panel" data-testid="panel">
+  <div role="status">
+    {#if said}
+      <p class="status" data-testid="panel-said"><Icon name="warning" size={14} /> <span>{said}</span></p>
+    {/if}
+  </div>
   {#each body as b, i (i)}
     {#if b.k === 'fields'}
       <dl class="well" data-testid="panel-fields">
@@ -71,25 +92,54 @@
         <span class="sr">{stateWord(b.state)}: </span><span class="said">{b.text}</span>
       </p>
     {:else if b.k === 'choice'}
+      {@const chosen = b.options.find((o) => o.id === pressed)?.id ?? ''}
       <label class="choice" data-testid="panel-choice" data-id={b.id}>
-        <span class="label said">{b.label}</span>
-        <!-- Nothing is chosen until it is pressed: the menu rests on an empty line and returns to it. -->
+        <span class="label said"
+          >{b.label}{#if chosen}<span class="breath" aria-hidden="true"></span><span class="sr">, {t('chat.panel.waiting')}</span>{/if}</span
+        >
+        <!-- Nothing is chosen until it is pressed: the menu rests on an empty line and returns to it.
+             Choosing presses: the option stays shown, in the accent, while it waits for its answer. -->
         <select
           class="select said"
+          class:mine={!!chosen}
           disabled={!onpress}
+          aria-busy={chosen ? 'true' : undefined}
           title={note}
+          value={chosen}
           onchange={(e) => {
             const id = e.currentTarget.value;
-            e.currentTarget.value = '';
-            if (id) onpress?.(id);
+            e.currentTarget.value = chosen;
+            if (id && id !== chosen) pressing(id);
           }}
         >
-          <option value="" selected></option>
+          <option value=""></option>
           {#each b.options as o (o.id)}
             <option value={o.id}>{o.label}</option>
           {/each}
         </select>
       </label>
+    {:else if b.k === 'progress'}
+      <!-- How far along, counted on by this page's one clock (lib/ticker): a thin bar and the two
+           times, in the tone of secondary text, never the accent, which would say "yours". -->
+      {@const now = ticker.current}
+      {@const at = progressAt(b, now)}
+      {@const times = `${clockOf(at, b.of)} / ${clockOf(b.of, b.of)}`}
+      <div
+        class="progress"
+        role="progressbar"
+        aria-valuemin="0"
+        aria-valuemax={b.of}
+        aria-valuenow={at}
+        aria-valuetext={times}
+        data-testid="panel-progress"
+        data-at={at}
+        data-of={b.of}
+        data-running={b.since !== undefined}
+        use:ticking={progressMoving(b, now)}
+      >
+        <span class="track"><span class="fill" style:width="{(at / b.of) * 100}%"></span></span>
+        <span class="time">{times}</span>
+      </div>
     {:else if b.k === 'buttons'}
       {@render buttons(b.items, false)}
     {/if}
@@ -202,6 +252,12 @@
       outline-color var(--dur) var(--ease);
   }
 
+  /* Pressable now, so reached by Tab: the ring every control shows, which the outline above would hide. */
+  .press:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
   .press .said {
     overflow: hidden;
     text-overflow: ellipsis;
@@ -230,6 +286,57 @@
 
   .press .breath {
     background: var(--accent);
+  }
+
+  /* Chosen by you and waiting: the accent says "yours", as on a pressed button. */
+  .select.mine {
+    outline: 1px solid var(--accent);
+    outline-offset: -1px;
+    background-color: color-mix(in srgb, var(--accent) 16%, var(--fill));
+  }
+
+  .choice .breath {
+    display: inline-block;
+    margin-inline-start: var(--s2);
+    background: var(--accent);
+  }
+
+  .progress {
+    display: flex;
+    align-items: center;
+    gap: var(--s3);
+    max-width: 420px;
+    margin: var(--s2) 0 var(--s1);
+  }
+
+  .track {
+    flex: 1;
+    height: 4px;
+    overflow: hidden;
+    border-radius: var(--radius-full);
+    background: var(--fill-hover);
+  }
+
+  .fill {
+    display: block;
+    height: 100%;
+    border-radius: var(--radius-full);
+    background: var(--text-2);
+    transition: width var(--dur) var(--ease);
+  }
+
+  /* The times still move once a second; the bar does not glide between them. */
+  @media (prefers-reduced-motion: reduce) {
+    .fill {
+      transition: none;
+    }
+  }
+
+  .time {
+    flex: none;
+    font-size: var(--fs-s);
+    font-variant-numeric: tabular-nums;
+    color: var(--text-2);
   }
 
   .choice {

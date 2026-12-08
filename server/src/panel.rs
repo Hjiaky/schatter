@@ -1,5 +1,6 @@
 //! A panel in a message's `meta` (`ui`, feature `panel`): checked here
-//! against `docs/design/bots-proposal.md` §12, and otherwise stored and
+//! against `docs/design/bots-proposal.md` §12 (and §14.1, the `progress`
+//! block of feature `progress`), and otherwise stored and
 //! passed on byte for byte with the rest of `meta`, as its author signed it.
 //!
 //! The server is stricter than a client has to be: a kind it does not know
@@ -9,7 +10,8 @@
 
 use schatter_proto::panel::{
     MAX_BLOCKS, MAX_BUTTON_BLOCKS, MAX_BUTTONS, MAX_CHOICE_BLOCKS, MAX_LABEL, MAX_OPTIONS,
-    MAX_ROWS, MAX_VALUE, MIN_OPTIONS, STATES, TONE_DANGER, VERSION, valid_id, valid_text,
+    MAX_PROGRESS_BLOCKS, MAX_ROWS, MAX_VALUE, MIN_OPTIONS, STATES, TONE_DANGER, VERSION, valid_id,
+    valid_progress, valid_text,
 };
 use serde_json::{Map, Value};
 
@@ -26,7 +28,7 @@ pub fn valid(ui: &Value) -> bool {
         return false;
     };
     let mut ids: Vec<&str> = Vec::new();
-    let (mut buttons, mut choices) = (0usize, 0usize);
+    let (mut buttons, mut choices, mut progress) = (0usize, 0usize, 0usize);
     for block in blocks {
         let Some(block) = block.as_object() else {
             return false;
@@ -41,6 +43,10 @@ pub fn valid(ui: &Value) -> bool {
             Some("choice") => {
                 choices = choices.saturating_add(1);
                 choices <= MAX_CHOICE_BLOCKS && choice(block, &mut ids)
+            }
+            Some("progress") => {
+                progress = progress.saturating_add(1);
+                progress <= MAX_PROGRESS_BLOCKS && progress_block(block)
             }
             _ => false,
         };
@@ -111,6 +117,27 @@ fn choice<'a>(block: &'a Map<String, Value>, ids: &mut Vec<&'a str>) -> bool {
         })
 }
 
+/// `{"k": "progress", "at": n, "of": n, "since"?: ts}`: whole seconds,
+/// `at` within `of`, `of` within a day, `since` a time as the server writes
+/// one. A number with a fraction or a sign is no whole second.
+fn progress_block(block: &Map<String, Value>) -> bool {
+    let since = match block.get("since") {
+        None => None,
+        Some(since) => match since.as_i64() {
+            Some(since) => Some(since),
+            None => return false,
+        },
+    };
+    only(block, &["k", "at", "of", "since"])
+        && match (
+            block.get("at").and_then(Value::as_u64),
+            block.get("of").and_then(Value::as_u64),
+        ) {
+            (Some(at), Some(of)) => valid_progress(at, of, since),
+            _ => false,
+        }
+}
+
 /// No key but these.
 fn only(map: &Map<String, Value>, keys: &[&str]) -> bool {
     map.keys().all(|key| keys.contains(&key.as_str()))
@@ -153,6 +180,7 @@ mod tests {
                                        {"id": "stop", "label": "Stop", "tone": "danger"}]},
             {"k": "choice", "id": "target", "label": "Target",
              "options": [{"id": "linux", "label": "Linux"}, {"id": "mac", "label": "Mac"}]},
+            {"k": "progress", "at": 30, "of": 200, "since": 1_765_000_000_000_i64},
         ]})
     }
 
@@ -176,6 +204,7 @@ mod tests {
         assert!(!broken(&|ui| ui["v"] = json!("1")));
         assert!(!broken(&|ui| ui["x"] = json!(1)));
         assert!(!broken(&|ui| ui["blocks"] = json!([])));
+        assert!(!broken(&|ui| ui["blocks"][0]["k"] = json!("later")));
         assert!(!broken(&|ui| ui["blocks"][0]["k"] = json!("progress")));
         assert!(!broken(&|ui| ui["blocks"][0]["x"] = json!(1)));
         assert!(!broken(&|ui| ui["blocks"][0]["rows"][0] = json!(["a"])));
@@ -218,5 +247,39 @@ mod tests {
             ui["blocks"].as_array_mut().unwrap().extend([more, third]);
         }));
         assert!(!broken(&|ui| *ui = json!([1])));
+    }
+
+    #[test]
+    fn progress_is_held_to_whole_seconds_within_a_day() {
+        let with = |progress: Value| valid(&json!({"v": 1, "blocks": [progress]}));
+        assert!(with(json!({"k": "progress", "at": 0, "of": 1})));
+        assert!(with(
+            json!({"k": "progress", "at": 86_400, "of": 86_400, "since": 0})
+        ));
+        assert!(with(
+            json!({"k": "progress", "at": 1, "of": 2, "since": schatter_proto::MAX_TIME_MS})
+        ));
+        for broken in [
+            json!({"k": "progress", "at": 0, "of": 0}),
+            json!({"k": "progress", "at": 3, "of": 2}),
+            json!({"k": "progress", "at": 0, "of": 86_401}),
+            json!({"k": "progress", "at": -1, "of": 2}),
+            json!({"k": "progress", "at": 1.0, "of": 2}),
+            json!({"k": "progress", "at": 1, "of": 2.5}),
+            json!({"k": "progress", "at": "1", "of": 2}),
+            json!({"k": "progress", "of": 2}),
+            json!({"k": "progress", "at": 1}),
+            json!({"k": "progress", "at": 1, "of": 2, "since": -1}),
+            json!({"k": "progress", "at": 1, "of": 2, "since": schatter_proto::MAX_TIME_MS + 1}),
+            json!({"k": "progress", "at": 1, "of": 2, "since": 1.5}),
+            json!({"k": "progress", "at": 1, "of": 2, "since": null}),
+            json!({"k": "progress", "at": 1, "of": 2, "since": "now"}),
+            json!({"k": "progress", "at": 1, "of": 2, "x": 1}),
+            json!({"k": "progress", "at": u64::MAX, "of": u64::MAX}),
+        ] {
+            assert!(!with(broken.clone()), "{broken}");
+        }
+        let one = json!({"k": "progress", "at": 1, "of": 2});
+        assert!(!valid(&json!({"v": 1, "blocks": [one, one]})));
     }
 }

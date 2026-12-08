@@ -433,7 +433,8 @@ comes with a new schema version, even if no table changes, so that the older
 binary refuses the database: version 16 marks that the role `regular` may be
 stored. Version 17 adds the mark of a bot (see [Roles](#roles)), version 18
 who stated it and when, and invites for bots, which an older binary would
-take for plain ones (see [Bots](#bots)).
+take for plain ones (see [Bots](#bots)); version 19 the panels kept at the
+top of a channel (see [Panels](#panels)).
 A server lists its
 capabilities in `features` (in `/api/info` and the handshake) and a client
 offers only what is listed, because one client talks to servers of many
@@ -873,7 +874,7 @@ nothing (a deafened client hears nothing either way) and lets a program
 that never listens, such as a bot that plays music or a film, stay in a
 busy channel all evening: it joins deafened, and only its own share's
 slots count towards starting over. Its share is not ended, and its
-viewers not lost, by people coming and going (Known gaps 35 for someone
+viewers not lost, by people coming and going (Known gaps 38 for someone
 who listens).
 
 Moving to another voice channel is a leave for those who see only the old
@@ -1103,6 +1104,11 @@ It holds the server to what the server holds clients to:
   given only for a message whose signature held and whose author is marked
   a bot now (`State::panel`); see [Panels](#panels).
 
+- **Presses.** Sent signed (`Handle::press`); passed on to a bot only with
+  the presser's signature over what they name, of now and once a session
+  (`press::fresh`, `press::Seen`), and asked of what the bot knows
+  (`State::press`, `press::target`); see [Presses](#presses).
+
 - **Cards and cases.** Read, held to what they can be, and passed on;
   the requests and the two actions are there to be sent. A member's
   `card` that is no hash and a `skin` outside its ranges (tier 0 to 4,
@@ -1284,6 +1290,15 @@ versions the server does not (`native/README.md`). It runs on Linux
   would write as `%xx` written so. A long message, ephemeral or not, is
   cut until it is opened. A mention goes to whom was picked in the list
   of members; a name typed and not picked stays text.
+- **A bot's panel** (`ui/panel.rs`) is the core's `State::panel`, drawn
+  under the text as plain text in a few elements and part of what tells
+  a row changed, so an edit or the mark going redraws it; none on a
+  message folded away. It starts no thread, queue or picture. Pressing
+  (`press` listed, someone else's message) goes through the core's
+  `press`: one waiting press a panel and 16 a server (`ui/panel.rs`
+  `Presses`), each ended by the bot's edit or next message there, by
+  `press_sent` with 0 or an error at once, or after 15 s by the window's
+  clock of a second; 64 ends kept, and an answer for no press dropped.
 - **Pokes** are shown and sent as in the web client, only where the
   server lists them: 4 shown for a server, none from someone blocked, and
   one id rung for once while the program runs (of the last 200 that
@@ -1629,9 +1644,132 @@ meta: {"ui": {"v": 1, "blocks": [ … ]}}            1 to 6 blocks
   core sends one with `Handle::say_panel` and changes it with
   `Handle::edit_panel`, which refuse what the server would.
   `bots/example` is such a bot.
-- **Until presses exist** (step 3, feature `press`) buttons and choices are
-  drawn and cannot be pressed. Each client draws them as the specimen page
-  has them, in work of its own; the native client from `State::panel`.
+- **Pressing** is feature `press` ([Presses](#presses)). Where a server
+  does not list it, buttons and choices are drawn and cannot be pressed.
+  Each client draws them as the specimen page has them, in work of its
+  own; the native client from `State::panel`.
+
+#### Presses
+
+Someone presses a button of a bot's panel, or chooses an option of its
+choice, and the bot is told who did, signed (feature `press`). The wire is
+fixed in [design/bots-proposal.md](design/bots-proposal.md) §13.
+
+```
+press      {channel, msg, button, id, ts, sig}           presser → server
+press      {channel, msg, button, id, ts, from, sig}     server → the bot's connections
+press_sent {id, to}                                       server → the presser's connection
+```
+
+- **Signed** by the presser as
+  `schatter-press-v1\n{server_id}\n{channel_id}\n{msg_id}\n{button_id}\n{press_id}\n{ts}`
+  (`proto::press_payload`). A choice is pressed with the id of its option.
+  Naming message and button keeps a server from turning one press into
+  another or pressing in anyone's name.
+- **The server checks every field** before it looks anything up: the id as
+  a message id, the channel as 1 to 64 hex digits, the message as an id,
+  the button as a panel id, the time within ten minutes of its own clock
+  (`proto::PRESS_SLACK_MS`), the signature. Then, from the database at this
+  request: the presser may view the channel or is one of the two of the
+  conversation, the message is there in that channel and is not the
+  presser's, its author is marked a bot now, and the panel in its stored
+  `meta` is sound and holds the button (`press::pressable`). All of that is
+  refused in the same words as a message that is not there, so pressing
+  tells nobody what they may not see. A timed-out presser presses nothing;
+  a bot that blocked the presser is not reached.
+- **Nothing is kept or logged.** The press goes to the bot's connections and
+  nobody else's; `to` is how many took it, 0 when the bot is not connected,
+  and nothing is queued for later. It costs a press of the member's budget
+  (`presses`: ten, then one a second), every well-formed attempt alike.
+  Replays are not refused here, since nothing is kept to know them by: the
+  time bounds them, and the bot is held to cope.
+- **The Rust core** passes a press on only when the presser's signature
+  holds over exactly what it names, the time is within ten minutes of its
+  own clock, and it is the first time this session sees that presser's id
+  (`press::Seen`, 4096 at most). `State::press` says whether it is for this
+  bot's own signed message and a button or option its panel holds, and
+  which (`press::Pressed`). `Handle::press` sends one. `bots/example`
+  edits its panel for each press and names who pressed; what one person
+  stopped, nobody else may undo.
+- **The web client** sends a press where the server lists `press`, for a
+  bot's panel that is not its own: the pressed button (or the choice) takes
+  the accent and the waiting indicator; the other buttons of that panel
+  wait. It ends with the bot's edit of that message or a new message of the
+  bot in that channel, at once in "*name* is not connected." when `to` is
+  0, and in "No answer from *name*." on a refusal or after 15 seconds.
+
+**How far along** (feature `progress`, the wire in
+[design/bots-proposal.md](design/bots-proposal.md) §14.1): a panel may
+hold one block `{"k": "progress", "at": n, "of": n, "since"?: ts}` of
+whole seconds, `of` from 1 to a day (86 400), `at` from 0 to `of`, and
+`since` a time as the server writes one (unix ms, 0 to `MAX_TIME_MS`).
+The server refuses anything else, a fraction or a sign included, and a
+second progress, in `check_meta` with the rest ("Invalid panel."). With
+`since` a client counts on from `at` by its own clock, so that a bot
+sends no edit per second (the day's text would not have room for one,
+`docs/design/bots-media-spike.md` finding 9); without it the bar stands.
+What is shown is `at` plus the whole seconds since `since`, never less
+than `at` and never more than `of` (`proto::panel::progress_at`, in
+saturating integers; `progressAt` in the web client), so a `since` in
+the future holds the bar and one long past shows the end. A clock waits
+only for a `since` at most a minute ahead (`Progress::moving`,
+`progressMoving`). Clients from before this step leave the block out as a
+kind they do not know and draw the rest. The web client draws a thin bar
+and the two times in `--text-2`, with one timer for every bar on the
+page, running once a second only while a moving bar is in sight and the
+tab is visible; under reduced motion the bar does not glide between
+seconds. The core reads it as `Block::Progress(Progress)` and builds it
+with `Panel::progress`.
+
+**A panel that stays** (feature `kept`, §14.2): a person keeps a bot's
+message with a panel at the top of a channel's writing by a signed
+action, `{"k": "keep", "channel": …, "msg": …, "on": true|false}`, and
+the message shows there in its newest edit, so the bot changes it by
+editing as ever.
+
+- **Who keeps:** a member who is not a bot and not timed out, may view
+  the channel and may manage messages there, all from the database at the
+  request. The bot never keeps its own, nor anyone's: what stays in sight
+  of a room is decided by who looks after the room. Whoever may not view
+  the channel is answered as if it were not there; the rest without the
+  right are refused (`forbidden`).
+- **Where:** text and voice channels, not a conversation between two,
+  which nobody looks after and where each message is seen anyway.
+- **What:** a message of that channel, not deleted, whose author is
+  marked a bot now and which carries a panel. One per bot and channel
+  (keeping another of the same bot replaces it), at most three per
+  channel (`proto::panel::MAX_KEPT`). The table `kept` holds a row per
+  bot and channel, so it has an end with the channels.
+- **What changes nothing tells nobody:** keeping what is kept, or letting
+  go of what is not, is confirmed and nothing else. What changes is
+  logged, signed, as about the channel (admins, and moderators who may
+  see it, read it), and the whole list goes to everyone who may view the
+  channel as a `kept` frame.
+- **It ends** with the message (a deletion or a purge), with its panel (an
+  edit without one), with the mark, with the membership and with the
+  channel; every way of ending one deletes its row, and reading the list
+  joins against the messages and the members, as a net under them. An
+  ending is not announced and not logged: who could see the panel saw its
+  cause, and every client lets go of it from that frame.
+- **How clients learn it:** not in `ready`. `kept_get {channel}` (on the
+  reading budget, refused for a channel one may not view and for a
+  conversation) is answered with `kept {channel, messages}`, at most three
+  messages, the one kept first first, as messages are carried everywhere.
+  The web client asks for the channel it opens, and again after each
+  `ready`.
+- **The core and the clients** take from `kept` only what they would draw:
+  at most three, for a channel they know (not a conversation), each a
+  message of that channel, signed, by a member marked a bot now, with a
+  panel, one per bot; a longer list is not read at all. They follow its
+  edits (checked against its author), and let it go on `deleted`,
+  `purged`, an edit without a panel or not signed, a `member` frame that
+  takes the mark away or says the bot is gone, and `channel_deleted`. The
+  core gives it as `State::kept(channel)`; `Handle::ask_kept` asks and
+  `Handle::keep` keeps or lets go. The web client draws the kept panels
+  above the messages, a tone apart, with the bot's square, "bot" and
+  "kept here", each folding to one line (the reader's choice, per channel,
+  in this browser); a bot's message with a panel offers "Keep at the top"
+  or "Let go" in its toolbar to whoever may.
 
 #### In voice
 
@@ -1807,7 +1945,8 @@ What the rules above amount to today:
   the server stops reading from them, so a flood backs up into the sender's
   own buffers. Stricter budgets apply to what is stored or fans out to
   everyone: messages, reactions, renames, voice joins, muting, actions, new
-  conversations, pokes (three, then one every twenty seconds); and to what is large to put together: pages of history,
+  conversations, pokes (three, then one every twenty seconds), presses of a
+  bot's panel (ten, then one a second); and to what is large to put together: pages of history,
   messages by id, lists, the audit log, the files of a channel, who
   reacted, who is who (`members_get`), presence, member details, access
   lists, read marks. The budgets are the member's (`budget.rs`): their
@@ -2435,7 +2574,7 @@ numbers:
     seed unless `SCHATTER_FUZZ_SEED` names another, and CI names none;
     `core/tests/damaged.rs` draws from a fixed seed; the libFuzzer targets
     in `fuzz/`, `fuzz-core/` and `fuzz-markup/` are neither built nor run
-    by CI. Nineteen of the 47 kinds of frame have no case in
+    by CI. Nineteen of the 49 kinds of frame have no case in
     `core/tests/hostile.rs` (among them `eph_piece`, `eph_end`, `files`,
     `file_ticket`, `presence` and `acl`).
 
@@ -2466,7 +2605,40 @@ numbers:
     holds them to saying the same: a client that draws the panel and one
     that shows only the text can tell their people different things. The
     text is signed with the panel, so it is the bot's either way.
-35. Someone who shares and listens loses their share's viewers about
+35. A press is checked by the bot, and the server keeps nothing of it, so
+    some of what a press could be is left to the bot. A server can hand a
+    press it saw to the bot again for as long as it is fresh (ten minutes):
+    the core passes it on once a session, but a bot that connects again,
+    or one with more than 4096 fresh presses, takes it again unless it
+    keeps a `press::Seen` of its own across sessions. A server can also
+    withhold a press, or tell the presser `to` 0 or more than took it;
+    `press_sent` is its word alone. `State::press` knows only the messages
+    in the bot's log, so a press of a panel the bot sent before it last
+    connected is not recognised until the bot fetches that message, and
+    `bots/example` does not. A press whose clock is more than ten minutes
+    off the server's or the bot's is refused, by the server, or dropped,
+    by the core, so a bot whose clock is off loses presses its server
+    took. In the web client a choice presses on choosing, and a browser
+    that fires `change` while the arrow keys move through a closed menu
+    presses the first option reached; the waiting press keeps the others
+    from going out. The native client does not press yet.
+36. How far along something is, is the bot's word and each reader's
+    clock. `since` is a time the bot names, not one the server checks
+    against its own, and a client counts from it by a clock that may be
+    off: two people can see different seconds, and a bot can say that
+    something runs which stands. A `since` more than a minute ahead stands
+    until something else draws the bar again.
+37. Kept panels, as built in step 6. The bound of three a channel is
+    checked before the action's transaction, as the bound of groups is,
+    so two people keeping at once in a full channel can leave a fourth
+    row; the list that is sent is cut at three, and the fourth is never
+    shown. The `kept` frame sent to everyone on a change carries no
+    reader's view (whether a message pings them, which reactions are
+    theirs); the answer to `kept_get` does. An ending is not announced,
+    so a client that drew a kept panel and missed its cause shows it until
+    it asks again (after a reconnect it does). The native client draws
+    neither progress nor kept panels yet; the core gives it both.
+38. Someone who shares and listens loses their share's viewers about
     every hundred arrivals in their channel: their connection is started over
     (`renegotiate`, see [Voice](#voice)), the share ends with it, and "a
     watch ends with the share", so everyone watching has to watch again.
@@ -2475,7 +2647,7 @@ numbers:
     library recycles a slot only when the other side offers it) or keeping
     the watches of a share across a quick rejoin, which needs the web
     client to take a watch back it did not ask for anew.
-36. A bot that plays was measured on one machine over loopback only
+39. A bot that plays was measured on one machine over loopback only
     (`docs/design/bots-media-spike.md`): not over a real network with loss,
     not with many listeners, not in Firefox or Safari, not for hours. What
     it says a track is (the title from the file's tags) is the uploader's

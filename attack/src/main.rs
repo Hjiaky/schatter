@@ -150,6 +150,13 @@ fn specs() -> Vec<Spec> {
             make: Box::new(|c, _, x| c.poke(&x.poke_to)),
         },
         Spec {
+            name: "presses",
+            cap: 10.0,
+            rate: 1.0,
+            // A message of no bot: refused, and the attempt costs a press all the same.
+            make: Box::new(|c, _, x| c.press(&x.general, &x.target_msg, "retry")),
+        },
+        Spec {
             name: "new_dms",
             cap: 5.0,
             rate: 1.0 / 120.0,
@@ -1238,6 +1245,8 @@ async fn malformed(out: &Path) -> Result<()> {
         ("audit before i64 min", json!({"t": "audit_get", "before": i64::MIN, "limit": u32::MAX}).to_string().into_bytes()),
         ("members_get 20000 ids", json!({"t": "members_get", "ids": vec!["a".repeat(64); 20000]}).to_string().into_bytes()),
         ("messages_get 20000 ids", json!({"t": "messages_get", "channel": general, "ids": vec!["a".repeat(16); 20000]}).to_string().into_bytes()),
+        ("kept_get channel 300 kB", json!({"t": "kept_get", "channel": "c".repeat(300_000)}).to_string().into_bytes()),
+        ("kept_get channel a list", json!({"t": "kept_get", "channel": vec![general.clone(); 20000]}).to_string().into_bytes()),
         ("send ts i64 max", json!({"t": "send", "channel": general, "id": new_id(), "ts": i64::MAX, "content": "x", "sig": "00"}).to_string().into_bytes()),
         ("send ts negative", json!({"t": "send", "channel": general, "id": new_id(), "ts": -1, "content": "x", "sig": "00"}).to_string().into_bytes()),
         ("file_begin size u64 max", json!({"t": "file_begin", "id": new_id(), "channel": general, "size": u64::MAX, "sha256": random_hex(32)}).to_string().into_bytes()),
@@ -1248,6 +1257,7 @@ async fn malformed(out: &Path) -> Result<()> {
         ("set_avatar not base64", json!({"t": "set_avatar", "data": "!!!!"}).to_string().into_bytes()),
         ("voice_join 32 kB garbage sdp", json!({"t": "voice_join", "channel": lounge, "sdp": "v=0\r\n".repeat(6000)}).to_string().into_bytes()),
         ("voice_sdp unasked 128 kB", json!({"t": "voice_sdp", "sdp": "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\n".repeat(3800)}).to_string().into_bytes()),
+        ("press 300 kB fields", json!({"t": "press", "channel": "a".repeat(100_000), "msg": "b".repeat(100_000), "button": "c".repeat(100_000), "id": new_id(), "ts": 1, "sig": "00"}).to_string().into_bytes()),
         ("poke self", json!({"t": "poke", "to": me.id, "id": new_id(), "ts": 1, "text": "", "sig": "00"}).to_string().into_bytes()),
         ("act garbage json", json!({"t": "act", "id": new_id(), "ts": 1, "act": "{\"k\":", "sig": "00"}).to_string().into_bytes()),
         ("act 300 kB", json!({"t": "act", "id": new_id(), "ts": 1, "act": "x".repeat(300_000), "sig": "00"}).to_string().into_bytes()),

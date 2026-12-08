@@ -1387,6 +1387,17 @@ impl Conn {
                 Ok(())
             }
 
+            ClientMsg::KeptGet { channel } => {
+                self.read()?;
+                let target = self.channel(&me, &channel, ChannelKind::Text, Perm::View)?;
+                if target.kind == ChannelKind::Dm {
+                    return Err(Reject::bad("Panels are kept in channels only."));
+                }
+                let messages = app.db.kept_messages(&channel, &self.user)?;
+                app.send_to(self.session, &ServerMsg::Kept { channel, messages });
+                Ok(())
+            }
+
             ClientMsg::Edit {
                 channel,
                 id,
@@ -1465,6 +1476,17 @@ impl Conn {
                 sig,
             } => self
                 .poke(&me, &to, &id, ts, &text, &sig)
+                .map_err(|r| r.with_ref(&id)),
+
+            ClientMsg::Press {
+                channel,
+                msg,
+                button,
+                id,
+                ts,
+                sig,
+            } => self
+                .press(&me, &channel, &msg, &button, &id, ts, &sig)
                 .map_err(|r| r.with_ref(&id)),
 
             ClientMsg::DmPolicy { allow } => {
@@ -1963,6 +1985,102 @@ impl Conn {
             },
         );
         app.send_to(self.session, &ServerMsg::Poked { id: id.to_owned() });
+        Ok(())
+    }
+
+    /// Passes a press of a bot's panel on to the bot's connections
+    /// (feature `press`). Nothing is kept or logged, and nobody else is
+    /// told. What the presser may not see, a message that is not there or
+    /// not a bot's, and a button its stored panel does not hold are all
+    /// refused alike, as a message that is not there: nothing is learnt
+    /// from pressing about what one cannot see.
+    #[allow(clippy::too_many_arguments)]
+    fn press(
+        &self,
+        me: &Member,
+        channel: &str,
+        msg: &str,
+        button: &str,
+        id: &str,
+        ts: i64,
+        sig: &str,
+    ) -> Reply {
+        let app = &self.app;
+        // The form of every field first: nothing that cannot be is looked
+        // up, and none of it can break a line of the signed string.
+        if !valid_id(id) {
+            return Err(Reject::bad("Invalid press id."));
+        }
+        let channel_form = !channel.is_empty()
+            && channel.len() <= 64
+            && channel
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+        if !channel_form || !valid_id(msg) || !schatter_proto::panel::valid_id(button) {
+            return Err(Reject::not_found("Message"));
+        }
+        check_ts(ts)?;
+        // A press is of now: one from another time could be a recording
+        // handed in again.
+        if ts.abs_diff(db::now_ms()) > schatter_proto::PRESS_SLACK_MS.unsigned_abs() {
+            return Err(Reject::bad("Your clock is too far off to press."));
+        }
+        active(me)?;
+        // Every attempt that is well formed costs a press, found or not,
+        // so the budget says nothing about what is there either.
+        if !self.budgets.presses.take() {
+            return Err(Reject::new("rate_limited", "You are pressing too often."));
+        }
+        let payload = auth::press_payload(app.key.id(), channel, msg, button, id, ts);
+        if !auth::verify(&self.user, &payload, sig) {
+            return Err(Reject::new("bad_signature", "Signature check failed."));
+        }
+        // Authority, from the database at this request: the presser may
+        // see the channel (or is one of the two of the conversation), the
+        // message is there, its author is a member marked a bot now and is
+        // not the presser, and its stored panel holds this button.
+        let missing = || Reject::not_found("Message");
+        self.channel(me, channel, ChannelKind::Text, Perm::View)
+            .map_err(|_| missing())?;
+        let message = match app.db.message_ref(msg)? {
+            Some(m) if m.channel == channel && m.author != me.id => m,
+            _ => return Err(missing()),
+        };
+        match app.db.user(&message.author)? {
+            Some(author) if author.bot => {}
+            _ => return Err(missing()),
+        }
+        if !message
+            .meta
+            .as_deref()
+            .is_some_and(|meta| crate::press::pressable(meta, button))
+        {
+            return Err(missing());
+        }
+        // Not told why, as with a message: a block is the blocker's own
+        // business.
+        if app.db.blocked_by(&message.author)?.contains(&self.user) {
+            return Err(Reject::new("blocked", "This press cannot be delivered."));
+        }
+        let to = app.send_to_user_counted(
+            &message.author,
+            &ServerMsg::Press {
+                channel: channel.to_owned(),
+                msg: msg.to_owned(),
+                button: button.to_owned(),
+                id: id.to_owned(),
+                ts,
+                from: self.user.clone(),
+                sig: sig.to_owned(),
+            },
+        );
+        app.send_to(
+            self.session,
+            &ServerMsg::PressSent {
+                id: id.to_owned(),
+                to,
+            },
+        );
         Ok(())
     }
 
@@ -2853,6 +2971,63 @@ impl Conn {
                 }
             }
 
+            // A panel kept at the top of a channel is a judgement about a
+            // room, made by someone who looks after it: never by the bot,
+            // which would keep itself in sight, and never in a conversation
+            // between two, which nobody looks after.
+            Action::Keep { channel, msg, on } => {
+                if me.bot {
+                    return Err(Reject::forbidden());
+                }
+                let target = self.channel(me, &channel, ChannelKind::Text, Perm::View)?;
+                if target.kind == ChannelKind::Dm {
+                    return Err(Reject::bad("Panels are kept in channels only."));
+                }
+                if !app.allowed(me, Perm::ManageMessages, &channel) {
+                    return Err(Reject::forbidden());
+                }
+                let audit = &audit.about(&channel);
+                let kept = app.db.kept_rows(&channel)?;
+                let is_kept = kept.iter().any(|(_, m)| *m == msg);
+                let done = if on {
+                    let message = match app.db.message_ref(&msg)? {
+                        Some(m) if m.channel == channel => m,
+                        _ => return Err(Reject::not_found("Message")),
+                    };
+                    let by_bot = app.db.user(&message.author)?.is_some_and(|a| a.bot);
+                    if !by_bot || !carries_panel(message.meta.as_deref()) {
+                        return Err(Reject::bad("Only a bot's panel is kept."));
+                    }
+                    if is_kept {
+                        self.unchanged(audit);
+                        return Ok(());
+                    }
+                    let most = schatter_proto::panel::MAX_KEPT;
+                    let replaces = kept.iter().any(|(bot, _)| *bot == message.author);
+                    if !replaces && kept.len() >= most {
+                        return Err(Reject::bad(format!(
+                            "A channel keeps at most {most} panels."
+                        )));
+                    }
+                    let (bot, by) = (&message.author, &me.id);
+                    self.commit(audit, |tx| db::keep(tx, &channel, bot, &msg, by, now))?
+                } else {
+                    if !is_kept {
+                        self.unchanged(audit);
+                        return Ok(());
+                    }
+                    self.commit(audit, |tx| db::unkeep(tx, &channel, &msg))?
+                };
+                if done.is_some() {
+                    let messages = app.db.kept_messages(&channel, "")?;
+                    let kept = ServerMsg::Kept {
+                        channel: channel.clone(),
+                        messages,
+                    };
+                    app.broadcast_channel(&channel, &kept);
+                }
+            }
+
             // Whether a member is a program is said by an admin, never by
             // the member: the mark is what tells people that nobody reads
             // along there but a machine, and anyone could claim that.
@@ -3050,6 +3225,10 @@ impl Conn {
         let keep: Vec<&str> = info.files.iter().map(|f| f.h.as_str()).collect();
         let gone = app.db.edit_message(id, content, meta, ts, sig, &keep)?;
         app.files.remove(&app.db, &gone);
+        // A kept panel ends with its panel; everyone who saw it sees the edit.
+        if !info.ui {
+            app.db.unkeep_message(id)?;
+        }
         app.broadcast_channel(
             channel,
             &ServerMsg::Edited {
@@ -3937,6 +4116,13 @@ fn check_inline_file(
         }
         _ => Err(refuse()),
     }
+}
+
+/// Whether a stored `meta` carries a panel. What is stored was checked when
+/// it was taken (`check_meta`), so the key is enough.
+fn carries_panel(meta: Option<&str>) -> bool {
+    meta.and_then(|m| serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(m).ok())
+        .is_some_and(|m| m.contains_key(schatter_proto::panel::KEY))
 }
 
 /// Whether a moderator is shown an entry of the audit log: what was done

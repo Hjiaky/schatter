@@ -58,14 +58,16 @@ impl Outbox {
         (outbox, rx)
     }
 
-    fn push(&self, frame: Arc<str>) {
+    /// Queues a frame; whether it was queued (a connection with too much
+    /// unread is given nothing more, and ends).
+    fn push(&self, frame: Arc<str>) -> bool {
         let len = frame.len();
         if self.backlog.fetch_add(len, Ordering::Relaxed) + len > MAX_BACKLOG_BYTES {
             self.backlog.fetch_sub(len, Ordering::Relaxed);
             self.overflow.notify_one();
-            return;
+            return false;
         }
-        let _ = self.tx.send(Out::Frame(frame));
+        self.tx.send(Out::Frame(frame)).is_ok()
     }
 
     /// Bytes queued and not yet written.
@@ -940,6 +942,17 @@ impl App {
         for s in self.hub().sessions.values().filter(|s| s.of(user)) {
             s.out.push(frame.clone());
         }
+    }
+
+    /// [`App::send_to_user`], saying how many connections took it.
+    pub fn send_to_user_counted(&self, user: &str, msg: &ServerMsg) -> usize {
+        let frame = frame(msg);
+        self.hub()
+            .sessions
+            .values()
+            .filter(|s| s.of(user))
+            .filter(|s| s.out.push(frame.clone()))
+            .count()
     }
 
     /// The connections of these people (`None`: of everyone), with whose

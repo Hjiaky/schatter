@@ -4997,6 +4997,23 @@ fn some_frame(rng: &mut Rng, known: &Known, who: &Client) -> String {
             }
             f
         }
+        60 => {
+            // Now, so that what is not spoiled reaches the authority checks.
+            let mut f = json!({"t": "press", "channel": channel, "msg": message,
+                               "button": rng.pick(&["retry", "linux", "target", "Retry"]),
+                               "id": id, "ts": db_now()});
+            spoiled(&mut f, rng);
+            if let (Some(c), Some(m), Some(b), Some(i), Some(t)) = (
+                text(&f, "channel"),
+                text(&f, "msg"),
+                text(&f, "button"),
+                text(&f, "id"),
+                f["ts"].as_i64(),
+            ) {
+                f["sig"] = json!(who.sign(&auth::press_payload(sid, &c, &m, &b, &i, t)));
+            }
+            f
+        }
         other => {
             let mut f = match other {
                 31 => json!({"t": "invite_list"}),
@@ -13038,7 +13055,7 @@ async fn a_panel_is_sent_by_a_bot_and_held_to_its_bounds() {
         json!({"v": 1, "blocks": [status("idle", json!("t"))], "style": "red"}),
         json!({"v": 1, "blocks": vec![status("idle", json!("t")); 7]}),
         // Kinds and keys that are not written down.
-        one(json!({"k": "progress", "at": 1, "of": 2})),
+        one(json!({"k": "later", "at": 1, "of": 2})),
         one(json!({"k": "html", "text": "<b>"})),
         one(json!({"text": "no kind"})),
         one(json!({"k": 7})),
@@ -13548,4 +13565,838 @@ async fn what_a_bot_reads_is_told_of_channels_the_asker_sees() {
     // A field of the wrong kind is no request.
     mia.send(json!({"t": "bot_reads", "user": 5})).await;
     assert_ne!(mia.recv_t("error").await["code"], "");
+}
+
+impl Client {
+    /// A press as it is sent, every field as given; the answer to it
+    /// (`press_sent`, or the error about it). A refusal for speed is
+    /// waited out and sent again.
+    #[allow(clippy::too_many_arguments)]
+    async fn press_raw(
+        &mut self,
+        channel: &str,
+        msg: &str,
+        button: &str,
+        id: &str,
+        ts: i64,
+        sig: &str,
+    ) -> Value {
+        loop {
+            let answer = self.press_once(channel, msg, button, id, ts, sig).await;
+            if answer["code"] != "rate_limited" {
+                return answer;
+            }
+            tokio::time::sleep(Duration::from_millis(1100)).await;
+        }
+    }
+
+    /// [`Client::press_raw`] without waiting out a refusal for speed.
+    #[allow(clippy::too_many_arguments)]
+    async fn press_once(
+        &mut self,
+        channel: &str,
+        msg: &str,
+        button: &str,
+        id: &str,
+        ts: i64,
+        sig: &str,
+    ) -> Value {
+        self.send(
+            json!({"t": "press", "channel": channel, "msg": msg, "button": button,
+                         "id": id, "ts": ts, "sig": sig}),
+        )
+        .await;
+        self.answer_to(id, "press_sent").await
+    }
+
+    /// Presses `button` of `msg`, signed by this member for what it names,
+    /// now; a refusal for speed is waited out and sent again.
+    async fn press(&mut self, channel: &str, msg: &str, button: &str) -> Value {
+        loop {
+            let id = auth::random_hex::<10>();
+            let ts = db_now();
+            let sig = self.sign(&auth::press_payload(
+                &self.server_id,
+                channel,
+                msg,
+                button,
+                &id,
+                ts,
+            ));
+            let answer = self.press_raw(channel, msg, button, &id, ts, &sig).await;
+            if answer["code"] != "rate_limited" {
+                return answer;
+            }
+            tokio::time::sleep(Duration::from_millis(1100)).await;
+        }
+    }
+}
+
+/// A panel message by `bot` in `channel`; its id.
+async fn panel_message(bot: &mut Client, channel: &str, text: &str) -> String {
+    let meta = json!({"ui": a_panel()}).to_string();
+    let answer = bot.send_raw_meta(channel, text, &meta).await;
+    assert_eq!(answer["t"], "message", "{answer}");
+    answer["m"]["id"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn a_press_reaches_the_bot_alone_and_only_for_what_its_panel_holds() {
+    let (server, mut owner, ready, mut others) = server_with(&["Harbour", "Mia", "Max"]).await;
+    let features = ready["server"]["features"].as_array().unwrap();
+    assert!(features.contains(&json!("press")));
+    let mut max = others.pop().unwrap();
+    let mut mia = others.pop().unwrap();
+    let mut bot = others.pop().unwrap();
+    let text = channel_id(&ready, "text");
+    let not_found = |answer: &Value| {
+        assert_eq!(answer["t"], "error", "{answer}");
+        assert_eq!(answer["code"], "not_found", "{answer}");
+        assert_eq!(answer["message"], "Message not found.", "{answer}");
+    };
+
+    owner
+        .acted(json!({"k": "bot", "user": bot.id, "on": true}))
+        .await;
+    let harbour = bot.id.clone();
+    while member_frame(&mut bot, &harbour).await["bot"] != true {}
+    let id = panel_message(&mut bot, &text, "Build of main: busy").await;
+    let (mut bot_too, _) = again(&server, &bot.key, "Harbour").await;
+    let (mut mia_too, _) = again(&server, &mia.key, "Mia").await;
+    mia.quiet().await;
+    max.quiet().await;
+    owner.quiet().await;
+
+    // A button reaches every connection of the bot, signed by the presser,
+    // and the presser is told how many took it.
+    let answer = mia.press(&text, &id, "retry").await;
+    assert_eq!(answer["t"], "press_sent", "{answer}");
+    assert_eq!(answer["to"], 2, "{answer}");
+    let press_id = answer["id"].as_str().unwrap().to_owned();
+    for device in [&mut bot, &mut bot_too] {
+        let press = device.recv_t("press").await;
+        assert_eq!(press["from"], mia.id.as_str());
+        assert_eq!(press["id"], press_id.as_str());
+        assert_eq!(
+            (&press["channel"], &press["msg"]),
+            (&json!(text), &json!(id))
+        );
+        assert_eq!(press["button"], "retry");
+        let payload = auth::press_payload(
+            &device.server_id,
+            &text,
+            &id,
+            "retry",
+            &press_id,
+            press["ts"].as_i64().unwrap(),
+        );
+        assert!(auth::verify(
+            &mia.id,
+            &payload,
+            press["sig"].as_str().unwrap()
+        ));
+    }
+    // Nobody else hears of it: not the others, not the presser's other
+    // connection.
+    for other in [&mut owner, &mut max, &mut mia_too] {
+        other.expect_no("press").await;
+    }
+    // A choice is pressed with its option's id, never with its own.
+    let answer = mia.press(&text, &id, "linux").await;
+    assert_eq!(answer["t"], "press_sent", "{answer}");
+    assert_eq!(bot.recv_t("press").await["button"], "linux");
+    bot_too.recv_t("press").await;
+    for button in ["target", "nope", "branch", "v"] {
+        not_found(&mia.press(&text, &id, button).await);
+    }
+    // A message that is not there, or not in the channel named.
+    not_found(&mia.press(&text, "nosuchmessage0001", "retry").await);
+    let voice = channel_id(&ready, "voice");
+    not_found(&mia.press(&voice, &id, "retry").await);
+    // The bot does not press its own panel.
+    not_found(&bot.press(&text, &id, "retry").await);
+
+    // A message by a member who is no bot holds nothing to press, whatever
+    // its meta says.
+    max.say(&text, "maxmaxmaxmaxmax01", "Retry?").await;
+    max.recv_t("message").await;
+    not_found(&mia.press(&text, "maxmaxmaxmaxmax01", "retry").await);
+
+    // A channel the presser may not see: refused in the very words of a
+    // message that is not there.
+    owner
+        .acted(json!({"k": "channel_create", "name": "bot-room", "kind": "text"}))
+        .await;
+    let ready = owner
+        .resynced(|r| channel_named(r, "bot-room").is_some())
+        .await;
+    let room = channel_named(&ready, "bot-room").unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    owner
+        .acted(json!({"k": "acl_set", "channel": room, "perm": "view",
+                      "subjects": [format!("u:{}", bot.id)]}))
+        .await;
+    bot.quiet().await;
+    let hidden = panel_message(&mut bot, &room, "Secret build").await;
+    not_found(&mia.press(&room, &hidden, "retry").await);
+    not_found(&mia.press(&text, &hidden, "retry").await);
+
+    // In a conversation, the two of it may press, and nobody else.
+    bot.send(json!({"t": "dm_open", "user": mia.id})).await;
+    let dm = bot.recv_t("dm").await["dm"]["channel"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let in_dm = panel_message(&mut bot, &dm, "Your rota").await;
+    bot.quiet().await;
+    bot_too.quiet().await;
+    let answer = mia.press(&dm, &in_dm, "stop").await;
+    assert_eq!(answer["t"], "press_sent", "{answer}");
+    assert_eq!(bot.recv_t("press").await["button"], "stop");
+    not_found(&max.press(&dm, &in_dm, "stop").await);
+    not_found(&owner.press(&dm, &in_dm, "stop").await);
+
+    // What is not the presser's signature, for exactly this, is refused.
+    let now = db_now();
+    let signed = |who: &Client, button: &str, press: &str, ts: i64| {
+        who.sign(&auth::press_payload(
+            &who.server_id,
+            &text,
+            &id,
+            button,
+            press,
+            ts,
+        ))
+    };
+    let sig = signed(&mia, "stop", "pressforged00001", now);
+    let answer = mia
+        .press_raw(&text, &id, "retry", "pressforged00001", now, &sig)
+        .await;
+    assert_eq!(answer["code"], "bad_signature", "{answer}");
+    let sig = signed(&max, "retry", "pressforged00002", now);
+    let answer = mia
+        .press_raw(&text, &id, "retry", "pressforged00002", now, &sig)
+        .await;
+    assert_eq!(answer["code"], "bad_signature", "{answer}");
+    let answer = mia
+        .press_raw(
+            &text,
+            &id,
+            "retry",
+            "pressforged00003",
+            now,
+            &"0".repeat(128),
+        )
+        .await;
+    assert_eq!(answer["code"], "bad_signature", "{answer}");
+    // Signed for another server.
+    let sig = mia.sign(&auth::press_payload(
+        &"f".repeat(64),
+        &text,
+        &id,
+        "retry",
+        "pressforged00004",
+        now,
+    ));
+    let answer = mia
+        .press_raw(&text, &id, "retry", "pressforged00004", now, &sig)
+        .await;
+    assert_eq!(answer["code"], "bad_signature", "{answer}");
+    // A press of another time, signed or not, is not taken.
+    for ts in [now - 11 * 60 * 1000, now + 11 * 60 * 1000, 1, -5] {
+        let sig = signed(&mia, "retry", "pressstale000001", ts);
+        let answer = mia
+            .press_raw(&text, &id, "retry", "pressstale000001", ts, &sig)
+            .await;
+        assert_eq!(answer["code"], "bad_request", "{ts}: {answer}");
+    }
+    bot.expect_no("press").await;
+
+    // Fields out of their form or of any length are refused before
+    // anything is looked up, and nothing goes to the bot.
+    let long = "a".repeat(100_000);
+    for (channel, msg, button) in [
+        (long.as_str(), id.as_str(), "retry"),
+        (text.as_str(), long.as_str(), "retry"),
+        (text.as_str(), id.as_str(), long.as_str()),
+        ("TEXT", id.as_str(), "retry"),
+        (text.as_str(), "short", "retry"),
+        (text.as_str(), id.as_str(), "Retry"),
+        (&format!("{text}\n"), id.as_str(), "retry"),
+        (text.as_str(), id.as_str(), "re\ntry"),
+    ] {
+        let sig = mia.sign(&auth::press_payload(
+            &mia.server_id,
+            channel,
+            msg,
+            button,
+            "pressbig00000001",
+            now,
+        ));
+        let answer = mia
+            .press_raw(channel, msg, button, "pressbig00000001", now, &sig)
+            .await;
+        not_found(&answer);
+    }
+    for press in ["short", &long, "press-with-dash01"] {
+        let sig = signed(&mia, "retry", press, now);
+        mia.send(
+            json!({"t": "press", "channel": text, "msg": id, "button": "retry",
+                        "id": press, "ts": now, "sig": sig}),
+        )
+        .await;
+        let error = mia.recv_t("error").await;
+        assert_eq!(error["code"], "bad_request", "{error}");
+    }
+    let answer = mia
+        .press_raw(&text, &id, "retry", "pressbigsig00001", now, &long)
+        .await;
+    assert_eq!(answer["code"], "bad_signature", "{answer}");
+    // Of the wrong type, it is no press at all.
+    mia.send(
+        json!({"t": "press", "channel": text, "msg": id, "button": "retry",
+                    "id": "presstype0000001", "ts": "now", "sig": "x"}),
+    )
+    .await;
+    assert_eq!(mia.recv_t("error").await["code"], "bad_request");
+    bot.expect_no("press").await;
+
+    // Whoever the bot blocked reaches it no more.
+    bot.send(json!({"t": "block", "user": max.id, "on": true}))
+        .await;
+    bot.recv_t("dm_settings").await;
+    let answer = max.press(&text, &id, "retry").await;
+    assert_eq!(answer["code"], "blocked", "{answer}");
+    bot.expect_no("press").await;
+
+    // Whose mark is taken away is pressed no more: the database decides,
+    // at this request, not what held when the panel was sent.
+    owner
+        .acted(json!({"k": "bot", "user": bot.id, "on": false}))
+        .await;
+    while member_frame(&mut mia, &harbour).await.get("bot").is_some() {}
+    not_found(&mia.press(&text, &id, "retry").await);
+    not_found(&mia.press(&dm, &in_dm, "stop").await);
+    owner
+        .acted(json!({"k": "bot", "user": bot.id, "on": true}))
+        .await;
+    while member_frame(&mut mia, &harbour).await["bot"] != true {}
+
+    // A panel taken away by an edit holds nothing to press any more.
+    let gone = bot.edit_raw_meta(&text, &id, "Built", "{}").await;
+    assert_eq!(gone["t"], "edited", "{gone}");
+    not_found(&mia.press(&text, &id, "retry").await);
+
+    // A bot that is not connected: the press goes nowhere, and the
+    // presser is told so at once. Nothing was kept to be handed later.
+    let still = panel_message(&mut bot, &text, "Build of next: busy").await;
+    let bot_key = bot.key.clone();
+    drop(bot);
+    drop(bot_too);
+    let answer = loop {
+        let answer = mia.press(&text, &still, "retry").await;
+        if answer["to"] == 0 {
+            break answer;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    assert_eq!(answer["t"], "press_sent", "{answer}");
+    let (mut back, _) = again(&server, &bot_key, "Harbour").await;
+    back.expect_no("press").await;
+
+    // Nothing of it was written: no audit entry, no row.
+    let db = database(&server);
+    let entries: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM audit_log WHERE act LIKE '%press%' OR id LIKE 'press%'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(entries, 0);
+    let rows: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM messages WHERE id LIKE 'press%'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(rows, 0);
+}
+
+#[tokio::test]
+async fn presses_are_on_the_presser_s_budget_on_every_connection() {
+    let (server, mut owner, ready, mut others) = server_with(&["Harbour", "Max"]).await;
+    let mut max = others.pop().unwrap();
+    let mut bot = others.pop().unwrap();
+    let text = channel_id(&ready, "text");
+    owner
+        .acted(json!({"k": "bot", "user": bot.id, "on": true}))
+        .await;
+    let harbour = bot.id.clone();
+    while member_frame(&mut bot, &harbour).await["bot"] != true {}
+    let id = panel_message(&mut bot, &text, "Build").await;
+
+    // Every well formed attempt costs a press, whether it reaches anyone
+    // or not: the budget says nothing of what is there.
+    let now = db_now();
+    let press = |who: &Client, n: usize| {
+        let press = format!("pressbudget{n:05}");
+        let sig = who.sign(&auth::press_payload(
+            &who.server_id,
+            &text,
+            &id,
+            "retry",
+            &press,
+            now,
+        ));
+        (press, sig)
+    };
+    let mut delivered = 0;
+    for n in 0..10 {
+        let (p, sig) = press(&max, n);
+        let button = if n % 2 == 0 { "retry" } else { "nothere" };
+        let sig = if button == "retry" {
+            sig
+        } else {
+            "0".repeat(128)
+        };
+        let answer = max.press_once(&text, &id, button, &p, now, &sig).await;
+        if answer["t"] == "press_sent" {
+            delivered += 1;
+        } else {
+            assert_ne!(answer["code"], "rate_limited", "{answer}");
+        }
+    }
+    assert_eq!(delivered, 5);
+    // Spent; a new connection brings nothing back.
+    let (mut max_too, _) = again(&server, &max.key, "Max").await;
+    let (p, sig) = press(&max_too, 99);
+    let answer = max_too.press_once(&text, &id, "retry", &p, now, &sig).await;
+    assert_eq!(answer["code"], "rate_limited", "{answer}");
+    let key = max.key.clone();
+    drop(max);
+    drop(max_too);
+    let (mut max, _) = again(&server, &key, "Max").await;
+    let (p, sig) = press(&max, 100);
+    let answer = max.press_once(&text, &id, "retry", &p, now, &sig).await;
+    assert_eq!(answer["code"], "rate_limited", "{answer}");
+    // It comes back with time, a press a second.
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let (p, sig) = press(&max, 101);
+    let answer = max.press_once(&text, &id, "retry", &p, now, &sig).await;
+    assert_eq!(answer["t"], "press_sent", "{answer}");
+    while bot.recv_t("press").await["id"] != p.as_str() {}
+}
+
+// ---------------------------------------------------------------- step 6
+//
+// Progress and kept panels (`docs/design/bots-proposal.md` §14).
+
+/// A panel of one status and a progress, as a bot that plays something
+/// sends it.
+fn a_playing_panel(progress: Value) -> String {
+    json!({"ui": {"v": 1, "blocks": [
+        {"k": "status", "state": "busy", "text": "Playing"},
+        progress,
+    ]}})
+    .to_string()
+}
+
+#[tokio::test]
+async fn progress_is_a_block_held_to_whole_seconds_within_a_day() {
+    let (_server, mut owner, ready, mut others) = server_with(&["Tuner", "Mia"]).await;
+    let features = ready["server"]["features"].as_array().unwrap();
+    assert!(features.contains(&json!("progress")), "{features:?}");
+    let mut mia = others.pop().unwrap();
+    let mut bot = others.pop().unwrap();
+    let text = channel_id(&ready, "text");
+    owner
+        .acted(json!({"k": "bot", "user": bot.id, "on": true}))
+        .await;
+    let refused = |answer: &Value, why: &str| {
+        assert_eq!(answer["t"], "error", "{answer}");
+        assert_eq!(answer["code"], "bad_request", "{answer}");
+        assert_eq!(answer["message"], why, "{answer}");
+    };
+
+    // At its ends it is taken, and passed on byte for byte.
+    for progress in [
+        json!({"k": "progress", "at": 0, "of": 1}),
+        json!({"k": "progress", "at": 86_400, "of": 86_400}),
+        json!({"k": "progress", "at": 0, "of": 200, "since": 0}),
+        json!({"k": "progress", "at": 3, "of": 200, "since": schatter_proto::MAX_TIME_MS}),
+    ] {
+        let meta = a_playing_panel(progress);
+        let answer = bot.send_raw_meta(&text, "Low Tide", &meta).await;
+        assert_eq!(answer["t"], "message", "{answer}");
+        assert_eq!(answer["m"]["meta"], meta);
+        let id = answer["m"]["id"].as_str().unwrap().to_owned();
+        assert_eq!(mia.answer_to(&id, "message").await["m"]["meta"], meta);
+    }
+
+    // One past each end, a number that is no whole second, a key that is
+    // not written down, or a second progress: refused.
+    for progress in [
+        json!({"k": "progress", "at": 0, "of": 0}),
+        json!({"k": "progress", "at": 2, "of": 1}),
+        json!({"k": "progress", "at": 0, "of": 86_401}),
+        json!({"k": "progress", "at": -1, "of": 1}),
+        json!({"k": "progress", "at": 0.5, "of": 1}),
+        json!({"k": "progress", "at": 1.0, "of": 2}),
+        json!({"k": "progress", "at": "1", "of": 2}),
+        json!({"k": "progress", "at": 1, "of": 18_446_744_073_709_551_615_u64}),
+        json!({"k": "progress", "of": 2}),
+        json!({"k": "progress", "at": 1}),
+        json!({"k": "progress", "at": 1, "of": 2, "since": -1}),
+        json!({"k": "progress", "at": 1, "of": 2, "since": schatter_proto::MAX_TIME_MS + 1}),
+        json!({"k": "progress", "at": 1, "of": 2, "since": 1e300}),
+        json!({"k": "progress", "at": 1, "of": 2, "since": null}),
+        json!({"k": "progress", "at": 1, "of": 2, "since": "now"}),
+        json!({"k": "progress", "at": 1, "of": 2, "speed": 2}),
+    ] {
+        let answer = bot
+            .send_raw_meta(&text, "Low Tide", &a_playing_panel(progress.clone()))
+            .await;
+        refused(&answer, "Invalid panel.");
+    }
+    let one = json!({"k": "progress", "at": 1, "of": 2});
+    let twice = json!({"ui": {"v": 1, "blocks": [one, one]}}).to_string();
+    refused(
+        &bot.send_raw_meta(&text, "Low Tide", &twice).await,
+        "Invalid panel.",
+    );
+    // Only a bot shows how far along something is.
+    refused(
+        &mia.send_raw_meta(&text, "Low Tide", &a_playing_panel(one.clone()))
+            .await,
+        "Only a bot sends a panel.",
+    );
+}
+
+impl Client {
+    /// Asks for what is kept at the top of `channel`: the ids of the
+    /// messages of the answer, or the error.
+    async fn kept(&mut self, channel: &str) -> Result<Vec<String>, Value> {
+        self.send(json!({"t": "kept_get", "channel": channel}))
+            .await;
+        loop {
+            let frame = self.recv().await;
+            if frame["t"] == "error" {
+                return Err(frame);
+            }
+            if frame["t"] == "kept" && frame["channel"] == channel {
+                return Ok(kept_ids(&frame));
+            }
+        }
+    }
+
+    /// Sends a panel of a bot to `channel`; its id.
+    async fn panel_message(&mut self, channel: &str, text: &str) -> String {
+        let meta = a_playing_panel(json!({"k": "progress", "at": 0, "of": 180}));
+        let answer = self.send_raw_meta(channel, text, &meta).await;
+        assert_eq!(answer["t"], "message", "{answer}");
+        answer["m"]["id"].as_str().unwrap().to_owned()
+    }
+
+    /// The `keep` entries of the audit log.
+    async fn keeps_logged(&mut self) -> usize {
+        self.send(json!({"t": "audit_get"})).await;
+        let log = self.recv_t("audit").await["entries"].clone();
+        log.as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["act"].as_str().unwrap().contains(r#""k":"keep""#))
+            .count()
+    }
+}
+
+fn kept_ids(frame: &Value) -> Vec<String> {
+    frame["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn keep(channel: &str, msg: &str, on: bool) -> Value {
+    json!({"k": "keep", "channel": channel, "msg": msg, "on": on})
+}
+
+#[tokio::test]
+async fn a_panel_is_kept_by_who_may_manage_messages_and_never_by_its_bot() {
+    let (_server, mut owner, ready, mut others) =
+        server_with(&["Tuner", "Projector", "Gull", "Wren", "Mia"]).await;
+    let features = ready["server"]["features"].as_array().unwrap();
+    assert!(features.contains(&json!("kept")), "{features:?}");
+    let mut mia = others.pop().unwrap();
+    let mut wren = others.pop().unwrap();
+    let mut gull = others.pop().unwrap();
+    let mut film = others.pop().unwrap();
+    let mut tuner = others.pop().unwrap();
+    let text = channel_id(&ready, "text");
+    let voice = channel_id(&ready, "voice");
+    for bot in [&tuner.id, &film.id, &gull.id, &wren.id] {
+        owner
+            .acted(json!({"k": "bot", "user": bot, "on": true}))
+            .await;
+    }
+    let low_tide = tuner.panel_message(&text, "Low Tide").await;
+    let plain = tuner.send_raw_meta(&text, "Plain", "{}").await["m"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mine = mia.send_raw_meta(&text, "Mine", "{}").await["m"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(owner.kept(&text).await.unwrap(), Vec::<String>::new());
+
+    // A bot keeps nothing, its own panel least of all; a member who may
+    // not manage messages there keeps nothing either.
+    assert_eq!(
+        tuner.refused(keep(&text, &low_tide, true)).await,
+        "forbidden"
+    );
+    assert_eq!(mia.refused(keep(&text, &low_tide, true)).await, "forbidden");
+    assert_eq!(
+        mia.refused(keep(&text, &low_tide, false)).await,
+        "forbidden"
+    );
+
+    // Only a bot's message with a panel, in that very channel.
+    let only = |frame: Value| {
+        assert_eq!(frame["code"], "bad_request", "{frame}");
+        assert_eq!(frame["message"], "Only a bot's panel is kept.", "{frame}");
+    };
+    owner.act(keep(&text, &plain, true)).await;
+    only(owner.recv_t("error").await);
+    owner.act(keep(&text, &mine, true)).await;
+    only(owner.recv_t("error").await);
+    assert_eq!(
+        owner.refused(keep(&voice, &low_tide, true)).await,
+        "not_found"
+    );
+    assert_eq!(
+        owner.refused(keep(&text, "nosuchmessage", true)).await,
+        "not_found"
+    );
+    assert_eq!(
+        owner.refused(keep("nosuchchannel", &low_tide, true)).await,
+        "not_found"
+    );
+    assert_eq!(owner.keeps_logged().await, 0);
+
+    // Kept: everyone who may view the channel is told the whole list,
+    // and the action is in the log.
+    owner.acted(keep(&text, &low_tide, true)).await;
+    let told = mia.recv_t("kept").await;
+    assert_eq!(told["channel"], text);
+    assert_eq!(kept_ids(&told), std::slice::from_ref(&low_tide));
+    assert_eq!(told["messages"][0]["author"], tuner.id);
+    assert_eq!(owner.recv_t("kept").await["channel"], text);
+    assert_eq!(
+        mia.kept(&text).await.unwrap(),
+        std::slice::from_ref(&low_tide)
+    );
+    assert_eq!(owner.keeps_logged().await, 1);
+
+    // Said again, it changes nothing: confirmed, not passed on, not logged.
+    owner.acted(keep(&text, &low_tide, true)).await;
+    owner.acted(keep(&text, &plain, false)).await;
+    mia.expect_no("kept").await;
+    assert_eq!(owner.keeps_logged().await, 1);
+
+    // One per bot and channel: another of the same bot takes its place.
+    let paper_boats = tuner.panel_message(&text, "Paper Boats").await;
+    owner.acted(keep(&text, &paper_boats, true)).await;
+    assert_eq!(
+        kept_ids(&mia.recv_t("kept").await),
+        std::slice::from_ref(&paper_boats)
+    );
+
+    // Three a channel; a fourth bot's is refused, one past the end.
+    let reel = film.panel_message(&text, "The Long Table").await;
+    let gulls = gull.panel_message(&text, "Tides").await;
+    let wrens = wren.panel_message(&text, "Weather").await;
+    owner.acted(keep(&text, &reel, true)).await;
+    owner.acted(keep(&text, &gulls, true)).await;
+    owner.act(keep(&text, &wrens, true)).await;
+    let full = owner.recv_t("error").await;
+    assert_eq!(
+        full["message"], "A channel keeps at most 3 panels.",
+        "{full}"
+    );
+    assert_eq!(
+        owner.kept(&text).await.unwrap(),
+        [paper_boats.clone(), reel.clone(), gulls.clone()]
+    );
+    // Replacing one of the three is not a fourth.
+    let gulls_again = gull.panel_message(&text, "Tides, later").await;
+    owner.acted(keep(&text, &gulls_again, true)).await;
+    assert_eq!(
+        owner.kept(&text).await.unwrap(),
+        [paper_boats.clone(), reel.clone(), gulls_again.clone()]
+    );
+
+    // It ends when the message is deleted, when an edit takes its panel
+    // away, when the mark goes and when the bot leaves; none of that is
+    // logged as a keep.
+    let logged = owner.keeps_logged().await;
+    film.delete(&text, &reel).await;
+    film.recv_t("deleted").await;
+    assert_eq!(
+        owner.kept(&text).await.unwrap(),
+        [paper_boats.clone(), gulls_again.clone()]
+    );
+    let answer = gull
+        .edit_raw_meta(&text, &gulls_again, "Tides, over", "{}")
+        .await;
+    assert_eq!(answer["t"], "edited", "{answer}");
+    assert_eq!(
+        owner.kept(&text).await.unwrap(),
+        std::slice::from_ref(&paper_boats)
+    );
+    // An edit that keeps its panel keeps its place.
+    let meta = a_playing_panel(json!({"k": "progress", "at": 40, "of": 180, "since": FILE_TS}));
+    let answer = tuner
+        .edit_raw_meta(&text, &paper_boats, "Paper Boats", &meta)
+        .await;
+    assert_eq!(answer["t"], "edited", "{answer}");
+    owner.acted(keep(&text, &wrens, true)).await;
+    assert_eq!(
+        owner.kept(&text).await.unwrap(),
+        [paper_boats.clone(), wrens.clone()]
+    );
+    owner
+        .acted(json!({"k": "bot", "user": wren.id, "on": false}))
+        .await;
+    owner
+        .acted(json!({"k": "bot", "user": wren.id, "on": true}))
+        .await;
+    assert_eq!(
+        owner.kept(&text).await.unwrap(),
+        std::slice::from_ref(&paper_boats)
+    );
+    tuner.acted(json!({"k": "leave"})).await;
+    assert_eq!(owner.kept(&text).await.unwrap(), Vec::<String>::new());
+    assert_eq!(owner.keeps_logged().await, logged + 1);
+
+    // Let go by a signed action, logged, passed on.
+    let weather = wren.panel_message(&text, "Weather, again").await;
+    owner.acted(keep(&text, &weather, true)).await;
+    owner.acted(keep(&text, &weather, false)).await;
+    assert_eq!(owner.kept(&text).await.unwrap(), Vec::<String>::new());
+    assert_eq!(owner.keeps_logged().await, logged + 3);
+
+    // Who is let manage messages in a channel keeps there, from the
+    // database at this request, and in a voice channel's writing too.
+    owner
+        .acted(
+            json!({"k": "acl_set", "channel": voice, "perm": "manage_messages",
+                      "subjects": [format!("u:{}", mia.id)]}),
+        )
+        .await;
+    let in_voice = wren.panel_message(&voice, "Weather in the lounge").await;
+    mia.acted(keep(&voice, &in_voice, true)).await;
+    assert_eq!(
+        mia.kept(&voice).await.unwrap(),
+        std::slice::from_ref(&in_voice)
+    );
+    owner
+        .acted(
+            json!({"k": "acl_set", "channel": voice, "perm": "manage_messages",
+                      "subjects": null}),
+        )
+        .await;
+    assert_eq!(
+        mia.refused(keep(&voice, &in_voice, false)).await,
+        "forbidden"
+    );
+
+    // Channels only: a conversation between two keeps nothing.
+    wren.send(json!({"t": "dm_open", "user": mia.id})).await;
+    let dm = wren.recv_t("dm").await["dm"]["channel"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let in_dm = wren.panel_message(&dm, "Weather for you").await;
+    let answer = mia.refused(keep(&dm, &in_dm, true)).await;
+    assert_eq!(answer, "bad_request");
+    let refusal = mia.kept(&dm).await.unwrap_err();
+    assert_eq!(
+        refusal["message"], "Panels are kept in channels only.",
+        "{refusal}"
+    );
+}
+
+#[tokio::test]
+async fn who_may_not_view_a_channel_learns_nothing_of_what_is_kept_there() {
+    let (_server, mut owner, ready, mut others) = server_with(&["Tuner", "Mia"]).await;
+    let mut mia = others.pop().unwrap();
+    let mut tuner = others.pop().unwrap();
+    owner
+        .acted(json!({"k": "bot", "user": tuner.id, "on": true}))
+        .await;
+    owner
+        .acted(
+            json!({"k": "channel_create", "name": "backroom", "kind": "text",
+                      "view": ["r:admin", format!("u:{}", tuner.id)]}),
+        )
+        .await;
+    let backroom = owner.recv_t("ready").await["channels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "backroom")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let tide = tuner.panel_message(&backroom, "Low Tide").await;
+    owner.acted(keep(&backroom, &tide, true)).await;
+    // Mia is not told, and asking is answered as for a channel that is not
+    // there, whether something is kept or not.
+    mia.expect_no("kept").await;
+    let refusal = mia.kept(&backroom).await.unwrap_err();
+    assert_eq!(refusal["code"], "not_found", "{refusal}");
+    let nothing = mia.kept("nosuchchannel").await.unwrap_err();
+    assert_eq!(nothing["code"], refusal["code"]);
+    assert_eq!(nothing["message"], refusal["message"]);
+    // Nor may she keep or let go there, even with the message's id.
+    assert_eq!(
+        mia.refused(keep(&backroom, &tide, false)).await,
+        "not_found"
+    );
+    // The log names the channel: moderators who may not see it do not
+    // read the entry.
+    owner
+        .acted(json!({"k": "role", "user": mia.id, "role": "mod"}))
+        .await;
+    mia.send(json!({"t": "audit_get"})).await;
+    let log = mia.recv_t("audit").await["entries"].clone();
+    assert!(
+        log.as_array()
+            .unwrap()
+            .iter()
+            .all(|e| !e["act"].as_str().unwrap().contains(r#""k":"keep""#)),
+        "{log}"
+    );
+
+    // A ban ends it, with its purge of what the bot wrote.
+    let text = channel_id(&ready, "text");
+    let shore = tuner.panel_message(&text, "Shore").await;
+    owner.acted(keep(&text, &shore, true)).await;
+    assert_eq!(
+        owner.kept(&text).await.unwrap(),
+        std::slice::from_ref(&shore)
+    );
+    owner
+        .acted(json!({"k": "ban", "user": tuner.id, "purge": 3600}))
+        .await;
+    assert_eq!(owner.kept(&text).await.unwrap(), Vec::<String>::new());
+    assert_eq!(owner.kept(&backroom).await.unwrap(), Vec::<String>::new());
 }

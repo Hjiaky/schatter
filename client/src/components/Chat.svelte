@@ -32,6 +32,7 @@
   import Attachments from './Attachments.svelte';
   import GameInvite from './GameInvite.svelte';
   import Panel from './Panel.svelte';
+  import Kept from './Kept.svelte';
   import { readPanel } from '../lib/panel';
   import GameMenu from './GameMenu.svelte';
   import GamePanel from './GamePanel.svelte';
@@ -749,6 +750,8 @@
   {/key}
 {/if}
 
+{#if !dm}<Kept {conn} {channel} />{/if}
+
 <div class="messages scroll" bind:this={scroller} onscroll={onScroll} oncopy={onCopy} role="log" aria-label={t('chat.log', { label })}>
   <div class="inner">
     {#if log?.loaded && !log.more}
@@ -836,7 +839,18 @@
           <Attachments {conn} message={m} />
           <GameInvite {conn} {m} />
           {#if panel}
-            <Panel {panel} rides={edged} />
+            {@const ended = conn.pressEnded[m.id]}
+            <Panel
+              {panel}
+              rides={edged}
+              onpress={conn.has('press') && m.author !== conn.me?.id ? (id) => conn.press(m.channel, m.id, id) : undefined}
+              pressed={conn.pressing[m.id]?.button ?? null}
+              said={ended
+                ? ended.why === 'offline'
+                  ? t('chat.panel.offline', { name: nameOf(ended.bot) })
+                  : t('chat.panel.silent', { name: nameOf(ended.bot) })
+                : null}
+            />
           {/if}
           {#if m.reactions?.length}
             <div class="reactions">
@@ -883,6 +897,17 @@
                 <button class="icon-btn" aria-label={t('chat.editMessage')} data-testid="message-edit" onclick={() => startEdit(m)}>
                   <Icon name="pencil" size={16} />
                 </button>
+              {/if}
+              {#if conn.canKeep(m)}
+                {#if conn.isKept(m.channel, m.id)}
+                  <button class="icon-btn" aria-label={t('chat.kept.letGo')} title={t('chat.kept.letGo')} data-testid="message-unkeep" onclick={() => conn.keep(m.channel, m.id, false)}>
+                    <Icon name="pin" size={16} />
+                  </button>
+                {:else}
+                  <button class="icon-btn" aria-label={t('chat.kept.keep')} title={t('chat.kept.keep')} data-testid="message-keep" onclick={() => conn.keep(m.channel, m.id, true)}>
+                    <Icon name="pin" size={16} />
+                  </button>
+                {/if}
               {/if}
               {#if conn.canDelete(m)}
                 <button

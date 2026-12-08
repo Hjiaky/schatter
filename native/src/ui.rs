@@ -16,6 +16,7 @@ pub mod icons;
 pub mod markup;
 pub mod material;
 pub mod members;
+pub mod panel;
 pub mod parts;
 pub mod rail;
 pub mod rich;
@@ -177,6 +178,8 @@ pub struct Server {
     pub pokes: Vec<Poke>,
     pub pokes_seen: HashSet<String>,
     pub pokes_sent: std::collections::VecDeque<(String, String)>,
+    /// Presses of one's own on bots' panels, waiting or ended unanswered.
+    pub presses: panel::Presses,
 }
 
 /// A poke that reached this client: who wants attention, and their line.
@@ -253,6 +256,7 @@ impl Server {
             pokes: Vec::new(),
             pokes_seen: HashSet::new(),
             pokes_sent: std::collections::VecDeque::new(),
+            presses: panel::Presses::default(),
         }
     }
 
@@ -658,6 +662,8 @@ pub struct Client {
 
     rows: std::rc::Rc<Vec<chat::Row>>,
     rows_for: Option<(Key, String)>,
+    /// The open list of a choice of a bot's panel: server, message, choice.
+    panel_menu: Option<(Key, String, String)>,
     composer: TextEdit,
     /// What a field that is gone is given to write to (`Client::edit`).
     spare: TextEdit,
@@ -849,6 +855,7 @@ impl Client {
             active,
             rows: std::rc::Rc::new(Vec::new()),
             rows_for: None,
+            panel_menu: None,
             composer: TextEdit::new(""),
             spare: TextEdit::new(""),
             replying: None,
@@ -1273,6 +1280,27 @@ impl Client {
                 }
                 return false;
             }
+            Update::Pressing { server, msg, id } => {
+                self.trace(|| format!("pressing {msg}"));
+                if !self
+                    .server_mut(&server)
+                    .is_some_and(|s| s.presses.sent(&msg, &id))
+                {
+                    return false;
+                }
+                self.trace(|| format!("press ended {msg}"));
+                self.rebuild();
+            }
+            Update::PressNotSent { server, msg } => {
+                if !self
+                    .server_mut(&server)
+                    .is_some_and(|s| s.presses.not_sent(&msg))
+                {
+                    return false;
+                }
+                self.trace(|| format!("press ended {msg} silent"));
+                self.rebuild();
+            }
             Update::NotSent { server, id, why } => {
                 if let Some(s) = self.server_mut(&server)
                     && let Some(p) = s.pending.iter_mut().find(|p| p.id == id)
@@ -1465,6 +1493,33 @@ impl Client {
         };
         let Some(state) = &mut s.state else { return };
         let changed = state.apply(&frame);
+        // Presses of one's own: answered by the bot's edit or its next
+        // message there, said to have gone nowhere, or refused.
+        let pressed = match &frame {
+            Frame::Message { m } if m.author != me => {
+                s.presses.said(&m.channel, Some(&m.author), None)
+            }
+            Frame::Edited { channel, id, .. } => s.presses.said(channel, None, Some(id)),
+            Frame::PressSent { id, to } => {
+                if trace {
+                    println!("TRACE press_sent to={to}");
+                }
+                s.presses.answer(id, panel::Answer::Took(*to))
+            }
+            Frame::Error {
+                reference: Some(r), ..
+            } => s.presses.answer(r, panel::Answer::Refused),
+            _ => false,
+        };
+        if pressed && trace {
+            let by = match &frame {
+                Frame::Message { .. } => "message",
+                Frame::Edited { .. } => "edit",
+                Frame::PressSent { .. } => "offline",
+                _ => "error",
+            };
+            println!("TRACE press ended {by}");
+        }
         // What `ready` says that the state does not keep.
         if let Frame::Ready(ready) = &frame {
             s.prefs = ready.prefs.clone();
@@ -1578,6 +1633,13 @@ impl Client {
                         if m.verified { "signed" } else { "UNSIGNED" },
                         m.content.replace('\n', " ")
                     );
+                    if let Some(p) = state.panel(m) {
+                        println!(
+                            "TRACE panel {channel} {} {}",
+                            state.name_of(&m.author),
+                            panel::summary(&p)
+                        );
+                    }
                     if let Some(invitation) =
                         m.meta.as_deref().and_then(crate::play::Invitation::read)
                     {
@@ -1798,8 +1860,28 @@ impl Client {
                     d.code = Some(cut(code, 200));
                 }
             }
-            Frame::Edited { id, content, .. } if trace => {
+            Frame::Edited {
+                id,
+                channel,
+                content,
+                ..
+            } if trace => {
                 println!("TRACE edited {id} {}", content.replace('\n', " "));
+                // What the edit left of a bot's panel, as the window draws it.
+                if let Some(state) = self.server(&key).and_then(|s| s.state.as_ref())
+                    && let Some(m) = state
+                        .log(channel)
+                        .and_then(|log| log.messages.iter().find(|m| m.id == *id))
+                    && state.is_bot(&m.author)
+                {
+                    let summary = state.panel(m).map(|p| panel::summary(&p));
+                    println!(
+                        "TRACE panel {} {} {}",
+                        state.channel(channel).map_or("?", |c| c.name.as_str()),
+                        state.name_of(&m.author),
+                        summary.as_deref().unwrap_or("none")
+                    );
+                }
             }
             Frame::Reaction {
                 id,
@@ -1951,6 +2033,9 @@ impl Client {
             {
                 self.rebuild();
             }
+        }
+        if pressed {
+            self.rebuild();
         }
         if changed.voice {
             self.voice_changed(&key, &frame);
@@ -2104,6 +2189,10 @@ impl Client {
                     p.failed = Some(t("core.msg.sendingFailed"));
                     changed = true;
                 }
+            }
+            // Presses that waited their time.
+            if s.presses.tick(now) {
+                changed = true;
             }
             if s.marked
                 .as_ref()
@@ -2545,6 +2634,7 @@ pub fn view(s: &Client, cx: &mut Cx<Client>) -> El {
         root = root.child(s.members(cx));
     }
     root.children(s.menu_view(cx))
+        .children(s.panel_menu_view())
         .children(s.dialog_view(cx))
         .children(s.pokes_view())
         .children(s.term_view(cx))

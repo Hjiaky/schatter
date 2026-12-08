@@ -22,6 +22,8 @@ let browser;
 // What a hostile server needs to know to write a message "from" someone: the frames it has seen.
 const seen = { serverId: '', me: null, last: null };
 let toPage = () => {};
+// What the page sends, before the server has it: false keeps it from the server.
+let fromPage = () => true;
 
 // What a hostile server sends instead: every member wears a group whose colour carries CSS.
 function hostile(text) {
@@ -49,7 +51,9 @@ try {
   await context.routeWebSocket(/\/ws/, (ws) => {
     const real = ws.connectToServer();
     toPage = (frame) => ws.send(JSON.stringify(frame));
-    ws.onMessage((m) => real.send(m));
+    ws.onMessage((m) => {
+      if (fromPage(m)) real.send(m);
+    });
     real.onMessage((m) => ws.send(typeof m === 'string' ? hostile(m) : m));
   });
   const fetched = [];
@@ -169,7 +173,8 @@ try {
     throw new Error(`a panel was panelsOf as ${JSON.stringify(parts)}`);
   }
   if (!parts.text.includes('panel of a person')) throw new Error('the text of a panel message is gone');
-  // Not pressable yet, and honest about it: said to be unavailable, and not a stop for Tab.
+  // Not pressable by whoever wrote it (the server refuses a press of one's own panel), and honest
+  // about it: said to be unavailable, and not a stop for Tab.
   if (parts.disabled.some(([a, t]) => a !== 'true' || t !== -1) || parts.select !== true) {
     throw new Error(`buttons that cannot be pressed are drawn as if they could: ${JSON.stringify(parts)}`);
   }
@@ -177,7 +182,7 @@ try {
   await mine.getByTestId('panel-button').first().click({ force: true });
   await olivia.waitForTimeout(200);
   if ((await olivia.locator('[data-testid="message"]').count()) !== pressedBefore) throw new Error('a button that cannot be pressed did something');
-  step('a bot\'s panel is drawn: fields, status with its state, buttons and a menu, none of them pressable yet');
+  step('a bot\'s panel is drawn: fields, status with its state, buttons and a menu, none of them pressable by its own author');
 
   // The buttons ride the bottom edge of the row: the middle of the button is the row's end.
   const edge = await mine.evaluate((el) => {
@@ -252,11 +257,11 @@ try {
   step('labels with marks, links, mentions and HTML are drawn as the plain text they are, and fetch nothing');
 
   // A kind this client does not know is left out, the rest drawn; nothing left is the text alone.
-  const later = send('later panel', panel({ k: 'progress', value: 3 }, state));
+  const later = send('later panel', panel({ k: 'later', value: 3 }, state));
   await later.getByTestId('panel').waitFor();
   const kinds = await later.evaluate((el) => [...el.querySelectorAll('[data-testid^="panel-"]')].map((n) => n.getAttribute('data-testid')));
   if (kinds.join() !== 'panel-status') throw new Error(`an unknown kind was not left out: ${kinds}`);
-  const nothing = send('nothing panel', panel({ k: 'progress', value: 3 }, { k: 'chart' }));
+  const nothing = send('nothing panel', panel({ k: 'later', value: 3 }, { k: 'chart' }));
   await nothing.waitFor();
   if ((await panelsOf(nothing)) !== 0) throw new Error('a panel of nothing known was panelsOf');
   step('a block of an unknown kind is left out and the rest drawn; a panel with nothing left is the text alone');
@@ -269,11 +274,220 @@ try {
   if (groups.join() !== 'false,true') throw new Error(`of two groups of buttons one rides, the last: ${groups}`);
   step('of two groups of buttons the last rides the edge');
 
+  // --- progress and kept panels (docs/design/bots-proposal.md, section 14) ------------------------
+  //
+  // A progress of absurd numbers is no panel at all; a sound one with a `since` far ahead stands at
+  // `at`, one from long ago at its end, and neither runs backwards nor past its end.
+  const MAX_TIME = 8_640_000_000_000_000;
+  const progressOf = async (row) => {
+    const bar = row.getByTestId('panel-progress');
+    await bar.waitFor();
+    return bar.evaluate((el) => ({ at: Number(el.dataset.at), of: Number(el.dataset.of), text: el.textContent.trim(), width: el.querySelector('.fill').style.width }));
+  };
+  const absurd = {
+    'at past of': { k: 'progress', at: 9, of: 8 },
+    'of of nought': { k: 'progress', at: 0, of: 0 },
+    'of past a day': { k: 'progress', at: 0, of: 86_401 },
+    'of of 2^60': { k: 'progress', at: 0, of: 2 ** 60 },
+    'a negative at': { k: 'progress', at: -5, of: 10 },
+    'a fraction': { k: 'progress', at: 0.5, of: 10 },
+    'a since before 1970': { k: 'progress', at: 0, of: 10, since: -1 },
+    'a since past every date': { k: 'progress', at: 0, of: 10, since: MAX_TIME + 1 },
+    'a since in words': { k: 'progress', at: 0, of: 10, since: 'now' },
+    'a speed': { k: 'progress', at: 0, of: 10, speed: 1000 },
+  };
+  n = 0;
+  for (const [what, p] of Object.entries(absurd)) {
+    const row = send(`absurd progress ${++n}`, panel(state, p));
+    await row.waitFor();
+    await olivia.waitForTimeout(50);
+    if ((await panelsOf(row)) !== 0) throw new Error(`${what}: a panel was drawn`);
+  }
+  const twice = send('two progress bars', panel({ k: 'progress', at: 0, of: 10 }, { k: 'progress', at: 0, of: 10 }));
+  await twice.waitFor();
+  if ((await panelsOf(twice)) !== 0) throw new Error('a panel with two progress blocks was drawn');
+  const ahead = send('progress from far ahead', panel(state, { k: 'progress', at: 7, of: 10, since: MAX_TIME }));
+  const behind = send('progress from long ago', panel(state, { k: 'progress', at: 7, of: 10, since: 0 }));
+  const [a, b] = [await progressOf(ahead), await progressOf(behind)];
+  await olivia.waitForTimeout(1500);
+  const [a2, b2] = [await progressOf(ahead), await progressOf(behind)];
+  if (a.at !== 7 || a2.at !== 7 || b.at !== 10 || b2.at !== 10 || b.width !== '100%' || !b.text.includes('0:10 / 0:10')) {
+    throw new Error(`a progress from far ahead or long ago was drawn as ${JSON.stringify({ a, a2, b, b2 })}`);
+  }
+  const wideBars = await olivia.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+  if (wideBars > 0) throw new Error(`a progress made the page ${wideBars}px too wide`);
+  step(`${n + 1} progress blocks of absurd numbers are not drawn; one from far ahead stands at its start, one from long ago at its end`);
+
+  // One clock for all of them, and none in a tab that is hidden.
+  const running = send('progress that runs', panel(state, { k: 'progress', at: 0, of: 3600, since: Date.now() }));
+  await progressOf(running);
+  // Out of sight, nothing ticks for it (the bar from far ahead asks for no clock at all); in
+  // sight, the one clock runs.
+  await olivia.locator('.messages').evaluate((el) => (el.scrollTop = 0));
+  await olivia.waitForTimeout(400);
+  const outOfSight = await olivia.evaluate(() => document.documentElement.dataset.progressTicking);
+  await running.scrollIntoViewIfNeeded();
+  await waitFor('the one clock to run', async () => (await olivia.evaluate(() => document.documentElement.dataset.progressTicking)) === '1');
+  const intervals = await olivia.evaluate(() => document.querySelectorAll('[data-testid="panel-progress"][data-running="true"]').length);
+  await olivia.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  if ((await olivia.evaluate(() => document.documentElement.dataset.progressTicking)) !== '0') throw new Error('a hidden tab still ticks for its progress bars');
+  await olivia.evaluate(() => {
+    delete document.visibilityState;
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await waitFor('the clock to run again', async () => (await olivia.evaluate(() => document.documentElement.dataset.progressTicking)) === '1');
+  if (outOfSight === '1') throw new Error('a clock ticks for progress bars none of which is in sight');
+  step(`${intervals} running bars share one clock, which runs only while one is in sight and stops while the tab is hidden`);
+
+  // What is kept: only a bot's signed message with a panel, of the channel it is kept for, at most
+  // three; a longer list, a forged one, one of another channel or of a conversation draws nothing.
+  const channelId = seen.last.channel;
+  /** A message of Olivia's as the server would carry it, signed (or, with `tamper`, signed for other meta). */
+  const signedMessage = (content, ui, tamper = false, channel = channelId) => {
+    const id = (++counter).toString(16).padStart(8, '0') + Date.now().toString(16).padStart(16, '0');
+    const meta = JSON.stringify({ ui });
+    const ts = Date.now();
+    const signed = tamper ? JSON.stringify({ ui: { v: 1, blocks: [] } }) : meta;
+    const payload = `schatter-msg-v2\n${seen.serverId}\n${channel}\n${id}\n${ts}\n${signed}\n${content}`;
+    return { seq: seen.last.seq + 1000 + counter, id, channel, author: seen.me.id, content, meta, ts, at: ts, sig: sign(payload) };
+  };
+  const keptCount = () => olivia.getByTestId('kept').count();
+  const keptPanel = panel(state, { k: 'progress', at: 30, of: 200, since: Date.now() });
+  const good = signedMessage('kept by a bot', keptPanel);
+  const quiet = async (frame) => {
+    toPage(frame);
+    await olivia.waitForTimeout(300);
+  };
+  await quiet({ t: 'kept', channel: channelId, messages: [good, good, good, good] });
+  if ((await keptCount()) !== 0) throw new Error('a list of four kept panels was drawn');
+  await quiet({ t: 'kept', channel: channelId, messages: [signedMessage('forged kept', keptPanel, true)] });
+  await quiet({ t: 'kept', channel: channelId, messages: [signedMessage('elsewhere kept', keptPanel, false, 'f'.repeat(24))] });
+  await quiet({ t: 'kept', channel: channelId, messages: [signedMessage('kept without a panel', { v: 2, blocks: [] })] });
+  await quiet({ t: 'kept', channel: 'f'.repeat(24), messages: [good] });
+  if ((await keptCount()) !== 0) throw new Error('a forged kept panel, or one of another channel, was drawn');
+  toPage({ t: 'kept', channel: channelId, messages: [good] });
+  await olivia.locator(`[data-testid="kept"][data-id="${good.id}"] [data-testid="panel-progress"]`).waitFor();
+  // Two of one bot: the first alone.
+  await quiet({ t: 'kept', channel: channelId, messages: [good, signedMessage('kept twice', keptPanel)] });
+  if ((await keptCount()) !== 1) throw new Error('two kept panels of one bot were drawn');
+  const roughKept = signedMessage(`kept ${rough}`, panel({ k: 'status', state: 'done', text: rough.slice(0, 120) }));
+  toPage({ t: 'kept', channel: channelId, messages: [roughKept] });
+  await olivia.locator(`[data-testid="kept"][data-id="${roughKept.id}"]`).waitFor();
+  const keptMade = await olivia.getByTestId('kept').evaluate((el) => ({
+    script: window.__panel,
+    imgs: el.querySelectorAll('img:not(.avatar img)').length,
+    status: el.querySelector('[data-testid="panel-status"] .said').textContent,
+  }));
+  await olivia.waitForTimeout(300);
+  if (keptMade.script || keptMade.status !== rough.slice(0, 120) || fetched.length) throw new Error(`a kept panel was read as more than text: ${JSON.stringify(keptMade)}`);
+  const keptWide = await olivia.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+  if (keptWide > 0) throw new Error(`a kept panel made the page ${keptWide}px too wide`);
+  step('a kept list of four, a forged one, one of another channel or without a panel draws nothing; one per bot; labels stay text');
+
+  // An edit that is not signed takes it away; so does a deletion.
+  toPage({ t: 'kept', channel: channelId, messages: [good] });
+  await olivia.locator(`[data-testid="kept"][data-id="${good.id}"]`).waitFor();
+  toPage({ t: 'edited', channel: channelId, id: good.id, content: 'kept, edited', meta: good.meta, edit: { ts: Date.now(), sig: '00'.repeat(64) } });
+  await olivia.locator('[data-testid="kept"]').waitFor({ state: 'detached' });
+  toPage({ t: 'kept', channel: channelId, messages: [good] });
+  await olivia.locator(`[data-testid="kept"][data-id="${good.id}"]`).waitFor();
+  step('an edit nobody signed takes a kept panel away');
+
   // When the mark goes, the panels go, and the text stands.
   bot(false);
   await waitFor('the panels to go', async () => (await olivia.getByTestId('panel').count()) === 0);
   if (!(await mine.isVisible())) throw new Error('the message went with its panel');
   step('when a member is no longer marked a bot their panels are no longer drawn');
+  if ((await olivia.getByTestId('kept').count()) !== 0) throw new Error('a kept panel stayed when its author was no longer a bot');
+  step('when the mark goes, so does the kept panel');
+
+  // --- presses: a server that answers a press with nonsense, or never (bots-proposal, section 13) ------------------
+  //
+  // A panel of another member, a bot, signed with a key made here. The page presses it; what it
+  // sends is kept from the real server, and the stand-in answers with what no server would.
+  const harbourSecret = ed25519.utils.randomSecretKey();
+  const harbourId = hex(ed25519.getPublicKey(harbourSecret));
+  const signAs = (text) => hex(ed25519.sign(new TextEncoder().encode(text), harbourSecret));
+  toPage({ t: 'member', member: { id: harbourId, name: 'Harbour', role: 'member', online: true, bot: true } });
+  const fromHarbour = (content, ui) => {
+    const id = (++counter).toString(16).padStart(8, '0') + Date.now().toString(16).padStart(16, '0');
+    const meta = JSON.stringify({ ui });
+    const ts = Date.now();
+    const payload = `schatter-msg-v2\n${seen.serverId}\n${seen.last.channel}\n${id}\n${ts}\n${meta}\n${content}`;
+    toPage({ t: 'message', m: { seq: seen.last.seq + 1000 + counter, id, channel: seen.last.channel, author: harbourId, content, meta, ts, at: ts, sig: signAs(payload) } });
+    return { id, row: messageRow(olivia, content) };
+  };
+  const presses = [];
+  fromPage = (m) => {
+    if (typeof m === 'string' && m.includes('"t":"press"')) {
+      presses.push(JSON.parse(m));
+      return false;
+    }
+    return true;
+  };
+  const { row: theirs } = fromHarbour('a bot to press', panel(state, buttons, choice));
+  await theirs.getByTestId('panel').waitFor();
+  const deploy = theirs.locator('[data-testid="panel-button"][data-id="deploy"]');
+  if (await deploy.getAttribute('aria-disabled')) throw new Error('the panel of a bot cannot be pressed on a server that lists presses');
+  const asked = Date.now();
+  await deploy.click();
+  await waitFor('the press to go out', () => presses.length === 1);
+  const press = presses[0];
+  const signedFor = `schatter-press-v1\n${seen.serverId}\n${seen.last.channel}\n${press.msg}\n${press.button}\n${press.id}\n${press.ts}`;
+  if (press.button !== 'deploy' || !ed25519.verify(Uint8Array.from(press.sig.match(/../g).map((h) => parseInt(h, 16))), new TextEncoder().encode(signedFor), Uint8Array.from(seen.me.id.match(/../g).map((h) => parseInt(h, 16))))) {
+    throw new Error(`the press is not signed for what it names: ${JSON.stringify(press)}`);
+  }
+  // Pressed: hers (the accent) and waiting; the other buttons wait too.
+  const look = () =>
+    theirs.evaluate((el) => [...el.querySelectorAll('[data-testid="panel-button"]')].map((b) => [b.dataset.id, b.getAttribute('aria-pressed'), b.getAttribute('aria-busy'), b.getAttribute('aria-disabled')]));
+  const waiting = await look();
+  if (JSON.stringify(waiting) !== JSON.stringify([['deploy', 'true', 'true', null], ['rollback', 'false', null, 'true']])) throw new Error(`a press waiting is drawn as ${JSON.stringify(waiting)}`);
+  // Forced: a button that waits is said to be unavailable, and Playwright would wait with it.
+  await theirs.locator('[data-testid="panel-button"][data-id="rollback"]').click({ force: true });
+  await olivia.waitForTimeout(200);
+  if (presses.length !== 1) throw new Error(`a second press went out while the first waited: ${JSON.stringify(presses)}`);
+  // Nonsense in answer: a count that is none, an answer to another press, a frame of no shape.
+  for (const nonsense of [
+    { t: 'press_sent', id: press.id, to: -1 },
+    { t: 'press_sent', id: press.id, to: 'nobody' },
+    { t: 'press_sent', id: press.id, to: 0.5 },
+    { t: 'press_sent', id: 'nopressofyours0001', to: 0 },
+    { t: 'press_sent', id: press.id },
+    { t: 'press', channel: seen.last.channel, msg: press.msg, button: 'deploy', id: press.id, ts: press.ts, from: seen.me.id, sig: press.sig },
+  ]) {
+    toPage(nonsense);
+  }
+  await olivia.waitForTimeout(500);
+  if ((await theirs.getByTestId('panel-said').count()) || !(await theirs.locator('[aria-busy="true"]').count())) throw new Error('an answer that cannot be ended the wait');
+  step('a press goes out signed for what it names, is drawn as hers and waiting, and an answer of nonsense changes nothing');
+  // Never answered: after its time, it says so, and the button is as it was.
+  await theirs.getByTestId('panel-said').filter({ hasText: 'No answer from Harbour.' }).waitFor({ timeout: 20000 });
+  if (Date.now() - asked < 14000) throw new Error('"no answer" was said before the time was up');
+  const after = await look();
+  if (after.some(([, pressed, busy, disabled]) => pressed !== null || busy !== null || disabled !== null)) throw new Error(`after no answer the buttons are ${JSON.stringify(after)}`);
+  step('a press nobody answers ends after its time in "No answer from Harbour."');
+  // A new press takes the line of the last one away. (An edit of the bot ending a press is
+  // e2e/smoke.mjs, against the example bot.)
+  await theirs.locator('[data-testid="panel-button"][data-id="deploy"]').click();
+  await waitFor('the second press', () => presses.length === 2);
+  if (await theirs.getByTestId('panel-said').count()) throw new Error('the line of the last press stayed through a new one');
+  // Not connected: said at once.
+  toPage({ t: 'press_sent', id: presses[1].id, to: 0 });
+  await theirs.getByTestId('panel-said').filter({ hasText: 'Harbour is not connected.' }).waitFor({ timeout: 2000 });
+  // A choice presses on choosing, and its answer ends it.
+  await theirs.getByTestId('panel-choice').locator('select').selectOption('b');
+  await waitFor('the choice to be pressed', () => presses.length === 3 && presses[2].button === 'b');
+  await theirs.locator('[data-testid="panel-choice"] select.mine').waitFor();
+  toPage({ t: 'press_sent', id: presses[2].id, to: 1 });
+  const { row: reply } = fromHarbour('Morning it is', panel(state));
+  await reply.waitFor();
+  await theirs.locator('[data-testid="panel-choice"] select.mine').waitFor({ state: 'detached' });
+  if (await theirs.getByTestId('panel-said').count()) throw new Error('a reply of the bot did not end the press');
+  step('a press of a bot that is not connected says so at once; a choice presses on choosing, and the bot\'s reply ends it');
+  fromPage = () => true;
 
   console.log(`\nAll ${steps.length} steps passed.`);
 } catch (error) {

@@ -1172,3 +1172,224 @@ async fn a_bot_comes_in_by_an_invite_for_one() {
     .await;
     assert!(reads.contains(&general));
 }
+
+#[tokio::test]
+async fn a_press_goes_to_the_bot_signed_and_the_bot_knows_what_was_pressed() {
+    use schatter_core::panel::{Button, Status};
+    use schatter_core::press::Pressed;
+    use schatter_core::{Panel, State};
+
+    let (server, _olivia, mut owner, ready) = with_owner().await;
+    assert!(ready.server.has("press"));
+    let general = channel(&ready, ChannelKind::Text);
+    let (harbour, first, _) = join(&server, &mut owner, "Harbour").await;
+    let (mo_id, mut mo, _) = join(&server, &mut owner, "Mo").await;
+    owner
+        .act(&Action::Bot {
+            user: harbour.id().to_owned(),
+            on: true,
+        })
+        .await
+        .unwrap();
+    // The bot as it comes back marked, keeping what it is told.
+    let (bot, ready) = Session::connect(&harbour, &server.options()).await.unwrap();
+    let mut bot: Client = bot.into();
+    let mut state = State::new(ready);
+    assert!(state.is_bot(harbour.id()));
+    let panel = Panel::new()
+        .status(Status::Idle, "Ready")
+        .buttons([Button::new("retry", "Retry")])
+        .choice("target", "Target", [("linux", "Linux"), ("mac", "Mac")]);
+    let id = bot.say_panel(&general, "Build", &panel).await.unwrap();
+    let frame = wait(&mut bot, |f| match f {
+        Frame::Message { m } if m.id == id => Some(f.clone()),
+        _ => None,
+    })
+    .await;
+    state.apply(&frame);
+
+    // A button: the bot is told, signed, and knows it is its own.
+    let press = mo.press(&general, &id, "retry").await.unwrap();
+    let to = wait(&mut mo, |f| match f {
+        Frame::PressSent { id, to } if *id == press => Some(*to),
+        _ => None,
+    })
+    .await;
+    // Both connections of the bot took it.
+    assert_eq!(to, 2);
+    let (from, pressed) = wait(&mut bot, |f| match f {
+        Frame::Press {
+            channel,
+            msg,
+            button,
+            from,
+            ..
+        } => Some((from.clone(), state.press(channel, msg, button))),
+        _ => None,
+    })
+    .await;
+    assert_eq!(from, mo_id.id());
+    assert!(matches!(pressed, Some(Pressed::Button(b)) if b.id == "retry"));
+
+    // An option of the choice.
+    mo.press(&general, &id, "mac").await.unwrap();
+    let pressed = wait(&mut bot, |f| match f {
+        Frame::Press {
+            channel,
+            msg,
+            button,
+            ..
+        } => Some(state.press(channel, msg, button)),
+        _ => None,
+    })
+    .await;
+    assert!(
+        matches!(&pressed, Some(Pressed::Option { choice, option }) if choice == "target" && option.id == "mac"),
+        "{pressed:?}"
+    );
+
+    // What the panel does not hold is refused, as a message not there.
+    let press = mo.press(&general, &id, "target").await.unwrap();
+    let code = wait(&mut mo, |f| match f {
+        Frame::Error {
+            code, reference, ..
+        } if reference.as_deref() == Some(press.as_str()) => Some(code.clone()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(code, "not_found");
+
+    // The bot gone: nobody took it.
+    drop(bot);
+    drop(first);
+    loop {
+        let press = mo.press(&general, &id, "retry").await.unwrap();
+        let to = wait(&mut mo, |f| match f {
+            Frame::PressSent { id, to } if *id == press => Some(*to),
+            _ => None,
+        })
+        .await;
+        if to == 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_kept_panel_with_progress_is_asked_for_followed_and_let_go() {
+    use schatter_core::panel::{Block, Progress, Status};
+    use schatter_core::{Panel, State};
+
+    let (server, olivia, mut owner, ready) = with_owner().await;
+    assert!(ready.server.has("progress"));
+    assert!(ready.server.has("kept"));
+    let general = channel(&ready, ChannelKind::Text);
+    let (tuner, mut bot, _) = join(&server, &mut owner, "Tuner").await;
+    owner
+        .act(&Action::Bot {
+            user: tuner.id().to_owned(),
+            on: true,
+        })
+        .await
+        .unwrap();
+    let (watching, ready) = Session::connect(&olivia, &server.options()).await.unwrap();
+    let mut watching: Client = watching.into();
+    let mut state = State::new(ready);
+    assert!(state.is_bot(tuner.id()));
+
+    // Playing, counted on by each client's clock from `since`.
+    let since = 1_765_000_000_000;
+    let playing = Panel::new()
+        .status(Status::Busy, "Playing in Lounge")
+        .progress(Progress::running(30, 200, since));
+    let id = bot.say_panel(&general, "Low Tide", &playing).await.unwrap();
+    wait(&mut watching, |f| match f {
+        Frame::Message { m } if m.id == id => Some(()),
+        _ => None,
+    })
+    .await;
+
+    // The bot keeps nothing, its own least of all.
+    // (`Client::keep` keeps a frame; the request is the handle's.)
+    let refused = bot.handle().keep(&general, &id, true).await.unwrap();
+    let code = wait(&mut bot, |f| match f {
+        Frame::Error {
+            code, reference, ..
+        } if reference.as_deref() == Some(refused.as_str()) => Some(code.clone()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(code, "forbidden");
+
+    // Kept by the owner: everyone who may view the channel is told.
+    owner.handle().keep(&general, &id, true).await.unwrap();
+    let frame = wait(&mut watching, |f| match f {
+        Frame::Kept { channel, .. } if *channel == general => Some(f.clone()),
+        _ => None,
+    })
+    .await;
+    state.apply(&frame);
+    let kept = state.kept(&general);
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].0.id, id);
+    assert_eq!(kept[0].1, playing);
+    let progress = *kept[0].1.progress_block().unwrap();
+    assert_eq!(progress.at_time(since + 10_500), 40);
+
+    // Paused by an edit: the kept panel follows it.
+    let paused = Panel::new()
+        .status(Status::Idle, "Paused")
+        .progress(Progress::new(95, 200));
+    bot.edit_panel(&general, &id, "Low Tide", &paused)
+        .await
+        .unwrap();
+    let frame = wait(&mut watching, |f| match f {
+        Frame::Edited { id: edited, .. } if *edited == id => Some(f.clone()),
+        _ => None,
+    })
+    .await;
+    state.apply(&frame);
+    let kept = state.kept(&general);
+    assert_eq!(kept[0].1, paused);
+    assert!(matches!(kept[0].1.blocks[1], Block::Progress(p) if p.at_time(i64::MAX) == 95));
+
+    // Asked for again, as after a reconnect: the same, in its newest edit.
+    let mut fresh = State::new(state_ready(&olivia, &server).await.1);
+    watching.ask_kept(&general).await.unwrap();
+    let frame = wait(&mut watching, |f| match f {
+        Frame::Kept { channel, .. } if *channel == general => Some(f.clone()),
+        _ => None,
+    })
+    .await;
+    fresh.apply(&frame);
+    assert_eq!(fresh.kept(&general)[0].1, paused);
+
+    // Let go.
+    owner.handle().keep(&general, &id, false).await.unwrap();
+    let frame = wait(&mut watching, |f| match f {
+        Frame::Kept { channel, .. } if *channel == general => Some(f.clone()),
+        _ => None,
+    })
+    .await;
+    state.apply(&frame);
+    assert!(state.kept(&general).is_empty());
+
+    // A progress goes only where the server lists it; one the server would
+    // refuse is not sent at all.
+    let twice = Panel::new()
+        .progress(Progress::new(0, 10))
+        .progress(Progress::new(0, 10));
+    assert!(matches!(
+        bot.say_panel(&general, "Twice", &twice).await,
+        Err(Error::Invalid(_))
+    ));
+}
+
+/// A second connection's `ready`, for a state built afresh.
+async fn state_ready(
+    who: &schatter_core::Identity,
+    server: &common::TestServer,
+) -> (Session, schatter_core::wire::Ready) {
+    Session::connect(who, &server.options()).await.unwrap()
+}
