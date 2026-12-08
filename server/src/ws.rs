@@ -2138,6 +2138,7 @@ impl Conn {
                 avatar: None,
                 card: None,
                 skin: None,
+                bot: false,
                 ..member.clone()
             },
         });
@@ -2176,6 +2177,7 @@ impl Conn {
                             avatar: None,
                             card: None,
                             skin: None,
+                            bot: false,
                             ..me.clone()
                         },
                     });
@@ -2199,6 +2201,11 @@ impl Conn {
                     .ok_or_else(|| Reject::not_found("Member"))?;
                 if user == me.id || target.role >= me.role {
                     return Err(Reject::forbidden());
+                }
+                // Not a moderator, not the owner, and not "Mitglied",
+                // which earns cases by being connected.
+                if target.bot {
+                    return Err(Reject::bad("A bot holds no role."));
                 }
                 if role == Role::Owner {
                     // Handing the server over: only the owner, and only as
@@ -2800,6 +2807,27 @@ impl Conn {
                 })?;
                 if done.is_some() {
                     app.tables_switched(on);
+                }
+            }
+
+            // Whether a member is a program is said by an admin, never by
+            // the member: the mark is what tells people that nobody reads
+            // along there but a machine, and anyone could claim that.
+            Action::Bot { user, on } => {
+                require(me, Role::Admin)?;
+                let target = self.member_below(me, &user)?;
+                if on == target.bot {
+                    self.unchanged(audit);
+                    return Ok(());
+                }
+                if on && target.role != Role::Member {
+                    return Err(Reject::bad("A bot holds no role. Take theirs away first."));
+                }
+                if self
+                    .commit(audit, |tx| db::set_user_bot(tx, &user, on))?
+                    .is_some()
+                {
+                    self.broadcast_member(&user)?;
                 }
             }
 
@@ -3844,7 +3872,7 @@ fn audit_shown(entry: &AuditEntry, seen: &std::collections::HashSet<String>) -> 
     match act["k"].as_str() {
         Some(
             "leave" | "role" | "timeout" | "kick" | "ban" | "unban" | "voice_mute" | "voice_kick"
-            | "invite_create" | "invite_revoke",
+            | "invite_create" | "invite_revoke" | "bot",
         ) => true,
         Some("message_delete") => act["channel"].as_str().is_some_and(|c| seen.contains(c)),
         _ => false,

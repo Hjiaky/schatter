@@ -12643,3 +12643,205 @@ async fn meta_with_a_carriage_return_is_not_taken() {
         assert_eq!(owner.recv_t("error").await["code"], "bad_request");
     }
 }
+
+/// The next `member` frame about `id`.
+async fn member_frame(client: &mut Client, id: &str) -> Value {
+    loop {
+        let frame = client.recv_t("member").await;
+        if frame["member"]["id"] == id {
+            return frame["member"].clone();
+        }
+    }
+}
+
+/// How many entries of the audit log state `k`.
+async fn logged(client: &mut Client, k: &str) -> usize {
+    client.send(json!({"t": "audit_get"})).await;
+    let audit = client.recv_t("audit").await;
+    audit["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| {
+            let act: Value = serde_json::from_str(e["act"].as_str().unwrap()).unwrap();
+            act["k"] == k
+        })
+        .count()
+}
+
+/// That a member is a program is an admin's statement about them. Nobody
+/// says it of themselves, nobody below an admin says it of anyone, and it
+/// is said of nobody who holds a role, since a bot holds none.
+#[tokio::test]
+async fn a_bot_is_marked_by_an_admin_and_never_by_itself() {
+    let (server, mut owner, ready, mut others) =
+        server_with(&["Mo", "Ada", "Harbour", "Mia"]).await;
+    let features = ready["server"]["features"].as_array().unwrap();
+    assert!(features.contains(&json!("bot")));
+    let mut mia = others.pop().unwrap();
+    let mut bot = others.pop().unwrap();
+    let mut ada = others.pop().unwrap();
+    let mut mo = others.pop().unwrap();
+    owner
+        .acted(json!({"k": "role", "user": mo.id, "role": "mod"}))
+        .await;
+    owner
+        .acted(json!({"k": "role", "user": ada.id, "role": "admin"}))
+        .await;
+
+    // Not the member, not another member, not a moderator.
+    for (who, about) in [(&mut bot, None), (&mut mia, Some(())), (&mut mo, Some(()))] {
+        let user = match about {
+            None => who.id.clone(),
+            Some(()) => owner.id.clone(),
+        };
+        assert_eq!(
+            who.refused(json!({"k": "bot", "user": user, "on": true}))
+                .await,
+            "forbidden"
+        );
+    }
+    let harbour = bot.id.clone();
+    assert_eq!(
+        mo.refused(json!({"k": "bot", "user": harbour, "on": true}))
+            .await,
+        "forbidden"
+    );
+    // An admin, about a member below them: not about themselves, the
+    // owner or another admin, and not about someone who is not there.
+    for user in [ada.id.clone(), owner.id.clone()] {
+        assert_eq!(
+            ada.refused(json!({"k": "bot", "user": user, "on": true}))
+                .await,
+            "forbidden"
+        );
+    }
+    assert_eq!(
+        owner
+            .refused(json!({"k": "bot", "user": "ab".repeat(32), "on": true}))
+            .await,
+        "not_found"
+    );
+    // What is no statement is none: `on` has to be said, and as yes or no.
+    for act in [
+        json!({"k": "bot", "user": harbour}),
+        json!({"k": "bot", "user": harbour, "on": "yes"}),
+        json!({"k": "bot", "user": harbour, "on": 1}),
+        json!({"k": "bot", "user": [harbour], "on": true}),
+        json!({"k": "bot", "on": true}),
+    ] {
+        assert_eq!(ada.refused(act).await, "unsupported");
+    }
+    // Nobody who holds a role: not a moderator, not a "Mitglied".
+    assert_eq!(
+        ada.refused(json!({"k": "bot", "user": mo.id, "on": true}))
+            .await,
+        "bad_request"
+    );
+    owner
+        .acted(json!({"k": "role", "user": mia.id, "role": "regular"}))
+        .await;
+    assert_eq!(
+        ada.refused(json!({"k": "bot", "user": mia.id, "on": true}))
+            .await,
+        "bad_request"
+    );
+    assert_eq!(logged(&mut owner, "bot").await, 0);
+
+    // Said: everyone hears it, and whoever connects reads it.
+    ada.acted(json!({"k": "bot", "user": harbour, "on": true}))
+        .await;
+    assert_eq!(member_frame(&mut mia, &harbour).await["bot"], true);
+    assert_eq!(member_frame(&mut bot, &harbour).await["bot"], true);
+    let (_late, ready) = again(&server, &mia.key, "Mia").await;
+    let listed = |ready: &Value, id: &str| {
+        ready["members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["id"] == id)
+            .cloned()
+            .unwrap()
+    };
+    assert_eq!(listed(&ready, &harbour)["bot"], true);
+    // Of nobody else is anything said: the field is not there at all.
+    assert!(listed(&ready, &mia.id).get("bot").is_none());
+    assert_eq!(logged(&mut owner, "bot").await, 1);
+    // Moderators read it in the log: it is about a person.
+    assert_eq!(logged(&mut mo, "bot").await, 1);
+
+    // Said again, it changes nothing: confirmed, not logged, not passed on.
+    owner
+        .acted(json!({"k": "bot", "user": harbour, "on": true}))
+        .await;
+    assert_eq!(logged(&mut owner, "bot").await, 1);
+
+    // A bot is given no role, by nobody, and the server is not handed to one.
+    assert_eq!(
+        mo.refused(json!({"k": "role", "user": harbour, "role": "regular"}))
+            .await,
+        "bad_request"
+    );
+    for role in ["regular", "mod", "admin", "owner"] {
+        assert_eq!(
+            owner
+                .refused(json!({"k": "role", "user": harbour, "role": role}))
+                .await,
+            "bad_request"
+        );
+    }
+    // The bot cannot take the mark off either.
+    assert_eq!(
+        bot.refused(json!({"k": "bot", "user": harbour, "on": false}))
+            .await,
+        "forbidden"
+    );
+
+    // Taken back by an admin, they are a member like any other again.
+    ada.acted(json!({"k": "bot", "user": harbour, "on": false}))
+        .await;
+    assert!(member_frame(&mut mia, &harbour).await.get("bot").is_none());
+    owner
+        .acted(json!({"k": "role", "user": harbour, "role": "regular"}))
+        .await;
+    owner
+        .acted(json!({"k": "role", "user": harbour, "role": "member"}))
+        .await;
+
+    // The mark belongs to the membership: who leaves and comes back, or is
+    // removed and comes back, is not a bot until someone says so again.
+    owner
+        .acted(json!({"k": "bot", "user": harbour, "on": true}))
+        .await;
+    bot.acted(json!({"k": "leave"})).await;
+    // Mia has heard of the roles and the mark in between.
+    let gone = loop {
+        let frame = member_frame(&mut mia, &harbour).await;
+        if frame["gone"] == true {
+            break frame;
+        }
+    };
+    assert!(gone.get("bot").is_none());
+    owner.act(json!({"k": "invite_create"})).await;
+    let code = owner.recv_t("invite").await["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let join = || Join {
+        name: "Harbour",
+        invite: Some(&code),
+        ..Default::default()
+    };
+    let (mut back, ready) = Client::connect(&server, bot.key.clone(), join()).await;
+    assert_eq!(ready["t"], "ready", "{ready}");
+    assert!(ready["me"].get("bot").is_none());
+    assert!(listed(&ready, &harbour).get("bot").is_none());
+    owner
+        .acted(json!({"k": "bot", "user": harbour, "on": true}))
+        .await;
+    owner.acted(json!({"k": "kick", "user": harbour})).await;
+    back.closed_with().await;
+    let (_back, ready) = Client::connect(&server, bot.key.clone(), join()).await;
+    assert_eq!(ready["t"], "ready", "{ready}");
+    assert!(ready["me"].get("bot").is_none());
+}

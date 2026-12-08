@@ -72,6 +72,7 @@ pub const FEATURES: &[&str] = &[
     "cases",
     "cases_switch",
     "regular",
+    "bot",
 ];
 
 pub const MAX_TOPIC_LEN: usize = 200;
@@ -346,6 +347,10 @@ pub struct Member {
     /// shows the uploaded picture; the server says both.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skin: Option<Skin>,
+    /// A program, as an admin stated (`Action::Bot`). Never the member's
+    /// own word. A bot holds no role.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub bot: bool,
 }
 
 /// What an item looks like, as far as the server knows: nothing. The
@@ -1164,6 +1169,12 @@ pub enum Action {
     CaseGift {
         user: String,
         n: u32,
+    },
+    /// States that the member `user` is a program (`on`), or no longer
+    /// one. Owner and admins, about a member who holds no role.
+    Bot {
+        user: String,
+        on: bool,
     },
 }
 

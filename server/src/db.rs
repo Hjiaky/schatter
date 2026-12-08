@@ -307,6 +307,12 @@ CREATE INDEX messages_live ON messages (channel_id, seq) WHERE del_ts IS NULL;
 CREATE INDEX messages_by_author ON messages (author, seq);
 CREATE INDEX channels_listed ON channels (position, created_at) WHERE kind != 'dm';
 "#,
+    // 17: a member an admin marked as a program. It belongs to the
+    // membership, like a role: leaving, being removed and joining again
+    // all end it.
+    r#"
+ALTER TABLE users ADD COLUMN bot INTEGER NOT NULL DEFAULT 0;
+"#,
 ];
 
 /// What became of a `case_drop` that found its row.
@@ -1918,7 +1924,7 @@ fn admit_user(conn: &Connection, id: &str, name: &str, invite: Option<&str>) -> 
         "INSERT INTO users (id, name, role, joined_at, invite)
          VALUES (?1, ?2, 'member', ?3, ?4)
          ON CONFLICT (id) DO UPDATE SET
-             name = excluded.name, role = 'member', status = 'member',
+             name = excluded.name, role = 'member', status = 'member', bot = 0,
              muted_until = CASE WHEN muted_until > ?3 THEN muted_until END,
              joined_at = excluded.joined_at, invite = excluded.invite",
         params![id, name, now_ms(), invite],
@@ -2073,18 +2079,38 @@ pub fn set_meta(conn: &Connection, key: &str, value: &str) -> Result<()> {
 }
 
 pub fn set_user_role(conn: &Connection, id: &str, role: Role) -> Result<()> {
-    conn.execute(
-        "UPDATE users SET role = ?2 WHERE id = ?1",
+    // A bot holds no role: one marked since the caller looked is not
+    // given one.
+    let given = conn.execute(
+        "UPDATE users SET role = ?2 WHERE id = ?1 AND bot = 0",
         [id, role.as_str()],
     )?;
+    if given == 0 {
+        return Err(Gone("Member").into());
+    }
+    Ok(())
+}
+
+/// Marks the member `id` as a program, or as one no longer. Only a member
+/// who holds no role is marked; one who got a role in the meantime, or
+/// left, is not there to mark, and the audit entry goes with them.
+pub fn set_user_bot(conn: &Connection, id: &str, on: bool) -> Result<()> {
+    let marked = conn.execute(
+        "UPDATE users SET bot = ?2 WHERE id = ?1 AND status = 'member' AND role = 'member'",
+        params![id, on],
+    )?;
+    if marked == 0 {
+        return Err(Gone("Member").into());
+    }
     Ok(())
 }
 
 /// Marks a member as gone (`left`, later `kicked` or `banned`). The row
-/// stays, old messages need its name; any role is given up.
+/// stays, old messages need its name; any role is given up, and so is the
+/// mark of a bot.
 pub fn set_user_gone(conn: &Connection, id: &str, status: &str) -> Result<()> {
     conn.execute(
-        "UPDATE users SET status = ?2, role = 'member' WHERE id = ?1",
+        "UPDATE users SET status = ?2, role = 'member', bot = 0 WHERE id = ?1",
         [id, status],
     )?;
     conn.execute("DELETE FROM group_members WHERE user = ?1", [id])?;
@@ -2643,7 +2669,7 @@ fn row_to_ban(r: &rusqlite::Row<'_>) -> rusqlite::Result<Ban> {
 const MEMBER_COLUMNS: &str = "id, name, role, muted_until,
     (SELECT group_concat(grp) FROM group_members WHERE user = users.id), avatar, card,
     (SELECT tier || ',' || seed || ',' || heat FROM items
-      WHERE items.id = users.worn AND items.user = users.id)";
+      WHERE items.id = users.worn AND items.user = users.id), bot";
 
 /// An item's tier, seed and heat as the database holds them, if they are
 /// what an item can be. Anything else is no item: nobody is sent it.
@@ -2787,6 +2813,7 @@ fn row_to_member(r: &rusqlite::Row<'_>) -> rusqlite::Result<Member> {
             .get::<_, Option<String>>(7)?
             .as_deref()
             .and_then(skin_from),
+        bot: r.get(8)?,
     })
 }
 
