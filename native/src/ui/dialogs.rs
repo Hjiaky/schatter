@@ -1688,6 +1688,14 @@ impl Client {
         let owner = state.me.role == Role::Owner;
         let member_invites = state.server.member_invites;
         let name_of = |u: &str| cut(&state.name_of(u), 32);
+        // A channel by its name, as long as it is there and not a
+        // conversation between two.
+        let channel_of = |id: &str| {
+            state
+                .channel(id)
+                .filter(|c| c.kind != ChannelKind::Dm)
+                .map(|c| cut(&c.name, 48))
+        };
         let mut tabs = parts::seg(th);
         for (i, (label, tab)) in [
             (t("dialogs.moderation.tabBans"), ModTab::Bans),
@@ -1883,7 +1891,7 @@ impl Client {
                     list = list.child(parts::hint(t("dialogs.audit.empty"), th));
                 }
                 for (i, e) in d.audit.iter().enumerate() {
-                    let what = describe(e, &name_of);
+                    let what = describe(e, &name_of, &channel_of);
                     let (mark, warn) = audit_mark(e.verified);
                     let (mark, colour) = (t(mark), if warn { th.danger } else { th.text_3 });
                     list = list.child(
@@ -3066,7 +3074,11 @@ fn audit_mark(verified: Option<bool>) -> (&'static str, bool) {
     }
 }
 
-fn describe(e: &AuditEntry, name_of: &dyn Fn(&str) -> String) -> String {
+fn describe(
+    e: &AuditEntry,
+    name_of: &dyn Fn(&str) -> String,
+    channel_of: &dyn Fn(&str) -> Option<String>,
+) -> String {
     let Ok(action) = serde_json::from_str::<serde_json::Value>(&e.act) else {
         return String::new();
     };
@@ -3132,6 +3144,16 @@ fn describe(e: &AuditEntry, name_of: &dyn Fn(&str) -> String) -> String {
             None => t("dialogs.audit.unknown"),
         },
         "bot_invite" => t("dialogs.audit.botInvite"),
+        "keep" => match (
+            action.get("on").and_then(|v| v.as_bool()),
+            channel_of(&s("channel")),
+        ) {
+            (None, _) => t("dialogs.audit.unknown"),
+            (Some(true), Some(channel)) => tp("dialogs.audit.keep", &[("channel", &channel)]),
+            (Some(false), Some(channel)) => tp("dialogs.audit.unkeep", &[("channel", &channel)]),
+            (Some(true), None) => t("dialogs.audit.keepGone"),
+            (Some(false), None) => t("dialogs.audit.unkeepGone"),
+        },
         // Written by the server under whoever came in: whose invite it was
         // is its word.
         "bot_join" if !s("by").is_empty() => {
@@ -3191,6 +3213,43 @@ mod tests {
         assert!(warn, "shown like a signed entry");
         assert_ne!(t(unsigned), unsigned, "no words for it");
         assert!(audit_mark(Some(false)).1);
+    }
+
+    #[test]
+    fn keeping_a_panel_is_described_with_its_channel_or_as_gone() {
+        let entry = |act: &str| AuditEntry {
+            seq: 1,
+            id: "e".into(),
+            actor: "a".into(),
+            ts: 1,
+            at: 1,
+            act: act.into(),
+            sig: None,
+            verified: None,
+        };
+        let name = |_: &str| "Mo".to_owned();
+        let channel = |id: &str| (id == "general").then(|| "general".to_owned());
+        let said = |act: &str| describe(&entry(act), &name, &channel);
+        assert_eq!(
+            said(r#"{"k":"keep","channel":"general","msg":"m","on":true}"#),
+            tp("dialogs.audit.keep", &[("channel", "general")])
+        );
+        assert_eq!(
+            said(r#"{"k":"keep","channel":"general","msg":"m","on":false}"#),
+            tp("dialogs.audit.unkeep", &[("channel", "general")])
+        );
+        assert_eq!(
+            said(r#"{"k":"keep","channel":"gone","msg":"m","on":true}"#),
+            t("dialogs.audit.keepGone")
+        );
+        assert_eq!(
+            said(r#"{"k":"keep","channel":"gone","msg":"m","on":false}"#),
+            t("dialogs.audit.unkeepGone")
+        );
+        assert_eq!(
+            said(r#"{"k":"keep","channel":"general","on":"yes"}"#),
+            t("dialogs.audit.unknown")
+        );
     }
 
     #[test]

@@ -1300,6 +1300,13 @@ versions the server does not (`native/README.md`). It runs on Linux
   `Presses`), each ended by the bot's edit or next message there, by
   `press_sent` with 0 or an error at once, or after 15 s by the window's
   clock of a second; 64 ends kept, and an answer for no press dropped.
+  A progress counts on by that same clock, which draws again only while a
+  bar shown moves (`Progress::moving`), held to its `at` and `of`. What is
+  kept at the top of a channel (`kept`) is asked for when the channel is
+  opened and after each `ready`, drawn from `State::kept` (at most 3)
+  above the list, pressable, folded per channel in `settings.json` (at
+  most 200 channels); keep and let go are offered in a message's toolbar
+  to whoever may manage messages there.
 - **Pokes** are shown and sent as in the web client, only where the
   server lists them: 4 shown for a server, none from someone blocked, and
   one id rung for once while the program runs (of the last 200 that

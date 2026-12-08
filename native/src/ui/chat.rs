@@ -128,6 +128,13 @@ pub struct MsgRow {
     pub pressed: Option<String>,
     /// How the last press of it ended without an answer, in words.
     pub said: Option<String>,
+    /// The second its panel's progress shows, by the window's clock.
+    pub progress_at: Option<u32>,
+    /// Whether one may keep its panel at the top of the channel, or let
+    /// it go (feature `kept`; the server decides again), and whether it is
+    /// kept now.
+    pub can_keep: bool,
+    pub kept: bool,
     /// Stands for all of the above, to tell rows that changed.
     pub sig: u64,
 }
@@ -301,6 +308,25 @@ fn rows_version(rows: &[Row]) -> u64 {
     h.finish()
 }
 
+/// The fold of what is kept: a chevron that points down while folded and
+/// up while open.
+fn icon_btn_turned(folded: bool, th: &Theme) -> El {
+    let chevron = icon("chevron", 16.0, th.text_3);
+    let chevron = if folded {
+        chevron
+    } else {
+        chevron.rotate(std::f32::consts::PI)
+    };
+    el().role("button")
+        .focusable(true)
+        .center()
+        .size(H_ICON, H_ICON)
+        .radius(RADIUS_S)
+        .hover_fill(th.fill)
+        .cursor(Cursor::Pointer)
+        .child(chevron)
+}
+
 impl Client {
     /// Opens a channel or conversation of the server looked at.
     pub(super) fn open_channel(&mut self, channel: String, tx: &mut Tx) {
@@ -358,6 +384,7 @@ impl Client {
             self.replying = None;
             self.editing = None;
             self.mention = None;
+            self.ask_kept(&key, &channel);
             self.rows_for = Some((key, channel));
         }
         self.rebuild();
@@ -498,6 +525,16 @@ impl Client {
         let manage = c.is_some_and(|c| c.can("manage_messages"));
         let has_mod = s.has("mod");
         let press = s.has("press");
+        let now_ms = time::now_ms();
+        // Keeping a bot's panel at the top: in a channel, by someone who
+        // may manage messages there and is no bot, not timed out.
+        let can_keep =
+            s.has("kept") && !dm && manage && !s.timed_out() && !state.is_bot(&state.me.id);
+        let kept: Vec<String> = state
+            .kept(&channel)
+            .iter()
+            .map(|(m, _)| m.id.clone())
+            .collect();
         let blocked = s.blocked.clone();
         let marked = s.marked.as_ref().map(|(id, _)| id.clone());
         let newer = log
@@ -708,6 +745,11 @@ impl Client {
                     .and_then(|_| s.presses.waiting_on(&m.id))
                     .map(str::to_owned),
                 said: panel.as_ref().and(said),
+                progress_at: panel
+                    .as_deref()
+                    .and_then(|p| super::panel::shown_at(p, now_ms)),
+                can_keep: can_keep && panel.is_some() && pend.is_none(),
+                kept: kept.contains(&m.id),
                 panel,
                 pressable,
                 sig: 0,
@@ -1532,6 +1574,7 @@ impl Client {
             .child(header)
             .children(stage)
             .children(game)
+            .children(self.kept_view())
             .children(jumped.map(|id| {
                 el().key(format!("chat-jump-{id}"))
                     .on_mount(move |_: &mut Client, tx| {
@@ -2049,6 +2092,53 @@ impl Client {
 }
 
 impl MsgRow {
+    /// A row of message `id` by `author` (called `name`) that offers
+    /// nothing and shows no more than its text: where a message is drawn
+    /// outside the list (kept at the top), and the start of a test's row.
+    fn bare(id: &str, author: &str, name: &str, me: &str) -> MsgRow {
+        MsgRow {
+            id: id.to_owned(),
+            author: author.to_owned(),
+            name: name.to_owned(),
+            face: None,
+            bot: false,
+            face_hash: None,
+            head: true,
+            time: String::new(),
+            full: String::new(),
+            blocks: Rc::new(Vec::new()),
+            verified: true,
+            edited: None,
+            pending: false,
+            failed: None,
+            reactions: Vec::new(),
+            quote: None,
+            files: Vec::new(),
+            ping: false,
+            marked: false,
+            mine: author == me,
+            can_edit: false,
+            can_delete: false,
+            can_react: false,
+            can_reply: false,
+            blocked: false,
+            long: false,
+            expanded: false,
+            names: BTreeMap::new(),
+            me: me.to_owned(),
+            revealed: Vec::new(),
+            game: None,
+            panel: None,
+            pressable: false,
+            pressed: None,
+            said: None,
+            progress_at: None,
+            can_keep: false,
+            kept: false,
+            sig: 0,
+        }
+    }
+
     fn clone_of(m: &MsgRow) -> MsgRow {
         MsgRow {
             id: m.id.clone(),
@@ -2086,6 +2176,9 @@ impl MsgRow {
             pressable: m.pressable,
             pressed: m.pressed.clone(),
             said: m.said.clone(),
+            progress_at: m.progress_at,
+            can_keep: m.can_keep,
+            kept: m.kept,
             sig: m.sig,
         }
     }
@@ -2130,6 +2223,7 @@ impl MsgRow {
         // An edit of the panel, or the mark going, is another row.
         format!("{:?}", self.panel).hash(&mut h);
         (self.pressable, &self.pressed, &self.said).hash(&mut h);
+        (self.progress_at, self.can_keep, self.kept).hash(&mut h);
         h.finish()
     }
 }
@@ -2214,6 +2308,9 @@ impl Client {
             pressable: false,
             pressed: None,
             said: None,
+            progress_at: None,
+            can_keep: false,
+            kept: false,
             sig: 0,
         };
         let files: Vec<EphFileRow> = e
@@ -2665,6 +2762,25 @@ fn underlined(label: impl Into<String>, colour: Color) -> El {
     text(label).font(TEXT_S).color(colour).spans([line])
 }
 
+/// The message `msg` of `channel` whose panel is pressed: in the log, or
+/// kept at the top.
+fn panel_message<'a>(
+    state: &'a schatter_core::State,
+    channel: &str,
+    msg: &str,
+) -> Option<&'a Message> {
+    state
+        .log(channel)
+        .and_then(|log| log.messages.iter().rev().find(|m| m.id == msg))
+        .or_else(|| {
+            state
+                .kept(channel)
+                .into_iter()
+                .map(|(m, _)| m)
+                .find(|m| m.id == msg)
+        })
+}
+
 /// The panel a message draws: the core's (signed, its author marked a bot
 /// now, sound), and none for a message still on its way out or folded away
 /// as of someone blocked. Otherwise the text stands alone.
@@ -2803,9 +2919,11 @@ fn message(m: Rc<MsgRow>, th: &Theme) -> El {
             });
             body = body.child(super::panel::panel(
                 &m.id,
+                &m.id,
                 panel,
                 pressing,
                 m.said.as_deref(),
+                m.progress_at,
                 th,
             ));
         }
@@ -2929,6 +3047,20 @@ fn message(m: Rc<MsgRow>, th: &Theme) -> El {
                 .on_press_tx(move |s: &mut Client, tx| s.start_editing(id.clone(), tx)),
         );
     }
+    if m.can_keep {
+        any = true;
+        let (id, on) = (m.id.clone(), !m.kept);
+        let words = t(if m.kept {
+            "chat.kept.letGo"
+        } else {
+            "chat.kept.keep"
+        });
+        tools = tools.child(
+            parts::icon_btn(format!("chat-t-keep-{}", m.id), "pin", false, th)
+                .named(words)
+                .on_press(move |s: &mut Client| s.keep(&id, on)),
+        );
+    }
     if m.can_delete {
         any = true;
         let (id, mine) = (m.id.clone(), m.mine);
@@ -2999,10 +3131,7 @@ impl Client {
         let me = self.me.clone();
         let Some(s) = self.server(&key) else { return };
         let Some(state) = &s.state else { return };
-        let Some(m) = state
-            .log(&channel)
-            .and_then(|log| log.messages.iter().rev().find(|m| m.id == msg))
-        else {
+        let Some(m) = panel_message(state, &channel, msg) else {
             return;
         };
         if !s.has("press") || m.author == me || s.presses.waiting_on(msg).is_some() {
@@ -3011,14 +3140,14 @@ impl Client {
         let Some(panel) = state.panel(m) else { return };
         let bot = m.author.clone();
         match act {
-            Act::Open(choice) => {
+            Act::Open { choice, place } => {
                 let known = panel
                     .blocks
                     .iter()
                     .any(|b| matches!(b, schatter_core::panel::Block::Choice(c) if c.id == choice));
                 if known {
                     self.trace(|| format!("press open {choice}"));
-                    self.panel_menu = Some((key, msg.to_owned(), choice));
+                    self.panel_menu = Some((key, msg.to_owned(), choice, place));
                     self.rebuild();
                 }
             }
@@ -3046,6 +3175,220 @@ impl Client {
         }
     }
 
+    /// Asks what is kept at the top of `channel` (feature `kept`; not in
+    /// `ready`): when it is opened, and after each `ready`. Only for a
+    /// channel, not a conversation between two.
+    pub(super) fn ask_kept(&mut self, key: &str, channel: &str) {
+        let Some(s) = self.server(key) else { return };
+        let is_channel = s
+            .state
+            .as_ref()
+            .and_then(|st| st.channel(channel))
+            .is_some_and(|c| c.kind != ChannelKind::Dm);
+        if !s.has("kept") || !is_channel {
+            return;
+        }
+        self.send(Cmd::Request {
+            server: key.to_owned(),
+            request: Request::KeptGet {
+                channel: channel.to_owned(),
+            },
+        });
+    }
+
+    /// Keeps the panel of the bot's message `msg` at the top of the channel
+    /// looked at (`on`), or lets it go. The server decides; what it keeps
+    /// comes back as `kept`.
+    pub(super) fn keep(&mut self, msg: &str, on: bool) {
+        let Some((key, channel)) = self.rows_for.clone() else {
+            return;
+        };
+        self.trace(|| format!("keep {msg} {on}"));
+        self.act(
+            &key,
+            schatter_core::wire::Action::Keep {
+                channel,
+                msg: msg.to_owned(),
+                on,
+            },
+            super::Acting::Other,
+        );
+    }
+
+    /// Whether a progress drawn in the channel looked at still moves, so
+    /// that the clock of a second draws it again: in a row of the list or
+    /// a panel kept at the top.
+    pub(super) fn progress_moving(&self) -> bool {
+        let now = time::now_ms();
+        let in_rows = self.rows.iter().any(|r| {
+            matches!(r, Row::Msg(m) if m.panel.as_deref().is_some_and(|p| super::panel::moving(p, now)))
+        });
+        in_rows
+            || self
+                .kept_here()
+                .is_some_and(|(_, kept)| kept.iter().any(|(_, p)| super::panel::moving(p, now)))
+    }
+
+    /// The panels kept at the top of the channel looked at, with the
+    /// server they are of: the core's (`State::kept`), at most 3.
+    fn kept_here(&self) -> Option<(&super::Server, Vec<(&Message, schatter_core::Panel)>)> {
+        let (key, channel) = self.rows_for.as_ref()?;
+        let s = self.server(key)?;
+        if !s.has("kept") {
+            return None;
+        }
+        Some((s, s.state.as_ref()?.kept(channel)))
+    }
+
+    /// Folds what is kept at the top of the channel looked at, or unfolds
+    /// it: remembered per channel, in the settings.
+    fn fold_kept(&mut self, fold: bool) {
+        let Some((key, channel)) = self.rows_for.clone() else {
+            return;
+        };
+        self.trace(|| format!("kept folded {fold}"));
+        let name = format!("{key}/{channel}");
+        self.prefs.kept_folded.retain(|k| *k != name);
+        if fold && name.len() <= crate::store::MAX_KEPT_FOLDED_LEN {
+            if self.prefs.kept_folded.len() >= crate::store::MAX_KEPT_FOLDED {
+                self.prefs.kept_folded.remove(0);
+            }
+            self.prefs.kept_folded.push(name);
+        }
+        self.save_prefs();
+    }
+
+    /// The panels kept at the top of the channel looked at, above its
+    /// messages (`Kept.svelte`): a tone apart, the bot's square and name,
+    /// "bot" and "kept here", its text and its panel, in its newest edit.
+    /// Folded, one line each: the name and the text.
+    fn kept_view(&self) -> Option<El> {
+        let th = &self.th;
+        let (key, channel) = self.rows_for.as_ref()?;
+        let (s, kept) = self.kept_here()?;
+        if kept.is_empty() {
+            return None;
+        }
+        let state = s.state.as_ref()?;
+        let folded = self
+            .prefs
+            .kept_folded
+            .iter()
+            .any(|k| *k == format!("{key}/{channel}"));
+        let now = time::now_ms();
+        let press = s.has("press");
+        let mut all = col()
+            .key("chat-kept")
+            .role("region")
+            .label(t("chat.kept.label"))
+            .gap(S2)
+            .px(S5)
+            .pt(S2)
+            .w_full();
+        for (m, panel) in kept {
+            let name = cut(&state.name_of(&m.author), 64);
+            let shown = cut(&m.content, markup::MAX_TEXT);
+            let blocks = self.parsed.borrow_mut().get(&format!("k:{}", m.id), &shown);
+            let fold = icon_btn_turned(folded, th).named(t(if folded {
+                "chat.kept.unfold"
+            } else {
+                "chat.kept.fold"
+            }));
+            let fold =
+                fold.key(format!("chat-kept-fold-{}", m.id))
+                    .on_press(move |s: &mut Client| {
+                        s.fold_kept(!folded);
+                        s.rebuild();
+                    });
+            let mut meta = row()
+                .center_y()
+                .gap(S2)
+                .w_full()
+                .min_w(0.0)
+                .child(
+                    text(name.clone())
+                        .font(weight(TEXT_M, MEDIUM))
+                        .color(th.text_2)
+                        .nowrap(),
+                )
+                .child(parts::small(t("people.bot"), th.text_3).nowrap())
+                .child(parts::small(t("chat.kept.here"), th.text_3).nowrap());
+            if folded {
+                let line = markup::plain_of(&blocks, &|id| state.name_of(id));
+                meta = meta.child(
+                    parts::small(cut(&line, 200), th.text_2)
+                        .truncate()
+                        .grow(1.0)
+                        .min_w(0.0),
+                );
+            } else {
+                meta = meta.child(el().grow(1.0));
+            }
+            meta = meta.child(fold);
+            let mut body = col().grow(1.0).min_w(0.0).child(meta);
+            if !folded {
+                let mut row_of = MsgRow::bare(&m.id, &m.author, &name, &self.me);
+                row_of.blocks = blocks;
+                row_of.names = markup::mentions(&m.content)
+                    .into_iter()
+                    .take(50)
+                    .map(|id| {
+                        let n = cut(&state.name_of(&id), 64);
+                        (id, n)
+                    })
+                    .collect();
+                body = body.child(super::rich::blocks(&row_of, th));
+                let pressing = (press && m.author != self.me).then(|| super::panel::Pressing {
+                    press: Client::panel_act,
+                    waiting: s.presses.waiting_on(&m.id),
+                });
+                let said = s.presses.ended_on(&m.id).map(|(bot, why)| {
+                    let key = match why {
+                        super::panel::Why::Offline => "chat.panel.offline",
+                        super::panel::Why::Silent => "chat.panel.silent",
+                    };
+                    tp(key, &[("name", &cut(&state.name_of(bot), 32))])
+                });
+                body = body.child(super::panel::panel(
+                    &m.id,
+                    &format!("kept-{}", m.id),
+                    &panel,
+                    pressing,
+                    said.as_deref(),
+                    super::panel::shown_at(&panel, now),
+                    th,
+                ));
+            }
+            let size = if folded { 18.0 } else { 36.0 };
+            let face = parts::avatar(
+                Face {
+                    user: &m.author,
+                    name: &name,
+                    picture: None,
+                    size,
+                    online: true,
+                    speaking: false,
+                    bot: true,
+                },
+                th,
+            );
+            let mut item = row()
+                .key(format!("chat-kept-{}", m.id))
+                .gap(S4)
+                .w_full()
+                .min_w(0.0)
+                .px(S4)
+                .py(if folded { S2 } else { S3 })
+                .radius(RADIUS)
+                .fill(th.surface_side)
+                .child(face)
+                .child(body);
+            item = if folded { item.center_y() } else { item };
+            all = all.child(item);
+        }
+        Some(all)
+    }
+
     /// Closes the open list of a panel's choice.
     pub(super) fn panel_menu_close(&mut self) {
         if self.panel_menu.take().is_some() {
@@ -3057,7 +3400,7 @@ impl Client {
     /// window: only while its message, its panel and the press are still
     /// there in the channel looked at.
     pub(super) fn panel_menu_view(&self) -> Option<El> {
-        let (key, msg, choice) = self.panel_menu.as_ref()?;
+        let (key, msg, choice, place) = self.panel_menu.as_ref()?;
         let (looked, channel) = self.rows_for.as_ref()?;
         if looked != key {
             return None;
@@ -3067,12 +3410,7 @@ impl Client {
         if !s.has("press") || s.presses.waiting_on(msg).is_some() {
             return None;
         }
-        let m = state
-            .log(channel)?
-            .messages
-            .iter()
-            .rev()
-            .find(|m| m.id == *msg)?;
+        let m = panel_message(state, channel, msg)?;
         let panel = state.panel(m)?;
         let choice = panel.blocks.iter().find_map(|b| match b {
             schatter_core::panel::Block::Choice(c) if c.id == *choice => Some(c),
@@ -3080,6 +3418,7 @@ impl Client {
         })?;
         Some(super::panel::choice_list(
             msg,
+            place,
             choice,
             Client::panel_act,
             Client::panel_menu_close,
@@ -3293,6 +3632,7 @@ mod tests {
             "me": {"id": "a".repeat(64), "name": "Me", "role": "member"},
             "server": {"id": "s", "name": "S"},
             "members": [{"id": BOT, "name": "Harbour", "role": "member", "bot": true}],
+            "channels": [{"id": "general", "name": "general", "kind": "text", "can": ["view"]}],
         }))
         .unwrap();
         schatter_core::State::new(ready)
@@ -3327,44 +3667,10 @@ mod tests {
     }
 
     fn row_of(panel: Option<Rc<schatter_core::Panel>>) -> MsgRow {
-        let mut row = MsgRow {
-            id: "m1".into(),
-            author: BOT.into(),
-            name: "Harbour".into(),
-            face: None,
-            bot: true,
-            face_hash: None,
-            head: true,
-            time: "12:00".into(),
-            full: String::new(),
-            blocks: Rc::new(Vec::new()),
-            verified: true,
-            edited: None,
-            pending: false,
-            failed: None,
-            reactions: Vec::new(),
-            quote: None,
-            files: Vec::new(),
-            ping: false,
-            marked: false,
-            mine: false,
-            can_edit: false,
-            can_delete: false,
-            can_react: false,
-            can_reply: false,
-            blocked: false,
-            long: false,
-            expanded: false,
-            names: BTreeMap::new(),
-            me: "a".repeat(64),
-            revealed: Vec::new(),
-            game: None,
-            panel,
-            pressable: false,
-            pressed: None,
-            said: None,
-            sig: 0,
-        };
+        let mut row = MsgRow::bare("m1", BOT, "Harbour", &"a".repeat(64));
+        row.bot = true;
+        row.time = "12:00".into();
+        row.panel = panel;
         row.sig = row.signature();
         row
     }
@@ -3400,6 +3706,85 @@ mod tests {
             member.bot = false;
         }
         assert!(panel_of(&state, &m, false, false).is_none());
+    }
+
+    #[test]
+    fn a_kept_panel_is_found_to_press_and_a_list_changes_with_the_frames() {
+        use schatter_core::panel::Status;
+        use schatter_core::wire::Frame;
+        let mut state = bot_state();
+        let meta = panel_at(Status::Busy).to_meta().unwrap();
+        let mut m = bot_message(Some(meta), true);
+        m.id = "k1".into();
+        // Not in the log: found among what is kept, once it is.
+        assert!(panel_message(&state, "general", "k1").is_none());
+        state.apply(&Frame::Kept {
+            channel: "general".into(),
+            messages: vec![m.clone()],
+        });
+        assert_eq!(state.kept("general").len(), 1);
+        assert_eq!(
+            panel_message(&state, "general", "k1").map(|m| m.id.as_str()),
+            Some("k1")
+        );
+        // A person's message, or one of another channel, is not kept.
+        let mut person = m.clone();
+        person.author = "c".repeat(64);
+        let mut elsewhere = m.clone();
+        elsewhere.channel = "other".into();
+        state.apply(&Frame::Kept {
+            channel: "general".into(),
+            messages: vec![person, elsewhere],
+        });
+        assert!(state.kept("general").is_empty());
+        assert!(panel_message(&state, "general", "k1").is_none());
+        // Let go of, by the list that comes next.
+        state.apply(&Frame::Kept {
+            channel: "general".into(),
+            messages: vec![m],
+        });
+        assert_eq!(state.kept("general").len(), 1);
+        state.apply(&Frame::Kept {
+            channel: "general".into(),
+            messages: Vec::new(),
+        });
+        assert!(state.kept("general").is_empty());
+    }
+
+    #[test]
+    fn a_progress_shown_and_keeping_are_another_row() {
+        use schatter_core::panel::Status;
+        let base = || row_of(Some(Rc::new(panel_at(Status::Idle))));
+        let sig = |f: &dyn Fn(&mut MsgRow)| {
+            let mut row = base();
+            f(&mut row);
+            row.signature()
+        };
+        let all = [
+            sig(&|_| {}),
+            sig(&|r| r.progress_at = Some(3)),
+            sig(&|r| r.progress_at = Some(4)),
+            sig(&|r| r.can_keep = true),
+            sig(&|r| {
+                r.can_keep = true;
+                r.kept = true;
+            }),
+        ];
+        for (i, a) in all.iter().enumerate() {
+            for b in &all[i + 1..] {
+                assert_ne!(a, b);
+            }
+        }
+        let mut row = base();
+        (row.progress_at, row.can_keep, row.kept) = (Some(9), true, true);
+        let copy = MsgRow::clone_of(&row);
+        assert_eq!(
+            (copy.progress_at, copy.can_keep, copy.kept),
+            (Some(9), true, true)
+        );
+        // Drawn with the tool to keep, and to let go.
+        let th = Theme::new(&super::super::theme::Look::default(), false);
+        let _ = message(Rc::new(row), &th);
     }
 
     #[test]
