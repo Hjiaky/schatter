@@ -292,8 +292,47 @@ mod handoff {
     }
     type Relaunch = Box<dyn Fn() -> bool + Send>;
 
+    /// Schatter's change: where a launch without links goes. Once the loop runs (`on_relaunch`)
+    /// it is sent there as a reopen; before that it waits for it. Rune took a launch that came
+    /// between the claim and the loop's start (the first window still being made) for one that
+    /// came after the loop ended: the process counted as exited for good, and the launch, and
+    /// every one after it, went to a new process instead of `App::on_reopen`.
+    pub(super) struct Reopens {
+        relaunch: Option<Relaunch>,
+        early: bool,
+    }
+
+    impl Reopens {
+        pub(super) const fn new() -> Self {
+            Self { relaunch: None, early: false }
+        }
+
+        /// A launch without links: sent to the loop, or kept until it runs. False only when the
+        /// loop is gone.
+        pub(super) fn reopen(&mut self) -> bool {
+            match &self.relaunch {
+                Some(relaunch) => relaunch(),
+                None => {
+                    self.early = true;
+                    true
+                }
+            }
+        }
+
+        /// The loop runs: a reopen kept for it is sent now (several as one). False when that
+        /// one didn't reach the loop.
+        pub(super) fn start(&mut self, relaunch: Relaunch) -> bool {
+            let relaunch = self.relaunch.insert(relaunch);
+            !std::mem::take(&mut self.early) || relaunch()
+        }
+
+        pub(super) fn started(&self) -> bool {
+            self.relaunch.is_some()
+        }
+    }
+
     /// Sends a launch without links to the loop as a reopen; set once the loop runs.
-    static RELAUNCH: Mutex<Option<Relaunch>> = Mutex::new(None);
+    static RELAUNCH: Mutex<Reopens> = Mutex::new(Reopens::new());
 
     /// Launches handed to the loop (a reopen, or links for `App::on_open_url`) that no shown
     /// window has served yet; once the loop has ended (`exited`), a launch starts the app again
@@ -353,7 +392,7 @@ mod handoff {
     /// Whether the loop has started (`on_relaunch`), whether or not it has ended since (`exited`).
     #[cfg_attr(not(all(target_os = "linux", feature = "dbus")), allow(dead_code))]
     pub(super) fn loop_started() -> bool {
-        let started = RELAUNCH.lock().unwrap_or_else(|e| e.into_inner()).is_some();
+        let started = RELAUNCH.lock().unwrap_or_else(|e| e.into_inner()).started();
         started || WAITING.lock().unwrap_or_else(|e| e.into_inner()).exited
     }
 
@@ -384,8 +423,12 @@ mod handoff {
     }
 
     /// The loop runs: a launch without links calls `relaunch` from now on (`WakeEvent::Reopen`).
+    /// A launch without links that came before (`Reopens`) is sent now.
     pub(crate) fn on_relaunch(relaunch: impl Fn() -> bool + Send + 'static) {
-        *RELAUNCH.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(relaunch));
+        let sent = RELAUNCH.lock().unwrap_or_else(|e| e.into_inner()).start(Box::new(relaunch));
+        if !sent {
+            exited();
+        }
     }
 
     /// What a later launch hands this process: its arguments as received (what starts the app
@@ -453,7 +496,8 @@ mod handoff {
         }
         keep_token(token);
         if reopens(&links, &files) {
-            let sent = RELAUNCH.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|relaunch| relaunch());
+            // Schatter's change: before the loop runs, the reopen waits for it (`Reopens`).
+            let sent = RELAUNCH.lock().unwrap_or_else(|e| e.into_inner()).reopen();
             if !sent {
                 exited();
             }

@@ -1,4 +1,4 @@
-# Rune's `rune` and `rune-image`, with four changes
+# Rune's `rune` and `rune-image`, with five changes
 
 This is a copy of two crates of [Rune](https://github.com/anomalyco/rune),
 `rune` and `rune-image`, as they are at commit
@@ -24,8 +24,9 @@ The copy is Rune's but for three changes to its CPU painter and its X11
 frames, which make watching a shared screen without a graphics card cost
 about a third of a core where it cost 84 to 88 % (`native/RUNE-CHANGES.md`
 has the measurements), a fourth, a fix of a few lines to how a window
-drawn on the CPU asks for its next frame on Wayland, and for one
-attribute in
+drawn on the CPU asks for its next frame on Wayland, a fifth, a fix of
+a few lines to a later launch's hand-over to the running process on
+Windows and Linux, and for one attribute in
 `platform/wayland/primary_selection/machine.rs` that allows Rune's own
 warning at this commit (`Availability::Unavailable` is constructed only by
 its tests): a path dependency shows Rune's warnings where the git
@@ -85,6 +86,31 @@ were wrong in each of five runs (three of them against Rune from git),
 after it none of 47 in each of five; `next_frame`'s test is in
 `cpu_frame_tests.rs`, which `native/rune-tests.sh` runs.
 
+**5. A reopen that comes before the loop runs** (`open_url/instance.rs`:
+`handoff::Reopens`, `deliver`, `on_relaunch`;
+`open_url/instance/handoff_tests.rs`). The first process of the app
+claims its pipe (Windows) or socket (Linux) in `single_instance`, long
+before its loop runs: the window is made first, and the loop's
+`resumed` only then installs what sends a later launch without links to
+it as a reopen (`on_relaunch`). A launch handed over in between was
+answered as taken, but `deliver` found nothing installed and took that
+for a loop that had ended: it marked the process exited for good
+(`exited`), so the launch, and every later one, went to a new process
+(`relaunch::spawn_with`, its output discarded) that waited ten seconds
+for this one to let go, handed itself back, and was sent on again;
+`App::on_reopen` never ran. `Reopens` now keeps such a reopen (several
+as one) until `on_relaunch`, which sends it to the loop; only a loop
+that is gone (the send fails) still counts as ended. It is upstream's
+fault: Windows' `native/tests/windows_shell.rs` starts the second
+process as soon as the first prints its identity, before its window
+is made, and on GitHub's Windows runner the first never printed `TRACE
+reopened`; under Wine (which skips that hand-over) a client that sends
+the second's message as soon as the pipe exists showed the same before
+the change and `TRACE reopened` after it, and a launch after the window
+showed it both times. D-Bus's `Activate` before the loop runs still only
+keeps the token (`dbus.rs`), as it did. Its test is in
+`handoff_tests.rs`, which `native/rune-tests.sh` runs.
+
 The first three commits were made as a trial on another branch and taken
 over as they were; the names of their subjects are from then. Another
 change, a streaming picture drawn from its own buffer instead of a copy
@@ -98,7 +124,7 @@ Rune's own tests read files across its whole repository, so they do not
 build here. `native/rune-tests.sh` lays the two crates over a copy of
 cargo's checkout of Rune at the pinned commit (any build of `native/`
 fetches it) and runs the painter's, the X11 frames', the Linux CPU
-window's frames' and the image atlas's tests there, in Rune's workspace and lock, then the X11 test on four Xvfb
+window's frames', the hand-over's (`open_url::instance`) and the image atlas's tests there, in Rune's workspace and lock, then the X11 test on four Xvfb
 servers: with MIT-SHM, without it, over TCP and with `RUNE_X11_SHM=0`.
 
 ## Moving the pin
@@ -107,14 +133,15 @@ Rune moves fast and has no releases; by 8 December 2026 its `dev` had
 over a thousand commits more than the pin, and every file the first three
 changes touch had changed. Moving the pin is a fresh copy of the two crates at the
 new commit, this `Cargo.toml` made again from Rune's root manifest, the
-`workspace = "../.."` line in each copied manifest, and the four changes
+`workspace = "../.."` line in each copied manifest, and the five changes
 made again (the first three: `git apply --3way` of each commit's diff
 applied, at that date, with a few conflicts each, and change 3's atlas
 part done again by hand, since the atlas moved to `atlas.rs`; the fourth
-is a few lines, made again by hand). Upstream has since added
+and fifth are a few lines each, made again by hand). Upstream has since added
 `Pixels::update_rects` (a producer's changed rectangles); change 3 should
 look at building on it; change 4 is gone once Rune's `settle` for a CPU
-frame asks for the next one where the compositor paces it. Then
+frame asks for the next one where the compositor paces it; change 5 once
+a launch without links before the loop runs reaches it. Then
 `native/rune-tests.sh`, the checks in
 `native/README.md`, and `measure.sh` once to see the gain kept. Every
 `rev` in `native/Cargo.toml` moves together, and `native/Cargo.lock`
@@ -124,8 +151,8 @@ keeps the two lines without `source`.
 
 A copy is the simplest way to carry them, not the best: it costs the
 repository Rune's two crates whole, and a move of the pin is a new copy
-rather than a rebase. A fork of Rune holding the four changes as commits,
+rather than a rebase. A fork of Rune holding the five changes as commits,
 taken as the git dependency, is the better home once there is one; and
 each change, and the allowed warning, should be dropped as soon as Rune
 itself has it. Rune takes issues rather than pull requests; asking its
-authors for the four, with the numbers and the tests, is still open.
+authors for the five, with the numbers and the tests, is still open.
