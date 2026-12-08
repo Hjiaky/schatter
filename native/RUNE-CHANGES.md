@@ -436,3 +436,16 @@ D-Bus already guarded this case. `tests/windows_shell.rs` found it on
 Windows, where it starts the second as soon as the first has its
 identity; a unit test in `open_url/instance/handoff_tests.rs` (run by
 `rune-tests.sh`) guards it. Rune should be asked for it with the others.
+
+## A sixth change, an addition
+
+Change 6 in `../third_party/rune/README.md`. The web client puts a dotted
+line under words it explains (`.term`, `text-decoration: underline
+dotted`); Rune draws underlines solid only, so `rich.rs` underlined every
+other letter of such words, which made dashes the width of a letter. A
+text can now ask for its underlines dotted (`El::dotted_underlines`): the
+painter turns the underline's rects into one-pixel dots a pixel apart, a
+pixel lower, as Chromium draws them. A few lines in the painter; the
+underlines themselves still come from `rune-text`, unchanged. Unit tests
+in `runtime/paint/dotted_tests.rs` (run by `rune-tests.sh`). Rune could be
+asked for a `Span` with an underline style of its own.

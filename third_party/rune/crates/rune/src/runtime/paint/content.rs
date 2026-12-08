@@ -600,7 +600,11 @@ impl RuntimeCore {
                 let drawn_spans = n.elided.map(|e| e.spans(&spans_here));
                 let spans = drawn_spans.as_deref().unwrap_or(&spans_here);
                 let drawn_rings = n.elided.map(|e| e.rings(&spec.cold.rings));
+                let lines_from = self.paint.deco_scratch.len();
                 self.text.decorations_with_rings(layout, spans, drawn_rings.as_deref().unwrap_or(&spec.cold.rings), spec.cold.span_radius, s, d_origin, &mut self.paint.deco_scratch);
+                if spec.cold.dotted_underlines {
+                    dot_underlines(&mut self.paint.deco_scratch, lines_from, s);
+                }
                 if !piece.is_whole() {
                     for d in &mut self.paint.deco_scratch[from..] { d.byte = piece.content(d.byte as usize) as u32; }
                 }
@@ -1263,3 +1267,32 @@ fn paint_animated_icon(
     instances.push(inst);
     true
 }
+
+/// Turns the underlines in `decos[from..]` (square-cornered, ringless rects a device pixel or so
+/// tall) into dots `s` square, `s` apart and `s` lower: CSS `text-decoration-style: dotted`.
+fn dot_underlines(decos: &mut Vec<crate::text::PaintedDeco>, from: usize, s: f32) {
+    let px = s.max(1.0).round();
+    let is_line = |d: &crate::text::PaintedDeco| d.radius == 0.0 && d.ring.is_none() && d.corners.is_none() && d.rect[3] <= px + 0.5;
+    let mut lines = Vec::new();
+    let mut at = from;
+    while at < decos.len() {
+        if is_line(&decos[at]) { lines.push(decos.remove(at)); } else { at += 1; }
+    }
+    for line in lines {
+        let [x0, y, w, _] = line.rect;
+        if !(x0.is_finite() && y.is_finite() && w.is_finite()) || w <= 0.0 {
+            continue;
+        }
+        let (x0, y) = (x0.round(), y.round() + px);
+        // A line is as wide as its text at most; the cap only bounds a broken one.
+        let count = ((w / (2.0 * px)).ceil() as usize).min(1 << 16);
+        for n in 0..count {
+            let rect = [x0 + n as f32 * 2.0 * px, y, px, px];
+            decos.push(crate::text::PaintedDeco { deco: crate::text::Deco { rect, ..line.deco }, ring: None, corners: None, byte: line.byte });
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "dotted_tests.rs"]
+mod dotted_tests;

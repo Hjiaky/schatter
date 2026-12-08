@@ -120,6 +120,15 @@ impl El {
         }
         self
     }
+    /// Draws this text's [`Span::underline`]s dotted, as a stylesheet's
+    /// `text-decoration-style: dotted`: one-pixel dots a pixel apart, a pixel lower than a solid
+    /// line, so they clear the descenders as a browser's do.
+    pub fn dotted_underlines(mut self) -> Self {
+        if let Some(t) = &mut self.text {
+            t.cold.dotted_underlines = true;
+        }
+        self
+    }
     /// Inset border rings `(start, end, color, width)` for multiple byte ranges (see [`El::span_ring`]).
     pub fn span_rings(mut self, rings: impl IntoIterator<Item = (usize, usize, Color, f32)>) -> Self {
         for (start, end, color, width) in rings {

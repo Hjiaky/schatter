@@ -14,7 +14,7 @@ use rune::{
     el, row, text,
 };
 
-use super::icons::{icon, icon_hover};
+use super::icons::icon_hover;
 use super::material;
 use super::theme::*;
 
@@ -424,17 +424,37 @@ pub fn check_disabled(
     check_drawn(key, words(label, th.text_2).wrap(), on, 0.4, th).disabled(true)
 }
 
-fn check_drawn(key: impl Into<String>, label: El, on: bool, box_opacity: f32, th: &Theme) -> El {
-    // `.check`: the box and its sentence, which wraps beside it.
-    let mut tick =
-        el().size(16.0, 16.0)
-            .radius(3.0)
-            .center()
-            .fill(if on { th.accent } else { th.fill });
-    tick = if on {
-        tick.child(icon("check", 12.0, th.on_accent))
+/// The tick of a checked box, as Chromium draws one 16 pixels square.
+static TICK: rune::Icon = rune::Icon::svg(
+    "tick",
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M3.8 8.2 6.6 11 12.2 4.2\"/></svg>",
+);
+
+/// What a browser ticks a box with on `accent` (`accent-color`): white,
+/// or a dark grey where that reads better on it.
+fn tick_colour(accent: Color) -> Color {
+    let lum = 0.2126 * accent.r + 0.7152 * accent.g + 0.0722 * accent.b;
+    let grey = rgb(0x3b3b3b);
+    let dark = 0.2126 * grey.r + 0.7152 * grey.g + 0.0722 * grey.b;
+    if (lum + 0.05) / (dark + 0.05) > 1.05 / (lum + 0.05) {
+        grey
     } else {
-        tick.border(1.0, th.text_3)
+        rgb(0xffffff)
+    }
+}
+
+fn check_drawn(key: impl Into<String>, label: El, on: bool, box_opacity: f32, th: &Theme) -> El {
+    // `.check`: the box and its sentence, which wraps beside it. The box
+    // is the browser's own (`accent-color`): the accent with a tick, or
+    // the browser's grey with a border of its own.
+    let mut tick = el().size(16.0, 16.0).radius(2.0).center();
+    tick = if on {
+        tick.fill(th.accent)
+            .child(rune::icon(&TICK, 16.0).color(tick_colour(th.accent)))
+    } else if th.dark {
+        tick.fill(rgb(0x3b3b3b)).border(1.0, rgb(0x858585))
+    } else {
+        tick.fill(rgb(0xffffff)).border(1.0, rgb(0x767676))
     };
     row()
         .key(key)
@@ -475,8 +495,15 @@ pub fn select(key: impl Into<String>, chosen: impl Into<String>, th: &Theme) -> 
                 .grow(1.0)
                 .min_w(0.0),
         )
-        .child(icon("chevron", 14.0, th.text))
+        .child(rune::icon(&SELECT_CHEVRON, 14.0).color(th.text))
 }
+
+/// The web's `chevron` a little bolder (2.8 against 1.6), for a select:
+/// at 14 points the thin one reads faint beside the chosen words.
+static SELECT_CHEVRON: rune::Icon = rune::Icon::svg(
+    "select-chevron",
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M6 9.5l6 6 6-6\"/></svg>",
+);
 
 /// The options of the open [`select`] keyed `anchor`: a `.popover` under
 /// it, at most as long as the window has room, its options
@@ -531,7 +558,30 @@ pub fn slider(key: impl Into<String>, part: f32, th: &Theme) -> El {
     } else {
         0.0
     };
-    let track = |colour: Color, share: f32| el().h(6.0).radius(3.0).fill(colour).grow(share);
+    // As a browser draws one with `accent-color`: an 8 pixel track with a
+    // grey edge, the accent up to the thumb and the browser's grey after.
+    let (edge, rest) = if th.dark {
+        (rgb(0x858585), rgb(0x3b3b3b))
+    } else {
+        (rgb(0xb2b2b2), rgb(0xefefef))
+    };
+    // Three layers: the whole track in the browser's grey, the accent up
+    // to the thumb's middle, the thumb. Each the free room shared as
+    // `part` to `1 - part` beside `THUMB` that is not, so they agree.
+    let layer = || {
+        row()
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .center_y()
+    };
+    let mut done = row()
+        .grow(part)
+        .h(8.0)
+        .pr(THUMB / 2.0)
+        .radius(4.0)
+        .fill(th.accent);
+    if th.dark {
+        done = done.border(1.0, edge);
+    }
     row()
         .key(key)
         .role("slider")
@@ -540,9 +590,24 @@ pub fn slider(key: impl Into<String>, part: f32, th: &Theme) -> El {
         .w_full()
         .h(THUMB)
         .cursor(Cursor::Pointer)
-        .child(track(th.accent, part).mr(-3.0))
-        .child(el().size(THUMB, THUMB).radius(THUMB / 2.0).fill(th.accent))
-        .child(track(th.fill, 1.0 - part).ml(-3.0).border(1.0, th.text_3))
+        .child(
+            el().w_full()
+                .h(8.0)
+                .radius(4.0)
+                .fill(rest)
+                .border(1.0, edge),
+        )
+        .child(
+            layer()
+                .child(done)
+                .child(el().grow(1.0 - part).pl(THUMB / 2.0)),
+        )
+        .child(
+            layer()
+                .child(el().grow(part))
+                .child(el().size(THUMB, THUMB).radius(THUMB / 2.0).fill(th.accent))
+                .child(el().grow(1.0 - part)),
+        )
 }
 
 /// Where on a [`slider`] `width` wide a drag at `x` points, 0 to 1: the

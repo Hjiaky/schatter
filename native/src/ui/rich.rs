@@ -469,18 +469,11 @@ fn state_of<'a>(s: &'a mut Client, id: &'static str, explanation: &str) -> &'a m
 /// between `<name>` and `</name>`; without a mark, all of it is the term.
 fn term(id: &'static str, text: &str, explanation: String, font_size: f32, th: &Theme) -> El {
     let (plain, range) = marked(text);
-    // Rune underlines in one line only: every other letter of the term,
-    // which makes the dashes.
-    let line: Vec<Span> = plain[range.clone()]
-        .char_indices()
-        .enumerate()
-        .filter(|(n, _)| n % 2 == 0)
-        .map(|(_, (at, c))| {
-            Span::new(range.start + at, range.start + at + c.len_utf8()).underline(th.text_3)
-        })
-        .collect();
+    // `.term`'s `text-decoration: underline dotted`.
+    let line = vec![Span::new(range.start, range.end).underline(th.text_3)];
     let (hover, focus, press) = (explanation.clone(), explanation.clone(), explanation);
     rich(plain, line)
+        .dotted_underlines()
         .key(format!("{id}-term"))
         .font(text_of(font_size).lh((font_size * 1.618).round()))
         .color(th.text)

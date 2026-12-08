@@ -143,6 +143,8 @@ pub(crate) struct TextCold {
     pub(crate) rings: Vec<(u32, u32, Color, f32)>,
     /// See [`El::span_radius`](crate::El::span_radius), in points.
     pub(crate) span_radius: f32,
+    /// See [`El::dotted_underlines`](crate::El::dotted_underlines).
+    pub(crate) dotted_underlines: bool,
     /// First-line indentation in points (negative for hanging indent); see [`El::text_indent`](crate::El::text_indent).
     pub(crate) text_indent: f32,
     /// Vertical alignment of laid-out text inside a taller content box; see [`El::align_y`](crate::El::align_y).
@@ -197,6 +199,7 @@ impl Empty for TextCold {
         copy_prefix: None,
         rings: Vec::new(),
         span_radius: crate::text::SPAN_RADIUS,
+        dotted_underlines: false,
         text_indent: 0.0,
         align_y: Align::Start,
         fade_em: crate::el::TRUNCATE_FADE_EM,

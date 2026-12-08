@@ -1,4 +1,4 @@
-# Rune's `rune` and `rune-image`, with five changes
+# Rune's `rune` and `rune-image`, with six changes
 
 This is a copy of two crates of [Rune](https://github.com/anomalyco/rune),
 `rune` and `rune-image`, as they are at commit
@@ -26,7 +26,8 @@ about a third of a core where it cost 84 to 88 % (`native/RUNE-CHANGES.md`
 has the measurements), a fourth, a fix of a few lines to how a window
 drawn on the CPU asks for its next frame on Wayland, a fifth, a fix of
 a few lines to a later launch's hand-over to the running process on
-Windows and Linux, and for one attribute in
+Windows and Linux, a sixth, an addition of a few lines that draws a
+text's underlines dotted where it asks for that, and for one attribute in
 `platform/wayland/primary_selection/machine.rs` that allows Rune's own
 warning at this commit (`Availability::Unavailable` is constructed only by
 its tests): a path dependency shows Rune's warnings where the git
@@ -111,6 +112,17 @@ showed it both times. D-Bus's `Activate` before the loop runs still only
 keeps the token (`dbus.rs`), as it did. Its test is in
 `handoff_tests.rs`, which `native/rune-tests.sh` runs.
 
+**6. Dotted underlines** (`El::dotted_underlines`, `el/text.rs` and
+`el/text_spec.rs`; `dot_underlines` in `runtime/paint/content.rs`;
+`runtime/paint/dotted_tests.rs`). Rune draws a span's underline solid
+only, and the underline's rects come from `rune-text`, which is not
+copied here. A text that asks for it now has those rects, after they are
+made, turned into dots a device pixel square, a pixel apart and a pixel
+lower: a browser's `text-decoration-style: dotted`, which the web
+client's words that are explained (`.term`) have. Other texts, and their
+backgrounds, strikes and links, are drawn as before. Its tests are in
+`dotted_tests.rs`, which `native/rune-tests.sh` runs.
+
 The first three commits were made as a trial on another branch and taken
 over as they were; the names of their subjects are from then. Another
 change, a streaming picture drawn from its own buffer instead of a copy
@@ -124,7 +136,7 @@ Rune's own tests read files across its whole repository, so they do not
 build here. `native/rune-tests.sh` lays the two crates over a copy of
 cargo's checkout of Rune at the pinned commit (any build of `native/`
 fetches it) and runs the painter's, the X11 frames', the Linux CPU
-window's frames', the hand-over's (`open_url::instance`) and the image atlas's tests there, in Rune's workspace and lock, then the X11 test on four Xvfb
+window's frames', the hand-over's (`open_url::instance`), the dotted underlines' and the image atlas's tests there, in Rune's workspace and lock, then the X11 test on four Xvfb
 servers: with MIT-SHM, without it, over TCP and with `RUNE_X11_SHM=0`.
 
 ## Moving the pin
@@ -133,7 +145,7 @@ Rune moves fast and has no releases; by 8 December 2026 its `dev` had
 over a thousand commits more than the pin, and every file the first three
 changes touch had changed. Moving the pin is a fresh copy of the two crates at the
 new commit, this `Cargo.toml` made again from Rune's root manifest, the
-`workspace = "../.."` line in each copied manifest, and the five changes
+`workspace = "../.."` line in each copied manifest, and the six changes
 made again (the first three: `git apply --3way` of each commit's diff
 applied, at that date, with a few conflicts each, and change 3's atlas
 part done again by hand, since the atlas moved to `atlas.rs`; the fourth
@@ -151,7 +163,7 @@ keeps the two lines without `source`.
 
 A copy is the simplest way to carry them, not the best: it costs the
 repository Rune's two crates whole, and a move of the pin is a new copy
-rather than a rebase. A fork of Rune holding the five changes as commits,
+rather than a rebase. A fork of Rune holding the six changes as commits,
 taken as the git dependency, is the better home once there is one; and
 each change, and the allowed warning, should be dropped as soon as Rune
 itself has it. Rune takes issues rather than pull requests; asking its
