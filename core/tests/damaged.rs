@@ -82,6 +82,10 @@ fn frames() -> Vec<String> {
             r##"{{"t":"poke","from":"{user}","id":"pok0000000000000001","ts":5,"text":"over here","sig":"{sig}"}}"##
         ),
         r##"{"t":"poked","id":"pok0000000000000001"}"##.into(),
+        format!(
+            r##"{{"t":"press","channel":"c1","msg":"msg0000000000000002","button":"stop","id":"prs0000000000000001","ts":5,"from":"{user}","sig":"{sig}"}}"##
+        ),
+        r##"{"t":"press_sent","id":"prs0000000000000001","to":2}"##.into(),
         r##"{"t":"acl","channel":"c1","lists":{"view":["r:mod","u:x"]}}"##.into(),
         r##"{"t":"read","channel":"c1","seq":4}"##.into(),
         r##"{"t":"notify","scope":"server","level":null}"##.into(),
@@ -391,6 +395,17 @@ fn damaged_frames_are_refused_or_read_never_more() {
                 // fix-07: what is read is also taken in, and the state
                 // stays within its bounds.
                 state.apply(&frame);
+                // A press is asked of the state, whatever it names.
+                if let Frame::Press {
+                    channel,
+                    msg,
+                    button,
+                    ..
+                } = &frame
+                    && let Some(pressed) = state.press(channel, msg, button)
+                {
+                    assert_eq!(pressed.id(), button);
+                }
                 if n % 1000 == 0 {
                     within_bounds(&state);
                 }
@@ -656,6 +671,17 @@ fn checking_damaged_frames_ends_in_yes_or_no() {
             sig,
         } => {
             verify::poke(server, from, from, id, *ts, text, sig);
+        }
+        Frame::Press {
+            channel,
+            msg,
+            button,
+            id,
+            ts,
+            from,
+            sig,
+        } => {
+            verify::press(server, channel, msg, button, id, *ts, from, sig);
         }
         Frame::Deleted {
             channel,
