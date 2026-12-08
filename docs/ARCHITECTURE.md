@@ -1081,6 +1081,11 @@ It holds the server to what the server holds clients to:
   given only for a message whose signature held and whose author is marked
   a bot now (`State::panel`); see [Panels](#panels).
 
+- **Presses.** Sent signed (`Handle::press`); passed on to a bot only with
+  the presser's signature over what they name, of now and once a session
+  (`press::fresh`, `press::Seen`), and asked of what the bot knows
+  (`State::press`, `press::target`); see [Presses](#presses).
+
 - **Cards and cases.** Read, held to what they can be, and passed on;
   the requests and the two actions are there to be sent. A member's
   `card` that is no hash and a `skin` outside its ranges (tier 0 to 4,
@@ -1607,9 +1612,59 @@ meta: {"ui": {"v": 1, "blocks": [ … ]}}            1 to 6 blocks
   core sends one with `Handle::say_panel` and changes it with
   `Handle::edit_panel`, which refuse what the server would.
   `bots/example` is such a bot.
-- **Until presses exist** (step 3, feature `press`) buttons and choices are
-  drawn and cannot be pressed. Each client draws them as the specimen page
-  has them, in work of its own; the native client from `State::panel`.
+- **Pressing** is feature `press` ([Presses](#presses)). Where a server
+  does not list it, buttons and choices are drawn and cannot be pressed.
+  Each client draws them as the specimen page has them, in work of its
+  own; the native client from `State::panel`.
+
+#### Presses
+
+Someone presses a button of a bot's panel, or chooses an option of its
+choice, and the bot is told who did, signed (feature `press`). The wire is
+fixed in [design/bots-proposal.md](design/bots-proposal.md) §13.
+
+```
+press      {channel, msg, button, id, ts, sig}           presser → server
+press      {channel, msg, button, id, ts, from, sig}     server → the bot's connections
+press_sent {id, to}                                       server → the presser's connection
+```
+
+- **Signed** by the presser as
+  `schatter-press-v1\n{server_id}\n{channel_id}\n{msg_id}\n{button_id}\n{press_id}\n{ts}`
+  (`proto::press_payload`). A choice is pressed with the id of its option.
+  Naming message and button keeps a server from turning one press into
+  another or pressing in anyone's name.
+- **The server checks every field** before it looks anything up: the id as
+  a message id, the channel as 1 to 64 hex digits, the message as an id,
+  the button as a panel id, the time within ten minutes of its own clock
+  (`proto::PRESS_SLACK_MS`), the signature. Then, from the database at this
+  request: the presser may view the channel or is one of the two of the
+  conversation, the message is there in that channel and is not the
+  presser's, its author is marked a bot now, and the panel in its stored
+  `meta` is sound and holds the button (`press::pressable`). All of that is
+  refused in the same words as a message that is not there, so pressing
+  tells nobody what they may not see. A timed-out presser presses nothing;
+  a bot that blocked the presser is not reached.
+- **Nothing is kept or logged.** The press goes to the bot's connections and
+  nobody else's; `to` is how many took it, 0 when the bot is not connected,
+  and nothing is queued for later. It costs a press of the member's budget
+  (`presses`: ten, then one a second), every well-formed attempt alike.
+  Replays are not refused here, since nothing is kept to know them by: the
+  time bounds them, and the bot is held to cope.
+- **The Rust core** passes a press on only when the presser's signature
+  holds over exactly what it names, the time is within ten minutes of its
+  own clock, and it is the first time this session sees that presser's id
+  (`press::Seen`, 4096 at most). `State::press` says whether it is for this
+  bot's own signed message and a button or option its panel holds, and
+  which (`press::Pressed`). `Handle::press` sends one. `bots/example`
+  edits its panel for each press and names who pressed; what one person
+  stopped, nobody else may undo.
+- **The web client** sends a press where the server lists `press`, for a
+  bot's panel that is not its own: the pressed button (or the choice) takes
+  the accent and the waiting indicator; the other buttons of that panel
+  wait. It ends with the bot's edit of that message or a new message of the
+  bot in that channel, at once in "*name* is not connected." when `to` is
+  0, and in "No answer from *name*." on a refusal or after 15 seconds.
 
 ## Security notes
 
@@ -1749,7 +1804,8 @@ What the rules above amount to today:
   the server stops reading from them, so a flood backs up into the sender's
   own buffers. Stricter budgets apply to what is stored or fans out to
   everyone: messages, reactions, renames, voice joins, muting, actions, new
-  conversations, pokes (three, then one every twenty seconds); and to what is large to put together: pages of history,
+  conversations, pokes (three, then one every twenty seconds), presses of a
+  bot's panel (ten, then one a second); and to what is large to put together: pages of history,
   messages by id, lists, the audit log, the files of a channel, who
   reacted, who is who (`members_get`), presence, member details, access
   lists, read marks. The budgets are the member's (`budget.rs`): their
@@ -2408,6 +2464,23 @@ numbers:
     holds them to saying the same: a client that draws the panel and one
     that shows only the text can tell their people different things. The
     text is signed with the panel, so it is the bot's either way.
+35. A press is checked by the bot, and the server keeps nothing of it, so
+    some of what a press could be is left to the bot. A server can hand a
+    press it saw to the bot again for as long as it is fresh (ten minutes):
+    the core passes it on once a session, but a bot that connects again,
+    or one with more than 4096 fresh presses, takes it again unless it
+    keeps a `press::Seen` of its own across sessions. A server can also
+    withhold a press, or tell the presser `to` 0 or more than took it;
+    `press_sent` is its word alone. `State::press` knows only the messages
+    in the bot's log, so a press of a panel the bot sent before it last
+    connected is not recognised until the bot fetches that message, and
+    `bots/example` does not. A press whose clock is more than ten minutes
+    off the server's or the bot's is refused, by the server, or dropped,
+    by the core, so a bot whose clock is off loses presses its server
+    took. In the web client a choice presses on choosing, and a browser
+    that fires `change` while the arrow keys move through a closed menu
+    presses the first option reached; the waiting press keeps the others
+    from going out. The native client does not press yet.
 
 ## Encryption
 

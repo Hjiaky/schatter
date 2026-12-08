@@ -22,7 +22,7 @@
 
 import { rmSync } from 'node:fs';
 import { sentence } from '../client/scripts/sounds.mjs';
-import { chromium, connected, enter, hears, loudness, messageRow, microphone, say, soundDir, startServer, step, steps, waitFor } from './common.mjs';
+import { chromium, connected, enter, hears, loudness, messageRow, microphone, say, soundDir, startBot, startServer, step, steps, waitFor } from './common.mjs';
 
 const speaking = microphone('speech.wav', sentence(-26, 1, 0.2).samples);
 
@@ -345,6 +345,7 @@ try {
       files: ['files_list', 'file_begin'],
       eph: ['eph'],
       poke: ['poke'],
+      press: ['press'],
       table: ['table_join', 'table_send'],
       card: ['set_card'],
       cases: ['case_open', 'case_wear', 'case_drop'],
@@ -412,6 +413,58 @@ try {
       server.stop();
     }
     step(`each of ${all.length} features left out of a full list in turn: none of its controls or frames, which a full list shows`);
+  }
+
+  {
+    // A server with panels and no presses (step 2 of the bots, before step 3): the example bot's
+    // panel is drawn and cannot be pressed, honestly so, and pressing it sends nothing.
+    const full = startServer(['--name', 'Full Harbour']);
+    await waitFor('the server', () => full.log.match(/#claim=/));
+    const listed = (await (await fetch(`http://127.0.0.1:${full.port}/api/info`)).json()).features.filter((f) => f !== 'press');
+    full.stop();
+    const claimLink = await serverListing(listed);
+    const olivia = await person('Olivia', claimLink);
+    await olivia.getByTestId('server-menu').click();
+    await olivia.getByTestId('menu-invite').click();
+    await olivia.getByTestId('invite-create').click();
+    const link = await waitFor('an invite link', async () => {
+      const value = await olivia.getByTestId('invite-link').inputValue();
+      return value.includes('#invite=') ? value : null;
+    });
+    await olivia.keyboard.press('Escape');
+    const harbour = startBot(server.port, decodeURIComponent(link.split('#invite=')[1].split('&')[0]));
+    try {
+      const harbourId = await waitFor('the bot to join', () =>
+        olivia.evaluate(() => Object.values(window.__schatter.active.members).find((m) => m.name === 'Harbour' && m.online)?.id ?? null),
+      );
+      await openGuests(olivia);
+      await olivia.getByTestId(`member-${harbourId}`).click({ button: 'right' });
+      await olivia.locator(`[data-testid="person-menu"][data-user="${harbourId}"]`).getByTestId('make-bot').click();
+      await olivia.locator(`[data-testid="member-${harbourId}"] .avatar.bot`).waitFor();
+      await olivia.getByTestId('composer').pressSequentially('Build, please @Harb');
+      await olivia.getByTestId('mention-list').getByText('@Harbour').waitFor();
+      await olivia.getByTestId('composer').press('Enter');
+      await olivia.getByTestId('composer').press('Enter');
+      const panel = olivia.locator(`[data-testid="message"][data-author="${harbourId}"] [data-testid="panel"]`).last();
+      await panel.locator('[data-testid="panel-status"][data-state="done"]').waitFor();
+      const parts = await panel.evaluate((el) => ({
+        buttons: [...el.querySelectorAll('[data-testid="panel-button"]')].map((b) => [b.getAttribute('aria-disabled'), b.tabIndex, b.title]),
+        select: el.querySelector('[data-testid="panel-choice"] select')?.disabled,
+      }));
+      if (parts.buttons.length !== 2 || parts.buttons.some(([a, t, title]) => a !== 'true' || t !== -1 || !title) || parts.select !== true) {
+        throw new Error(`without presses the panel is drawn as if it could be pressed: ${JSON.stringify(parts)}`);
+      }
+      await panel.getByTestId('panel-button').first().click({ force: true });
+      await olivia.waitForTimeout(300);
+      const pressed = sentOf(olivia, 'press');
+      if (pressed.length) throw new Error(`without presses a press was sent: ${JSON.stringify(pressed)}`);
+      if (await panel.getByTestId('panel-said').count()) throw new Error('without presses a press was said to have ended');
+      step('a server with panels and without presses: the bot\'s panel is drawn, not pressable, and pressing it sends nothing');
+    } finally {
+      harbour.stop();
+      await olivia.context().close();
+      server.stop();
+    }
   }
 
   console.log(`\nAll ${steps.length} steps passed.`);

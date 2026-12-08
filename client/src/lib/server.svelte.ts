@@ -18,6 +18,7 @@ import {
   messagePayloadV2,
   PROTOCOL_VERSION,
   pokePayload,
+  pressPayload,
   rankOf,
   reactPayload,
   serverProofPayload,
@@ -364,6 +365,27 @@ const KEPT = {
   botReads: MAX_BOT_READS,
 } as const;
 type Kept = keyof typeof KEPT;
+
+/** A press of ours waiting for its bot (feature `press`). */
+export interface Pressing {
+  /** The press's own id, which the server's answer names. */
+  id: string;
+  channel: string;
+  /** The button, or the option of a choice, pressed. */
+  button: string;
+  /** Whose panel it is. */
+  bot: string;
+}
+/** How a press ended without an answer: nobody took it, or nothing came back. */
+export interface PressEnd {
+  bot: string;
+  why: 'offline' | 'silent';
+}
+/** How long a press waits for its bot before it says that no answer came. */
+export const PRESS_WAIT_MS = 15_000;
+/** Presses waiting at once, and ends remembered: one per panel, each over in seconds. */
+const MAX_PRESSING = 16;
+const MAX_PRESS_ENDED = 64;
 
 /** Pokes shown at once; an older one gives way to a newer. */
 const MAX_POKES_SHOWN = 4;
@@ -1171,6 +1193,12 @@ export class ServerConn {
       case 'poke':
         this.onPoke(msg);
         break;
+      case 'press_sent': {
+        const at = this.pressedMessage(msg.id);
+        // Nobody took it: said at once, and nothing waits for an answer that cannot come.
+        if (at && msg.to === 0) this.endPress(at, 'offline');
+        break;
+      }
       case 'poked': {
         const to = this.pokesSent.get(msg.id);
         this.pokesSent.delete(msg.id);
@@ -1255,6 +1283,7 @@ export class ServerConn {
           ours.text = this.wordsOf(msg.content, msg.meta);
           this.saveMineSoon();
         }
+        this.botSaid(msg.channel, null, msg.id);
         if (item) {
           item.content = msg.content;
           item.meta = msg.meta;
@@ -1484,6 +1513,10 @@ export class ServerConn {
         if (msg.ref && this.tables.has(msg.ref)) {
           this.tables.delete(msg.ref);
           this.hooks.onTableError(this, msg.ref, msg.message || msg.code);
+          break;
+        }
+        if (msg.ref && this.pressedMessage(msg.ref)) {
+          this.endPress(this.pressedMessage(msg.ref)!, 'silent');
           break;
         }
         if (msg.ref && this.pokesSent.has(msg.ref)) {
@@ -2006,6 +2039,7 @@ export class ServerConn {
     const ch = this.channels.find((c) => c.id === m.channel);
     if (!ch) return;
     if (m.seq > ch.last_seq) ch.last_seq = m.seq;
+    if (m.author !== this.me?.id) this.botSaid(m.channel, m.author, null);
 
     const timer = this.sendTimers.get(m.id);
     if (timer) {
@@ -3447,6 +3481,66 @@ export class ServerConn {
     }
     this.pendingDm = user;
     this.send({ t: 'dm_open', user });
+  }
+
+  /**
+   * Presses of ours waiting for their bot, by message (feature `press`; bots-proposal §13): one at
+   * a time for a panel. Each ends with the bot's edit of that message or a new message of the bot
+   * in that channel, with a refusal, at once when nobody took it, or after `PRESS_WAIT_MS`.
+   */
+  pressing = $state<Record<string, Pressing>>({});
+  /** How a press of ours ended without an answer, by message, until the bot says something there. */
+  pressEnded = $state<Record<string, PressEnd>>({});
+  private pressTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  /**
+   * Presses `button` (a button's id, or the id of an option chosen) of the panel of the bot's
+   * message `msg`. Whether it is pressable at all is the caller's: a panel drawn from a signed
+   * message of a member marked a bot now. False when nothing was sent.
+   */
+  press(channel: string, msg: string, button: string): boolean {
+    if (!this.info || !this.has('press') || this.pressing[msg]) return false;
+    if (Object.keys(this.pressing).length >= MAX_PRESSING) return false;
+    const item = this.logs[channel]?.items.find((x) => x.id === msg);
+    if (!item || item.author === this.me?.id) return false;
+    const id = ulid();
+    const ts = Date.now();
+    const sig = sign(this.hooks.identity(), pressPayload(this.info.id, channel, msg, button, id, ts));
+    if (!this.send({ t: 'press', channel, msg, button, id, ts, sig })) return false;
+    delete this.pressEnded[msg];
+    this.pressing[msg] = { id, channel, button, bot: item.author };
+    this.pressTimers.set(
+      msg,
+      setTimeout(() => this.endPress(msg, 'silent'), PRESS_WAIT_MS),
+    );
+    return true;
+  }
+
+  /** The press waiting on `msg` is over: answered (`why` absent), or not. */
+  private endPress(msg: string, why?: PressEnd['why']): void {
+    const p = this.pressing[msg];
+    if (!p) return;
+    clearTimeout(this.pressTimers.get(msg));
+    this.pressTimers.delete(msg);
+    delete this.pressEnded[msg];
+    delete this.pressing[msg];
+    if (!why) return;
+    const ended = Object.keys(this.pressEnded);
+    if (ended.length >= MAX_PRESS_ENDED) delete this.pressEnded[ended[0]];
+    this.pressEnded[msg] = { bot: p.bot, why };
+  }
+
+  /** The message `id` that a press of ours waits on, by the press's id. */
+  private pressedMessage(pressId: string): string | undefined {
+    return Object.keys(this.pressing).find((msg) => this.pressing[msg].id === pressId);
+  }
+
+  /** The bot said something in `channel`: a new message, or an edit of `msg`. */
+  private botSaid(channel: string, author: string | null, msg: string | null): void {
+    for (const [at, p] of Object.entries(this.pressing)) {
+      if (p.channel === channel && (at === msg || p.bot === author)) this.endPress(at);
+    }
+    if (msg && this.pressEnded[msg]) delete this.pressEnded[msg];
   }
 
   /** Pokes that reached us and are not dismissed yet, newest last. */

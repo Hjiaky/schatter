@@ -10,6 +10,7 @@
 //! - [`verify`]: the signature checks, for whoever keeps messages.
 //! - [`ephemeral`]: messages kept by nobody, and their files on the way in.
 //! - [`panel`]: what a bot shows beyond text, read strictly and built to be sent.
+//! - [`press`]: a button of a panel pressed: sent signed, checked when it comes.
 //! - [`voice`]: a voice connection: microphone, the others' voices, screens.
 //! - [`http`]: plain HTTP to a server, for pictures, files and uploads.
 //!
@@ -23,6 +24,7 @@ mod error;
 pub mod http;
 mod identity;
 pub mod panel;
+pub mod press;
 mod session;
 pub mod state;
 mod tls;

@@ -836,7 +836,18 @@
           <Attachments {conn} message={m} />
           <GameInvite {conn} {m} />
           {#if panel}
-            <Panel {panel} rides={edged} />
+            {@const ended = conn.pressEnded[m.id]}
+            <Panel
+              {panel}
+              rides={edged}
+              onpress={conn.has('press') && m.author !== conn.me?.id ? (id) => conn.press(m.channel, m.id, id) : undefined}
+              pressed={conn.pressing[m.id]?.button ?? null}
+              said={ended
+                ? ended.why === 'offline'
+                  ? t('chat.panel.offline', { name: nameOf(ended.bot) })
+                  : t('chat.panel.silent', { name: nameOf(ended.bot) })
+                : null}
+            />
           {/if}
           {#if m.reactions?.length}
             <div class="reactions">

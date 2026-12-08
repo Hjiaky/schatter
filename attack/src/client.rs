@@ -236,6 +236,18 @@ impl Client {
         json!({"t": "act", "id": id, "ts": TS, "act": act, "sig": sig})
     }
 
+    /// A press of `button` of the message `msg`, signed now: a press of
+    /// another time is refused before the budget is reached.
+    pub fn press(&self, channel: &str, msg: &str, button: &str) -> Value {
+        let id = new_id();
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as i64);
+        let sig = self.sign(&proto::press_payload(&self.server_id, channel, msg, button, &id, ts));
+        json!({"t": "press", "channel": channel, "msg": msg, "button": button, "id": id,
+               "ts": ts, "sig": sig})
+    }
+
     pub fn poke(&self, to: &str) -> Value {
         let id = new_id();
         let sig = self.sign(&proto::poke_payload(&self.server_id, to, &id, TS, ""));

@@ -50,6 +50,30 @@ export function startServer(args) {
   };
 }
 
+// `bots/example` (built by `cargo build` with the server), joining the server on `port` by the
+// invite `code` under a key of its own. `log` is what it has written so far; `stop` ends it.
+export function startBot(port, code) {
+  const bot = ['release', 'debug'].map((profile) => join(root, 'target', profile, 'schatter-example-bot')).find(existsSync);
+  if (!bot) throw new Error('No example bot found. Run `cargo build` first.');
+  const dir = mkdtempSync(join(tmpdir(), 'schatter-e2e-bot-'));
+  const child = spawn(bot, ['--server', `http://127.0.0.1:${port}`, '--key', join(dir, 'harbour.key'), '--invite', code, '--name', 'Harbour'], {
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...process.env, NO_COLOR: '1' },
+  });
+  let log = '';
+  child.stdout.on('data', (d) => (log += d));
+  child.stderr.on('data', (d) => (log += d));
+  return {
+    get log() {
+      return log;
+    },
+    stop() {
+      if (child.exitCode === null) child.kill();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+}
+
 // What the browsers hear as their microphone. Chromium's own stand-in is a
 // beep, and the voice gate rightly takes a beep for noise; so a browser gets
 // a sound made for it, as the arguments it has to be started with.
