@@ -308,11 +308,12 @@ impl Client {
                         th,
                     ))
                     .child(
-                        text(name)
+                        text(name.clone())
                             .font(TEXT_M)
                             .color(colour)
                             .group_color(th.text)
                             .truncate()
+                            .help_when_truncated(name)
                             .grow(1.0)
                             .min_w(0.0),
                     )

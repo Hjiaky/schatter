@@ -99,10 +99,11 @@ impl Client {
         }
         title = title
             .child(
-                text(name)
+                text(name.clone())
                     .font(weight(TEXT_M, MEDIUM))
                     .color(th.text)
                     .truncate()
+                    .help_when_truncated(name)
                     .grow(1.0)
                     .min_w(0.0),
             )
@@ -560,6 +561,7 @@ impl Client {
                 .child(
                     small(name.clone(), th.text_2)
                         .truncate()
+                        .help_when_truncated(name.clone())
                         .grow(1.0)
                         .min_w(0.0),
                 );
@@ -1001,6 +1003,7 @@ impl Client {
             .child(
                 parts::words(name.clone(), th.text)
                     .truncate()
+                    .help_when_truncated(name.clone())
                     .grow(1.0)
                     .min_w(0.0),
             )
@@ -1182,9 +1185,12 @@ impl Client {
     }
 }
 
+/// A channel's name in its row, cut short where it is long; the whole of
+/// it then shows while the pointer rests on it.
 fn row_name(name: String, strong: bool, th: &Theme) -> El {
-    parts::words(name, if strong { th.text } else { th.text_2 })
+    parts::words(name.clone(), if strong { th.text } else { th.text_2 })
         .truncate()
+        .help_when_truncated(name)
         .grow(1.0)
         .min_w(0.0)
 }
