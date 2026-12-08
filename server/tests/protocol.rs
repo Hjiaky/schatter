@@ -13038,7 +13038,7 @@ async fn a_panel_is_sent_by_a_bot_and_held_to_its_bounds() {
         json!({"v": 1, "blocks": [status("idle", json!("t"))], "style": "red"}),
         json!({"v": 1, "blocks": vec![status("idle", json!("t")); 7]}),
         // Kinds and keys that are not written down.
-        one(json!({"k": "progress", "at": 1, "of": 2})),
+        one(json!({"k": "later", "at": 1, "of": 2})),
         one(json!({"k": "html", "text": "<b>"})),
         one(json!({"text": "no kind"})),
         one(json!({"k": 7})),
@@ -13182,4 +13182,414 @@ async fn a_panel_is_sent_by_a_bot_and_held_to_its_bounds() {
         .edit_raw_meta(&text, &plain, "Plain", &ui(&a_panel()))
         .await;
     refused(&answer, "Only a bot sends a panel.");
+}
+
+// ---------------------------------------------------------------- step 6
+//
+// Progress and kept panels (`docs/design/bots-proposal.md` §14).
+
+/// A panel of one status and a progress, as a bot that plays something
+/// sends it.
+fn a_playing_panel(progress: Value) -> String {
+    json!({"ui": {"v": 1, "blocks": [
+        {"k": "status", "state": "busy", "text": "Playing"},
+        progress,
+    ]}})
+    .to_string()
+}
+
+#[tokio::test]
+async fn progress_is_a_block_held_to_whole_seconds_within_a_day() {
+    let (_server, mut owner, ready, mut others) = server_with(&["Tuner", "Mia"]).await;
+    let features = ready["server"]["features"].as_array().unwrap();
+    assert!(features.contains(&json!("progress")), "{features:?}");
+    let mut mia = others.pop().unwrap();
+    let mut bot = others.pop().unwrap();
+    let text = channel_id(&ready, "text");
+    owner
+        .acted(json!({"k": "bot", "user": bot.id, "on": true}))
+        .await;
+    let refused = |answer: &Value, why: &str| {
+        assert_eq!(answer["t"], "error", "{answer}");
+        assert_eq!(answer["code"], "bad_request", "{answer}");
+        assert_eq!(answer["message"], why, "{answer}");
+    };
+
+    // At its ends it is taken, and passed on byte for byte.
+    for progress in [
+        json!({"k": "progress", "at": 0, "of": 1}),
+        json!({"k": "progress", "at": 86_400, "of": 86_400}),
+        json!({"k": "progress", "at": 0, "of": 200, "since": 0}),
+        json!({"k": "progress", "at": 3, "of": 200, "since": schatter_proto::MAX_TIME_MS}),
+    ] {
+        let meta = a_playing_panel(progress);
+        let answer = bot.send_raw_meta(&text, "Low Tide", &meta).await;
+        assert_eq!(answer["t"], "message", "{answer}");
+        assert_eq!(answer["m"]["meta"], meta);
+        let id = answer["m"]["id"].as_str().unwrap().to_owned();
+        assert_eq!(mia.answer_to(&id, "message").await["m"]["meta"], meta);
+    }
+
+    // One past each end, a number that is no whole second, a key that is
+    // not written down, or a second progress: refused.
+    for progress in [
+        json!({"k": "progress", "at": 0, "of": 0}),
+        json!({"k": "progress", "at": 2, "of": 1}),
+        json!({"k": "progress", "at": 0, "of": 86_401}),
+        json!({"k": "progress", "at": -1, "of": 1}),
+        json!({"k": "progress", "at": 0.5, "of": 1}),
+        json!({"k": "progress", "at": 1.0, "of": 2}),
+        json!({"k": "progress", "at": "1", "of": 2}),
+        json!({"k": "progress", "at": 1, "of": 18_446_744_073_709_551_615_u64}),
+        json!({"k": "progress", "of": 2}),
+        json!({"k": "progress", "at": 1}),
+        json!({"k": "progress", "at": 1, "of": 2, "since": -1}),
+        json!({"k": "progress", "at": 1, "of": 2, "since": schatter_proto::MAX_TIME_MS + 1}),
+        json!({"k": "progress", "at": 1, "of": 2, "since": 1e300}),
+        json!({"k": "progress", "at": 1, "of": 2, "since": null}),
+        json!({"k": "progress", "at": 1, "of": 2, "since": "now"}),
+        json!({"k": "progress", "at": 1, "of": 2, "speed": 2}),
+    ] {
+        let answer = bot
+            .send_raw_meta(&text, "Low Tide", &a_playing_panel(progress.clone()))
+            .await;
+        refused(&answer, "Invalid panel.");
+    }
+    let one = json!({"k": "progress", "at": 1, "of": 2});
+    let twice = json!({"ui": {"v": 1, "blocks": [one, one]}}).to_string();
+    refused(
+        &bot.send_raw_meta(&text, "Low Tide", &twice).await,
+        "Invalid panel.",
+    );
+    // Only a bot shows how far along something is.
+    refused(
+        &mia.send_raw_meta(&text, "Low Tide", &a_playing_panel(one.clone()))
+            .await,
+        "Only a bot sends a panel.",
+    );
+}
+
+impl Client {
+    /// Asks for what is kept at the top of `channel`: the ids of the
+    /// messages of the answer, or the error.
+    async fn kept(&mut self, channel: &str) -> Result<Vec<String>, Value> {
+        self.send(json!({"t": "kept_get", "channel": channel}))
+            .await;
+        loop {
+            let frame = self.recv().await;
+            if frame["t"] == "error" {
+                return Err(frame);
+            }
+            if frame["t"] == "kept" && frame["channel"] == channel {
+                return Ok(kept_ids(&frame));
+            }
+        }
+    }
+
+    /// Sends a panel of a bot to `channel`; its id.
+    async fn panel_message(&mut self, channel: &str, text: &str) -> String {
+        let meta = a_playing_panel(json!({"k": "progress", "at": 0, "of": 180}));
+        let answer = self.send_raw_meta(channel, text, &meta).await;
+        assert_eq!(answer["t"], "message", "{answer}");
+        answer["m"]["id"].as_str().unwrap().to_owned()
+    }
+
+    /// The `keep` entries of the audit log.
+    async fn keeps_logged(&mut self) -> usize {
+        self.send(json!({"t": "audit_get"})).await;
+        let log = self.recv_t("audit").await["entries"].clone();
+        log.as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["act"].as_str().unwrap().contains(r#""k":"keep""#))
+            .count()
+    }
+}
+
+fn kept_ids(frame: &Value) -> Vec<String> {
+    frame["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn keep(channel: &str, msg: &str, on: bool) -> Value {
+    json!({"k": "keep", "channel": channel, "msg": msg, "on": on})
+}
+
+#[tokio::test]
+async fn a_panel_is_kept_by_who_may_manage_messages_and_never_by_its_bot() {
+    let (_server, mut owner, ready, mut others) =
+        server_with(&["Tuner", "Projector", "Gull", "Wren", "Mia"]).await;
+    let features = ready["server"]["features"].as_array().unwrap();
+    assert!(features.contains(&json!("kept")), "{features:?}");
+    let mut mia = others.pop().unwrap();
+    let mut wren = others.pop().unwrap();
+    let mut gull = others.pop().unwrap();
+    let mut film = others.pop().unwrap();
+    let mut tuner = others.pop().unwrap();
+    let text = channel_id(&ready, "text");
+    let voice = channel_id(&ready, "voice");
+    for bot in [&tuner.id, &film.id, &gull.id, &wren.id] {
+        owner
+            .acted(json!({"k": "bot", "user": bot, "on": true}))
+            .await;
+    }
+    let low_tide = tuner.panel_message(&text, "Low Tide").await;
+    let plain = tuner.send_raw_meta(&text, "Plain", "{}").await["m"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mine = mia.send_raw_meta(&text, "Mine", "{}").await["m"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(owner.kept(&text).await.unwrap(), Vec::<String>::new());
+
+    // A bot keeps nothing, its own panel least of all; a member who may
+    // not manage messages there keeps nothing either.
+    assert_eq!(
+        tuner.refused(keep(&text, &low_tide, true)).await,
+        "forbidden"
+    );
+    assert_eq!(mia.refused(keep(&text, &low_tide, true)).await, "forbidden");
+    assert_eq!(
+        mia.refused(keep(&text, &low_tide, false)).await,
+        "forbidden"
+    );
+
+    // Only a bot's message with a panel, in that very channel.
+    let only = |frame: Value| {
+        assert_eq!(frame["code"], "bad_request", "{frame}");
+        assert_eq!(frame["message"], "Only a bot's panel is kept.", "{frame}");
+    };
+    owner.act(keep(&text, &plain, true)).await;
+    only(owner.recv_t("error").await);
+    owner.act(keep(&text, &mine, true)).await;
+    only(owner.recv_t("error").await);
+    assert_eq!(
+        owner.refused(keep(&voice, &low_tide, true)).await,
+        "not_found"
+    );
+    assert_eq!(
+        owner.refused(keep(&text, "nosuchmessage", true)).await,
+        "not_found"
+    );
+    assert_eq!(
+        owner.refused(keep("nosuchchannel", &low_tide, true)).await,
+        "not_found"
+    );
+    assert_eq!(owner.keeps_logged().await, 0);
+
+    // Kept: everyone who may view the channel is told the whole list,
+    // and the action is in the log.
+    owner.acted(keep(&text, &low_tide, true)).await;
+    let told = mia.recv_t("kept").await;
+    assert_eq!(told["channel"], text);
+    assert_eq!(kept_ids(&told), std::slice::from_ref(&low_tide));
+    assert_eq!(told["messages"][0]["author"], tuner.id);
+    assert_eq!(owner.recv_t("kept").await["channel"], text);
+    assert_eq!(
+        mia.kept(&text).await.unwrap(),
+        std::slice::from_ref(&low_tide)
+    );
+    assert_eq!(owner.keeps_logged().await, 1);
+
+    // Said again, it changes nothing: confirmed, not passed on, not logged.
+    owner.acted(keep(&text, &low_tide, true)).await;
+    owner.acted(keep(&text, &plain, false)).await;
+    mia.expect_no("kept").await;
+    assert_eq!(owner.keeps_logged().await, 1);
+
+    // One per bot and channel: another of the same bot takes its place.
+    let paper_boats = tuner.panel_message(&text, "Paper Boats").await;
+    owner.acted(keep(&text, &paper_boats, true)).await;
+    assert_eq!(
+        kept_ids(&mia.recv_t("kept").await),
+        std::slice::from_ref(&paper_boats)
+    );
+
+    // Three a channel; a fourth bot's is refused, one past the end.
+    let reel = film.panel_message(&text, "The Long Table").await;
+    let gulls = gull.panel_message(&text, "Tides").await;
+    let wrens = wren.panel_message(&text, "Weather").await;
+    owner.acted(keep(&text, &reel, true)).await;
+    owner.acted(keep(&text, &gulls, true)).await;
+    owner.act(keep(&text, &wrens, true)).await;
+    let full = owner.recv_t("error").await;
+    assert_eq!(
+        full["message"], "A channel keeps at most 3 panels.",
+        "{full}"
+    );
+    assert_eq!(
+        owner.kept(&text).await.unwrap(),
+        [paper_boats.clone(), reel.clone(), gulls.clone()]
+    );
+    // Replacing one of the three is not a fourth.
+    let gulls_again = gull.panel_message(&text, "Tides, later").await;
+    owner.acted(keep(&text, &gulls_again, true)).await;
+    assert_eq!(
+        owner.kept(&text).await.unwrap(),
+        [paper_boats.clone(), reel.clone(), gulls_again.clone()]
+    );
+
+    // It ends when the message is deleted, when an edit takes its panel
+    // away, when the mark goes and when the bot leaves; none of that is
+    // logged as a keep.
+    let logged = owner.keeps_logged().await;
+    film.delete(&text, &reel).await;
+    film.recv_t("deleted").await;
+    assert_eq!(
+        owner.kept(&text).await.unwrap(),
+        [paper_boats.clone(), gulls_again.clone()]
+    );
+    let answer = gull
+        .edit_raw_meta(&text, &gulls_again, "Tides, over", "{}")
+        .await;
+    assert_eq!(answer["t"], "edited", "{answer}");
+    assert_eq!(
+        owner.kept(&text).await.unwrap(),
+        std::slice::from_ref(&paper_boats)
+    );
+    // An edit that keeps its panel keeps its place.
+    let meta = a_playing_panel(json!({"k": "progress", "at": 40, "of": 180, "since": FILE_TS}));
+    let answer = tuner
+        .edit_raw_meta(&text, &paper_boats, "Paper Boats", &meta)
+        .await;
+    assert_eq!(answer["t"], "edited", "{answer}");
+    owner.acted(keep(&text, &wrens, true)).await;
+    assert_eq!(
+        owner.kept(&text).await.unwrap(),
+        [paper_boats.clone(), wrens.clone()]
+    );
+    owner
+        .acted(json!({"k": "bot", "user": wren.id, "on": false}))
+        .await;
+    owner
+        .acted(json!({"k": "bot", "user": wren.id, "on": true}))
+        .await;
+    assert_eq!(
+        owner.kept(&text).await.unwrap(),
+        std::slice::from_ref(&paper_boats)
+    );
+    tuner.acted(json!({"k": "leave"})).await;
+    assert_eq!(owner.kept(&text).await.unwrap(), Vec::<String>::new());
+    assert_eq!(owner.keeps_logged().await, logged + 1);
+
+    // Let go by a signed action, logged, passed on.
+    let weather = wren.panel_message(&text, "Weather, again").await;
+    owner.acted(keep(&text, &weather, true)).await;
+    owner.acted(keep(&text, &weather, false)).await;
+    assert_eq!(owner.kept(&text).await.unwrap(), Vec::<String>::new());
+    assert_eq!(owner.keeps_logged().await, logged + 3);
+
+    // Who is let manage messages in a channel keeps there, from the
+    // database at this request, and in a voice channel's writing too.
+    owner
+        .acted(
+            json!({"k": "acl_set", "channel": voice, "perm": "manage_messages",
+                      "subjects": [format!("u:{}", mia.id)]}),
+        )
+        .await;
+    let in_voice = wren.panel_message(&voice, "Weather in the lounge").await;
+    mia.acted(keep(&voice, &in_voice, true)).await;
+    assert_eq!(
+        mia.kept(&voice).await.unwrap(),
+        std::slice::from_ref(&in_voice)
+    );
+    owner
+        .acted(
+            json!({"k": "acl_set", "channel": voice, "perm": "manage_messages",
+                      "subjects": null}),
+        )
+        .await;
+    assert_eq!(
+        mia.refused(keep(&voice, &in_voice, false)).await,
+        "forbidden"
+    );
+
+    // Channels only: a conversation between two keeps nothing.
+    wren.send(json!({"t": "dm_open", "user": mia.id})).await;
+    let dm = wren.recv_t("dm").await["dm"]["channel"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let in_dm = wren.panel_message(&dm, "Weather for you").await;
+    let answer = mia.refused(keep(&dm, &in_dm, true)).await;
+    assert_eq!(answer, "bad_request");
+    let refusal = mia.kept(&dm).await.unwrap_err();
+    assert_eq!(
+        refusal["message"], "Panels are kept in channels only.",
+        "{refusal}"
+    );
+}
+
+#[tokio::test]
+async fn who_may_not_view_a_channel_learns_nothing_of_what_is_kept_there() {
+    let (_server, mut owner, ready, mut others) = server_with(&["Tuner", "Mia"]).await;
+    let mut mia = others.pop().unwrap();
+    let mut tuner = others.pop().unwrap();
+    owner
+        .acted(json!({"k": "bot", "user": tuner.id, "on": true}))
+        .await;
+    owner
+        .acted(
+            json!({"k": "channel_create", "name": "backroom", "kind": "text",
+                      "view": ["r:admin", format!("u:{}", tuner.id)]}),
+        )
+        .await;
+    let backroom = owner.recv_t("ready").await["channels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "backroom")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let tide = tuner.panel_message(&backroom, "Low Tide").await;
+    owner.acted(keep(&backroom, &tide, true)).await;
+    // Mia is not told, and asking is answered as for a channel that is not
+    // there, whether something is kept or not.
+    mia.expect_no("kept").await;
+    let refusal = mia.kept(&backroom).await.unwrap_err();
+    assert_eq!(refusal["code"], "not_found", "{refusal}");
+    let nothing = mia.kept("nosuchchannel").await.unwrap_err();
+    assert_eq!(nothing["code"], refusal["code"]);
+    assert_eq!(nothing["message"], refusal["message"]);
+    // Nor may she keep or let go there, even with the message's id.
+    assert_eq!(
+        mia.refused(keep(&backroom, &tide, false)).await,
+        "not_found"
+    );
+    // The log names the channel: moderators who may not see it do not
+    // read the entry.
+    owner
+        .acted(json!({"k": "role", "user": mia.id, "role": "mod"}))
+        .await;
+    mia.send(json!({"t": "audit_get"})).await;
+    let log = mia.recv_t("audit").await["entries"].clone();
+    assert!(
+        log.as_array()
+            .unwrap()
+            .iter()
+            .all(|e| !e["act"].as_str().unwrap().contains(r#""k":"keep""#)),
+        "{log}"
+    );
+
+    // A ban ends it, with its purge of what the bot wrote.
+    let text = channel_id(&ready, "text");
+    let shore = tuner.panel_message(&text, "Shore").await;
+    owner.acted(keep(&text, &shore, true)).await;
+    assert_eq!(
+        owner.kept(&text).await.unwrap(),
+        std::slice::from_ref(&shore)
+    );
+    owner
+        .acted(json!({"k": "ban", "user": tuner.id, "purge": 3600}))
+        .await;
+    assert_eq!(owner.kept(&text).await.unwrap(), Vec::<String>::new());
+    assert_eq!(owner.kept(&backroom).await.unwrap(), Vec::<String>::new());
 }

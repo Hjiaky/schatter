@@ -120,6 +120,7 @@ async fn ask(session: &mut Session, state: &mut State, channel: &str, harbour: &
             Block::Buttons(items) if items.len() == 2 => "two buttons",
             Block::Buttons(_) => "buttons",
             Block::Choice(_) => "choice",
+            Block::Progress(_) => "progress",
         })
         .collect();
     assert_eq!(kinds, ["fields", "status", "two buttons", "choice"]);

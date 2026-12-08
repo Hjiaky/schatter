@@ -160,6 +160,11 @@ pub enum Request {
         channel: String,
         ids: Vec<String>,
     },
+    /// The panels kept at the top of a channel (feature `kept`); answered
+    /// with [`Frame::Kept`]. See [`crate::Handle::ask_kept`].
+    KeptGet {
+        channel: String,
+    },
     ReactionsGet {
         id: String,
     },
@@ -478,6 +483,15 @@ pub enum Action {
     CaseGift {
         user: String,
         n: u32,
+    },
+    /// Keeps the panel of a bot's message `msg` at the top of `channel`
+    /// (`on`), in the place of that bot's kept one, or lets it go (feature
+    /// `kept`; whoever may manage messages there and is no bot; channels
+    /// only). See [`crate::Handle::keep`].
+    Keep {
+        channel: String,
+        msg: String,
+        on: bool,
     },
 }
 
@@ -1223,6 +1237,14 @@ pub enum Frame {
         #[serde(default)]
         gone: Vec<String>,
     },
+    /// The messages whose panels are kept at the top of `channel`, the one
+    /// kept first first (feature `kept`). A [`crate::Session`] passes on
+    /// none with more than [`schatter_proto::panel::MAX_KEPT`]; what
+    /// [`crate::State`] keeps of it, and draws, is [`crate::State::kept`].
+    Kept {
+        channel: String,
+        messages: Vec<Message>,
+    },
     /// The text of a message was replaced. The frame does not name the
     /// author, so whoever keeps the message checks the new signature with
     /// [`crate::verify::edited`].
@@ -1475,9 +1497,9 @@ impl Frame {
         }
         match &mut frame {
             Frame::Message { m } => m.mend(),
-            Frame::History { messages, .. } | Frame::Messages { messages, .. } => {
-                messages.iter_mut().for_each(Message::mend)
-            }
+            Frame::History { messages, .. }
+            | Frame::Messages { messages, .. }
+            | Frame::Kept { messages, .. } => messages.iter_mut().for_each(Message::mend),
             _ => {}
         }
         Ok(frame)
@@ -1495,7 +1517,10 @@ impl Frame {
             }
             | Frame::Messages {
                 channel, messages, ..
-            } => id_fits(channel) && messages.iter().all(Message::fits),
+            }
+            | Frame::Kept { channel, messages } => {
+                id_fits(channel) && messages.iter().all(Message::fits)
+            }
             Frame::Edited {
                 channel,
                 id,

@@ -1238,6 +1238,8 @@ async fn malformed(out: &Path) -> Result<()> {
         ("audit before i64 min", json!({"t": "audit_get", "before": i64::MIN, "limit": u32::MAX}).to_string().into_bytes()),
         ("members_get 20000 ids", json!({"t": "members_get", "ids": vec!["a".repeat(64); 20000]}).to_string().into_bytes()),
         ("messages_get 20000 ids", json!({"t": "messages_get", "channel": general, "ids": vec!["a".repeat(16); 20000]}).to_string().into_bytes()),
+        ("kept_get channel 300 kB", json!({"t": "kept_get", "channel": "c".repeat(300_000)}).to_string().into_bytes()),
+        ("kept_get channel a list", json!({"t": "kept_get", "channel": vec![general.clone(); 20000]}).to_string().into_bytes()),
         ("send ts i64 max", json!({"t": "send", "channel": general, "id": new_id(), "ts": i64::MAX, "content": "x", "sig": "00"}).to_string().into_bytes()),
         ("send ts negative", json!({"t": "send", "channel": general, "id": new_id(), "ts": -1, "content": "x", "sig": "00"}).to_string().into_bytes()),
         ("file_begin size u64 max", json!({"t": "file_begin", "id": new_id(), "channel": general, "size": u64::MAX, "sha256": random_hex(32)}).to_string().into_bytes()),

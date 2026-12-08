@@ -314,3 +314,104 @@ cannot be pressed. In the web client: `data-testid` `panel`, `panel-fields`, `pa
   it does not, and with `ui` it is refused. Without, it is taken and the panel is gone.
 - A key twice in `meta` is not refused (every reader here keeps the last); this is Known gap 33
   in `docs/ARCHITECTURE.md`.
+
+## 14. Progress and kept panels, as built (step 6)
+
+Fixed here so that server, core and both clients are built to the same thing. Where this and §11
+differ, this holds. The numbers are in `proto::panel`, which the server and the core both take.
+
+### 14.1 The `progress` block
+
+Feature `progress` in the server's list. A panel (§12) may carry, besides the kinds of §12:
+
+```
+{"k": "progress", "at": n, "of": n, "since"?: ts}          at most one in a panel
+```
+
+- `at` and `of` are whole seconds: JSON integers (`3.0`, `"3"` and `-1` are not), `of` from 1 to
+  86 400 (a day: a film is a few hours), `at` from 0 to `of`.
+- `since`, if there, is a time as the server writes one: an integer of unix milliseconds from 0
+  to `MAX_TIME_MS` (`proto`), as `ts` everywhere else.
+- No other key. A second `progress` block in one panel is refused.
+- **Without `since` the bar stands** at `at` (paused, or a bot that edits as it goes). **With
+  `since`, a client counts on by its own clock**: it shows `at + ⌊(now − since) / 1000⌋`, never
+  less than `at` (a `since` in the future, or a clock behind, holds the bar at `at`, it never runs
+  backwards) and never more than `of` (a `since` far in the past shows the end). It counts in
+  64-bit integers, saturating, or in doubles, which hold every number above exactly. A bar at
+  `of` asks for no more ticks. The bot sends no edit per second (the media spike, finding 9: the
+  day's text would not have room); it edits when it pauses, seeks or moves on.
+- A client that does not know the kind leaves the block out and draws the rest (§12), so a
+  server may hand a panel with progress to old clients: both parsers here, from before this step,
+  do so (checked in their tests). A server that does not list `progress` refuses the block
+  ("Invalid panel."), as any kind it does not know; a bot asks for the feature first.
+
+**Drawn** as on the specimen page: a thin bar and the two times, `m:ss / m:ss` (`h:mm:ss` from an
+hour on), in `--text-2`, never the accent, which says "yours". In the web client one timer
+counts for every bar on the page, ticks once a second only while a counting bar is on screen and
+the tab is visible, and none ticks when someone asks for reduced motion: then the times still
+move, once a second, and the bar does not animate between them. `data-testid="panel-progress"`
+with `data-at` (the second shown), `data-of` and `data-running`.
+
+### 14.2 A kept panel
+
+Feature `kept` in the server's list. One message of a bot, with a panel, may be **kept** at the
+top of a channel's writing; it shows there in its newest edit, so a bot changes it by editing as
+ever.
+
+Kept by a person, never by the bot, by a signed action:
+
+```
+act {"k": "keep", "channel": id, "msg": id, "on": true|false}
+```
+
+- **Who:** a member who is not marked a bot, not timed out, may view the channel and may manage
+  messages there (`manage_messages`; owner, admins, and moderators by default), all decided from
+  the database at this request. Whoever may not view the channel is answered as if it were not
+  there ("Channel not found."); whoever may view it and not manage messages, or is a bot, is
+  refused (`forbidden`).
+- **Where:** a text or a voice channel (a voice channel is written in like one); not a
+  conversation between two ("Panels are kept in channels only."). Keeping a panel is moderating
+  a room; a conversation has nobody to moderate it, and its two people see each message anyway.
+- **What:** `on: true` names a message in this channel, not deleted ("Message not found."
+  otherwise), whose author is marked a bot now and which carries a panel ("Only a bot's panel is
+  kept." otherwise). **One per bot and channel:** keeping another message of the same bot there
+  replaces the one kept. **At most 3 per channel** (`proto::panel::MAX_KEPT`): a fourth bot's is
+  refused ("A channel keeps at most 3 panels."). `on: false` lets go of that message.
+- **What changes nothing tells nobody:** keeping what is kept, or letting go of what is not, is
+  confirmed (`acted`) and nothing else: not written, not logged, not broadcast.
+- **Logged** like its neighbours, signed, in the audit log, as about the channel: admins read it,
+  and moderators who may see the channel.
+- **It ends** when the message is deleted (by anyone, a purge included), when an edit takes its
+  panel away, when the author's mark goes, when the author leaves or is removed, and when the
+  channel is deleted. An ending is not announced: everyone who could see the kept panel saw its
+  cause (`deleted`, `purged`, `edited`, `member`, `channel_deleted`) and stops drawing it. Endings
+  are not logged; they are the effects of what was.
+
+How a client learns what is kept, bounded and only for who may see it:
+
+```
+kept_get {"channel": id}                                     → kept, to this connection
+kept     {"channel": id, "messages": [message, …]}          0 to 3 messages, kept first first
+```
+
+- `kept_get` is a read, on the reading budget, answered to the asking connection. Refused like
+  `history` for a channel one may not view, and for a conversation.
+- `kept` always carries the whole list of the channel, as messages are carried everywhere (signed
+  fields, files, reactions as the reader sees them). It is the answer to `kept_get`, and it goes
+  to every connection that may view the channel whenever a `keep` changes the list.
+- Not in `ready`: a client asks for the channel it opens, and again after each `ready` and
+  reconnect. `ready` does not grow by it.
+
+**The core and the clients** take from `kept` at most 3 messages, only for a channel they know,
+only those of that channel whose signature holds, whose author is marked a bot now and whose
+panel reads by the rules of §12 and §14.1; the rest is left out (a server can name a person's
+message, or a hundred). They keep the list up from `edited` (checked against the author, as in
+the log; a version without a panel, or not signed, leaves the list), `deleted`, `purged`, and a
+`member` frame that takes the mark away or says the bot is gone.
+
+**Drawn** at the top of the channel's writing, above the list of messages, as on the specimen
+page: a tone apart (`--surface-side`), the bot's square and name, "bot" and "kept here", its
+text, its panel. It folds to one line (the bot's name and its text) and unfolds again; folded or
+not is the reader's, remembered per channel in this browser. The menu of a bot's message with a
+panel offers "Keep at the top" and, on the kept one, "Let go", to whoever may. In the web client:
+`data-testid` `kept` (per kept panel, with `data-id`), `kept-fold`, `menu-keep`, `menu-unkeep`.

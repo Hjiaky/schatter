@@ -74,6 +74,8 @@ pub const FEATURES: &[&str] = &[
     "regular",
     "bot",
     "panel",
+    "progress",
+    "kept",
 ];
 
 pub const MAX_TOPIC_LEN: usize = 200;
@@ -849,6 +851,11 @@ pub enum ClientMsg {
         channel: String,
         ids: Vec<String>,
     },
+    /// The panels kept at the top of `channel` (feature `kept`), answered
+    /// with `kept`.
+    KeptGet {
+        channel: String,
+    },
     /// Replace the text of one's own message. `sig` is over
     /// [`crate::auth::edit_payload`].
     Edit {
@@ -1171,6 +1178,14 @@ pub enum Action {
         user: String,
         n: u32,
     },
+    /// Keeps the panel of the bot's message `msg` at the top of `channel`
+    /// (`on`), in the place of that bot's kept one, or lets it go. Whoever
+    /// may manage messages there, who is no bot; channels only.
+    Keep {
+        channel: String,
+        msg: String,
+        on: bool,
+    },
     /// States that the member `user` is a program (`on`), or no longer
     /// one. Owner and admins, about a member who holds no role.
     Bot {
@@ -1279,6 +1294,14 @@ pub enum ServerMsg {
         channel: String,
         messages: Vec<Message>,
         gone: Vec<String>,
+    },
+    /// The messages whose panels are kept at the top of `channel`, the one
+    /// kept first first: at most [`schatter_proto::panel::MAX_KEPT`]. The
+    /// answer to `kept_get`, and to everyone who may view the channel
+    /// whenever a `keep` changes the list.
+    Kept {
+        channel: String,
+        messages: Vec<Message>,
     },
     Edited {
         channel: String,

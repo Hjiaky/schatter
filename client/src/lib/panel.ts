@@ -7,6 +7,10 @@
 // text alone stands); a block of a kind not known here is left out and the rest drawn; a panel
 // with nothing left is none. Nothing in it is ever parsed as markup or as a link: drawing it is
 // the component's business, and it draws text.
+//
+// Section 14.1: a `progress` block (feature `progress`) says how far along something is, in whole
+// seconds; with `since` the client counts on by its own clock (`progressAt`), never back, never past
+// the end.
 
 export type PanelState = 'idle' | 'busy' | 'done' | 'failed';
 
@@ -14,7 +18,16 @@ export type PanelBlock =
   | { k: 'fields'; rows: [label: string, value: string][] }
   | { k: 'status'; state: PanelState; text: string }
   | { k: 'buttons'; items: { id: string; label: string; tone?: 'danger' }[] }
-  | { k: 'choice'; id: string; label: string; options: { id: string; label: string }[] };
+  | { k: 'choice'; id: string; label: string; options: { id: string; label: string }[] }
+  | PanelProgress;
+
+/** How far along something is: `at` of `of` whole seconds; counting on from `since` (unix ms) if given. */
+export interface PanelProgress {
+  k: 'progress';
+  at: number;
+  of: number;
+  since?: number;
+}
 
 export interface Panel {
   blocks: PanelBlock[];
@@ -30,6 +43,12 @@ export const PANEL_LIMITS = {
   label: 40,
   value: 120,
   id: 32,
+  /** Seconds a progress may run (`of`): a day. One progress a panel. */
+  progress: 86_400,
+  /** The latest time anyone may name (unix ms); `proto::MAX_TIME_MS`. */
+  time: 8_640_000_000_000_000,
+  /** Panels kept at the top of one channel. */
+  kept: 3,
   /** Characters of `meta` that are looked at at all: far above what the limits allow. */
   meta: 65536,
 } as const;
@@ -106,6 +125,17 @@ function readBlock(b: unknown, ids: Set<string>): PanelBlock | null {
       });
       return { k: 'choice', id: own, label, options };
     }
+    case 'progress': {
+      if (!only(b, ['k', 'at', 'of', 'since'])) throw new Broken();
+      const whole = (x: unknown, max: number): x is number => typeof x === 'number' && Number.isSafeInteger(x) && x >= 0 && x <= max;
+      if (!whole(b.of, PANEL_LIMITS.progress) || b.of < 1 || !whole(b.at, b.of)) throw new Broken();
+      const p: PanelProgress = { k: 'progress', at: b.at, of: b.of };
+      if (b.since !== undefined) {
+        if (!whole(b.since, PANEL_LIMITS.time)) throw new Broken();
+        p.since = b.since;
+      }
+      return p;
+    }
     default:
       // A kind this client does not know: left out. (Its other fields are not looked at.)
       return null;
@@ -126,11 +156,12 @@ export function readPanel(meta: string | null | undefined): Panel | null {
     if (!Array.isArray(ui.blocks) || ui.blocks.length < 1 || ui.blocks.length > PANEL_LIMITS.blocks) return null;
     const ids = new Set<string>();
     const blocks: PanelBlock[] = [];
-    const seen = { buttons: 0, choice: 0 };
+    const seen = { buttons: 0, choice: 0, progress: 0 };
     for (const raw of ui.blocks) {
       const block = readBlock(raw, ids);
       if (!block) continue;
       if ((block.k === 'buttons' || block.k === 'choice') && ++seen[block.k] > PANEL_LIMITS.perKind) return null;
+      if (block.k === 'progress' && ++seen.progress > 1) return null;
       blocks.push(block);
     }
     return blocks.length > 0 ? { blocks } : null;
@@ -138,4 +169,29 @@ export function readPanel(meta: string | null | undefined): Panel | null {
     // Broken, or JSON.parse refusing something: either way there is no panel.
     return null;
   }
+}
+
+/**
+ * Where a progress stands at `now` (unix ms), in whole seconds: `at` without `since`; with it, `at`
+ * and the whole seconds since `since`, never less than `at` (a `since` still to come, or a clock
+ * behind, holds it there) and never more than `of`. Every number here is a safe integer, and so is
+ * their difference: nothing overflows or turns negative.
+ */
+export function progressAt(p: PanelProgress, now: number): number {
+  if (p.since === undefined || !Number.isFinite(now)) return p.at;
+  const gone = Math.floor((now - p.since) / 1000);
+  return gone > 0 ? Math.min(p.of, p.at + gone) : p.at;
+}
+
+/** Whether a progress still moves at `now`: counting, and short of its end. */
+export function progressMoving(p: PanelProgress, now: number): boolean {
+  return p.since !== undefined && progressAt(p, now) < p.of;
+}
+
+/** Seconds as a clock reads them: `m:ss`, or `h:mm:ss` when `longest` (the end) is an hour or more. */
+export function clockOf(seconds: number, longest: number): string {
+  const s = Math.max(0, Math.floor(seconds));
+  const two = (n: number) => String(n).padStart(2, '0');
+  if (longest >= 3600) return `${Math.floor(s / 3600)}:${two(Math.floor(s / 60) % 60)}:${two(s % 60)}`;
+  return `${Math.floor(s / 60)}:${two(s % 60)}`;
 }
