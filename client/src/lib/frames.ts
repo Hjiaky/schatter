@@ -617,6 +617,8 @@ export function readFrame(raw: unknown, info: ServerInfo | null = null): ServerM
       return need({ t: 'file_ticket' as const, id: line(f.id, 64)!, url: line(f.url, 4096)! });
     case 'poked':
       return need({ t: 'poked' as const, id: line(f.id, 64)! });
+    case 'press_sent':
+      return need({ t: 'press_sent' as const, id: line(f.id, 64)!, to: int(f.to)! });
     case 'eph_sent':
       return need({ t: 'eph_sent' as const, id: line(f.id, 64)!, to: int(f.to)!, relay: bool(f.relay)! });
     case 'eph_ack':

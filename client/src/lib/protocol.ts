@@ -477,6 +477,7 @@ export type ClientMsg =
   | { t: 'block'; user: string; on: boolean }
   | { t: 'dm_policy'; allow: 'everyone' | 'nobody' }
   | { t: 'poke'; to: string; id: string; ts: number; text: string; sig: string }
+  | { t: 'press'; channel: string; msg: string; button: string; id: string; ts: number; sig: string }
   | { t: 'dm_archive'; channel: string; on: boolean; seq?: number }
   | { t: 'notify_set'; scope: string; level: NotifyLevel | null }
   | { t: 'set_name'; name: string }
@@ -558,6 +559,7 @@ export type ServerMsg =
   | { t: 'dm_settings'; blocked: string[]; dm_open: boolean }
   | { t: 'poke'; from: string; id: string; ts: number; text: string; sig: string }
   | { t: 'poked'; id: string }
+  | { t: 'press_sent'; id: string; to: number }
   | { t: 'member'; member: Member }
   | { t: 'channel'; channel: Channel }
   | { t: 'channel_deleted'; id: string }
@@ -803,6 +805,14 @@ export const gamePayload = (serverId: string, tableId: string, moduleSha256: str
 /** A poke names who it is for, so a server cannot hand it to someone else. */
 export const pokePayload = (serverId: string, to: string, pokeId: string, ts: number, text: string) =>
   `schatter-poke-v1\n${serverId}\n${to}\n${pokeId}\n${ts}\n${text}`;
+
+/**
+ * A press of a button of a bot's panel (feature `press`, `proto::press_payload`): the presser
+ * names the message and the button (or the option of a choice), so a server cannot turn it into
+ * another press. Nothing is kept: it goes to the bot's connections alone.
+ */
+export const pressPayload = (serverId: string, channel: string, msg: string, button: string, pressId: string, ts: number) =>
+  `schatter-press-v1\n${serverId}\n${channel}\n${msg}\n${button}\n${pressId}\n${ts}`;
 
 /**
  * Whether each of these is a string on one line. Every signed string is lines, and only the field
