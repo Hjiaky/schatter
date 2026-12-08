@@ -1360,9 +1360,29 @@ the screen); `stage.rs` tests the dropping, the sizes and the buffer, and
   painting threads 5, the sound 4, the network 3; six screens: 36, 11, 6,
   4, 3, the filled window 37, 9, 14, 4, 3), so the decoder is the largest
   part there too, and what Rune's two changes act on (the painting
-  threads) is the same size as on X11. Wayland takes 5 to 29 MB more
-  than X11, 22 of them already after the start; it was not looked into
-  where they are. It was not run before the Rune changes (there is no such build
+  threads) is the same size as on X11. Wayland shows 5 to 29 MB more
+  than X11, 22 of them already after the start, and those 22 are where
+  they were looked for (`/proc/PID/smaps` of both runs after the start,
+  the program's own mappings by kind; PSS 163.0 and 140.0 MB, resident
+  set 173.1 and 166.8 MB): 6.3 MB are real and 16.7 are how PSS counts.
+  Real: the window's frames. On Wayland they are a pool of three
+  `wl_shm` buffers of 1600 × 1000 × 4 bytes (`/memfd:rune-frame`, 18.8 MB
+  mapped, 12.5 MB touched); on X11 the window under openbox is smaller
+  (about 1400 × 880 on the 1600 × 1000 screen, not the whole screen as
+  under Sway) and its frames are one MIT-SHM image (4.7 MB), so the two
+  runs do not have one window size, and that is 7.8 MB of the resident
+  difference. Counting: libLLVM (the software Vulkan driver `wgpu` loads
+  without a graphics card) is 46.8 MB resident in the program on both,
+  40 MB of it clean file pages; on X11 36.6 MB of those pages are also
+  mapped by the X server (Xvfb), so PSS gives the program half (28.6 MB)
+  and on Wayland, where Sway does not map them, all (46.8), which is
+  17.8 MB of the PSS difference; the shared-memory image of X11 is
+  halved the same way (2.4 MB against 8.1). Heap, anonymous memory (41.9
+  and 42.1 MB), the program's own code (36.6 MB) and the fonts are the
+  same on both. So the program's own memory is the same on both, up to
+  the larger window and its three buffers on Wayland. (The 46.8 MB of
+  libLLVM is a cost of its own on a machine with no graphics card; it is
+  clean file pages that the system can drop.) It was not run before the Rune changes (there is no such build
   kept), so what the changes gained on Wayland is not measured: only that
   the program as it is kept costs about what it does on X11, where they
   gained a half to two thirds. On Wayland only the first and the third
@@ -1377,7 +1397,31 @@ the screen); `stage.rs` tests the dropping, the sizes and the buffer, and
   (X11: 8.5 s and 3.8 s), because the wheel is a virtual pointer's here
   (`wayland-input.py`), 40 notches and a pause a time, not xdotool's
   clicks, and the busy channel drew 4 frames a second where X11 drew 10;
-  neither is a number to compare. The start (a window in 24 ms, usable
+  the history is not a number to compare, and the frames are explained:
+  messages are not late on Wayland. With `--trace` and a stamp on each
+  line (a stand-in program that timestamps the lines on their way, and a
+  line per frame printed for the test only, not kept), a message in the
+  busy channel is drawn 0 to 11 ms after the program traced it on
+  Wayland (median 8 to 9 ms) and 6 to 11 ms on X11, the same, and the
+  count is made of the frames that follow it: one or two each way. What
+  X11 draws more is a train of 5 to 7 frames, 19 ms apart (the window's
+  timer), after a message when the pointer stands over the message list,
+  where the pointer is parked at 800, 450 for the whole scenario: the
+  rows move under it, the row it is over changes, and its fill and
+  toolbar change in steps. With the pointer parked off the list the same
+  X11 run drew 2.8 frames a second (Wayland 4.4); with it over the list
+  8.8 (9.9 in the measurement above; Wayland 4.2 to 5.2 in five runs). So the 10 against
+  4 is the pointer, not the messages. What is not explained: on Wayland
+  the pointer over the list makes no such train (a move to another row
+  is one frame, 4 ms after the move, in five of five tries) while the
+  row's hover fill and toolbar do appear (a screenshot 700 ms after the
+  move shows them). Whether Wayland skips the step-wise change or
+  stops drawing after its first step was not settled: in one of four
+  screenshots the toolbar of the row the pointer had left was still
+  there 700 ms later, in the others not; Rune's copy was not changed or
+  instrumented. A person on Wayland sees every message at once either
+  way; what is open is the hover's fade, to be looked at by someone with a
+  Wayland desktop and a pointer. The start (a window in 24 ms, usable
   in 72) is Sway's tree asked, not X's.
 
   Rune's `rune` and `rune-image` are built from a copy

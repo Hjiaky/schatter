@@ -246,7 +246,9 @@ and 38.4 % (34.7), at 60 62.7 and 66.4 % (58.5), two screens 30.0 and
 67.4 % (64.5), every size at the frame rate of X11, the filled window all
 30 pictures; idle 0.1 %, the busy channel 3.4 and 3.2 %, the call 6.3 and
 6.7 %; memory 162 MB after start and 300 MB watching six screens (X11:
-140 and 291). So the changes that apply there (1 and 3: the second is
+140 and 291; of the 22 after the start, 6 MB are the larger window and its
+three `wl_shm` buffers and 17 how PSS counts pages that Xvfb maps too,
+see RELEASE.md). So the changes that apply there (1 and 3: the second is
 X11's alone) leave Wayland where X11 stands with all three, a few points
 above it at most sizes (about the spread between runs), and the decoder
 the largest part, as on X11. What is not measured is Wayland before the
