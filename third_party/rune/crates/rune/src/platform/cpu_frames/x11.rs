@@ -306,8 +306,8 @@ impl Drop for Frames {
 }
 
 /// On the display `DISPLAY` names (skipped without one): frames put to a window read back the
-/// same, through shared memory where `RUNE_TRIAL_EXPECT_SHM=1` says the server takes it and
-/// through the socket where it says 0 (`native/rune-trial-tests.sh` runs it on servers of both).
+/// same, through shared memory where `RUNE_X11_EXPECT_SHM=1` says the server takes it and
+/// through the socket where it says 0 (`native/rune-tests.sh` runs it on servers of both).
 #[cfg(test)]
 mod display_tests {
     use x11rb::connection::Connection;
@@ -327,7 +327,7 @@ mod display_tests {
         conn.map_window(window).expect("mapped");
         conn.sync().expect("synced");
         let mut frames = Frames::new(window, visual, false).expect("frames for a 24-bit window");
-        let expect = std::env::var("RUNE_TRIAL_EXPECT_SHM").ok();
+        let expect = std::env::var("RUNE_X11_EXPECT_SHM").ok();
         for (n, size) in [(320u32, 240u32), (320, 240), (320, 240), (200, 120), (200, 120)].into_iter().enumerate() {
             let canvas = frames.begin(size).expect("a buffer");
             assert_eq!(canvas.kept, n != 0 && n != 3, "frame {n}: the buffer keeps the last frame unless it was made anew");

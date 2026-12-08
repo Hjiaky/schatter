@@ -1,6 +1,6 @@
 # Rune (github.com/anomalyco/rune, MIT, see LICENSE) at commit 2f15e4a90648,
-# its crates `rune` and `rune-image` only, copied for the trial described in
-# native/RUNE-TRIAL.md and changed there. native/Cargo.toml takes them in
+# its crates `rune` and `rune-image` only, copied with three changes of ours
+# (README.md beside this file; native/RUNE-CHANGES.md). native/Cargo.toml takes them in
 # place of the git dependency with `[patch."https://github.com/anomalyco/rune"]`;
 # every other crate of Rune still comes from git at the same commit, named
 # below. The rest of this file is Rune's own root manifest, from

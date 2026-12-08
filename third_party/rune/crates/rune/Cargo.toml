@@ -2,7 +2,7 @@
 name = "rune"
 version = "0.0.1"
 # The copy's own root (../../Cargo.toml), named: Cargo otherwise takes the
-# repository's for a path dependency (RUNE-TRIAL.md, "How it is built").
+# repository's for a path dependency (../../README.md).
 workspace = "../.."
 edition.workspace = true
 license.workspace = true

@@ -1,21 +1,21 @@
 #!/usr/bin/env bash
-# Rune's own tests of what the trial changed (RUNE-TRIAL.md), on the copy in
-# ../third_party/rune-trial: they read files across Rune's whole repository,
+# Rune's own tests of what our copy changes (../third_party/rune/README.md,
+# RUNE-CHANGES.md), on the copy in ../third_party/rune: they read files across Rune's whole repository,
 # so they run in a copy of cargo's checkout of Rune at the pinned commit with
-# the trial's two crates laid over it, in Rune's own workspace and lock.
+# the copy's two crates laid over it, in Rune's own workspace and lock.
 # Needs that checkout (any build of native/ fetches it). The toolchain is the
 # one installed (Rune names a newer one in rust-toolchain.toml).
 #
-#   ./rune-trial-tests.sh [more cargo test arguments]
+#   ./rune-tests.sh [more cargo test arguments]
 set -euo pipefail
 cd "$(dirname "$0")"
 rev=$(sed -n 's/^rune = { git = "[^"]*", rev = "\([0-9a-f]*\)".*/\1/p' Cargo.toml)
 src=$(ls -d "${CARGO_HOME:-$HOME/.cargo}"/git/checkouts/rune-*/"${rev:0:7}" | head -1)
-work=${RUNE_TRIAL_WORK:-${TMPDIR:-/tmp}/rune-trial-tests}
+work=${RUNE_TESTS_WORK:-${TMPDIR:-/tmp}/rune-tests}
 mkdir -p "$work"
 rsync -a --delete --exclude target --exclude .git "$src"/ "$work"/
-rsync -a --delete --exclude target ../third_party/rune-trial/crates/rune/ "$work"/crates/rune/
-rsync -a --delete --exclude target ../third_party/rune-trial/crates/rune-image/ "$work"/crates/rune-image/
+rsync -a --delete --exclude target ../third_party/rune/crates/rune/ "$work"/crates/rune/
+rsync -a --delete --exclude target ../third_party/rune/crates/rune-image/ "$work"/crates/rune-image/
 cd "$work"
 export RUSTUP_TOOLCHAIN=${RUSTUP_TOOLCHAIN:-stable}
 # The CPU painter (render::cpu_boot), the X11 frames (platform::cpu_frames) and
@@ -33,7 +33,7 @@ if command -v Xvfb >/dev/null; then
     sleep 1
     name=$display
     [[ " $* " == *" -listen tcp "* ]] && name=127.0.0.1$display
-    DISPLAY=$name RUNE_TRIAL_EXPECT_SHM=$expect cargo test --locked -p rune --lib -- --nocapture display_tests >x11.log 2>&1 || status=$?
+    DISPLAY=$name RUNE_X11_EXPECT_SHM=$expect cargo test --locked -p rune --lib -- --nocapture display_tests >x11.log 2>&1 || status=$?
     grep -E "test result|frames went|panicked" x11.log || cat x11.log
     kill $xvfb; wait $xvfb 2>/dev/null || true
     return $status

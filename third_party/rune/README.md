@@ -1,0 +1,100 @@
+# Rune's `rune` and `rune-image`, with three changes
+
+This is a copy of two crates of [Rune](https://github.com/anomalyco/rune),
+`rune` and `rune-image`, as they are at commit
+`2f15e4a906489e6d6c84498fd1c01d819132466e`, the commit `native/Cargo.toml`
+takes Rune at. Rune is under the MIT licence, "Copyright (c) 2026
+Anomaly" (`LICENSE` here); what the crates bundle has licences of its own:
+the fonts in `crates/rune/assets` carry theirs (SIL Open Font License),
+and the cursor pictures from Chromium are quoted in
+`THIRD_PARTY_NOTICES.md`. The files here stay under those licences, not
+Schatter's.
+
+`native/Cargo.toml` takes the two crates from here in place of the git
+dependency (`[patch."https://github.com/anomalyco/rune"]`); every other
+crate of Rune still comes from git at the same commit. `Cargo.toml` here
+is a workspace of its own: Rune's root manifest from `[workspace.package]`
+on, with the crates not copied taken from git at that commit. Each copied
+manifest names that root (`workspace = "../.."`), since Cargo would
+otherwise take the repository's. `native/Cargo.lock` differs from the git
+dependency by two lines: the entries `rune` and `rune-image` have no
+`source`.
+
+The copy is Rune's but for three changes to its CPU painter and its X11
+frames, which make watching a shared screen without a graphics card cost
+about a third of a core where it cost 84 to 88 % (`native/RUNE-CHANGES.md`
+has the measurements).
+
+## The changes
+
+**1. An opaque image drawn whole a row at a time** (commit "rune-trial:
+draw an opaque image whole a row at a time", a6f7d84;
+`render/cpu_boot/raster.rs`). The painter shaded each pixel of an image
+as the GPU's shader does, in floats. For an image drawn nearest, untinted,
+at full opacity and into the window itself, a pixel well inside its box
+and clip whose texel is opaque comes out as one byte per channel from a
+table of 256, whatever lay under it; such pixels now go a row at a time
+through that table, every other pixel the old way. The window's bytes are
+the same, which `opaque_tests.rs` checks over fifteen scenes.
+
+**2. X11 frames through shared memory** (commit "rune-trial: put X11
+frames through shared memory where the server has it", aa771d1;
+`platform/cpu_frames/x11.rs`). Frames went to the X server through the
+socket as `PutImage` requests. Where the server has MIT-SHM 1.2 and the
+connection passes file descriptors, the frame's buffer is a memfd both
+sides map, and a frame is put from it with `ShmPutImage`; the buffer is
+written again only once the server has read it. Anywhere else, a remote
+display among them, and with `RUNE_X11_SHM=0`, frames go through the
+socket as before.
+
+**3. Damage by the rows that changed** (commit "rune-trial: damage a
+picture by the rows that changed, not by its texels", c86e96d;
+`rune-image/src/pixels.rs`, `render/cpu_boot/damage.rs`, `painter.rs`).
+The painter hashed every texel of every image each frame, and a picture
+that changed repainted every tile it covers. The image atlas now compares
+each row of a new frame with the last one and stamps the rows that
+changed; a tile repaints only when a row it can sample has a newer stamp.
+A screen where every row changes (a film, a scrolled page) gains nothing
+from this. `rows_tests.rs` compares 60 frames with paintings from scratch.
+
+The commits were made as a trial on another branch and taken over as
+they were; the names of their subjects are from then. A fourth change, a
+streaming picture drawn from its own buffer instead of a copy in the
+atlas, was measured there and not kept: it gained a few points inside the
+spread of the runs, and it changed what `Pixels::replace` hands back and
+when.
+
+## Their tests
+
+Rune's own tests read files across its whole repository, so they do not
+build here. `native/rune-tests.sh` lays the two crates over a copy of
+cargo's checkout of Rune at the pinned commit (any build of `native/`
+fetches it) and runs the painter's, the X11 frames' and the image atlas's
+tests there, in Rune's workspace and lock, then the X11 test on four Xvfb
+servers: with MIT-SHM, without it, over TCP and with `RUNE_X11_SHM=0`.
+
+## Moving the pin
+
+Rune moves fast and has no releases; by 8 December 2026 its `dev` had
+over a thousand commits more than the pin, and every file the changes
+touch had changed. Moving the pin is a fresh copy of the two crates at the
+new commit, this `Cargo.toml` made again from Rune's root manifest, the
+`workspace = "../.."` line in each copied manifest, and the three changes
+made again (`git apply --3way` of each commit's diff applied, at that
+date, with a few conflicts each, and change 3's atlas part done again by
+hand, since the atlas moved to `atlas.rs`). Upstream has since added
+`Pixels::update_rects` (a producer's changed rectangles); change 3 should
+look at building on it. Then `native/rune-tests.sh`, the checks in
+`native/README.md`, and `measure.sh` once to see the gain kept. Every
+`rev` in `native/Cargo.toml` moves together, and `native/Cargo.lock`
+keeps the two lines without `source`.
+
+## Where they should live
+
+A copy is the simplest way to carry them, not the best: it costs the
+repository Rune's two crates whole, and a move of the pin is a new copy
+rather than a rebase. A fork of Rune holding the three changes as commits,
+taken as the git dependency, is the better home once there is one; and
+each change should be dropped as soon as Rune
+itself has it. Rune takes issues rather than pull requests; asking its
+authors for the three, with the numbers and the tests, is still open.
