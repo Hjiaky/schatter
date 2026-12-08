@@ -2780,7 +2780,7 @@ numbers:
     took. In the web client a choice presses on choosing, and a browser
     that fires `change` while the arrow keys move through a closed menu
     presses the first option reached; the waiting press keeps the others
-    from going out. The native client does not press yet.
+    from going out.
 36. How far along something is, is the bot's word and each reader's
     clock. `since` is a time the bot names, not one the server checks
     against its own, and a client counts from it by a clock that may be
@@ -2795,8 +2795,7 @@ numbers:
     reader's view (whether a message pings them, which reactions are
     theirs); the answer to `kept_get` does. An ending is not announced,
     so a client that drew a kept panel and missed its cause shows it until
-    it asks again (after a reconnect it does). The native client draws
-    neither progress nor kept panels yet; the core gives it both.
+    it asks again (after a reconnect it does).
 38. A command's text and its `cmd` are both the runner's word, and nothing
     holds them to saying the same: a client without commands shows the
     text, one with them draws the quiet line from `cmd`. Whether a run fits
