@@ -543,6 +543,21 @@ struct Slot {
     /// Set on slots left on overflow pages above `IMAGE_ATLAS_MAX_PAGES` so their next draw
     /// relocates them onto an earlier page.
     relocate: bool,
+    /// For each of its rows, the atlas's `stamp` when that row last changed; empty until the
+    /// first copy. A painter that keeps the largest stamp of the rows a tile samples knows the
+    /// tile's texels changed when that grows (`ImageAtlas::regions`).
+    rows: Vec<u64>,
+    /// The largest of `rows`.
+    latest: u64,
+}
+
+/// A slot's place on its page and when each of its rows last changed (`Slot::rows`).
+#[derive(Clone, Copy, Debug)]
+pub struct Region<'a> {
+    /// `[x, y, w, h]` on the page.
+    pub rect: [u32; 4],
+    pub rows: &'a [u64],
+    pub latest: u64,
 }
 
 pub use crate::shelf::ImagePage;
@@ -575,6 +590,8 @@ pub struct ImageAtlas {
     starts: HashMap<u64, f64>,
     /// Monotonic frame counter advanced by `end_frame`, used for LRU eviction.
     frame: u64,
+    /// Counts the copies into slots: each changed row takes the next value (`Slot::rows`).
+    stamp: u64,
     /// Rects of touched slots replaced by a mid-frame resize, held until the frame finishes drawing.
     deferred_this_frame: Vec<(usize, u32, u32, u32)>,
     /// Deferred rects from the previous frame, released on the next `end_frame` or `rest`.
@@ -708,6 +725,7 @@ impl ImageAtlas {
                     page, x, y, w, h, generation: 0, frame: 0,
                     live: Arc::downgrade(&pixels.inner),
                     shown: false, touched: false, last_frame: self.frame, relocate: false,
+                    rows: Vec::new(), latest: 0,
                 });
             } else if let Some(slot) = self.slots.get_mut(&key) {
                 slot.relocate = false;
@@ -719,9 +737,11 @@ impl ImageAtlas {
                 page, x, y, w, h, generation: 0, frame: 0,
                 live: Arc::downgrade(&pixels.inner),
                 shown: false, touched: false, last_frame: self.frame, relocate: false,
+                rows: Vec::new(), latest: 0,
             });
         }
         let slot = self.slots.get_mut(&key).unwrap();
+        let stamp = &mut self.stamp;
         slot.touched = true;
         slot.last_frame = self.frame;
         self.pages[slot.page].touched = true;
@@ -731,12 +751,26 @@ impl ImageAtlas {
             #[cfg(debug_assertions)]
             { self.copies += 1; }
             let page = &mut self.pages[slot.page];
+            *stamp += 1;
+            // A slot copied into before holds its last frame: a row the same as there stays, and
+            // keeps its stamp. A new slot, or one on a page without a copy, takes every row.
+            let fresh = slot.rows.len() != h as usize || page.data.is_empty();
+            if fresh {
+                slot.rows.clear();
+                slot.rows.resize(h as usize, *stamp);
+                slot.latest = *stamp;
+            }
             if !page.data.is_empty() {
                 let row = (page.width * 4) as usize;
                 for line in 0..h as usize {
                     let dst = (slot.y as usize + line) * row + slot.x as usize * 4;
                     let src = line * w as usize * 4;
-                    page.data[dst..dst + w as usize * 4].copy_from_slice(&bytes[src..src + w as usize * 4]);
+                    let (to, from) = (&mut page.data[dst..dst + w as usize * 4], &bytes[src..src + w as usize * 4]);
+                    if fresh || to != from {
+                        to.copy_from_slice(from);
+                        slot.rows[line] = *stamp;
+                        slot.latest = *stamp;
+                    }
                     on_copy_row(line);
                 }
             } else {
@@ -754,6 +788,12 @@ impl ImageAtlas {
             page.dirty = Some(page.dirty.map_or((y0, y1), |(a, b)| (a.min(y0), b.max(y1))));
         }
         Some((Placed { rect: [slot.x, slot.y, w, h], page: slot.page, premultiplied }, next))
+    }
+
+    /// The slots on page `index` whose rows all have a stamp (`Slot::rows`), for a painter that
+    /// tells which of an image's rows changed without reading its texels.
+    pub fn regions(&self, index: usize) -> impl Iterator<Item = Region<'_>> {
+        self.slots.values().filter(move |s| s.page == index && s.rows.len() == s.h as usize).map(|s| Region { rect: [s.x, s.y, s.w, s.h], rows: &s.rows, latest: s.latest })
     }
 
     /// Whether the atlas currently holds a slot for `pixels` at mip `level`.
