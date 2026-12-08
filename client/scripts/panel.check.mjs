@@ -219,6 +219,8 @@ assert.equal(progressAt({ k: 'progress', at: 4, of: 10 }, 9e15), 4, 'without sin
 assert.ok(progressMoving(p, 1_000_000));
 assert.ok(!progressMoving(p, 9_000_000), 'at its end it asks for no ticks');
 assert.ok(!progressMoving({ k: 'progress', at: 4, of: 10 }, 0));
+assert.ok(progressMoving({ ...p, since: 1_050_000 }, 1_000_000), 'a since a little ahead is waited for');
+assert.ok(!progressMoving({ ...p, since: PANEL_LIMITS.time }, Date.now()), 'a since far ahead asks for no clock');
 assert.equal(clockOf(0, 200), '0:00');
 assert.equal(clockOf(75, 200), '1:15');
 assert.equal(clockOf(3725, 7200), '1:02:05');

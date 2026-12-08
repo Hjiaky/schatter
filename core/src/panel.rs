@@ -100,11 +100,19 @@ impl Progress {
         u32::try_from(at).unwrap_or(self.of)
     }
 
-    /// Whether it still moves at `now`: running and not at its end. A
-    /// client ticks only while some progress it shows does.
+    /// Whether it still moves at `now`, and so wants a clock: running, not
+    /// at its end, and counted from no later than [`Progress::AHEAD_MS`]
+    /// ahead. A client ticks only while some progress it shows does; one
+    /// that starts further ahead stands until something else draws it.
     pub fn moving(&self, now: i64) -> bool {
-        self.since.is_some() && self.at_time(now) < self.of
+        self.since
+            .is_some_and(|since| since.saturating_sub(now) <= Self::AHEAD_MS)
+            && self.at_time(now) < self.of
     }
+
+    /// How far ahead `since` may lie and still be waited for: a minute of
+    /// clocks that disagree.
+    pub const AHEAD_MS: i64 = 60_000;
 
     fn valid(&self) -> bool {
         valid_progress(self.at.into(), self.of.into(), self.since)

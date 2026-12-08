@@ -202,6 +202,12 @@
         });
       case 'file_delete':
         return t('dialogs.audit.fileDelete', { name: String(a.name) });
+      case 'keep': {
+        if (typeof a.on !== 'boolean') return t('dialogs.audit.unknown');
+        const channel = channelOf(a.channel);
+        if (channel === null) return a.on ? t('dialogs.audit.keepGone') : t('dialogs.audit.unkeepGone');
+        return a.on ? t('dialogs.audit.keep', { channel }) : t('dialogs.audit.unkeep', { channel });
+      }
       case 'message_delete':
         return typeof a.author === 'string'
           ? t('dialogs.audit.messageDelete', { name: conn.memberName(a.author) })

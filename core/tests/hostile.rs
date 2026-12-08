@@ -3302,7 +3302,9 @@ async fn progress_with_absurd_numbers_draws_no_panel_and_never_runs_back() {
     assert_eq!(past.at_time(i64::MAX), 10);
     assert_eq!(past.at_time(1_765_000_000_000), 10);
     assert!(!past.moving(1_765_000_000_000));
-    assert!(future.moving(1_765_000_000_000));
+    // From a date a server made up, far ahead: no clock waits for it.
+    assert!(!future.moving(1_765_000_000_000));
+    assert!(future.moving(ahead - 1_000));
 }
 
 /// What is kept (§14.2) is taken only as far as it can be: a list longer

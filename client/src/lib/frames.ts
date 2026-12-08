@@ -61,6 +61,8 @@ const COLOR = /^#[0-9a-fA-F]{6}$/;
 export const MAX_TEXT = 64 * 1024;
 /** Elements of a list in one frame, where the frame itself says nothing smaller. */
 const MAX_LIST = 5000;
+/** Messages a `kept` frame may name: panels kept at the top of one channel. */
+const MAX_KEPT = 3;
 /** Messages one `history` or `messages` frame is read for: more than one page is not asked for. */
 export const MAX_PAGE = 4 * HISTORY_PAGE;
 
@@ -496,6 +498,14 @@ export function readFrame(raw: unknown, info: ServerInfo | null = null): ServerM
       const gone = list(f.gone, msgId, MAX_PAGE) ?? [];
       if (!channel || !messages) return null;
       return { t: 'messages', channel, messages, gone };
+    }
+    case 'kept': {
+      // At most what a channel keeps (docs/design/bots-proposal.md, section 14.2); a longer list is
+      // no list a server sends, and is not read.
+      const channel = channelId(f.channel);
+      if (!channel || !Array.isArray(f.messages) || f.messages.length > MAX_KEPT) return null;
+      const messages = list(f.messages, readMessage, MAX_KEPT);
+      return messages ? { t: 'kept', channel, messages } : null;
     }
     case 'edited': {
       const meta = opt(f.meta, (x) => line(x, MAX_TEXT));

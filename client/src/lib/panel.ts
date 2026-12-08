@@ -183,9 +183,16 @@ export function progressAt(p: PanelProgress, now: number): number {
   return gone > 0 ? Math.min(p.of, p.at + gone) : p.at;
 }
 
-/** Whether a progress still moves at `now`: counting, and short of its end. */
+/** How far ahead a `since` may lie and still be waited for by a clock: a minute of clocks that disagree. */
+export const PROGRESS_AHEAD_MS = 60_000;
+
+/**
+ * Whether a progress still moves at `now`, and so wants a clock: counting, short of its end, and
+ * counting from no later than a minute ahead. One that starts further ahead stands until something
+ * else draws it again; no timer waits for a date a server made up.
+ */
 export function progressMoving(p: PanelProgress, now: number): boolean {
-  return p.since !== undefined && progressAt(p, now) < p.of;
+  return p.since !== undefined && p.since - now <= PROGRESS_AHEAD_MS && progressAt(p, now) < p.of;
 }
 
 /** Seconds as a clock reads them: `m:ss`, or `h:mm:ss` when `longest` (the end) is an hour or more. */
