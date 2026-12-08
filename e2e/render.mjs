@@ -508,7 +508,7 @@ try {
   const ran = sendMeta('/deploy loud', { cmd: { bot: me, name: 'deploy', args: { note: rough.slice(0, 200), n: 2 } } });
   const ranLine = olivia.locator('[data-testid="command-line"]').last();
   await ranLine.waitFor();
-  const quiet = await ranLine.evaluate((el) => ({
+  const ranWords = await ranLine.evaluate((el) => ({
     text: el.querySelector('.body').textContent.replace(/\s+/g, ' '),
     odd: [...el.querySelectorAll('*')].map((n) => n.tagName.toLowerCase()).filter((t) => !['div', 'p', 'span', 'time', 'button', 'svg', 'path', 'use', 'img', 'article'].includes(t)),
     links: el.querySelectorAll('a, [href]').length,
@@ -516,8 +516,8 @@ try {
     bold: el.querySelector('b, strong, code') !== null,
     script: window.__panel,
   }));
-  if (!quiet.text.includes(`Olivia ran deploy ${rough.slice(0, 200).replace(/\s+/g, ' ')} 2`) || quiet.odd.length || quiet.links || quiet.pictures || quiet.bold || quiet.script) {
-    throw new Error(`a command's words were read as more than text: ${JSON.stringify(quiet)}`);
+  if (!ranWords.text.includes(`Olivia ran deploy ${rough.slice(0, 200).replace(/\s+/g, ' ')} 2`) || ranWords.odd.length || ranWords.links || ranWords.pictures || ranWords.bold || ranWords.script) {
+    throw new Error(`a command's words were read as more than text: ${JSON.stringify(ranWords)}`);
   }
   if ((await ran.count()) !== 0) throw new Error('a command was drawn as a message besides its quiet line');
   if (fetched.length) throw new Error(`a command fetched ${fetched.join(', ')}`);
