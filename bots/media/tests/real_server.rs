@@ -228,3 +228,66 @@ async fn a_seat_is_heard_deafened_and_comes_back_after_being_started_over() {
     );
     seat.leave().await;
 }
+
+#[tokio::test]
+async fn a_large_file_is_saved_in_pieces_and_checked() {
+    let server = testing::start(&[]).await;
+    let (mut owner, ready) = testing::owner(&server).await;
+    let text = channel(&ready, ChannelKind::Text);
+    // Shaped as an MP4 (the server tells the type by `ftyp`), 1.3 MB.
+    let mut data = b"\0\0\0\x18ftypisom\0\0\0\0isomiso2".to_vec();
+    for i in 0..1_300_000u32 {
+        data.push((i % 251) as u8);
+    }
+    let entry = testing::upload(&server, &mut owner, &text, "film.mp4", "video/mp4", &data).await;
+    let meta = serde_json::json!({"files": [entry]}).to_string();
+    owner.say(&text, "", Some(&meta)).await.unwrap();
+    let m = wait(&mut owner, |f| match f {
+        Frame::Message { m } if m.verified => Some(m.clone()),
+        _ => None,
+    })
+    .await;
+    let file = files::attached(m.meta.as_deref()).remove(0);
+    let dir = std::env::temp_dir().join(format!("schatter-save-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut get = fetch(&server, &ready.file_key, files::FILM);
+    get.most = 10 << 20;
+
+    let to = dir.join("a");
+    let mut steps = Vec::new();
+    get.save(&file, &to, 256 * 1024, |n| steps.push(n))
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(&to).unwrap(), data);
+    assert_eq!(steps.len(), data.len().div_ceil(256 * 1024));
+    assert_eq!(*steps.last().unwrap(), data.len() as u64);
+
+    // Signed with another hash: nothing is left behind.
+    let to = dir.join("b");
+    let other = File {
+        hash: "c".repeat(64),
+        ..file.clone()
+    };
+    assert_eq!(
+        get.save(&other, &to, 256 * 1024, |_| {}).await,
+        Err(Refused::NotThere)
+    );
+    assert!(!to.exists());
+    // Signed as larger: the server's total is not the signed size.
+    let longer = File {
+        size: file.size + 10,
+        ..file.clone()
+    };
+    assert_eq!(
+        get.save(&longer, &to, 256 * 1024, |_| {}).await,
+        Err(Refused::NotTheFile)
+    );
+    assert!(!to.exists());
+    // Not a film.
+    let mut sound = fetch(&server, &ready.file_key, &["audio/mpeg"]);
+    sound.most = 10 << 20;
+    let refused = sound.save(&file, &to, 256 * 1024, |_| {}).await;
+    assert!(matches!(refused, Err(Refused::Type(_))), "{refused:?}");
+    assert!(!to.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -1088,7 +1088,12 @@ It holds the server to what the server holds clients to:
   at most 16 kB, a body of at most what the caller allows, all of it
   within the time the caller gives. A body framed two ways (two
   `Transfer-Encoding` lines, or one with `Content-Length`) is refused, and
-  at most four interim answers are passed over before the answer.
+  at most four interim answers are passed over before the answer. A file
+  too large for one answer is asked for in pieces (`http::get_range`, a
+  `Range` of bytes): a piece is taken only when its `Content-Range` names
+  exactly the bytes asked for and the body is that long (shorter only
+  where it ends the file), and a whole file only for a piece from 0 that
+  it fits in; the film bot fetches a film so (`bots/media`, `files.rs`).
 - **Tables.** The session keeps the tables it asked to sit at (16 at
   most) and who the server last said sits there. A frame about any other
   table is dropped; data from someone the server did not seat is reported
@@ -1926,9 +1931,25 @@ through the server as it is). `bots/media` is what such a bot stands on:
 
 `bots/music` plays music files into a voice channel (symphonia, rubato,
 libopus, no system library); what it does and what an admin must do is
-its README. Who may pause or skip for everyone is whoever is in that call
-and may speak there, as the bot's state of the voice channel shows it
+its README. Its buttons are pressed (feature `press`), its panel says how
+far along a track is (`progress` with `since`, so no edit per second), and
+a press, words after its name and, later, a command end in the same
+action. Who may pause or skip for everyone is whoever is in that call and
+may speak there, as the bot's state of the voice channel shows it
 (not listen-only, not muted by a moderator); the panel names who did.
+
+`bots/film` shows a film of the server as a screen share with sound
+(H.264 constrained baseline and stereo Opus): it fetches the film in
+pieces to disk (`http::get_range`), checked against its signed hash
+before `ffmpeg` sees it, decodes it with two ffmpeg processes from the
+same place and encodes with OpenH264 and libopus, on one clock that the
+sound leads. It keeps one share running for every film and jump, so
+each costs no `voice` budget; "Back 30 s" and "On 30 s" start the
+decoders again at the new place, with a keyframe first. It is its own
+workspace, outside the repository's, because OpenH264 is compiled from
+C++; it needs ffmpeg where it runs, films need the server's upload limits
+raised, and OpenH264 built from source carries no patent licence (its
+README says what an operator must know).
 
 ## Security notes
 
@@ -2786,10 +2807,17 @@ numbers:
     (`docs/design/bots-media-spike.md`): not over a real network with loss,
     not with many listeners, not in Firefox or Safari, not for hours. What
     it says a track is (the title from the file's tags) is the uploader's
-    word through the bot's, shown as plain text. Its buttons cannot be
-    pressed until the server has presses, and its panel shows no progress
-    until the `progress` block exists; until then words after its name do
-    what the buttons will.
+    word through the bot's, shown as plain text. A press of its panel
+    from before it last connected is not recognised (it knows only the
+    panel it sent on this connection), and it does not keep a
+    `press::Seen` across connections; a press it takes twice pauses what
+    is paused, which changes nothing. The film bot plays a film only once
+    all of it is fetched and checked (at the server's 2 MB/s for downloads
+    past the first 512 MB, a feature film takes minutes), and should its
+    call be joined again after all, its share starts anew and viewers have
+    to watch again. ffmpeg reads films anyone uploaded; it is only given
+    files that hash to what their uploader signed, but a film made to break
+    ffmpeg breaks it on the bot's machine.
 42. The assistant (`bots/assistant`) is its operator's word in three ways
     nobody can check. Where its answers are made: the protocol has no note
     of whoever added a bot on its card ("Olivia's note" of the proposal's

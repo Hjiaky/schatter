@@ -16,17 +16,19 @@ a voice channel: files of this server, decoded here and sent as Opus.
 - **Its face** is one message with a panel that it edits: what plays (the
   title from the file's tags, as plain text, else the file's name), who
   added it, what is next, how long the queue is, who did what last, a
-  status, and the buttons "Pause"/"Play", "Skip" and "Stop". The panel
-  changes when what it says changes, at most once every two seconds: every
-  edit counts against the bot's text of the day.
-- **Pause, play on, skip, stop, queue** are words after its name: "@Tuner
-  pause", "@Tuner play", "@Tuner skip", "@Tuner stop", "@Tuner queue". What
+  status, how far along the track is, and the buttons "Pause"/"Play",
+  "Skip" and "Stop". How far along is counted on by each reader's clock
+  (`progress` with `since`), so the panel changes only when what it says
+  changes, at most once every two seconds: every edit counts against the
+  bot's text of the day. Someone who may manage messages in the channel
+  can keep it at the top (a kept panel); the bot does not keep its own.
+- **Pause, play on, skip, stop** are its buttons, and also words after its
+  name: "@Tuner pause", "@Tuner play", "@Tuner skip", "@Tuner stop", and
+  "@Tuner queue" for what waits. A press and words end in the same action
+  (`bot.rs`, `Action`); commands will too, once the server has them. What
   changes what everyone hears is done for whoever is in that voice call
   and may speak there (not listen-only, not muted by a moderator), and the
-  panel names them; anyone else is told so. Until the server has presses
-  and commands (steps 3 and 5 of `docs/design/bots-proposal.md`), the
-  buttons are drawn and cannot be pressed; a press and a command will end
-  in the same action as these words (`bot.rs`, `Action`).
+  panel names them; anyone else is told so.
 - **A pause** is stamped as a pause: the listener's browser plays on after
   it as before, rather than stretching the music to catch up
   (`docs/design/bots-media-spike.md` §5).
@@ -101,6 +103,17 @@ All of them may be used by an AGPL-3.0-or-later program, which this is.
 with a listener on the core in the voice channel (`tests/e2e.rs`): a file
 attached where the bot is named is played there, deafened; every frame
 arrives, in order, at 50 a second, and it is the file's tone; a pause is
-one step in the stamps of at least its length; someone not in the call is
-told no; the panel says playing, paused and stopped; "stop" makes it leave.
+one step in the stamps of at least its length; a press of "Play" plays on;
+someone not in the call is told no; the panel says playing, paused and
+stopped, with how far along running while it plays and standing while it
+is paused; "stop" makes it leave.
 Reading, decoding and the words it understands have tests of their own.
+
+In the real web client (`node bots/browser.mjs music FILE`, Chromium, on
+one machine over loopback; the report and a screenshot are
+`bots/browser-music.{json,png}`): 30 s of an Ogg Vorbis file arrived as
+stereo Opus (`stereo=1;useinbandfec=1`), 50 packets a second, none lost.
+Halfway the browser pressed the panel's "Pause", and "Play" three seconds
+later: across and after the pause Chromium held its jitter buffer at 30 ms
+(target 20 ms) and stretched nothing, as the spike found for a pause
+stamped as one.

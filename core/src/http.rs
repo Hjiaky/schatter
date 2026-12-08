@@ -29,6 +29,9 @@ pub struct Response {
     pub status: u16,
     /// The `Content-Type`, without parameters, lowercase.
     pub content_type: Option<String>,
+    /// `Content-Range: bytes first-last/total`, when it says that in that
+    /// form; anything else there is `None`.
+    pub content_range: Option<(u64, u64, u64)>,
     pub body: Vec<u8>,
 }
 
@@ -61,7 +64,87 @@ impl Limits {
 
 /// `GET` a path of the server at `address`.
 pub async fn get(address: &str, path: &str, limits: &Limits) -> Result<Response> {
-    request(address, "GET", path, None, limits).await
+    request(address, "GET", path, None, None, limits).await
+}
+
+/// A piece of a file the server sends in pieces.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Piece {
+    pub data: Vec<u8>,
+    /// How large the whole file is, as the server says.
+    pub total: u64,
+    /// The `Content-Type`, as in [`Response`].
+    pub content_type: Option<String>,
+}
+
+/// `GET` the `len` bytes of a path from byte `from` on (`Range: bytes=…`),
+/// for a file too large to take in one answer. `Ok(Err(status))` when the
+/// server answers with something else than a piece (`404`, `416`, …).
+///
+/// A piece is taken only when it is what was asked for: `206` with a
+/// `Content-Range` that starts at `from`, ends no later than asked, within
+/// a total it names, and a body exactly that long; shorter than `len` only
+/// where it ends the file. A whole file (`200`) is taken only for a piece
+/// from 0 that it fits in. Anything else is a broken answer: a server that
+/// sends other bytes than asked for could make a file of pieces that do not
+/// fit together.
+pub async fn get_range(
+    address: &str,
+    path: &str,
+    from: u64,
+    len: usize,
+    limits: &Limits,
+) -> Result<std::result::Result<Piece, u16>> {
+    if len == 0 {
+        return Err(Error::Invalid("an empty range"));
+    }
+    let last = from
+        .checked_add(len as u64 - 1)
+        .ok_or(Error::Invalid("a range past the end of numbers"))?;
+    let limits = Limits {
+        max_body: len,
+        ..limits.clone()
+    };
+    let answer = request(address, "GET", path, None, Some((from, last)), &limits).await?;
+    piece(answer, from, len)
+}
+
+/// Whether `answer` is the piece `from`, `len` long, that was asked for.
+fn piece(answer: Response, from: u64, len: usize) -> Result<std::result::Result<Piece, u16>> {
+    let broken = |why: &str| Err(Error::Protocol(why.to_owned()));
+    match answer.status {
+        206 => {
+            let Some((first, last, total)) = answer.content_range else {
+                return broken("a piece that does not say which");
+            };
+            let got = answer.body.len() as u64;
+            let asked_last = from.saturating_add(len as u64 - 1);
+            if first != from
+                || last < first
+                || last > asked_last
+                || last >= total
+                || last - first + 1 != got
+                || (last != asked_last && last + 1 != total)
+            {
+                return broken("a piece that is not the one asked for");
+            }
+            Ok(Ok(Piece {
+                data: answer.body,
+                total,
+                content_type: answer.content_type,
+            }))
+        }
+        200 if from == 0 => {
+            let total = answer.body.len() as u64;
+            Ok(Ok(Piece {
+                data: answer.body,
+                total,
+                content_type: answer.content_type,
+            }))
+        }
+        200 => broken("a whole file where a piece was asked for"),
+        status => Ok(Err(status)),
+    }
 }
 
 /// `PUT` a body to a path of the server at `address`.
@@ -72,7 +155,15 @@ pub async fn put(
     body: &[u8],
     limits: &Limits,
 ) -> Result<Response> {
-    request(address, "PUT", path, Some((content_type, body)), limits).await
+    request(
+        address,
+        "PUT",
+        path,
+        Some((content_type, body)),
+        None,
+        limits,
+    )
+    .await
 }
 
 /// A piece of a path, with everything that is not plainly safe in a path
@@ -104,6 +195,7 @@ async fn request(
     method: &str,
     path: &str,
     body: Option<(&str, &[u8])>,
+    range: Option<(u64, u64)>,
     limits: &Limits,
 ) -> Result<Response> {
     let address = Address::parse(address)?;
@@ -121,9 +213,9 @@ async fn request(
         let _ = tcp.set_nodelay(true);
         if address.tls {
             let tls = crate::tls::connect(tcp, &address.host, &limits.extra_roots).await?;
-            exchange(tls, &address, method, path, body, limits.max_body).await
+            exchange(tls, &address, method, path, body, range, limits.max_body).await
         } else {
-            exchange(tcp, &address, method, path, body, limits.max_body).await
+            exchange(tcp, &address, method, path, body, range, limits.max_body).await
         }
     };
     tokio::time::timeout(limits.within, go)
@@ -137,6 +229,7 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
     method: &str,
     path: &str,
     body: Option<(&str, &[u8])>,
+    range: Option<(u64, u64)>,
     max_body: usize,
 ) -> Result<Response> {
     let net = |e: std::io::Error| Error::Network(brief(&e.to_string(), 200));
@@ -144,6 +237,9 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
         "{method} {path} HTTP/1.1\r\nHost: {}\r\nUser-Agent: schatter\r\nAccept-Encoding: identity\r\nConnection: close\r\n",
         address.host_header()
     );
+    if let Some((first, last)) = range {
+        head.push_str(&format!("Range: bytes={first}-{last}\r\n"));
+    }
     if let Some((content_type, data)) = body {
         head.push_str(&format!(
             "Content-Type: {content_type}\r\nContent-Length: {}\r\n",
@@ -214,6 +310,7 @@ async fn read_response<S: AsyncRead + Unpin>(
     let mut chunked = false;
     let mut encoded = false;
     let mut content_type = None;
+    let mut content_range = None;
     for line in &lines {
         let Some((name, value)) = line.split_once(':') else {
             return Err(protocol("a header that is not one"));
@@ -249,6 +346,13 @@ async fn read_response<S: AsyncRead + Unpin>(
                     .trim()
                     .to_ascii_lowercase();
                 content_type = Some(brief(&base, 128));
+            }
+            "content-range" => {
+                // Said twice, it says nothing.
+                content_range = match content_range {
+                    None => Some(range_of(value)),
+                    Some(_) => Some(None),
+                };
             }
             _ => {}
         }
@@ -293,8 +397,22 @@ async fn read_response<S: AsyncRead + Unpin>(
     Ok(Response {
         status,
         content_type,
+        content_range: content_range.flatten(),
         body,
     })
+}
+
+/// `bytes first-last/total`, in plain digits, as numbers.
+fn range_of(value: &str) -> Option<(u64, u64, u64)> {
+    let rest = value.strip_prefix("bytes ")?;
+    let (span, total) = rest.split_once('/')?;
+    let (first, last) = span.split_once('-')?;
+    let number = |s: &str| {
+        (!s.is_empty() && s.len() <= 20 && s.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| s.parse::<u64>().ok())
+            .flatten()
+    };
+    Some((number(first)?, number(last)?, number(total)?))
 }
 
 async fn read_chunked<S: AsyncRead + Unpin>(
@@ -460,6 +578,55 @@ mod tests {
         assert!(answer(&endless, 10).await.is_err());
         // An interim answer alone is no answer.
         assert!(answer(b"HTTP/1.1 100 Continue\r\n\r\n", 10).await.is_err());
+    }
+
+    fn ranged(status: u16, range: Option<(u64, u64, u64)>, body: &[u8]) -> Response {
+        Response {
+            status,
+            content_type: None,
+            content_range: range,
+            body: body.to_vec(),
+        }
+    }
+
+    #[test]
+    fn a_piece_is_only_what_was_asked_for() {
+        let ok = |r: Response, from, len| piece(r, from, len).unwrap().unwrap();
+        assert_eq!(
+            ok(ranged(206, Some((10, 13, 100)), b"abcd"), 10, 4).total,
+            100
+        );
+        // The last piece of a file may be shorter.
+        assert_eq!(
+            ok(ranged(206, Some((98, 99, 100)), b"yz"), 98, 4).data,
+            b"yz"
+        );
+        // A small file whole, for a piece from the start.
+        assert_eq!(ok(ranged(200, None, b"abc"), 0, 4).total, 3);
+        // Something else than a piece is a status, not an error.
+        assert_eq!(piece(ranged(404, None, b""), 0, 4).unwrap(), Err(404));
+        for (r, from) in [
+            (ranged(206, None, b"abcd"), 10),
+            (ranged(206, Some((11, 14, 100)), b"abcd"), 10),
+            (ranged(206, Some((10, 14, 100)), b"abcde"), 10),
+            (ranged(206, Some((10, 13, 100)), b"abc"), 10),
+            (ranged(206, Some((10, 11, 100)), b"ab"), 10),
+            (ranged(206, Some((10, 13, 13)), b"abcd"), 10),
+            (ranged(206, Some((13, 10, 100)), b""), 13),
+            (ranged(200, None, b"abcd"), 10),
+        ] {
+            assert!(piece(r.clone(), from, 4).is_err(), "{r:?}");
+        }
+        assert_eq!(range_of("bytes 0-9/10"), Some((0, 9, 10)));
+        for bad in [
+            "bytes 0-9/*",
+            "bytes */10",
+            "items 0-9/10",
+            "bytes +1-9/10",
+            "bytes 0-99999999999999999999999/1",
+        ] {
+            assert_eq!(range_of(bad), None, "{bad}");
+        }
     }
 
     #[test]

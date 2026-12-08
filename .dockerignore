@@ -3,3 +3,4 @@ data
 **/node_modules
 client/dist
 .git
+bots/film/target
