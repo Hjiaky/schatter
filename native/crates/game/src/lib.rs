@@ -47,6 +47,7 @@
 //! Input kinds 5 and 7 came later too: a game leaves aside a kind it does
 //! not know, and an older host never sends them.
 
+pub mod blob;
 pub mod manifest;
 pub mod runtime;
 pub mod seal;
@@ -54,6 +55,7 @@ pub mod shapes;
 pub mod sound;
 pub mod table;
 
+pub use blob::Blob;
 pub use manifest::About;
 pub use runtime::{Ends, FRAME_AGAIN, FRAME_BEHIND, FRAME_YOUR_TURN, Game, ends, input};
 pub use shapes::Shape;

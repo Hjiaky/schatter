@@ -967,3 +967,725 @@ fn a_closed_game_ends_its_thread_within_a_call() {
         closed.elapsed()
     );
 }
+
+// ---- an app's blob: `load` and `save` (`docs/design/apps-proposal.md` §4.1) ----
+
+use schatter_game::{Blob, Ends, SCHROTTDRIFT, hot_seat, input};
+use std::path::{Path, PathBuf};
+
+/// A directory of its own for each test, empty.
+fn scratch(name: &str) -> PathBuf {
+    let dir =
+        std::env::temp_dir().join(format!("schatter-game-blob-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// Where the answers go, and the room a test fills and loads into.
+const ANSWER: u32 = 0x1_f000;
+const PAGES: u32 = 2;
+const END: i32 = (PAGES * 65536) as i32;
+
+/// An app that does what its input says, and sends what it got back:
+///
+/// - 100: `save(x, y)`, sends the answer (4 bytes);
+/// - 101: `load(x, y)`, sends the answer;
+/// - 102: sends `y` bytes at `x`;
+/// - 103: fills `y` bytes at `x` with `key`;
+/// - 104: saves 10 bytes `key` times, sends how many were kept;
+/// - 105: saves for ever.
+fn blob_app() -> Vec<u8> {
+    Wat {
+        imports: r#"
+          (import "schatter" "draw" (func $draw (param i32 i32)))
+          (import "schatter" "send" (func $send (param i32 i32) (result i32)))
+          (import "schatter" "log" (func $log (param i32 i32)))
+          (import "schatter" "load" (func $load (param i32 i32) (result i32)))
+          (import "schatter" "save" (func $save (param i32 i32) (result i32)))"#,
+        memory: r#"(memory (export "memory") 2 2)"#,
+        input: format!(
+            r#"(local $n i32) (local $kept i32)
+            (if (i32.eq (local.get 0) (i32.const 100)) (then
+              (i32.store (i32.const {ANSWER}) (call $save (local.get 1) (local.get 2)))
+              (drop (call $send (i32.const {ANSWER}) (i32.const 4)))))
+            (if (i32.eq (local.get 0) (i32.const 101)) (then
+              (i32.store (i32.const {ANSWER}) (call $load (local.get 1) (local.get 2)))
+              (drop (call $send (i32.const {ANSWER}) (i32.const 4)))))
+            (if (i32.eq (local.get 0) (i32.const 102)) (then
+              (drop (call $send (local.get 1) (local.get 2)))))
+            (if (i32.eq (local.get 0) (i32.const 103)) (then
+              (memory.fill (local.get 1) (local.get 3) (local.get 2))))
+            (if (i32.eq (local.get 0) (i32.const 104)) (then
+              (block $out (loop $again
+                (br_if $out (i32.ge_u (local.get $n) (local.get 3)))
+                (local.set $kept (i32.add (local.get $kept)
+                  (call $save (i32.const 0) (i32.const 10))))
+                (local.set $n (i32.add (local.get $n) (i32.const 1)))
+                (br $again)))
+              (i32.store (i32.const {ANSWER}) (local.get $kept))
+              (drop (call $send (i32.const {ANSWER}) (i32.const 4)))))
+            (if (i32.eq (local.get 0) (i32.const 105)) (then
+              (loop $again
+                (drop (call $save (i32.const 0) (i32.const 10)))
+                (br $again))))"#
+        ),
+        ..Wat::default()
+    }
+    .bytes()
+}
+
+/// No rate on messages: the test reads its answers that way.
+fn open_ends() -> Ends {
+    Ends {
+        messages_burst: 100_000,
+        messages_per_second: 100_000,
+        ..Ends::default()
+    }
+}
+
+fn app(blob: Option<&Path>, save: bool) -> Game {
+    Game::start_kept(
+        &blob_app(),
+        1,
+        Some(0),
+        open_ends(),
+        blob.map(|p| Blob {
+            path: p.to_owned(),
+            save,
+        }),
+    )
+    .expect("the app starts")
+}
+
+/// What the app answered to one input.
+fn ask(game: &mut Game, kind: i32, x: i32, y: i32, key: i32) -> i32 {
+    let out = game.input(kind, x, y, key);
+    assert!(game.dead().is_none(), "{:?}", game.dead());
+    let m = out.messages.first().expect("an answer");
+    i32::from_le_bytes(m[..4].try_into().unwrap())
+}
+
+fn save(game: &mut Game, bytes: &[u8]) -> i32 {
+    // Written into its memory at 0, then saved from there.
+    for (i, b) in bytes.iter().enumerate() {
+        game.input(103, i as i32, 1, i32::from(*b));
+    }
+    ask(game, 100, 0, bytes.len() as i32, 0)
+}
+
+fn memory_at(game: &mut Game, at: i32, len: i32) -> Vec<u8> {
+    let out = game.input(102, at, len, 0);
+    out.messages.into_iter().next().unwrap_or_default()
+}
+
+/// Loads into 0x8000 with room for `cap`, and answers what it said and what
+/// is there.
+fn load(game: &mut Game, cap: i32) -> (i32, Vec<u8>) {
+    let n = ask(game, 101, 0x8000, cap, 0);
+    let got = if n > 0 {
+        memory_at(game, 0x8000, n)
+    } else {
+        Vec::new()
+    };
+    (n, got)
+}
+
+#[test]
+fn what_is_saved_is_there_in_the_next_run_and_length_0_forgets() {
+    let dir = scratch("again");
+    let path = dir.join("notes.data");
+    {
+        let mut game = app(Some(&path), true);
+        assert_eq!(load(&mut game, 100), (0, vec![]), "nothing saved yet");
+        assert_eq!(save(&mut game, b"hello"), 1);
+    }
+    assert_eq!(std::fs::read(&path).unwrap(), b"hello");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o077, 0, "its owner's only: {mode:o}");
+    }
+    let mut game = app(Some(&path), true);
+    assert_eq!(load(&mut game, 100), (5, b"hello".to_vec()));
+    // Exactly as long as the room is: it fits.
+    assert_eq!(load(&mut game, 5), (5, b"hello".to_vec()));
+    // Length 0 forgets: the file is gone, and so is what was saved.
+    assert_eq!(ask(&mut game, 100, 0, 0, 0), 1);
+    assert!(!path.exists());
+    assert_eq!(load(&mut game, 100), (0, vec![]));
+    // Forgetting what is not there is no failure either; then the rate is
+    // used up (two saves at once, then one every 5 seconds).
+    assert_eq!(ask(&mut game, 100, 0, 0, 0), 1);
+    assert_eq!(ask(&mut game, 100, 0, 0, 0), 0);
+    // No temporary file is left beside it.
+    let left: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
+    assert!(left.is_empty(), "{left:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn without_a_blob_load_and_save_answer_0() {
+    let mut game = app(None, true);
+    assert_eq!(load(&mut game, 100), (0, vec![]));
+    assert_eq!(save(&mut game, b"x"), 0);
+    // A seat that may not save loads, and is refused a save.
+    let dir = scratch("no-save");
+    let path = dir.join("a.data");
+    std::fs::write(&path, b"kept").unwrap();
+    let mut game = app(Some(&path), false);
+    assert_eq!(load(&mut game, 100), (4, b"kept".to_vec()));
+    assert_eq!(save(&mut game, b"other"), 0);
+    assert_eq!(ask(&mut game, 100, 0, 0, 0), 0, "nor forget");
+    assert_eq!(std::fs::read(&path).unwrap(), b"kept");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn saves_in_a_loop_are_cut_to_the_rate_and_a_loop_for_ever_is_stopped() {
+    let dir = scratch("loop");
+    let path = dir.join("a.data");
+    let mut game = app(Some(&path), true);
+    // A thousand saves: the first two are kept, then none for 5 seconds.
+    assert_eq!(ask(&mut game, 104, 0, 0, 1000), ends::SAVES_BURST as i32);
+    assert_eq!(save(&mut game, b"later"), 0, "refused is 0, not a fault");
+    assert!(game.dead().is_none());
+    // Saving for ever is stopped like a loop for ever, and soon.
+    let started = Instant::now();
+    let out = game.input(105, 0, 0, 0);
+    assert!(out.messages.is_empty());
+    let dead = game.dead().expect("stopped");
+    assert!(dead.contains("worked too long"), "{dead}");
+    assert!(started.elapsed() < Duration::from_secs(5));
+    // Each call paid at least what an import costs and 4 a byte.
+    let calls = ends::FUEL / (ends::IMPORT + 10 * ends::IMPORT_BYTE);
+    assert!(calls < 20_000, "{calls}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_blob_too_long_or_out_of_memory_stops_the_app() {
+    let dir = scratch("wrong");
+    let path = dir.join("a.data");
+    let kept = || std::fs::read(&path).ok();
+    // One byte more than a blob may be.
+    let mut game = app(Some(&path), true);
+    game.input(100, 0, ends::BLOB as i32 + 1, 0);
+    let dead = game.dead().expect("stopped");
+    assert!(dead.contains("saved wrongly"), "{dead}");
+    assert_eq!(kept(), None);
+    // From memory it does not have, and from before it.
+    for (ptr, len) in [(END - 5, 10), (-1, 10), (0, -1), (i32::MAX, 10)] {
+        let mut game = app(Some(&path), true);
+        game.input(100, ptr, len, 0);
+        let dead = game.dead().expect("stopped");
+        assert!(dead.contains("saved wrongly"), "{ptr} {len}: {dead}");
+    }
+    assert_eq!(kept(), None);
+    // Into memory it does not have: stopped whether something is saved
+    // or not, and with no blob at all, so that a mistake shows the same.
+    std::fs::write(&path, b"abc").unwrap();
+    for blob in [Some(path.as_path()), None] {
+        for (ptr, cap) in [(END - 5, 10), (END, 1), (-1, 10), (i32::MAX, 1)] {
+            let mut game = app(blob, true);
+            game.input(101, ptr, cap, 0);
+            let dead = game.dead().expect("stopped");
+            assert!(dead.contains("loaded wrongly"), "{ptr} {cap}: {dead}");
+        }
+        // A negative room.
+        let mut game = app(blob, true);
+        game.input(101, 0, -1, 0);
+        let dead = game.dead().expect("stopped");
+        assert!(dead.contains("loaded wrongly"), "{dead}");
+    }
+    // Room past the end of memory is fine as far as a blob cannot reach.
+    let mut game = app(Some(&path), true);
+    assert_eq!(ask(&mut game, 101, END - ends::BLOB as i32, i32::MAX, 0), 3);
+    assert_eq!(kept().unwrap(), b"abc");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_blob_longer_than_the_room_is_minus_one_and_nothing_is_written() {
+    let dir = scratch("room");
+    let path = dir.join("a.data");
+    std::fs::write(&path, b"0123456789").unwrap();
+    let mut game = app(Some(&path), true);
+    game.input(103, 0x8000, 16, i32::from(b'#'));
+    assert_eq!(ask(&mut game, 101, 0x8000, 5, 0), -1);
+    assert_eq!(ask(&mut game, 101, 0x8000, 0, 0), -1);
+    assert_eq!(memory_at(&mut game, 0x8000, 16), vec![b'#'; 16]);
+    // A blob of exactly the most a blob may be loads.
+    std::fs::write(&path, vec![7u8; ends::BLOB]).unwrap();
+    assert_eq!(
+        ask(&mut game, 101, 0, ends::BLOB as i32, 0),
+        ends::BLOB as i32
+    );
+    assert_eq!(ask(&mut game, 101, 0, ends::BLOB as i32 - 1, 0), -1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_blob_file_that_is_not_a_blob_is_nothing_saved() {
+    let dir = scratch("files");
+    let path = dir.join("a.data");
+    let mut game = app(Some(&path), true);
+    // One byte longer than a blob may be.
+    std::fs::write(&path, vec![1u8; ends::BLOB + 1]).unwrap();
+    assert_eq!(load(&mut game, i32::MAX).0, 0);
+    // 3 GB by its size, sparse: not read at all.
+    let f = std::fs::File::create(&path).unwrap();
+    f.set_len(3 << 30).unwrap();
+    drop(f);
+    let started = Instant::now();
+    assert_eq!(load(&mut game, i32::MAX).0, 0);
+    assert!(started.elapsed() < Duration::from_secs(1));
+    std::fs::remove_file(&path).unwrap();
+    // A directory: nothing to load, and a save does not go into it or
+    // remove it.
+    std::fs::create_dir(&path).unwrap();
+    assert_eq!(load(&mut game, 100).0, 0);
+    assert_eq!(save(&mut game, b"x"), 0);
+    assert_eq!(
+        ask(&mut game, 100, 0, 0, 0),
+        0,
+        "a directory is not forgotten"
+    );
+    assert!(path.is_dir());
+    assert!(game.dead().is_none());
+    std::fs::remove_dir(&path).unwrap();
+    // A link to another file is not followed; a save replaces the link,
+    // and the file it named is as it was.
+    #[cfg(unix)]
+    {
+        let other = dir.join("other");
+        std::fs::write(&other, b"someone else's").unwrap();
+        std::os::unix::fs::symlink(&other, &path).unwrap();
+        let mut game = app(Some(&path), true);
+        assert_eq!(load(&mut game, 100).0, 0);
+        assert_eq!(save(&mut game, b"mine"), 1);
+        assert_eq!(std::fs::read(&other).unwrap(), b"someone else's");
+        assert!(!std::fs::symlink_metadata(&path).unwrap().is_symlink());
+        assert_eq!(std::fs::read(&path).unwrap(), b"mine");
+        // A pipe is not opened (it would wait for a writer).
+        std::fs::remove_file(&path).unwrap();
+        let made = std::process::Command::new("mkfifo").arg(&path).status();
+        if made.is_ok_and(|s| s.success()) {
+            let started = Instant::now();
+            assert_eq!(load(&mut game, 100).0, 0);
+            assert!(started.elapsed() < Duration::from_secs(1));
+        }
+    }
+    assert!(game.dead().is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_blob_file_replaced_while_the_app_runs_is_read_as_it_is_then() {
+    let dir = scratch("replaced");
+    let path = dir.join("a.data");
+    let mut game = app(Some(&path), true);
+    assert_eq!(save(&mut game, b"one"), 1);
+    assert_eq!(load(&mut game, 100), (3, b"one".to_vec()));
+    std::fs::write(dir.join("new"), b"two, longer").unwrap();
+    std::fs::rename(dir.join("new"), &path).unwrap();
+    assert_eq!(load(&mut game, 100), (11, b"two, longer".to_vec()));
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    assert_eq!(load(&mut game, 100), (0, vec![]));
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::write(&path, vec![0u8; ends::BLOB + 10]).unwrap();
+    assert_eq!(load(&mut game, 100), (0, vec![]));
+    assert!(game.dead().is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Whether a file can be made in `dir`: as root, a directory without
+/// write permission still can.
+#[cfg(unix)]
+fn writable(dir: &Path) -> bool {
+    let probe = dir.join("probe");
+    let ok = std::fs::write(&probe, b"").is_ok();
+    let _ = std::fs::remove_file(&probe);
+    ok
+}
+
+#[cfg(unix)]
+#[test]
+fn a_save_the_disk_refuses_is_0_and_the_app_goes_on() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch("read-only");
+    let path = dir.join("a.data");
+    std::fs::write(&path, b"before").unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+    if writable(&dir) {
+        // Root writes anyway. Run this test as another user to see it,
+        // e.g. `setpriv --reuid=65534 --regid=65534 --clear-groups` on
+        // the test binary.
+        eprintln!("skipped: this user writes in a read-only directory");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    }
+    let mut game = app(Some(&path), true);
+    assert_eq!(save(&mut game, b"after"), 0);
+    assert_eq!(ask(&mut game, 100, 0, 0, 0), 0, "nor forget");
+    assert!(game.dead().is_none());
+    assert_eq!(load(&mut game, 100), (6, b"before".to_vec()));
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let left: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(left, ["a.data"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An app that, at its first frame, saves its seat (one byte), loads, and
+/// logs three digits: what the save answered, the length loaded, and the
+/// byte loaded.
+fn seat_app() -> Vec<u8> {
+    Wat {
+        imports: r#"
+          (import "schatter" "draw" (func $draw (param i32 i32)))
+          (import "schatter" "log" (func $log (param i32 i32)))
+          (import "schatter" "load" (func $load (param i32 i32) (result i32)))
+          (import "schatter" "save" (func $save (param i32 i32) (result i32)))"#,
+        start: "(i32.store8 (i32.const 200) (i32.add (i32.const 48) (local.get 1)))".into(),
+        frame: r#"
+          (if (i32.eqz (i32.load8_u (i32.const 400))) (then
+            (i32.store8 (i32.const 400) (i32.const 1))
+            (i32.store8 (i32.const 500) (i32.add (i32.const 48)
+              (call $save (i32.const 200) (i32.const 1))))
+            (i32.store8 (i32.const 501) (i32.add (i32.const 48)
+              (call $load (i32.const 300) (i32.const 16))))
+            (i32.store8 (i32.const 502) (i32.load8_u (i32.const 300)))
+            (call $log (i32.const 500) (i32.const 3))))
+          i32.const 0 i32.const 8 call $draw i32.const 0"#
+            .into(),
+        ..Wat::default()
+    }
+    .bytes()
+}
+
+fn seat_logs(setup: Setup, want: usize) -> Vec<(Option<u32>, String)> {
+    let hub = Loopback::new();
+    let handle = GameHandle::spawn(setup, |_| Box::new(hub.link()));
+    hub.attach(handle.inlet());
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut logs = Vec::new();
+    while logs.len() < want {
+        for e in handle.events() {
+            match e {
+                Event::Log { seat, text } => logs.push((seat, text)),
+                other => panic!("{other:?}"),
+            }
+        }
+        assert!(Instant::now() < deadline, "{logs:?}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    logs
+}
+
+#[test]
+fn at_one_window_every_seat_loads_and_only_the_first_saves() {
+    let dir = scratch("seats");
+    let path = dir.join("a.data");
+    std::fs::write(&path, b"x").unwrap();
+    let ids: Vec<Identity> = (0..3)
+        .map(|i| Identity::generate(&format!("p{i}")).unwrap())
+        .collect();
+    let setup = Setup {
+        wasm: Arc::from(seat_app()),
+        server: "hot-seat".into(),
+        table: "t".into(),
+        seats: ids.iter().map(|i| i.id().to_owned()).collect(),
+        locals: ids
+            .into_iter()
+            .enumerate()
+            .map(|(s, i)| (s as u32, i))
+            .collect(),
+        blob: Some(path.clone()),
+    };
+    let mut logs = seat_logs(setup, 3);
+    logs.sort();
+    // Seat 0 saved "0" and loaded it; the others were refused and loaded
+    // what seat 0 had saved (seats go in order in one thread).
+    assert_eq!(
+        logs,
+        [
+            (Some(0), "110".to_owned()),
+            (Some(1), "010".to_owned()),
+            (Some(2), "010".to_owned()),
+        ]
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), b"0");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn someone_who_watches_gets_no_blob() {
+    let dir = scratch("watch");
+    let path = dir.join("a.data");
+    std::fs::write(&path, b"7").unwrap();
+    let other = Identity::generate("other").unwrap();
+    let setup = Setup {
+        wasm: Arc::from(seat_app()),
+        server: "srv".into(),
+        table: "t".into(),
+        seats: vec![other.id().to_owned()],
+        locals: vec![],
+        blob: Some(path.clone()),
+    };
+    let logs = seat_logs(setup, 1);
+    // Saved nothing, loaded nothing (the third byte is 0, which a log line
+    // leaves out).
+    assert_eq!(logs, [(None, "00".to_owned())]);
+    assert_eq!(std::fs::read(&path).unwrap(), b"7");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---- one seat (§4.4) ----
+
+#[test]
+fn an_app_for_one_runs_alone_over_the_loopback() {
+    // Sends what it is given as a key, and logs what comes back.
+    let wasm = Wat {
+        input: "(i32.store (i32.const 100) (local.get 3)) \
+                (drop (call $send (i32.const 100) (i32.const 1)))"
+            .into(),
+        inbox: "i32.const 4096".into(),
+        message: "(call $log (i32.const 4096) (local.get 1))".into(),
+        ..Wat::default()
+    }
+    .bytes();
+    let handle = hot_seat(Arc::from(wasm), 1).unwrap();
+    handle.input(schatter_game::Input {
+        kind: input::KEY,
+        x: 0,
+        y: 0,
+        key: i32::from(b'k'),
+    });
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let events = handle.events();
+        if events.contains(&Event::Log {
+            seat: Some(0),
+            text: "k".into(),
+        }) {
+            break;
+        }
+        assert!(
+            events.iter().all(|e| matches!(e, Event::Log { .. })),
+            "{events:?}"
+        );
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(handle.newest().is_some_and(|p| p.seat == Some(0)));
+    // Asked for none, it is still one.
+    assert!(hot_seat(Arc::from(POOL), 0).is_ok());
+}
+
+/// What a game does with one seat, though its line in `GAMES` says two at
+/// least and it is never asked: it starts, draws and takes input, nothing
+/// panics in the host, and whatever it does is held to the ends as ever.
+#[test]
+fn pool_and_schrottdrift_asked_for_one_seat() {
+    for (name, wasm) in [("pool", POOL), ("schrottdrift", SCHROTTDRIFT)] {
+        let mut game = match Game::start(wasm, 1, Some(0)) {
+            Ok(game) => game,
+            Err(why) => {
+                eprintln!("{name} with one seat: refused at the start: {why}");
+                continue;
+            }
+        };
+        let mut drew = false;
+        for t in 0..20 {
+            let out = game.frame(t * 16);
+            drew |= out.shapes.is_some();
+            game.input(input::DOWN, 100, 100, 0);
+            game.input(input::UP, 120, 120, 0);
+            game.input(input::KEY, 0, 0, input::SPACE);
+        }
+        eprintln!(
+            "{name} with one seat: drew {drew}, dead {:?}, most fuel {}",
+            game.dead(),
+            game.most_fuel
+        );
+        // As measured: both start with one seat, draw and stay alive; what
+        // they draw then is their own affair.
+        assert!(drew, "{name}");
+        assert!(game.dead().is_none(), "{name}: {:?}", game.dead());
+    }
+}
+
+// ---- typed text (§4.2) ----
+
+#[test]
+fn typed_text_is_held_to_characters_that_are_not_control_characters() {
+    let wasm = Wat {
+        input: "(if (i32.eq (local.get 0) (i32.const 8)) (then \
+                  (i32.store (i32.const 100) (local.get 3)) \
+                  (drop (call $send (i32.const 100) (i32.const 4)))))"
+            .into(),
+        ..Wat::default()
+    }
+    .bytes();
+    let mut game = Game::start_with(&wasm, 1, Some(0), open_ends()).unwrap();
+    let passed =
+        |game: &mut Game, key: i32| !game.input(input::TEXT, 0, 0, key).messages.is_empty();
+    for c in ['a', 'ü', ' ', '€', '😀', '\u{10ffff}', '\u{a0}'] {
+        assert!(passed(&mut game, c as i32), "{c:?}");
+    }
+    for key in [
+        0,
+        7,
+        8,
+        9,
+        10,
+        13,
+        27,
+        0x1f,
+        0x7f,
+        0x80,
+        0x9f,
+        0xd800,
+        0xdfff,
+        0x11_0000,
+        -1,
+        i32::MIN,
+        i32::MAX,
+    ] {
+        assert!(!passed(&mut game, key), "{key:#x}");
+    }
+    assert!(game.dead().is_none());
+}
+
+/// Two instances, one of them given text and the new keys: they draw the
+/// same after as each other.
+#[test]
+fn pool_and_schrottdrift_leave_typed_text_and_the_new_keys_aside() {
+    for (name, wasm) in [("pool", POOL), ("schrottdrift", SCHROTTDRIFT)] {
+        let mut plain = Game::start(wasm, 2, Some(0)).unwrap();
+        let mut typed = Game::start(wasm, 2, Some(0)).unwrap();
+        for game in [&mut plain, &mut typed] {
+            game.input(input::LANGUAGE, 0, 0, 0);
+            game.frame(0);
+        }
+        for c in "Hallo, Welt! ü😀".chars() {
+            let out = typed.input(input::TEXT, 0, 0, c as i32);
+            assert!(out.messages.is_empty() && out.finished.is_none(), "{name}");
+        }
+        for key in [input::BACKSPACE, input::TAB, input::DELETE] {
+            typed.input(input::KEY, 0, 0, key);
+            typed.input(input::KEY_UP, 0, 0, key);
+        }
+        for t in 1..10 {
+            let (a, b) = (plain.frame(t * 16), typed.frame(t * 16));
+            assert_eq!(a.shapes, b.shapes, "{name} at frame {t}");
+            assert_eq!(a.flags, b.flags, "{name}");
+            assert!(b.messages.is_empty(), "{name}");
+        }
+        assert!(plain.dead().is_none() && typed.dead().is_none(), "{name}");
+    }
+}
+
+// ---- what loading a blob costs ----
+
+/// Loads a blob of 64 kB and parses it as an app might: for each byte a
+/// load, a few comparisons, a count and a store elsewhere (some 20
+/// instructions). Prints the fuel of loading alone, of loading and parsing,
+/// and of the loop per byte, for the comment on `ends::FUEL`.
+#[test]
+fn what_loading_a_blob_costs() {
+    let dir = scratch("cost");
+    let path = dir.join("a.data");
+    // Text with lines and characters of every length.
+    let text = "Zeile mit ü, € und 😀\n".repeat(ends::BLOB / 26 + 1);
+    std::fs::write(&path, &text.as_bytes()[..ends::BLOB]).unwrap();
+    let wasm = Wat {
+        imports: r#"
+          (import "schatter" "draw" (func $draw (param i32 i32)))
+          (import "schatter" "load" (func $load (param i32 i32) (result i32)))"#,
+        memory: r#"(memory (export "memory") 3 3)"#,
+        input:
+            r#"(local $n i32) (local $i i32) (local $b i32) (local $lines i32) (local $chars i32)
+          (local.set $n (call $load (i32.const 0) (i32.const 65536)))
+          (if (i32.eq (local.get 0) (i32.const 2)) (then
+            (block $out (loop $again
+              (br_if $out (i32.ge_u (local.get $i) (local.get $n)))
+              (local.set $b (i32.load8_u (local.get $i)))
+              (if (i32.eq (local.get $b) (i32.const 10))
+                (then (local.set $lines (i32.add (local.get $lines) (i32.const 1)))))
+              (if (i32.ne (i32.and (local.get $b) (i32.const 0xc0)) (i32.const 0x80))
+                (then (local.set $chars (i32.add (local.get $chars) (i32.const 1)))))
+              (i32.store8 (i32.add (local.get $i) (i32.const 65536)) (local.get $b))
+              (local.set $i (i32.add (local.get $i) (i32.const 1)))
+              (br $again)))
+            (i32.store (i32.const 131072) (local.get $lines))
+            (i32.store (i32.const 131076) (local.get $chars))))"#
+                .into(),
+        ..Wat::default()
+    }
+    .bytes();
+    let mut game = Game::start_kept(
+        &wasm,
+        1,
+        Some(0),
+        Ends::default(),
+        Some(Blob {
+            path: path.clone(),
+            save: false,
+        }),
+    )
+    .unwrap();
+    let loaded = game.input(1, 0, 0, 0).fuel;
+    let started = Instant::now();
+    let parsed = game.input(2, 0, 0, 0).fuel;
+    let took = started.elapsed();
+    assert!(game.dead().is_none(), "{:?}", game.dead());
+    let per_byte = (parsed - loaded) / ends::BLOB as u64;
+    eprintln!(
+        "load of 64 kB: {loaded} units; load and parse: {parsed} units in {took:?}; \
+         the loop: {per_byte} a byte"
+    );
+    // `load` costs what the design says, an import and 4 a byte of room,
+    // and a few instructions around it.
+    let import = ends::IMPORT + ends::BLOB as u64 * ends::IMPORT_BYTE;
+    assert!((import..import + 100).contains(&loaded), "{loaded}");
+    assert!(parsed < ends::FUEL / 4);
+    // The notepad, as built, starting with a page of 16 000 bytes and
+    // with a blob of 64 kB (which it cuts to its page): `game_start`
+    // loads, and is the dearest call.
+    for (what, blob) in [
+        ("16 000 bytes of a", vec![b'a'; 16_000]),
+        ("16 000 bytes of text", text.as_bytes()[..16_000].to_vec()),
+        ("64 kB of text", text.as_bytes()[..ends::BLOB].to_vec()),
+    ] {
+        std::fs::write(&path, &blob).unwrap();
+        let started = Instant::now();
+        let game = Game::start_kept(
+            NOTEPAD,
+            1,
+            Some(0),
+            Ends::default(),
+            Some(Blob {
+                path: path.clone(),
+                save: false,
+            }),
+        );
+        let took = started.elapsed();
+        match game {
+            Ok(game) => eprintln!(
+                "the notepad starting with {what}: {} units in {took:?}",
+                game.most_fuel
+            ),
+            Err(why) => eprintln!("the notepad starting with {what}: {why}"),
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+static NOTEPAD: &[u8] = include_bytes!("../modules/notepad.wasm");

@@ -13,6 +13,7 @@ use wasmi::{
     Memory, Module, Store, StoreLimits, StoreLimitsBuilder, TrapCode, TypedFunc, ValType,
 };
 
+use crate::blob::{self, Blob};
 use crate::shapes::{self, Shape};
 use crate::sound::Sound;
 
@@ -29,6 +30,19 @@ pub mod ends {
     /// million of a tight loop about 25 ms (some 70 ms in a debug build).
     /// `tests/pool.rs` (`what_a_shot_costs`) and `tests/hostile.rs` print
     /// it again. A call that needs more is stopped, and the game with it.
+    ///
+    /// "An instruction" is one of WebAssembly, not of the source: a loop
+    /// written in WAT that looks at a byte, counts lines and characters
+    /// and copies it (some 27 instructions) costs 32 units a byte, and
+    /// `load` and that parse of a 64 kB blob 2.4 million in all (1.7 ms in
+    /// a release build). Code from Rust spends far more on a byte than
+    /// its source suggests: the notepad, as built, starts with a page of
+    /// 16 000 bytes for 9.1 million units (some 570 a byte; 5.8 ms in a
+    /// release build, 13 ms in a debug one), most of a call's 20 million
+    /// but within it. So `game_start`, where an app loads, gets the same
+    /// fuel as any call; an app whose reading of a full blob costs more
+    /// than some 300 units a byte does not start, and says so.
+    /// `tests/hostile.rs` (`what_loading_a_blob_costs`) prints these.
     pub const FUEL: u64 = 20_000_000;
     /// What a call of an import costs in fuel, before what it reads or
     /// writes. A call into the host does far more than an instruction:
@@ -158,6 +172,16 @@ impl Bucket {
         }
     }
 
+    /// `burst` at once, then one every `seconds`.
+    fn every(burst: u32, seconds: u32) -> Self {
+        Self {
+            tokens: f64::from(burst),
+            burst: f64::from(burst),
+            rate: 1.0 / f64::from(seconds.max(1)),
+            at: Instant::now(),
+        }
+    }
+
     fn take(&mut self) -> bool {
         let now = Instant::now();
         let gained = now.duration_since(self.at).as_secs_f64() * self.rate;
@@ -186,6 +210,10 @@ struct State {
     sounds: Vec<Sound>,
     sound_rate: Bucket,
     finished: Option<String>,
+    /// Where this instance keeps its blob, and whether it may write it;
+    /// `None` keeps nothing (`load` and `save` answer 0).
+    blob: Option<Blob>,
+    save_rate: Bucket,
     /// The rule the module broke inside an import, if it broke one.
     fault: Option<String>,
     /// Set when the game is closed: the call ends at its next import, and
@@ -262,13 +290,15 @@ fn config() -> Config {
 }
 
 /// The imports a game may have: module `schatter`, these names, these types.
-const IMPORTS: [(&str, &[ValType], &[ValType]); 6] = [
+const IMPORTS: [(&str, &[ValType], &[ValType]); 8] = [
     ("draw", &[ValType::I32, ValType::I32], &[]),
     ("send", &[ValType::I32, ValType::I32], &[ValType::I32]),
     ("log", &[ValType::I32, ValType::I32], &[]),
     ("finish", &[ValType::I32, ValType::I32], &[]),
     ("random", &[ValType::I32, ValType::I32], &[]),
     ("sound", &[ValType::I32, ValType::I32], &[]),
+    ("load", &[ValType::I32, ValType::I32], &[ValType::I32]),
+    ("save", &[ValType::I32, ValType::I32], &[ValType::I32]),
 ];
 
 /// Copies `len` bytes at `ptr` out of the caller's memory, at most `max`.
@@ -438,7 +468,89 @@ fn linker(engine: &Engine) -> Result<Linker<State>, wasmi::Error> {
             Ok(())
         },
     )?;
+    linker.func_wrap(
+        "schatter",
+        "load",
+        |mut caller: Caller<'_, State>, ptr: i32, cap: i32| -> Result<i32, wasmi::Error> {
+            charge(&mut caller, cost(cap, ends::BLOB))?;
+            // Where it may be written is checked whatever is saved, so a
+            // module's mistake shows the same with a blob and without:
+            // `cap` bytes at `ptr`, as far as a blob can be long.
+            let (Ok(at), Ok(cap)) = (usize::try_from(ptr), usize::try_from(cap)) else {
+                return Err(fault(
+                    &mut caller,
+                    "loaded wrongly: it pointed outside its memory".into(),
+                ));
+            };
+            let Some(memory) = caller.get_export("memory").and_then(Extern::into_memory) else {
+                return Err(fault(
+                    &mut caller,
+                    "loaded wrongly: it has no memory".into(),
+                ));
+            };
+            let room = cap.min(ends::BLOB);
+            let inside = at
+                .checked_add(room)
+                .is_some_and(|end| end <= memory.data_size(&caller));
+            if !inside {
+                return Err(fault(
+                    &mut caller,
+                    "loaded wrongly: it pointed outside its memory".into(),
+                ));
+            }
+            let Some(path) = caller.data().blob.as_ref().map(|b| b.path.clone()) else {
+                return Ok(0);
+            };
+            let Some(bytes) = blob::read(&path) else {
+                return Ok(0);
+            };
+            if bytes.len() > cap {
+                return Ok(-1);
+            }
+            if memory.write(&mut caller, at, &bytes).is_err() {
+                return Err(fault(
+                    &mut caller,
+                    "loaded wrongly: it pointed outside its memory".into(),
+                ));
+            }
+            // At most `ends::BLOB`, so it fits.
+            Ok(i32::try_from(bytes.len()).unwrap_or(0))
+        },
+    )?;
+    linker.func_wrap(
+        "schatter",
+        "save",
+        |mut caller: Caller<'_, State>, ptr: i32, len: i32| -> Result<i32, wasmi::Error> {
+            charge(&mut caller, cost(len, ends::BLOB))?;
+            let bytes = match read(&caller, ptr, len, ends::BLOB) {
+                Ok(bytes) => bytes,
+                Err(why) => return Err(fault(&mut caller, format!("saved wrongly: {why}"))),
+            };
+            let state = caller.data_mut();
+            let Some(path) = state
+                .blob
+                .as_ref()
+                .filter(|b| b.save)
+                .map(|b| b.path.clone())
+            else {
+                return Ok(0);
+            };
+            if !state.save_rate.take() {
+                return Ok(0);
+            }
+            Ok(i32::from(blob::write(&path, &bytes)))
+        },
+    )?;
     Ok(linker)
+}
+
+/// Whether `key` is a character that may be typed: a Unicode scalar
+/// value, not a control character.
+fn typed(key: i32) -> bool {
+    u32::try_from(key)
+        .ok()
+        .and_then(char::from_u32)
+        .is_some_and(|c| !c.is_control())
 }
 
 /// Why a game whose thread was told to stop is dead.
@@ -480,6 +592,18 @@ impl Game {
         me: Option<u32>,
         ends: Ends,
     ) -> Result<Game, String> {
+        Self::start_kept(wasm, seats, me, ends, None)
+    }
+
+    /// [`Game::start_with`] for an app that may keep a blob (`load`,
+    /// `save`) where `blob` says. Without one, both answer 0.
+    pub fn start_kept(
+        wasm: &[u8],
+        seats: u32,
+        me: Option<u32>,
+        ends: Ends,
+        blob: Option<Blob>,
+    ) -> Result<Game, String> {
         if wasm.len() > ends::MODULE {
             return Err("The game is too large.".into());
         }
@@ -506,6 +630,8 @@ impl Game {
             sounds: Vec::new(),
             sound_rate: Bucket::new(ends.sounds_burst, ends.sounds_per_second),
             finished: None,
+            blob,
+            save_rate: Bucket::every(ends::SAVES_BURST, ends::SAVE_EVERY_SECONDS),
             fault: None,
             halt: None,
         };
@@ -636,7 +762,13 @@ impl Game {
         self.call(|store| frame.call(store, now_ms))
     }
 
+    /// Input for the game. A typed character ([`input::TEXT`]) whose `key`
+    /// is not a Unicode scalar value, or is a control character, is
+    /// dropped before the module sees it.
     pub fn input(&mut self, kind: i32, x: i32, y: i32, key: i32) -> Output {
+        if kind == input::TEXT && !typed(key) {
+            return Output::default();
+        }
         let input = self.exports.input;
         self.call(|store| input.call(store, (kind, x, y, key)).map(|()| 0))
     }

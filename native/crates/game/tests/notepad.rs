@@ -4,14 +4,12 @@
 //! (no floats, no start function, one memory of at most 16 MB), and what it
 //! does when it runs.
 //!
-//! The host in this tree has no `load` and `save` yet, so a module that
-//! imports them is refused by it. Two ways to run the module are here:
+//! Two ways to run the module are here:
 //!
 //! - `StandIn`, a few lines of wasmi that give the module its three
-//!   imports (`draw`, `load`, `save`) and nothing else. It runs now, and
-//!   shows what the module does with the interface as the design says it.
-//! - the real host, `Game::start`, in a test that is `#[ignore]`d until
-//!   `load` and `save` are in it; run it with `--ignored` then.
+//!   imports (`draw`, `load`, `save`) and nothing else, and show what the
+//!   module does with the interface as the design says it.
+//! - the real host, `Game::start`.
 
 use schatter_game::shapes::{self, Shape};
 use schatter_game::{Game, input, manifest};
@@ -575,12 +573,9 @@ fn stand_in_the_caret_blinks_and_clicks_and_wheel_work() {
 
 // ---- the real host ----
 
-/// Needs `load` and `save` in the host's imports (`runtime.rs`, `IMPORTS`
-/// and `linker`): until then the host refuses the module for asking for
-/// them. Types into the module as a person would and checks that what it
-/// draws is the text.
+/// Types into the module as a person would and checks that what it draws
+/// is the text.
 #[test]
-#[ignore = "needs load and save in the host"]
 fn in_the_real_host_it_draws_what_is_typed() {
     let mut game = Game::start(NOTEPAD, 1, Some(0)).expect("the host runs a notepad");
     assert_eq!(game.view(), (960, 640));
