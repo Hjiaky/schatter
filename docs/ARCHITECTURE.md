@@ -1733,10 +1733,11 @@ versions the server does not (`native/README.md`). It runs on Linux
   (type video) each up to 64 MiB, the web's `CHECKED_MAX`, and handed
   over as its bytes. What its sender said chooses how it is played (a
   sound's pictures, if it has any, are not shown; a film whose pictures
-  are not played is refused); the bytes have to be that. Both are played
-  by one thread, `film`, that lives while a
+  are not played is refused); the bytes have to be that. Each is played
+  by a thread of its player, `film`, that lives while a
   file is loaded (playing, held, or at its end: ten minutes held and it
-  lets go), and is started only once the one before it has ended. It
+  lets go), and is started only once the one before it on that player
+  has ended: three at most. It
   reads the container itself, once, into where every packet lies and
   when it plays, and decodes no more than is about to be played: a sound
   of 64 MiB is never held decoded. MP4 and QuickTime (`film/mp4.rs`: the
