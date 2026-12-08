@@ -74,6 +74,7 @@ pub const FEATURES: &[&str] = &[
     "regular",
     "bot",
     "panel",
+    "press",
 ];
 
 pub const MAX_TOPIC_LEN: usize = 200;
@@ -891,6 +892,19 @@ pub enum ClientMsg {
         text: String,
         sig: String,
     },
+    /// Press `button` (a button, or an option of a choice) of the panel
+    /// of the message `msg` in `channel` (feature `press`). Nothing is
+    /// kept; the press goes to the connections of the message's author, a
+    /// bot. `sig` is over [`crate::auth::press_payload`]; `id` is the
+    /// presser's. Answered with `press_sent`.
+    Press {
+        channel: String,
+        msg: String,
+        button: String,
+        id: String,
+        ts: i64,
+        sig: String,
+    },
     /// Who may start a conversation with me: `everyone` or `nobody`.
     DmPolicy {
         allow: String,
@@ -1332,6 +1346,24 @@ pub enum ServerMsg {
     /// The poke with this id was passed on to every device of its receiver.
     Poked {
         id: String,
+    },
+    /// Someone pressed `button` of the panel of this bot's message `msg`
+    /// in `channel`. Sent to the bot's connections only. `sig` is by
+    /// `from` over [`crate::auth::press_payload`].
+    Press {
+        channel: String,
+        msg: String,
+        button: String,
+        id: String,
+        ts: i64,
+        from: String,
+        sig: String,
+    },
+    /// The press `id` was handed to `to` connections of the bot: 0 means
+    /// it is not connected, and the press went nowhere.
+    PressSent {
+        id: String,
+        to: usize,
     },
     /// The user's own block list or conversation setting changed.
     DmSettings {

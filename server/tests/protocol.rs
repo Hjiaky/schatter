@@ -4997,6 +4997,23 @@ fn some_frame(rng: &mut Rng, known: &Known, who: &Client) -> String {
             }
             f
         }
+        60 => {
+            // Now, so that what is not spoiled reaches the authority checks.
+            let mut f = json!({"t": "press", "channel": channel, "msg": message,
+                               "button": rng.pick(&["retry", "linux", "target", "Retry"]),
+                               "id": id, "ts": db_now()});
+            spoiled(&mut f, rng);
+            if let (Some(c), Some(m), Some(b), Some(i), Some(t)) = (
+                text(&f, "channel"),
+                text(&f, "msg"),
+                text(&f, "button"),
+                text(&f, "id"),
+                f["ts"].as_i64(),
+            ) {
+                f["sig"] = json!(who.sign(&auth::press_payload(sid, &c, &m, &b, &i, t)));
+            }
+            f
+        }
         other => {
             let mut f = match other {
                 31 => json!({"t": "invite_list"}),
@@ -13182,4 +13199,428 @@ async fn a_panel_is_sent_by_a_bot_and_held_to_its_bounds() {
         .edit_raw_meta(&text, &plain, "Plain", &ui(&a_panel()))
         .await;
     refused(&answer, "Only a bot sends a panel.");
+}
+
+impl Client {
+    /// A press as it is sent, every field as given; the answer to it
+    /// (`press_sent`, or the error about it). A refusal for speed is
+    /// waited out and sent again.
+    #[allow(clippy::too_many_arguments)]
+    async fn press_raw(
+        &mut self,
+        channel: &str,
+        msg: &str,
+        button: &str,
+        id: &str,
+        ts: i64,
+        sig: &str,
+    ) -> Value {
+        loop {
+            let answer = self.press_once(channel, msg, button, id, ts, sig).await;
+            if answer["code"] != "rate_limited" {
+                return answer;
+            }
+            tokio::time::sleep(Duration::from_millis(1100)).await;
+        }
+    }
+
+    /// [`Client::press_raw`] without waiting out a refusal for speed.
+    #[allow(clippy::too_many_arguments)]
+    async fn press_once(
+        &mut self,
+        channel: &str,
+        msg: &str,
+        button: &str,
+        id: &str,
+        ts: i64,
+        sig: &str,
+    ) -> Value {
+        self.send(
+            json!({"t": "press", "channel": channel, "msg": msg, "button": button,
+                         "id": id, "ts": ts, "sig": sig}),
+        )
+        .await;
+        self.answer_to(id, "press_sent").await
+    }
+
+    /// Presses `button` of `msg`, signed by this member for what it names,
+    /// now; a refusal for speed is waited out and sent again.
+    async fn press(&mut self, channel: &str, msg: &str, button: &str) -> Value {
+        loop {
+            let id = auth::random_hex::<10>();
+            let ts = db_now();
+            let sig = self.sign(&auth::press_payload(
+                &self.server_id,
+                channel,
+                msg,
+                button,
+                &id,
+                ts,
+            ));
+            let answer = self.press_raw(channel, msg, button, &id, ts, &sig).await;
+            if answer["code"] != "rate_limited" {
+                return answer;
+            }
+            tokio::time::sleep(Duration::from_millis(1100)).await;
+        }
+    }
+}
+
+/// A panel message by `bot` in `channel`; its id.
+async fn panel_message(bot: &mut Client, channel: &str, text: &str) -> String {
+    let meta = json!({"ui": a_panel()}).to_string();
+    let answer = bot.send_raw_meta(channel, text, &meta).await;
+    assert_eq!(answer["t"], "message", "{answer}");
+    answer["m"]["id"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn a_press_reaches_the_bot_alone_and_only_for_what_its_panel_holds() {
+    let (server, mut owner, ready, mut others) = server_with(&["Harbour", "Mia", "Max"]).await;
+    let features = ready["server"]["features"].as_array().unwrap();
+    assert!(features.contains(&json!("press")));
+    let mut max = others.pop().unwrap();
+    let mut mia = others.pop().unwrap();
+    let mut bot = others.pop().unwrap();
+    let text = channel_id(&ready, "text");
+    let not_found = |answer: &Value| {
+        assert_eq!(answer["t"], "error", "{answer}");
+        assert_eq!(answer["code"], "not_found", "{answer}");
+        assert_eq!(answer["message"], "Message not found.", "{answer}");
+    };
+
+    owner
+        .acted(json!({"k": "bot", "user": bot.id, "on": true}))
+        .await;
+    let harbour = bot.id.clone();
+    while member_frame(&mut bot, &harbour).await["bot"] != true {}
+    let id = panel_message(&mut bot, &text, "Build of main: busy").await;
+    let (mut bot_too, _) = again(&server, &bot.key, "Harbour").await;
+    let (mut mia_too, _) = again(&server, &mia.key, "Mia").await;
+    mia.quiet().await;
+    max.quiet().await;
+    owner.quiet().await;
+
+    // A button reaches every connection of the bot, signed by the presser,
+    // and the presser is told how many took it.
+    let answer = mia.press(&text, &id, "retry").await;
+    assert_eq!(answer["t"], "press_sent", "{answer}");
+    assert_eq!(answer["to"], 2, "{answer}");
+    let press_id = answer["id"].as_str().unwrap().to_owned();
+    for device in [&mut bot, &mut bot_too] {
+        let press = device.recv_t("press").await;
+        assert_eq!(press["from"], mia.id.as_str());
+        assert_eq!(press["id"], press_id.as_str());
+        assert_eq!(
+            (&press["channel"], &press["msg"]),
+            (&json!(text), &json!(id))
+        );
+        assert_eq!(press["button"], "retry");
+        let payload = auth::press_payload(
+            &device.server_id,
+            &text,
+            &id,
+            "retry",
+            &press_id,
+            press["ts"].as_i64().unwrap(),
+        );
+        assert!(auth::verify(
+            &mia.id,
+            &payload,
+            press["sig"].as_str().unwrap()
+        ));
+    }
+    // Nobody else hears of it: not the others, not the presser's other
+    // connection.
+    for other in [&mut owner, &mut max, &mut mia_too] {
+        other.expect_no("press").await;
+    }
+    // A choice is pressed with its option's id, never with its own.
+    let answer = mia.press(&text, &id, "linux").await;
+    assert_eq!(answer["t"], "press_sent", "{answer}");
+    assert_eq!(bot.recv_t("press").await["button"], "linux");
+    bot_too.recv_t("press").await;
+    for button in ["target", "nope", "branch", "v"] {
+        not_found(&mia.press(&text, &id, button).await);
+    }
+    // A message that is not there, or not in the channel named.
+    not_found(&mia.press(&text, "nosuchmessage0001", "retry").await);
+    let voice = channel_id(&ready, "voice");
+    not_found(&mia.press(&voice, &id, "retry").await);
+    // The bot does not press its own panel.
+    not_found(&bot.press(&text, &id, "retry").await);
+
+    // A message by a member who is no bot holds nothing to press, whatever
+    // its meta says.
+    max.say(&text, "maxmaxmaxmaxmax01", "Retry?").await;
+    max.recv_t("message").await;
+    not_found(&mia.press(&text, "maxmaxmaxmaxmax01", "retry").await);
+
+    // A channel the presser may not see: refused in the very words of a
+    // message that is not there.
+    owner
+        .acted(json!({"k": "channel_create", "name": "bot-room", "kind": "text"}))
+        .await;
+    let ready = owner
+        .resynced(|r| channel_named(r, "bot-room").is_some())
+        .await;
+    let room = channel_named(&ready, "bot-room").unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    owner
+        .acted(json!({"k": "acl_set", "channel": room, "perm": "view",
+                      "subjects": [format!("u:{}", bot.id)]}))
+        .await;
+    bot.quiet().await;
+    let hidden = panel_message(&mut bot, &room, "Secret build").await;
+    not_found(&mia.press(&room, &hidden, "retry").await);
+    not_found(&mia.press(&text, &hidden, "retry").await);
+
+    // In a conversation, the two of it may press, and nobody else.
+    bot.send(json!({"t": "dm_open", "user": mia.id})).await;
+    let dm = bot.recv_t("dm").await["dm"]["channel"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let in_dm = panel_message(&mut bot, &dm, "Your rota").await;
+    bot.quiet().await;
+    bot_too.quiet().await;
+    let answer = mia.press(&dm, &in_dm, "stop").await;
+    assert_eq!(answer["t"], "press_sent", "{answer}");
+    assert_eq!(bot.recv_t("press").await["button"], "stop");
+    not_found(&max.press(&dm, &in_dm, "stop").await);
+    not_found(&owner.press(&dm, &in_dm, "stop").await);
+
+    // What is not the presser's signature, for exactly this, is refused.
+    let now = db_now();
+    let signed = |who: &Client, button: &str, press: &str, ts: i64| {
+        who.sign(&auth::press_payload(
+            &who.server_id,
+            &text,
+            &id,
+            button,
+            press,
+            ts,
+        ))
+    };
+    let sig = signed(&mia, "stop", "pressforged00001", now);
+    let answer = mia
+        .press_raw(&text, &id, "retry", "pressforged00001", now, &sig)
+        .await;
+    assert_eq!(answer["code"], "bad_signature", "{answer}");
+    let sig = signed(&max, "retry", "pressforged00002", now);
+    let answer = mia
+        .press_raw(&text, &id, "retry", "pressforged00002", now, &sig)
+        .await;
+    assert_eq!(answer["code"], "bad_signature", "{answer}");
+    let answer = mia
+        .press_raw(
+            &text,
+            &id,
+            "retry",
+            "pressforged00003",
+            now,
+            &"0".repeat(128),
+        )
+        .await;
+    assert_eq!(answer["code"], "bad_signature", "{answer}");
+    // Signed for another server.
+    let sig = mia.sign(&auth::press_payload(
+        &"f".repeat(64),
+        &text,
+        &id,
+        "retry",
+        "pressforged00004",
+        now,
+    ));
+    let answer = mia
+        .press_raw(&text, &id, "retry", "pressforged00004", now, &sig)
+        .await;
+    assert_eq!(answer["code"], "bad_signature", "{answer}");
+    // A press of another time, signed or not, is not taken.
+    for ts in [now - 11 * 60 * 1000, now + 11 * 60 * 1000, 1, -5] {
+        let sig = signed(&mia, "retry", "pressstale000001", ts);
+        let answer = mia
+            .press_raw(&text, &id, "retry", "pressstale000001", ts, &sig)
+            .await;
+        assert_eq!(answer["code"], "bad_request", "{ts}: {answer}");
+    }
+    bot.expect_no("press").await;
+
+    // Fields out of their form or of any length are refused before
+    // anything is looked up, and nothing goes to the bot.
+    let long = "a".repeat(100_000);
+    for (channel, msg, button) in [
+        (long.as_str(), id.as_str(), "retry"),
+        (text.as_str(), long.as_str(), "retry"),
+        (text.as_str(), id.as_str(), long.as_str()),
+        ("TEXT", id.as_str(), "retry"),
+        (text.as_str(), "short", "retry"),
+        (text.as_str(), id.as_str(), "Retry"),
+        (&format!("{text}\n"), id.as_str(), "retry"),
+        (text.as_str(), id.as_str(), "re\ntry"),
+    ] {
+        let sig = mia.sign(&auth::press_payload(
+            &mia.server_id,
+            channel,
+            msg,
+            button,
+            "pressbig00000001",
+            now,
+        ));
+        let answer = mia
+            .press_raw(channel, msg, button, "pressbig00000001", now, &sig)
+            .await;
+        not_found(&answer);
+    }
+    for press in ["short", &long, "press-with-dash01"] {
+        let sig = signed(&mia, "retry", press, now);
+        mia.send(
+            json!({"t": "press", "channel": text, "msg": id, "button": "retry",
+                        "id": press, "ts": now, "sig": sig}),
+        )
+        .await;
+        let error = mia.recv_t("error").await;
+        assert_eq!(error["code"], "bad_request", "{error}");
+    }
+    let answer = mia
+        .press_raw(&text, &id, "retry", "pressbigsig00001", now, &long)
+        .await;
+    assert_eq!(answer["code"], "bad_signature", "{answer}");
+    // Of the wrong type, it is no press at all.
+    mia.send(
+        json!({"t": "press", "channel": text, "msg": id, "button": "retry",
+                    "id": "presstype0000001", "ts": "now", "sig": "x"}),
+    )
+    .await;
+    assert_eq!(mia.recv_t("error").await["code"], "bad_request");
+    bot.expect_no("press").await;
+
+    // Whoever the bot blocked reaches it no more.
+    bot.send(json!({"t": "block", "user": max.id, "on": true}))
+        .await;
+    bot.recv_t("dm_settings").await;
+    let answer = max.press(&text, &id, "retry").await;
+    assert_eq!(answer["code"], "blocked", "{answer}");
+    bot.expect_no("press").await;
+
+    // Whose mark is taken away is pressed no more: the database decides,
+    // at this request, not what held when the panel was sent.
+    owner
+        .acted(json!({"k": "bot", "user": bot.id, "on": false}))
+        .await;
+    while member_frame(&mut mia, &harbour).await.get("bot").is_some() {}
+    not_found(&mia.press(&text, &id, "retry").await);
+    not_found(&mia.press(&dm, &in_dm, "stop").await);
+    owner
+        .acted(json!({"k": "bot", "user": bot.id, "on": true}))
+        .await;
+    while member_frame(&mut mia, &harbour).await["bot"] != true {}
+
+    // A panel taken away by an edit holds nothing to press any more.
+    let gone = bot.edit_raw_meta(&text, &id, "Built", "{}").await;
+    assert_eq!(gone["t"], "edited", "{gone}");
+    not_found(&mia.press(&text, &id, "retry").await);
+
+    // A bot that is not connected: the press goes nowhere, and the
+    // presser is told so at once. Nothing was kept to be handed later.
+    let still = panel_message(&mut bot, &text, "Build of next: busy").await;
+    let bot_key = bot.key.clone();
+    drop(bot);
+    drop(bot_too);
+    let answer = loop {
+        let answer = mia.press(&text, &still, "retry").await;
+        if answer["to"] == 0 {
+            break answer;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    assert_eq!(answer["t"], "press_sent", "{answer}");
+    let (mut back, _) = again(&server, &bot_key, "Harbour").await;
+    back.expect_no("press").await;
+
+    // Nothing of it was written: no audit entry, no row.
+    let db = database(&server);
+    let entries: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM audit_log WHERE act LIKE '%press%' OR id LIKE 'press%'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(entries, 0);
+    let rows: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM messages WHERE id LIKE 'press%'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(rows, 0);
+}
+
+#[tokio::test]
+async fn presses_are_on_the_presser_s_budget_on_every_connection() {
+    let (server, mut owner, ready, mut others) = server_with(&["Harbour", "Max"]).await;
+    let mut max = others.pop().unwrap();
+    let mut bot = others.pop().unwrap();
+    let text = channel_id(&ready, "text");
+    owner
+        .acted(json!({"k": "bot", "user": bot.id, "on": true}))
+        .await;
+    let harbour = bot.id.clone();
+    while member_frame(&mut bot, &harbour).await["bot"] != true {}
+    let id = panel_message(&mut bot, &text, "Build").await;
+
+    // Every well formed attempt costs a press, whether it reaches anyone
+    // or not: the budget says nothing of what is there.
+    let now = db_now();
+    let press = |who: &Client, n: usize| {
+        let press = format!("pressbudget{n:05}");
+        let sig = who.sign(&auth::press_payload(
+            &who.server_id,
+            &text,
+            &id,
+            "retry",
+            &press,
+            now,
+        ));
+        (press, sig)
+    };
+    let mut delivered = 0;
+    for n in 0..10 {
+        let (p, sig) = press(&max, n);
+        let button = if n % 2 == 0 { "retry" } else { "nothere" };
+        let sig = if button == "retry" {
+            sig
+        } else {
+            "0".repeat(128)
+        };
+        let answer = max.press_once(&text, &id, button, &p, now, &sig).await;
+        if answer["t"] == "press_sent" {
+            delivered += 1;
+        } else {
+            assert_ne!(answer["code"], "rate_limited", "{answer}");
+        }
+    }
+    assert_eq!(delivered, 5);
+    // Spent; a new connection brings nothing back.
+    let (mut max_too, _) = again(&server, &max.key, "Max").await;
+    let (p, sig) = press(&max_too, 99);
+    let answer = max_too.press_once(&text, &id, "retry", &p, now, &sig).await;
+    assert_eq!(answer["code"], "rate_limited", "{answer}");
+    let key = max.key.clone();
+    drop(max);
+    drop(max_too);
+    let (mut max, _) = again(&server, &key, "Max").await;
+    let (p, sig) = press(&max, 100);
+    let answer = max.press_once(&text, &id, "retry", &p, now, &sig).await;
+    assert_eq!(answer["code"], "rate_limited", "{answer}");
+    // It comes back with time, a press a second.
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let (p, sig) = press(&max, 101);
+    let answer = max.press_once(&text, &id, "retry", &p, now, &sig).await;
+    assert_eq!(answer["t"], "press_sent", "{answer}");
+    while bot.recv_t("press").await["id"] != p.as_str() {}
 }

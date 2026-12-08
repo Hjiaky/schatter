@@ -1428,6 +1428,17 @@ impl Conn {
                 .poke(&me, &to, &id, ts, &text, &sig)
                 .map_err(|r| r.with_ref(&id)),
 
+            ClientMsg::Press {
+                channel,
+                msg,
+                button,
+                id,
+                ts,
+                sig,
+            } => self
+                .press(&me, &channel, &msg, &button, &id, ts, &sig)
+                .map_err(|r| r.with_ref(&id)),
+
             ClientMsg::DmPolicy { allow } => {
                 self.limit(&self.budgets.prefs)?;
                 let open = match allow.as_str() {
@@ -1924,6 +1935,102 @@ impl Conn {
             },
         );
         app.send_to(self.session, &ServerMsg::Poked { id: id.to_owned() });
+        Ok(())
+    }
+
+    /// Passes a press of a bot's panel on to the bot's connections
+    /// (feature `press`). Nothing is kept or logged, and nobody else is
+    /// told. What the presser may not see, a message that is not there or
+    /// not a bot's, and a button its stored panel does not hold are all
+    /// refused alike, as a message that is not there: nothing is learnt
+    /// from pressing about what one cannot see.
+    #[allow(clippy::too_many_arguments)]
+    fn press(
+        &self,
+        me: &Member,
+        channel: &str,
+        msg: &str,
+        button: &str,
+        id: &str,
+        ts: i64,
+        sig: &str,
+    ) -> Reply {
+        let app = &self.app;
+        // The form of every field first: nothing that cannot be is looked
+        // up, and none of it can break a line of the signed string.
+        if !valid_id(id) {
+            return Err(Reject::bad("Invalid press id."));
+        }
+        let channel_form = !channel.is_empty()
+            && channel.len() <= 64
+            && channel
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+        if !channel_form || !valid_id(msg) || !schatter_proto::panel::valid_id(button) {
+            return Err(Reject::not_found("Message"));
+        }
+        check_ts(ts)?;
+        // A press is of now: one from another time could be a recording
+        // handed in again.
+        if ts.abs_diff(db::now_ms()) > schatter_proto::PRESS_SLACK_MS.unsigned_abs() {
+            return Err(Reject::bad("Your clock is too far off to press."));
+        }
+        active(me)?;
+        // Every attempt that is well formed costs a press, found or not,
+        // so the budget says nothing about what is there either.
+        if !self.budgets.presses.take() {
+            return Err(Reject::new("rate_limited", "You are pressing too often."));
+        }
+        let payload = auth::press_payload(app.key.id(), channel, msg, button, id, ts);
+        if !auth::verify(&self.user, &payload, sig) {
+            return Err(Reject::new("bad_signature", "Signature check failed."));
+        }
+        // Authority, from the database at this request: the presser may
+        // see the channel (or is one of the two of the conversation), the
+        // message is there, its author is a member marked a bot now and is
+        // not the presser, and its stored panel holds this button.
+        let missing = || Reject::not_found("Message");
+        self.channel(me, channel, ChannelKind::Text, Perm::View)
+            .map_err(|_| missing())?;
+        let message = match app.db.message_ref(msg)? {
+            Some(m) if m.channel == channel && m.author != me.id => m,
+            _ => return Err(missing()),
+        };
+        match app.db.user(&message.author)? {
+            Some(author) if author.bot => {}
+            _ => return Err(missing()),
+        }
+        if !message
+            .meta
+            .as_deref()
+            .is_some_and(|meta| crate::press::pressable(meta, button))
+        {
+            return Err(missing());
+        }
+        // Not told why, as with a message: a block is the blocker's own
+        // business.
+        if app.db.blocked_by(&message.author)?.contains(&self.user) {
+            return Err(Reject::new("blocked", "This press cannot be delivered."));
+        }
+        let to = app.send_to_user_counted(
+            &message.author,
+            &ServerMsg::Press {
+                channel: channel.to_owned(),
+                msg: msg.to_owned(),
+                button: button.to_owned(),
+                id: id.to_owned(),
+                ts,
+                from: self.user.clone(),
+                sig: sig.to_owned(),
+            },
+        );
+        app.send_to(
+            self.session,
+            &ServerMsg::PressSent {
+                id: id.to_owned(),
+                to,
+            },
+        );
         Ok(())
     }
 

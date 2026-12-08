@@ -41,7 +41,7 @@ pub fn is_code(s: &str) -> bool {
 pub use schatter_proto::{
     DM_CHANNEL_ID_LEN, act_payload, auth_payload, delete_payload, dm_channel_id, edit_payload,
     ephemeral_payload, is_hex, message_payload, message_payload_v2, one_line, poke_payload,
-    react_payload, server_proof_payload, verify,
+    press_payload, react_payload, server_proof_payload, verify,
 };
 
 /// The server's own identity.
