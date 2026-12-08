@@ -8,6 +8,7 @@
 
 use std::collections::VecDeque;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use schatter_bot_media::ahead::{Ahead, Pool, Taken};
@@ -36,6 +37,9 @@ const MAX_LOADING: usize = 4;
 /// Lookups of a channel's files waiting for its list.
 const MAX_LOOKUPS: usize = 8;
 const LOOKUP_WITHIN: Duration = Duration::from_secs(10);
+
+/// Whether this process has declared its commands.
+static DECLARED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The commands the bot declares (feature `commands`): each ends in the
 /// same [`Action`] as a press or words after its name.
@@ -201,23 +205,29 @@ impl Bot {
         }
     }
 
-    /// Declares the commands, once the bot is marked (and again on each
-    /// connection: the server does not store the same list twice).
-    async fn declare(&mut self) {
+    /// Declares the commands: once a process (the server keeps the list
+    /// with the mark, and a member may set it only four times, then once a
+    /// minute), and again when the mark is given anew while connected.
+    async fn declare(&mut self, first: bool) {
         let marked = self.state.is_bot(&self.me);
-        if marked
-            && !self.marked
-            && self.state.server.has("commands")
-            && let Err(why) = self.handle.set_commands(&commands()).await
-        {
-            eprintln!("could not declare the commands: {why}");
+        let fresh = marked && !self.marked;
+        let wanted = if first {
+            !DECLARED.load(Ordering::Acquire)
+        } else {
+            true
+        };
+        if fresh && wanted && self.state.server.has("commands") {
+            match self.handle.set_commands(&commands()).await {
+                Ok(_) => DECLARED.store(true, Ordering::Release),
+                Err(why) => eprintln!("could not declare the commands: {why}"),
+            }
         }
         self.marked = marked;
     }
 
     /// Serves until the session ends.
     pub async fn run(mut self, mut session: Session) {
-        self.declare().await;
+        self.declare(true).await;
         loop {
             let now = Instant::now();
             let frame_due = self.frame_due();
@@ -259,7 +269,7 @@ impl Bot {
 
     async fn on_frame(&mut self, frame: Frame) {
         self.state.apply(&frame);
-        self.declare().await;
+        self.declare(false).await;
         if let Some(seat) = &self.seat
             && seat.signal(&frame)
         {
