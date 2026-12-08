@@ -395,6 +395,34 @@ impl Handle {
         .await
     }
 
+    /// Writes a message with a panel under its text; returns its id. The
+    /// text is what a client shows that draws no panel, so it has to stand
+    /// alone. Only a member an admin marked a bot may send one; a panel
+    /// the server would refuse is not sent ([`crate::Panel::check`]).
+    pub async fn say_panel(
+        &self,
+        channel: &str,
+        content: &str,
+        panel: &crate::Panel,
+    ) -> Result<String> {
+        let meta = panel_meta(content, panel)?;
+        self.say(channel, content, Some(&meta)).await
+    }
+
+    /// Replaces the text and the panel of one's own message (the panel
+    /// changes only by an edit). An edit without a panel, by
+    /// [`Handle::edit`], takes the panel away.
+    pub async fn edit_panel(
+        &self,
+        channel: &str,
+        id: &str,
+        content: &str,
+        panel: &crate::Panel,
+    ) -> Result<()> {
+        let meta = panel_meta(content, panel)?;
+        self.edit(channel, id, content, Some(&meta)).await
+    }
+
     /// Replaces the text of one's own message.
     pub async fn edit(
         &self,
@@ -823,6 +851,14 @@ fn now_ms() -> i64 {
 /// Every signed string is lines; only the text of a message, which comes
 /// last, may hold one. A field with a newline would say something else to
 /// whoever checks the signature.
+/// `meta` of a message with a panel, which a server would take.
+fn panel_meta(content: &str, panel: &crate::Panel) -> Result<String> {
+    if content.trim().is_empty() {
+        return Err(Error::Invalid("a message with a panel needs a text"));
+    }
+    panel.to_meta()
+}
+
 fn check_line(field: &str) -> Result<()> {
     if field.contains(['\n', '\r']) {
         return Err(Error::Invalid("a line break where none may be"));

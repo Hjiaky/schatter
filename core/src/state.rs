@@ -249,6 +249,14 @@ impl State {
         self.members.get(user).is_some_and(|m| m.bot)
     }
 
+    /// The panel of a message, to be drawn under its text: only from a
+    /// message whose signature held and whose author is marked a bot now,
+    /// and only a sound one (see [`crate::panel`]). When the mark goes, so
+    /// do the panels of that member's messages, and the text stands.
+    pub fn panel(&self, m: &Message) -> Option<crate::Panel> {
+        crate::panel::of(m, self.is_bot(&m.author))
+    }
+
     /// What to call someone: their name, their former name, or the start
     /// of their key.
     pub fn name_of(&self, user: &str) -> String {
