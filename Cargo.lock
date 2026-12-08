@@ -2245,6 +2245,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "schatter-bot-media"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "hex",
+ "opus",
+ "schatter-bot-media",
+ "schatter-core",
+ "schatter-server",
+ "serde_json",
+ "sha2",
+ "tokio",
+]
+
+[[package]]
 name = "schatter-core"
 version = "0.1.0"
 dependencies = [
