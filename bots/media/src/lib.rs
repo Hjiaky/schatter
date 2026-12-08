@@ -22,10 +22,11 @@ pub mod limits;
 pub mod seat;
 #[cfg(feature = "testing")]
 pub mod testing;
+pub mod text;
 
 /// Opus as both bots send it.
 pub mod opus {
-    pub use ::opus::{Decoder, Encoder};
+    pub use ::opus::{Channels, Decoder, Encoder};
 
     /// Samples in a frame of 20 ms at 48 kHz.
     pub const FRAME: usize = 960;

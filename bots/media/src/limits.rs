@@ -62,6 +62,15 @@ impl EditGate {
         Some(after_gap.max(after_day).max(now))
     }
 
+    /// An edit made without asking (a last one, say): counted all the same.
+    pub fn note(&mut self, now: Instant) {
+        self.wanted = false;
+        self.done.push_back(now);
+        while self.done.len() > self.daily.max(1) {
+            self.done.pop_front();
+        }
+    }
+
     /// Whether the edit may go now; if so it counts as made.
     pub fn take(&mut self, now: Instant) -> bool {
         while self

@@ -4,7 +4,10 @@ Status: **step 1 of §9 is built** (the mark, who added a bot, what it reads, in
 and the list of bots, in the server, the core and both clients; how it works now is in
 `docs/ARCHITECTURE.md` → "Bots"). **Step 2 is built in the server, the core, the web client and
 `bots/example`** (the wire of §12; `docs/ARCHITECTURE.md` → "Panels"); the native client does
-not draw panels yet. The rest is a proposal, with a mock of it on the specimen page
+not draw panels yet. **Step 7 is built in its first form** (`bots/music` on `bots/media`, with
+`send_screen_audio_at` in the core and deafened connections given no new voice lines in the
+server; `docs/ARCHITECTURE.md` → "In voice"); its buttons wait for step 3, its progress for step
+6. The rest is a proposal, with a mock of it on the specimen page
 (`client/src/specimen/Bots.svelte`, made-up data, no protocol). Written 2026-12-07 against commit `53fb4a3`. Every frame,
 name and number below is a sketch to be argued with, not a description of the code. What exists
 today: `core/` is written so that a bot can stand on it (`docs/ARCHITECTURE.md` → "The Rust
@@ -200,7 +203,7 @@ it leaves open under Known gaps. Size is relative: S a few days of work, L sever
 | 4 | **The assistant.** A bot in this repository that answers when named in a channel and in a conversation with it, by a model its operator points it at; answers arrive by edits, "Stop" is a press, and each answer says what was read. | The first bot most servers will want. Needs steps 1 to 3 and no commands. | none; a budget for a bot's edits | M |
 | 5 | **Commands.** Declared by the bot, the palette, arguments as fields, the quiet line in the channel. | Orders without guessing at syntax. | declared commands, `meta.cmd` | L |
 | 6 | **Progress, and a panel that stays.** | What the two bots below stand on; useful alone for anything that runs for a while. | `progress` block, one kept panel per bot and channel | S |
-| 7 | **Music.** A bot that speaks in a voice channel: files of this server, decoded and sent as Opus; its queue in a kept panel. | Music in a voice channel. | none for clients | L |
+| 7 | **Music. Built, first form.** A bot that speaks in a voice channel: files of this server, decoded and sent as Opus; its queue in a panel it edits (`bots/music`, on `bots/media`). People attach a file where they name it or name a file of the channel; pause, play, skip, stop and queue are words after its name until presses and commands exist. Not there yet: buttons that work (step 3), progress and a kept panel (step 6), commands (step 5). | Music in a voice channel. | none for clients | L |
 | 8 | **Film.** A bot that shares a picture into a voice channel: a file of this server as H.264, with sound. | Watching together. | none for clients | L |
 | 9 | **Later, each on its own.** Presses everyone sees and that are counted (polls). A press that carries a number (dragging to a place in a film). Bots that moderate. | | | |
 

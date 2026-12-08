@@ -1633,6 +1633,42 @@ meta: {"ui": {"v": 1, "blocks": [ … ]}}            1 to 6 blocks
   drawn and cannot be pressed. Each client draws them as the specimen page
   has them, in work of its own; the native client from `State::panel`.
 
+#### In voice
+
+A bot in a voice channel is an occupant like anyone: it needs `view` to
+join and `speak` to be heard (`share` and `speak` to show a picture), and
+the server treats it as a person in voice; the clients only draw it as a
+square. What it plays it makes itself, since the core carries media and
+makes none (`docs/design/bots-media-spike.md` measured that this works
+through the server as it is). `bots/media` is what such a bot stands on:
+
+- **A seat** (`seat.rs`) joins the channel **deafened** (a bot that plays
+  never listens, and a deafened connection is given no lines for those who
+  arrive, see [Voice](#voice)), starts a share if it shows a picture, and
+  joins again by itself when the call breaks or the server starts it over,
+  after waits that double from 1 to 30 s, within the member's `voice`
+  budget; a call ended on purpose (removed, the channel gone, no access)
+  is not joined again.
+- **A clock** (`clock.rs`) maps media time to when it is due from one
+  point, so nothing drifts, and a pause shows in the stamps
+  (`send_voice_at`, `send_screen_audio_at`): a browser plays on after it
+  instead of stretching the sound.
+- **Decoding ahead** (`ahead.rs`) runs on a thread into a queue with an
+  end; a pool bounds how many such threads one bot has.
+- **Files** (`files.rs`) are those a signed message names, fetched from
+  `/f/` with the bot's file key and taken only at the size and SHA-256 the
+  uploader signed and of a type the bot plays: the server can withhold a
+  file, not swap it.
+- **Its panel** is edited when what it says changes, at most one edit per
+  two seconds and a few thousand a day (`limits.rs`): every edit counts
+  against the member's text of the day.
+
+`bots/music` plays music files into a voice channel (symphonia, rubato,
+libopus, no system library); what it does and what an admin must do is
+its README. Who may pause or skip for everyone is whoever is in that call
+and may speak there, as the bot's state of the voice channel shows it
+(not listen-only, not muted by a moderator); the panel names who did.
+
 ## Security notes
 
 - The server speaks HTTPS itself (TLS 1.3 only: a client that has nothing
@@ -2439,6 +2475,14 @@ numbers:
     library recycles a slot only when the other side offers it) or keeping
     the watches of a share across a quick rejoin, which needs the web
     client to take a watch back it did not ask for anew.
+36. A bot that plays was measured on one machine over loopback only
+    (`docs/design/bots-media-spike.md`): not over a real network with loss,
+    not with many listeners, not in Firefox or Safari, not for hours. What
+    it says a track is (the title from the file's tags) is the uploader's
+    word through the bot's, shown as plain text. Its buttons cannot be
+    pressed until the server has presses, and its panel shows no progress
+    until the `progress` block exists; until then words after its name do
+    what the buttons will.
 
 ## Encryption
 
