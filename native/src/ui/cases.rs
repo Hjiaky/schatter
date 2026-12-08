@@ -1329,13 +1329,17 @@ impl Client {
                 );
             }
             let k = key.to_owned();
+            // `.who`: the room the count leaves, 160 at least before the
+            // count goes to the next line.
             line = line.child(
-                row().grow(1.0).min_w(160.0).child(parts::field(
+                parts::field(
                     t("cases.gift.to"),
                     parts::select("gift-member", chosen, th)
                         .on_press(move |c: &mut Client| c.gift_for(&k).choosing = true),
                     th,
-                )),
+                )
+                .grow(1.0)
+                .min_w(160.0),
             );
         }
         // A number typed, as many digits as the most has; the form is this
@@ -1344,33 +1348,38 @@ impl Client {
         let fresh = rune::TextEdit::new("1");
         let digits = most.to_string().len();
         let count_label = tp("cases.gift.count", &[("most", &most.to_string())]);
-        line = line.child(parts::field(
-            count_label.clone(),
-            super::dialogs::number_box(
-                if same { &gift.count_text } else { &fresh },
-                "gift-count",
-                count_label,
-                digits,
-                |c| Some(&mut c.cases.gift.count_text),
+        line = line.child(
+            parts::field(
+                count_label.clone(),
+                super::dialogs::number_box(
+                    if same { &gift.count_text } else { &fresh },
+                    "gift-count",
+                    count_label,
+                    digits,
+                    |c| Some(&mut c.cases.gift.count_text),
+                    th,
+                )
+                .w_full()
+                .on_focus_change(move |c: &mut Client, focused, _tx| {
+                    if focused {
+                        c.gift_for(&focus);
+                    }
+                })
+                .on_input_change(move |c: &mut Client, _tx| {
+                    let most = c.gift_most(&typed);
+                    let gift = c.gift_for(&typed);
+                    parts::digits(&mut gift.count_text, most.to_string().len());
+                    gift.count = parts::number_in(&gift.count_text.text, u32::MAX);
+                })
+                .on_submit({
+                    let (k, u) = (key.to_owned(), user.map(str::to_owned));
+                    move |c: &mut Client, _tx| c.give(&k, u.clone())
+                }),
                 th,
             )
-            .on_focus_change(move |c: &mut Client, focused, _tx| {
-                if focused {
-                    c.gift_for(&focus);
-                }
-            })
-            .on_input_change(move |c: &mut Client, _tx| {
-                let most = c.gift_most(&typed);
-                let gift = c.gift_for(&typed);
-                parts::digits(&mut gift.count_text, most.to_string().len());
-                gift.count = parts::number_in(&gift.count_text.text, u32::MAX);
-            })
-            .on_submit({
-                let (k, u) = (key.to_owned(), user.map(str::to_owned));
-                move |c: &mut Client, _tx| c.give(&k, u.clone())
-            }),
-            th,
-        ));
+            // `.n`: 112 wide, its box as wide.
+            .w(112.0),
+        );
         let ready = to.is_some() && on && sound;
         let give = parts::btn(
             "gift-give",

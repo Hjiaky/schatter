@@ -3132,17 +3132,14 @@ impl Client {
         // Writing that will not stay looks unlike writing that will: a
         // thin dashed line (`.composer.eph`), whether the line has the keys
         // or not; else the ring the keys make.
+        // The ring is outside the box, over the page (`outline`), so the
+        // field's ground does not show through it: two points out from the
+        // padding box, past the border of two.
+        let ring = !self.eph && self.composer.focused;
         bar = if self.eph {
             bar.border(1.0, th.text_3).border_dash(4.0, 3.0)
         } else {
-            bar.border(
-                2.0,
-                if self.composer.focused {
-                    th.accent_soft
-                } else {
-                    transparent()
-                },
-            )
+            bar.border(2.0, transparent())
         };
         if can_attach {
             bar = bar.child(
@@ -3188,6 +3185,13 @@ impl Client {
                 parts::icon_btn_c("chat-send", "send", th.accent, th)
                     .named(t("chat.send"))
                     .on_press_tx(|s: &mut Client, tx| s.send_line(tx)),
+            );
+        }
+        if ring {
+            bar = bar.child(
+                el().pin(Some(-4.0), Some(-4.0), Some(-4.0), Some(-4.0))
+                    .radius(RADIUS + 2.0)
+                    .border(2.0, th.accent_soft),
             );
         }
         footer.child(bar)
