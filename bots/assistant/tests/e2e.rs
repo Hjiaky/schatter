@@ -115,8 +115,7 @@ async fn serve_one(mut s: TcpStream, seen: Shared) {
     };
     let question = user
         .lines()
-        .filter(|l| l.starts_with('{'))
-        .next_back()
+        .rfind(|l| l.starts_with('{'))
         .map(|l| {
             serde_json::from_str::<Value>(l).unwrap()["text"]
                 .as_str()
@@ -491,9 +490,9 @@ async fn the_assistant_answers_by_edits_and_reads_only_its_window() {
     assert!(m.verified && m.edit.is_some());
     assert_eq!(m.content, "Hello, there.");
     assert_eq!(status(&panel).unwrap(), (Status::Done, "Done".to_owned()));
-    let read = field(&panel, "Read").unwrap();
-    assert!(read.starts_with("6 messages of #general, since "), "{read}");
-    assert!(read.ends_with("UTC"), "{read}");
+    assert_eq!(field(&panel, "Read").unwrap(), "6 messages of #general");
+    let since = field(&panel, "Since").unwrap();
+    assert!(since.ends_with("UTC"), "{since}");
     assert_eq!(meta(&m)["re"], q.as_str());
     no_ping(&m);
     {
@@ -622,8 +621,9 @@ async fn the_assistant_answers_by_edits_and_reads_only_its_window() {
     assert_eq!(m.content, "Hello, there.");
     assert_eq!(
         field(&panel, "Read").unwrap(),
-        "1 message of this conversation: the question alone"
+        "the question alone, in this conversation"
     );
+    assert!(field(&panel, "Since").is_none());
     // The second time, no introduction.
     let q = mia.say(&dm, "And again?", None).await.unwrap();
     let next = until(&mut mia, &mut mia_st, |f, _| match f {
@@ -633,11 +633,11 @@ async fn the_assistant_answers_by_edits_and_reads_only_its_window() {
     .await;
     assert_eq!(meta(&next)["re"], q.as_str());
     let (_, panel, _) = ended(&mut mia, &mut mia_st, &dm, &next.id).await;
-    assert!(
-        field(&panel, "Read")
-            .unwrap()
-            .starts_with("4 messages of this conversation, since ")
+    assert_eq!(
+        field(&panel, "Read").unwrap(),
+        "4 messages of this conversation"
     );
+    assert!(field(&panel, "Since").is_some());
 
     // Help says where answers are made and what is read.
     let q = ask(&owner, g, &wren, "@Wren help").await;

@@ -167,19 +167,24 @@ pub fn when(at_ms: i64, now_ms: i64, offset_minutes: i32) -> String {
     format!("{said} {}", zone(offset_minutes))
 }
 
-/// The line that says what was read: "38 messages of #plans, since Monday
-/// 14:02 UTC". `count` is every message given to the model, the question
-/// among them; `oldest` the time of the first.
-pub fn read_line(count: usize, place: &str, oldest: i64, now: i64, offset: i32) -> String {
-    let what = if count == 1 {
-        format!("1 message of {place}: the question alone")
-    } else {
-        format!(
-            "{count} messages of {place}, since {}",
-            when(oldest, now, offset)
-        )
-    };
-    plain(&what, 120)
+/// What was read, as two lines of a panel that each fit its well: "38
+/// messages of #plans", and since when ("Monday 14:02 UTC"), `None` when
+/// the question was all. `count` is every message given to the model, the
+/// question among them; `oldest` the time of the first.
+pub fn read_lines(
+    count: usize,
+    place: &str,
+    oldest: i64,
+    now: i64,
+    offset: i32,
+) -> (String, Option<String>) {
+    if count <= 1 {
+        return (plain(&format!("the question alone, in {place}"), 120), None);
+    }
+    (
+        plain(&format!("{count} messages of {place}"), 120),
+        Some(plain(&when(oldest, now, offset), 120)),
+    )
 }
 
 #[cfg(test)]
@@ -237,17 +242,20 @@ mod tests {
     }
 
     #[test]
-    fn the_read_line_counts_and_fits_a_panel() {
-        let now: i64 = 1_796_738_520_000;
+    fn what_was_read_is_counted_and_fits_a_panel() {
+        let now = 1_796_738_520_000;
         assert_eq!(
-            read_line(38, "#plans", now - 86_400_000, now, 0),
-            "38 messages of #plans, since yesterday 14:02 UTC"
+            read_lines(38, "#plans", now - 86_400_000, now, 0),
+            (
+                "38 messages of #plans".to_owned(),
+                Some("yesterday 14:02 UTC".to_owned())
+            )
         );
         assert_eq!(
-            read_line(1, "#plans", now, now, 0),
-            "1 message of #plans: the question alone"
+            read_lines(1, "#plans", now, now, 0),
+            ("the question alone, in #plans".to_owned(), None)
         );
         let long = format!("#{}", "x".repeat(200));
-        assert!(read_line(5, &long, now, now, 0).chars().count() <= 120);
+        assert!(read_lines(5, &long, now, now, 0).0.chars().count() <= 120);
     }
 }

@@ -164,8 +164,8 @@ struct Answer {
     phase: Phase,
     /// The model's words so far, as the message may hold them.
     text: String,
-    /// What was read: the line for the panel.
-    read: Option<String>,
+    /// What was read, and since when: the lines for the panel.
+    read: Option<(String, Option<String>)>,
     note: Option<String>,
     stored: bool,
     /// Whether its turn has come (a [`To::Go`] may arrive at any point).
@@ -244,7 +244,7 @@ impl Answer {
         };
         let count = lines.len();
         let oldest = lines.last().map_or(self.job.question.at, |l| l.at);
-        self.read = Some(text::read_line(
+        self.read = Some(text::read_lines(
             count,
             &self.job.place_name,
             oldest,
@@ -524,8 +524,11 @@ impl Answer {
     /// The panel as it stands; an edit replaces the whole of it.
     fn panel(&self) -> Panel {
         let mut rows: Vec<(String, String)> = Vec::new();
-        if let (false, Some(read)) = (self.phase.open(), &self.read) {
+        if let (false, Some((read, since))) = (self.phase.open(), &self.read) {
             rows.push(("Read".to_owned(), read.clone()));
+            if let Some(since) = since {
+                rows.push(("Since".to_owned(), since.clone()));
+            }
         }
         if let (true, Some(note)) = (self.phase.open(), &self.note) {
             rows.push(("Note".to_owned(), note.clone()));
