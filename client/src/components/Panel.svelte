@@ -229,6 +229,12 @@
       outline-color var(--dur) var(--ease);
   }
 
+  /* Pressable now, so reached by Tab: the ring every control shows, which the outline above would hide. */
+  .press:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
   .press .said {
     overflow: hidden;
     text-overflow: ellipsis;
