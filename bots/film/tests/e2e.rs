@@ -3,7 +3,8 @@
 //! attached where the bot is named is shown there as a share with sound,
 //! deafened; every picture decodes, in order; the film's flash and beep
 //! arrive together; a pause is a pause in the sound's stamps; presses play
-//! on and go back; "stop" makes it leave, and no ffmpeg is left running.
+//! on and go back; its command `/stop` makes it leave, and no ffmpeg is
+//! left running.
 //!
 //! Needs `ffmpeg` and `ffprobe` with libx264 (to make the test film).
 
@@ -349,7 +350,11 @@ async fn a_film_is_shown_in_sync_paused_moved_and_stopped() {
                 2,
                 "two decoders while it plays"
             );
-            mention(&mo, &lounge, &bot_id, "stop").await;
+            // Stopped by its command, declared once it was marked.
+            let run = schatter_core::command::Run::new(bot_id.clone(), "stop");
+            mo.say(&lounge, "/stop", Some(&run.to_meta().unwrap()))
+                .await
+                .unwrap();
         }
     }
     owner_task.abort();

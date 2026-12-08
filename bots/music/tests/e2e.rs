@@ -4,7 +4,7 @@
 //! sound; a pause (by words) is a pause in the stamps, and a press of the
 //! panel's button plays on; someone who is not in the call cannot pause
 //! it; the panel says what happens and how far along; "stop" makes it
-//! leave.
+//! leave when given as its command.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -263,7 +263,11 @@ async fn music_is_played_paused_by_who_may_and_stopped() {
                 .is_some_and(|f| f.0.elapsed() > Duration::from_millis(500))
         {
             stopped = true;
-            mention(&mo, &lounge, &bot_id, "stop").await;
+            // Stopped by its command, declared once it was marked.
+            let run = schatter_core::command::Run::new(bot_id.clone(), "stop");
+            mo.say(&lounge, "/stop", Some(&run.to_meta().unwrap()))
+                .await
+                .unwrap();
         }
     }
 

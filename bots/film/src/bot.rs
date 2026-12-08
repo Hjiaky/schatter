@@ -16,6 +16,7 @@ use schatter_bot_media::limits::{EditGate, video_kbit};
 use schatter_bot_media::opus::FRAME;
 use schatter_bot_media::seat::{Mode, Seat, SeatEvent};
 use schatter_bot_media::text;
+use schatter_core::command::{Command as Declared, Kind, Run};
 use schatter_core::panel::{Button, Progress, Status};
 use schatter_core::press::Pressed;
 use schatter_core::voice::VideoCodec;
@@ -34,6 +35,23 @@ const PIECE: usize = 4 << 20;
 /// The moment decoders get to run ahead before a film (or a jump) starts.
 const PREROLL: Duration = Duration::from_millis(400);
 const LOOKUP_WITHIN: Duration = Duration::from_secs(10);
+
+/// The commands the bot declares (feature `commands`): each ends in the
+/// same [`Action`] as a press or words after its name. A command carries
+/// no place in the film either: back and on are thirty seconds.
+pub fn commands() -> Vec<Declared> {
+    vec![
+        Declared::new(
+            "play",
+            "Show a film of this channel, or play on after a pause",
+        )
+        .arg("file", Kind::Text, false),
+        Declared::new("pause", "Pause for everyone in the call"),
+        Declared::new("back", "Thirty seconds back"),
+        Declared::new("on", "Thirty seconds on"),
+        Declared::new("stop", "Stop and leave the call"),
+    ]
+}
 
 /// What the operator allows (see `README.md`).
 #[derive(Debug, Clone)]
@@ -142,6 +160,8 @@ pub struct Bot {
     lookup: Option<(Asked, String, Instant)>,
     told_mute: bool,
     films: u64,
+    /// Whether it was marked a bot (and so has declared its commands).
+    marked: bool,
 }
 
 async fn until(at: Option<Instant>) {
@@ -188,10 +208,41 @@ impl Bot {
             lookup: None,
             told_mute: false,
             films: 0,
+            marked: false,
+        }
+    }
+
+    /// Declares the commands once the bot is marked, on each connection.
+    async fn declare(&mut self) {
+        let marked = self.state.is_bot(&self.me);
+        if marked
+            && !self.marked
+            && self.state.server.has("commands")
+            && let Err(why) = self.handle.set_commands(&commands()).await
+        {
+            eprintln!("could not declare the commands: {why}");
+        }
+        self.marked = marked;
+    }
+
+    /// The action a command asks for.
+    fn command(&self, run: &Run) -> Action {
+        match run.name.as_str() {
+            "play" => match run.text("file") {
+                Some(name) => Action::Show(Want::Named(name.chars().take(255).collect())),
+                None if self.showing.as_ref().is_some_and(|s| s.held.is_some()) => Action::Play,
+                None => Action::Help,
+            },
+            "pause" => Action::Pause,
+            "back" => Action::Back,
+            "on" => Action::On,
+            "stop" => Action::Stop,
+            _ => Action::Help,
         }
     }
 
     pub async fn run(mut self, mut session: Session) {
+        self.declare().await;
         loop {
             let now = Instant::now();
             let frame_due = self.frame_due();
@@ -245,12 +296,23 @@ impl Bot {
 
     async fn on_frame(&mut self, frame: Frame) {
         self.state.apply(&frame);
+        self.declare().await;
         if let Some(seat) = &self.seat
             && seat.signal(&frame)
         {
             return;
         }
         match &frame {
+            Frame::Message { m } if Run::of(m, &self.me, &commands()).is_some() => {
+                if let Some(run) = Run::of(m, &self.me, &commands()) {
+                    let asked = Asked {
+                        who: m.author.clone(),
+                        channel: m.channel.clone(),
+                    };
+                    let action = self.command(&run);
+                    self.act(asked, action).await;
+                }
+            }
             Frame::Message { m } if m.author == self.me => {
                 if let Some(face) = &mut self.face
                     && face.id == m.id

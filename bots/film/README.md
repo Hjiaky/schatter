@@ -23,7 +23,9 @@ stereo.
   (counted on by each reader's clock, so no edit a second), and the
   buttons "Pause"/"Play", "Back 30 s", "On 30 s" and "Stop". A press
   carries no number, so there is no dragging to a place. The same works as
-  words after its name: "@Reel pause", "play", "back", "on", "stop". It is
+  words after its name: "@Reel pause", "play", "back", "on", "stop", and as
+  its commands, declared once it is marked a bot: `/play` (a file of the
+  channel, or nothing to play on), `/pause`, `/back`, `/on`, `/stop`. It is
   done for whoever is in that voice call and may speak there (not
   listen-only, not muted by a moderator), and the panel names them.
 - **Picture and sound together.** Both are decoded from the same place by
@@ -124,7 +126,8 @@ keyframe decodes, none lost; the flash and the beep arrive together
 (within 40 ms; measured 0.1 to 0.4 ms); a pause by words is a pause in the
 sound's stamps of at least its length, with nothing sent meanwhile; a
 press plays on, another goes back 30 s; the panel says showing, paused and
-stopped; "stop" makes it leave, and both ffmpeg processes are gone.
+stopped; its command `/stop` makes it leave, and both ffmpeg processes
+are gone.
 
 In the real web client (`node bots/browser.mjs film FILE` at the
 repository root, Chromium, one machine over loopback, the bot in a release
