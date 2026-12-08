@@ -42,9 +42,26 @@ impl AppFile {
         self.about.as_ref().map_or((1, 1), |a| (a.min, a.max))
     }
 
-    /// Where its blob is kept: the file's path with `.data` for `.wasm`.
+    /// Where its blob is kept: the file's path with `.data` for `.wasm`,
+    /// in the same case letter by letter (`a.WASM` keeps `a.DATA`), so
+    /// that `a.wasm` and `a.WASM`, two files where names keep their case,
+    /// never share one.
     pub fn blob(&self) -> PathBuf {
-        self.path.with_extension("data")
+        let wasm = self.path.extension().map(|e| e.to_string_lossy());
+        let data: String = wasm
+            .as_deref()
+            .unwrap_or("wasm")
+            .chars()
+            .zip("data".chars())
+            .map(|(w, d)| {
+                if w.is_ascii_uppercase() {
+                    d.to_ascii_uppercase()
+                } else {
+                    d
+                }
+            })
+            .collect();
+        self.path.with_extension(data)
     }
 
     /// The first 8 digits of its hash: enough for two people to tell
@@ -463,6 +480,29 @@ mod tests {
         assert_eq!(names(&listing), ["bad\u{FFFD}name"]);
         assert_eq!(listing.apps[0].path, dir.join(name));
         assert!(open(&listing.apps[0]).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn no_two_modules_share_a_blob() {
+        let dir = scratch("blobs");
+        // Where names keep their case, these are three files: each keeps
+        // a blob of its own, never another's.
+        for name in ["a.wasm", "a.WASM", "a.Wasm"] {
+            if std::fs::write(dir.join(name), name).is_err() {
+                return;
+            }
+        }
+        let listing = list(&dir);
+        let mut blobs: Vec<PathBuf> = listing.apps.iter().map(AppFile::blob).collect();
+        assert_eq!(blobs.len(), listing.apps.len());
+        for (app, blob) in listing.apps.iter().zip(&blobs) {
+            assert_eq!(blob.parent(), app.path.parent());
+            assert_ne!(blob, &app.path);
+        }
+        blobs.sort();
+        blobs.dedup();
+        assert_eq!(blobs.len(), listing.apps.len(), "{blobs:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

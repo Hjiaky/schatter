@@ -472,7 +472,10 @@ fn linker(engine: &Engine) -> Result<Linker<State>, wasmi::Error> {
         "schatter",
         "load",
         |mut caller: Caller<'_, State>, ptr: i32, cap: i32| -> Result<i32, wasmi::Error> {
-            charge(&mut caller, cost(cap, ends::BLOB))?;
+            // Paid for by what it may read, not by the room it gives: the
+            // file is read whole before its length is known, so `load(0,
+            // 0)` reads up to 64 kB too.
+            charge(&mut caller, cost(i32::MAX, ends::BLOB))?;
             // Where it may be written is checked whatever is saved, so a
             // module's mistake shows the same with a blob and without:
             // `cap` bytes at `ptr`, as far as a blob can be long.

@@ -919,8 +919,8 @@ impl Client {
                     // A key goes as the key (kind 4) a game knows, and
                     // what it typed as characters (kind 8) for an app that
                     // takes text: both for one press, a letter or Space.
-                    let code = play::key_code(&event.key);
-                    let typed = play::typed(&event.key);
+                    // A built-in game gets what it got before apps came.
+                    let (code, typed) = play::keys_for(play.game(), &event.key);
                     if code.is_none() && typed.is_empty() {
                         return false;
                     }

@@ -33,7 +33,7 @@
 //! | `random(ptr, len)` | at most 256 bytes this machine made up, for keys and commitments, never for shared state |
 //! | `sound(kind, volume)` | one of the host's sounds (`sound::Kind`: 1 ball on ball, 2 cushion, 3 pocket, 4 cue), volume 1 to 1000; at most 16 at once and 60 a second, the rest unheard; a kind there is not is nothing |
 //!
-//! | `load(ptr, cap) -> i32` | writes the app's blob, at most `cap` bytes; its length, 0 for none, −1 when it is longer than `cap` |
+//! | `load(ptr, cap) -> i32` | writes the app's blob, at most `cap` bytes; its length, 0 for none, −1 when it is longer than `cap`; costs a full 64 kB of fuel whatever `cap` is |
 //! | `save(ptr, len) -> i32` | keeps `len` bytes (at most 64 kB; 0 forgets) on this machine; 1 kept, 0 refused (rate, the disk, or a module that may keep nothing) |
 //!
 //! `load` and `save` are an app's (`docs/design/apps-proposal.md` §4.1):

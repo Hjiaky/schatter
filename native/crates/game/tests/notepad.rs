@@ -618,3 +618,67 @@ fn in_the_real_host_it_draws_what_is_typed() {
     assert!(game.dead().is_none(), "{:?}", game.dead());
     assert!(game.most_fuel < schatter_game::ends::FUEL / 4);
 }
+
+#[test]
+fn in_the_real_host_it_starts_and_types_on_any_blob() {
+    // Blobs made to cost the most to read, each 64 kB: every byte a
+    // control, every byte a start that does not finish, broken
+    // sequences of every length, line ends, the longest characters.
+    let dir = std::env::temp_dir().join(format!("schatter-notepad-worst-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("notepad.data");
+    let full = |unit: &[u8]| {
+        unit.iter()
+            .copied()
+            .cycle()
+            .take(64 * 1024)
+            .collect::<Vec<u8>>()
+    };
+    let mut seed = 0x9e37_79b9_u32;
+    let noise: Vec<u8> = (0..64 * 1024)
+        .map(|_| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed as u8
+        })
+        .collect();
+    for (what, blob) in [
+        ("controls", full(&[1])),
+        ("DEL", full(&[0x7f])),
+        ("lone continuations", full(&[0x80])),
+        ("starts of 4", full(&[0xf4])),
+        ("cut sequences", full(&[0xf0, 0x9f, 0x98])),
+        ("overlong", full(&[0xe0, 0x80, 0x80])),
+        ("surrogates", full(&[0xed, 0xa0, 0x80])),
+        ("CR", full(b"\r")),
+        ("CR LF", full(b"\r\n")),
+        ("LF", full(b"\n")),
+        ("emoji", full("😀".as_bytes())),
+        ("C1 controls", full(&[0xc2, 0x85])),
+        ("bidi controls", full("\u{202e}".as_bytes())),
+        ("noise", noise),
+    ] {
+        std::fs::write(&path, &blob).unwrap();
+        let game = schatter_game::Game::start_kept(
+            NOTEPAD,
+            1,
+            Some(0),
+            schatter_game::Ends::default(),
+            Some(schatter_game::Blob {
+                path: path.clone(),
+                save: false,
+            }),
+        );
+        let mut game = game.unwrap_or_else(|e| panic!("{what}: {e}"));
+        let out = game.frame(0);
+        assert!(game.dead().is_none(), "{what}: {:?}", game.dead());
+        game.input(input::TEXT, 0, 0, 'x' as i32);
+        game.input(input::KEY, 0, 0, input::ENTER);
+        game.frame(1000);
+        assert!(game.dead().is_none(), "{what}: {:?}", game.dead());
+        eprintln!("{what}: started, a frame {} units", out.fuel);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
