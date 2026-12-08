@@ -144,6 +144,10 @@ pub struct Setup {
     /// Identity keys (hex), in seat order.
     pub seats: Vec<String>,
     pub locals: Vec<(u32, Identity)>,
+    /// The file an app may keep its blob in (`load`, `save`), or `None`
+    /// for a module that keeps nothing: a built-in game, a watcher, a
+    /// test. `docs/design/apps-proposal.md` §4.1.
+    pub blob: Option<std::path::PathBuf>,
 }
 
 /// The window's end of a running game.
@@ -272,6 +276,7 @@ pub fn hot_seat(wasm: Arc<[u8]>, seats: usize) -> Result<GameHandle, String> {
     let first = locals.first().map_or("", |(_, i)| i.id());
     let table = hex::encode(Sha256::digest(first.as_bytes()))[..24].to_owned();
     let setup = Setup {
+        blob: None,
         wasm,
         server: "hot-seat".into(),
         table,

@@ -222,6 +222,7 @@ fn two_game_threads_play_a_whole_game_over_a_loopback() {
     let mut handles = Vec::new();
     for (seat, identity) in [(0, a), (1, b)] {
         let setup = Setup {
+            blob: None,
             wasm: wasm.clone(),
             server: "srv".into(),
             table: "table00000000000001".into(),

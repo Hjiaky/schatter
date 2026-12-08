@@ -59,6 +59,12 @@ pub mod ends {
     pub const SOUNDS_PER_SECOND: u32 = 60;
     /// The view a game declares, either way.
     pub const VIEW: i32 = 4096;
+    /// The blob an app may keep (`load`, `save`), at most.
+    pub const BLOB: usize = 64 * 1024;
+    /// Saves an app may make: so many at once, then one every so many
+    /// seconds.
+    pub const SAVES_BURST: u32 = 2;
+    pub const SAVE_EVERY_SECONDS: u32 = 5;
 }
 
 /// The ends that can be set per game; tests set them other than the
@@ -109,6 +115,13 @@ pub mod input {
     /// The window's language, said once at the start: `key` 0 for
     /// English, 1 for German. Every seat at one window is told.
     pub const LANGUAGE: i32 = 7;
+    /// One character as the person's keyboard made it: `key` is a Unicode
+    /// scalar value, never a control character. For an app that takes
+    /// text; a game leaves it aside.
+    pub const TEXT: i32 = 8;
+    pub const BACKSPACE: i32 = 8;
+    pub const TAB: i32 = 9;
+    pub const DELETE: i32 = 127;
     pub const ENTER: i32 = 13;
     pub const ESCAPE: i32 = 27;
     pub const SPACE: i32 = 32;

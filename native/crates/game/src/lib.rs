@@ -33,17 +33,28 @@
 //! | `random(ptr, len)` | at most 256 bytes this machine made up, for keys and commitments, never for shared state |
 //! | `sound(kind, volume)` | one of the host's sounds (`sound::Kind`: 1 ball on ball, 2 cushion, 3 pocket, 4 cue), volume 1 to 1000; at most 16 at once and 60 a second, the rest unheard; a kind there is not is nothing |
 //!
+//! | `load(ptr, cap) -> i32` | writes the app's blob, at most `cap` bytes; its length, 0 for none, −1 when it is longer than `cap` |
+//! | `save(ptr, len) -> i32` | keeps `len` bytes (at most 64 kB; 0 forgets) on this machine; 1 kept, 0 refused (rate, the disk, or a module that may keep nothing) |
+//!
+//! `load` and `save` are an app's (`docs/design/apps-proposal.md` §4.1):
+//! only this host has them, and what is saved is never shared state.
+//! Input kind 8 is a typed character (`key` a Unicode scalar value), and
+//! keys 8, 9 and 127 of kind 4 are Backspace, Tab and Delete. A module may
+//! say what it is in a custom section (`manifest`).
+//!
 //! A module needs none of the imports; `sound` came after the others, in
 //! the same version: a host without it refuses a module that asks for it.
 //! Input kinds 5 and 7 came later too: a game leaves aside a kind it does
 //! not know, and an older host never sends them.
 
+pub mod manifest;
 pub mod runtime;
 pub mod seal;
 pub mod shapes;
 pub mod sound;
 pub mod table;
 
+pub use manifest::About;
 pub use runtime::{Ends, FRAME_AGAIN, FRAME_BEHIND, FRAME_YOUR_TURN, Game, ends, input};
 pub use shapes::Shape;
 pub use sound::{Kind, Sound};

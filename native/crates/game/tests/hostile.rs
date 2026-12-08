@@ -396,6 +396,7 @@ fn at_one_window_a_sound_is_heard_once() {
     );
     let handle = GameHandle::spawn(
         Setup {
+            blob: None,
             wasm: Arc::from(wasm),
             server: "srv".into(),
             table: "t".into(),
@@ -566,6 +567,7 @@ fn table() -> Table {
         module: hex::encode(sha2::Sha256::digest(POOL)),
     };
     let setup = Setup {
+        blob: None,
         wasm: Arc::from(POOL),
         server: context.server.clone(),
         table: context.table.clone(),
@@ -736,6 +738,7 @@ fn a_game_that_dies_on_its_thread_says_so() {
     let me = Identity::generate("me").unwrap();
     let handle = GameHandle::spawn(
         Setup {
+            blob: None,
             wasm: Arc::from(wasm),
             server: "srv".into(),
             table: "t".into(),
@@ -776,6 +779,7 @@ fn a_module_that_always_says_it_is_behind_is_called_so_often_and_no_more() {
     let a = Identity::generate("a").unwrap();
     let handle = GameHandle::spawn(
         Setup {
+            blob: None,
             wasm: Arc::from(wasm),
             server: "srv".into(),
             table: "t".into(),
@@ -932,6 +936,7 @@ fn a_closed_game_ends_its_thread_within_a_call() {
         .collect();
     let handle = GameHandle::spawn(
         Setup {
+            blob: None,
             wasm: Arc::from(wasm),
             server: context.server.clone(),
             table: context.table.clone(),

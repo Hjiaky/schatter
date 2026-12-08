@@ -289,6 +289,7 @@ impl Bot {
         let seat = seats.iter().position(|u| u == me.id()).unwrap() as u32;
         let (tx, sealed) = tokio::sync::mpsc::unbounded_channel();
         let setup = Setup {
+            blob: None,
             wasm: Arc::from(POOL),
             server: self.session.server_id().to_owned(),
             table: self.table.clone().unwrap(),

@@ -2151,6 +2151,7 @@ impl Worker {
             .position(|p| p == self.identity.id())
             .map(|s| s as u32);
         let setup = Setup {
+            blob: None,
             wasm: Arc::from(table.game.wasm),
             server: handle.server_id().to_owned(),
             table: table.id.clone(),

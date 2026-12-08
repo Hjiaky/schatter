@@ -11,6 +11,7 @@
 // A window and no console on Windows; a debug build keeps the console.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod apps;
 mod desktop;
 mod effects;
 mod fetch;
