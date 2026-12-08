@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Rune's own tests of what our copy changes (../third_party/rune/README.md,
-# RUNE-CHANGES.md), on the copy in ../third_party/rune: they read files across Rune's whole repository,
-# so they run in a copy of cargo's checkout of Rune at the pinned commit with
-# the copy's two crates laid over it, in Rune's own workspace and lock.
-# Needs that checkout (any build of native/ fetches it). The toolchain is the
-# one installed (Rune names a newer one in rust-toolchain.toml).
+# RUNE-CHANGES.md), on the copy in ../third_party/rune: they read files
+# across Rune's whole repository, so they run in a copy of cargo's checkout
+# of Rune at the pinned commit with the copy's two crates laid over it, in
+# Rune's own workspace and lock. Needs that checkout (any build of native/
+# fetches it) and rsync. The toolchain is the one installed (Rune names a
+# newer one in rust-toolchain.toml).
 #
 #   ./rune-tests.sh [more cargo test arguments]
 set -euo pipefail

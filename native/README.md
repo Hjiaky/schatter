@@ -329,6 +329,15 @@ and compare the list with `[patch.crates-io]` in Rune's own `Cargo.toml`
 at that commit. `rune-fx`, Rune's effects (the Liquid metal and Clear glass
 themes, `src/effects.rs`), comes from the same repository and moves with it.
 
+Two of Rune's crates, `rune` and `rune-image`, are not taken from git but
+from a copy at the same commit with three changes to its CPU painter and
+its X11 frames (`../third_party/rune`, whose `README.md` says what they
+are, and `RUNE-CHANGES.md` why): `[patch."https://github.com/anomalyco/rune"]`
+in `Cargo.toml`. In `Cargo.lock` those two entries have no `source` line,
+and nothing else differs. Moving Rune to another commit means a new copy
+with the changes made again (the README says how), and `./rune-tests.sh`
+after it.
+
 Rune asks for less than it needs of a few crates it shares with this
 program (it is built with its own lockfile), so `Cargo.lock` here decides
 whether it builds. Where it did not, the version Rune needs is named in
@@ -377,6 +386,7 @@ cargo test -p schatter-audio --test loopback -- --ignored --nocapture
 ./screens.sh                    # several monitors, and 1.5 and twice the scale (Xft.dpi), on Xorg's dummy driver
 ./verify_memory.sh              # the picture cache's memory, measured in the window
 ./measure.sh                    # what it costs: start, memory, processor, and the web client beside it (17 minutes)
+./rune-tests.sh                 # Rune's own tests of the changes in ../third_party/rune, in a checkout of Rune, and its X11 frames on four Xvfb servers
 xvfb-run -a -s "-screen 0 1280x720x24" cargo test -p schatter-video --test share_target
 ```
 

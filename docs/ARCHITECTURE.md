@@ -1201,6 +1201,27 @@ workspace of its own, because the window needs system libraries and exact
 versions the server does not (`native/README.md`). It runs on Linux
 (X11 and Wayland) and is built for Windows.
 
+Two of Rune's crates, `rune` and `rune-image`, are built from a copy in
+`third_party/rune/` (Rune is MIT; its licence and notices are kept there)
+at the same commit as the rest of Rune, with three changes to how it
+draws the window where there is no graphics card (its CPU painter and
+its X11 frames):
+an opaque image drawn pixel for pixel goes into the frame a row at a
+time instead of being shaded pixel by pixel; on X11 a frame goes to the
+server through shared memory (MIT-SHM) where the server has it and the
+connection passes descriptors, else through the socket as before; and a
+picture that changed repaints only the tiles over the rows that changed,
+which the atlas finds by comparing each row as it copies it, instead of
+hashing every texel each frame. Watching a shared screen without a
+graphics card took 84 to 88 % of a core before them and takes about a
+third with them (`native/RUNE-CHANGES.md`, which also has a fourth
+change that was measured and dropped). `native/Cargo.toml` takes the
+copy with a `[patch]` of Rune's git URL, so `Cargo.lock` differs only in
+the two entries having no source; `native/rune-tests.sh` runs Rune's own
+tests of what was changed, in a checkout of Rune with the copy laid over
+it. `third_party/rune/README.md` says how to carry the copy to a newer
+commit, and that a fork of Rune, or Rune itself, is the better home.
+
 ```
   ui.rs, ui/  the window; a State per server, drawn       (the window's thread)
      ▲ Update            │ Cmd
@@ -3380,6 +3401,22 @@ numbers:
     The state compares them and keeps none of it, and a `deleted` whose
     fields are no ids counts as unsigned; a program that shows them as
     they came shows what the server wrote.
+36. Rune's two crates built from a copy (`third_party/rune/`,
+    `native/RUNE-CHANGES.md`) are carried by hand: every move of Rune's pin
+    is a fresh copy of them at the new commit with the three changes made
+    again, then `native/rune-tests.sh`, the native checks and a
+    measurement, and nothing does it for us; while it is not done, the
+    copy keeps Rune's fixes in those two crates out. X11 frames go through
+    shared memory only where the connection passes file descriptors: a
+    remote display (over TCP, or forwarded over ssh) falls back to the
+    socket, as it was, and only a local Xvfb and TCP to localhost were
+    tried, not a real network. Under Wayland and on Windows only the first
+    and third changes apply: they are in the painter that X11, Wayland and
+    Windows share (`render/cpu_boot`, called from
+    `window/linux/cpu_frame.rs` and `window/win32/cpu_frame.rs`), while the
+    second is in X11's frames alone (Wayland hands the compositor `wl_shm`
+    buffers, shared memory already; Windows draws into a DIB). Only X11
+    was measured.
 
 ## Encryption
 

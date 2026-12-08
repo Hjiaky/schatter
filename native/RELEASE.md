@@ -937,7 +937,9 @@ cache):
 ## Known to be wrong
 
 - **The window is drawn with Rune, which is not released.** It is taken
-  at one commit (`Cargo.toml`), and Rune takes no pull requests: what is
+  at one commit (`Cargo.toml`), two of its crates from a copy with three
+  changes to its CPU painter and X11 frames (`../third_party/rune`,
+  `RUNE-CHANGES.md`), and Rune takes no pull requests: what is
   wrong in it is reported there or worked around here. The window was
   rewritten from GPUI to it after 0.1.0; `e2e.sh` and `interop.sh` pass on
   it, on a virtual X display with Vulkan on the CPU, and nothing else was
@@ -1300,33 +1302,49 @@ the screen); `stage.rs` tests the dropping, the sizes and the buffer, and
 
 ### What remains slow or large
 
-- **Watching a screen without a graphics card: 100 % of a core**, where
-  Chromium needs 60 %. 50 are Rune's painting threads, 29 the window's
-  thread (which also paints, and hands Rune each picture), 15 the
-  decoder with the conversion, 7 the call itself. Of what perf saw while
-  the program watched, Rune's painter took the most: `Painter::put` (the
-  blend of each pixel into the frame) 22 % of all samples, `Painter::draw`
-  16 %, `shade::image_texel` 7 %, `shade::sd_rounded` 3 %. What would
-  need a change in Rune (held to its commit here):
-  - an image that is opaque, not turned and drawn pixel for pixel could
-    be copied into the frame a row at a time (`render/cpu_boot/raster.rs`,
-    `Painter::image`, which shades each pixel as the GPU's shader would:
-    the rounded box's distance, the texel through sRGB tables, a blend in
-    floats);
-  - a `Pixels` set anew is copied whole into the CPU atlas
-    (`rune-image/src/pixels.rs`, `ImageAtlas::place_at_inner`), where it
-    could be drawn from its own buffer;
-  - its texels are hashed whole at every frame to find what changed
-    (`render/cpu_boot/damage.rs`, `image`), though its generation already
-    says that it did, and every tile it covers is painted again
-    (`painter.rs`, `recoloured`) where only the rows that differ need be;
-  - on X11 a frame goes to the server through the socket (`PutImage`,
-    `platform/cpu_frames/x11.rs`), where shared memory (MIT-SHM) would
-    spare a copy.
-  A screen that fills the screen (1600 × 1000 painted each frame) is
-  where this shows most: 17 frames a second, 184 %. With a graphics
-  card none of this is on the processor; that was not measured (see "Not
-  tried").
+- **Watching a screen without a graphics card: about a third of a core**
+  (1280 × 720 at 30: 34 and 36 % in two runs), where it took 100 % when
+  the tables above were measured and 84 to 88 % just before Rune's painter
+  was changed. Chromium's 60 % is the earlier measurement, not taken
+  again. `RUNE-CHANGES.md` has the measurement (`MEASURE_ONLY=watch+quiet
+  MEASURE_WEB=0`, the program alone), each build run two or three times
+  (the third run of "before" came from another machine of the same kind
+  and is the odd one out). The last column is one run more, on the tree
+  as it is kept (the three changes on the newer program, with AV1 films),
+  the same way and on the same kind of machine:
+
+  | | before | now | now, run again |
+  |---|---|---|---|
+  | 1280 × 720 at 30 | 88, 84, 70 % | 34, 36 % | 32.5 % |
+  | 1920 × 1080 at 30 | 93, 90, 77 % | 46, 47 % | 41.7 % |
+  | 1920 × 1080 at 60 | 160, 159, 140 % | 72, 77 % | 70.9 %, 61 frames a second |
+  | two screens of 1280 × 720 | 58, 59, 48 % | 33, 37 % | 33.6 % |
+  | six screens of 1280 × 720 | 98, 96, 78 % | 57, 66 % | 60.7 % |
+  | 1920 × 1080 at 30 filling the window (1600 × 1000) | 154, 154, 193 % (19, 20, 30 frames a second) | 80, 87 % (30, 30) | 75.2 % (32) |
+
+  Idle (0.2 %), the busy channel (4.8 %), the call (7.5 %) and the long
+  history (4.0 s of processor) cost in that run what they did before.
+
+  Rune's `rune` and `rune-image` are built from a copy
+  (`../third_party/rune`) with three of the four changes this section
+  named before as what would need a change in Rune: an opaque image drawn
+  pixel for pixel is copied into the frame a row at a time; on X11 a
+  frame goes to the server through shared memory (MIT-SHM) where the
+  server has it, not the socket; and a picture that changed repaints only
+  the tiles over the rows that changed, found by comparing each row as
+  the atlas copies it, not by hashing every texel each frame. A fourth,
+  drawing a picture from its own buffer instead of copying it into Rune's
+  atlas, was tried and not kept: it gained a few points, inside the
+  spread of the runs but for the filled window, and it changed what
+  `Pixels::replace` hands back and when. What remains slow: the decoder
+  and the conversion to RGBA (OpenH264, `schatter_video`) are now the
+  largest part (in the run again, 14 of 32.5 % at 1280 × 720, 39 of
+  70.9 % at 1920 × 1080 and 60 a second and 42 of 75.2 % for the filled
+  window, where Rune's painting threads took 5, 11 and 16 %); and a
+  screen where every row changes each picture (a film, a page scrolled)
+  gains nothing from the third change and costs what it cost after the
+  second. With a graphics card none of this is on the processor; that was
+  not measured (see "Not tried").
 - **Sharing: 67 %**, 46 of them the share's thread (capture and
   encoder), which was measured here and not changed.
 - **The hour in three minutes: 40 %.** 17 messages a second is no channel
