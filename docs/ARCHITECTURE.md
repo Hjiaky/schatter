@@ -1815,6 +1815,19 @@ action. Who may pause or skip for everyone is whoever is in that call and
 may speak there, as the bot's state of the voice channel shows it
 (not listen-only, not muted by a moderator); the panel names who did.
 
+`bots/film` shows a film of the server as a screen share with sound
+(H.264 constrained baseline and stereo Opus): it fetches the film in
+pieces to disk (`http::get_range`), checked against its signed hash
+before `ffmpeg` sees it, decodes it with two ffmpeg processes from the
+same place and encodes with OpenH264 and libopus, on one clock that the
+sound leads. It keeps one share running for every film and jump, so
+each costs no `voice` budget; "Back 30 s" and "On 30 s" start the
+decoders again at the new place, with a keyframe first. It is its own
+workspace, outside the repository's, because OpenH264 is compiled from
+C++; it needs ffmpeg where it runs, films need the server's upload limits
+raised, and OpenH264 built from source carries no patent licence (its
+README says what an operator must know).
+
 ## Security notes
 
 - The server speaks HTTPS itself (TLS 1.3 only: a client that has nothing
@@ -2663,7 +2676,13 @@ numbers:
     from before it last connected is not recognised (it knows only the
     panel it sent on this connection), and it does not keep a
     `press::Seen` across connections; a press it takes twice pauses what
-    is paused, which changes nothing.
+    is paused, which changes nothing. The film bot plays a film only once
+    all of it is fetched and checked (at the server's 2 MB/s for downloads
+    past the first 512 MB, a feature film takes minutes), and should its
+    call be joined again after all, its share starts anew and viewers have
+    to watch again. ffmpeg reads films anyone uploaded; it is only given
+    files that hash to what their uploader signed, but a film made to break
+    ffmpeg breaks it on the bot's machine.
 
 ## Encryption
 

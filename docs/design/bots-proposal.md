@@ -7,10 +7,10 @@ and the list of bots, in the server, the core and both clients; how it works now
 not draw panels yet. **Step 3, presses, is built in the server, the core, `bots/example` and the
 web client** (the wire of §13; `docs/ARCHITECTURE.md` → "Presses"); the native client does not
 press yet. **Step 6 is built in the server, the core and the web client** (progress and
-kept panels, the wire of §14); the native client draws neither yet. **Step 7 is built**
-(`bots/music` on `bots/media`, with `send_screen_audio_at` in the core and
-deafened connections given no new voice lines in the server; `docs/ARCHITECTURE.md` → "In
-voice"). The rest is a proposal, with a mock of it on the specimen page
+kept panels, the wire of §14); the native client draws neither yet. **Steps 7 and 8 are
+built** (`bots/music` and `bots/film` on `bots/media`, with `send_screen_audio_at` and
+`http::get_range` in the core and deafened connections given no new voice lines in the server;
+`docs/ARCHITECTURE.md` → "In voice"), but for commands. The rest is a proposal, with a mock of it on the specimen page
 (`client/src/specimen/Bots.svelte`, made-up data, no protocol). Written 2026-12-07 against commit `53fb4a3`. Every frame,
 name and number below is a sketch to be argued with, not a description of the code. What exists
 today: `core/` is written so that a bot can stand on it (`docs/ARCHITECTURE.md` → "The Rust
@@ -207,7 +207,7 @@ it leaves open under Known gaps. Size is relative: S a few days of work, L sever
 | 5 | **Commands.** Declared by the bot, the palette, arguments as fields, the quiet line in the channel. | Orders without guessing at syntax. | declared commands, `meta.cmd` | L |
 | 6 | **Progress, and a panel that stays. Built in the server, the core and the web client.** There is: feature `progress`, a block counted on by each client's clock (§14.1); feature `kept`, a bot's panel message kept at the top of a channel by a person who may manage messages there, by a signed and logged action, one per bot, three a channel (§14.2); in the core `Block::Progress`, `State::kept`, `Handle::ask_kept` and `Handle::keep`; in the web client the bar with one clock for the page, the kept panels above the messages, folding, and keep and let go in a message's toolbar. Not there yet: the native client. | What the two bots below stand on; useful alone for anything that runs for a while. | `progress` block, one kept panel per bot and channel | S |
 | 7 | **Music. Built, first form.** A bot that speaks in a voice channel: files of this server, decoded and sent as Opus; its queue in a panel it edits (`bots/music`, on `bots/media`). People attach a file where they name it or name a file of the channel; its buttons Pause/Play, Skip and Stop are pressed, or the same said as words after its name; its panel shows how far along with `since`, and can be kept by whoever looks after the channel. Not there yet: commands (step 5). | Music in a voice channel. | none for clients | L |
-| 8 | **Film.** A bot that shares a picture into a voice channel: a file of this server as H.264, with sound. | Watching together. | none for clients | L |
+| 8 | **Film. Built, but for commands.** A bot that shares a picture into a voice channel: a file of this server as H.264, with sound (`bots/film`, its own workspace: ffmpeg, OpenH264, libopus). The film is fetched in pieces and checked against its signed hash before ffmpeg sees it; buttons Pause/Play, Back 30 s, On 30 s, Stop, or the same as words; progress with `since`. Not there yet: commands (step 5). | Watching together. | none for clients | L |
 | 9 | **Later, each on its own.** Presses everyone sees and that are counted (polls). A press that carries a number (dragging to a place in a film). Bots that moderate. | | | |
 
 Why this order: steps 1 to 3 are what every bot needs, and after them a bot is already worth

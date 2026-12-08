@@ -68,4 +68,7 @@ node e2e/voice-local.mjs   # what the browser's voice keeps running; same needs
 # after a change under server/, core/ or proto/: the fuzz and attack crates, each its own workspace, still build
 (cd fuzz && cargo check --locked --all-targets) && (cd fuzz-core && cargo check --locked --all-targets)
 (cd fuzz-markup/rust && cargo check --locked --all-targets --features fuzz) && (cd attack && cargo check --locked)
+
+# after a change under bots/, core/ or proto/: the film bot, its own workspace (needs ffmpeg with libx264)
+(cd bots/film && cargo fmt && cargo clippy --locked --all-targets && cargo test --locked)
 ```
