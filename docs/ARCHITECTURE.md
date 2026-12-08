@@ -1270,8 +1270,12 @@ versions the server does not (`native/README.md`). It runs on Linux
 - **A bot's panel** (`ui/panel.rs`) is the core's `State::panel`, drawn
   under the text as plain text in a few elements and part of what tells
   a row changed, so an edit or the mark going redraws it; none on a
-  message folded away. It starts no thread, queue or picture; until
-  presses its buttons and choice are drawn disabled.
+  message folded away. It starts no thread, queue or picture. Pressing
+  (`press` listed, someone else's message) goes through the core's
+  `press`: one waiting press a panel and 16 a server (`ui/panel.rs`
+  `Presses`), each ended by the bot's edit or next message there, by
+  `press_sent` with 0 or an error at once, or after 15 s by the window's
+  clock of a second; 64 ends kept, and an answer for no press dropped.
 - **Pokes** are shown and sent as in the web client, only where the
   server lists them: 4 shown for a server, none from someone blocked, and
   one id rung for once while the program runs (of the last 200 that
