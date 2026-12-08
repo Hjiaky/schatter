@@ -125,3 +125,17 @@ keyframe decodes, none lost; the flash and the beep arrive together
 sound's stamps of at least its length, with nothing sent meanwhile; a
 press plays on, another goes back 30 s; the panel says showing, paused and
 stopped; "stop" makes it leave, and both ffmpeg processes are gone.
+
+In the real web client (`node bots/browser.mjs film FILE` at the
+repository root, Chromium, one machine over loopback, the bot in a release
+build; `bots/browser-film.{json,png}`): a 60 s 720p test film shared at
+1280×720, H.264 `42e01f` and stereo Opus; of 40 s, 1082 pictures decoded,
+none lost or dropped, one freeze (the three-second pause pressed in the
+browser, the picture standing still); the screen's sound held at 30 to
+38 ms in Chromium's buffer (target 20 ms) before and after the pause, with
+nothing stretched. Picture against sound where Chromium shows and plays
+them: the white picture 17 ms before the beep (median of 16 marks, −85 to
+−7 ms). The same method gave −114 ms for the spike's bot and −83 ms
+between two browsers; it carries a bias of its own
+(`docs/design/bots-media-spike.md` §3), so what holds is that this is no
+further from in sync than a browser's own share.

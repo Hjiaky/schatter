@@ -108,3 +108,12 @@ someone not in the call is told no; the panel says playing, paused and
 stopped, with how far along running while it plays and standing while it
 is paused; "stop" makes it leave.
 Reading, decoding and the words it understands have tests of their own.
+
+In the real web client (`node bots/browser.mjs music FILE`, Chromium, on
+one machine over loopback; the report and a screenshot are
+`bots/browser-music.{json,png}`): 30 s of an Ogg Vorbis file arrived as
+stereo Opus (`stereo=1;useinbandfec=1`), 50 packets a second, none lost.
+Halfway the browser pressed the panel's "Pause", and "Play" three seconds
+later: across and after the pause Chromium held its jitter buffer at 30 ms
+(target 20 ms) and stretched nothing, as the spike found for a pause
+stamped as one.
