@@ -413,3 +413,156 @@ async fn a_pause_arrives_as_a_pause() {
         "steps between frames: {steps:?}"
     );
 }
+
+/// The screen's sound across a pause, as a film or a song shared on a
+/// screen has it: the frame after the pause is stamped with the time that
+/// passed (`send_screen_audio_at`), and a stamp back in time counts as
+/// straight after the frame before.
+#[tokio::test]
+async fn a_pause_in_a_screens_sound_arrives_as_a_pause() {
+    let (server, olivia_id, mut owner, ready) = with_owner().await;
+    let lounge = channel(&ready, ChannelKind::Voice);
+    let (_mo_id, mo_client, _) = join(&server, &mut owner, "Mo").await;
+    let mut olivia = Call::join(&owner.handle(), &lounge).await.unwrap();
+    let mut mo = Call::join(&mo_client.handle(), &lounge).await.unwrap();
+    let screen = Source::Screen(olivia_id.id().to_owned());
+
+    let mut owner = owner;
+    let mut mo_client = mo_client;
+    let mut times: Vec<u64> = Vec::new();
+    let (mut up, mut slots, mut watching) = (false, false, false);
+    let mut sound: Option<TrackId> = None;
+    let mut ready_at: Option<tokio::time::Instant> = None;
+    let mut sent = 0u64;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    let mut tick = tokio::time::interval(Duration::from_millis(20));
+    // Ten frames, a second not sent, ten more, then one stamped at zero:
+    // that one belongs straight after the twentieth.
+    let at = |n: u64| match n {
+        0..10 => n * FRAME as u64,
+        10..20 => (n + 50) * FRAME as u64,
+        _ => 0,
+    };
+    let last = 70 * FRAME as u64;
+    while times.last() != Some(&last) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the last frame did not arrive; these did: {:?}",
+            times.iter().map(|t| t / FRAME as u64).collect::<Vec<_>>()
+        );
+        tokio::select! {
+            Some(Event::Frame(frame)) = owner.session.next() => { olivia.signal(&frame); }
+            Some(Event::Frame(frame)) = mo_client.session.next() => { mo.signal(&frame); }
+            Some(event) = olivia.next() => match event {
+                VoiceEvent::Connected => {
+                    up = true;
+                    olivia.start_screen(true).await.unwrap();
+                }
+                VoiceEvent::ScreenReady { audio } => {
+                    assert!(audio);
+                    slots = true;
+                }
+                _ => {}
+            },
+            Some(event) = mo.next() => match event {
+                VoiceEvent::Track { track, kind: TrackKind::Audio, source } if source == screen => {
+                    sound = Some(track);
+                    ready_at = Some(tokio::time::Instant::now() + Duration::from_millis(300));
+                }
+                VoiceEvent::Audio { track, time, .. } if Some(track) == sound => times.push(time),
+                _ => {}
+            },
+            _ = tick.tick() => {
+                if up && slots && !watching {
+                    watching = true;
+                    mo.watch(olivia_id.id(), true).await.unwrap();
+                }
+                if ready_at.is_some_and(|r| tokio::time::Instant::now() >= r) && sent < 21 {
+                    olivia.send_screen_audio_at(format!("sound {sent}").as_bytes(), FRAME as u32, at(sent));
+                    sent += 1;
+                }
+            }
+        }
+    }
+    let steps: Vec<u64> = times.windows(2).map(|w| w[1].wrapping_sub(w[0])).collect();
+    let pauses: Vec<u64> = steps
+        .iter()
+        .copied()
+        .filter(|s| *s != FRAME as u64)
+        .collect();
+    assert_eq!(
+        pauses,
+        [51 * FRAME as u64],
+        "steps between frames: {steps:?}"
+    );
+}
+
+/// Someone deafened is sent no sound, and a voice that arrives meanwhile
+/// is not even given a track: a program that never listens (a bot that
+/// plays into a channel) is not started over by people coming and going.
+/// Listening again brings it, and its sound.
+#[tokio::test]
+async fn a_voice_that_arrives_while_deafened_comes_when_listening_again() {
+    let (server, _olivia_id, mut owner, ready) = with_owner().await;
+    let lounge = channel(&ready, ChannelKind::Voice);
+    let (mo_id, mo_client, _) = join(&server, &mut owner, "Mo").await;
+    let mo_voice = Source::Voice(mo_id.id().to_owned());
+    let mut olivia = Call::join(&owner.handle(), &lounge).await.unwrap();
+    let mut owner = owner;
+    let mut mo_client = mo_client;
+
+    // Olivia is in and deafened before Mo comes.
+    let mut up = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !up {
+        assert!(tokio::time::Instant::now() < deadline, "never connected");
+        tokio::select! {
+            Some(Event::Frame(frame)) = owner.session.next() => { olivia.signal(&frame); }
+            Some(event) = olivia.next() => up = event == VoiceEvent::Connected,
+        }
+    }
+    olivia.set_state(false, true).await.unwrap();
+    let mut mo = Call::join(&mo_client.handle(), &lounge).await.unwrap();
+    let mut encoder =
+        opus::Encoder::new(RATE, opus::Channels::Mono, opus::Application::Voip).unwrap();
+    let pcm = vec![0.1f32; FRAME];
+    let mut mo_up = false;
+    let mut track = None;
+    let mut heard = 0;
+    let mut tick = tokio::time::interval(Duration::from_millis(20));
+    let mut listening_at: Option<tokio::time::Instant> = None;
+    let started = tokio::time::Instant::now();
+    let deadline = started + Duration::from_secs(15);
+    while heard < 10 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "listening again brought no voice: track {track:?}, {heard} frames"
+        );
+        tokio::select! {
+            Some(Event::Frame(frame)) = owner.session.next() => { olivia.signal(&frame); }
+            Some(Event::Frame(frame)) = mo_client.session.next() => { mo.signal(&frame); }
+            Some(event) = mo.next() => mo_up |= event == VoiceEvent::Connected,
+            Some(event) = olivia.next() => match event {
+                VoiceEvent::Track { track: t, source, .. } if source == mo_voice => {
+                    assert!(listening_at.is_some(), "a track for a voice nobody listens to");
+                    track = Some(t);
+                }
+                VoiceEvent::Audio { track: t, .. } if Some(t) == track => heard += 1,
+                VoiceEvent::Closed(why) => panic!("closed: {why}"),
+                _ => {}
+            },
+            _ = tick.tick() => {
+                if mo_up {
+                    let mut out = vec![0u8; 1500];
+                    let len = encoder.encode_float(&pcm, &mut out).unwrap();
+                    mo.send_voice(&out[..len], FRAME as u32);
+                }
+                // Two seconds of Mo talking to someone deafened; then she listens.
+                if mo_up && listening_at.is_none() && started.elapsed() > Duration::from_secs(2) {
+                    listening_at = Some(tokio::time::Instant::now());
+                    olivia.set_state(false, false).await.unwrap();
+                }
+            }
+        }
+    }
+}

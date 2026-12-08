@@ -979,8 +979,11 @@ impl Engine {
                 muted,
             } => {
                 if let Some(peer) = self.peer(session) {
+                    // Listening again brings the voices that came meanwhile.
+                    let listens = peer.deafened && !deafened;
                     peer.deafened = deafened;
                     peer.muted = muted;
+                    self.dirty |= listens;
                 }
             }
             Cmd::SetGagged { session, gagged } => {
@@ -1704,7 +1707,25 @@ impl Peer {
             if origin.session == self.session || origin.channel != self.channel {
                 continue;
             }
-            if origin.voice {
+            // Someone deafened is sent no sound, so a voice that arrives
+            // meanwhile gets no line until they listen again: every line
+            // stays in every offer and counts towards starting over (see
+            // [`MAX_LINES`]), and a program that never listens (a bot that
+            // plays music or a film) is not started over by arrivals it
+            // would never hear. A line that is there stays: deafening and
+            // listening again adds nothing twice.
+            let has_voice_line = || {
+                self.outs.iter().any(|o| {
+                    o.origin == origin.session
+                        && o.epoch == origin.epoch
+                        && o.kind == Kind::Voice
+                        && !matches!(
+                            o.state,
+                            OutState::ToOpen | OutState::ToStop(_) | OutState::NegotiatingStop(_)
+                        )
+                })
+            };
+            if origin.voice && (!self.deafened || has_voice_line()) {
                 wanted.push((origin, Kind::Voice));
             }
             if let Some(has_audio) = origin.screen
@@ -2710,5 +2731,77 @@ mod tests {
         assert!(is_offer(OFFER));
         assert!(!is_offer("x"));
         assert!(!is_offer(""));
+    }
+
+    /// Someone deafened is sent no sound, and a voice that arrives meanwhile
+    /// costs their connection no line: a program that never listens (a bot
+    /// playing music or a film) is not started over by people coming and
+    /// going. A screen they watch still gets its lines. Listening again
+    /// brings the voices there are; deafening and listening again over and
+    /// over (as no honest client does) offers nothing twice and adds no line.
+    #[tokio::test]
+    async fn someone_deafened_costs_no_lines_for_voices_they_do_not_hear() {
+        let (mut engine, _seen) = engine_with_events().await;
+        engine.join(1, "bot".into(), "c".into(), OFFER).unwrap();
+        engine.handle_cmd(Cmd::SetDeafened {
+            session: 1,
+            deafened: true,
+            muted: false,
+        });
+        let voice = |session: SessionId| Published {
+            session,
+            epoch: session,
+            user: format!("u{session}"),
+            channel: "c".into(),
+            voice: true,
+            screen: None,
+        };
+        // Three times as many arrivals as start a connection over today.
+        for n in 2..(2 + 3 * MAX_LINES as u64) {
+            let peer = &mut engine.peers[0];
+            assert_eq!(peer.negotiate(&[voice(n)]), None);
+            assert_eq!(peer.negotiate(&[]), None);
+        }
+        assert_eq!(engine.peers[0].lines, 0);
+        assert!(engine.peers[0].outs.is_empty());
+
+        // A screen watched while deafened: its pictures and sound come.
+        let mut sharer = voice(500);
+        sharer.screen = Some(true);
+        let peer = &mut engine.peers[0];
+        peer.watching.insert(500);
+        let mut sharers = vec![sharer];
+        assert!(peer.negotiate(&sharers).is_some());
+        assert_eq!(
+            peer.lines,
+            weight(MediaKind::Video) + weight(MediaKind::Audio)
+        );
+        peer.pending = None;
+        let screen_lines = peer.lines;
+
+        // Listening again: the voices there are (the sharer's and another)
+        // get their lines.
+        engine.dirty = false;
+        engine.handle_cmd(Cmd::SetDeafened {
+            session: 1,
+            deafened: false,
+            muted: false,
+        });
+        assert!(engine.dirty, "listening again is a reason to negotiate");
+        let peer = &mut engine.peers[0];
+        sharers.push(voice(200));
+        let here = sharers;
+        assert!(peer.negotiate(&here).is_some());
+        assert_eq!(peer.lines, screen_lines + 2);
+        peer.pending = None;
+
+        // Over and over: the line stays, nothing is offered again.
+        for _ in 0..100 {
+            peer.deafened = true;
+            assert_eq!(peer.negotiate(&here), None);
+            peer.deafened = false;
+            assert_eq!(peer.negotiate(&here), None);
+        }
+        assert_eq!(peer.lines, screen_lines + 2);
     }
 }

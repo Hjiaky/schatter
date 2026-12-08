@@ -860,6 +860,22 @@ timeout: it outlasts leaving voice, a restart and leaving the server. A
 member's own mute (`voice_state` with `muted`) is held to as well: their
 microphone is not passed on, while a share of theirs still is.
 
+Every track the server adds to a connection stays in its offers and
+answers, stopped or not, so after about a hundred lines (`MAX_LINES` in
+`server/src/voice.rs`, a voice 1, a picture 4, less a few per connection)
+the server ends the connection with `renegotiate` and the client joins
+again with none; the clients here do that by themselves, and the web
+client starts a running share again and watches again what it watched.
+Someone deafened is sent no sound, and so a voice that arrives while they
+are deafened is given no line at all until they listen again; lines that
+are there stay through deafening and listening again. That costs people
+nothing (a deafened client hears nothing either way) and lets a program
+that never listens, such as a bot that plays music or a film, stay in a
+busy channel all evening: it joins deafened, and only its own share's
+slots count towards starting over. Its share is not ended, and its
+viewers not lost, by people coming and going (Known gaps 35 for someone
+who listens).
+
 Moving to another voice channel is a leave for those who see only the old
 one; joining the same channel again as one was, or starting a running share
 again, tells nobody. Leaving the server ends voice at once (`voice_closed` with
@@ -973,7 +989,13 @@ bot or a command line: no window, no microphone, no codec.
 - **Voice.** The WebRTC connection (str0m, the library the server uses),
   as a state machine without a socket, and a task that runs it on one:
   microphone up, voices and watched screens down, as encoded frames.
-  Only Opus, VP8 and H.264 are taken. A STUN request from an address the
+  Only Opus, VP8 and H.264 are taken. A voice and a screen's sound are
+  stamped straight after the frame before (`send_voice`,
+  `send_screen_audio`) or at a time the sender names (`send_voice_at`,
+  `send_screen_audio_at`), never back in time: a sender that pauses and
+  sends nothing meanwhile says so, and a browser plays the pause as a
+  pause instead of stretching the sound to catch up with frames it takes
+  for late (measured in `docs/design/bots-media-spike.md` §5). A STUN request from an address the
   server did not name as a candidate is dropped before the engine sees
   it: the server is ICE-lite and asks nothing, and such a request would
   leave the engine another candidate for good.
@@ -2408,6 +2430,15 @@ numbers:
     holds them to saying the same: a client that draws the panel and one
     that shows only the text can tell their people different things. The
     text is signed with the panel, so it is the bot's either way.
+35. Someone who shares and listens loses their share's viewers about
+    every hundred arrivals in their channel: their connection is started over
+    (`renegotiate`, see [Voice](#voice)), the share ends with it, and "a
+    watch ends with the share", so everyone watching has to watch again.
+    A sharer who is deafened (a film bot) is not started over by arrivals.
+    Closing it for everyone means taking stopped lines back (the voice
+    library recycles a slot only when the other side offers it) or keeping
+    the watches of a share across a quick rejoin, which needs the web
+    client to take a watch back it did not ask for anew.
 
 ## Encryption
 

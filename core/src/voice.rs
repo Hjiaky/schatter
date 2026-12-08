@@ -566,15 +566,36 @@ impl Voice {
         })
     }
 
-    /// Sends one Opus frame of the screen's sound, `samples` at 48 kHz.
+    /// Sends one Opus frame of the screen's sound, `samples` at 48 kHz,
+    /// straight after the one before.
     pub fn send_screen_audio(&mut self, now: Instant, frame: &[u8], samples: u32) -> Result<()> {
+        let next = self.sound_samples;
+        self.send_screen_audio_at(now, frame, samples, next)
+    }
+
+    /// The same, for a frame that belongs at sample `at` of the screen's
+    /// sound (48 kHz, counted from the start of this share): the twin of
+    /// [`Voice::send_voice_at`]. A sender that pauses (a film, a song) and
+    /// sends nothing meanwhile stamps the frame after the pause with the
+    /// time that passed, and the other side plays it after a pause instead
+    /// of stretching the sound to catch up with frames it takes for late.
+    /// `at` never takes the stream back in time: earlier than the end of
+    /// the frame before, it counts as straight after it.
+    pub fn send_screen_audio_at(
+        &mut self,
+        now: Instant,
+        frame: &[u8],
+        samples: u32,
+        at: u64,
+    ) -> Result<()> {
         self.guarded(|v| {
             let mid = v
                 .screen
                 .and_then(|s| s.audio)
                 .ok_or(Error::Invalid("no screen sound is set up"))?;
-            let time = MediaTime::new(v.sound_samples, Frequency::FORTY_EIGHT_KHZ);
-            v.sound_samples = v.sound_samples.saturating_add(u64::from(samples));
+            let start = at.max(v.sound_samples);
+            let time = MediaTime::new(start, Frequency::FORTY_EIGHT_KHZ);
+            v.sound_samples = start.saturating_add(u64::from(samples));
             v.write(mid, |p| p.spec().codec == Codec::Opus, now, time, frame)
         })
     }
@@ -692,7 +713,7 @@ enum Cmd {
     Offer(String, Option<ScreenSlots>),
     Voice(Vec<u8>, u32, Option<u64>),
     ScreenVideo(VideoCodec, Vec<u8>),
-    ScreenAudio(Vec<u8>, u32),
+    ScreenAudio(Vec<u8>, u32, Option<u64>),
     Keyframe(TrackId),
     Closed(String),
     Leave,
@@ -826,7 +847,16 @@ impl Call {
     pub fn send_screen_audio(&self, frame: &[u8], samples: u32) {
         let _ = self
             .cmds
-            .try_send(Cmd::ScreenAudio(frame.to_vec(), samples));
+            .try_send(Cmd::ScreenAudio(frame.to_vec(), samples, None));
+    }
+
+    /// One Opus frame of the screen's sound that belongs at sample `at` of
+    /// this share (see [`Voice::send_screen_audio_at`]): for a sender that
+    /// pauses and sends nothing meanwhile.
+    pub fn send_screen_audio_at(&self, frame: &[u8], samples: u32, at: u64) {
+        let _ = self
+            .cmds
+            .try_send(Cmd::ScreenAudio(frame.to_vec(), samples, Some(at)));
     }
 
     pub fn request_keyframe(&self, track: TrackId) {
@@ -964,8 +994,11 @@ async fn run(
                 Some(Cmd::ScreenVideo(codec, frame)) => {
                     let _ = voice.send_screen_video(Instant::now(), codec, &frame);
                 }
-                Some(Cmd::ScreenAudio(frame, samples)) => {
-                    let _ = voice.send_screen_audio(Instant::now(), &frame, samples);
+                Some(Cmd::ScreenAudio(frame, samples, at)) => {
+                    let _ = match at {
+                        Some(at) => voice.send_screen_audio_at(Instant::now(), &frame, samples, at),
+                        None => voice.send_screen_audio(Instant::now(), &frame, samples),
+                    };
                 }
                 Some(Cmd::Keyframe(track)) => {
                     let _ = voice.request_keyframe(track);
