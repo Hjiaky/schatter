@@ -2894,7 +2894,13 @@ try {
     // A clock runs only for a bar in sight.
     await row.scrollIntoViewIfNeeded();
     const first = Number(await bar.getAttribute('data-at'));
-    await waitFor('the bar to count on', async () => Number(await bar.getAttribute('data-at')) >= first + 2);
+    await waitFor('the bar to count on', async () => Number(await bar.getAttribute('data-at')) >= first + 2).catch(async (e) => {
+      const state = await bar.evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        return { at: el.dataset.at, running: el.dataset.running, shown: document.visibilityState, ticking: document.documentElement.dataset.progressTicking, top: r.top, bottom: r.bottom, height: innerHeight, now: Date.now() };
+      });
+      throw new Error(`${e.message}: ${JSON.stringify({ ...state, first, sentAt: ts })}`);
+    });
     if ((await bar.getAttribute('data-of')) !== '200' || first < 30) throw new Error(`a progress of 30 of 200 is drawn at ${first}`);
     const tone = await bar.evaluate((el) => {
       const probe = document.createElement('span');
