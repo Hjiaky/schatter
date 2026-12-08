@@ -1755,6 +1755,77 @@ try {
   if ((await squareOf(olivia, gusId).count()) > 0) throw new Error('someone who is no longer a bot is still drawn as one');
   step('an admin says that a member is a bot: a square, apart from people, with no role on offer');
 
+  // --- looking after bots ------------------------------------------------------
+  // The server's list of bots: Olivia marks Gus from it and reads who added him and what he
+  // reads; his card says the same to everyone. Then she makes an invite for a bot, a program
+  // comes in by it and is a bot from the first moment; she takes the marks away again and the
+  // program leaves.
+  await olivia.getByTestId('server-menu').click();
+  await olivia.getByTestId('menu-bots').click();
+  const botList = olivia.getByTestId('bots');
+  await botList.getByTestId('bots-empty').waitFor();
+  await botList.getByTestId('bot-add').click();
+  await botList.getByTestId('bot-pick').selectOption(gusId);
+  await botList.getByTestId('bot-mark').click();
+  const botRow = (id) => botList.locator(`[data-testid="bot-row"][data-user="${id}"]`);
+  await waitFor('the list of bots to say who added Gus and what he reads', async () => {
+    const said = await botRow(gusId).getByTestId('bot-line').innerText().catch(() => '');
+    return said.includes('Olivia') && /channel/.test(said);
+  });
+  await botList.getByTestId('bot-way-invite').click();
+  await botList.getByTestId('bot-invite-make').click();
+  const botLink = await waitFor('an invite for a bot', async () => botList.getByTestId('bot-invite-link').inputValue());
+  await botList.getByTestId('bot-invite-for').waitFor();
+  await shot(olivia, 'bots-settings');
+  const harbour = await person('Harbour', botLink);
+  await harbour.getByTestId('members-bots').waitFor();
+  await waitFor('the program to be listed as a bot', async () => (await botList.getByTestId('bot-row').count()) === 2);
+  const harbourId = await botList.locator(`[data-testid="bot-row"]:not([data-user="${gusId}"])`).getAttribute('data-user');
+  await waitFor('the list to say whose invite let the program in', async () =>
+    (await botRow(harbourId).getByTestId('bot-line').innerText()).includes('Olivia'),
+  );
+  // The same invite lets nobody else in: it was for one.
+  const secondBot = await browser.newContext();
+  await askForHandle(secondBot);
+  const secondPage = await secondBot.newPage();
+  await secondPage.goto(botLink);
+  await secondPage.getByTestId('name-input').fill('Second');
+  await secondPage.getByTestId('name-submit').click();
+  await secondPage.getByTestId('composer').waitFor({ state: 'attached', timeout: 3000 }).then(
+    () => {
+      throw new Error('an invite for a bot let a second one in');
+    },
+    () => {},
+  );
+  await secondBot.close();
+  await olivia.keyboard.press('Escape');
+  await botList.waitFor({ state: 'detached' });
+  // The card of a bot, for someone who did not add it.
+  await gus.getByTestId(`member-${harbourId}`).click();
+  const harbourCard = gus.locator(`[data-testid="person-card"][data-user="${harbourId}"]`);
+  await waitFor('the card of the program to say who added it', async () =>
+    (await harbourCard.getByTestId('bot-added-by').innerText().catch(() => '')).includes('Olivia'),
+  );
+  await harbourCard.getByTestId('bot-reads').click();
+  await harbourCard.getByTestId('bot-reads-list').getByText('# general').waitFor();
+  await shot(gus, 'bot-card-facts');
+  await gus.keyboard.press('Escape');
+  await harbourCard.waitFor({ state: 'detached' });
+  // Taken away from the list; the program then leaves.
+  await olivia.getByTestId('server-menu').click();
+  await olivia.getByTestId('menu-bots').click();
+  await botRow(gusId).getByTestId('bot-remove').click();
+  await botRow(gusId).waitFor({ state: 'detached' });
+  await botRow(harbourId).getByTestId('bot-remove').click();
+  await botList.getByTestId('bots-empty').waitFor();
+  await olivia.keyboard.press('Escape');
+  await harbour.getByTestId('server-menu').click();
+  await harbour.getByTestId('menu-leave').click();
+  await harbour.getByTestId('confirm-action').click();
+  await olivia.getByTestId(`member-${harbourId}`).waitFor({ state: 'detached' });
+  await harbour.context().close();
+  step('the list of bots: marking a member, an invite that marks the program it lets in, who added it, what it reads');
+
   // The keyboard: Enter on a person opens the card and the focus goes into it; its last button
   // opens the menu, the arrow keys walk it, and Escape closes the menu first, then the card,
   // and gives the focus back each time.

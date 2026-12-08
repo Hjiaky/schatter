@@ -38,6 +38,8 @@ export type Dialog =
   | { kind: 'notifications'; conn: ServerConn }
   | { kind: 'channel-settings'; conn: ServerConn; channel: string }
   | { kind: 'groups'; conn: ServerConn }
+  /** The bots of a server, and adding one (owner and admins). */
+  | { kind: 'bots'; conn: ServerConn }
   /** What we have of cases on a server: the cases, opening one, the items, our card. */
   | { kind: 'collection'; conn: ServerConn }
   /** The owner gives a member cases. */

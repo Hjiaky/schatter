@@ -353,7 +353,16 @@ const MAX_KEY = 128;
 const MAX_REACTIONS = 64;
 const MAX_EMOJI = 64;
 /** The most entries of each list a server adds to one frame at a time. */
-const KEPT = { members: MAX_MEMBERS, formerNames: MAX_FORMER, voice: MAX_MEMBERS, presence: MAX_MEMBERS, memberInfo: MAX_MEMBERS } as const;
+/** What bots read is kept for as many bots as are asked after on one connection, with room to spare. */
+const MAX_BOT_READS = 256;
+const KEPT = {
+  members: MAX_MEMBERS,
+  formerNames: MAX_FORMER,
+  voice: MAX_MEMBERS,
+  presence: MAX_MEMBERS,
+  memberInfo: MAX_MEMBERS,
+  botReads: MAX_BOT_READS,
+} as const;
 type Kept = keyof typeof KEPT;
 
 /** Pokes shown at once; an older one gives way to a newer. */
@@ -476,6 +485,11 @@ export class ServerConn {
   private inviteAsked: { key: string; until: number } | null = null;
   /** The options of the invite being made right now, so that it is asked for once. */
   private invitePending: string | null = null;
+  /** The last invite for a bot made here, and the action asking for one, while it is on its way. */
+  botInvite = $state<{ code: string; until: number } | null>(null);
+  botInviteError = $state<string | null>(null);
+  private botInviteAct: string | null = null;
+  private botInviteLife = 0;
   /** An edit the server refused: the message and the text, for the composer to take back. */
   editRefused = $state<{ channel: string; id: string; content: string } | null>(null);
   private edits = new Map<string, string>();
@@ -489,6 +503,9 @@ export class ServerConn {
   memberInfo = $state<Record<string, MemberInfo>>({});
   /** How members are connected, as last asked. */
   presence = $state<Record<string, Presence>>({});
+  /** The channels each bot reads, of those we may view, as last asked (feature `bot_invite`). */
+  botReads = $state<Record<string, string[]>>({});
+  private botReadsAsked = new Set<string>();
   /** Replied-to messages that are not in the loaded part of a channel. */
   previews = $state<Record<string, Preview>>({});
   /** Message the view should scroll to and mark, after a jump. */
@@ -525,7 +542,7 @@ export class ServerConn {
 
   private hooks: ConnHooks;
   /** How many entries each list in `KEPT` has: counting 200 000 keys on every frame would cost more than the frame. */
-  private held: Record<Kept, number> = { members: 0, formerNames: 0, voice: 0, presence: 0, memberInfo: 0 };
+  private held: Record<Kept, number> = { members: 0, formerNames: 0, voice: 0, presence: 0, memberInfo: 0, botReads: 0 };
   private ws: WebSocket | null = null;
   private phase: 'hello' | 'auth' | 'ready' = 'hello';
   private clientNonce = '';
@@ -696,6 +713,18 @@ export class ServerConn {
 
   get canModerate(): boolean {
     return !!this.me && rankOf(this.me.role) >= 1 && this.has('mod');
+  }
+
+  /** Whether this server can be told about bots by us here: who is one, and invites for them. */
+  get canManageBots(): boolean {
+    return this.canManage && this.has('bot') && this.has('bot_invite') && this.has('act');
+  }
+
+  /** The members an admin marked as programs, by name. */
+  get bots(): Member[] {
+    return Object.values(this.members)
+      .filter((m) => m.bot)
+      .sort((a, b) => a.name.localeCompare(b.name));
   }
 
   get canInvite(): boolean {
@@ -1353,6 +1382,11 @@ export class ServerConn {
       case 'presence':
         this.put('presence', msg.presence?.user, msg.presence);
         break;
+      case 'bot_reads':
+        // Only what was asked: an answer nobody asked for takes no room.
+        if (!this.botReadsAsked.delete(msg.user)) break;
+        this.put('botReads', msg.user, msg.channels);
+        break;
       case 'member_info':
         if (!this.put('memberInfo', msg.info?.user, msg.info)) break;
         if (msg.info.invited_by) this.wantName(msg.info.invited_by);
@@ -1400,6 +1434,12 @@ export class ServerConn {
         this.hooks.onInfo(this);
         break;
       case 'invite':
+        // The answer to an invite for a bot: the server answers in the order it was asked.
+        if (this.botInviteAct) {
+          this.botInviteAct = null;
+          this.botInvite = { code: msg.code, until: Date.now() + this.botInviteLife * 1000 };
+          break;
+        }
         this.lastInvite = msg.code;
         if (this.inviteAsked) this.invitesMade.set(this.inviteAsked.key, { code: msg.code, until: this.inviteAsked.until });
         this.inviteAsked = null;
@@ -1481,6 +1521,11 @@ export class ServerConn {
           this.edits.delete(msg.ref);
           const channel = Object.keys(this.logs).find((c) => this.logs[c].items.some((x) => x.id === msg.ref));
           if (channel) this.editRefused = { channel, id: msg.ref, content };
+        }
+        if (msg.ref && msg.ref === this.botInviteAct) {
+          this.botInviteAct = null;
+          this.botInviteError = msg.message || msg.code;
+          break;
         }
         if (msg.ref && msg.ref === this.inviteAct) {
           this.inviteAct = null;
@@ -1933,6 +1978,11 @@ export class ServerConn {
     setTimeout(() => {
       while (queue.length > 0) this.send({ t: 'messages_get', channel, ids: queue.splice(0, 50) });
     }, 0);
+  }
+
+  /** Asks once who someone named somewhere is (who added a bot, say), if they are not a member. */
+  knowName(id: string): void {
+    this.wantName(id);
   }
 
   /** Ask once, in one frame per batch of messages, who an unknown author is. */
@@ -3183,6 +3233,23 @@ export class ServerConn {
 
   setSoundSlots(slots: Soundboard['slots']): void {
     this.send({ t: 'sound_slots', ...slots });
+  }
+
+  /** Asks which of the channels we may view the bot `user` reads. */
+  loadBotReads(user: string): void {
+    if (this.has('bot_invite') && this.send({ t: 'bot_reads', user })) ServerConn.ask(this.botReadsAsked, user);
+  }
+
+  /**
+   * Makes an invite for a bot: one use, for `expiresIn` seconds; whoever comes in by it is marked
+   * a bot. Never handed out again, since it is for one program.
+   */
+  createBotInvite(expiresIn: number): void {
+    if (!this.canManageBots || (this.botInviteAct && this.connected)) return;
+    this.botInvite = null;
+    this.botInviteError = null;
+    this.botInviteLife = expiresIn;
+    this.botInviteAct = this.act({ k: 'bot_invite', expires_in: expiresIn });
   }
 
   loadPresence(user: string): void {

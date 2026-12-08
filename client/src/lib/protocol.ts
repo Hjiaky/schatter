@@ -125,6 +125,10 @@ export interface Member {
   skin?: WornSkin;
   /** A program, as an admin of the server stated (feature `bot`). The server's word, like a role. */
   bot?: true;
+  /** Of a bot: who stated it, by marking or by the invite it came in by (feature `bot_invite`). */
+  bot_by?: string;
+  /** Of a bot: since when it is marked. */
+  bot_at?: number;
 }
 
 /**
@@ -217,6 +221,8 @@ export interface InviteInfo {
   max_uses: number | null;
   uses: number;
   expires_at: number | null;
+  /** Whoever comes in by it is marked a bot (feature `bot_invite`). */
+  bot?: true;
 }
 
 /** How someone got here; for moderators. */
@@ -257,6 +263,7 @@ export type Action =
   | { k: 'unban'; user: string }
   | { k: 'voice_mute'; user: string; on: boolean }
   | { k: 'bot'; user: string; on: boolean }
+  | { k: 'bot_invite'; expires_in?: number }
   | { k: 'voice_kick'; user: string }
   | { k: 'invite_revoke'; code: string }
   | { k: 'invite_create'; max_uses?: number; expires_in?: number }
@@ -481,6 +488,7 @@ export type ClientMsg =
   | { t: 'notify_set'; scope: string; level: NotifyLevel | null }
   | { t: 'set_name'; name: string }
   | { t: 'presence_get'; user: string }
+  | { t: 'bot_reads'; user: string }
   | { t: 'active' }
   | { t: 'set_avatar'; data?: string }
   | { t: 'set_icon'; data?: string }
@@ -572,6 +580,7 @@ export type ServerMsg =
   | { t: 'audit'; entries: AuditEntry[]; more: boolean; next?: number }
   | { t: 'member_info'; info: MemberInfo }
   | { t: 'presence'; presence: Presence }
+  | { t: 'bot_reads'; user: string; channels: string[] }
   | { t: 'voice_state'; state: VoiceState }
   | { t: 'voice_answer'; sdp: string }
   | { t: 'voice_offer'; sdp: string; screen?: ScreenSlots }

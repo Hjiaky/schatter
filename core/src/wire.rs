@@ -206,6 +206,11 @@ pub enum Request {
     PresenceGet {
         user: String,
     },
+    /// The channels the bot `user` may view, of those this member may
+    /// (feature `bot_invite`). Answered with [`Frame::BotReads`].
+    BotReads {
+        user: String,
+    },
     MemberInfo {
         user: String,
     },
@@ -474,6 +479,14 @@ pub enum Action {
         user: String,
         on: bool,
     },
+    /// Makes an invite for a bot: one use, for `expires_in` seconds (a day
+    /// if not said, a week at most); whoever comes in by it is marked a
+    /// bot (feature `bot_invite`; owner and admins). Answered with
+    /// [`Frame::Invite`].
+    BotInvite {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expires_in: Option<i64>,
+    },
     /// The owner gives `user` `n` cases.
     CaseGift {
         user: String,
@@ -606,6 +619,76 @@ pub struct Member {
     /// its place marks nobody.
     #[serde(default, deserialize_with = "plainly_true")]
     pub bot: bool,
+    /// Of a bot: who stated that it is one (feature `bot_invite`). Only a
+    /// key, and only of a bot ([`Member::mend`]); what else a server
+    /// writes here is no one.
+    #[serde(default, deserialize_with = "some_text")]
+    pub bot_by: Option<String>,
+    /// Of a bot: since when (unix ms), within the times a message may
+    /// name; else none.
+    #[serde(default, deserialize_with = "some_whole")]
+    pub bot_at: Option<i64>,
+}
+
+/// A text, or none for whatever else stands there.
+fn some_text<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<String>, D::Error> {
+    from.deserialize_any(Only(|said| match said {
+        Said::Text(text) => Some(text),
+        Said::Whole(_) => None,
+    }))
+}
+
+/// A whole number, or none for whatever else stands there.
+fn some_whole<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<i64>, D::Error> {
+    from.deserialize_any(Only(|said| match said {
+        Said::Whole(n) => Some(n),
+        Said::Text(_) => None,
+    }))
+}
+
+/// A text or a whole number a server wrote; whatever else is read past,
+/// piece by piece, and kept nowhere.
+enum Said {
+    Text(String),
+    Whole(i64),
+}
+
+struct Only<F>(F);
+
+impl<'de, T, F: FnOnce(Said) -> Option<T>> serde::de::Visitor<'de> for Only<F> {
+    type Value = Option<T>;
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("anything")
+    }
+    fn visit_bool<E>(self, _: bool) -> Result<Option<T>, E> {
+        Ok(None)
+    }
+    fn visit_i64<E>(self, n: i64) -> Result<Option<T>, E> {
+        Ok((self.0)(Said::Whole(n)))
+    }
+    fn visit_u64<E>(self, n: u64) -> Result<Option<T>, E> {
+        Ok(i64::try_from(n).ok().and_then(|n| (self.0)(Said::Whole(n))))
+    }
+    fn visit_f64<E>(self, _: f64) -> Result<Option<T>, E> {
+        Ok(None)
+    }
+    fn visit_str<E>(self, text: &str) -> Result<Option<T>, E> {
+        Ok((self.0)(Said::Text(text.to_owned())))
+    }
+    fn visit_unit<E>(self) -> Result<Option<T>, E> {
+        Ok(None)
+    }
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Option<T>, A::Error> {
+        while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+        Ok(None)
+    }
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Option<T>, A::Error> {
+        while map
+            .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
+            .is_some()
+        {}
+        Ok(None)
+    }
 }
 
 /// `true` and nothing else. A server that writes a word or a number where
@@ -669,7 +752,16 @@ impl Member {
             && self.groups.len() <= MAX_LISTED
             && ids(&self.groups)
             && ids(&self.avatar)
+            && ids(&self.bot_by)
     }
+}
+
+/// Whether an answer to [`Request::BotReads`] is one: about a key, naming
+/// no more channels than a client keeps, each an id.
+pub fn bot_reads_sound(user: &str, channels: &[String]) -> bool {
+    schatter_proto::is_hex(user, 64)
+        && channels.len() <= crate::state::MAX_CHANNELS
+        && ids(channels)
 }
 
 impl MemberName {
@@ -777,6 +869,22 @@ impl Member {
         if self.skin.is_some_and(|skin| !skin.sound()) {
             self.skin = None;
         }
+        // Who added a bot is said of a bot only, by a key, at a time.
+        if !self.bot
+            || self
+                .bot_by
+                .as_deref()
+                .is_some_and(|by| !schatter_proto::is_hex(by, 64))
+        {
+            self.bot_by = None;
+        }
+        if !self.bot
+            || self
+                .bot_at
+                .is_some_and(|at| !(0..=schatter_proto::MAX_TIME_MS).contains(&at))
+        {
+            self.bot_at = None;
+        }
     }
 }
 
@@ -875,6 +983,9 @@ pub struct InviteInfo {
     pub uses: u32,
     #[serde(default)]
     pub expires_at: Option<i64>,
+    /// Whoever comes in by it is marked a bot. Only a plain `true`.
+    #[serde(default, deserialize_with = "plainly_true")]
+    pub bot: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -1383,6 +1494,12 @@ pub enum Frame {
     Presence {
         presence: Presence,
     },
+    /// What the bot `user` reads: ids of channels this member may view
+    /// too. Passed on only when [`bot_reads_sound`].
+    BotReads {
+        user: String,
+        channels: Vec<String>,
+    },
     VoiceState {
         state: VoiceState,
     },
@@ -1521,6 +1638,7 @@ impl Frame {
             Frame::Channel { channel } => channel.fits(),
             Frame::Dm { dm } => dm.fits(),
             Frame::VoiceState { state } => state.fits(),
+            Frame::BotReads { user, channels } => bot_reads_sound(user, channels),
             _ => true,
         }
     }
@@ -1622,6 +1740,7 @@ impl Member {
             && list_fits(&self.groups, MAX_LIST, MAX_ID)
             && self.avatar.as_deref().is_none_or(id_fits)
             && self.card.as_deref().is_none_or(id_fits)
+            && self.bot_by.as_deref().is_none_or(id_fits)
     }
 }
 

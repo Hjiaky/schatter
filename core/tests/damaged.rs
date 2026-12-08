@@ -100,6 +100,17 @@ fn frames() -> Vec<String> {
         format!(
             r##"{{"t":"member","member":{{"id":"{user}","name":"Harbour","role":"member","online":true,"bot":{{"yes":[1,"x"]}}}}}}"##
         ),
+        // Who added a bot, said well and badly; what a bot reads.
+        format!(
+            r##"{{"t":"member","member":{{"id":"{user}","name":"Harbour","role":"member","bot":true,"bot_by":"{user}","bot_at":1700000000000}}}}"##
+        ),
+        format!(
+            r##"{{"t":"member","member":{{"id":"{user}","name":"Harbour","role":"member","bot":true,"bot_by":[{{"x":1}}],"bot_at":"soon"}}}}"##
+        ),
+        format!(r##"{{"t":"bot_reads","user":"{user}","channels":["c1","c1","c2"]}}"##),
+        format!(
+            r##"{{"t":"invites","invites":[{{"code":"abcdefghij","created_by":"{user}","created_at":5,"max_uses":1,"uses":0,"expires_at":9,"bot":true}}]}}"##
+        ),
         // A role from a later server.
         format!(
             r##"{{"t":"member","member":{{"id":"{user}","name":"Max","role":"captain","online":true}}}}"##
