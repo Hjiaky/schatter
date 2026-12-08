@@ -23,7 +23,11 @@ dependency by two lines: the entries `rune` and `rune-image` have no
 The copy is Rune's but for three changes to its CPU painter and its X11
 frames, which make watching a shared screen without a graphics card cost
 about a third of a core where it cost 84 to 88 % (`native/RUNE-CHANGES.md`
-has the measurements).
+has the measurements), and for one attribute in
+`platform/wayland/primary_selection/machine.rs` that allows Rune's own
+warning at this commit (`Availability::Unavailable` is constructed only by
+its tests): a path dependency shows Rune's warnings where the git
+dependency hid them, and `native.yml` runs clippy with `-D warnings`.
 
 ## The changes
 
@@ -95,6 +99,6 @@ A copy is the simplest way to carry them, not the best: it costs the
 repository Rune's two crates whole, and a move of the pin is a new copy
 rather than a rebase. A fork of Rune holding the three changes as commits,
 taken as the git dependency, is the better home once there is one; and
-each change should be dropped as soon as Rune
+each change, and the allowed warning, should be dropped as soon as Rune
 itself has it. Rune takes issues rather than pull requests; asking its
 authors for the three, with the numbers and the tests, is still open.

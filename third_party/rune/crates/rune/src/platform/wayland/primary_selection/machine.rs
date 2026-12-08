@@ -58,6 +58,10 @@ pub(crate) enum Availability {
     /// Manager is bound and active.
     Available,
     /// Compositor does not advertise `zwp_primary_selection_device_manager_v1`; fall back to arboard.
+    // Schatter's copy: Rune's own warning at this commit (only its tests construct this), which
+    // the git dependency hid and a path dependency shows; allowed so that native/'s clippy with
+    // `-D warnings` stays clean. See third_party/rune/README.md.
+    #[allow(dead_code)]
     Unavailable,
     /// Display connection failed or controller is shutting down.
     Dead,
