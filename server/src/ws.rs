@@ -14,7 +14,7 @@ use tokio::sync::mpsc;
 use crate::app::{App, CaseChange, Out, Outbox, Perm};
 use crate::auth;
 use crate::budget::{Budgets, TokenBucket};
-use crate::db::{self, Audit, InsertMessage, NewMessage, Page};
+use crate::db::{self, Admitted, Audit, InsertMessage, NewMessage, Page};
 use crate::ephemeral;
 use crate::files::Refused;
 use crate::proto::*;
@@ -533,16 +533,17 @@ fn admit(app: &App, asking: &Asking, ip: Option<IpAddr>) -> Reply<(Member, bool)
                     "This server is admitting new people slowly right now. Try again later.",
                 ));
             }
+            // A code has one form; what has another is not looked up.
+            let code = invite.as_deref().filter(|code| auth::is_code(code));
             if !claims_ownership && !app.cfg.open {
-                // A code has one form; what has another is not looked up.
                 // The use and the member are written together.
-                let code = invite.as_deref().filter(|code| auth::is_code(code));
                 match code {
                     Some(_) if !joins.has_one() => return Err(often()),
                     // Used only while its maker may still invite (R01-1),
                     // and written with the member in one transaction
-                    // (R03-9).
-                    Some(code) if app.db.admit_invited(user, &name, code)? => {}
+                    // (R03-9); an invite for a bot marks them in it too.
+                    Some(code)
+                        if app.db.admit_invited(user, &name, code, false)? != Admitted::No => {}
                     _ => {
                         return Err(Reject::new(
                             "invite_required",
@@ -551,7 +552,20 @@ fn admit(app: &App, asking: &Asking, ip: Option<IpAddr>) -> Reply<(Member, bool)
                     }
                 }
             } else {
-                app.db.admit_user(user, &name, None)?;
+                // An open server needs no invite, and takes one only to
+                // mark a bot: a program its admin let in that way is not
+                // let in unmarked because the door was open anyway. One
+                // that marks nobody (used, run out, or not for a bot)
+                // leaves the newcomer to come in as anyone does.
+                let marked = match code {
+                    Some(code) if !claims_ownership => {
+                        app.db.admit_invited(user, &name, code, true)? == Admitted::Bot
+                    }
+                    _ => false,
+                };
+                if !marked {
+                    app.db.admit_user(user, &name, None)?;
+                }
             }
             joins.take();
             // As the database has them now: someone who comes back may
@@ -1013,6 +1027,31 @@ impl Conn {
                     .member_info(&user)?
                     .ok_or_else(|| Reject::not_found("Member"))?;
                 app.send_to(self.session, &ServerMsg::MemberInfo { info });
+                Ok(())
+            }
+
+            // What a bot reads, so that whoever shares a channel with it
+            // can know. Asked about anyone else, or someone not there,
+            // the same answer. Only channels the asker may view are
+            // named: a bot does not tell what else there is.
+            ClientMsg::BotReads { user } => {
+                if !auth::is_hex(&user, 64) {
+                    return Err(Reject::not_found("Bot"));
+                }
+                self.read()?;
+                let bot = app
+                    .db
+                    .user(&user)?
+                    .filter(|m| m.bot)
+                    .ok_or_else(|| Reject::not_found("Bot"))?;
+                let channels = app
+                    .db
+                    .channels(&me.id)?
+                    .into_iter()
+                    .filter(|c| app.can(&me, Perm::View, c) && app.can(&bot, Perm::View, c))
+                    .map(|c| c.id)
+                    .collect();
+                app.send_to(self.session, &ServerMsg::BotReads { user, channels });
                 Ok(())
             }
 
@@ -2139,6 +2178,8 @@ impl Conn {
                 card: None,
                 skin: None,
                 bot: false,
+                bot_by: None,
+                bot_at: None,
                 ..member.clone()
             },
         });
@@ -2178,6 +2219,8 @@ impl Conn {
                             card: None,
                             skin: None,
                             bot: false,
+                            bot_by: None,
+                            bot_at: None,
                             ..me.clone()
                         },
                     });
@@ -2824,10 +2867,48 @@ impl Conn {
                     return Err(Reject::bad("A bot holds no role. Take theirs away first."));
                 }
                 if self
-                    .commit(audit, |tx| db::set_user_bot(tx, &user, on))?
+                    .commit(audit, |tx| db::set_user_bot(tx, &user, on, &me.id))?
                     .is_some()
                 {
                     self.broadcast_member(&user)?;
+                }
+            }
+
+            // An invite that marks whoever it lets in as a bot: the way to
+            // add a program that has no key here yet. For one use and not
+            // for long, since it lets in whoever holds it, and it is an
+            // admin's word that whoever that is, is a program.
+            Action::BotInvite { expires_in } => {
+                require(me, Role::Admin)?;
+                active(me)?;
+                let seconds = match expires_in {
+                    None => BOT_INVITE_DEFAULT_S,
+                    Some(s) if (1..=BOT_INVITE_MAX_S).contains(&s) => s,
+                    Some(_) => {
+                        return Err(Reject::bad("An invite for a bot lasts a week at most."));
+                    }
+                };
+                let expires_at = now.saturating_add(seconds.saturating_mul(1000));
+                if !valid_time(expires_at) {
+                    return Err(Reject::bad("An invite for a bot lasts a week at most."));
+                }
+                if app.db.live_bot_invites_by(&me.id)? >= MAX_BOT_INVITES
+                    || app.db.live_invites_by(&me.id)? >= MAX_INVITES_PER_MOD
+                {
+                    return Err(Reject::bad(format!(
+                        "You have {MAX_BOT_INVITES} invites for bots that still work. \
+                         Revoke some first."
+                    )));
+                }
+                let code = auth::random_code();
+                if self
+                    .commit(audit, |tx| {
+                        db::drop_dead_invites(tx, &me.id)?;
+                        db::insert_bot_invite(tx, &code, &me.id, expires_at)
+                    })?
+                    .is_some()
+                {
+                    app.send_to(self.session, &ServerMsg::Invite { code });
                 }
             }
 
@@ -3872,7 +3953,7 @@ fn audit_shown(entry: &AuditEntry, seen: &std::collections::HashSet<String>) -> 
     match act["k"].as_str() {
         Some(
             "leave" | "role" | "timeout" | "kick" | "ban" | "unban" | "voice_mute" | "voice_kick"
-            | "invite_create" | "invite_revoke" | "bot",
+            | "invite_create" | "invite_revoke" | "bot" | "bot_invite" | "bot_join",
         ) => true,
         Some("message_delete") => act["channel"].as_str().is_some_and(|c| seen.contains(c)),
         _ => false,
