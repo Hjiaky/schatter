@@ -1740,3 +1740,25 @@ fn load_is_paid_for_by_what_it_reads_not_by_the_room_it_was_given() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+#[cfg(unix)]
+fn a_blob_file_hard_linked_to_another_file_is_nothing_saved() {
+    // `apps/notes.data` made a second name of `identity.json` (beside
+    // `apps/`, on the same disk) is no link by its type, but loading it
+    // would hand the app the key, and the app may send its blob to a
+    // table. A file with another name somewhere is not the app's.
+    let dir = scratch("hard");
+    let path = dir.join("a.data");
+    let other = dir.join("identity.json");
+    std::fs::write(&other, b"the secret key").unwrap();
+    std::fs::hard_link(&other, &path).unwrap();
+    let mut game = app(Some(&path), true);
+    assert_eq!(load(&mut game, 100), (0, vec![]));
+    // A save makes a file of its own, and the other is as it was.
+    assert_eq!(save(&mut game, b"mine"), 1);
+    assert_eq!(std::fs::read(&other).unwrap(), b"the secret key");
+    assert_eq!(load(&mut game, 100), (4, b"mine".to_vec()));
+    assert!(game.dead().is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}

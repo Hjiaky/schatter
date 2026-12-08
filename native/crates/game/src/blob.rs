@@ -6,7 +6,8 @@
 //! (a pipe put there would hold the open), asked again once open, and read
 //! to one byte past the end and no further. Anything else there, a file
 //! that is longer, a directory, a link, a pipe or one that cannot be read,
-//! is "nothing saved". It is written through a temporary file of that
+//! is "nothing saved", and so on Unix is a file with another name (a
+//! hard link). It is written through a temporary file of that
 //! write's own in the same directory, made new (never one that was there),
 //! readable by its owner only, and renamed into place. All of it on the
 //! game thread: a slow disk holds up the app that saves and nothing else.
@@ -56,6 +57,11 @@ pub fn read(path: &Path) -> Option<Vec<u8>> {
     {
         use std::os::unix::fs::MetadataExt;
         if (now.dev(), now.ino()) != (before.dev(), before.ino()) {
+            return None;
+        }
+        // A file with a second name elsewhere (`identity.json` linked
+        // in) is not the app's: what is loaded may be sent to a table.
+        if now.nlink() != 1 {
             return None;
         }
     }
