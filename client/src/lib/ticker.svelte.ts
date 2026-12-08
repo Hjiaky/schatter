@@ -17,6 +17,16 @@ class Ticker {
   private timer: ReturnType<typeof setInterval> | null = null;
   private listening = false;
 
+  /**
+   * Now, for a bar to draw: the last tick while the timer runs, the real time otherwise. `now` is
+   * read either way, so a bar is drawn again at each tick; without the timer it would be the time
+   * of the last tick, which may be long past on a page that has been open a while.
+   */
+  get current(): number {
+    const tick = this.now;
+    return this.timer ? tick : Date.now();
+  }
+
   /** Whether the one timer runs; for tests, on `<html data-progress-ticking>`. */
   get running(): boolean {
     return this.timer !== null;

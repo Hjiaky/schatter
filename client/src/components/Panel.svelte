@@ -94,7 +94,8 @@
     {:else if b.k === 'progress'}
       <!-- How far along, counted on by this page's one clock (lib/ticker): a thin bar and the two
            times, in the tone of secondary text, never the accent, which would say "yours". -->
-      {@const at = progressAt(b, ticker.now)}
+      {@const now = ticker.current}
+      {@const at = progressAt(b, now)}
       {@const times = `${clockOf(at, b.of)} / ${clockOf(b.of, b.of)}`}
       <div
         class="progress"
@@ -107,7 +108,7 @@
         data-at={at}
         data-of={b.of}
         data-running={b.since !== undefined}
-        use:ticking={progressMoving(b, ticker.now)}
+        use:ticking={progressMoving(b, now)}
       >
         <span class="track"><span class="fill" style:width="{(at / b.of) * 100}%"></span></span>
         <span class="time">{times}</span>
