@@ -1801,7 +1801,7 @@ mod tests {
             ),
             (r#"{"send":"voice","threshold":99999,"clean":true}"#, -10),
             (r#"{"send":"voice","threshold":-99999,"clean":true}"#, -70),
-            (r#"{"send":"voice","clean":true}"#, -54),
+            (r#"{"send":"voice","clean":true}"#, -45),
         ] {
             std::fs::write(dir.join("voice.json"), text).unwrap();
             assert_eq!(i32::from(store.gate().threshold_db), db, "{text}");

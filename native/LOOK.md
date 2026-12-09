@@ -185,7 +185,7 @@ or does something the web client cannot:
 - **The microphone's gate** is set as on the web, on the meter in dB and
   with the time it stays open, and the level in steps of 1 dB from -70
   to -10 (how sure of a voice the gate has to be goes with it from -30
-  down), but it comes as -54 dB, not -45. After everything the web's page has come what only a program on
+  down), and it comes as -45 dB, as on the web. After everything the web's page has come what only a program on
   a desktop has: the speakers to play on, the keys that work in other
   programs (the web shows those too, in its desktop app), and whether
   closing the window keeps the program in the tray. The quick gate controls that sat in the voice panel
@@ -269,7 +269,6 @@ or does something the web client cannot:
 - **Small offsets** of a pixel or two here and there.
 - In the pictures of `compare.sh`, what cannot be the same: the names (Gus
   on the web, Mo here), their keys, the language (set to English here, the
-  system's there), the number in "Open the microphone
-  above" (-45 there, -54 here), and the build in Settings → About.
+  system's there), and the build in Settings → About.
 - The emoji picker takes some seconds to appear the first time in a debug
   build on a software Vulkan driver (about 1900 glyphs are drawn).

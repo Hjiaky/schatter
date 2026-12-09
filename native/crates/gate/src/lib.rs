@@ -71,7 +71,7 @@ pub const HOLD_STEP_MS: u16 = 50;
 pub const MIN_THRESHOLD_DB: i8 = -70;
 pub const MAX_THRESHOLD_DB: i8 = -10;
 /// The level a gate opens at unless the person chose another.
-pub const DEFAULT_THRESHOLD_DB: i8 = -54;
+pub const DEFAULT_THRESHOLD_DB: i8 = -45;
 
 /// The level, in dB, of one of the steps of 4 dB that an older version kept
 /// (-5 to 10, more being more sensitive): -10 dB at -5, -30 at 0, -70 at
@@ -241,8 +241,8 @@ impl Settings {
     }
 }
 
-/// What a tick has to show to count as a voice. At the default
-/// default level (-54 dB): louder than -54 dBFS; RNNoise about 50 % sure it is a
+/// What a tick has to show to count as a voice. At a level of -54 dB
+/// (the default is -45, the web's): louder than -54 dBFS; RNNoise about 50 % sure it is a
 /// voice (25 % to stay open); standing 5.5 dB out of the noise floor
 /// (2.75 dB to stay open); and RNNoise keeping at least a twelfth of it
 /// (-10.8 dB) when it takes out the noise. Each of these alone lets something through: RNNoise takes a
@@ -709,7 +709,8 @@ mod tests {
             );
             assert_eq!(Settings::unpack(s.pack()), s, "{value}");
         }
-        assert_eq!(Settings::default().floor_db(), -54.0);
+        // The web client's, out of the box (`gateThreshold: -45`).
+        assert_eq!(Settings::default().floor_db(), -45.0);
         // The web client's whole range, -70 to -10 dB.
         let at = |threshold_db| Settings {
             threshold_db,
@@ -725,7 +726,7 @@ mod tests {
         // The steps of 4 dB an older version kept are the same levels.
         assert_eq!(step_db(-5), -10);
         assert_eq!(step_db(0), -30);
-        assert_eq!(step_db(6), DEFAULT_THRESHOLD_DB);
+        assert_eq!(step_db(6), -54);
         assert_eq!(step_db(10), -70);
         assert_eq!((step_db(-100), step_db(100)), (-10, -70));
         // A level between two steps asks a voice between theirs.
