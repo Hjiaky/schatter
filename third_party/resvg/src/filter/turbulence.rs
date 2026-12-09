@@ -117,8 +117,13 @@ fn init(mut seed: i32) -> (Vec<usize>, Vec<Vec<Vec<f64>>>) {
             let s = (gradient[k][i][0] * gradient[k][i][0] + gradient[k][i][1] * gradient[k][i][1])
                 .sqrt();
 
-            gradient[k][i][0] /= s;
-            gradient[k][i][1] /= s;
+            // Schatter: a seed can draw both halves as 0; that gradient
+            // stays (0, 0), as Skia leaves one it cannot normalise, not
+            // 0 / 0 (a NaN in every pixel near it, and a debug assertion).
+            if s > 0.0 {
+                gradient[k][i][0] /= s;
+                gradient[k][i][1] /= s;
+            }
         }
     }
 

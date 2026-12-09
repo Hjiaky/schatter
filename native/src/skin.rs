@@ -1287,6 +1287,23 @@ mod tests {
         assert!(asked >= MAX_WAITING);
     }
 
+    /// Marble whose noise (seed 514) draws a gradient of (0, 0): resvg
+    /// divided it by its length, 0, and every pixel near it was NaN, which
+    /// a debug build asserted on in the painter's thread. Chromium draws it
+    /// as a gradient left at (0, 0), and so does this now.
+    #[test]
+    fn noise_with_a_gradient_of_nothing_is_drawn() {
+        let marble = Look {
+            tier: 1,
+            seed: "4f5ace1e".into(),
+            heat: 0,
+        };
+        assert_eq!(marble.facts().0, "marble");
+        assert!(svg(&marble, true).unwrap().contains("seed=\"514\""));
+        let rgba = paint(&marble, 76, 28, true).expect("drawn");
+        assert!(rgba.chunks(4).any(|p| p != &rgba[..4]));
+    }
+
     /// A tile a pixel wide, as one is for a moment while the window lays
     /// it out: resvg asserted on flames that small and the thread that
     /// makes the pictures was gone, every picture after it with it.
