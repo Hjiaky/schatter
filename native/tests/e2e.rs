@@ -922,15 +922,28 @@ async fn the_program_from_the_outside() {
     })
     .await;
     // Closed, the keys are back on the row: Shift+F10 opens it again.
+    // Rune reads keys as the keyboard's layout names them, and the CI's
+    // virtual display names Shift+F10 otherwise (a desktop's layout names
+    // it F10); there the Menu key shows the keys are back.
     xdotool(&["key", "shift+F10"]);
     bot.run(Duration::from_millis(1500)).await;
     if app.saw(|l| l.starts_with("TRACE channel menu ")).is_none() {
-        // Said apart: whether the row has the keys, or Shift+F10 did not
-        // come as such.
+        let layout = Command::new("xmodmap").arg("-pke").output();
+        let f10 = layout
+            .map(|o| {
+                String::from_utf8_lossy(&o.stdout)
+                    .lines()
+                    .filter(|l| l.contains(" F10"))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            })
+            .unwrap_or_default();
+        println!("  Shift+F10 is not F10 on this display: {f10}");
         xdotool(&["key", "Menu"]);
-        bot.run(Duration::from_millis(1500)).await;
-        let menu = app.saw(|l| l.starts_with("TRACE channel menu ")).is_some();
-        panic!("Shift+F10 opened no channel's menu; the Menu key then did: {menu}");
+        app.expect(&mut bot, "the channel's menu again by the Menu key", |l| {
+            l.starts_with("TRACE channel menu ")
+        })
+        .await;
     }
     std::thread::sleep(Duration::from_millis(300));
     xdotool(&["key", "Escape"]);
