@@ -530,7 +530,7 @@ Sizes: S = under about 50 lines and certain; M; L.
 | Files dropped on the chat are attached | components/Chat.svelte:1018-1019, 576-580 | ui/chat.rs:2455 (`on_drop_files`) | present |  |  |
 | Files pasted into the composer are attached | Chat.svelte:570-574, 1051 | ui/chat.rs:2242 (`pasted`: files on the clipboard, or a picture alone, are attached; `keep_pasted` ui/chat.rs:471) | present | - |  |
 | Files dropped on the file browser | components/FileBrowser.svelte:277 | ui/dialogs.rs:3484 (`on_drop_files` on the file list, into the open folder where one may upload; `files_dropped`) | present | - |  |
-| A copied selection of messages reads `Name (time): text` | copy.ts:46-50, 83-92 | ui/chat.rs:2408 (`selection_group`: one selection over the messages) | present | `ui/copy.rs` is `copy.ts` over what Rune says is selected; nothing could be selected until a press on text to select stopped the line to write in from taking the keys back, which cleared the selection it began (`parts::keeps_selection`); `e2e.rs` drags across a message, copies it and pastes it |  |
+| A copied selection of messages reads `Name (time): text` | copy.ts:46-50, 83-92 | ui/chat.rs:2408 (`selection_group`: one selection over the messages) | present | `ui/copy.rs` is `copy.ts` over what Rune says is selected; nothing could be selected until a press on text to select stopped the line to write in from taking the keys back, which cleared the selection it began (`parts::keeps_selection`); `e2e.rs` drags across a message, copies it and pastes it; where the desktop draws no menu of its own (Windows, Linux) a right click on what is selected offers Copy and Select all, as a browser's does (`chat::MessageMenu`, `parts::selection_with_menu` for the topic and a card's name), and `e2e.rs` copies a part of a message so |  |
 | **Persistence between runs** | | | | | |
 | Identity (`schatter.identity`) | identity.ts:9, 41-78 | store.rs:410-424 (`identity.json`, the web's export format) | present | | |
 | Unreadable identity is kept aside and the person told (`core.identity.setAside*`) | identity.ts:57-70, app:215-223 | store.rs:561 (`identity`: an unreadable file is an error, never overwritten), main.rs:178, fault.rs (a window says why) | present | - |  |
@@ -599,7 +599,7 @@ Paths: Electron side is under `client/src/` (`components/…`, `lib/…`), nativ
 Status: **present**, **partial**, **absent**, **in work** (another session is building it; the current state is still described).
 Size: S (under ~50 lines, certain), M, L. `-` where nothing is to do.
 
-Not in the Svelte slice at all (so no rows): typing indicators, an unread divider, pins, message search, threads, per-message context menus (the Svelte chat has only the hover toolbar), sounds played by the chat view. The read marker (`read` frame) is sent from `lib/server.svelte.ts`, outside this slice; native sends it from `chat.rs:405-446`.
+Not in the Svelte slice at all (so no rows): typing indicators, an unread divider, pins, message search, threads, per-message context menus (the Svelte chat has only the hover toolbar and the browser's own menu; native has one as an extra: a right click, the Menu key or Shift+F10 on a message offers Reply, Add reaction, Copy text, Edit and Delete as its toolbar allows, Copy and Select all over a selection, Open link and Copy link on a link, Open picture and Save picture on a picture: `chat::MessageMenu`, which `e2e.rs` opens and copies with), sounds played by the chat view. The read marker (`read` frame) is sent from `lib/server.svelte.ts`, outside this slice; native sends it from `chat.rs:405-446`.
 
 ### Chat.svelte: header
 
@@ -851,7 +851,7 @@ Electron = Svelte client (`client/src/...`), Native = `native/src/...` (and `cor
 Status: **present**, **partial**, **absent**, **differs** (otherwise on purpose; the line says why), **in work** (another session builds it; current state described), **n/a** (only makes sense in a browser).
 Size: S (< ~50 lines, certain), M, L. Paths are relative to the repository's root.
 
-Things the task asked about that do **not exist in the Electron client either** (grep `ondrag|ondrop|draggable|contextmenu|PictureInPicture|window.open` over `client/src`): drag and drop of channels, of servers, of people between voice channels (no `voice_move` action in `client/src/lib/protocol.ts:256-257`, only `voice_mute`/`voice_kick`); a context menu on a channel or on a server icon; pop-out and picture-in-picture of a screen; soundboard search and favourites; collapsing the Text/Voice sections (only the DM lists and the banner fold); a noise-suppression toggle in the sidebar (it is in the settings). The only drop target is files onto the chat (`Chat.svelte:1018`), the only context menu is the person menu (`lib/people.svelte.ts:168-179`).
+Things the task asked about that do **not exist in the Electron client either** (grep `ondrag|ondrop|draggable|contextmenu|PictureInPicture|window.open` over `client/src`): drag and drop of channels, of servers, of people between voice channels (no `voice_move` action in `client/src/lib/protocol.ts:256-257`, only `voice_mute`/`voice_kick`); a context menu on a channel or on a server icon; pop-out and picture-in-picture of a screen; soundboard search and favourites; collapsing the Text/Voice sections (only the DM lists and the banner fold); a noise-suppression toggle in the sidebar (it is in the settings). The only drop target is files onto the chat (`Chat.svelte:1018`), the only context menu is the person menu (`lib/people.svelte.ts:168-179`). Native adds a channel's menu as an extra: a right click, the Menu key or Shift+F10 on a channel's row offers Mark as read (where it is unread), Copy name, and Files, Settings and Delete where its row's buttons are (`sidebar::channel_menu`; `e2e.rs` copies a name with it).
 
 ### Sidebar.svelte: header and server menu
 
@@ -955,6 +955,7 @@ Things the task asked about that do **not exist in the Electron client either** 
 | Mention count badge, else unread dot (not for the server in view) | ServerRail.svelte:42-46 | ui/rail.rs:154-166 | present |  |  |
 | Add a server (plus) | ServerRail.svelte:49-57 | ui/rail.rs:178-191 | present |  |  |
 | Right click a server: its menu | none | ui/rail.rs:170-175 | present | native extra |  |
+| Right click a channel: its menu (Mark as read, Copy name, Files, Settings, Delete) | none | ui/sidebar.rs (`channel_menu`, `open_channel_menu`) | present | native extra; the Menu key and Shift+F10 open it on the row that has the keys |  |
 | Next server by key | none | ui.rs:4019 (Ctrl+PageDown) | present | native extra |  |
 
 ### ConnState.svelte

@@ -21,7 +21,7 @@ use super::icons::icon;
 use super::markup::{self, Block};
 use super::parts::{self, Face, Named, Reach};
 use super::theme::*;
-use super::{Attachment, Client, EphItem, Pending, cut, time};
+use super::{Attachment, Client, EphItem, Menu, MenuKind, Pending, cut, time};
 use crate::fetch::{MetaFile, Progress, Upload, Wanted};
 use crate::net::Cmd;
 use crate::net::Key;
@@ -913,6 +913,47 @@ impl Client {
         if !self.in_view(&key, &channel) {
             return;
         }
+        let Some(s) = self.server(&key) else {
+            return;
+        };
+        let newer_missing = s.newer_missing(&channel);
+        let newest = s
+            .state
+            .as_ref()
+            .and_then(|st| st.log(&channel))
+            .and_then(|l| l.messages.last())
+            .map(|m| m.seq);
+        self.read_up_to(&key, &channel, newest, !newer_missing);
+    }
+
+    /// Channel `channel` of server `key` is read to its end, from its
+    /// menu: what is there, whether it was ever opened or not.
+    pub(super) fn channel_read(&mut self, key: &str, channel: &str) {
+        let Some(s) = self.server(key) else {
+            return;
+        };
+        let last = s.state.as_ref().and_then(|st| {
+            st.channels
+                .iter()
+                .find(|c| c.id == channel)
+                .map(|c| c.last_seq)
+                .or_else(|| {
+                    st.dms
+                        .iter()
+                        .find(|d| d.channel == channel)
+                        .and_then(|_| st.log(channel)?.messages.last().map(|m| m.seq))
+                })
+        });
+        self.trace(|| format!("read {channel}"));
+        self.read_up_to(key, channel, last.filter(|&l| l > 0), true);
+    }
+
+    /// Marks channel `channel` of server `key` read up to `newest` (with
+    /// nothing written, only its marks go), and tells the server where it
+    /// keeps that and `tell` allows.
+    fn read_up_to(&mut self, key: &str, channel: &str, newest: Option<i64>, tell: bool) {
+        let key = key.to_owned();
+        let channel = channel.to_owned();
         self.inbox.channel_read(&key, &channel);
         let store = self.store.clone();
         let Some(s) = self.server_mut(&key) else {
@@ -921,23 +962,20 @@ impl Client {
         s.eph_unseen.remove(&channel);
         s.dm_mentions.remove(&channel);
         let has_read = s.has("read");
-        let newer_missing = s.newer_missing(&channel);
         let Some(state) = &mut s.state else { return };
-        let Some(newest) = state
-            .log(&channel)
-            .and_then(|l| l.messages.last())
-            .map(|m| m.seq)
-        else {
-            return;
-        };
         let mut send = false;
         if let Some(c) = state.channels.iter_mut().find(|c| c.id == channel) {
-            if c.read_seq.is_none_or(|r| r < newest) {
+            c.mentions = 0;
+            if let Some(newest) = newest
+                && c.read_seq.is_none_or(|r| r < newest)
+            {
                 c.read_seq = Some(newest);
                 send = true;
             }
-            c.mentions = 0;
         }
+        let Some(newest) = newest else {
+            return;
+        };
         if let Some(d) = state.dms.iter_mut().find(|d| d.channel == channel)
             && d.read_seq.is_none_or(|r| r < newest)
         {
@@ -950,7 +988,7 @@ impl Client {
             let marks = crate::readmarks::positions(&state.channels);
             let _ = store.save_read_marks(&state.server.id, &marks);
         }
-        if send && has_read && !newer_missing {
+        if send && has_read && tell {
             // A mark for another channel that still waits goes first.
             if self
                 .read_owed
@@ -2408,7 +2446,7 @@ impl Client {
             )
             .child(
                 // Selectable, to be copied (`.selectable` on the web).
-                parts::keeps_selection(parts::small(topic, th.text_3), th)
+                parts::selection_with_menu(parts::small(topic, th.text_3), "chat-topic", th)
                     .truncate()
                     .grow(1.0)
                     .min_w(0.0)
@@ -2466,21 +2504,7 @@ impl Client {
                     .selection_group(true)
                     .selection_copy({
                         let rows = self.rows.clone();
-                        move |sel| {
-                            let pieces: Vec<super::copy::Piece<'_>> = sel
-                                .texts()
-                                .iter()
-                                .filter(|t| t.is_selected())
-                                .filter_map(|t| {
-                                    Some(super::copy::Piece {
-                                        key: t.key()?,
-                                        whole: t.is_whole(),
-                                        text: t.text(),
-                                    })
-                                })
-                                .collect();
-                            super::copy::copied(&rows, &pieces)
-                        }
+                        move |sel| super::copy::of_selection(&rows, sel)
                     })
                     .growth(GrowthSpec::default())
                     .virtual_rows(
@@ -3975,8 +3999,20 @@ fn underlined(label: impl Into<String>, colour: Color) -> El {
 fn message(m: Rc<MsgRow>, th: &Theme) -> El {
     // The row is a hover group: the toolbar and the time in the gutter
     // show while it is pointed at.
+    let menu_id = m.id.clone();
     let mut line = row()
         .key(format!("chat-row-{}", m.id))
+        // Its menu, at the pointer: what the toolbar does, and more.
+        .on_secondary_press(move |s: &mut Client, p, tx| {
+            s.open_message_menu(
+                MessageMenu {
+                    id: menu_id.clone(),
+                    ..MessageMenu::default()
+                },
+                (p.x, p.y),
+                tx,
+            )
+        })
         .hover_group()
         .w_full()
         .gap(S4)
@@ -4243,15 +4279,7 @@ fn message(m: Rc<MsgRow>, th: &Theme) -> El {
         tools = tools.child(
             parts::icon_btn(format!("chat-t-reply-{}", m.id), "reply", false, th)
                 .named(t("chat.reply"))
-                .on_press_tx(move |s: &mut Client, tx| {
-                    // What was being edited is let go of, not sent as new.
-                    if s.editing.is_some() {
-                        s.stop_editing(tx);
-                    }
-                    s.replying = Some((id.clone(), true));
-                    s.eph_off(tx);
-                    s.composer.focused = true;
-                }),
+                .on_press_tx(move |s: &mut Client, tx| s.reply_to(id.clone(), tx)),
         );
     }
     if m.can_edit {
@@ -4270,25 +4298,7 @@ fn message(m: Rc<MsgRow>, th: &Theme) -> El {
             parts::icon_btn(format!("chat-t-del-{}", m.id), "trash", false, th)
                 .named(t("chat.deleteMessage"))
                 .on_press_tx(move |s: &mut Client, tx| {
-                    let Some((key, channel)) = s.rows_for.clone() else {
-                        return;
-                    };
-                    let confirm = super::dialogs::Confirm {
-                        title: t("chat.delete.title"),
-                        body: if mine {
-                            t("chat.delete.own")
-                        } else {
-                            tp("chat.delete.other", &[("name", &name)])
-                        },
-                        action: t("common.delete"),
-                        danger: true,
-                        then: super::dialogs::Then::DeleteMessage {
-                            server: key,
-                            channel,
-                            id: id.clone(),
-                        },
-                    };
-                    s.open(super::Dialog::Confirm(confirm), tx);
+                    s.ask_delete_message(id.clone(), mine, &name, tx)
                 }),
         );
     }
@@ -4305,7 +4315,243 @@ fn message(m: Rc<MsgRow>, th: &Theme) -> El {
     around.child(line)
 }
 
+/// What a message's menu is about: the message, and what it was opened
+/// on besides: the text that was selected (as copying takes it), a link
+/// in its text, or one of its pictures (its place among the files).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MessageMenu {
+    pub id: String,
+    pub selection: Option<String>,
+    pub link: Option<String>,
+    pub picture: Option<usize>,
+}
+
 impl Client {
+    /// Answers message `id`: what was being edited is let go of, not
+    /// sent as new.
+    pub(super) fn reply_to(&mut self, id: String, tx: &mut Tx) {
+        if self.editing.is_some() {
+            self.stop_editing(tx);
+        }
+        self.replying = Some((id, true));
+        self.eph_off(tx);
+        self.composer.focused = true;
+    }
+
+    /// Asks whether message `id` (one's own, or `name`'s) is to go.
+    pub(super) fn ask_delete_message(&mut self, id: String, mine: bool, name: &str, tx: &mut Tx) {
+        let Some((key, channel)) = self.rows_for.clone() else {
+            return;
+        };
+        let confirm = super::dialogs::Confirm {
+            title: t("chat.delete.title"),
+            body: if mine {
+                t("chat.delete.own")
+            } else {
+                tp("chat.delete.other", &[("name", name)])
+            },
+            action: t("common.delete"),
+            danger: true,
+            then: super::dialogs::Then::DeleteMessage {
+                server: key,
+                channel,
+                id,
+            },
+        };
+        self.open(super::Dialog::Confirm(confirm), tx);
+    }
+
+    /// The message of the list with id `id`.
+    pub(super) fn row_msg(&self, id: &str) -> Option<Rc<MsgRow>> {
+        self.rows.iter().find_map(|r| match r {
+            Row::Msg(m) if m.id == id => Some(m.clone()),
+            _ => None,
+        })
+    }
+
+    /// Opens the menu of a message at `at`, with what is selected in the
+    /// list, as copying takes it, if anything is.
+    pub(super) fn open_message_menu(&mut self, mut menu: MessageMenu, at: (f32, f32), tx: &Tx) {
+        let Some(m) = self.row_msg(&menu.id) else {
+            return;
+        };
+        if m.pending {
+            return;
+        }
+        menu.selection = tx
+            .text_selection()
+            .and_then(|sel| {
+                super::copy::of_selection(&self.rows, sel).or_else(|| Some(sel.text().to_owned()))
+            })
+            .filter(|t| !t.is_empty());
+        self.trace(|| {
+            format!(
+                "message menu {}{}{}{}",
+                menu.id,
+                if menu.selection.is_some() {
+                    " selection"
+                } else {
+                    ""
+                },
+                if menu.link.is_some() { " link" } else { "" },
+                if menu.picture.is_some() {
+                    " picture"
+                } else {
+                    ""
+                },
+            )
+        });
+        self.card = None;
+        self.rest.stop();
+        self.menu = Some(Menu {
+            at: Some(at),
+            kind: MenuKind::Message(Box::new(menu)),
+        });
+    }
+
+    /// The entries of a message's menu (`MenuKind::Message`).
+    pub(super) fn message_menu(&self, menu: &MessageMenu) -> Vec<El> {
+        let th = &self.th;
+        let Some(m) = self.row_msg(&menu.id) else {
+            return Vec::new();
+        };
+        let item = |key: &str, label: String, danger: bool| {
+            parts::menu_item(format!("mm-{key}"), None, label, danger, th).px(S2)
+        };
+        // Groups of entries, with a line between two.
+        let mut groups: Vec<Vec<El>> = Vec::new();
+        let mut out = Vec::new();
+        if let Some(sel) = &menu.selection {
+            let sel = sel.clone();
+            out.push(item("copy-sel", t("common.copy"), false).on_press_tx(
+                move |s: &mut Client, tx| {
+                    s.trace(|| "copied selection".into());
+                    tx.copy(sel.clone());
+                    s.menu = None;
+                },
+            ));
+            out.push(
+                item("select-all", t("native.menu.selectAll"), false).on_press_tx(
+                    |s: &mut Client, tx| {
+                        tx.select_all_text("chat-rows");
+                        s.menu = None;
+                    },
+                ),
+            );
+            groups.push(std::mem::take(&mut out));
+        }
+        if let Some(url) = &menu.link {
+            let (open, copy) = (url.clone(), url.clone());
+            out.push(
+                item("open-link", t("native.menu.openLink"), false).on_press_tx(
+                    move |s: &mut Client, tx| {
+                        let _ = tx.open_url(&open);
+                        s.menu = None;
+                    },
+                ),
+            );
+            out.push(
+                item("copy-link", t("native.menu.copyLink"), false).on_press_tx(
+                    move |s: &mut Client, tx| {
+                        tx.copy(copy.clone());
+                        s.menu = None;
+                    },
+                ),
+            );
+            groups.push(std::mem::take(&mut out));
+        }
+        if let Some(f) = menu.picture.and_then(|i| m.files.get(i).map(|f| (i, f))) {
+            let (i, f) = f;
+            let (id, hash) = (m.id.clone(), f.hash.clone());
+            out.push(
+                item("open-pic", t("native.menu.openPicture"), false).on_press_tx(
+                    move |s: &mut Client, tx| {
+                        s.menu = None;
+                        if let Some(m) = s.row_msg(&id) {
+                            s.view_picture(&m, &hash, format!("pic-{id}-{i}"), tx);
+                        }
+                    },
+                ),
+            );
+            let (id, hash, name, size) = (m.id.clone(), f.hash.clone(), f.name.clone(), f.size);
+            out.push(
+                item("save-pic", t("native.menu.savePicture"), false).on_press_tx(
+                    move |s: &mut Client, tx| {
+                        s.menu = None;
+                        let Some((server, _)) = s.rows_for.clone() else {
+                            return;
+                        };
+                        let at = format!("{id}:{hash}");
+                        s.save_file_of(server, hash.clone(), name.clone(), size, at, tx);
+                    },
+                ),
+            );
+            groups.push(std::mem::take(&mut out));
+        }
+        if m.can_reply {
+            let id = m.id.clone();
+            out.push(item("reply", t("chat.reply"), false).on_press_tx(
+                move |s: &mut Client, tx| {
+                    s.menu = None;
+                    s.reply_to(id.clone(), tx);
+                },
+            ));
+        }
+        if m.can_react {
+            let id = m.id.clone();
+            out.push(item("react", t("chat.reactionAdd"), false).on_press_tx(
+                move |s: &mut Client, tx| {
+                    s.menu = None;
+                    // Beside its row, where its own button is.
+                    let opener = format!("chat-t-react-{id}");
+                    s.pick_reaction(id.clone(), opener, tx);
+                },
+            ));
+        }
+        let name_of = |id: &str| {
+            m.names
+                .get(id)
+                .cloned()
+                .unwrap_or_else(|| id.chars().take(8).collect())
+        };
+        let written = super::copy::blocks_text(&m.blocks, &name_of);
+        if !written.trim().is_empty() {
+            out.push(
+                item("copy-text", t("native.menu.copyText"), false).on_press_tx(
+                    move |s: &mut Client, tx| {
+                        s.trace(|| "copied message".into());
+                        tx.copy(written.clone());
+                        s.menu = None;
+                    },
+                ),
+            );
+        }
+        if m.can_edit {
+            let id = m.id.clone();
+            out.push(item("edit", t("chat.editMessage"), false).on_press_tx(
+                move |s: &mut Client, tx| {
+                    s.menu = None;
+                    s.start_editing(id.clone(), tx);
+                },
+            ));
+        }
+        if m.can_delete {
+            let (id, mine, name) = (m.id.clone(), m.mine, m.name.clone());
+            out.push(item("delete", t("chat.deleteMessage"), true).on_press_tx(
+                move |s: &mut Client, tx| s.ask_delete_message(id.clone(), mine, &name, tx),
+            ));
+        }
+        groups.push(out);
+        let mut out = Vec::new();
+        for group in groups.into_iter().filter(|g| !g.is_empty()) {
+            if !out.is_empty() {
+                out.push(parts::menu_line(th));
+            }
+            out.extend(group);
+        }
+        out
+    }
+
     pub(super) fn react(&mut self, id: &str, emoji: &str, on: bool) {
         self.trace(|| format!("react {id} {emoji} {on}"));
         let Some((key, channel)) = self.rows_for.clone() else {
@@ -4322,7 +4568,7 @@ impl Client {
 
     /// Opens the emoji picker for message `id` beside `opener`, the
     /// button it was asked for with.
-    fn pick_reaction(&mut self, id: String, opener: String, tx: &mut Tx) {
+    pub(super) fn pick_reaction(&mut self, id: String, opener: String, tx: &mut Tx) {
         let Some((key, channel)) = self.rows_for.clone() else {
             return;
         };

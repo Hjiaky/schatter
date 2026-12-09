@@ -102,4 +102,12 @@ export default {
   'native.film.tooLarge': 'Die Bilder dieses Films sind zu groß, um hier abgespielt zu werden. Lade ihn stattdessen herunter.',
   'native.film.damaged': 'Diese Datei lässt sich nicht als Film lesen. Lade sie stattdessen herunter.',
   'native.film.notNow': 'Eine andere Datei wird noch freigegeben. Versuche es gleich noch einmal.',
+  'native.menu.selectAll': 'Alles auswählen',
+  'native.menu.copyText': 'Text kopieren',
+  'native.menu.openLink': 'Link öffnen',
+  'native.menu.copyLink': 'Link kopieren',
+  'native.menu.openPicture': 'Bild öffnen',
+  'native.menu.savePicture': 'Bild speichern',
+  'native.menu.markRead': 'Als gelesen markieren',
+  'native.menu.copyName': 'Namen kopieren',
 };

@@ -2,7 +2,7 @@
 //! its menu, its picture, conversations between two, text and voice
 //! channels with who is in voice, the panel of the call, and oneself.
 
-use rune::{Cursor, Cx, El, ScrollSpec, SurfaceFit, col, el, row, text};
+use rune::{Cursor, Cx, El, ScrollSpec, SurfaceFit, Tx, col, el, row, text};
 use schatter_core::wire::{ChannelKind, Role};
 
 use super::dialogs::{ChannelSettings, Confirm, CreateChannel, FileBrowser, Then};
@@ -12,7 +12,7 @@ use super::parts::{self, Face, Named, Reach, small};
 use super::theme::*;
 use super::{Client, Dialog, Menu, MenuKind, cut};
 use crate::fetch::Wanted;
-use crate::net::{Cmd, ConnStatus};
+use crate::net::{Cmd, ConnStatus, Key};
 
 impl Client {
     pub(super) fn sidebar(&self, cx: &mut Cx<Client>) -> El {
@@ -270,7 +270,7 @@ impl Client {
         for (id, name, restricted, mentions, unread, managed) in text {
             let active = selected.as_deref() == Some(id.as_str());
             let mut row = self
-                .channel_row(&id, active, cx)
+                .channel_row(key, &id, active, cx)
                 .hover_group()
                 .child(icon(
                     if restricted { "lock" } else { "hash" },
@@ -358,6 +358,12 @@ impl Client {
             } else {
                 row.hover_fill(th.surface)
             };
+            {
+                let (k, c) = (k.clone(), c.clone());
+                row = row.on_secondary_press(move |s: &mut Client, p, _tx| {
+                    s.open_channel_menu(&k, &c, (p.x, p.y))
+                });
+            }
             row =
                 row.child(icon("speaker", 16.0, th.text_3))
                     .child(row_name(name.clone(), here, th));
@@ -459,7 +465,7 @@ impl Client {
         list
     }
 
-    fn channel_row(&self, id: &str, active: bool, _cx: &mut Cx<Client>) -> El {
+    fn channel_row(&self, key: &str, id: &str, active: bool, _cx: &mut Cx<Client>) -> El {
         let th = &self.th;
         let channel = id.to_owned();
         let row = row()
@@ -472,6 +478,10 @@ impl Client {
             .radius(RADIUS_S)
             .cursor(Cursor::Pointer)
             .on_press_tx(move |s: &mut Client, tx| s.open_channel(channel.clone(), tx));
+        let (server, channel) = (key.to_owned(), id.to_owned());
+        let row = row.on_secondary_press(move |s: &mut Client, p, _tx| {
+            s.open_channel_menu(&server, &channel, (p.x, p.y))
+        });
         if active {
             row.fill(th.fill).current(rune::Current::Page)
         } else {
@@ -497,24 +507,128 @@ impl Client {
             .h(H_SMALL)
             .named(tp("sidebar.channel.delete", &[("name", name)]))
             .on_press_tx(move |s: &mut Client, tx| {
-                let confirm = Confirm {
-                    title: tp("sidebar.confirm.deleteTitle", &[("name", &n)]),
-                    body: if voice && written {
-                        t("sidebar.confirm.deleteVoiceTextBody")
-                    } else if voice {
-                        t("sidebar.confirm.deleteVoiceBody")
-                    } else {
-                        t("sidebar.confirm.deleteTextBody")
-                    },
-                    action: t("common.delete"),
-                    danger: true,
-                    then: Then::DeleteChannel {
-                        server: k.clone(),
-                        channel: c.clone(),
-                    },
-                };
-                s.open(Dialog::Confirm(confirm), tx);
+                s.ask_delete_channel(k.clone(), c.clone(), &n, voice && written, voice, tx)
             })
+    }
+
+    /// Asks whether channel `channel` (named `n`, as the question says
+    /// it) is to go; a voice channel says that those in it are cut off,
+    /// and, where it is `written` in, that its messages go too.
+    fn ask_delete_channel(
+        &mut self,
+        server: Key,
+        channel: String,
+        n: &str,
+        written: bool,
+        voice: bool,
+        tx: &mut Tx,
+    ) {
+        let confirm = Confirm {
+            title: tp("sidebar.confirm.deleteTitle", &[("name", n)]),
+            body: if written {
+                t("sidebar.confirm.deleteVoiceTextBody")
+            } else if voice {
+                t("sidebar.confirm.deleteVoiceBody")
+            } else {
+                t("sidebar.confirm.deleteTextBody")
+            },
+            action: t("common.delete"),
+            danger: true,
+            then: Then::DeleteChannel { server, channel },
+        };
+        self.open(Dialog::Confirm(confirm), tx);
+    }
+
+    /// Opens the menu of channel `channel` of server `server` at `at`.
+    fn open_channel_menu(&mut self, server: &str, channel: &str, at: (f32, f32)) {
+        self.trace(|| format!("channel menu {channel}"));
+        self.card = None;
+        self.rest.stop();
+        self.menu = Some(Menu {
+            at: Some(at),
+            kind: MenuKind::Channel {
+                server: server.to_owned(),
+                channel: channel.to_owned(),
+            },
+        });
+    }
+
+    /// The entries of a channel's menu (`MenuKind::Channel`): what its
+    /// row's buttons do, and to mark it read and copy its name.
+    pub(super) fn channel_menu(&self, server: &str, channel: &str) -> Vec<El> {
+        let th = &self.th;
+        let Some(s) = self.server(server) else {
+            return Vec::new();
+        };
+        let Some(c) = s
+            .state
+            .as_ref()
+            .and_then(|st| st.channels.iter().find(|c| c.id == channel))
+        else {
+            return Vec::new();
+        };
+        let voice = c.kind == ChannelKind::Voice;
+        let written = !voice || s.has("voice_text");
+        let unread = (c.read_seq.is_none_or(|r| r < c.last_seq) && c.last_seq > 0)
+            || c.mentions > 0
+            || s.eph_unseen.contains_key(&c.id);
+        let name = cut(&c.name, 64);
+        let item = |key: &str, label: String, danger: bool| {
+            parts::menu_item(format!("cm-{key}"), None, label, danger, th).px(S2)
+        };
+        let mut out = Vec::new();
+        let (k, id) = (server.to_owned(), channel.to_owned());
+        if written && unread {
+            let (k, id) = (k.clone(), id.clone());
+            out.push(item("read", t("native.menu.markRead"), false).on_press(
+                move |s: &mut Client| {
+                    s.menu = None;
+                    s.channel_read(&k, &id);
+                },
+            ));
+        }
+        let copied = format!("{}{}", if voice { "" } else { "#" }, c.name);
+        out.push(
+            item("copy-name", t("native.menu.copyName"), false).on_press_tx(
+                move |s: &mut Client, tx| {
+                    tx.copy(copied.clone());
+                    s.menu = None;
+                },
+            ),
+        );
+        let connected = s.status == ConnStatus::Online;
+        let can_manage = connected && s.can_manage();
+        if connected && !voice && s.has("files") && c.can("manage_messages") {
+            let (k, id) = (k.clone(), id.clone());
+            out.push(item("files", t("sidebar.menu.files"), false).on_press_tx(
+                move |s: &mut Client, tx| {
+                    let d = FileBrowser::new(k.clone(), Some(id.clone()));
+                    s.open_files(d, tx);
+                },
+            ));
+        }
+        if can_manage && s.has("acl") {
+            let (k, id) = (k.clone(), id.clone());
+            out.push(
+                item("settings", t("sidebar.user.settings"), false).on_press_tx(
+                    move |s: &mut Client, tx| {
+                        let d = ChannelSettings::new(s, k.clone(), id.clone());
+                        s.open(Dialog::ChannelSettings(d), tx);
+                    },
+                ),
+            );
+        }
+        if can_manage {
+            let n = format!("{}{name}", if voice { "" } else { "#" });
+            let said = voice && s.has("voice_text");
+            out.push(parts::menu_line(th));
+            out.push(item("delete", t("common.delete"), true).on_press_tx(
+                move |s: &mut Client, tx| {
+                    s.ask_delete_channel(k.clone(), id.clone(), &n, said, voice, tx)
+                },
+            ));
+        }
+        out
     }
 
     /// Who is in a voice channel, with what they do.

@@ -1025,6 +1025,21 @@ pub enum MenuKind {
     /// desktop has none to show (Linux): drawn as the others are, at the
     /// pointer or under the field, as a browser draws its own.
     Field(Box<rune::FieldMenuRequest>),
+    /// A message's menu, on a right click of it (or the Menu key): what
+    /// its toolbar does, its text to copy, and what was selected, the
+    /// link or the picture it was opened on.
+    Message(Box<chat::MessageMenu>),
+    /// A channel's menu, on a right click of its row in the sidebar.
+    Channel {
+        server: Key,
+        channel: String,
+    },
+    /// Selected text outside the messages (a topic, a name): Copy, and
+    /// Select all of `all`.
+    Selection {
+        text: String,
+        all: String,
+    },
 }
 
 /// A file chosen to go with the next message.

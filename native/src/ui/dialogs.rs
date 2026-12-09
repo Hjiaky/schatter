@@ -1394,7 +1394,31 @@ impl Client {
             MenuKind::Share => self.share_menu(cx),
             MenuKind::Inbox => self.inbox_panel(cx),
             MenuKind::Field(request) => self.field_menu_items(request),
+            MenuKind::Message(menu) => self.message_menu(menu),
+            MenuKind::Channel { server, channel } => self.channel_menu(server, channel),
+            MenuKind::Selection { text, all } => self.selection_menu(text, all),
         }
+    }
+
+    /// Copy and Select all, for a selection outside the messages, where
+    /// the desktop draws no menu of its own.
+    fn selection_menu(&self, selected: &str, all: &str) -> Vec<El> {
+        let th = &self.th;
+        let (selected, all) = (selected.to_owned(), all.to_owned());
+        vec![
+            parts::menu_item("sel-copy", None, t("common.copy"), false, th)
+                .px(S2)
+                .on_press_tx(move |s: &mut Client, tx| {
+                    tx.copy(selected.clone());
+                    s.menu = None;
+                }),
+            parts::menu_item("sel-all", None, t("native.menu.selectAll"), false, th)
+                .px(S2)
+                .on_press_tx(move |s: &mut Client, tx| {
+                    tx.select_all_text(all.clone());
+                    s.menu = None;
+                }),
+        ]
     }
 
     /// The entries of a text field's menu, as Rune made them; a pick is
@@ -1418,7 +1442,7 @@ impl Client {
                     });
                 }
                 rune::PopupEntry::Separator if !out.is_empty() => {
-                    out.push(el().h(1.0).mx(S2).my(S1).fill(th.fill));
+                    out.push(parts::menu_line(th));
                 }
                 // Spelling's languages, and what Rune may add: not offered
                 // here.

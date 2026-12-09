@@ -562,16 +562,16 @@ impl Client {
             .mt(32.0 + S1)
             .child(
                 // To be copied, as on the web (`.selectable`).
-                parts::keeps_selection(
+                parts::selection_with_menu(
                     text(if mine {
                         tp("people.nameYou", &[("name", &name)])
                     } else {
                         name.clone()
                     })
-                    .key("card-name")
                     .font(weight(TEXT_L, MEDIUM).lh(26.0))
                     .color(th.text)
                     .truncate(),
+                    "card-name",
                     th,
                 ),
             )

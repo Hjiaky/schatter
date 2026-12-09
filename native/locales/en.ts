@@ -103,4 +103,12 @@ export default {
   'native.film.tooLarge': 'The pictures of this film are too large to play here. Download it instead.',
   'native.film.damaged': 'This file cannot be read as a film. Download it instead.',
   'native.film.notNow': 'Another file is still being let go of. Try again in a moment.',
+  'native.menu.selectAll': 'Select all',
+  'native.menu.copyText': 'Copy text',
+  'native.menu.openLink': 'Open link',
+  'native.menu.copyLink': 'Copy link',
+  'native.menu.openPicture': 'Open picture',
+  'native.menu.savePicture': 'Save picture',
+  'native.menu.markRead': 'Mark as read',
+  'native.menu.copyName': 'Copy name',
 };

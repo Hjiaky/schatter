@@ -20,6 +20,25 @@ pub struct Piece<'a> {
     pub text: &'a str,
 }
 
+/// What copying takes of `sel`, a selection in the list of messages:
+/// [`copied`] of its selected texts; Rune's own text where none of them
+/// is a message's.
+pub fn of_selection(rows: &[Row], sel: &rune::TextSelection) -> Option<String> {
+    let pieces: Vec<Piece<'_>> = sel
+        .texts()
+        .iter()
+        .filter(|t| t.is_selected())
+        .filter_map(|t| {
+            Some(Piece {
+                key: t.key()?,
+                whole: t.is_whole(),
+                text: t.text(),
+            })
+        })
+        .collect();
+    copied(rows, &pieces)
+}
+
 /// The message and the block a text of the list belongs to, by its key.
 fn of_key(key: &str) -> Option<(&str, usize)> {
     let (id, block) = key.strip_prefix("p-")?.rsplit_once('-')?;

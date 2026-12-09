@@ -47,6 +47,34 @@ pub fn keeps_selection(e: El, th: &Theme) -> El {
         })
 }
 
+/// [`keeps_selection`] with a menu on a right click (Copy, Select all)
+/// while something is selected, where the desktop has none of its own to
+/// draw (macOS draws its own); `key` names the text.
+pub fn selection_with_menu(e: El, key: &str, th: &Theme) -> El {
+    let e = keeps_selection(e.key(key), th);
+    if cfg!(target_os = "macos") {
+        return e;
+    }
+    let all = key.to_owned();
+    e.on_secondary_press(move |s: &mut super::Client, p, tx| {
+        let Some(text) = tx
+            .text_selection()
+            .map(|sel| sel.text().to_owned())
+            .filter(|t| !t.is_empty())
+        else {
+            return;
+        };
+        s.trace(|| "selection menu".into());
+        s.menu = Some(super::Menu {
+            at: Some((p.x, p.y)),
+            kind: super::MenuKind::Selection {
+                text,
+                all: all.clone(),
+            },
+        });
+    })
+}
+
 /// Words in the small size, in `colour`.
 pub fn small(label: impl Into<String>, colour: Color) -> El {
     text(label).font(TEXT_S).color(colour)
@@ -283,6 +311,11 @@ pub fn popover(th: &Theme) -> El {
         .focus_group()
         .min_w(208.0)
         .padding(S2)
+}
+
+/// A line between two groups of a menu's entries.
+pub fn menu_line(th: &Theme) -> El {
+    el().h(1.0).mx(S2).my(S1).fill(th.ring)
 }
 
 /// `.menu-item`.

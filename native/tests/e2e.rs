@@ -789,6 +789,116 @@ async fn the_program_from_the_outside() {
         "copied as {:?}",
         copied.content
     );
+    // A right click on a message opens its menu at the pointer; its
+    // "Copy text" takes what it says, sent here again.
+    std::thread::sleep(Duration::from_millis(1500));
+    xdotool(&["mousemove", "600", "839"]);
+    std::thread::sleep(Duration::from_millis(200));
+    xdotool(&["click", "3"]);
+    let menu = format!("TRACE message menu {}", copied.id);
+    app.expect(&mut bot, "the message's menu", |l| l == menu)
+        .await;
+    std::thread::sleep(Duration::from_millis(400));
+    screenshot("2d-message-menu");
+    click(650, 741);
+    app.expect(&mut bot, "the message's text copied", |l| {
+        l == "TRACE copied message"
+    })
+    .await;
+    click(800, 887);
+    std::thread::sleep(Duration::from_millis(300));
+    xdotool(&["key", "ctrl+v"]);
+    std::thread::sleep(Duration::from_millis(300));
+    xdotool(&["key", "Return"]);
+    let again: Message = bot
+        .wait("the message's text sent again", |f| match f {
+            Frame::Message { m } if m.author == mo => Some(m.clone()),
+            _ => None,
+        })
+        .await;
+    assert_eq!(again.content, copied.content);
+    // Selected, its menu copies what is selected.
+    std::thread::sleep(Duration::from_millis(1500));
+    xdotool(&["mousemove", "497", "839"]);
+    std::thread::sleep(Duration::from_millis(200));
+    xdotool(&["mousedown", "1"]);
+    for x in (505..=545).step_by(10) {
+        xdotool(&["mousemove", &x.to_string(), "839"]);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    xdotool(&["mouseup", "1"]);
+    std::thread::sleep(Duration::from_millis(300));
+    xdotool(&["click", "3"]);
+    let menu = format!("TRACE message menu {} selection", again.id);
+    app.expect(&mut bot, "the selection's menu", |l| l == menu)
+        .await;
+    std::thread::sleep(Duration::from_millis(400));
+    screenshot("2e-selection-menu");
+    click(579, 588);
+    app.expect(&mut bot, "the selection copied", |l| {
+        l == "TRACE copied selection"
+    })
+    .await;
+    click(800, 887);
+    std::thread::sleep(Duration::from_millis(300));
+    xdotool(&["key", "ctrl+v"]);
+    std::thread::sleep(Duration::from_millis(300));
+    xdotool(&["key", "Return"]);
+    let part: Message = bot
+        .wait("the selection sent", |f| match f {
+            Frame::Message { m } if m.author == mo => Some(m.clone()),
+            _ => None,
+        })
+        .await;
+    assert!(
+        part.content.starts_with("Mo") && again.content.starts_with(&part.content),
+        "a part of {:?} copied as {:?}",
+        again.content,
+        part.content
+    );
+    std::thread::sleep(Duration::from_millis(300));
+    // And on a channel, its own.
+    xdotool(&["mousemove", "230", "191"]);
+    std::thread::sleep(Duration::from_millis(200));
+    xdotool(&["click", "3"]);
+    app.expect(&mut bot, "the channel's menu", |l| {
+        l.starts_with("TRACE channel menu ")
+    })
+    .await;
+    std::thread::sleep(Duration::from_millis(400));
+    screenshot("2f-channel-menu");
+    click(286, 217);
+    click(800, 887);
+    std::thread::sleep(Duration::from_millis(300));
+    xdotool(&["key", "ctrl+v"]);
+    std::thread::sleep(Duration::from_millis(300));
+    xdotool(&["key", "Return"]);
+    let named: Message = bot
+        .wait("the channel's name sent", |f| match f {
+            Frame::Message { m } if m.author == mo => Some(m.clone()),
+            _ => None,
+        })
+        .await;
+    assert_eq!(named.content, "#general");
+    // On a link, the menu has the link's entries too.
+    click(800, 887);
+    xdotool(&["type", "--delay", "20", "see https://example.org"]);
+    xdotool(&["key", "Return"]);
+    let linked: Message = bot
+        .wait("the link sent", |f| match f {
+            Frame::Message { m } if m.author == mo => Some(m.clone()),
+            _ => None,
+        })
+        .await;
+    std::thread::sleep(Duration::from_millis(1500));
+    xdotool(&["mousemove", "580", "839"]);
+    std::thread::sleep(Duration::from_millis(200));
+    xdotool(&["click", "3"]);
+    let menu = format!("TRACE message menu {} link", linked.id);
+    app.expect(&mut bot, "the link's menu", |l| l == menu).await;
+    std::thread::sleep(Duration::from_millis(400));
+    screenshot("2g-link-menu");
+    xdotool(&["key", "Escape"]);
 
     // ---- pool for two at this window: two games on the game thread, in
     // lockstep, each saying the hash of its table after every shot

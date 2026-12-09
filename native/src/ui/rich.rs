@@ -9,7 +9,7 @@ use rune::{
     row, text,
 };
 
-use super::chat::{MsgRow, Played, size};
+use super::chat::{MessageMenu, MsgRow, Played, size};
 use super::i18n::{t, tp};
 use super::icons::icon;
 use super::markup::{Block, Inline};
@@ -281,10 +281,20 @@ fn paragraph(
             Some(Pressed::Card(user)) => s.card_from_chat(user, tx),
             None => {}
         });
-        out = out.on_link_secondary(|s: &mut Client, id: &str, p, _tx| {
-            if let Some(Pressed::Card(user)) = pressed(id) {
-                s.menu_from_chat(user, (p.x, p.y));
-            }
+        let message = m.id.clone();
+        out = out.on_link_secondary(move |s: &mut Client, id: &str, p, tx| match pressed(id) {
+            Some(Pressed::Card(user)) => s.menu_from_chat(user, (p.x, p.y)),
+            // A link's menu is its message's, with the link's entries.
+            Some(Pressed::Open(url)) => s.open_message_menu(
+                MessageMenu {
+                    id: message.clone(),
+                    link: Some(url.to_owned()),
+                    ..MessageMenu::default()
+                },
+                (p.x, p.y),
+                tx,
+            ),
+            _ => {}
         });
     }
     out
@@ -668,29 +678,33 @@ impl Shown {
     }
 }
 
+/// The pictures of message `m` the viewer steps through: a covered
+/// spoiler only once it was uncovered, as on the web.
+fn pictures_of(m: &MsgRow) -> Vec<Shown> {
+    m.files
+        .iter()
+        .filter(|f| {
+            f.thumb.is_some()
+                && f.mime.starts_with("image/")
+                && !f.removed
+                && !(f.spoiler && !m.revealed.contains(&format!("{}:{}", m.id, f.hash)))
+        })
+        .map(|f| Shown {
+            hash: f.hash.clone(),
+            thumb: f.thumb.clone(),
+            name: f.name.clone(),
+            size: f.size,
+            given: given(f.width, f.height),
+        })
+        .collect()
+}
+
 /// The files of a message: pictures as pictures, the rest as tiles.
 pub fn files(m: &MsgRow, th: &Theme) -> El {
     let mut out = row().flex_wrap().gap(S2).pt(S1);
     // The pictures the viewer steps through: a covered spoiler only once
     // it was uncovered, as on the web.
-    let pictures: std::rc::Rc<Vec<Shown>> = std::rc::Rc::new(
-        m.files
-            .iter()
-            .filter(|f| {
-                f.thumb.is_some()
-                    && f.mime.starts_with("image/")
-                    && !f.removed
-                    && !(f.spoiler && !m.revealed.contains(&format!("{}:{}", m.id, f.hash)))
-            })
-            .map(|f| Shown {
-                hash: f.hash.clone(),
-                thumb: f.thumb.clone(),
-                name: f.name.clone(),
-                size: f.size,
-                given: given(f.width, f.height),
-            })
-            .collect(),
-    );
+    let pictures: std::rc::Rc<Vec<Shown>> = std::rc::Rc::new(pictures_of(m));
     for (i, f) in m.files.iter().enumerate() {
         if f.removed {
             out = out.child(parts::hint(
@@ -754,21 +768,28 @@ pub fn files(m: &MsgRow, th: &Theme) -> El {
                         .child(parts::small(t("chat.spoiler.reveal"), th.on_media)),
                 );
             }
+            if !covered {
+                // Its menu is its message's, with the picture's entries.
+                let id = m.id.clone();
+                tile = tile.on_secondary_press(move |s: &mut Client, p, tx| {
+                    s.open_message_menu(
+                        MessageMenu {
+                            id: id.clone(),
+                            picture: Some(i),
+                            ..MessageMenu::default()
+                        },
+                        (p.x, p.y),
+                        tx,
+                    )
+                });
+            }
             out = out.child(tile.on_press_tx(move |s: &mut Client, tx| {
                 if covered {
                     s.revealed.insert(key.clone());
                     s.rebuild();
                     return;
                 }
-                let Some((server, _)) = s.rows_for.clone() else {
-                    return;
-                };
-                let at = pictures.iter().position(|p| p.hash == hash).unwrap_or(0);
-                let shown = pictures.iter().map(|p| p.of(&server)).collect();
-                if let Some(viewer) = Viewer::new(shown, at) {
-                    s.trace(|| format!("viewer {at} of {}", pictures.len()));
-                    s.open(Dialog::Picture(viewer.from(opener.clone())), tx);
-                }
+                s.show_pictures(&pictures, &hash, opener.clone(), tx);
             }));
         } else {
             let (hash, name, fsize) = (f.hash.clone(), f.name.clone(), f.size);
@@ -964,6 +985,25 @@ impl Client {
         tx: &mut Tx,
     ) {
         self.save_file_of(server, hash, name, size, String::new(), tx);
+    }
+
+    /// Opens the viewer on picture `hash` of `pictures`, the keys going
+    /// back to `opener` when it closes.
+    fn show_pictures(&mut self, pictures: &[Shown], hash: &str, opener: String, tx: &mut Tx) {
+        let Some((server, _)) = self.rows_for.clone() else {
+            return;
+        };
+        let at = pictures.iter().position(|p| p.hash == hash).unwrap_or(0);
+        let shown = pictures.iter().map(|p| p.of(&server)).collect();
+        if let Some(viewer) = Viewer::new(shown, at) {
+            self.trace(|| format!("viewer {at} of {}", pictures.len()));
+            self.open(Dialog::Picture(viewer.from(opener)), tx);
+        }
+    }
+
+    /// The viewer on picture `hash` of message `m`, from its menu.
+    pub(super) fn view_picture(&mut self, m: &MsgRow, hash: &str, opener: String, tx: &mut Tx) {
+        self.show_pictures(&pictures_of(m), hash, opener, tx);
     }
 
     /// [`Client::save_file`] for the file of a message in the list (`at`:
