@@ -880,16 +880,19 @@ async fn the_program_from_the_outside() {
         })
         .await;
     assert_eq!(named.content, "#general");
-    // The keys open it too: the Menu key on the row that has them. From
-    // the line to write in, Shift+F6 goes to the servers (`<nav>` on the
-    // web, a landmark), and Tab on to the channels.
+    // The keys open it too: the Menu key on the row that has them.
+    // Shift+F6 goes to a pane (a landmark, as the web's `<nav>`, `<main>`
+    // and `<aside>`: here the members), and Tab on through the servers
+    // to the channels; a menu opened on the way is closed again.
     xdotool(&["key", "Escape"]);
     std::thread::sleep(Duration::from_millis(300));
+    click(800, 887);
+    std::thread::sleep(Duration::from_millis(500));
     xdotool(&["key", "shift+F6"]);
-    std::thread::sleep(Duration::from_millis(300));
+    std::thread::sleep(Duration::from_millis(500));
     app.take();
     let mut reached = false;
-    for _ in 0..12 {
+    for _ in 0..20 {
         xdotool(&["key", "Tab"]);
         std::thread::sleep(Duration::from_millis(100));
         xdotool(&["key", "Menu"]);
@@ -905,13 +908,15 @@ async fn the_program_from_the_outside() {
         // Another menu (a server's): closed, and on.
         if said.iter().any(|l| l == "TRACE menu opened") {
             xdotool(&["key", "Escape"]);
-            std::thread::sleep(Duration::from_millis(200));
+            bot.run(Duration::from_millis(600)).await;
         }
     }
     assert!(reached, "no channel's row took the Menu key");
+    std::thread::sleep(Duration::from_millis(300));
     screenshot("2f-channel-menu-key");
     xdotool(&["key", "Escape"]);
-    std::thread::sleep(Duration::from_millis(300));
+    // The keys go back to the row a frame after the menu is gone.
+    bot.run(Duration::from_millis(1000)).await;
     // Closed, the keys are back on the row: Shift+F10 opens it again.
     xdotool(&["key", "shift+F10"]);
     app.expect(&mut bot, "the channel's menu by Shift+F10", |l| {
