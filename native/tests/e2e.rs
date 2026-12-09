@@ -922,9 +922,9 @@ async fn the_program_from_the_outside() {
     })
     .await;
     // Closed, the keys are back on the row: Shift+F10 opens it again.
-    // Rune reads keys as the keyboard's layout names them, and the CI's
-    // virtual display names Shift+F10 otherwise (a desktop's layout names
-    // it F10); there the Menu key shows the keys are back.
+    // On the CI's virtual display (after the shell's test) it opens
+    // nothing, though the layout there names it F10 as here: why is not
+    // known (INVENTORY.md). There the Menu key shows the keys are back.
     xdotool(&["key", "shift+F10"]);
     bot.run(Duration::from_millis(1500)).await;
     if app.saw(|l| l.starts_with("TRACE channel menu ")).is_none() {
@@ -938,7 +938,7 @@ async fn the_program_from_the_outside() {
                     .join("; ")
             })
             .unwrap_or_default();
-        println!("  Shift+F10 is not F10 on this display: {f10}");
+        println!("  Shift+F10 opened no menu on this display; its F10: {f10}");
         xdotool(&["key", "Menu"]);
         app.expect(&mut bot, "the channel's menu again by the Menu key", |l| {
             l.starts_with("TRACE channel menu ")
