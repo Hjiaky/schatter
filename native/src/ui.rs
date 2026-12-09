@@ -4371,6 +4371,16 @@ impl Client {
             // Rune hands them on to whatever follows it (the members), and
             // Escape or an entry closes it with them there.
             let left = std::mem::take(&mut self.menu_pressed_away);
+            self.trace(|| {
+                format!(
+                    "menu closed keys={}",
+                    match (&self.menu_opener, left) {
+                        (_, true) => "stay",
+                        (Some(_), false) if self.dialog.is_none() => "back",
+                        _ => "line",
+                    }
+                )
+            });
             match self.menu_opener.take() {
                 Some(opener) if self.dialog.is_none() && !left => {
                     tx.focus_when_shown(opener, tx.focus_visible());

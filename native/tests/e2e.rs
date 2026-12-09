@@ -917,12 +917,21 @@ async fn the_program_from_the_outside() {
     xdotool(&["key", "Escape"]);
     // The keys go back to the row a frame after the menu is gone.
     bot.run(Duration::from_millis(1000)).await;
-    // Closed, the keys are back on the row: Shift+F10 opens it again.
-    xdotool(&["key", "shift+F10"]);
-    app.expect(&mut bot, "the channel's menu by Shift+F10", |l| {
-        l.starts_with("TRACE channel menu ")
+    app.expect(&mut bot, "the menu closed, the keys back on the row", |l| {
+        l == "TRACE menu closed keys=back"
     })
     .await;
+    // Closed, the keys are back on the row: Shift+F10 opens it again.
+    xdotool(&["key", "shift+F10"]);
+    bot.run(Duration::from_millis(1500)).await;
+    if app.saw(|l| l.starts_with("TRACE channel menu ")).is_none() {
+        // Said apart: whether the row has the keys, or Shift+F10 did not
+        // come as such.
+        xdotool(&["key", "Menu"]);
+        bot.run(Duration::from_millis(1500)).await;
+        let menu = app.saw(|l| l.starts_with("TRACE channel menu ")).is_some();
+        panic!("Shift+F10 opened no channel's menu; the Menu key then did: {menu}");
+    }
     std::thread::sleep(Duration::from_millis(300));
     xdotool(&["key", "Escape"]);
     std::thread::sleep(Duration::from_millis(300));
