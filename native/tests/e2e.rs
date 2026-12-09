@@ -922,12 +922,20 @@ async fn the_program_from_the_outside() {
     })
     .await;
     // Closed, the keys are back on the row: Shift+F10 opens it again.
-    // On the CI's virtual display (after the shell's test) it opens
-    // nothing, though the layout there names it F10 as here: why is not
-    // known (INVENTORY.md). There the Menu key shows the keys are back.
+    // On the CI's virtual display (after the shell's test) the key comes
+    // with Alt held as well ("TRACE key Function(10) shift=true
+    // alt=true"), and Alt+Shift+F10 is not the menu's key: there the Menu
+    // key shows the keys are back.
     xdotool(&["key", "shift+F10"]);
     bot.run(Duration::from_millis(1500)).await;
     if app.saw(|l| l.starts_with("TRACE channel menu ")).is_none() {
+        let modifiers = Command::new("xmodmap").arg("-pm").output();
+        if let Ok(o) = modifiers {
+            println!(
+                "  modifiers: {}",
+                String::from_utf8_lossy(&o.stdout).replace('\n', " | ")
+            );
+        }
         let layout = Command::new("xmodmap").arg("-pke").output();
         let f10 = layout
             .map(|o| {

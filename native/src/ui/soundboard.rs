@@ -156,6 +156,9 @@ impl Client {
                         .truncate()
                         .min_w(0.0),
                 )
+                // Said by its name, not only by the words inside it, which
+                // a screen reader may not reach while the board changes.
+                .label(cut(name, 32))
                 .help(help.unwrap_or_else(|| cut(name, 32)));
             if !usable {
                 pad = pad.opacity(0.45);
