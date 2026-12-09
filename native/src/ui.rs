@@ -4634,6 +4634,20 @@ impl Client {
     /// A key went down in the window. Says whether it was the window's.
     pub fn key(&mut self, e: &KeyEvent, tx: &mut Tx) -> bool {
         self.note_active();
+        // The keys that open a menu, as they came (`e2e.rs` checks them).
+        if matches!(e.key, Pressed::Function(10) | Pressed::ContextMenu) {
+            self.trace(|| {
+                format!(
+                    "key {:?} shift={} ctrl={} alt={} logo={} focus={}",
+                    e.key,
+                    e.mods.shift,
+                    e.mods.ctrl,
+                    e.mods.alt,
+                    e.mods.logo,
+                    tx.focused().unwrap_or("-")
+                )
+            });
+        }
         // The settings are waiting for a key to be chosen.
         if self.captured(e, tx) {
             return true;
