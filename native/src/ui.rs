@@ -1238,6 +1238,12 @@ pub struct Client {
     /// Whether the line to write in was given the focus since a channel
     /// came into view.
     focused: bool,
+    /// Where the last press of a mouse button was, in window points, and
+    /// where the last one that landed on text to select was
+    /// ([`parts::keeps_selection`]): a press there starts a selection,
+    /// which the line to write in taking the keys back would clear.
+    last_press: (f32, f32),
+    text_press: Option<(f32, f32)>,
     welcome: TextEdit,
     /// The server asked for at the start, with its invite or claim, held
     /// until there is a name to go in with: a server refuses one without.
@@ -1481,6 +1487,8 @@ impl Client {
             notice: None,
             active_told: None,
             focused: false,
+            last_press: (f32::NAN, f32::NAN),
+            text_press: None,
             window_active: true,
             waiting: None,
             board_playing: None,
@@ -4121,8 +4129,9 @@ fn view_of(s: &Client, cx: &mut Cx<Client>) -> El {
             s.trace(|| format!("click {} {}", p.window_x, p.window_y));
             s.note_active();
             s.term_press_outside();
+            s.last_press = (p.window_x, p.window_y);
             // Where the click takes the keys from the line to write in
-            // and gives them to nothing, they go back to it.
+            // and gives them to nothing, they go back to it (`poll`).
             s.focused = false;
         });
     if s.my_name.trim().is_empty() {
@@ -4412,7 +4421,14 @@ impl Client {
             || !self.active_server().is_some_and(|s| s.state.is_some());
         if self.dialog.is_some() || writing_elsewhere || no_line {
             self.focused = false;
-        } else if !self.focused && !self.composer.focused {
+        } else if !self.focused
+            && !self.composer.focused
+            // Not after a press on text to select, nor while some is
+            // selected: the selection is for copying, as on the web, where
+            // such a press takes the keys from the line too.
+            && self.text_press != Some(self.last_press)
+            && tx.text_selection().is_none()
+        {
             self.composer.focused = true;
             self.focused = true;
             changed = true;

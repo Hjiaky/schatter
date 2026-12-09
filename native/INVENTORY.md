@@ -530,7 +530,7 @@ Sizes: S = under about 50 lines and certain; M; L.
 | Files dropped on the chat are attached | components/Chat.svelte:1018-1019, 576-580 | ui/chat.rs:2455 (`on_drop_files`) | present |  |  |
 | Files pasted into the composer are attached | Chat.svelte:570-574, 1051 | ui/chat.rs:2242 (`pasted`: files on the clipboard, or a picture alone, are attached; `keep_pasted` ui/chat.rs:471) | present | - |  |
 | Files dropped on the file browser | components/FileBrowser.svelte:277 | ui/dialogs.rs:3484 (`on_drop_files` on the file list, into the open folder where one may upload; `files_dropped`) | present | - |  |
-| A copied selection of messages reads `Name (time): text` | copy.ts:46-50, 83-92 | ui/chat.rs:2408 (`selection_group`: one selection over the messages) | present | `ui/copy.rs` is `copy.ts` over what Rune says is selected |  |
+| A copied selection of messages reads `Name (time): text` | copy.ts:46-50, 83-92 | ui/chat.rs:2408 (`selection_group`: one selection over the messages) | present | `ui/copy.rs` is `copy.ts` over what Rune says is selected; nothing could be selected until a press on text to select stopped the line to write in from taking the keys back, which cleared the selection it began (`parts::keeps_selection`); `e2e.rs` drags across a message, copies it and pastes it |  |
 | **Persistence between runs** | | | | | |
 | Identity (`schatter.identity`) | identity.ts:9, 41-78 | store.rs:410-424 (`identity.json`, the web's export format) | present | | |
 | Unreadable identity is kept aside and the person told (`core.identity.setAside*`) | identity.ts:57-70, app:215-223 | store.rs:561 (`identity`: an unreadable file is an error, never overwritten), main.rs:178, fault.rs (a window says why) | present | - |  |

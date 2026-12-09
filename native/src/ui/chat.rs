@@ -2407,10 +2407,8 @@ impl Client {
                     ),
             )
             .child(
-                parts::small(topic, th.text_3)
-                    // Selectable, to be copied (`.selectable` on the web).
-                    .selectable(true)
-                    .selection_color(th.accent_soft)
+                // Selectable, to be copied (`.selectable` on the web).
+                parts::keeps_selection(parts::small(topic, th.text_3), th)
                     .truncate()
                     .grow(1.0)
                     .min_w(0.0)

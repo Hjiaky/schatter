@@ -756,6 +756,39 @@ async fn the_program_from_the_outside() {
         })
         .await;
     assert_eq!(pasted.content, "cut and pasted");
+    // Text to select, as on the web: dragged across, the last message
+    // stays selected (the line to write in does not take the keys back
+    // from it), Ctrl+C copies it, and pasted into the line it is sent
+    // again, with whose it was, as the web copies a whole message.
+    std::thread::sleep(Duration::from_millis(1500));
+    xdotool(&["mousemove", "497", "839"]);
+    std::thread::sleep(Duration::from_millis(200));
+    xdotool(&["mousedown", "1"]);
+    for x in (505..=705).step_by(10) {
+        xdotool(&["mousemove", &x.to_string(), "839"]);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    xdotool(&["mouseup", "1"]);
+    std::thread::sleep(Duration::from_millis(300));
+    screenshot("2c-selected");
+    xdotool(&["key", "ctrl+c"]);
+    std::thread::sleep(Duration::from_millis(300));
+    click(800, 887);
+    std::thread::sleep(Duration::from_millis(300));
+    xdotool(&["key", "ctrl+v"]);
+    std::thread::sleep(Duration::from_millis(300));
+    xdotool(&["key", "Return"]);
+    let copied: Message = bot
+        .wait("the message copied", |f| match f {
+            Frame::Message { m } if m.author == mo => Some(m.clone()),
+            _ => None,
+        })
+        .await;
+    assert!(
+        copied.content.starts_with("Mo (") && copied.content.ends_with("): cut and pasted"),
+        "copied as {:?}",
+        copied.content
+    );
 
     // ---- pool for two at this window: two games on the game thread, in
     // lockstep, each saying the hash of its table after every shot

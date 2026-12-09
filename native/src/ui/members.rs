@@ -561,17 +561,19 @@ impl Client {
             .gap(2.0)
             .mt(32.0 + S1)
             .child(
-                text(if mine {
-                    tp("people.nameYou", &[("name", &name)])
-                } else {
-                    name.clone()
-                })
-                .key("card-name")
-                .font(weight(TEXT_L, MEDIUM).lh(26.0))
-                .color(th.text)
-                .truncate()
                 // To be copied, as on the web (`.selectable`).
-                .selectable(true),
+                parts::keeps_selection(
+                    text(if mine {
+                        tp("people.nameYou", &[("name", &name)])
+                    } else {
+                        name.clone()
+                    })
+                    .key("card-name")
+                    .font(weight(TEXT_L, MEDIUM).lh(26.0))
+                    .color(th.text)
+                    .truncate(),
+                    th,
+                ),
             )
             .child(
                 row()

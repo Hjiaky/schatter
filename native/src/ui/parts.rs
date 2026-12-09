@@ -32,6 +32,21 @@ pub fn words(label: impl Into<String>, colour: Color) -> El {
     text(label).font(TEXT_M).color(colour)
 }
 
+/// Text to select and copy (the web's `.selectable`): `.selectable(true)`
+/// with its highlight, and a note of a press on it, so that the line to
+/// write in does not take the keys back from the selection that press
+/// starts (`Client::poll`). A press anywhere is heard (`on_any_press`);
+/// only one inside this text counts.
+pub fn keeps_selection(e: El, th: &Theme) -> El {
+    e.selectable(true)
+        .selection_color(th.accent_soft)
+        .on_any_press(|s: &mut super::Client, _, p, _| {
+            if (0.0..=p.w).contains(&p.x) && (0.0..=p.h).contains(&p.y) {
+                s.text_press = Some((p.window_x, p.window_y));
+            }
+        })
+}
+
 /// Words in the small size, in `colour`.
 pub fn small(label: impl Into<String>, colour: Color) -> El {
     text(label).font(TEXT_S).color(colour)

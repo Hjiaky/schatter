@@ -236,18 +236,19 @@ fn paragraph(
         spans.push(span);
     }
     let pressable = !links.is_empty();
-    let mut out = rich(runs.text, spans)
-        .key(id)
-        .font(TEXT_M.lh(LINE_M))
-        .color(th.text)
-        .w_full()
-        .selectable(true)
-        .selection_color(th.accent_soft)
-        .span_boxes(
-            boxes
-                .into_iter()
-                .map(|(range, colour, _)| (range, SpanBox::new().bg(colour).radius(RADIUS_XS))),
-        );
+    let mut out = parts::keeps_selection(
+        rich(runs.text, spans)
+            .key(id)
+            .font(TEXT_M.lh(LINE_M))
+            .color(th.text)
+            .w_full(),
+        th,
+    )
+    .span_boxes(
+        boxes
+            .into_iter()
+            .map(|(range, colour, _)| (range, SpanBox::new().bg(colour).radius(RADIUS_XS))),
+    );
     for range in covered.into_iter().chain(runs.unwritten) {
         // What is covered is not handed out by copying either.
         out = out.uncopied(range);
@@ -586,9 +587,8 @@ pub fn blocks(m: &MsgRow, th: &Theme) -> El {
                                 let code = text(code.clone())
                                     .font(text_of(14.0).mono().lh(23.0))
                                     .color(th.text)
-                                    .nowrap()
-                                    .selectable(true)
-                                    .selection_color(th.accent_soft);
+                                    .nowrap();
+                                let code = parts::keeps_selection(code, th);
                                 col().w_full().scroll_x().child(match lead {
                                     Some(lead) => code.copy_prefix(lead),
                                     None => code,
