@@ -45,7 +45,7 @@ jobs:
             libwayland-dev libvulkan-dev libfontconfig-dev libxcb1-dev libasound2-dev \
             libpipewire-0.3-dev clang dbus pipewire pipewire-pulse pipewire-alsa wireplumber pulseaudio-utils \
             xdg-desktop-portal xdg-desktop-portal-wlr gstreamer1.0-pipewire gstreamer1.0-plugins-base gstreamer1.0-tools \
-            sway grim xserver-xorg-core xserver-xorg-video-dummy x11-xserver-utils xvfb openbox xdotool xterm imagemagick mesa-vulkan-drivers \
+            sway grim xserver-xorg-core xserver-xorg-video-dummy x11-xserver-utils xvfb openbox xdotool xclip xterm imagemagick mesa-vulkan-drivers \
             rpm cpio desktop-file-utils appstream
       - run: cargo fmt --all -- --check
         working-directory: native

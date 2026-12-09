@@ -899,6 +899,78 @@ async fn the_program_from_the_outside() {
     std::thread::sleep(Duration::from_millis(400));
     screenshot("2g-link-menu");
     xdotool(&["key", "Escape"]);
+    std::thread::sleep(Duration::from_millis(300));
+    // A channel with something unread is marked read from its menu.
+    bot.session
+        .say(&lounge, "in the lounge", None)
+        .await
+        .unwrap();
+    app.expect(&mut bot, "a message in the lounge", |l| {
+        l == "TRACE message Lounge Olivia signed in the lounge"
+    })
+    .await;
+    xdotool(&["mousemove", "230", "275"]);
+    std::thread::sleep(Duration::from_millis(200));
+    xdotool(&["click", "3"]);
+    let menu = format!("TRACE channel menu {lounge}");
+    app.expect(&mut bot, "the lounge's menu", |l| l == menu)
+        .await;
+    std::thread::sleep(Duration::from_millis(400));
+    screenshot("2h-unread-menu");
+    click(286, 301);
+    let read = format!("TRACE read {lounge}");
+    app.expect(&mut bot, "the lounge marked read", |l| l == read)
+        .await;
+    // A picture, pasted and sent, has a menu of its own: it opens in
+    // the viewer from there.
+    let png = std::env::temp_dir().join(format!("e2e-menu-{}.png", std::process::id()));
+    let made = Command::new("convert")
+        .args(["-size", "120x80", "xc:#c04040"])
+        .arg(&png)
+        .status()
+        .expect("ImageMagick is installed");
+    assert!(made.success());
+    let held = Command::new("xclip")
+        .args(["-selection", "clipboard", "-t", "image/png", "-i"])
+        .arg(&png)
+        .status()
+        .expect("xclip is installed");
+    assert!(held.success());
+    std::thread::sleep(Duration::from_millis(300));
+    click(800, 887);
+    std::thread::sleep(Duration::from_millis(300));
+    xdotool(&["key", "ctrl+v"]);
+    std::thread::sleep(Duration::from_millis(800));
+    xdotool(&["key", "Return"]);
+    let pictured: Message = bot
+        .wait("the picture sent", |f| match f {
+            Frame::Message { m } if m.author == mo && !m.files.is_empty() => Some(m.clone()),
+            _ => None,
+        })
+        .await;
+    let _ = std::fs::remove_file(&png);
+    // It is drawn (red), not "not read": its thumbnail is asked for once
+    // the server holds the message, not while it waits.
+    until_shown("the picture sent", 520, 790, 40, |(r, g, b)| {
+        r > 150 && g < 110 && b < 110
+    });
+    screenshot("2i-picture");
+    xdotool(&["mousemove", "550", "800"]);
+    std::thread::sleep(Duration::from_millis(200));
+    xdotool(&["click", "3"]);
+    let menu = format!("TRACE message menu {} picture", pictured.id);
+    app.expect(&mut bot, "the picture's menu", |l| l == menu)
+        .await;
+    std::thread::sleep(Duration::from_millis(400));
+    screenshot("2j-picture-menu");
+    click(611, 585);
+    app.expect(&mut bot, "the picture in the viewer", |l| {
+        l == "TRACE viewer 0 of 1"
+    })
+    .await;
+    std::thread::sleep(Duration::from_millis(400));
+    xdotool(&["key", "Escape"]);
+    std::thread::sleep(Duration::from_millis(300));
 
     // ---- pool for two at this window: two games on the game thread, in
     // lockstep, each saying the hash of its table after every shot

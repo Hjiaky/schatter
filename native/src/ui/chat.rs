@@ -1458,8 +1458,13 @@ impl Client {
                             .any(|(_, k)| *k == at)
                             .then_some(Played::Checking)
                     });
+                    // Not while one's own message waits for the server:
+                    // it gives out a file only with a message it holds, so
+                    // asked now, the thumbnail would not come, and would
+                    // stay "not read" once the message is there.
                     if let Some(thumb) = &f.thumb
                         && !f.removed
+                        && !m.pending
                     {
                         let wanted = Wanted::Thumb {
                             server: key.clone(),

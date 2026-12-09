@@ -440,8 +440,9 @@ it) and the soundboard (a sound renamed, given a colour and a role, taken
 away), and a film in a message (`tests/films/look.mp4`): played, its
 pictures counted as they move on, paused and played on, shown large and
 over by itself. A click on a notification is tested against a stand-in notification
-daemon on a bus of its own. It needs `xvfb openbox xdotool imagemagick
-mesa-vulkan-drivers dbus`.
+daemon on a bus of its own. It needs `xvfb openbox xdotool xclip
+imagemagick mesa-vulkan-drivers dbus` (xclip puts a picture on the
+clipboard, to be pasted into a message).
 
 The films and sounds of `tests/films` are made by ffmpeg (H.264 with AAC
 in MP4, with Opus in Matroska, with MP3 in QuickTime, one turned on its
