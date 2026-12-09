@@ -1180,6 +1180,9 @@ pub struct Client {
     /// The menu was closed by a press outside it: the keys stay where
     /// that press put them, and do not go back to what opened it.
     pub(super) menu_pressed_away: bool,
+    /// Where the open menu stands, as `poll` saw it: another place is
+    /// another menu, which took the place of the one before.
+    menu_at_seen: Option<(f32, f32)>,
     /// What had the keys when the open menu opened, to have them back
     /// when it closes (a web menu's trigger).
     menu_opener: Option<String>,
@@ -1490,6 +1493,7 @@ impl Client {
             menu: None,
             menu_seen: false,
             menu_pressed_away: false,
+            menu_at_seen: None,
             menu_opener: None,
             dialog_opener: None,
             dialog_under: None,
@@ -4336,6 +4340,21 @@ impl Client {
         if menu_open != self.menu_seen {
             self.copied = None;
         }
+        let menu_at = self.menu.as_ref().and_then(|m| m.at);
+        // A menu that took the place of another (a right click elsewhere
+        // while one was open): what had the keys before is the first
+        // one's opener, not this one's; the keys in the first one go
+        // nowhere when it closes.
+        if menu_open && self.menu_seen && menu_at != self.menu_at_seen {
+            self.trace(|| "menu opened".into());
+            if tx.focus_within("menu") || tx.focused() == Some("menu") {
+                self.menu_opener = None;
+            } else {
+                self.menu_opener = tx.focused().map(str::to_owned);
+            }
+            tx.focus_when_shown("menu", tx.focus_visible());
+        }
+        self.menu_at_seen = menu_at;
         if menu_open && !self.menu_seen {
             self.trace(|| "menu opened".into());
             self.menu_opener = tx.focused().map(str::to_owned);
