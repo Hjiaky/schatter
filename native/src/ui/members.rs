@@ -156,6 +156,8 @@ impl Client {
         let mut column = super::material::edge(
             col()
                 .key("members")
+                // `<aside>` on the web: a landmark, which F6 goes to.
+                .role("complementary")
                 .w(MEMBERS)
                 .h_full()
                 .fill(th.surface_side),

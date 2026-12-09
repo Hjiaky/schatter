@@ -1177,6 +1177,9 @@ pub struct Client {
     /// Whether the menu that is open was seen by `poll`: one that opens
     /// while the keys drive is given them.
     menu_seen: bool,
+    /// The menu was closed by a press outside it: the keys stay where
+    /// that press put them, and do not go back to what opened it.
+    pub(super) menu_pressed_away: bool,
     /// What had the keys when the open menu opened, to have them back
     /// when it closes (a web menu's trigger).
     menu_opener: Option<String>,
@@ -1486,6 +1489,7 @@ impl Client {
             dialog: None,
             menu: None,
             menu_seen: false,
+            menu_pressed_away: false,
             menu_opener: None,
             dialog_opener: None,
             dialog_under: None,
@@ -4326,10 +4330,14 @@ impl Client {
         // keyboard opened it. The line to write in does not take them
         // back while it is open.
         let menu_open = self.menu.is_some();
+        if menu_open {
+            self.menu_pressed_away = false;
+        }
         if menu_open != self.menu_seen {
             self.copied = None;
         }
         if menu_open && !self.menu_seen {
+            self.trace(|| "menu opened".into());
             self.menu_opener = tx.focused().map(str::to_owned);
             tx.focus_when_shown("menu", tx.focus_visible());
             self.focused = true;
@@ -4340,9 +4348,10 @@ impl Client {
         if !menu_open && self.menu_seen {
             // A press elsewhere that closed it keeps the keys where it put
             // them, as a web menu's restore leaves focus that moved out.
-            let left = tx
-                .focused()
-                .is_some_and(|k| !tx.focus_within("menu") && k != "menu");
+            // Where the keys are now is no sign of that: when the menu goes,
+            // Rune hands them on to whatever follows it (the members), and
+            // Escape or an entry closes it with them there.
+            let left = std::mem::take(&mut self.menu_pressed_away);
             match self.menu_opener.take() {
                 Some(opener) if self.dialog.is_none() && !left => {
                     tx.focus_when_shown(opener, tx.focus_visible());
@@ -4799,6 +4808,8 @@ impl Client {
                     .is_some_and(|c| self.dm_view == s.dm_peer(c).is_some())
         });
         let mut main = col()
+            // `<main>` on the web: a landmark, which F6 goes to.
+            .role("main")
             .grow(1.0)
             .min_w(0.0)
             .min_h(0.0)

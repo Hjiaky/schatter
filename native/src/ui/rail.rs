@@ -79,11 +79,18 @@ impl Client {
     pub(super) fn rail(&self, _cx: &mut Cx<Client>) -> El {
         let th = &self.th;
         let mut column = super::material::edge(
-            col().key("rail").w(RAIL).h_full().fill(match th.material {
-                // The slab under the column is the rail.
-                Material::Metal => transparent(),
-                _ => th.surface_rail,
-            }),
+            // `<nav aria-label>` on the web: a landmark, which F6 goes to.
+            col()
+                .key("rail")
+                .role("navigation")
+                .label(t("sidebar.rail.servers"))
+                .w(RAIL)
+                .h_full()
+                .fill(match th.material {
+                    // The slab under the column is the rail.
+                    Material::Metal => transparent(),
+                    _ => th.surface_rail,
+                }),
             super::material::Edge::Right,
             th,
         )

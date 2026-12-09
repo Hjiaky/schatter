@@ -1466,6 +1466,7 @@ impl Client {
                 |s: &mut Client, _: PointerButton, p: PointerEvent, _: &mut Tx| {
                     if p.x < 0.0 || p.y < 0.0 || p.x > p.w || p.y > p.h {
                         s.menu = None;
+                        s.menu_pressed_away = true;
                     }
                 },
             )
