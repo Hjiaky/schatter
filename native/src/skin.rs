@@ -875,13 +875,24 @@ pub fn paint(look: &Look, w: u32, h: u32, foil: bool) -> Option<Vec<u8>> {
         return Some(metal(look, w, h));
     };
     use resvg::{tiny_skia, usvg};
-    let tree = usvg::Tree::from_str(&svg, &usvg::Options::default()).ok()?;
-    let mut pixmap = tiny_skia::Pixmap::new(w, h)?;
-    let (scale, tx, ty) = cover(w, h);
-    let at =
-        tiny_skia::Transform::from_row(scale as f32, 0.0, 0.0, scale as f32, tx as f32, ty as f32);
-    resvg::render(&tree, at, &mut pixmap.as_mut());
-    let mut rgba = pixmap.take();
+    // Somebody else's renderer: whatever else in it asserts costs this
+    // picture, not the thread that makes all of them.
+    let mut rgba = std::panic::catch_unwind(|| {
+        let tree = usvg::Tree::from_str(&svg, &usvg::Options::default()).ok()?;
+        let mut pixmap = tiny_skia::Pixmap::new(w, h)?;
+        let (scale, tx, ty) = cover(w, h);
+        let at = tiny_skia::Transform::from_row(
+            scale as f32,
+            0.0,
+            0.0,
+            scale as f32,
+            tx as f32,
+            ty as f32,
+        );
+        resvg::render(&tree, at, &mut pixmap.as_mut());
+        Some(pixmap.take())
+    })
+    .ok()??;
     // tiny-skia keeps its colours premultiplied; Rune takes them straight.
     for px in rgba.as_chunks_mut::<4>().0 {
         let a = u32::from(px[3]);
@@ -1274,5 +1285,45 @@ mod tests {
             assert!(painter.kept() <= MAX_KEPT);
         }
         assert!(asked >= MAX_WAITING);
+    }
+
+    /// A tile a pixel wide, as one is for a moment while the window lays
+    /// it out: resvg asserted on flames that small and the thread that
+    /// makes the pictures was gone, every picture after it with it.
+    #[test]
+    fn a_picture_a_pixel_wide_leaves_the_painter_painting() {
+        let flames = Look {
+            tier: 2,
+            seed: "8ff34739".into(),
+            heat: 0,
+        };
+        assert_eq!(flames.facts().0, "flames");
+        for (w, h) in [(1, 1), (1, 2), (2, 1), (3, 3), (4, 4), (0, 0)] {
+            let rgba = paint(&flames, w, h, true).expect("drawn");
+            assert_eq!(rgba.len(), (w.max(1) * h.max(1) * 4) as usize, "{w}x{h}");
+        }
+        let mut painter = Painter::default();
+        let small = painter
+            .want(Wanted {
+                look: flames.clone(),
+                w: 1,
+                h: 2,
+                foil: true,
+            })
+            .unwrap();
+        let after = painter
+            .want(Wanted {
+                look: flames,
+                w: 60,
+                h: 20,
+                foil: true,
+            })
+            .unwrap();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while after.size() != (60, 20) {
+            assert!(std::time::Instant::now() < until, "the painter stopped");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(small.size(), (1, 2));
     }
 }

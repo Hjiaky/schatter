@@ -964,6 +964,14 @@ fn apply_displacement_map(
 
     let mut pixmap = tiny_skia::Pixmap::try_create(region.width(), region.height())?;
 
+    // Schatter: on a small canvas the map can come out a pixel off the
+    // source, which `displacement_map::apply` asserts on: the source is
+    // kept as it is, as where the scale cannot be read.
+    let size = (pixmap.width(), pixmap.height());
+    if (pixmap1.width(), pixmap1.height()) != size || (pixmap2.width(), pixmap2.height()) != size {
+        return Ok(Image::from_image(pixmap1, cs));
+    }
+
     // Schatter: the canvas's scale alone; `displacement_map::apply`
     // multiplies by the primitive's own scale (here it was taken twice).
     let (sx, sy) = match scale_coordinates(1.0, 1.0, ts) {
