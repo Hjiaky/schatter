@@ -760,7 +760,7 @@ impl Client {
             .map(|i| self.more.saving.remove(i).1);
         match (error, at) {
             (None, _) => {
-                self.say_notice(tp("native.saved", &[("name", &cut(name, 100))]));
+                self.say_info(tp("native.saved", &[("name", &cut(name, 100))]));
             }
             (Some(e), Some(at)) => {
                 let words = if e.starts_with("the server answered")
@@ -2826,12 +2826,12 @@ impl Client {
                     }),
             );
         }
-        if let Some((notice, _)) = &self.notice {
+        if let Some(notice) = self.notice() {
             footer = footer.child(
                 row()
                     .px(S3)
                     .pb(S2)
-                    .child(parts::error_text(notice.clone(), th).grow(1.0).shrink()),
+                    .child(parts::notice_text(notice, th).grow(1.0).shrink()),
             );
         }
         // Said and offered also where one may only read.

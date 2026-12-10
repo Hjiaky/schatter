@@ -381,7 +381,7 @@ Sizes: S = under about 50 lines and certain; M; L.
 | `error` ref = invite act | srv:1480-1486 (`inviteError` in the dialog) | — | ui.rs:2489-2500: the notice, and the invite dialog may ask again (`d.asked = false`) | present | said in the invite dialog, where the link would have been, in the server's words (ui.rs, `d.error`) |  |
 | `error` `rate_limited` without ref | srv:1488-1490 (pages stop "loading") | — | native/src/ui.rs (`Frame::Error`: clears `paging`) | present | built with this inventory | |
 | `error` ref = `voice_join` / `screen_start` | srv:1493-1497 | net.rs:1699-1721 | voice panel | present | | |
-| `error` otherwise → toast | srv:1498 | — | ui.rs:1889 (`say_notice`) | present | | |
+| `error` otherwise → toast | srv:1498 | — | ui.rs:1889 (`say_notice`) | present | Said on the server it came from and shown only while that server is open (`Server::notice`); what the program says of itself (settings not saved) on every server. What was done (a poke sent, a file saved, a name set) is a status in the second tone, not an error | |
 | `message` | srv:1946-1989 | core/session.rs:1195; core/state.rs:381 | ui.rs:2085-2200 (`Frame::Message`) | present | the mention count asks for a signed message and an author not blocked, as the web does (`ui.rs`, `Frame::Message`) | |
 | `history` | srv:2094-2158 | core/state.rs:396 | ui/chat.rs | present | | |
 | `messages` | srv:1198-1209 (previews, each signature-checked) | core/session.rs:1199 (checked) | ui.rs:1763-1776 | present | | |

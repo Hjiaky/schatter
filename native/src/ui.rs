@@ -168,6 +168,46 @@ fn eph_reason(reason: &str, mine: bool) -> String {
     })
 }
 
+/// A line said for a while (six seconds) under the chat: what went wrong,
+/// or what was done (a poke sent, a file saved), which is no error.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Notice {
+    pub text: String,
+    pub at: Instant,
+    pub error: bool,
+}
+
+impl Notice {
+    pub(crate) fn new(text: &str, error: bool) -> Self {
+        Self {
+            text: cut(text, 300),
+            at: Instant::now(),
+            error,
+        }
+    }
+
+    fn over(&self) -> bool {
+        self.at.elapsed() > Duration::from_secs(6)
+    }
+}
+
+/// The notice shown: the open server's, or the program's own (which no
+/// server is to blame for), whichever came last. What was said on another
+/// server is not shown here: a poke sent there is no news on this one.
+pub(crate) fn notice_shown<'a>(
+    servers: &'a [Server],
+    active: Option<&str>,
+    program: Option<&'a Notice>,
+) -> Option<&'a Notice> {
+    let own = active
+        .and_then(|a| servers.iter().find(|s| s.key == a))
+        .and_then(|s| s.notice.as_ref());
+    match (own, program) {
+        (Some(a), Some(b)) => Some(if b.at > a.at { b } else { a }),
+        (a, b) => a.or(b),
+    }
+}
+
 /// What is known of one server.
 pub struct Server {
     pub key: Key,
@@ -235,6 +275,8 @@ pub struct Server {
     pub invites: HashMap<i64, (String, i64)>,
     /// The link asked for: how long it is to last, and until when.
     pub invite_asked: Option<(i64, i64)>,
+    /// What was last said of this server, shown while it is open.
+    pub(crate) notice: Option<Notice>,
 }
 
 /// A poke that reached this client: who wants attention, and their line.
@@ -316,6 +358,7 @@ impl Server {
             last_text: None,
             invites: HashMap::new(),
             invite_asked: None,
+            notice: None,
         }
     }
 
@@ -1216,7 +1259,8 @@ pub struct Client {
     poke_rang: Option<Instant>,
     /// The term whose explanation is open (`rich::term`).
     term_hover: Option<rich::TermHover>,
-    notice: Option<(String, Instant)>,
+    /// What the program says of itself, not of a server ([`Server::notice`]).
+    notice: Option<Notice>,
     /// Why a call is not, lasting until it is put away: the reason and
     /// whether the call could not be made at all ("Voice unavailable").
     /// The tray and the keys that work in other programs.
@@ -1613,9 +1657,9 @@ impl Client {
                     let _ = taken.recv();
                 }
                 app.update(|this: &mut Client, _| {
-                    this.notice = Some((
-                        "The program's connection ended unexpectedly. Start it again.".into(),
-                        Instant::now(),
+                    this.notice = Some(Notice::new(
+                        "The program's connection ended unexpectedly. Start it again.",
+                        true,
                     ));
                 });
             });
@@ -1784,7 +1828,7 @@ impl Client {
     fn save_prefs(&mut self) {
         self.prefs = self.prefs.clone().sane();
         if let Err(e) = self.store.save_prefs(&self.prefs) {
-            self.notice = Some((cut(&e, 300), Instant::now()));
+            self.notice = Some(Notice::new(&e, true));
         }
         self.share_follows();
     }
@@ -1843,10 +1887,32 @@ impl Client {
         pick(self).unwrap_or_else(|| Box::leak(Box::new(TextEdit::new(""))))
     }
 
+    /// Says what went wrong, on the server open (where it was asked for).
     pub(crate) fn say_notice(&mut self, text: impl Into<String>) {
-        let text = text.into();
-        self.trace(|| format!("notice {text}"));
-        self.notice = Some((cut(&text, 300), Instant::now()));
+        let key = self.active.clone();
+        self.say_on(key.as_deref(), &text.into(), true);
+    }
+
+    /// Says what was done: not an error, and not drawn as one.
+    pub(crate) fn say_info(&mut self, text: impl Into<String>) {
+        let key = self.active.clone();
+        self.say_on(key.as_deref(), &text.into(), false);
+    }
+
+    /// Says something of this server, seen while it is open; without a
+    /// server (or one that is gone), of the program.
+    pub(crate) fn say_on(&mut self, server: Option<&str>, text: &str, error: bool) {
+        self.trace(|| format!("notice {}{text}", if error { "" } else { "(info) " }));
+        let notice = Notice::new(text, error);
+        match server.and_then(|k| self.server_mut(k)) {
+            Some(s) => s.notice = Some(notice),
+            None => self.notice = Some(notice),
+        }
+    }
+
+    /// The notice to draw: [`notice_shown`].
+    pub(crate) fn notice(&self) -> Option<&Notice> {
+        notice_shown(&self.servers, self.active.as_deref(), self.notice.as_ref())
     }
 
     // ----------------------------------------------------- from the net
@@ -2932,10 +2998,11 @@ impl Client {
                         .as_ref()
                         .map_or_else(String::new, |st| shown_name(st, &to));
                     let reason = if message.is_empty() { code } else { message };
-                    self.say_notice(tp(
+                    let text = tp(
                         "people.poke.failed",
                         &[("name", &cut(&name, 32)), ("reason", &cut(reason, 200))],
-                    ));
+                    );
+                    self.say_on(Some(&key), &text, true);
                     return self.rebuild();
                 }
                 let known = reference.as_deref().is_some_and(|r| {
@@ -2966,7 +3033,7 @@ impl Client {
                     && reference.as_deref() != Some("voice_join")
                     && !matches!(code.as_str(), "kicked" | "banned")
                 {
-                    self.say_notice(message.clone());
+                    self.say_on(Some(&key), message, true);
                 }
                 // Only an error about a message of ours changes a row: any
                 // other is said above, and the rows stay.
@@ -3005,8 +3072,9 @@ impl Client {
         {
             self.open_channel(channel, tx);
         }
+        // Said on the server it was sent from, and as what was done.
         if let Some(text) = said {
-            self.say_notice(text);
+            self.say_on(Some(&key), &text, false);
         }
         if let Some((name, line, poke_id)) = poked {
             self.trace(|| format!("poke from {name} {line}"));
@@ -3375,13 +3443,15 @@ impl Client {
             self.rebuild();
         }
         self.watch_reactions();
-        if self
-            .notice
-            .as_ref()
-            .is_some_and(|(_, at)| at.elapsed() > Duration::from_secs(6))
-        {
+        if self.notice.as_ref().is_some_and(Notice::over) {
             self.notice = None;
             changed = true;
+        }
+        for s in &mut self.servers {
+            if s.notice.as_ref().is_some_and(Notice::over) {
+                s.notice = None;
+                changed = true;
+            }
         }
         // The presence of whoever's connection is shown in their menu,
         // every four seconds.
@@ -4862,8 +4932,15 @@ impl Client {
         // With a channel open, the chat shows them under its header.
         if !has_channel {
             // A notice is seen wherever one is, not only under a channel.
-            if let Some((text, _)) = &self.notice {
-                main = main.child(self.notice_row("notice", text.clone(), Vec::new()));
+            if let Some(n) = self.notice() {
+                main = main.child(
+                    row()
+                        .key("notice")
+                        .px(theme::S4)
+                        .py(theme::S2)
+                        .fill(self.th.fill)
+                        .child(parts::notice_text(n, &self.th).grow(1.0).shrink()),
+                );
             }
             main = main
                 .children(self.stage_view(cx))
@@ -5442,6 +5519,47 @@ mod tests {
         store.save_old_archive(&lists).unwrap();
         let unseen = std::collections::HashMap::from([("read".to_owned(), 1u32)]);
         assert!(move_archive(&store, &ready(&["archive"]), address, &unseen).is_empty());
+    }
+
+    // A notice belongs to the server it was said of: a poke sent on one
+    // is not shown on another, and the program's own shows on each, unless
+    // the open server said something since.
+    #[test]
+    fn a_notice_is_shown_on_its_own_server() {
+        let mut a = Server::new("https://a".into(), "A".into());
+        let b = Server::new("https://b".into(), "B".into());
+        a.notice = Some(Notice::new("You poked Olivia.", false));
+        let servers = vec![a, b];
+        let shown = |active, program| {
+            notice_shown(&servers, active, program).map(|n: &Notice| n.text.clone())
+        };
+        assert_eq!(
+            shown(Some("https://a"), None).as_deref(),
+            Some("You poked Olivia.")
+        );
+        assert_eq!(shown(Some("https://b"), None), None);
+        assert_eq!(shown(None, None), None);
+        let program = Notice::new("Could not save.", true);
+        assert_eq!(
+            shown(Some("https://b"), Some(&program)).as_deref(),
+            Some("Could not save.")
+        );
+        // The newer of the two.
+        assert_eq!(
+            shown(Some("https://a"), Some(&program)).as_deref(),
+            Some("Could not save.")
+        );
+        let older = Notice {
+            at: servers[0].notice.as_ref().unwrap().at - Duration::from_secs(1),
+            ..program.clone()
+        };
+        assert_eq!(
+            shown(Some("https://a"), Some(&older)).as_deref(),
+            Some("You poked Olivia.")
+        );
+        // Long words are cut, and what is not an error says so.
+        let n = Notice::new(&"x".repeat(1000), false);
+        assert!(n.text.chars().count() <= 301 && !n.error);
     }
 
     /// A server's `ready`, as the program is handed it.

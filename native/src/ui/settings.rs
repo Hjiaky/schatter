@@ -268,7 +268,8 @@ impl Client {
         }
         self.my_name = name.clone();
         self.send(Cmd::SetName(name));
-        self.say_notice(t("common.done"));
+        // Every server is told: said of the program, not of one.
+        self.say_on(None, &t("common.done"), false);
     }
 
     /// Asks for a picture, makes it fit (a square for a person, the
@@ -380,10 +381,11 @@ impl Client {
                         this.me = identity.id().to_owned();
                         this.inbox.set_user(&this.me.clone());
                         this.my_name = identity.name.clone();
-                        this.say_notice(tp(
-                            "settings.identity.imported",
-                            &[("name", &identity.name)],
-                        ));
+                        this.say_on(
+                            None,
+                            &tp("settings.identity.imported", &[("name", &identity.name)]),
+                            false,
+                        );
                         this.send(Cmd::SetIdentity(identity));
                     }
                     Err(e) => this.say_notice(import_failure(&e)),
