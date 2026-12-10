@@ -54,7 +54,7 @@ import {
   type Storage,
   type VoiceState,
 } from './protocol';
-import { CHECKED_MAX, THUMB_MAX, bodyUpTo, filedAs, filesLabel, mediaType, parseMetaFiles, pictureType, safeFileName, sha256Hex, stripMetadata, thumbnail } from './files';
+import { CHECKED_MAX, SLOWED, THUMB_MAX, bodyUpTo, filedAs, filesLabel, mediaType, parseMetaFiles, pictureType, safeFileName, sha256Hex, stripMetadata, thumbnail } from './files';
 import { NO_CASES, applyCases, mendMember, readCases, readCasesGroup, readGain, readItem } from './cases';
 import { CHANNEL_ID, MSG_ID, USER_ID, readFrame } from './frames';
 import { snippet } from './inbox';
@@ -2632,7 +2632,16 @@ export class ServerConn {
    * server, so a signed file can never become a page.
    */
   private async checkedBlob(hash: string, name: string, max = CHECKED_MAX, type?: string): Promise<Blob> {
-    const res = await fetch(this.fileUrl(hash, name)).catch(() => null);
+    let res = await fetch(this.fileUrl(hash, name)).catch(() => null);
+    // A server that is slowing down our downloads (429) is asked again a little later, a few
+    // times, as the native client does: many pictures at once are otherwise shown as broken.
+    // How long to wait is the server's word, but only from one to five seconds.
+    for (let slowed = 0; res?.status === 429 && slowed < SLOWED; slowed++) {
+      const after = Number(res.headers.get('retry-after'));
+      const wait = Number.isFinite(after) ? Math.min(Math.max(after, 1), 5) : 1;
+      await new Promise((r) => setTimeout(r, wait * 1000));
+      res = await fetch(this.fileUrl(hash, name)).catch(() => null);
+    }
     if (!res?.ok) throw new Error(t('core.file.notLoaded'));
     // Held whole to be hashed, so only up to a size; the server does not get to say how much that is.
     // What broke off on the way did not load; only what is too large was not checked.

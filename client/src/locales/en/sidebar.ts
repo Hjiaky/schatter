@@ -33,7 +33,7 @@ export default {
   'sidebar.dm.pick': 'Pick a conversation on the left.',
   'sidebar.section.archivedDms': 'Archived direct messages',
   'sidebar.dm.archive': 'Archive the conversation with {name}',
-  'sidebar.dm.archiveShort': 'Archive',
+  'sidebar.dm.archiveShort': 'Archive (a new message brings it back)',
   'sidebar.dm.unarchive': 'Take the conversation with {name} out of the archive',
   'sidebar.dm.unarchiveShort': 'Unarchive',
   'sidebar.section.text': 'Text',

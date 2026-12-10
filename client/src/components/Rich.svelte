@@ -24,6 +24,7 @@
 
 {#snippet inline(nodes: Inline[], path: string)}{#each nodes as n, i}{#if n.t === 'text'}{n.text}{:else if n.t === 'link'}<a
         href={n.href}
+        title={n.href}
         dir="ltr"
         target="_blank"
         rel="noopener noreferrer nofollow">{linkLabel(n.text)}</a
@@ -120,6 +121,8 @@
   }
 
   .at {
+    /* A name that turns the writing direction around keeps that to itself. */
+    unicode-bidi: isolate;
     padding: 0 3px;
     border-radius: var(--radius-xs);
     background: var(--fill);

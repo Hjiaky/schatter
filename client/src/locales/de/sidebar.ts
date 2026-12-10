@@ -34,7 +34,7 @@ const de: Record<keyof typeof en, string> = {
   'sidebar.dm.pick': 'Wähle links eine Unterhaltung.',
   'sidebar.section.archivedDms': 'Archivierte Direktnachrichten',
   'sidebar.dm.archive': 'Unterhaltung mit {name} archivieren',
-  'sidebar.dm.archiveShort': 'Archivieren',
+  'sidebar.dm.archiveShort': 'Archivieren (eine neue Nachricht holt sie zurück)',
   'sidebar.dm.unarchive': 'Unterhaltung mit {name} aus dem Archiv holen',
   'sidebar.dm.unarchiveShort': 'Aus dem Archiv holen',
   'sidebar.section.text': 'Textkanäle',

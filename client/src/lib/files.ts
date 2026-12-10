@@ -192,6 +192,8 @@ export function pictureType(b: Uint8Array): string {
 export const CHECKED_MAX = 64 * 1024 * 1024;
 /** The same for a thumbnail, which this app makes at 64 kB and a server holds to that. */
 export const THUMB_MAX = 1024 * 1024;
+/** How often a file the server is slowing down (429) is asked for again before it counts as not loaded. */
+export const SLOWED = 8;
 
 /**
  * The bytes of an answer, or null once there are more than `max`. Read piece by piece and given

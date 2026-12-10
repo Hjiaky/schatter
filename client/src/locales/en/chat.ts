@@ -61,6 +61,7 @@ export default {
   'chat.file.download': 'Download {name}',
   'chat.file.openOriginal': 'Open in browser',
   'chat.file.play': 'Play {name}',
+  'chat.file.cannotPlay': 'This file cannot be played here. Download it instead.',
   'chat.file.checking': 'Checking…',
   'chat.file.filedAs': 'filed as {name}',
   'chat.file.unchecked': 'not checked',

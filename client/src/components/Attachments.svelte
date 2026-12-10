@@ -52,7 +52,7 @@
   const checkable = (f: ShownFile) => f.s <= CHECKED_MAX;
   const playable = (f: ShownFile) => checkable(f) && mediaType(f.m) !== null;
   /** What was asked of each file by hash: being checked, played from a checked address, or refused. */
-  let asked = $state<Record<string, { busy?: boolean; url?: string; error?: string }>>({});
+  let asked = $state<Record<string, { busy?: boolean; url?: string; error?: string; unplayable?: boolean }>>({});
   // What is played is held until the message is no longer shown: up to `CHECKED_MAX` each.
   const played: string[] = [];
   $effect(() => () => played.forEach((url) => URL.revokeObjectURL(url)));
@@ -77,6 +77,14 @@
     if (!url) return;
     played.push(url);
     asked[f.h] = { url };
+  }
+
+  // What the browser cannot play (a format it lacks, a damaged file) says so where the player
+  // was, as the native client does, and leaves the download; playing it again would not help.
+  function unplayable(f: ShownFile, e: Event) {
+    const error = (e.currentTarget as HTMLMediaElement).error;
+    if (!error || error.code === error.MEDIA_ERR_ABORTED) return;
+    asked[f.h] = { error: t('chat.file.cannotPlay'), unplayable: true };
   }
 
   async function save(e: MouseEvent, f: ShownFile) {
@@ -127,9 +135,9 @@
             <div class="file">
               {#if state?.url && f.m.startsWith('video/')}
                 <!-- svelte-ignore a11y_media_has_caption -->
-                <video controls autoplay src={state.url} data-testid="file-video"></video>
+                <video controls autoplay src={state.url} data-testid="file-video" onerror={(e) => unplayable(f, e)}></video>
               {:else if state?.url}
-                <audio controls autoplay src={state.url} data-testid="file-audio"></audio>
+                <audio controls autoplay src={state.url} data-testid="file-audio" onerror={(e) => unplayable(f, e)}></audio>
               {/if}
               <div class="tile" data-testid="file-tile">
                 <Icon name="file" size={24} />
@@ -143,7 +151,7 @@
                 {:else if !checkable(f)}
                   <span class="hint" data-testid="file-unchecked" title={t('chat.file.uncheckedWhy')}>{t('chat.file.unchecked')}</span>
                 {/if}
-                {#if playable(f) && !state?.url}
+                {#if playable(f) && !state?.url && !state?.unplayable}
                   <button class="icon-btn" data-testid="file-play" aria-label={t('chat.file.play', { name: f.name })} disabled={state?.busy} onclick={() => play(f)}>
                     <Icon name="play" />
                   </button>

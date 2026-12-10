@@ -1067,8 +1067,8 @@ mod tests {
             // space, on purpose, and is held to it alone (below).
             let plain = plain_of(&blocks, &|id| id.chars().take(8).collect());
             let want_plain = v["plain"].as_str().unwrap_or("");
-            // A preview here says an address as it is shown, the web
-            // client's as typed: they are compared where those are one.
+            // A preview says an address as it is shown, in both clients
+            // (the web's `plainText` through `linkLabel`).
             let same_plain = !links.iter().eq(want_links.iter()) || {
                 let mut raw = Vec::new();
                 web_links(&v["blocks"], &mut raw);

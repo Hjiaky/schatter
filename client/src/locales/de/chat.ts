@@ -64,6 +64,7 @@ const de: Record<keyof typeof en, string> = {
   'chat.file.download': '{name} herunterladen',
   'chat.file.openOriginal': 'Im Browser öffnen',
   'chat.file.play': '{name} abspielen',
+  'chat.file.cannotPlay': 'Diese Datei lässt sich hier nicht abspielen. Lade sie stattdessen herunter.',
   'chat.file.checking': 'Wird geprüft …',
   'chat.file.filedAs': 'abgelegt als {name}',
   'chat.file.unchecked': 'ungeprüft',

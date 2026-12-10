@@ -2,6 +2,7 @@ import type en from '../en/dialogs';
 
 const de: Record<keyof typeof en, string> = {
   'dialogs.addServer.title': 'Server hinzufügen',
+  'dialogs.addServer.sees': 'Der Server sieht deine Netzwerkadresse sowie deinen Namen, dein Bild und deinen Schlüssel.',
   'dialogs.addServer.label': 'Adresse oder Einladungslink',
 
   'dialogs.invite.title': 'Leute einladen',

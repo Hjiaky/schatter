@@ -62,7 +62,8 @@
     let k = 0;
     for (const m of items) {
       const newDay = !prev || dayKey(prev.at) !== dayKey(m.at);
-      const head = newDay || prev!.author !== m.author || m.at - prev!.at > GROUP_MS;
+      // A reply starts a group of its own, as in the native client: who answers stands above it.
+      const head = newDay || prev!.author !== m.author || m.at - prev!.at > GROUP_MS || !!m.re;
       const before: EphItem[] = [];
       while (k < ephs.length && ephs[k].at <= m.at && !m.pending) before.push(ephs[k++]);
       rows.push({ m, head: head || before.length > 0, day: newDay ? formatDay(m.at) : null, before });
@@ -341,7 +342,7 @@
     if (p === undefined) return '…';
     if (p === null) return t('chat.preview.deleted');
     if (p === 'unsigned') return t('chat.preview.unsigned');
-    return `${conn.memberName(p.author)}: ${p.content ? plainText(p.content, nameOf).slice(0, 140) : filesLabel(p.meta)}`;
+    return `${conn.memberName(p.author)}: ${p.content ? plainText(p.content, nameOf, ' · ').slice(0, 140) : filesLabel(p.meta)}`;
   }
 
   // Scroll to a message that was jumped to, and mark it for a moment.
@@ -763,7 +764,7 @@
         class:failed={!!m.failed}
         data-testid="message"
         data-id={m.id}
-        class:marked={marked === m.id}
+        class:marked={marked === m.id || editing?.id === m.id}
         class:ping={m.ping}
         class:reacted={!!m.reactions?.length && m.verified !== false && !m.failed}
         data-author={m.author}
