@@ -46,6 +46,7 @@ export default {
   'chat.preview.unsigned': 'The signature of the original message could not be verified',
   'chat.filesMost_one': 'A message carries at most {count} file.',
   'chat.filesMost_other': 'A message carries at most {count} files.',
+  'chat.filesElsewhere': 'Files already wait in {count} other channels. Send or remove some of them first.',
   'chat.file.empty': '{name} is empty.',
   'chat.file.tooLarge': '{name} is larger than the {size} this server takes.',
   'chat.file.duplicate': 'That file is already attached.',

@@ -16,12 +16,13 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte';
   import { app } from '../lib/app.svelte';
-  import { limitOf, type Channel, type MetaFile } from '../lib/protocol';
+  import { limitOf, type Channel } from '../lib/protocol';
   import { REACT_NAMES, type EphItem, type ServerConn, type ShownReaction, type UiMessage } from '../lib/server.svelte';
   import { parseMarkup, plainText } from '../lib/markup';
   import { blocksText, formatCopy, selectedIn, type CopyPart } from '../lib/copy';
   import { t, tn } from '../lib/i18n.svelte';
   import { filesLabel } from '../lib/files';
+  import { STAGED_CHANNELS, type StagedFile } from '../lib/staged';
   import { dayKey, formatDay, formatFull, formatTime, formatBytes } from '../lib/util';
   import EmojiPicker from './EmojiPicker.svelte';
   import Inbox from './Inbox.svelte';
@@ -454,17 +455,9 @@
     grow();
   });
 
-  // Files waiting in the composer. Each uploads as soon as it is added.
-  interface Chip {
-    file: File;
-    spoiler: boolean;
-    sent: number;
-    of: number;
-    done?: MetaFile;
-    error?: string;
-    stop: AbortController;
-  }
-  let chips = $state<Chip[]>([]);
+  // Files waiting in the composer. They wait in their channel as drafts do, and go on uploading
+  // while the person looks elsewhere (staged.ts).
+  const chips = $derived(app.staged.of(conn.base, channel.id));
   let fileInput = $state<HTMLInputElement>();
 
   // Ephemeral: to whoever is here now, kept by nobody. Its files stay here until it is sent.
@@ -483,23 +476,21 @@
       ? !!conn.info?.limits?.eph_files && (dm || conn.can(channel.id, 'attach'))
       : !dm && !editing && conn.has('files') && !!conn.info?.limits?.upload && conn.can(channel.id, 'attach'),
   );
-  const waiting = $derived(!eph && chips.some((c) => !c.done));
+  // One that failed does not hold the message back: it says why, and is not sent.
+  const waiting = $derived(!eph && chips.some((c) => !c.done && !c.error));
 
   function toggleEph() {
     eph = !eph;
-    for (const c of chips) c.stop.abort();
-    chips = [];
+    app.staged.clear(conn.base, channel.id);
     ephChips = [];
     replyTo = null;
     input?.focus();
   }
 
-  // What was waiting for another channel is dropped.
+  // What was to go ephemerally is kept by nobody, like its text: it does not wait for its channel.
   $effect(() => {
     void channel.id;
     return () => {
-      for (const c of chips) c.stop.abort();
-      chips = [];
       ephChips = [];
     };
   });
@@ -528,9 +519,16 @@
     if (eph) return addEphFiles(list);
     const max = conn.info?.limits?.upload ?? 0;
     const most = conn.info?.limits?.files_per_msg ?? 10;
+    // Where the files go, also once the person has moved on.
+    const { base } = conn;
+    const at = channel.id;
     for (const file of list) {
       if (chips.length >= most) {
         conn.notice = tn('chat.filesMost', most);
+        break;
+      }
+      if (!app.staged.room(base, at)) {
+        conn.notice = t('chat.filesElsewhere', { count: STAGED_CHANNELS });
         break;
       }
       if (file.size === 0) {
@@ -541,20 +539,22 @@
         conn.notice = t('chat.file.tooLarge', { name: file.name, size: formatBytes(max) });
         continue;
       }
-      const chip: Chip = $state({ file, spoiler: false, sent: 0, of: file.size, stop: new AbortController() });
-      chips.push(chip);
+      const chip: StagedFile = $state({ file, spoiler: false, sent: 0, of: file.size, stop: new AbortController() });
+      app.staged.add(base, at, chip);
       // The spoiler flag is added when sending, so a toggle during the upload still counts.
       conn
-        .upload(channel.id, file, {
+        .upload(at, file, {
           spoiler: false,
           onProgress: (sent, of) => ((chip.sent = sent), (chip.of = of)),
           signal: chip.stop.signal,
         })
         .then((f) => {
+          const here = app.staged.of(base, at);
+          if (!here.includes(chip)) return;
           // One upload backs one attachment: the same bytes twice would fail the whole message.
-          if (chips.some((c) => c !== chip && c.done?.h === f.h)) {
+          if (here.some((c) => c !== chip && c.done?.h === f.h)) {
             conn.notice = t('chat.file.duplicate');
-            chips = chips.filter((c) => c !== chip);
+            app.staged.remove(base, at, chip);
           } else chip.done = f;
         })
         .catch((e) => {
@@ -563,9 +563,8 @@
     }
   }
 
-  function removeChip(chip: Chip) {
-    chip.stop.abort();
-    chips = chips.filter((c) => c !== chip);
+  function removeChip(chip: StagedFile) {
+    app.staged.remove(conn.base, channel.id, chip);
   }
 
   function onPaste(e: ClipboardEvent) {
@@ -582,7 +581,8 @@
 
   function send() {
     const text = draft.trim();
-    const attached = eph ? ephChips.length : chips.length;
+    const done = chips.filter((c) => c.done);
+    const attached = eph ? ephChips.length : done.length;
     if ((!text && !(attached && !editing)) || !conn.connected || waiting) return;
     const { content, at, all, here } = resolveMentions(text);
     if (content.length > maxContent) {
@@ -615,14 +615,14 @@
     // Writing something means being back in the present.
     if (log?.moreAfter) conn.present(channel.id);
     if (replyTo && replyPing && replyTo.author !== conn.me?.id) at.push(replyTo.author);
-    const files = chips.map((c) => ({ ...c.done!, ...(c.spoiler ? { sp: true as const } : {}) }));
+    const files = done.map((c) => ({ ...c.done!, ...(c.spoiler ? { sp: true as const } : {}) }));
     try {
       conn.sendMessage(channel.id, content, { re: replyTo?.id, at, all, here, files });
     } catch (e) {
       conn.notice = e instanceof Error ? e.message : t('chat.message.notSent');
       return;
     }
-    chips = [];
+    app.staged.clear(conn.base, channel.id);
     replyTo = null;
     picks = [];
     draft = '';
@@ -1068,7 +1068,7 @@
     {#if draft.length > maxContent - 400}
       <span class="remaining hint">{maxContent - draft.length}</span>
     {/if}
-    {#if draft.trim() || chips.length || (eph && ephChips.length)}
+    {#if draft.trim() || chips.some((c) => !c.error) || (eph && ephChips.length)}
       <button
         class="icon-btn send"
         aria-label={t('chat.send')}

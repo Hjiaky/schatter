@@ -1,6 +1,7 @@
 import { BLINK_MS, shouldBlink, type AttentionTrigger } from './attention';
 import { identitySetAside, importIdentity, loadIdentity, saveIdentity, type Identity } from './identity';
 import { filesLabel, sha256Hex } from './files';
+import { SvelteMap } from 'svelte/reactivity';
 import { Inbox } from './inbox.svelte';
 import type { InboxEntry } from './inbox';
 import { t, tn } from './i18n.svelte';
@@ -8,6 +9,7 @@ import { plainText } from './markup';
 import { MAX_NAME_LEN, desktopOffer, desktopUpdate, limitOf, nameProblem, newerVersion, shouldNotice, type ChannelKind, type DesktopKey, type DesktopWord, type Ephemeral, type Message } from './protocol';
 import { ServerConn, type ConnHooks, type Poke, type ReactionToMine } from './server.svelte';
 import { LocalSounds } from './sounds.svelte';
+import { Staged, type StagedFile } from './staged';
 import { Settings } from './settings.svelte';
 import { cleanName, hasStored, loadJson, parseHashParams, parseServerAddress, refusedHere, saveJson, prepareCard, preparePicture } from './util';
 import { Voice } from './voice.svelte';
@@ -81,6 +83,8 @@ export class App {
   dmView = $state(false);
   /** The notifications behind the bell. */
   inbox = new Inbox(this.identity.pub);
+  /** Files attached in composers and not sent yet; they outlive the view of their server. */
+  staged = new Staged<StagedFile>(new SvelteMap());
   started = false;
   /** A game in this window: two at it, or a table on a server. One at a time. */
   game = $state<GameSession | null>(null);
@@ -714,6 +718,7 @@ export class App {
     if (this.atTable?.conn === conn) this.tableGone(t('games.ended.removed'));
     conn.dispose();
     this.inbox.forgetServer(base);
+    this.staged.forget(base);
     // fix-10 (R16-13): what this browser kept for it goes too; by its id only if no other entry is the same server.
     conn.forgetStorage(this.servers.some((s) => s !== conn && !!s.info && s.info.id === conn.info?.id));
     if (Object.hasOwn(this.settings.data.desktopNoticed, base)) {

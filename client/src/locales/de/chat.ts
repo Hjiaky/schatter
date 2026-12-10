@@ -49,6 +49,7 @@ const de: Record<keyof typeof en, string> = {
   'chat.preview.unsigned': 'Die Signatur der Originalnachricht konnte nicht geprüft werden',
   'chat.filesMost_one': 'Eine Nachricht enthält höchstens {count} Datei.',
   'chat.filesMost_other': 'Eine Nachricht enthält höchstens {count} Dateien.',
+  'chat.filesElsewhere': 'In {count} anderen Kanälen warten schon Dateien. Sende oder entferne erst einige davon.',
   'chat.file.empty': '{name} ist leer.',
   'chat.file.tooLarge': '{name} ist größer als die {size}, die dieser Server annimmt.',
   'chat.file.duplicate': 'Diese Datei ist schon angehängt.',
