@@ -1288,7 +1288,7 @@ const OPEN_CASE: (u32, u32) = (404, 451);
 const WEAR: (u32, u32) = (1048, 438);
 /// With an item held: the button that opens a case, and the card in the
 /// right-hand column once a case was opened.
-const OPEN_HELD: (u32, u32) = (404, 519);
+const OPEN_HELD: (u32, u32) = (404, 451);
 const MINE_CARD: (u32, u32) = (1040, 575);
 
 /// Half a second of a tone, as a WAV: a sound for the soundboard.
