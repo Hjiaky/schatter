@@ -25,6 +25,8 @@ export default {
   'chat.editMessage': 'Edit message',
   'chat.reply': 'Reply',
   'chat.deleteMessage': 'Delete message',
+  'chat.copyText': 'Copy text',
+  'chat.menu': 'Message from {name}',
   'chat.sendAgain': 'Send again',
   'chat.discard': 'Discard',
   'chat.editing': 'Editing your message',

@@ -46,6 +46,8 @@ export default {
   'sidebar.channel.files': 'Files of {name}',
   'sidebar.channel.settings': 'Settings of {name}',
   'sidebar.channel.delete': 'Delete {name}',
+  'sidebar.channel.markRead': 'Mark as read',
+  'sidebar.channel.copyName': 'Copy name',
   'sidebar.unread': 'Unread',
   'sidebar.mentions_one': '{count} mention',
   'sidebar.mentions_other': '{count} mentions',
