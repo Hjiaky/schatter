@@ -4301,10 +4301,11 @@ fn view_of(s: &Client, cx: &mut Cx<Client>) -> El {
     root.children(s.soundboard(cx))
         .children(s.card_view(cx))
         .children(s.menu_view(cx))
+        // Pokes and the offer float under dialogs and the picture viewer.
+        .children(s.top_floats(cx))
         .children(s.dialog_view(cx))
         .children(s.film_speeds_view())
         .children(s.own_large_view(cx))
-        .children(s.pokes_view())
         .children(s.term_view(cx))
 }
 
@@ -4971,12 +4972,12 @@ impl Client {
     /// The rows at the top of the middle, as the web client's notices
     /// (`App.svelte`): this program's update, or a newer version on
     /// offer; what the first start took over; what changed after an update.
-    fn notices_view(&self, cx: &mut Cx<Client>) -> Vec<El> {
+    fn notices_view(&self, _cx: &mut Cx<Client>) -> Vec<El> {
         let mut rows = Vec::new();
         match &self.app_update {
             Some(u) if !u.put_off => rows.push(self.update_view(u)),
-            Some(_) => {}
-            None => rows.extend(self.offer_view(cx)),
+            // Else a newer version on offer floats: `top_floats`.
+            _ => {}
         }
         rows.extend(self.moved_view());
         rows.extend(self.updated_view());
@@ -5012,9 +5013,21 @@ impl Client {
         Some((package, place))
     }
 
+    /// A newer version on offer, as the web's `.update` is: a quiet card
+    /// floating at the top, not a bar across the window, and no primary
+    /// button: any server may offer a program, so it is named, by its name
+    /// and its host, and what to load is the person's own idea. The card
+    /// is laid at the top with the pokes (`top_floats`).
     fn offer_view(&self, _cx: &mut Cx<Client>) -> Option<El> {
+        if self.app_update.is_some() {
+            return None;
+        }
         let (key, offer) = self.offer()?;
         let th = &self.th;
+        let server = offer_from(
+            &self.server(&key).map(Server::name).unwrap_or_default(),
+            &offer.host,
+        );
         let (k1, k2, v1, v2, href) = (
             key.clone(),
             key,
@@ -5029,45 +5042,83 @@ impl Client {
             th,
         )
         .on_press(move |this: &mut Client| this.noticed(&k2, &v2));
+        let card = |words: String, buttons: Vec<El>| {
+            parts::float(true, th)
+                .key("offer")
+                .role("status")
+                .max_w(560.0)
+                .child(
+                    row()
+                        .center_y()
+                        .gap(theme::S3)
+                        .px(theme::S4)
+                        .py(theme::S2)
+                        .child(
+                            parts::small(words.trim().to_owned(), th.text)
+                                .grow(1.0)
+                                .shrink()
+                                .wrap(),
+                        )
+                        .children(buttons),
+                )
+        };
         // Where it can replace itself: Update, as the desktop app has it.
         if self.self_update(&offer).is_some() {
             let words = tp(
                 "sidebar.app.updateOffer",
-                &[("version", &offer.version), ("server", &offer.host)],
+                &[("version", &offer.version), ("server", &server)],
             );
             let load = parts::small_btn(
                 "offer-update",
                 t("sidebar.app.update"),
-                parts::Kind::Primary,
+                parts::Kind::Plain,
                 th,
             )
             .help(format!("sha256 {}", offer.sha256))
             .on_press(move |this: &mut Client| this.load_update(offer.clone()));
-            return Some(self.notice_row("offer", words, vec![load, dismiss]));
+            return Some(card(words, vec![load, dismiss]));
         }
         // The words around the link, and the link's, as the web has them.
         let words = tp(
             "sidebar.app.desktopNotice",
-            &[("version", &offer.version), ("server", &offer.host)],
+            &[("version", &offer.version), ("server", &server)],
         );
         let (before, rest) = words.split_once("<link>").unwrap_or((&words, ""));
         let (link, after) = rest.split_once("</link>").unwrap_or((rest, ""));
-        let get = parts::small_btn(
-            "offer-get",
-            link.trim().to_owned(),
-            parts::Kind::Primary,
-            th,
+        let get = parts::small_btn("offer-get", link.trim().to_owned(), parts::Kind::Plain, th)
+            .help(format!("sha256 {}", offer.sha256))
+            .on_press_tx(move |this: &mut Client, tx| {
+                // What a server names is opened only as a link of the web:
+                // Rune refuses anything else.
+                if let Err(e) = tx.open_url(&href) {
+                    this.say_notice(format!("{e:?}"));
+                }
+                this.noticed(&k1, &v1);
+            });
+        Some(card(format!("{before}{after}"), vec![get, dismiss]))
+    }
+
+    /// What floats at the top of the window, under dialogs and the picture
+    /// viewer: the offer of a newer version, then the pokes.
+    fn top_floats(&self, cx: &mut Cx<Client>) -> Option<El> {
+        let offer = self.offer_view(cx);
+        let pokes = self.pokes_view();
+        if offer.is_none() && pokes.is_none() {
+            return None;
+        }
+        Some(
+            row()
+                .key("pokes")
+                .pin(Some(0.0), Some(theme::S4), Some(0.0), None)
+                .justify_center()
+                .child(
+                    col()
+                        .gap(theme::S2)
+                        .items_center()
+                        .children(offer)
+                        .children(pokes),
+                ),
         )
-        .help(format!("sha256 {}", offer.sha256))
-        .on_press_tx(move |this: &mut Client, tx| {
-            // What a server names is opened only as a link of the web:
-            // Rune refuses anything else.
-            if let Err(e) = tx.open_url(&href) {
-                this.say_notice(format!("{e:?}"));
-            }
-            this.noticed(&k1, &v1);
-        });
-        Some(self.notice_row("offer", format!("{before}{after}"), vec![get, dismiss]))
     }
 
     /// The update being loaded, loaded, or failed (`App.svelte`).
@@ -5422,6 +5473,17 @@ pub(crate) fn share_detail(stats: &crate::net::ShareStats) -> String {
 fn one_decimal(n: f32) -> String {
     let n = if n.is_finite() { n.max(0.0) } else { 0.0 };
     i18n::decimal(f64::from(n), 1)
+}
+
+/// The server that offers a version, as it is named in the offer: by its
+/// name and, beside it, the host the file would come from.
+pub(crate) fn offer_from(name: &str, host: &str) -> String {
+    let name = name.trim();
+    if name.is_empty() || name.eq_ignore_ascii_case(host) {
+        host.to_owned()
+    } else {
+        format!("{} ({host})", cut(name, 64))
+    }
 }
 
 #[cfg(test)]
@@ -6321,5 +6383,21 @@ mod tests {
         };
         p.known.insert(thumb(1), Pic::Missing(long_ago));
         assert!(p.want(&thumb(1)).1, "given up on for good");
+    }
+
+    // An offer names the server by its name, with the host beside it: a
+    // name alone may be anyone's.
+    #[test]
+    fn an_offer_names_its_server_and_host() {
+        assert_eq!(
+            offer_from("Lighthouse", "chat.example.org"),
+            "Lighthouse (chat.example.org)"
+        );
+        assert_eq!(offer_from("  ", "chat.example.org"), "chat.example.org");
+        assert_eq!(
+            offer_from("chat.example.org", "chat.example.org"),
+            "chat.example.org"
+        );
+        assert!(offer_from(&"n".repeat(500), "h").chars().count() < 80);
     }
 }

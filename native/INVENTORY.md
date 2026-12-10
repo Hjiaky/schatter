@@ -582,8 +582,8 @@ Sizes: S = under about 50 lines and certain; M; L.
 | Narrow window: navigation and members as drawers with a veil | App.svelte:113-115, 231-280; app:75 | window is at least 720 wide (main.rs `min_size`) | n/a | | |
 | Theme and accent follow the settings and the system | App.svelte:38-42 | ui.rs:1106-1127, 2645-2661 | present | | |
 | Less motion from the settings | App.svelte:45-47 | ui/settings.rs:1901 (switch), ui.rs:1104, 3599 | present | - |  |
-| Update / notice bar at the top | App.svelte:119-161 | ui.rs:2972 (above the chat) | present | | |
-| Pokes shown as cards (4 at once) | srv:360, 3414; components/Pokes.svelte | ui/members.rs:628 | present | | |
+| Update / notice bar at the top | App.svelte:119-161 | ui.rs:2972 (above the chat) | present | On purpose: a newer version on offer floats at the top as the web's `.update` card, with a plain button (any server may offer a program), naming the server by its name and host (`ui.rs` `offer_view`, `offer_from`); the update loading and the other notices stay a bar | |
+| Pokes shown as cards (4 at once) | srv:360, 3414; components/Pokes.svelte | ui/members.rs:628 | present | Drawn under dialogs and the picture viewer, with the offer of a newer version above them (`ui.rs` `top_floats`) | |
 | "Pick a conversation" / "No conversations" in the DM view | App.svelte:97-98 | ui/inbox.rs:405 (`dm_pick`) | present | - |  |
 | News of new cases | app:657-669 | ui/cases.rs:1022 (`case_news`) | present | - |  |
 | **Games (app level)** | | | | | |
