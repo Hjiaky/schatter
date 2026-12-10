@@ -302,7 +302,7 @@ pub fn input(field: El, th: &Theme) -> El {
 fn lifted(e: El, th: &Theme) -> El {
     let e = e.box_shadow(Shadow {
         spread: 1.0,
-        color: th.ring,
+        color: th.line(),
         ..Shadow::default()
     });
     if th.material == Material::Clear {
@@ -341,7 +341,7 @@ pub fn float_r(ground: bool, radius: f32, th: &Theme) -> El {
 pub fn toolbar(th: &Theme) -> El {
     material::pane(row().radius(RADIUS_S), false, true, RADIUS_S, th).box_shadow(Shadow {
         spread: 1.0,
-        color: th.ring,
+        color: th.line(),
         ..Shadow::default()
     })
 }
@@ -359,7 +359,7 @@ pub fn popover(th: &Theme) -> El {
 
 /// A line between two groups of a menu's entries.
 pub fn menu_line(th: &Theme) -> El {
-    el().h(1.0).mx(S2).my(S1).fill(th.ring)
+    el().h(1.0).mx(S2).my(S1).fill(th.line())
 }
 
 /// `.menu-item`.

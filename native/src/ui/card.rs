@@ -751,7 +751,7 @@ impl Client {
                     .absolute(x - side / 2.0, y - side / 2.0)
                     .size(side, side)
                     .fill(th.surface)
-                    .border(1.0, th.ring)
+                    .border(1.0, th.line())
                     .rotate(std::f32::consts::FRAC_PI_4),
             );
         }

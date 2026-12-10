@@ -643,7 +643,7 @@ pub fn blocks(m: &MsgRow, th: &Theme) -> El {
                         .radius(RADIUS_S)
                         .fill(th.fill)
                         // A hairline keeps its edge on a row pointed at.
-                        .border(1.0, th.ring)
+                        .border(1.0, th.line())
                         .child(
                             // `0.92em` of the text, with its line height.
                             {
@@ -943,8 +943,12 @@ pub fn files(m: &MsgRow, th: &Theme) -> El {
                 .py(S2)
                 .max_w(360.0)
                 .radius(RADIUS_S)
-                .fill(th.surface)
-                .border(1.0, th.ring)
+                .fill(if super::theme::LINES {
+                    th.surface
+                } else {
+                    th.fill
+                })
+                .border(1.0, th.line())
                 .child(icon(
                     if f.mime.starts_with("audio/") {
                         "music"

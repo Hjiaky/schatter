@@ -53,6 +53,9 @@ pub const MAX_CHROMA: f32 = 0.3;
 
 /// Type as Rune takes it: the three sizes, at the weight of running text.
 /// A text says its own style; nothing is inherited from what is around it.
+/// Whether what is set apart gets a hairline ([`Theme::line`]).
+pub const LINES: bool = !matches!(option_env!("SCHATTER_LINES"), Some("none"));
+
 /// Lines are as high as the web client's ([`line_of`]).
 pub const TEXT_S: TextStyle = TextStyle::new(FS_S, 400.0).lh(line_of(FS_S));
 pub const TEXT_M: TextStyle = TextStyle::new(FS_M, 400.0).lh(line_of(FS_M));
@@ -565,6 +568,14 @@ impl Default for Look {
 }
 
 impl Theme {
+    /// The hairline that rims what floats, a block of code, a file and a
+    /// menu's groups: `ring`, or nothing in a build made with
+    /// `SCHATTER_LINES=none`, where areas are told apart by their ground
+    /// alone.
+    pub fn line(&self) -> Color {
+        if LINES { self.ring } else { transparent() }
+    }
+
     /// The theme `look` stands for, where the system is dark or light as
     /// `system_dark` says.
     pub fn new(look: &Look, system_dark: bool) -> Self {

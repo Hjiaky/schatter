@@ -995,7 +995,7 @@ impl Client {
                 .gap(S1)
                 .radius(RADIUS_S)
                 .fill(th.surface_rail)
-                .border(1.0, th.ring);
+                .border(1.0, th.line());
             if p.voice.is_some() {
                 well = well.child(small(t("people.facts.connection"), th.text_3));
             }

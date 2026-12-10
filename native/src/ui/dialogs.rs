@@ -1558,7 +1558,7 @@ impl Client {
                     .py(S2),
             );
         }
-        out.push(el().h(1.0).w_full().mt(S1).fill(th.ring));
+        out.push(el().h(1.0).w_full().mt(S1).fill(th.line()));
         out.push(
             row()
                 .px(S2)
