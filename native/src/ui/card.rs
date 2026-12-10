@@ -284,8 +284,10 @@ impl Client {
                 .pixels_fit(p, SurfaceFit::Fill),
             _ => self.card_picture(&key, &me, drawn),
         };
+        // The buttons stand level with the band and as tall as it; what
+        // is said under the band does not move them.
         let mut line = row()
-            .center_y()
+            .items_start()
             .gap(S2)
             .child(
                 col()
@@ -313,16 +315,17 @@ impl Client {
                     Kind::Plain,
                     th,
                 )
+                .h(drawn.1)
                 .on_press_tx(|this: &mut Client, tx| this.choose_card(tx)),
             );
         if has_picture {
             line = line.child(
-                parts::btn("set-card-remove", t("common.remove"), Kind::Quiet, th).on_press(
-                    |this: &mut Client| {
+                parts::btn("set-card-remove", t("common.remove"), Kind::Quiet, th)
+                    .h(drawn.1)
+                    .on_press(|this: &mut Client| {
                         this.own.card_error = None;
                         this.send(Cmd::SetCard(None));
-                    },
-                ),
+                    }),
             );
         }
         Some(
