@@ -1277,8 +1277,8 @@ async fn a_case_open_and_idle() {
 
 /// Where the collection's buttons are, in the window as it opens.
 const NEWS_SHOW: (u32, u32) = (826, 128);
-const OPEN_CASE: (u32, u32) = (404, 545);
-const WEAR: (u32, u32) = (604, 458);
+const OPEN_CASE: (u32, u32) = (404, 451);
+const WEAR: (u32, u32) = (1000, 452);
 /// With an item held: the button that opens a case, and the card in the
 /// right-hand column once a case was opened.
 const OPEN_HELD: (u32, u32) = (404, 519);
