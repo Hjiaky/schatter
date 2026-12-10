@@ -215,6 +215,11 @@ fn icons(here: &Path, out_dir: &Path) {
             "key",
             "M14 9a4.5 4.5 0 1 1-4.2 6.1L3 15v-3h3v-2h3l.9-.9A4.5 4.5 0 0 1 14 9zM15.5 12.5v.1",
         ),
+        // The file browser's folders (`ui/dialogs.rs`).
+        (
+            "folder",
+            "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z",
+        ),
         (
             "logout",
             "M10 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4M15 8l4 4-4 4M19 12H9",

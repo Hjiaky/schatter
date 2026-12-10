@@ -1061,7 +1061,7 @@ impl Client {
                     d.problem = None;
                 }
             });
-        let cancel = parts::small_btn("dlg-files-ask-cancel", t("common.cancel"), Kind::Quiet, th)
+        let cancel = parts::btn("dlg-files-ask-cancel", t("common.cancel"), Kind::Quiet, th)
             .on_press(|s: &mut Client| {
                 if let Some(Dialog::Files(d)) = &mut s.dialog {
                     d.ask = None;
@@ -1076,19 +1076,16 @@ impl Client {
             for (i, target) in folders.iter().take(MAX_FOLDERS).enumerate() {
                 let here = folder_of(&f.folder) == *target;
                 let (file, to) = (f.clone(), target.clone());
-                let item = parts::menu_item(
-                    format!("dlg-files-move-to-{i}"),
-                    Some("file"),
-                    cut(target, 120),
-                    false,
-                    th,
-                );
+                // A folder, with a folder's icon (native: the web's has
+                // a file's, which says the wrong thing).
+                let key = format!("dlg-files-move-to-{i}");
+                // Where the file is: not a place to move it to.
                 list = list.child(if here {
-                    item.opacity(0.5)
+                    parts::menu_item_off(key, Some("folder"), cut(target, 120), th)
                 } else {
-                    item.on_press_tx(move |s: &mut Client, tx| {
-                        s.files_move_to(file.clone(), to.clone(), tx)
-                    })
+                    parts::menu_item(key, Some("folder"), cut(target, 120), false, th).on_press_tx(
+                        move |s: &mut Client, tx| s.files_move_to(file.clone(), to.clone(), tx),
+                    )
                 });
             }
             let file = f.clone();
@@ -1115,12 +1112,21 @@ impl Client {
                 .child(list)
                 .child(row().justify_end().child(cancel));
         }
+        // Made to move a file into, it says so (native: the web's asks
+        // for a "New folder" as though nothing were moved).
         let label = match ask {
             FileAsk::Rename(_) => t("files.renameTitle"),
+            FileAsk::Folder(Some(f)) => {
+                tp("native.files.moveToNew", &[("name", &cut(&f.name, 64))])
+            }
             _ => t("files.newFolder"),
         };
         let field_label = match ask {
             FileAsk::Rename(_) => t("common.name"),
+            FileAsk::Folder(Some(_)) => tp(
+                "native.files.folderInside",
+                &[("folder", &cut(&d.folder, 80))],
+            ),
             _ => tp("files.nameInside", &[("folder", &cut(&d.folder, 80))]),
         };
         let empty = field.text.trim().is_empty();
@@ -1141,7 +1147,7 @@ impl Client {
             .child(boxed_field(field_label, field, th))
             .children(d.problem.clone().map(|p| parts::error_text(p, th)))
             .child(row().justify_end().gap(S2).child(cancel).child({
-                let ok = parts::small_btn("dlg-files-prompt-ok", t("files.ok"), Kind::Primary, th);
+                let ok = parts::btn("dlg-files-prompt-ok", t("files.ok"), Kind::Primary, th);
                 // Nothing to press with no name, as the web's
                 // `disabled={!text.trim()}`.
                 if empty {
@@ -1928,6 +1934,13 @@ impl Client {
                 .on_submit(|s: &mut Client, tx| s.add_server_go(tx)),
                 th,
             ))
+            // What one gives a server by adding it (native: the web's
+            // dialog does not say).
+            .child(
+                parts::hint(t("native.addServer.sees"), th)
+                    .key("dlg-add-hint")
+                    .mt(-S3),
+            )
             .children(d.error.clone().map(|e| parts::error_text(e, th)))
             .child(row().justify_end().gap(S2).child({
                 let add = parts::btn("dlg-add-go", t("common.add"), Kind::Primary, th);
@@ -3643,14 +3656,23 @@ impl Client {
                 .child(row().w(36.0).center().child(act))
         };
         let cell = |words: String| small(words, th.text_2).truncate().min_w(0.0);
+        // Each head in the same small, faint words; the column the list
+        // is sorted by has a small chevron, up or down (native: the web's
+        // name head is as large as the names, its mark an arrow of text).
         let head = |i: u8, label: String| {
-            let arrow = if d.sort == i {
-                if d.sort_up { " ▲" } else { " ▼" }
-            } else {
-                ""
-            };
-            small(format!("{label}{arrow}"), th.text_3)
-                .nowrap()
+            let mark = (d.sort == i).then(|| {
+                let chevron = super::icons::icon("chevron", 12.0, th.text_3);
+                if d.sort_up {
+                    chevron.rotate(std::f32::consts::PI)
+                } else {
+                    chevron
+                }
+            });
+            row()
+                .center_y()
+                .gap(2.0)
+                .child(small(label, th.text_3).nowrap())
+                .children(mark)
                 .key(format!("dlg-sort-{i}"))
                 .reachable()
                 .cursor(Cursor::Pointer)
@@ -3665,19 +3687,18 @@ impl Client {
                     }
                 })
         };
+        let heads = cells(
+            head(0, t("common.name")),
+            head(1, t("files.size")),
+            head(2, t("files.date")),
+            head(3, t("files.from")),
+            el(),
+        );
         let mut table = col()
             .key("dlg-file-list")
             .grow(1.0)
             .min_h(0.0)
-            .scroll(ScrollSpec::default())
-            .child(cells(
-                // `.cell.name`: as the names under it.
-                head(0, t("common.name")).font(TEXT_M).color(th.text),
-                head(1, t("files.size")),
-                head(2, t("files.date")),
-                head(3, t("files.from")),
-                el(),
-            ));
+            .scroll(ScrollSpec::default());
         let subfolders: Vec<&String> = folders
             .iter()
             .filter(|f| {
@@ -3701,12 +3722,13 @@ impl Client {
             let f2 = (*f).clone();
             table = table.child(
                 cells(
-                    parts::words(
-                        format!("▸ {}", cut(f.rsplit('/').next().unwrap_or(""), 64)),
-                        th.text,
-                    )
-                    .truncate()
-                    .min_w(0.0),
+                    named_row(
+                        "folder",
+                        parts::words(cut(f.rsplit('/').next().unwrap_or(""), 64), th.text)
+                            .truncate()
+                            .min_w(0.0),
+                        th,
+                    ),
                     el(),
                     el(),
                     el(),
@@ -3734,7 +3756,11 @@ impl Client {
             };
             table = table.child(
                 cells(
-                    parts::words(cut(name, 120), th.text).truncate().min_w(0.0),
+                    named_row(
+                        "upload",
+                        parts::words(cut(name, 120), th.text).truncate().min_w(0.0),
+                        th,
+                    ),
                     cell(done),
                     el(),
                     el(),
@@ -3744,6 +3770,10 @@ impl Client {
             );
         }
         let none = entries.is_empty() && subfolders.is_empty() && uploads.is_empty();
+        // The heads only over rows to head.
+        if !none {
+            table = table.child(heads);
+        }
         let mut menu = None;
         for (i, e) in entries.into_iter().take(2000).enumerate() {
             let may = may_act_on_file(
@@ -3759,10 +3789,14 @@ impl Client {
             }
             table = table.child(
                 cells(
-                    parts::words(cut(&crate::fetch::safe_name(&e.name), 120), th.text)
-                        .truncate()
-                        .min_w(0.0)
-                        .help(cut(&e.name, 255)),
+                    named_row(
+                        "file",
+                        parts::words(cut(&crate::fetch::safe_name(&e.name), 120), th.text)
+                            .truncate()
+                            .min_w(0.0)
+                            .help(cut(&e.name, 255)),
+                        th,
+                    ),
                     cell(super::chat::size(e.size.max(0) as u64)),
                     cell(time::day(e.ts)).help(time::full(e.ts)),
                     cell(cut(&state.name_of(&e.uploader), 32)),
@@ -3788,22 +3822,59 @@ impl Client {
                 .hover_fill(th.fill),
             );
         }
-        if none {
+        // Said once: a folder made here and still empty says what becomes
+        // of it, anywhere else that nothing is here.
+        let placeholder = d.folder != "/" && none;
+        if none && !placeholder {
             table = table.child(parts::hint(t("files.noneHere"), th));
         }
-        let path = d
-            .channel
-            .as_deref()
-            .and_then(|c| state.channel(c))
-            .map(|c| format!("#{} {}", cut(&c.name, 48), cut(&d.folder, 120)))
-            .unwrap_or_default();
+        // Where one is, "#general › maps › old", each step back pressable
+        // (native: the web's line is "#general /maps/old", words only).
+        let mut path = row()
+            .key("dlg-files-path")
+            .center_y()
+            .gap(S1)
+            .grow(1.0)
+            .min_w(0.0);
+        if let Some(c) = d.channel.as_deref().and_then(|c| state.channel(c)) {
+            let steps = crumbs(&d.folder);
+            let step = |key: String, words: String, to: Option<String>| {
+                let last = to.is_none();
+                let el = parts::words(words, if last { th.text } else { th.text_2 })
+                    .nowrap()
+                    .key(key);
+                match to {
+                    None => el.truncate().min_w(0.0),
+                    Some(to) => el
+                        .reachable()
+                        .cursor(Cursor::Pointer)
+                        .px(2.0)
+                        .radius(RADIUS_S)
+                        .hover_fill(th.fill)
+                        .on_press(move |s: &mut Client| {
+                            if let Some(Dialog::Files(d)) = &mut s.dialog {
+                                d.menu = None;
+                                d.go(to.clone());
+                            }
+                        }),
+                }
+            };
+            path = path.child(step(
+                "dlg-files-crumb-root".into(),
+                format!("#{}", cut(&c.name, 48)),
+                (!steps.is_empty()).then(|| "/".to_owned()),
+            ));
+            let n = steps.len();
+            for (i, (name, to)) in steps.into_iter().enumerate() {
+                path = path.child(small("›", th.text_3)).child(step(
+                    format!("dlg-files-crumb-{i}"),
+                    cut(&name, 48),
+                    (i + 1 < n).then_some(to),
+                ));
+            }
+        }
         // `.bar`: where one is, Upload with its icon, New folder.
-        let mut bar = row().center_y().gap(S2).child(
-            parts::words(path, th.text_2)
-                .truncate()
-                .grow(1.0)
-                .min_w(0.0),
-        );
+        let mut bar = row().center_y().gap(S2).child(path);
         if can_upload {
             bar = bar.child(
                 parts::btn_icon(
@@ -3844,7 +3915,7 @@ impl Client {
         if let Some((notice, _)) = &self.notice {
             pane = pane.child(parts::status_text("dlg-files-notice", notice.clone(), th));
         }
-        if d.folder != "/" && none {
+        if placeholder {
             pane = pane.child(parts::hint(t("files.emptyFolder"), th));
         }
         pane = pane.child(table);
@@ -4580,8 +4651,48 @@ fn describe(act: &str, names: &Names<'_>) -> String {
     }
 }
 
+/// The steps of a folder's path, each with the folder it goes to:
+/// "/maps/old" is `maps` (to "/maps") and `old` (to "/maps/old"); "/" has
+/// none.
+fn crumbs(folder: &str) -> Vec<(String, String)> {
+    let mut to = String::new();
+    folder
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .map(|name| {
+            to.push('/');
+            to.push_str(name);
+            (name.to_owned(), to.clone())
+        })
+        .collect()
+}
+
+/// A name in the file browser's list after its icon of 16 pixels: a
+/// folder's, a file's, or an upload's (native: the web's list has none).
+fn named_row(icon_name: &str, name: El, th: &Theme) -> El {
+    row()
+        .center_y()
+        .gap(S2)
+        .min_w(0.0)
+        .child(super::icons::icon(icon_name, 16.0, th.text_3))
+        .child(name)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_folder_path_is_cut_into_steps() {
+        assert!(crumbs("/").is_empty());
+        assert_eq!(crumbs("/maps"), vec![("maps".into(), "/maps".into())]);
+        assert_eq!(
+            crumbs("/maps/old"),
+            vec![
+                ("maps".to_owned(), "/maps".to_owned()),
+                ("old".to_owned(), "/maps/old".to_owned())
+            ]
+        );
+    }
+
     use super::*;
 
     #[test]
