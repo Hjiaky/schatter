@@ -1,5 +1,5 @@
 import { BLINK_MS, shouldBlink, type AttentionTrigger } from './attention';
-import { identitySetAside, importIdentity, loadIdentity, saveIdentity, type Identity } from './identity';
+import { downloadIdentity, holdsIdentity, identitySetAside, importIdentity, keepPrevious, loadIdentity, saveIdentity, type Identity } from './identity';
 import { filesLabel, sha256Hex } from './files';
 import { SvelteMap } from 'svelte/reactivity';
 import { Inbox } from './inbox.svelte';
@@ -11,7 +11,7 @@ import { ServerConn, type ConnHooks, type Poke, type ReactionToMine } from './se
 import { LocalSounds } from './sounds.svelte';
 import { Staged, type StagedFile } from './staged';
 import { Settings } from './settings.svelte';
-import { cleanName, hasStored, loadJson, parseHashParams, parseServerAddress, refusedHere, saveJson, prepareCard, preparePicture } from './util';
+import { cleanName, fingerprint, hasStored, loadJson, parseHashParams, parseServerAddress, refusedHere, saveJson, prepareCard, preparePicture } from './util';
 import { Voice } from './voice.svelte';
 import { createIdentity } from './identity';
 import { GameSession, loadModule } from './game/session.svelte';
@@ -29,7 +29,7 @@ interface SavedServer {
 }
 
 export type Dialog =
-  | { kind: 'settings'; tab?: 'profile' }
+  | { kind: 'settings'; tab?: 'profile' | 'about' }
   | { kind: 'add-server' }
   | { kind: 'new-dm' }
   | { kind: 'invite'; conn: ServerConn }
@@ -45,7 +45,8 @@ export type Dialog =
   /** The owner gives a member cases. */
   | { kind: 'gift-cases'; conn: ServerConn; user: string }
   | { kind: 'files'; conn: ServerConn; channel?: string }
-  | { kind: 'confirm'; title: string; body: string; action: string; danger?: boolean; run: () => void };
+  /** `other`: a button beside the action that does something first and leaves the question open ("Export first"). */
+  | { kind: 'confirm'; title: string; body: string; action: string; danger?: boolean; run: () => void; other?: { label: string; run: () => void } };
 
 const UPDATE_CHECK_MS = 5 * 60 * 1000;
 
@@ -229,6 +230,11 @@ export class App {
 
   /** The browser only: the server this page came from now serves another build of it. */
   updateReady = $state(false);
+  /**
+   * The app only: the version it now is, when it was another the last time it ran; said once, as
+   * the native client says it, with the way to what changed. Null otherwise.
+   */
+  updatedTo = $state<string | null>(updatedTo());
   /** Told once and put off: this page does not ask again. */
   private updateLater = false;
 
@@ -1067,6 +1073,66 @@ export class App {
     this.traceGame(`game sounds ${this.gameSound ? 'on' : 'off'}`);
   }
 
+  /**
+   * An identity file met where it was not asked for (dropped on the window, attached to a message,
+   * put in a channel's files): it is never sent; it is offered to be taken instead, after asking,
+   * with the chance to save the one in use first. `done` runs once it was taken.
+   */
+  offerIdentity(text: string, done?: () => void): void {
+    let next: Identity;
+    try {
+      next = importIdentity(text);
+    } catch (e) {
+      this.say((e as Error).message);
+      return;
+    }
+    if (next.pub === this.identity.pub) {
+      this.say(t('settings.identity.already'));
+      return;
+    }
+    const current = this.identity;
+    this.dialog = {
+      kind: 'confirm',
+      title: t('settings.identity.replaceTitle'),
+      body: t('settings.identity.replaceBody', {
+        name: next.name || t('settings.identity.unnamed'),
+        key: fingerprint(next.pub),
+        current: current.name || t('settings.identity.unnamed'),
+      }),
+      action: t('settings.identity.replace'),
+      danger: true,
+      other: { label: t('settings.identity.exportFirst'), run: () => downloadIdentity(current) },
+      run: () => {
+        this.importIdentity(text);
+        done?.();
+      },
+    };
+  }
+
+  /**
+   * Of `files`, those that are not identities. Each identity among them is held back: the person
+   * is told it is never sent, and it is offered to be taken.
+   */
+  async withoutIdentities<T extends Blob>(files: T[]): Promise<T[]> {
+    const kept: T[] = [];
+    let held: T | null = null;
+    for (const f of files) {
+      if (await holdsIdentity(f)) held ??= f;
+      else kept.push(f);
+    }
+    if (held) {
+      this.say(t('settings.identity.neverSent'));
+      const text = await held.text().catch(() => '');
+      if (text) this.offerIdentity(text);
+    }
+    return kept;
+  }
+
+  /** A word for the person where they are: the server in view says it, or else nothing can. */
+  private say(text: string): void {
+    if (this.active) this.active.notice = text;
+  }
+
   /** Replace the identity with an imported one and reconnect everywhere. */
   importIdentity(text: string): void {
     const next = importIdentity(text);
@@ -1085,6 +1151,8 @@ export class App {
         /* storage blocked: nothing was kept anyway */
       }
     }
+    // The one that goes is kept beside it: an import does not lose a key that was never exported.
+    if (next.pub !== this.identity.pub && this.identity.name) keepPrevious(this.identity);
     this.identity = next;
     saveIdentity(next);
     this.inbox.setUser(next.pub);
@@ -1104,4 +1172,17 @@ export const app = new App();
 // script. Nothing that comes later finds the app under a known name.
 if (typeof window !== 'undefined' && (window as unknown as { __schatterTest?: unknown }).__schatterTest === true) {
   (window as unknown as { __schatter: App }).__schatter = app;
+}
+
+/** Where the desktop app's version of the last run is kept, to say once that it changed. */
+const SEEN_VERSION_KEY = 'schatter.version';
+
+function updatedTo(): string | null {
+  const now = typeof window !== 'undefined' ? (window.schatterDesktop?.version ?? '') : '';
+  if (!now) return null;
+  const before = loadJson<string>(SEEN_VERSION_KEY, '');
+  if (before === now) return null;
+  saveJson(SEEN_VERSION_KEY, now);
+  // The first run has nothing it changed from.
+  return before ? now : null;
 }

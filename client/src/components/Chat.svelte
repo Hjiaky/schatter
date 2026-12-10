@@ -570,13 +570,19 @@
   function onPaste(e: ClipboardEvent) {
     if (!canAttach || !e.clipboardData?.files.length) return;
     e.preventDefault();
-    addFiles(e.clipboardData.files);
+    void attach(e.clipboardData.files);
+  }
+
+  /** Files to go with the message, an identity file among them held back: it holds a key. */
+  async function attach(list: Iterable<File>) {
+    const files = await app.withoutIdentities([...list]);
+    if (files.length) addFiles(files);
   }
 
   function onDrop(e: DragEvent) {
     if (!canAttach || !e.dataTransfer?.files.length) return;
     e.preventDefault();
-    addFiles(e.dataTransfer.files);
+    void attach(e.dataTransfer.files);
   }
 
   function send() {
@@ -1030,7 +1036,7 @@
         hidden
         data-testid="attach-file"
         onchange={(e) => {
-          addFiles(e.currentTarget.files ?? []);
+          void attach([...(e.currentTarget.files ?? [])]);
           e.currentTarget.value = '';
         }}
       />

@@ -7,14 +7,14 @@
 <script lang="ts">
   import { app } from '../lib/app.svelte';
   import type { AttentionTrigger } from '../lib/attention';
-  import { exportIdentity } from '../lib/identity';
+  import { IDENTITY_EXT, IDENTITY_MOST, downloadIdentity, importIdentity, type Identity } from '../lib/identity';
   import type { DesktopKey } from '../lib/protocol';
   import { canChooseOutput, choosable } from '../lib/devices';
   import { GATE_MAX_DB, GATE_MIN_DB, SCREEN_MBIT, type ScreenFps, keyLabel } from '../lib/settings.svelte';
   import { shareDetail } from '../lib/voice.svelte';
   import { ACCENT_MAX_CHROMA, ACCENT_PICKS, THEMES, accentColour, accentNow } from '../lib/themes';
   import { LOCALES, formatNumber, t, type Key } from '../lib/i18n.svelte';
-  import { cleanName, copyText, formatBytes, nameError, shortId } from '../lib/util';
+  import { cleanName, copyText, formatBytes, fingerprint, nameError } from '../lib/util';
   import { cardLook } from '../lib/look';
   import Avatar from './Avatar.svelte';
   import SkinBand from './SkinBand.svelte';
@@ -25,7 +25,7 @@
   import Term from './Term.svelte';
 
   // `open`: the page asked for by whoever opened the settings (one's own card asks for the profile).
-  let { onclose, open }: { onclose: () => void; open?: 'profile' } = $props();
+  let { onclose, open }: { onclose: () => void; open?: 'profile' | 'about' } = $props();
 
   // The names of the themes, which are kept in lib/themes.ts in English. An id not listed here shows its own name.
   const THEME_NAME: Record<string, Key> = {
@@ -243,16 +243,11 @@
   }
 
   function doExport() {
-    const blob = new Blob([exportIdentity(app.identity)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `schatter-identity-${app.identity.pub.slice(0, 8)}.json`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    downloadIdentity(app.identity);
   }
+
+  // An identity from a file is asked about before it takes the place of the one in use.
+  let offered = $state<{ text: string; next: Identity } | null>(null);
 
   async function doImport(e: Event) {
     const input = e.currentTarget as HTMLInputElement;
@@ -261,13 +256,28 @@
     if (!file) return;
     importError = null;
     imported = false;
+    offered = null;
     try {
-      app.importIdentity(await file.text());
+      if (file.size > IDENTITY_MOST) throw new Error(t('core.identity.notFile'));
+      const text = await file.text();
+      const next = importIdentity(text);
+      if (next.pub === app.identity.pub) importError = t('settings.identity.already');
+      else offered = { text, next };
+    } catch (err) {
+      importError = (err as Error).message;
+    }
+  }
+
+  function replaceIdentity() {
+    if (!offered) return;
+    try {
+      app.importIdentity(offered.text);
       name = app.identity.name;
       imported = true;
     } catch (err) {
       importError = (err as Error).message;
     }
+    offered = null;
   }
 
   function changed(reacquire: boolean) {
@@ -431,6 +441,10 @@
               {/if}
               <input bind:this={cardInput} type="file" accept="image/png,image/jpeg,image/gif" hidden data-testid="card-file" onchange={chooseCard} />
             </div>
+            <!-- With none chosen, the band is a stand-in, said so that it is not taken for a picture set. -->
+            {#if !app.cardPicture}
+              <p class="hint" data-testid="card-stand-in">{t(app.active?.skinOf(app.identity.pub) ? 'settings.card.worn' : 'settings.card.fromKey')}</p>
+            {/if}
             <p class="hint">{t(app.cardPicture ? 'settings.card.hintSet' : 'settings.card.hint')}</p>
             {#if cardError}<p class="error-text" role="alert" data-testid="card-error">{cardError}</p>{/if}
           </section>
@@ -448,7 +462,7 @@
               <span class="label">
                 <Term tip={t('settings.identity.pubKeyTip')}>{t('settings.identity.pubKey')}</Term>
               </span>
-              <span class="mono" title={app.identity.pub} data-testid="fingerprint">{shortId(app.identity.pub)}</span>
+              <span class="mono" title={app.identity.pub} data-testid="fingerprint">{fingerprint(app.identity.pub)}</span>
             </span>
             <button class="btn quiet" onclick={copyKey}>{copied ? t('common.copied') : t('common.copy')}</button>
           </div>
@@ -458,12 +472,28 @@
             <input
               bind:this={fileInput}
               type="file"
-              accept="application/json,.json"
+              accept=".{IDENTITY_EXT},.json,application/json"
               hidden
               data-testid="identity-file"
               onchange={doImport}
             />
           </div>
+          {#if offered}
+            <div class="ask" role="alertdialog" aria-labelledby="identity-ask">
+              <p id="identity-ask">
+                {t('settings.identity.replaceBody', {
+                  name: offered.next.name || t('settings.identity.unnamed'),
+                  key: fingerprint(offered.next.pub),
+                  current: app.identity.name || t('settings.identity.unnamed'),
+                })}
+              </p>
+              <div class="line">
+                <button class="btn quiet" onclick={() => (offered = null)}>{t('common.cancel')}</button>
+                <button class="btn" onclick={doExport}>{t('settings.identity.exportFirst')}</button>
+                <button class="btn danger" data-testid="identity-replace" onclick={replaceIdentity}>{t('settings.identity.replace')}</button>
+              </div>
+            </div>
+          {/if}
           {#if importError}<p class="error-text" role="alert">{importError}</p>{/if}
           {#if imported}<p class="hint" role="status">{t('settings.identity.imported', { name: app.identity.name })}</p>{/if}
         </section>
@@ -1094,6 +1124,14 @@
   h3 {
     font-size: var(--fs-m);
     color: var(--text);
+  }
+
+  .ask {
+    display: grid;
+    gap: var(--s2);
+    padding: var(--s3);
+    border-radius: var(--radius-s);
+    background: var(--danger-soft);
   }
 
   .line {

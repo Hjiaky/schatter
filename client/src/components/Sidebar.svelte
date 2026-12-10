@@ -559,8 +559,13 @@
             {shareLine(voice.shareStats)}
           </span>
         {:else}
-          <span class="hint truncate">
-            {voiceChannelName}{voice.conn && voice.conn !== conn ? ` · ${voice.conn.name}` : ''}
+          <!-- The microphone's state first, where the call is, as in the native client. -->
+          <span class="hint truncate" data-testid="voice-place">
+            {#if voice.status === 'connected' && !voice.silenced}{voice.deafened
+                ? t('sidebar.voice.stateDeafened')
+                : voice.muted
+                  ? t('sidebar.voice.stateMuted')
+                  : t('sidebar.voice.stateOn')} · {/if}{voiceChannelName}{voice.conn && voice.conn !== conn ? ` · ${voice.conn.name}` : ''}
           </span>
         {/if}
       </div>
@@ -639,7 +644,7 @@
           {/if}
         {/if}
         <button
-          class="icon-btn"
+          class="icon-btn leave"
           data-testid="voice-leave"
           aria-label={voice.status === 'failed' ? t('sidebar.dismiss') : t('sidebar.voice.leave')}
           title={voice.status === 'failed' ? t('sidebar.dismiss') : t('sidebar.voice.leave')}
@@ -1144,5 +1149,15 @@
   .me:hover .gear,
   .me:focus-visible .gear {
     opacity: 1;
+  }
+
+  /* Hanging up is set apart from the switches, in the colour of what ends something. */
+  .voice-actions .leave {
+    margin-left: var(--s2);
+    color: var(--danger);
+  }
+
+  .voice-actions .leave:hover {
+    background: var(--danger-soft);
   }
 </style>

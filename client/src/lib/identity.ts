@@ -2,6 +2,9 @@ import { ed25519 } from '@noble/curves/ed25519.js';
 import { fromHex, loadJson, randomBytes, saveJson, toHex, utf8Bytes, cleanName } from './util';
 import { t } from './i18n.svelte';
 import { MAX_NAME_LEN, nameProblem } from './protocol';
+import { looksLikeIdentity } from './idfile';
+
+export { looksLikeIdentity };
 
 // The one check of a signature, for every place in the web client that checks one.
 export { verify, verifyBytes } from './verify';
@@ -101,4 +104,53 @@ export function importIdentity(text: string): Identity {
   // A name no server would take is left out: the one in use here stays.
   const name = typeof data.name === 'string' ? cleanName(data.name) : '';
   return { secret, pub, name: nameProblem(name, MAX_NAME_LEN) ? '' : name };
+}
+
+/** What an identity file is called on its way out, and taken as on its way in (`.json` too, as before). */
+export const IDENTITY_EXT = 'schatter-identity';
+/** Larger than this, a file is not read to see whether it is an identity: one is a few hundred bytes. */
+export const IDENTITY_MOST = 64 * 1024;
+
+export function identityFileName(id: Identity): string {
+  return `schatter-${id.pub.slice(0, 8)}.${IDENTITY_EXT}`;
+}
+
+/** The identity offered to be saved as a file, under its own name. */
+export function downloadIdentity(id: Identity): void {
+  const blob = new Blob([exportIdentity(id)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = identityFileName(id);
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+/** Whether a file is an identity, read up to `IDENTITY_MOST`. */
+export async function holdsIdentity(file: Blob): Promise<boolean> {
+  if (file.size > IDENTITY_MOST) return false;
+  try {
+    return looksLikeIdentity(await file.text());
+  } catch {
+    return false;
+  }
+}
+
+/** Where an identity that another took the place of is kept, by the first 8 of its key. */
+export const PREVIOUS_KEY = 'schatter.identity.previous';
+
+/**
+ * Keeps `id` beside the one that takes its place, as the native client keeps
+ * `identity.previous-<key>.json`: an import does not lose a key that was not exported.
+ * One already kept under that name is left as it is.
+ */
+export function keepPrevious(id: Identity): void {
+  const at = `${PREVIOUS_KEY}.${id.pub.slice(0, 8)}`;
+  try {
+    if (localStorage.getItem(at) === null) localStorage.setItem(at, JSON.stringify({ secret: id.secret, pub: id.pub, name: id.name }));
+  } catch {
+    /* storage full or blocked: nothing more can be done here */
+  }
 }

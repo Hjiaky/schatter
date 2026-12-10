@@ -82,6 +82,9 @@ export default {
   'sidebar.voice.noShare': 'You may not share your screen here',
   'sidebar.voice.stopShare': 'Stop sharing your screen',
   'sidebar.voice.stopShareShort': 'Stop sharing',
+  'sidebar.voice.stateOn': 'Mic on',
+  'sidebar.voice.stateMuted': 'Muted',
+  'sidebar.voice.stateDeafened': 'Deafened',
   'sidebar.voice.leave': 'Leave voice',
   'sidebar.dismiss': 'Dismiss',
   'sidebar.share.menu': 'What you share',
@@ -113,6 +116,8 @@ export default {
   // The first-run screen.
   'sidebar.welcome.name': 'What should people call you?',
   'sidebar.welcome.continue': 'Continue',
+  'sidebar.welcome.file': 'I have an identity file…',
+  'sidebar.welcome.taken': 'Your identity from the file, key {key}.',
   'sidebar.welcome.hint': 'No account, no email. Your identity is a key that stays on this device.',
 
   // The app's own notices, at the top of the window.
@@ -123,6 +128,8 @@ export default {
   'sidebar.app.updateLoaded': 'Version {version} is loaded. Restart the app now to install it? A call you are in ends.',
   'sidebar.app.restart': 'Restart now',
   'sidebar.app.updateFailed': 'Version {version} from {server} could not be installed. <link>Download it yourself</link>',
+  'sidebar.app.updated': 'Schatter is now version {version}.',
+  'sidebar.app.whatChanged': 'What changed',
   'sidebar.app.updateReady': 'A new version of Schatter is ready on this server.',
   'sidebar.app.reload': 'Reload',
   'sidebar.app.later': 'Later',

@@ -83,6 +83,9 @@ const de: Record<keyof typeof en, string> = {
   'sidebar.voice.noShare': 'Du darfst hier keinen Bildschirm teilen',
   'sidebar.voice.stopShare': 'Bildschirmübertragung beenden',
   'sidebar.voice.stopShareShort': 'Teilen beenden',
+  'sidebar.voice.stateOn': 'Mikrofon an',
+  'sidebar.voice.stateMuted': 'Stumm',
+  'sidebar.voice.stateDeafened': 'Ton aus',
   'sidebar.voice.leave': 'Sprachkanal verlassen',
   'sidebar.dismiss': 'Ausblenden',
   'sidebar.share.menu': 'Was du teilst',
@@ -114,6 +117,8 @@ const de: Record<keyof typeof en, string> = {
   // The first-run screen.
   'sidebar.welcome.name': 'Wie sollen die Leute dich nennen?',
   'sidebar.welcome.continue': 'Weiter',
+  'sidebar.welcome.file': 'Ich habe eine Identitätsdatei…',
+  'sidebar.welcome.taken': 'Deine Identität aus der Datei, Schlüssel {key}.',
   'sidebar.welcome.hint': 'Kein Konto, keine E-Mail. Deine Identität ist ein Schlüssel, der auf diesem Gerät bleibt.',
 
   // The app's own notices, at the top of the window.
@@ -124,6 +129,8 @@ const de: Record<keyof typeof en, string> = {
   'sidebar.app.updateLoaded': 'Version {version} ist geladen. Die App jetzt neu starten, um sie zu installieren? Ein laufendes Gespräch endet.',
   'sidebar.app.restart': 'Jetzt neu starten',
   'sidebar.app.updateFailed': 'Version {version} von {server} konnte nicht installiert werden. <link>Selbst herunterladen</link>',
+  'sidebar.app.updated': 'Schatter ist jetzt Version {version}.',
+  'sidebar.app.whatChanged': 'Was sich geändert hat',
   'sidebar.app.updateReady': 'Auf diesem Server liegt eine neue Version von Schatter bereit.',
   'sidebar.app.reload': 'Neu laden',
   'sidebar.app.later': 'Später',

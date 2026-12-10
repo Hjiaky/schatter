@@ -81,6 +81,8 @@
     <div class="actions">{@render actions()}</div>
   {/if}
   {#if extra}{@render extra()}{/if}
+  <!-- The whole key, to be selected and compared where a short one is not enough. -->
+  {#if fullKey}<p class="hint mono full selectable" data-testid="card-key-full">{fullKey}</p>{/if}
 </article>
 
 <style>
@@ -134,6 +136,11 @@
     font-size: var(--fs-l);
     font-weight: var(--w-strong);
     line-height: 1.3;
+  }
+
+  .full {
+    overflow-wrap: anywhere;
+    font-size: var(--fs-s);
   }
 
   .key {

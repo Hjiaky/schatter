@@ -278,7 +278,9 @@
           <Icon name="download" />
         </a>
         {#if pic.external}
-          <a class="icon-btn" data-testid="viewer-external" aria-label={t('chat.file.openOriginal')} title={t('chat.file.openOriginal')} href={pic.external} target="_blank" rel="noopener">
+          <!-- In the desktop app the address goes to another program, the system's browser, with
+               the member's file key in it: the tooltip says so, as the native client's does. -->
+          <a class="icon-btn" data-testid="viewer-external" aria-label={t('chat.file.openOriginal')} title={window.schatterDesktop ? t('chat.file.openOriginalKey') : t('chat.file.openOriginal')} href={pic.external} target="_blank" rel="noopener">
             <Icon name="external" />
           </a>
         {/if}

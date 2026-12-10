@@ -2441,6 +2441,8 @@ try {
     mimeType: 'application/json',
     buffer: Buffer.from(JSON.stringify({ type: 'schatter-identity', v: 1, secret: '5a'.repeat(32), name: 'Hedda' })),
   });
+  // Replacing an identity is asked first; until then nothing has changed.
+  await gus.getByTestId('identity-replace').click();
   await gus.getByTestId('avatar-remove').waitFor({ state: 'detached' });
   await gus.keyboard.press('Escape');
   await gus.getByTestId('invite-input').fill(inviteLink);

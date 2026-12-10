@@ -32,6 +32,14 @@ export default {
     'The half of your key that others may see. Servers and members know you by it; your name can change, this cannot. Sharing it is safe.',
   'settings.identity.export': 'Export to a file',
   'settings.identity.import': 'Import from a file',
+  'settings.identity.already': 'That identity is the one in use here already.',
+  'settings.identity.unnamed': 'Unnamed',
+  'settings.identity.replaceTitle': 'Replace your identity?',
+  'settings.identity.replaceBody':
+    '“{name}” (key {key}) takes the place of “{current}” here, and every server sees the new key. “{current}” stays in this browser, but only an exported file brings it back.',
+  'settings.identity.replace': 'Replace',
+  'settings.identity.exportFirst': 'Export first',
+  'settings.identity.neverSent': 'An identity file is never sent: it holds your key.',
   'settings.identity.imported': 'Identity imported. Reconnecting as {name}.',
 
   'settings.voice.noBrowser': 'This browser does not support voice.',
@@ -188,6 +196,8 @@ export default {
   // The picture behind the top of one's card.
   'settings.card.title': 'Card picture',
   'settings.card.choose': 'Choose a card picture',
+  'settings.card.fromKey': 'Shown now: made from your key',
+  'settings.card.worn': 'Shown now: the item you wear',
   'settings.card.hint':
     'PNG, JPEG or GIF. A wide band behind the top of your card, which opens wherever someone points at you. A picture that is not wide is cut to its middle. Without one, your card shows the item you wear, or a picture made from your identity key.',
   'settings.card.hintSet': 'Your card shows this picture on every server that takes one, in place of an item you wear.',

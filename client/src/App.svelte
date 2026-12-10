@@ -1,5 +1,6 @@
 <script lang="ts">
   import { app } from './lib/app.svelte';
+  import { wholeWhenCut } from './lib/actions';
   import { tabTitle } from './lib/attention';
   import { t } from './lib/i18n.svelte';
   import { applyTheme, followTheme } from './lib/themes';
@@ -66,7 +67,21 @@
   </p>
 {/snippet}
 
-<svelte:window onkeydown={() => app.noteActive()} onpointerdown={() => app.noteActive()} />
+<!-- A file dropped where nothing takes it would open in the tab, away from the app: it is held
+     here, and an identity file among such files is offered to be taken. -->
+<svelte:window
+  onkeydown={() => app.noteActive()}
+  onpointerdown={() => app.noteActive()}
+  onpointerover={wholeWhenCut}
+  ondragover={(e) => {
+    if (e.dataTransfer?.types.includes('Files')) e.preventDefault();
+  }}
+  ondrop={(e) => {
+    if (e.defaultPrevented || !e.dataTransfer?.files.length) return;
+    e.preventDefault();
+    void app.withoutIdentities([...e.dataTransfer.files]);
+  }}
+/>
 
 {#if !app.identity.name}
   <Welcome />
@@ -149,6 +164,20 @@
       </span>
     {/if}
     <button class="btn" onclick={() => app.noticed(n.base, n.version)}>{t('sidebar.dismiss')}</button>
+  </p>
+{/if}
+
+{#if app.updatedTo && !app.appUpdate && !app.updateReady}
+  <p class="update" role="status" data-testid="app-updated">
+    <span>{t('sidebar.app.updated', { version: app.updatedTo })}</span>
+    <button
+      class="btn primary"
+      onclick={() => {
+        app.updatedTo = null;
+        app.dialog = { kind: 'settings', tab: 'about' };
+      }}>{t('sidebar.app.whatChanged')}</button
+    >
+    <button class="btn" onclick={() => (app.updatedTo = null)}>{t('sidebar.dismiss')}</button>
   </p>
 {/if}
 

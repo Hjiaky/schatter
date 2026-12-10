@@ -33,6 +33,14 @@ const de: Record<keyof typeof en, string> = {
     'Die Hälfte deines Schlüssels, die andere sehen dürfen. Server und Mitglieder erkennen dich daran; dein Name kann sich ändern, er nicht. Ihn weiterzugeben ist unbedenklich.',
   'settings.identity.export': 'In eine Datei exportieren',
   'settings.identity.import': 'Aus einer Datei importieren',
+  'settings.identity.already': 'Diese Identität wird hier schon verwendet.',
+  'settings.identity.unnamed': 'Ohne Namen',
+  'settings.identity.replaceTitle': 'Deine Identität ersetzen?',
+  'settings.identity.replaceBody':
+    '„{name}“ (Schlüssel {key}) tritt hier an die Stelle von „{current}“, und jeder Server sieht den neuen Schlüssel. „{current}“ bleibt in diesem Browser, aber nur eine exportierte Datei holt sie zurück.',
+  'settings.identity.replace': 'Ersetzen',
+  'settings.identity.exportFirst': 'Zuerst exportieren',
+  'settings.identity.neverSent': 'Eine Identitätsdatei wird nie gesendet: Sie enthält deinen Schlüssel.',
   'settings.identity.imported': 'Identität importiert. Verbindung wird als {name} neu aufgebaut.',
 
   'settings.voice.noBrowser': 'Dieser Browser unterstützt keinen Sprachchat.',
@@ -194,6 +202,8 @@ const de: Record<keyof typeof en, string> = {
   // Das Bild hinter dem Kopf der eigenen Karte.
   'settings.card.title': 'Kartenbild',
   'settings.card.choose': 'Kartenbild wählen',
+  'settings.card.fromKey': 'Jetzt zu sehen: aus deinem Schlüssel gemacht',
+  'settings.card.worn': 'Jetzt zu sehen: der Gegenstand, den du trägst',
   'settings.card.hint':
     'PNG, JPEG oder GIF. Ein breites Band hinter dem Kopf deiner Karte, die sich überall öffnet, wo jemand auf dich zeigt. Ein Bild, das nicht breit ist, wird auf seine Mitte zugeschnitten. Ohne Bild zeigt deine Karte das Stück, das du trägst, oder ein Bild aus deinem Identitätsschlüssel.',
   'settings.card.hintSet': 'Deine Karte zeigt dieses Bild auf jedem Server, der eines annimmt, anstelle eines Stücks, das du trägst.',

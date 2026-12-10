@@ -64,6 +64,8 @@ const de: Record<keyof typeof en, string> = {
   'chat.file.open': '{name} öffnen',
   'chat.file.download': '{name} herunterladen',
   'chat.file.openOriginal': 'Im Browser öffnen',
+  'chat.file.openOriginalKey':
+    'Im Browser öffnen. Die Adresse enthält deinen persönlichen Dateischlüssel für diesen Server: Wer sie sieht, kann seine Dateien wie du abrufen.',
   'chat.file.play': '{name} abspielen',
   'chat.file.cannotPlay': 'Diese Datei lässt sich hier nicht abspielen. Lade sie stattdessen herunter.',
   'chat.file.checking': 'Wird geprüft …',

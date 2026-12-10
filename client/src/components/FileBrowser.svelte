@@ -152,9 +152,11 @@
     app.selectChannel(conn, ch);
   }
 
-  async function upload(list: File[]) {
+  async function upload(picked: File[]) {
     if (!chan) return;
     const ch = chan;
+    // An identity file is never put in a channel's files: it holds a key.
+    const list = await app.withoutIdentities(picked);
     const dir = folder;
     const max = conn.info?.limits?.upload ?? 0;
     const most = conn.info?.limits?.files_per_msg ?? 10;

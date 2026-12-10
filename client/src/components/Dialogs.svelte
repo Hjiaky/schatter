@@ -590,6 +590,7 @@
       <p class="body">{dialog.body}</p>
       <div class="actions">
         <button class="btn quiet" onclick={close}>{t('common.cancel')}</button>
+        {#if dialog.other}<button class="btn" onclick={dialog.other.run}>{dialog.other.label}</button>{/if}
         <button
           class="btn"
           class:danger={dialog.danger}

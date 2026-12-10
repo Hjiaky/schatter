@@ -61,6 +61,8 @@ export default {
   'chat.file.open': 'Open {name}',
   'chat.file.download': 'Download {name}',
   'chat.file.openOriginal': 'Open in browser',
+  'chat.file.openOriginalKey':
+    'Open in browser. The address carries your personal file key for this server: anyone who sees it can fetch its files as you.',
   'chat.file.play': 'Play {name}',
   'chat.file.cannotPlay': 'This file cannot be played here. Download it instead.',
   'chat.file.checking': 'Checking…',
