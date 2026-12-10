@@ -483,6 +483,52 @@ pub fn check_disabled(
     check_drawn(key, words(label, th.text_2).wrap(), on, 0.4, th).disabled(true)
 }
 
+/// One of a few choices, of which exactly one holds (`input type=radio`):
+/// a round mark and its sentence. The caller groups them, under a label
+/// that says what is chosen.
+pub fn radio(key: impl Into<String>, label: impl Into<String>, on: bool, th: &Theme) -> El {
+    // The browser's own: the accent with a dot in it, or its grey ring.
+    let mut mark = el().size(16.0, 16.0).radius(8.0).center();
+    mark = if on {
+        mark.fill(th.accent)
+            .child(el().size(6.0, 6.0).radius(3.0).fill(tick_colour(th.accent)))
+    } else if th.dark {
+        mark.fill(rgb(0x3b3b3b)).border(1.0, rgb(0x858585))
+    } else {
+        mark.fill(rgb(0xffffff)).border(1.0, rgb(0x767676))
+    };
+    row()
+        .key(key)
+        .role("radio")
+        .checked(on)
+        .focusable(true)
+        .center_y()
+        .gap(S3)
+        .min_h(H_ICON)
+        .cursor(Cursor::Pointer)
+        .child(mark)
+        .child(
+            row()
+                .grow(1.0)
+                .min_w(0.0)
+                .child(words(label, th.text_2).wrap().grow(1.0).shrink()),
+        )
+}
+
+/// What writing on a ground of `ground` is drawn in to be read: white, or
+/// a near black where white would not stand out from it (a pale ground).
+pub fn ink_on(ground: Color) -> Color {
+    // `Color` is linear: its luminance is read off directly.
+    let lum = 0.2126 * ground.r + 0.7152 * ground.g + 0.0722 * ground.b;
+    let dark = rgb(0x1a1a1a);
+    let dark_lum = 0.2126 * dark.r + 0.7152 * dark.g + 0.0722 * dark.b;
+    if (lum + 0.05) / (dark_lum + 0.05) > 1.05 / (lum + 0.05) {
+        dark
+    } else {
+        rgb(0xffffff)
+    }
+}
+
 /// The tick of a checked box, as Chromium draws one 16 pixels square.
 static TICK: rune::Icon = rune::Icon::svg(
     "tick",
@@ -958,5 +1004,55 @@ mod tests {
         // The first and the last word, whatever they start with.
         assert_eq!(initials("Anna Maria Schmidt"), "AS");
         assert_eq!(initials("!!! ???"), "!?");
+    }
+
+    #[test]
+    fn writing_on_a_colour_is_dark_on_pale_and_white_on_deep() {
+        let white = rgb(0xffffff);
+        let dark = rgb(0x1a1a1a);
+        // Pale grounds: white would hardly be read on them.
+        for pale in [0xffffff, 0xf0e68c, 0xa3d6a3, 0x9fbfdf, 0xd9a6bf] {
+            assert_eq!(ink_on(rgb(pale)), dark, "{pale:06x}");
+        }
+        // Deep ones, as the soundboard's first colours: white.
+        for deep in [0x000000, 0xb4553d, 0x44689c, 0x7a5a9c, 0x6b6257, 0x3f7d74] {
+            assert_eq!(ink_on(rgb(deep)), white, "{deep:06x}");
+        }
+        // Whichever is taken stands out from its ground at least 4.5 to 1
+        // wherever the other would not.
+        let lum = |c: Color| 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+        let ratio = |a: Color, b: Color| {
+            let (a, b) = (lum(a), lum(b));
+            (a.max(b) + 0.05) / (a.min(b) + 0.05)
+        };
+        for n in (0..=0xff_ffffu32).step_by(0x01_0305) {
+            let ground = rgb(n);
+            let ink = ink_on(ground);
+            let other = if ink == white { dark } else { white };
+            assert!(
+                ratio(ink, ground) >= ratio(other, ground),
+                "{n:06x}: the weaker ink was taken"
+            );
+        }
+    }
+
+    #[test]
+    fn a_radio_is_said_as_one_and_says_whether_it_is_chosen() {
+        fn view(_: &(), _: &mut rune::Cx<()>) -> El {
+            let th = Theme::new(&Look::default(), false);
+            col()
+                .child(radio("pick-a", "The whole screen", true, &th))
+                .child(radio("pick-b", "A window", false, &th))
+        }
+        let spec = rune::AppSpec::new("radio", (400.0, 200.0), || (), view);
+        let mut rt = rune::App::new(spec).headless_runtime((400.0, 200.0), rune::Env::default());
+        rt.frame(0.0);
+        let tree = rt.accessibility_json().to_string();
+        assert_eq!(tree.matches(r#""role":"radio-button""#).count(), 2, "{tree}");
+        assert!(!tree.contains(r#""role":"check-box""#), "{tree}");
+        // The chosen one says so, the other that it is not.
+        assert_eq!(tree.matches(r#""states":["checked"]"#).count(), 1, "{tree}");
+        assert_eq!(tree.matches(r#""states":["unchecked"]"#).count(), 1, "{tree}");
+        assert!(tree.contains("The whole screen"), "{tree}");
     }
 }
