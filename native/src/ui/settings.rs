@@ -7,6 +7,7 @@ use rune::{
     TextEdit, TextStyle, Tx, col, el, rich, row, text, text_input,
 };
 
+use super::dialogs::Then;
 use super::i18n::{LOCALES, t, tp};
 use super::parts::{self, Kind, Named, Reach};
 use super::theme::*;
@@ -42,6 +43,26 @@ pub struct SettingsDialog {
     /// The key pressed for mute (false) or deafen (true) was one that
     /// cannot be used.
     pub unusable: Option<bool>,
+    /// What came of the last thing done in the profile (a picture
+    /// refused, the identity exported or imported), said where it was
+    /// done, not behind the dialog.
+    pub note: Option<Note>,
+}
+
+/// A line in the profile under what it is about.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Note {
+    pub about: NoteAbout,
+    /// Said as an alert (`role="alert"`), in the colour of an error;
+    /// else politely, as a status.
+    pub error: bool,
+    pub text: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoteAbout {
+    Picture,
+    Identity,
 }
 
 impl SettingsDialog {
@@ -57,6 +78,7 @@ impl SettingsDialog {
             taken: None,
             open_select: None,
             unusable: None,
+            note: None,
         }
     }
 }
@@ -296,6 +318,9 @@ impl Client {
             };
             this.server_icon_error(&whose, None);
             let square = matches!(whose, PictureFor::Me);
+            if square {
+                this.profile_note(NoteAbout::Picture, None);
+            }
             // shortcut: made ready here, where the window waits for it
             // (a file of at most 32 MB); on a thread of its own once
             // the window has a way to hear from one.
@@ -312,7 +337,13 @@ impl Client {
                     }
                 },
                 Err(why) => {
-                    if !this.server_icon_error(&whose, Some(why.clone())) {
+                    let said = match whose {
+                        PictureFor::Me => {
+                            this.profile_note(NoteAbout::Picture, Some((true, why.clone())))
+                        }
+                        PictureFor::Server(_) => this.server_icon_error(&whose, Some(why.clone())),
+                    };
+                    if !said {
                         this.say_notice(why);
                     }
                 }
@@ -327,8 +358,27 @@ impl Client {
         icon_error_in(&mut self.dialog, whose, why)
     }
 
+    /// Says what came of something done in the profile under what it is
+    /// about, where the settings are open (also under a question asked
+    /// over them); `None` takes it away. Whether it was said there.
+    fn profile_note(&mut self, about: NoteAbout, said: Option<(bool, String)>) -> bool {
+        if let Some((_, text)) = &said {
+            self.trace(|| format!("profile {text}"));
+        }
+        let note = said.map(|(error, text)| Note { about, error, text });
+        note_in(&mut self.dialog, &mut self.dialog_under, about, note)
+    }
+
+    /// [`Self::profile_note`], or a notice where the settings are not
+    /// open.
+    fn profile_say(&mut self, about: NoteAbout, error: bool, text: String) {
+        if !self.profile_note(about, Some((error, text.clone()))) {
+            self.say_notice(text);
+        }
+    }
+
     /// Writes the identity to a file the web client can import.
-    fn export_identity(&mut self, tx: &mut Tx) {
+    pub(super) fn export_identity(&mut self, tx: &mut Tx) {
         let Ok(identity) = self.store.identity("") else {
             return;
         };
@@ -345,51 +395,105 @@ impl Client {
                 let Ok(Some(path)) = picked else {
                     return;
                 };
-                if let Err(e) = crate::store::write_private(&path, text.as_bytes()) {
-                    this.say_notice(e);
+                match crate::store::write_private(&path, text.as_bytes()) {
+                    Ok(()) => {
+                        let said = tp(
+                            "native.identity.exported",
+                            &[("path", &path.display().to_string())],
+                        );
+                        // Asked before a replacement: said there too.
+                        if let Some(super::Dialog::Confirm(c)) = &mut this.dialog
+                            && let Then::ReplaceIdentity { exported, .. } = &mut c.then
+                        {
+                            *exported = Some(said.clone());
+                        }
+                        this.profile_say(NoteAbout::Identity, false, said);
+                    }
+                    Err(e) => this.profile_say(
+                        NoteAbout::Identity,
+                        true,
+                        tp("native.identity.exportFailed", &[("why", &e)]),
+                    ),
                 }
             },
         );
     }
 
     /// Takes an identity from a file (the web client's), and is that
-    /// person from now on, on every server.
+    /// person from now on, on every server; another key than the one in
+    /// use only once that is confirmed.
     fn import_identity(&mut self, tx: &mut Tx) {
-        let name = self.my_name.clone();
         tx.open_file(
             // `accept="application/json,.json"`, as on the web.
             FileDialogOptions::default().filter("JSON", &["json"]),
-            move |this: &mut Client, picked, _tx| {
+            move |this: &mut Client, picked, tx| {
                 let Ok(Some(path)) = picked else {
                     return;
                 };
+                this.profile_note(NoteAbout::Identity, None);
                 let read = crate::store::read_up_to(&path, 64 * 1024)
                     .ok()
                     .flatten()
                     .and_then(|data| String::from_utf8(data).ok());
                 let Some(text) = read else {
-                    this.say_notice(t("core.identity.notFile"));
+                    this.profile_say(NoteAbout::Identity, true, t("core.identity.notFile"));
                     return;
                 };
                 match schatter_core::Identity::import(&text) {
                     Ok(mut identity) => {
                         // The name stays the one in use if the file has none.
                         if identity.name.trim().is_empty() {
-                            identity.name = name.clone();
+                            identity.name = this.my_name.clone();
                         }
-                        this.me = identity.id().to_owned();
-                        this.inbox.set_user(&this.me.clone());
-                        this.my_name = identity.name.clone();
-                        this.say_notice(tp(
-                            "settings.identity.imported",
-                            &[("name", &identity.name)],
-                        ));
-                        this.send(Cmd::SetIdentity(identity));
+                        if identity.id() == this.me {
+                            this.replace_identity(identity);
+                            return;
+                        }
+                        let confirm = super::dialogs::Confirm {
+                            title: t("native.identity.replaceTitle"),
+                            body: tp(
+                                "native.identity.replaceBody",
+                                &[("short", &parts::fingerprint(&this.me))],
+                            ),
+                            action: t("native.identity.replace"),
+                            danger: true,
+                            then: Then::ReplaceIdentity {
+                                identity: Box::new(identity),
+                                exported: None,
+                            },
+                        };
+                        this.open_over(super::Dialog::Confirm(confirm), tx);
                     }
-                    Err(e) => this.say_notice(import_failure(&e)),
+                    Err(e) => this.profile_say(NoteAbout::Identity, true, import_failure(&e)),
                 }
             },
         );
+    }
+
+    /// Is `identity` from now on: the file of the one in use is kept
+    /// beside it first (`Store::replace_identity`), then every server is
+    /// connected to again.
+    pub(super) fn replace_identity(&mut self, identity: schatter_core::Identity) {
+        let kept = match self.store.replace_identity(&identity) {
+            Ok(kept) => kept,
+            Err(e) => {
+                self.profile_say(NoteAbout::Identity, true, e);
+                return;
+            }
+        };
+        self.me = identity.id().to_owned();
+        self.inbox.set_user(&self.me.clone());
+        self.my_name = identity.name.clone();
+        if let Some(d) = settings(self) {
+            d.name = TextEdit::new(identity.name.clone());
+        }
+        let mut said = tp("settings.identity.imported", &[("name", &identity.name)]);
+        if let Some(file) = kept {
+            said.push(' ');
+            said.push_str(&tp("native.identity.previousKept", &[("file", &file)]));
+        }
+        self.profile_say(NoteAbout::Identity, false, said);
+        self.send(Cmd::SetIdentity(identity));
     }
 
     pub(super) fn settings_view(&self, d: &SettingsDialog, cx: &mut Cx<Client>) -> El {
@@ -500,7 +604,14 @@ impl Client {
                         // And down into the dialog's own margin, where
                         // the web's page is still seen while it scrolls.
                         .mb(-S3)
+                        // Below the last control, room for its ring.
+                        .pb(S4)
                         .scroll(ScrollSpec::default())
+                        // That there is more, where there is: its edges
+                        // fade while something is under them, and what
+                        // is brought into view stops clear of the fade.
+                        .scroll_edge_fade(EDGE_FADE)
+                        .scroll_margin(EDGE_FADE)
                         .child(page),
                 ),
             )
@@ -510,9 +621,9 @@ impl Client {
     fn profile_tab(&self, d: &SettingsDialog, cx: &mut Cx<Client>) -> El {
         let th = &self.th;
         let id = self.me.clone();
-        // `shortId`, as the web client writes a key: its first eight
-        // signs in two fours.
-        let short = super::chat::short_id(&id);
+        // The key as it is compared by eye: sixteen signs in four groups
+        // (eight, as the web client writes it, can be ground out).
+        let short = parts::fingerprint(&id);
         let copy = id.clone();
         // Save is offered once the name differs from the one in use.
         let typed = d.name.text.trim();
@@ -589,6 +700,23 @@ impl Client {
             );
         }
         let section = || col().gap(S3);
+        // What came of the last thing done here, under what it is about.
+        let note = |about: NoteAbout| {
+            d.note.as_ref().filter(|n| n.about == about).map(|n| {
+                let key = match about {
+                    NoteAbout::Picture => "set-pic-note",
+                    NoteAbout::Identity => "set-id-note",
+                };
+                if n.error {
+                    parts::error_text(n.text.clone(), th).key(key)
+                } else {
+                    parts::small(n.text.clone(), th.text_2)
+                        .wrap()
+                        .key(key)
+                        .role("status")
+                }
+            })
+        };
         col()
             .gap(S5)
             .child(
@@ -596,13 +724,15 @@ impl Client {
                     .child(name_row)
                     .children(problem.map(|p| parts::error_text(p, th).key("set-name-error")))
                     .child(face)
+                    .children(note(NoteAbout::Picture))
                     .child(parts::hint(t("settings.picture.hint"), th)),
             )
             // The picture behind one's card, where a server takes one.
             .children(self.card_section())
             .child(
                 section()
-                    .child(parts::words(t("settings.identity.title"), th.text))
+                    .key("set-identity")
+                    .child(parts::heading(t("settings.identity.title"), th))
                     .child(
                         self.term(
                             "key-term",
@@ -615,48 +745,51 @@ impl Client {
                         .wrap(),
                     )
                     .child(
-                        row()
-                            .items_end()
-                            .gap(S2)
+                        col()
+                            .gap(S1)
                             .child(
-                                col()
-                                    .grow(1.0)
-                                    .child(
-                                        self.term(
-                                            "pubkey-term",
-                                            &t("settings.identity.pubKey"),
-                                            t("settings.identity.pubKeyTip"),
-                                            FS_S,
-                                            cx,
-                                        )
-                                        .color(th.text_3),
-                                    )
-                                    .child(
+                                self.term(
+                                    "pubkey-term",
+                                    &t("settings.identity.pubKey"),
+                                    t("settings.identity.pubKeyTip"),
+                                    FS_S,
+                                    cx,
+                                )
+                                .color(th.text_3),
+                            )
+                            // The key, and what copies it right after it.
+                            .child(
+                                row()
+                                    .center_y()
+                                    .gap(S2)
+                                    .child(parts::keeps_selection(
                                         text(short)
                                             .key("set-id-short")
                                             .font(TEXT_S.mono())
                                             .color(th.text_2)
+                                            .nowrap()
                                             // The whole key, where the short one stands.
                                             .help(copy.clone()),
+                                        th,
+                                    ))
+                                    .child(
+                                        parts::btn(
+                                            "set-id-copy",
+                                            if self.copied.as_deref() == Some("set-id-copy") {
+                                                t("common.copied")
+                                            } else {
+                                                t("native.identity.copyKey")
+                                            },
+                                            Kind::Quiet,
+                                            th,
+                                        )
+                                        .on_press_tx(
+                                            move |this: &mut Client, tx| {
+                                                tx.copy(copy.clone());
+                                                this.copied = Some("set-id-copy".into());
+                                            },
+                                        ),
                                     ),
-                            )
-                            .child(
-                                parts::btn(
-                                    "set-id-copy",
-                                    if self.copied.as_deref() == Some("set-id-copy") {
-                                        t("common.copied")
-                                    } else {
-                                        t("common.copy")
-                                    },
-                                    Kind::Quiet,
-                                    th,
-                                )
-                                .on_press_tx(
-                                    move |this: &mut Client, tx| {
-                                        tx.copy(copy.clone());
-                                        this.copied = Some("set-id-copy".into());
-                                    },
-                                ),
                             ),
                     )
                     .child(
@@ -685,16 +818,20 @@ impl Client {
                                 ))
                                 .on_press_tx(|this: &mut Client, tx| this.export_identity(tx)),
                             )
+                            // Away from Export, at the other end: it puts
+                            // another person in place of this one.
+                            .child(el().grow(1.0))
                             .child(
                                 parts::btn(
                                     "set-id-import",
-                                    t("settings.identity.import"),
-                                    Kind::Plain,
+                                    t("native.identity.replaceWith"),
+                                    Kind::Quiet,
                                     th,
                                 )
                                 .on_press_tx(|this: &mut Client, tx| this.import_identity(tx)),
                             ),
-                    ),
+                    )
+                    .children(note(NoteAbout::Identity)),
             )
     }
 
@@ -832,7 +969,7 @@ impl Client {
             },
         );
         let section = || col().gap(S3);
-        let heading = |key: &str| parts::words(t(key), th.text);
+        let heading = |key: &str| parts::heading(t(key), th);
         let mut hear = section()
             .child(parts::field(t("settings.voice.microphone"), input, th))
             .child(parts::field(t("settings.voice.othersHearMe"), modes, th));
@@ -1644,7 +1781,7 @@ impl Client {
                     this.save_prefs();
                 })
             };
-        let heading = |key: &str| parts::words(t(key), th.text);
+        let heading = |key: &str| parts::heading(t(key), th);
         // What a notification says is chosen where there are any.
         let preview = if p.notifications {
             toggle(
@@ -2080,15 +2217,11 @@ impl Client {
 
     fn about_tab(&self, cx: &mut Cx<Client>) -> El {
         let th = &self.th;
-        // The web client's line; where it names its build, this says what
-        // it is.
-        let (line, mono) = marked_mono(&tp(
-            "settings.about.version",
-            &[
-                ("version", env!("CARGO_PKG_VERSION")),
-                ("build", env!("SCHATTER_BUILD")),
-            ],
-        ));
+        // One line for what this is: this program counts its own
+        // versions, and was built with the desktop app's changes up to
+        // the newest in its notes, which is named here as well, so that
+        // the two numbers are not taken for one another.
+        let (line, mono) = marked_mono(&version_line(notes()));
         // `<source>its source</source>`: a link to where it is kept.
         let mut source = String::new();
         let mut linked = None;
@@ -2123,25 +2256,63 @@ impl Client {
                 });
         }
         let section = || col().gap(S3);
+        // Where the identity and the settings are kept, to be found by
+        // hand: as text to select, and a way to open it.
+        let dir = self.store.dir().to_owned();
+        let folder = section()
+            .key("set-folder")
+            .child(parts::heading(t("native.about.folder"), th))
+            .child(parts::hint(t("native.about.folderHint"), th))
+            .child(
+                row()
+                    .center_y()
+                    .gap(S2)
+                    .child(
+                        parts::selection_with_menu(
+                            text(dir.display().to_string())
+                                .font(TEXT_S.mono())
+                                .color(th.text_2)
+                                .wrap_anywhere(),
+                            "set-folder-path",
+                            th,
+                        )
+                        .grow(1.0)
+                        .min_w(0.0),
+                    )
+                    .child(
+                        parts::btn(
+                            "set-folder-open",
+                            t("native.about.openFolder"),
+                            Kind::Plain,
+                            th,
+                        )
+                        .on_press_tx(move |this: &mut Client, tx| {
+                            if let Err(e) = tx.open_path(&dir) {
+                                this.say_notice(e.to_string());
+                            }
+                        }),
+                    ),
+            );
         col()
             .gap(S5)
             .child(
                 section()
-                    .child(rich(line, mono).font(TEXT_S).color(th.text_3).wrap())
+                    .child(
+                        rich(line, mono)
+                            .key("set-version")
+                            .font(TEXT_M)
+                            .color(th.text)
+                            .wrap(),
+                    )
                     .child(source_line)
                     .child(parts::hint(notices_line(), th)),
             )
             .children(self.update_section(cx))
+            .child(folder)
             .child(
                 section()
-                    .child(parts::words(t("settings.about.changes"), th.text))
-                    .child(parts::hint(
-                        tp(
-                            "native.about.changesHint",
-                            &[("version", env!("CARGO_PKG_VERSION"))],
-                        ),
-                        th,
-                    ))
+                    .child(parts::heading(t("settings.about.changes"), th))
+                    .child(parts::hint(t("settings.about.changesHint"), th))
                     .child(self.notes_view()),
             )
     }
@@ -2153,7 +2324,7 @@ impl Client {
         let mut out = col()
             .gap(S3)
             .key("set-update")
-            .child(parts::words(t("settings.about.update"), th.text));
+            .child(parts::heading(t("settings.about.update"), th));
         if let Some(u) = &self.app_update {
             let (version, server) = (u.package.version.as_str(), u.package.host.as_str());
             out = match u.state {
@@ -2208,9 +2379,18 @@ impl Client {
                 tp("settings.about.updateHint", &[("server", &offer.host)]),
                 th,
             ));
+        // What the file will be checked against, to be read and compared
+        // by hand: in view, not only in a tooltip.
+        let sha = parts::keeps_selection(
+            text(format!("SHA-256 {}", offer.sha256))
+                .key("set-update-sha")
+                .font(TEXT_S.mono())
+                .color(th.text_3)
+                .wrap_anywhere(),
+            th,
+        );
         let button = if self.self_update(&offer).is_some() {
             parts::btn("set-update", t("sidebar.app.update"), Kind::Plain, th)
-                .help(format!("sha256 {}", offer.sha256))
                 .on_press(move |this: &mut Client| this.load_update(offer.clone()))
         } else {
             let href = offer.href.clone();
@@ -2224,14 +2404,13 @@ impl Client {
                 Kind::Plain,
                 th,
             )
-            .help(format!("sha256 {}", offer.sha256))
             .on_press_tx(move |this: &mut Client, tx| {
                 if let Err(e) = tx.open_url(&href) {
                     this.say_notice(format!("{e:?}"));
                 }
             })
         };
-        Some(out.child(row().child(button)))
+        Some(out.child(row().child(button)).child(sha))
     }
 
     /// The newest version of this program the servers offer, noticed or
@@ -2287,17 +2466,19 @@ impl Client {
                     } else {
                         r.version.clone()
                     })
-                    .font(weight(TEXT_M, BOLD))
+                    .font(weight(TEXT_M, MEDIUM))
                     .color(th.text),
                 )
                 .children(r.date.as_ref().map(|d| parts::small(d.clone(), th.text_2)))
                 .children((i == 0).then(|| {
+                    // What this build has: the changes up to here, which
+                    // is not this program's own version.
                     el().key("changelog-current")
                         .self_center()
                         .px(S2)
                         .radius(999.0)
-                        .fill(th.accent)
-                        .child(parts::small(t("settings.about.current"), th.on_accent))
+                        .fill(th.accent_soft)
+                        .child(parts::small(t("native.about.included"), th.text))
                 }))
                 .on_press(move |this: &mut Client| {
                     let now_open = this
@@ -2317,7 +2498,7 @@ impl Client {
                 let mut body = col().gap(S2).px(S3).pb(S3);
                 for g in &r.groups {
                     if let Some(title) = &g.title {
-                        body = body.child(inline_text(title, weight(TEXT_S, BOLD), th.text, th));
+                        body = body.child(inline_text(title, weight(TEXT_S, MEDIUM), th.text, th));
                     }
                     for note in &g.notes {
                         body = body.child(inline_text(note, TEXT_S, th.text_2, th));
@@ -2360,6 +2541,26 @@ fn notices_file() -> Option<&'static std::path::Path> {
 
 /// One line for Settings → About: the program holds software of others,
 /// and where their notices are, or that the packages bring them.
+/// The line that says what this is: its own version and build, and the
+/// newest release of the desktop app whose changes it has.
+fn version_line(releases: &[crate::changelog::Release]) -> String {
+    let (version, build) = (env!("CARGO_PKG_VERSION"), env!("SCHATTER_BUILD"));
+    match releases.first().filter(|r| !r.unreleased) {
+        Some(r) => tp(
+            "native.about.version",
+            &[
+                ("version", version),
+                ("build", build),
+                ("changes", &r.version),
+            ],
+        ),
+        None => tp(
+            "native.about.versionAlone",
+            &[("version", version), ("build", build)],
+        ),
+    }
+}
+
 fn notices_line() -> String {
     match notices_file() {
         Some(path) => tp(
@@ -2579,6 +2780,33 @@ pub(super) fn picture_files() -> FileDialogOptions {
     FileDialogOptions::default().filter(t("native.file.pictures"), &["png", "jpg", "jpeg", "gif"])
 }
 
+/// [`Client::profile_note`], on the settings where they are open: on top,
+/// or under a question asked over them.
+fn note_in(
+    dialog: &mut Option<super::Dialog>,
+    under: &mut Option<(Box<super::Dialog>, Option<String>)>,
+    about: NoteAbout,
+    note: Option<Note>,
+) -> bool {
+    let open = match dialog {
+        Some(super::Dialog::Settings(d)) => Some(d),
+        _ => match under.as_mut().map(|(d, _)| &mut **d) {
+            Some(super::Dialog::Settings(d)) => Some(d),
+            _ => None,
+        },
+    };
+    let Some(d) = open else {
+        return false;
+    };
+    match note {
+        Some(note) => d.note = Some(note),
+        // Only what is said of the same thing is taken away.
+        None if d.note.as_ref().is_some_and(|n| n.about == about) => d.note = None,
+        None => {}
+    }
+    true
+}
+
 /// [`Client::server_icon_error`], on the dialog that is open.
 fn icon_error_in(
     dialog: &mut Option<super::Dialog>,
@@ -2611,6 +2839,77 @@ mod tests {
         assert_eq!(filters.len(), 1);
         assert_eq!(filters[0].1, ["png", "jpg", "jpeg", "gif"]);
         assert!(!filters[0].0.starts_with("native."), "no words for it");
+    }
+
+    /// What came of an export, an import or a picture is said in the
+    /// profile, also under the question asked over the settings, and a
+    /// notice only where they are closed; taking one away leaves what is
+    /// said of another thing.
+    #[test]
+    fn what_the_profile_did_is_said_in_it() {
+        use super::super::Dialog;
+        let blank = || SettingsDialog {
+            tab: Tab::Profile,
+            name: TextEdit::new("Mo"),
+            capturing: false,
+            capturing_global: None,
+            refused: Vec::new(),
+            taken: None,
+            open_select: None,
+            unusable: None,
+            note: None,
+        };
+        let note = |about, error, text: &str| Note {
+            about,
+            error,
+            text: text.into(),
+        };
+        let held = |d: &Option<Dialog>, u: &Option<(Box<Dialog>, Option<String>)>| match (
+            d,
+            u.as_ref().map(|(d, _)| &**d),
+        ) {
+            (Some(Dialog::Settings(s)), _) | (_, Some(Dialog::Settings(s))) => s.note.clone(),
+            _ => None,
+        };
+        let mut dialog = Some(Dialog::Settings(blank()));
+        let mut under = None;
+        let error = note(NoteAbout::Picture, true, "too large");
+        assert!(note_in(
+            &mut dialog,
+            &mut under,
+            NoteAbout::Picture,
+            Some(error.clone())
+        ));
+        assert_eq!(held(&dialog, &under), Some(error.clone()));
+        // Taking away what is said of the identity leaves the picture's.
+        assert!(note_in(&mut dialog, &mut under, NoteAbout::Identity, None));
+        assert_eq!(held(&dialog, &under), Some(error));
+        assert!(note_in(&mut dialog, &mut under, NoteAbout::Picture, None));
+        assert_eq!(held(&dialog, &under), None);
+        // Under a question asked over the settings.
+        let mut under = dialog.take().map(|d| (Box::new(d), None));
+        let mut dialog = Some(Dialog::Confirm(super::super::dialogs::Confirm {
+            title: String::new(),
+            body: String::new(),
+            action: String::new(),
+            danger: true,
+            then: Then::Nothing,
+        }));
+        let done = note(NoteAbout::Identity, false, "exported");
+        assert!(note_in(
+            &mut dialog,
+            &mut under,
+            NoteAbout::Identity,
+            Some(done.clone())
+        ));
+        assert_eq!(held(&dialog, &under), Some(done));
+        // Closed: a notice.
+        assert!(!note_in(
+            &mut None,
+            &mut None,
+            NoteAbout::Identity,
+            Some(note(NoteAbout::Identity, true, "x"))
+        ));
     }
 
     #[test]

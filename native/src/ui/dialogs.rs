@@ -145,6 +145,13 @@ pub enum Then {
         file: String,
         name: String,
     },
+    /// Take this identity in place of the one in use (an import of
+    /// another key); `exported`, where the one in use was just written
+    /// to a file, says where.
+    ReplaceIdentity {
+        identity: Box<schatter_core::Identity>,
+        exported: Option<String>,
+    },
     /// A notice with a button to close it.
     Nothing,
 }
@@ -719,6 +726,7 @@ impl Client {
             Then::DeleteFile { server, file, name } => {
                 self.act(&server, Action::FileDelete { file, name }, Acting::Other);
             }
+            Then::ReplaceIdentity { identity, .. } => self.replace_identity(*identity),
             Then::Nothing => {}
         }
         if !back {
@@ -1902,7 +1910,16 @@ impl Client {
                 .key(key)
                 .shrink()
                 .min_h(0.0)
+                // Room for the focus ring of what is at its edges, which
+                // the scrolling would cut, and for the last one below.
+                .padding(S1)
+                .pb(S3)
+                .mx(-S1)
                 .scroll(ScrollSpec::default())
+                // That there is more, where there is: its edges fade
+                // while something is under them.
+                .scroll_edge_fade(EDGE_FADE)
+                .scroll_margin(EDGE_FADE)
                 .child(rest),
         )
     }
@@ -1945,14 +1962,38 @@ impl Client {
 
     fn confirm_view(&self, c: &Confirm, cx: &mut Cx<Client>) -> El {
         let th = &self.th;
+        // Before an identity is replaced: a way to keep it first, at the
+        // left, away from what replaces it.
+        let (export, exported) = match &c.then {
+            Then::ReplaceIdentity { exported, .. } => (
+                Some(
+                    parts::btn(
+                        "dlg-confirm-export",
+                        t("native.identity.exportFirst"),
+                        Kind::Plain,
+                        th,
+                    )
+                    .on_press_tx(|s: &mut Client, tx| s.export_identity(tx)),
+                ),
+                exported.clone(),
+            ),
+            _ => (None, None),
+        };
         col()
             .gap(S4)
             .child(self.title(c.title.clone(), cx))
             .child(parts::words(c.body.clone(), th.text_2).wrap())
+            .children(exported.map(|said| {
+                parts::small(said, th.text_2)
+                    .wrap()
+                    .key("dlg-confirm-exported")
+                    .role("status")
+            }))
             .child(
                 row()
                     .justify_end()
                     .gap(S2)
+                    .children(export.map(|b| row().grow(1.0).child(b)))
                     .child(
                         parts::btn("dlg-confirm-cancel", t("common.cancel"), Kind::Quiet, th)
                             .on_press_tx(|s: &mut Client, tx| s.close(tx)),
@@ -3366,8 +3407,12 @@ impl Client {
                     // closes, as on the web.
                     .default_button();
                 // An empty name has nothing to save either (the web's
-                // `disabled={!name.trim()}`).
-                if problem.is_some() || d.name.text.trim().is_empty() {
+                // `disabled={!name.trim()}`), nor the name it has.
+                let same = self
+                    .server(&key)
+                    .and_then(|s| s.state.as_ref())
+                    .is_some_and(|st| st.server.name == crate::names::clean(&d.name.text));
+                if problem.is_some() || d.name.text.trim().is_empty() || same {
                     faded(save, th)
                 } else {
                     save.on_press_tx(|s: &mut Client, tx| s.rename_server_go(tx))
