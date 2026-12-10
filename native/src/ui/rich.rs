@@ -734,8 +734,9 @@ pub fn files(m: &MsgRow, th: &Theme) -> El {
                 .focusable(true)
                 .press_on_return()
                 .size(w, h)
-                .radius(RADIUS)
-                .clip_rounded(RADIUS)
+                // The corners of a file's tile: one look for all files.
+                .radius(RADIUS_S)
+                .clip_rounded(RADIUS_S)
                 .fill(th.fill)
                 .cursor(Cursor::Pointer)
                 .help(tp("chat.file.open", &[("name", &f.name)]))
@@ -841,7 +842,10 @@ pub fn files(m: &MsgRow, th: &Theme) -> El {
             } else {
                 row()
             };
-            // The web's `.tile`: on the surface, the size beside the name.
+            // The web's `.tile`: on the surface, the size beside the name;
+            // a hairline around it, or it would not be seen on the page
+            // until the row is pointed at. (The icons have no film: a
+            // film's tile shows a file.)
             let mut tile = base
                 .center_y()
                 .gap(S2)
@@ -850,6 +854,7 @@ pub fn files(m: &MsgRow, th: &Theme) -> El {
                 .max_w(360.0)
                 .radius(RADIUS_S)
                 .fill(th.surface)
+                .border(1.0, th.ring)
                 .child(icon(
                     if f.mime.starts_with("audio/") {
                         "music"
@@ -931,7 +936,8 @@ pub fn files(m: &MsgRow, th: &Theme) -> El {
             };
             let place = format!("{}-{i}", m.id);
             // A film above its tile, as the web's video; a sound's
-            // controls under it.
+            // controls too, as wide as the tile, so that its seek bar is
+            // not shorter than its volume.
             let shown = now.filter(|_| film).map(|n| {
                 super::film::film_box(
                     &place,
@@ -947,9 +953,8 @@ pub fn files(m: &MsgRow, th: &Theme) -> El {
                 )
             });
             let heard = now.filter(|_| !film).map(|n| {
-                // As wide as a browser's controls of a sound.
                 row()
-                    .w(300.0)
+                    .w(360.0)
                     .px(S2)
                     .py(S1)
                     .radius(RADIUS_S)
@@ -965,8 +970,8 @@ pub fn files(m: &MsgRow, th: &Theme) -> El {
                     })
                     .gap(S1)
                     .children(shown)
-                    .child(tile)
                     .children(heard)
+                    .child(tile)
                     .children(failed.map(|why| parts::small(why, th.danger).wrap())),
             );
         }
