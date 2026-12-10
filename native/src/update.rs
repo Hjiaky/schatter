@@ -117,9 +117,52 @@ impl Place {
         }
     }
 
-    /// Removes what an earlier download left behind.
+    /// Removes what an earlier download left behind. On Windows the
+    /// installer that started this copy runs from that file until it has
+    /// ended, and a running program cannot be removed: then it is tried
+    /// again on a thread of its own (`sweep`), for a minute at most, and
+    /// only while it is the file that was there, so that nothing loaded
+    /// since is taken.
     pub fn sweep(&self) {
-        let _ = std::fs::remove_file(self.file());
+        let file = self.file();
+        let Some(was) = Seen::of(&file) else {
+            return;
+        };
+        if std::fs::remove_file(&file).is_ok() {
+            return;
+        }
+        let _ = std::thread::Builder::new()
+            .name("sweep".into())
+            .spawn(move || {
+                for _ in 0..SWEEP_TRIES {
+                    std::thread::sleep(SWEEP_PAUSE);
+                    if Seen::of(&file) != Some(was) || std::fs::remove_file(&file).is_ok() {
+                        return;
+                    }
+                }
+            });
+    }
+}
+
+/// How often, and how far apart, a file that could not be swept is tried
+/// again: a minute.
+const SWEEP_TRIES: u32 = 120;
+const SWEEP_PAUSE: Duration = Duration::from_millis(500);
+
+/// A file as it was seen: by its length and when it was last written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Seen {
+    len: u64,
+    written: Option<std::time::SystemTime>,
+}
+
+impl Seen {
+    fn of(file: &Path) -> Option<Seen> {
+        let m = std::fs::symlink_metadata(file).ok()?;
+        Some(Seen {
+            len: m.len(),
+            written: m.modified().ok(),
+        })
     }
 }
 
@@ -437,6 +480,22 @@ mod tests {
 
     fn sha(data: &[u8]) -> String {
         hex(&Sha256::digest(data))
+    }
+
+    #[test]
+    fn a_sweep_takes_what_was_left_and_only_that() {
+        let dir = std::env::temp_dir().join(format!("schatter-sweep-{}", std::process::id()));
+        let place = Place::Installer(dir.clone());
+        place.sweep();
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(place.file(), b"loaded before").unwrap();
+        let was = Seen::of(&place.file()).unwrap();
+        place.sweep();
+        assert!(!place.file().exists());
+        // One loaded since, in its place, is not the file that was seen.
+        std::fs::write(place.file(), b"loaded since, and longer").unwrap();
+        assert_ne!(Seen::of(&place.file()), Some(was));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

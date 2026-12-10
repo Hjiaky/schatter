@@ -2190,7 +2190,9 @@ It holds to the rules of the core, with these ends of its own:
   time; `updates` and `asks`, which hand the
   window what the connection and the desktop say; `game` while a game is
   open; `update` while an update is loaded or put in place (one at a
-  time: the window starts no second while one is loading or loaded); `film` while a sound or a film of the chat is loaded, three at
+  time: the window starts no second while one is loading or loaded); `sweep`, once at a start, for a minute at most, when what an update
+  left behind cannot be removed yet (on Windows, while the installer that
+  started this copy is still running from it); `film` while a sound or a film of the chat is loaded, three at
   most, one for each player (a player starts a new one only once its one
   before has ended); and tokio's blocking pool, for decoding pictures and sounds,
   opening and closing the sound card, reading, hashing and making the
