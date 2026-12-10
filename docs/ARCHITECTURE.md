@@ -1630,8 +1630,8 @@ browser draws them (`third_party/resvg/SCHATTER.md`; see Cases below).
   (`ui/inbox.rs`, `inbox.rs`). Behind the bell are mentions, direct
   messages, pokes and reactions to one's messages, of every server: made
   of frames every client gets, only of what its author signed, never of
-  someone blocked, and kept in `inbox.json` for the identity they were
-  meant for (100 entries, one server's oldest giving way first when one
+  someone blocked, each for the identity that server is gone to by, and
+  kept in `inbox.json`, which goes with the first identity (100 entries, one server's oldest giving way first when one
   server has the most). Whose a message is that someone reacted to is read
   from the log, or from the few words kept of one's own last 200 messages
   on each of 32 servers. The direct messages of every server are a view of
