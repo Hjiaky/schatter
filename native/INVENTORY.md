@@ -607,7 +607,7 @@ Not in the Svelte slice at all (so no rows): typing indicators, an unread divide
 
 | Feature | Electron (file:line) | Native (file:line) | Status | What is missing | Size |
 |---|---|---|---|---|---|
-| Title with `#` (channel) or `@` (DM) glyph and name | Chat.svelte:708-713 | chat.rs:1415-1437 | present | | - |
+| Title with `#` (channel) or `@` (DM) glyph and name | Chat.svelte:708-713 | chat.rs:1415-1437 | present | native: a direct message is titled "@ Olivia · Harbour": the server that carries it, which the list of all of them mixes | - |
 | Voice channel title with speaker glyph; the written chat of a voice channel (`VoiceStage` above, edge text `chat.startVoice`) | Chat.svelte:709-710, 731, 746 | native/src/ui/chat.rs:2339-2343 (speaker glyph), 1071-1081 (`chat.startVoice`), 2439-2441 + native/src/ui/screens.rs:615 (`voice_stage`); the composer follows `can` of the channel (2306) | present | - | - |
 | Topic after the title, selectable for copying | Chat.svelte:714 | native/src/ui/chat.rs:2354-2362 (`selectable(true)`, cut to 200) | present | - | - |
 | Navigation drawer button (`chat.nav.open`), only at widths ≤ 760 px | Chat.svelte:705-707, 1545-1548 | native/src/ui/chat.rs:2323-2330 (`NARROW_NAV`, `set_drawer` native/src/ui/chat.rs:290) | present | - | - |
@@ -622,7 +622,7 @@ Not in the Svelte slice at all (so no rows): typing indicators, an unread divide
 |---|---|---|---|---|---|
 | List announced as a log, `chat.log` ("Messages in {label}") | Chat.svelte:740 | native/src/ui/chat.rs:2389-2392 (`role("log")`, `chat.log`) | present | - | - |
 | Start of channel: `chat.start` | Chat.svelte:746 | chat.rs:497-505 | present | | - |
-| Start of DM: `chat.dm.notice` | Chat.svelte:744 | chat.rs:498-499 | present | | - |
+| Start of DM: `chat.dm.notice` | Chat.svelte:744 | chat.rs:498-499 | present | native: names the server whose operator could read them (`native.dm.notice`) | - |
 | Loading mark while a page is fetched (`chat.loading`) | Chat.svelte:748-749 | chat.rs:1538-1543, 1560-1564 (the word "Loading" in the Older/Newer row) | present | Text, not the breathing dot | - |
 | Day separators: Today / Yesterday / written-out date with weekday | Chat.svelte:64-68, 756-758; util.ts:168, 320-326 | native/src/ui/chat.rs:1146-1148; native/src/ui/time.rs:127-152 (`date_with_weekday`, `day`) | present | - | - |
 | Grouping: new head on new day, other author, > 5 min gap, or after an ephemeral message | Chat.svelte:43, 64-68 | chat.rs:187, 257-259, 546, 550-555 | present | | - |
@@ -859,9 +859,9 @@ Things the task asked about that do **not exist in the Electron client either** 
 
 | Feature | Electron (file:line) | Native (file:line) | Status | What is missing | Size |
 |---|---|---|---|---|---|
-| Server name as a button, chevron on hover, opens menu under it | components/Sidebar.svelte:206-216 | ui/sidebar.rs:66-123 | present |  |  |
-| Menu closes on Escape / press elsewhere | Sidebar.svelte:218 (`dismissable`) | ui.rs:4572; ui/dialogs.rs:1177-1286 | present |  |  |
-| Menu: Invite people (`canInvite`) | Sidebar.svelte:219-228 | ui/sidebar.rs:1017-1023; ui.rs:377-386 | present |  |  |
+| Server name as a button, chevron on hover, opens menu under it | components/Sidebar.svelte:206-216 | ui/sidebar.rs:66-123 | present | native: the chevron is always there, in text_3, lit while pointed at or open, so that the name is seen to open a menu |  |
+| Menu closes on Escape / press elsewhere | Sidebar.svelte:218 (`dismissable`) | ui.rs:4572; ui/dialogs.rs:1177-1286 | present | native: one highlight that the pointer and the keys both move (`focus_highlight`, as a desktop menu), so the entry Return presses is never in doubt; the web lights hover and focus apart |  |
+| Menu: Invite people (`canInvite`) | Sidebar.svelte:219-228 | ui/sidebar.rs:1017-1023; ui.rs:377-386 | present | native: the entries stand in groups with a line between each two: invite, files · new channels · server settings, groups, moderation, notifications · copy address · leave, remove from list (red, set apart); the web has one list in another order |  |
 | Menu: Files (some channel with `manage_messages`, feature `files`) | Sidebar.svelte:229-238 | ui/sidebar.rs:1024-1033 | present |  |  |
 | Menu: Groups and access (admin, feature `acl`) | Sidebar.svelte:239-248 | ui/sidebar.rs:1034-1044 | present |  |  |
 | Menu: Notifications (feature `read`) | Sidebar.svelte:249-258 | ui/sidebar.rs:1045-1064 | present |  |  |
@@ -879,10 +879,10 @@ Things the task asked about that do **not exist in the Electron client either** 
 
 | Feature | Electron (file:line) | Native (file:line) | Status | What is missing | Size |
 |---|---|---|---|---|---|
-| DM list per server, server label when several | Sidebar.svelte:338-349 | ui/inbox.rs:166-209 | present |  |  |
+| DM list per server, server label when several | Sidebar.svelte:338-349 | ui/inbox.rs:166-209 | present | native: with one server the direct messages have no head of their own under the column's title, which says the same (and so do not fold); the archive below stands 16 apart by the list's gap, so nothing moves when it comes or goes |  |
 | Fold the DM list / the archive (count or dot on the folded head) | Sidebar.svelte:122-148 | ui/inbox.rs:232-280 | present |  |  |
 | DM row: avatar, name, mention count or unread dot; hover/right-click person card | Sidebar.svelte:150-171 | ui/inbox.rs:293-345 (`card::rests`) | present | a rest of the pointer opens the card, right click the person menu | |
-| Archive / unarchive a conversation (feature `archive`) | Sidebar.svelte:172-182 | ui/inbox.rs:147-161, 285, 338-364 | present |  |  |
+| Archive / unarchive a conversation (feature `archive`) | Sidebar.svelte:172-182 | ui/inbox.rs:147-161, 285, 338-364 | present | native: the tooltip says that a new message brings it back (`native.dm.archiveHint`) |  |
 | Empty hint "No direct messages yet" | Sidebar.svelte:348 | ui/inbox.rs:182-187 | present |  |  |
 
 ### Sidebar.svelte: text channels
@@ -903,7 +903,7 @@ Things the task asked about that do **not exist in the Electron client either** 
 | Section head "Voice" + plus (admin) | Sidebar.svelte:409-421 | ui/sidebar.rs:303-318 | present |  |  |
 | Join: double click with a mouse, single tap/pen/key; single click opens the channel's text | Sidebar.svelte:71-74, 425-437 | ui/sidebar.rs:319-371 | present | a click on the channel one is in does nothing, as on the web (hang-up leaves); `sidebar.channel.joinHint` is the tooltip |  |
 | Row lit while in that call (`aria-pressed`) | Sidebar.svelte:423-428 | ui/sidebar.rs:320-340 | present |  |  |
-| Button to the voice channel's text, with mention count / unread dot | Sidebar.svelte:438-459 | ui/sidebar.rs:372-409 | present | button, mention count and unread dot (ui/sidebar.rs), on the read marks of voice chats |  |
+| Button to the voice channel's text, with mention count / unread dot | Sidebar.svelte:438-459 | ui/sidebar.rs:372-409 | present | button, mention count and unread dot (ui/sidebar.rs), on the read marks of voice chats; native: the dot is not shown while that chat is open (as a text row); the button stands after the settings and delete buttons that show on hover, so it keeps its place whatever one may do there (the web's stands before them) |  |
 | Channel settings button on a voice channel (admin + `acl`) | Sidebar.svelte:460-469 | ui/sidebar.rs:424-436 | present |  |  |
 | Delete voice channel with confirm | Sidebar.svelte:470-474, 88-92 | ui/sidebar.rs:437-438, 466-502 | present |  |  |
 | Occupants listed by name under the channel | Sidebar.svelte:476-477; server.svelte.ts:778 | ui/sidebar.rs:520-523 | present |  |  |
@@ -924,14 +924,14 @@ Things the task asked about that do **not exist in the Electron client either** 
 |---|---|---|---|---|---|
 | Status line: Sharing your screen / May not speak here / Muted by a moderator / Voice connected / Connecting / Reconnecting | Sidebar.svelte:42-56, 552 | ui/sidebar.rs:739-764 | present |  |  |
 | Status "Voice unavailable" + error text + Dismiss (x) while failed | Sidebar.svelte:553-554, 641-649; voice.svelte.ts:1113-1122, 1182-1183, 1223-1224 | ui/sidebar.rs:657-701; ui.rs:1646-1649; net.rs:3983 | present |  |  |
-| Second line: channel name, " · server" when it is another server | Sidebar.svelte:561-565 | ui/sidebar.rs:765-781 | present |  |  |
+| Second line: channel name, " · server" when it is another server | Sidebar.svelte:561-565 | ui/sidebar.rs:765-781 | present | native: in the call, the microphone's state first: "Mic on · Lounge", "Muted · …", "Deafened · …" (`native.voice.*`) |  |
 | Second line: passing notice (6 s) | Sidebar.svelte:58-63, 555-556 | ui.rs:4184-4190; ui/chat.rs:2719 | present | shown over the middle also with no channel open |  |
 | Second line: what the share sends (`1080p · 60 fps · 7.8 Mbit/s`), tooltip with detail | Sidebar.svelte:557-560; voice.svelte.ts:164-175, 1569-1611 | ui/sidebar.rs:930-935; ui.rs:4613-4646; net.rs:542-610 | present | detail names GPU or processor (`voice.share.detailGpu`/`detailCpu`) and the limit |  |
 | Mute / Unmute button | Sidebar.svelte:570-583; voice.svelte.ts:427-438 | ui/sidebar.rs:789-807; ui.rs:4023 (Ctrl+M) | present |  |  |
 | Mute button disabled, mic-off icon and label of the reason while silenced | Sidebar.svelte:569-582 | ui/sidebar.rs:789-807 | present |  |  |
 | Microphone not sent while silenced | voice.svelte.ts:920-933 | net.rs:3825-3829, 2553-2562 | present |  |  |
 | Deafen / Undeafen button | Sidebar.svelte:584-594; voice.svelte.ts:440-453 | ui/sidebar.rs:812-829 | present |  |  |
-| Soundboard button (feature `sound`), lit while open | Sidebar.svelte:595-609 | ui/sidebar.rs:830-853; ui.rs:1751 | present |  |  |
+| Soundboard button (feature `sound`), lit while open | Sidebar.svelte:595-609 | ui/sidebar.rs:830-853; ui.rs:1751 | present | native: while open it is lit on a fill, not in the web's red, which reads as something switched off |  |
 | Share button: starts a share / stops it; lit while sharing | Sidebar.svelte:610-639 | ui/sidebar.rs:854-909 | present |  |  |
 | Share button disabled with "You may not share your screen here" (no `share` permission or silenced), and while not connected | Sidebar.svelte:611, 618-631; voice.svelte.ts:400-402 | ui/sidebar.rs:725-736, 808-811, 860-873 | present |  |  |
 | Share button hidden where capture does not exist | Sidebar.svelte:610; voice.svelte.ts:386-388 | ui/sidebar.rs:854-909 | n/a | capture exists on every platform native is built for (Linux X11/Wayland, Windows: crates/video/src/capture_windows.rs); the button is always drawn |  |
@@ -940,7 +940,7 @@ Things the task asked about that do **not exist in the Electron client either** 
 | Picking the screen/window | Electron picker `desktop/main.js:524-538` | ui/dialogs.rs:1347-1420; ui.rs:2755 | present |  |  |
 | Show the mouse pointer in the share | browser's default | ui/dialogs.rs:1500 | present |  |  |
 | Own share preview in the panel | Sidebar.svelte:663-665 | ui/sidebar.rs:938; ui/screens.rs:298-337 | present |  |  |
-| Leave voice (hang up) | Sidebar.svelte:641-649; voice.svelte.ts:416-425 | ui/sidebar.rs:910-914; net.rs:2411 | present |  |  |
+| Leave voice (hang up) | Sidebar.svelte:641-649; voice.svelte.ts:416-425 | ui/sidebar.rs:910-914; net.rs:2411 | present | native: in the red of what ends something (`danger`, a light red ground under the pointer), a little apart from the switches |  |
 | Error note that stays after voice ended (kicked, moved, refused…), click dismisses | Sidebar.svelte:667-671; voice.svelte.ts:1016-1017, 1043 | ui/sidebar.rs:657-675; ui.rs:1646-1649 | present | a click puts it away |  |
 | Missing microphone / speakers said in the panel | error text (voice.svelte.ts:237-254) | ui/sidebar.rs:939-944 | present |  |  |
 | Me bar: avatar (speaking ring), name, gear on hover, opens settings | Sidebar.svelte:673-684 | ui/sidebar.rs:949-997 | present |  |  |
@@ -950,12 +950,12 @@ Things the task asked about that do **not exist in the Electron client either** 
 
 | Feature | Electron (file:line) | Native (file:line) | Status | What is missing | Size |
 |---|---|---|---|---|---|
-| Direct messages button with mention count / unread dot, rule under it | ServerRail.svelte:9-25 | ui/rail.rs:18-76 | present |  |  |
-| A button per server: picture or initials, tooltip name, opens it | ServerRail.svelte:26-41 | ui/rail.rs:96-177 | present |  |  |
+| Direct messages button with mention count / unread dot, rule under it | ServerRail.svelte:9-25 | ui/rail.rs:18-76 | present | native: the tooltip stands right of the tile, not over the one below; the unread dot at the top right of the tile, as the web's |  |
+| A button per server: picture or initials, tooltip name, opens it | ServerRail.svelte:26-41 | ui/rail.rs:96-177 | present | native: initials in a medium weight; the tooltip right of the tile |  |
 | Server in view: rounded square in the accent | ServerRail.svelte:29, 86-88 | ui/rail.rs:116-153 | present |  |  |
 | Dimmed while not ready | ServerRail.svelte:30 | ui/rail.rs:125-127 | present |  |  |
-| Mention count badge, else unread dot (not for the server in view) | ServerRail.svelte:42-46 | ui/rail.rs:154-166 | present |  |  |
-| Add a server (plus) | ServerRail.svelte:49-57 | ui/rail.rs:178-191 | present |  |  |
+| Mention count badge, else unread dot (not for the server in view) | ServerRail.svelte:42-46 | ui/rail.rs:154-166 | present | native: the dot at the top right of the tile (4 from either side), as the web's |  |
+| Add a server (plus) | ServerRail.svelte:49-57 | ui/rail.rs:178-191 | present | native: its tooltip right of it; the dialog says under the field what a server sees and that one is the same person on every server (`native.addServer.sees`) |  |
 | Right click a server: its menu | none | ui/rail.rs:170-175 | present | native extra |  |
 | Right click a channel: its menu (Mark as read, Copy name, Files, Settings, Delete) | none | ui/sidebar.rs (`channel_menu`, `open_channel_menu`) | present | native extra; the Menu key and Shift+F10 open it on the row that has the keys |  |
 | Next server by key | none | ui.rs:4019 (Ctrl+PageDown) | present | native extra |  |
@@ -1319,7 +1319,7 @@ Things the brief asked about that the Svelte client itself does **not** have (so
 | Empty text "Nothing yet. Mentions, direct messages, pokes and reactions…" | Inb:83-84 | native/src/ui/inbox.rs:662-669 | present | - | - |
 | Entry kinds: mention, direct message, poke, reaction to my message (with emoji) | Inb:17-22, 94; inbox.ts:8 | native/src/ui/inbox.rs:687-695; native/src/inbox.rs (`Kind`); reactions native/src/ui/inbox.rs:875-930 | present | - | - |
 | Entry: avatar, "{name} mentioned you / wrote to you / poked you / reacted with {emoji}" | Inb:92-94 | native/src/ui/inbox.rs:683-695, 745-755 | present | - | - |
-| Entry: where ("#channel · server", "a direct message · server", "on server") and when (time today, else day+time) | Inb:26-41, 95 | native/src/ui/inbox.rs:696-719 | present | - | - |
+| Entry: where ("#channel · server", "a direct message · server", "on server") and when (time today, else day+time) | Inb:26-41, 95 | native/src/ui/inbox.rs:696-719 | present | native: "Direct message · server" (`native.inbox.inDm`): the web takes the words of a notification, which go on from "in" | - |
 | Entry: snippet (140 chars, one line) | Inb:96; inbox.ts:34, 52-56 | native/src/ui/inbox.rs:732-734; native/src/inbox.rs:20 (`SNIPPET`), 114 | present | Drawn over at most two lines | - |
 | Entry: unread dot | Inb:98 | native/src/ui/inbox.rs:758-764 | present | - | - |
 | Click an entry: marks it read, switches server, jumps to the message | Inb:43-46; app:487-496 | native/src/ui/inbox.rs:770-801 | present | - | - |
@@ -1355,12 +1355,12 @@ Things the brief asked about that the Svelte client itself does **not** have (so
 | Folder tree under the open channel, indented by depth, root shown as "/" | FB:59, 260-272 | native/src/ui/dialogs.rs:3145-3156, 3227-3257 | present | - | - |
 | Click a channel: lists it (`files_list {channel}`), goes to "/" | FB:46-48, 92-96; srv:2691 | native/src/ui/dialogs.rs:3208-3225 | present | - | - |
 | Path line "#channel /folder" | FB:279 | native/src/ui/dialogs.rs:3429-3441 | present | - | - |
-| Table columns Name, Size, Date, From | FB:294-299, 312-317 | native/src/ui/dialogs.rs:3273-3319, 3397-3424 | present | - | - |
+| Table columns Name, Size, Date, From | FB:294-299, 312-317 | native/src/ui/dialogs.rs:3273-3319, 3397-3424 | present | native: the heads all small and faint, and only over rows; folders, files and uploads have an icon of 16 (a folder icon drawn here, `build.rs`) | - |
 | File name tooltip with the whole name | FB:314 | native/src/ui/dialogs.rs:3399-3402 (`.help(cut(&e.name,255))`) | present | - | - |
 | Sort by name / size / date / uploader by clicking the column head | FB:25-27, 64-74, 295-298 | native/src/ui/dialogs.rs:3259-3269, 3286-3306 | present | - | - |
-| Sort direction toggles on a second click, ▲/▼ shown | FB:78-81, 206 | native/src/ui/dialogs.rs:342, 3270-3272, 3287-3304 | present | - | - |
-| Sub-folders listed first ("▸ name"), click opens | FB:62, 301-305 | native/src/ui/dialogs.rs:3320-3364 | present | - | - |
-| "No files here." / "This folder is empty. It disappears when you leave it…" | FB:76, 289-291, 323 | native/src/ui/dialogs.rs:3426-3428, 3477-3479 | present | - | - |
+| Sort direction toggles on a second click, ▲/▼ shown | FB:78-81, 206 | native/src/ui/dialogs.rs:342, 3270-3272, 3287-3304 | present | native: a small chevron, up or down, for the web's ▲/▼ | - |
+| Sub-folders listed first ("▸ name"), click opens | FB:62, 301-305 | native/src/ui/dialogs.rs:3320-3364 | present | native: with a folder icon for the web's "▸" | - |
+| "No files here." / "This folder is empty. It disappears when you leave it…" | FB:76, 289-291, 323 | native/src/ui/dialogs.rs:3426-3428, 3477-3479 | present | native: a folder made here and empty says only `files.emptyFolder`, once | - |
 | "New folder" button → prompt "Name, inside {folder}", OK/Cancel, error `files.badFolder`; the folder lives only in the dialog until a file is put in, and is dropped when left empty | FB:22-23, 84-90, 122-131, 238-250, 285 | native/src/ui/dialogs.rs:3454-3464, 821-910, 912-1000, 381-406 | present | Prompt is an inline panel, not a modal | - |
 | Upload button (only if the server takes uploads and I hold `attach`) → file picker, multiple | FB:53, 280-286, 193-198 | native/src/ui/dialogs.rs:3157-3161, 3442-3453, 1008-1024 | present | - | - |
 | Drag and drop files onto the list uploads them into the open folder | FB:200-204, 277 | native/src/ui/dialogs.rs:3481-3487, 3579-3592 (`files_dropped`) | present | - | - |
@@ -1371,7 +1371,7 @@ Things the brief asked about that the Svelte client itself does **not** have (so
 | Row "⋯" menu per file ("Actions for {name}") | FB:98-106, 319, 329-344 | native/src/ui/dialogs.rs:3406-3420, 3496-3570 | present | - | - |
 | Download (saves under the file's name) | FB:334 (`files.download`) | native/src/ui/dialogs.rs:3510-3516; native/src/ui/rich.rs (save dialog, default ~/Downloads) | present | - | - |
 | Rename → prompt prefilled with the name; error `files.badName`; action `file_move` (same folder, new name) | FB:111, 119-121, 336; srv:2708 | native/src/ui/dialogs.rs:3519-3526, 846-858 | present | - | - |
-| Move to… → list of folders (current disabled) + "New folder…" → action `file_move` | FB:136-139, 216-227, 337 | native/src/ui/dialogs.rs:3527-3533, 929-965 | present | - | - |
+| Move to… → list of folders (current disabled) + "New folder…" → action `file_move` | FB:136-139, 216-227, 337 | native/src/ui/dialogs.rs:3527-3533, 929-965 | present | native: folders with a folder icon (the web's have a file's); the folder the file is in is a disabled entry in the faint colour; "New folder…" from here asks "Move {name} to a new folder", "Folder name, inside {folder}" (`native.files.*`); OK and Cancel of the question are buttons of the usual size | - |
 | Show in chat → closes, jumps to the carrying message | FB:146-153, 339 (`files.showInChat`) | native/src/ui/dialogs.rs:3542 | present | - | - |
 | Delete → confirm "Delete {name}" + hint → action `file_delete` | FB:141-144, 228-236, 341; srv:2713 | native/src/ui/dialogs.rs:3550-3565, 600-602 (`Then::DeleteFile`) | present | - | - |
 | Who may rename/move/delete: own files; files of someone ranked below; and a guest may act on other guests' files (`mine < 1 && theirs === 0`); a former member counts lowest | FB:331; srv:689-695 | native/src/ui/dialogs.rs:509-512 (`may_act_on_file`), 3386-3390 | present | - | - |
