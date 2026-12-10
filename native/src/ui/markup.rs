@@ -455,8 +455,21 @@ pub fn plain(content: &str, name_of: &dyn Fn(&str) -> String) -> String {
     plain_of(&parse(content), name_of)
 }
 
-/// As [`plain`], of what was parsed already.
+/// As [`plain`], of what was parsed already: the blocks joined by a space,
+/// as the web's `plainText` (a notification's body, the inbox).
 pub fn plain_of(blocks: &[Block], name_of: &dyn Fn(&str) -> String) -> String {
+    joined(blocks, name_of, " ")
+}
+
+/// A message on one line, as a reply quotes it: its blocks (paragraphs,
+/// quotes, code) apart by " · ", so that where one ends is seen ("as it
+/// stands · The answer", not "as it stands The answer"). The web joins
+/// them with a space; this program differs on purpose.
+pub fn preview_of(blocks: &[Block], name_of: &dyn Fn(&str) -> String) -> String {
+    joined(blocks, name_of, " · ")
+}
+
+fn joined(blocks: &[Block], name_of: &dyn Fn(&str) -> String, apart: &str) -> String {
     fn flat(nodes: &[Inline], name_of: &dyn Fn(&str) -> String, out: &mut String) {
         for n in nodes {
             match n {
@@ -470,17 +483,19 @@ pub fn plain_of(blocks: &[Block], name_of: &dyn Fn(&str) -> String) -> String {
             }
         }
     }
-    let mut out = String::new();
+    let mut parts = Vec::new();
     for b in blocks {
-        if !out.is_empty() {
-            out.push(' ');
-        }
+        let mut out = String::new();
         match b {
             Block::Pre(t) => out.push_str(t),
             Block::Paragraph(c) | Block::Quote(c) => flat(c, name_of, &mut out),
         }
+        let one = out.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !one.is_empty() {
+            parts.push(one);
+        }
     }
-    out.split_whitespace().collect::<Vec<_>>().join(" ")
+    parts.join(apart)
 }
 
 /// Who a text mentions, each once, in order.
@@ -572,6 +587,23 @@ mod tests {
             plain("**a**  ||b||\n`c`", &|id| id.into()),
             "a ▒▒▒ c".to_owned()
         );
+    }
+
+    // A reply's preview says where one block ends and the next starts;
+    // the plain text of a notification stays the web's.
+    #[test]
+    fn a_preview_keeps_blocks_apart() {
+        let blocks = parse("as it stands\n\n> The answer\n```\ncode\n```");
+        let name = |id: &str| id.to_owned();
+        assert_eq!(
+            preview_of(&blocks, &name),
+            "as it stands · The answer · code"
+        );
+        assert_eq!(plain_of(&blocks, &name), "as it stands The answer code");
+        // Lines of one paragraph stay one; a quote and what follows not.
+        assert_eq!(preview_of(&parse("a\n\n\n\nb"), &name), "a b");
+        assert_eq!(preview_of(&parse("> a\nb"), &name), "a · b");
+        assert_eq!(preview_of(&[], &name), "");
     }
 
     #[test]
@@ -1030,6 +1062,9 @@ mod tests {
                         .collect()
                 })
                 .unwrap_or_default();
+            // `plain_of` is the web's `plainText`; the reply preview's
+            // `preview_of` joins blocks with " · " where the web has a
+            // space, on purpose, and is held to it alone (below).
             let plain = plain_of(&blocks, &|id| id.chars().take(8).collect());
             let want_plain = v["plain"].as_str().unwrap_or("");
             // A preview here says an address as it is shown, the web

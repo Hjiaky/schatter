@@ -1272,7 +1272,7 @@ impl Client {
                             .parsed
                             .borrow_mut()
                             .get(&format!("q:{}", o.id), &o.content);
-                        let body = markup::plain_of(&blocks, &|id| state.name_of(id));
+                        let body = markup::preview_of(&blocks, &|id| state.name_of(id));
                         let body = if body.is_empty() && !o.files.is_empty() {
                             files_label(o.files.len(), &o.files[0].n)
                         } else {
