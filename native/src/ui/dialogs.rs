@@ -1900,13 +1900,21 @@ impl Client {
             panel
         } else {
             // `.panel`: the main surface, a larger corner than a float's.
-            parts::float_r(true, RADIUS_L, th)
+            let panel = parts::float_r(true, RADIUS_L, th)
                 .w(width)
                 .shrink()
                 .max_h(720.0)
                 .padding(S5)
                 .gap(S4)
-                .child(body)
+                .child(body);
+            // The collection keeps its height whatever it shows (a case
+            // that rolls, what was in it, a shelf that fills), so that its
+            // buttons stay under the pointer: what it holds scrolls inside.
+            if matches!(dialog, Dialog::Collection(_)) {
+                panel.h_full()
+            } else {
+                panel
+            }
         };
         // A key of its own for each, so that one opened from another is a
         // new dialog and not the old one changing its shape. Escape and a
