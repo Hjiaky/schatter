@@ -1504,17 +1504,54 @@ impl Client {
     }
 
     /// What is shared, as the web asks it when a share starts: text or a
-    /// game, each of which starts it; then, behind one entry, what only
-    /// this program asks (what is shown, the pointer, the sound).
+    /// game, each of which starts it. Above them, always in view, what
+    /// only this program asks (what is shown, the pointer, the sound) as it
+    /// stands, with Change beside it, which opens those choices in place.
     fn share_start(&self, cx: &mut Cx<Client>) -> Vec<El> {
         let th = &self.th;
+        let more = self.share_more;
         let mut out = vec![
             row()
+                .key("share-now")
                 .px(S2)
-                .pt(S2)
+                .pt(S1)
+                .gap(S2)
+                .center_y()
+                .child(
+                    small(self.share_summary(), th.text_2)
+                        .wrap()
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0),
+                )
+                .child(
+                    parts::small_btn(
+                        "share-more-toggle",
+                        t("native.share.change"),
+                        Kind::Plain,
+                        th,
+                    )
+                    .expanded(more)
+                    .on_press(|this: &mut Client| this.share_more = !this.share_more),
+                ),
+        ];
+        if more {
+            out.push(
+                self.share_settings(false, cx)
+                    .key("share-more")
+                    .w_full()
+                    .px(S2)
+                    .py(S2),
+            );
+        }
+        out.push(el().h(1.0).w_full().mt(S1).fill(th.ring));
+        out.push(
+            row()
+                .px(S2)
+                .pt(S1)
                 .pb(S1)
                 .child(small(t("sidebar.share.question"), th.text_3)),
-        ];
+        );
         for (value, label) in [
             ("detail", t("sidebar.share.detail")),
             ("motion", t("sidebar.share.motion")),
@@ -1533,39 +1570,59 @@ impl Client {
                     }),
             );
         }
-        let more = self.share_more;
-        let mut extra = col()
-            .key("share-more")
-            .mt(S1)
-            .gap(S1)
-            .child(el().h(1.0).w_full().fill(th.ring))
-            .child(
-                parts::menu_item("share-more-toggle", None, t("native.share.more"), false, th)
-                    .px(S2)
-                    .child(el().grow(1.0))
-                    .child(
-                        el().rotate(if more {
-                            0.0
-                        } else {
-                            -std::f32::consts::FRAC_PI_2
-                        })
-                        .child(super::icons::icon("chevron", 14.0, th.text_3)),
-                    )
-                    .on_press(|this: &mut Client| this.share_more = !this.share_more),
-            );
-        if more {
-            extra = extra.children(self.share_menu(cx).into_iter().map(|e| e.w_full()));
-        }
-        out.push(extra);
         out
     }
 
+    /// What a share would show now, its pointer and its sound, in a line
+    /// ("Shares: the whole screen · pointer · no sound").
+    pub(super) fn share_summary(&self) -> String {
+        use schatter_video::capture::Target;
+        let what = self.share_target().and_then(|key| {
+            schatter_video::capture::targets()
+                .into_iter()
+                .take(32)
+                .find(|t| t.key() == key)
+        });
+        let what = match what {
+            Some(Target::Screen) => t("native.share.summaryScreen"),
+            Some(Target::Monitor {
+                n, width, height, ..
+            }) => tp(
+                "native.share.monitor",
+                &[
+                    ("n", &n.to_string()),
+                    ("size", &format!("{width} × {height}")),
+                ],
+            ),
+            Some(Target::Window { title, .. }) => {
+                tp("native.share.summaryWindow", &[("title", &cut(&title, 40))])
+            }
+            Some(Target::Portal) => t("native.share.summaryPortal"),
+            None => t("native.share.summaryGone"),
+        };
+        share_summary_words(&what, self.prefs.share_pointer, self.prefs.share_sound)
+    }
+
     /// What a share shows, its pointer and its sound: what only a desktop
-    /// program is asked, where sharing starts (a browser asks by itself).
-    fn share_menu(&self, _cx: &mut Cx<Client>) -> Vec<El> {
+    /// program is asked (a browser asks by itself). At a right click on
+    /// the Share button.
+    fn share_menu(&self, cx: &mut Cx<Client>) -> Vec<El> {
+        vec![self.share_settings(true, cx).w(288.0).padding(S2)]
+    }
+
+    /// The choices of [`share_menu`](Self::share_menu): one of the targets,
+    /// sharp or smooth (`kinds`; where a share starts, those start it and
+    /// are not asked again here), the pointer and the sound.
+    fn share_settings(&self, kinds: bool, _cx: &mut Cx<Client>) -> El {
         let th = &self.th;
         let p = &self.prefs;
-        let mut targets_list = col().gap(S1);
+        let mut targets_list = col()
+            .gap(S1)
+            .role("radiogroup")
+            .label(t("native.share.what"));
+        // The one that holds: the window chosen in this run, or what the
+        // settings keep, if it is there; else none is marked.
+        let holds = self.share_target();
         for target in schatter_video::capture::targets().into_iter().take(32) {
             use schatter_video::capture::Target;
             let value = target.key();
@@ -1583,9 +1640,9 @@ impl Client {
                 Target::Window { title, .. } => title.clone(),
                 Target::Portal => t("native.share.portal"),
             };
-            let chosen = self.share_window.as_deref().unwrap_or(&p.share_target) == value;
+            let chosen = holds.as_deref() == Some(value.as_str());
             targets_list = targets_list.child(
-                parts::check(format!("set-target-{value}"), cut(&label, 60), chosen, th).on_press(
+                parts::radio(format!("set-target-{value}"), cut(&label, 60), chosen, th).on_press(
                     move |this: &mut Client| {
                         // A window is kept for this run only: its id names
                         // another window once its program starts again.
@@ -1636,69 +1693,76 @@ impl Client {
         }
         // Text or a game: asked where sharing starts, as the web client
         // asks it, and taken by a share that runs.
-        let mut kinds = col().gap(S1);
+        let mut kinds_list = col()
+            .gap(S1)
+            .role("radiogroup")
+            .label(t("native.share.kind"));
         for (value, label) in [
             ("detail", t("sidebar.share.detail")),
             ("motion", t("sidebar.share.motion")),
         ] {
-            kinds = kinds.child(
-                parts::check(
+            kinds_list = kinds_list.child(
+                parts::radio(
                     format!("set-kind-{value}"),
                     label,
                     p.screen_hint == value,
                     th,
                 )
                 .on_press(move |this: &mut Client| {
-                    this.prefs.screen_hint = value.into();
-                    this.save_prefs();
+                    if this.prefs.screen_hint != value {
+                        this.prefs.screen_hint = value.into();
+                        this.save_prefs();
+                    }
                     this.trace(|| format!("share kind {value}"));
                 }),
             );
         }
-        // Whose sound: only where the programs can be told apart (Linux
-        // with PipeWire), and under what is there without it.
+        // Whose sound: where the programs can be told apart (Linux with
+        // PipeWire), those chosen under it; else everything this computer
+        // plays, which its words say.
+        let apart = self.share_playing.is_some();
         let from = self.programs_list("set-sound").filter(|_| p.share_sound);
-        vec![
-            col()
-                .w(288.0)
-                .padding(S2)
-                .gap(S3)
-                .child(parts::field(t("native.share.what"), targets_list, th))
-                .child(parts::field(t("settings.screen.what"), kinds, th))
-                .child(
-                    parts::check(
-                        "set-pointer",
-                        t("native.share.pointer"),
-                        p.share_pointer,
-                        th,
-                    )
-                    .on_press(|this: &mut Client| {
-                        this.prefs.share_pointer = !this.prefs.share_pointer;
-                        this.save_prefs();
-                    }),
+        col()
+            .gap(S3)
+            .child(parts::field(t("native.share.what"), targets_list, th))
+            .children(kinds.then(|| parts::field(t("native.share.kind"), kinds_list, th)))
+            .child(
+                parts::check(
+                    "set-pointer",
+                    t("native.share.pointer"),
+                    p.share_pointer,
+                    th,
                 )
-                .child(
-                    parts::check(
-                        "set-share-sound",
-                        t("native.share.sound"),
-                        p.share_sound,
-                        th,
-                    )
-                    .on_press(|this: &mut Client| {
-                        this.prefs.share_sound = !this.prefs.share_sound;
-                        this.save_prefs();
-                        this.hear_programs();
-                    }),
+                .on_press(|this: &mut Client| {
+                    this.prefs.share_pointer = !this.prefs.share_pointer;
+                    this.save_prefs();
+                }),
+            )
+            .child(
+                parts::check(
+                    "set-share-sound",
+                    if apart {
+                        t("native.share.soundPrograms")
+                    } else {
+                        t("native.share.sound")
+                    },
+                    p.share_sound,
+                    th,
                 )
-                // What the label means, to the pointer that rests on it
-                // (`ShareSound.svelte`'s `Term`).
-                .children(from.map(|from| {
-                    parts::field_with(
-                        parts::small(t("voice.sound.label"), th.text_3).help(t("voice.sound.tip")),
-                        from,
-                    )
-                })),
-        ]
+                .on_press(|this: &mut Client| {
+                    this.prefs.share_sound = !this.prefs.share_sound;
+                    this.save_prefs();
+                    this.hear_programs();
+                }),
+            )
+            // What the label means, to the pointer that rests on it
+            // (`ShareSound.svelte`'s `Term`).
+            .children(from.map(|from| {
+                parts::field_with(
+                    parts::small(t("voice.sound.label"), th.text_3).help(t("voice.sound.tip")),
+                    from,
+                )
+            }))
     }
 
     /// Which programs a share carries the sound of (`ShareSound.svelte`):
@@ -4580,9 +4644,60 @@ fn describe(act: &str, names: &Names<'_>) -> String {
     }
 }
 
+/// The line over the share menu: what is shown (`what`, said already),
+/// whether the pointer is in the picture and whether the sound goes with
+/// it.
+fn share_summary_words(what: &str, pointer: bool, sound: bool) -> String {
+    tp(
+        "native.share.summary",
+        &[
+            ("what", what),
+            (
+                "pointer",
+                &t(if pointer {
+                    "native.share.summaryPointer"
+                } else {
+                    "native.share.summaryNoPointer"
+                }),
+            ),
+            (
+                "sound",
+                &t(if sound {
+                    "native.share.summarySound"
+                } else {
+                    "native.share.summaryNoSound"
+                }),
+            ),
+        ],
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_share_menu_says_what_a_share_would_carry() {
+        let said = share_summary_words(&t("native.share.summaryScreen"), true, false);
+        assert_eq!(
+            said,
+            tp(
+                "native.share.summary",
+                &[
+                    ("what", &t("native.share.summaryScreen")),
+                    ("pointer", &t("native.share.summaryPointer")),
+                    ("sound", &t("native.share.summaryNoSound")),
+                ]
+            )
+        );
+        assert!(!said.contains('{'), "{said}");
+        let other = share_summary_words("x", false, true);
+        assert!(
+            other.contains(&t("native.share.summaryNoPointer")),
+            "{other}"
+        );
+        assert!(other.contains(&t("native.share.summarySound")), "{other}");
+    }
 
     #[test]
     fn a_summary_falls_back_on_the_servers_defaults() {
