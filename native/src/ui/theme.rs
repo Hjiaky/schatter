@@ -60,6 +60,9 @@ pub const TEXT_L: TextStyle = TextStyle::new(FS_L, 400.0).lh(line_of(FS_L));
 /// The weights the web client uses beside the regular one.
 pub const MEDIUM: f32 = 500.0;
 pub const BOLD: f32 = 700.0;
+/// How far the edges of a page that scrolls fade while something is
+/// under them: the sign that there is more.
+pub const EDGE_FADE: f32 = 24.0;
 
 /// The height of a line of text of `size`: 1.55 of it, as the web
 /// client's (`base.css`), in whole pixels (20 for the small size, 23 for

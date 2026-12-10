@@ -50,8 +50,6 @@ export default {
   'native.game.noteMine': 'Your invitation.',
   'native.game.noteHere': 'You are at this table.',
   'native.game.noGame': 'No game to join in this channel.',
-  'native.about.changesHint':
-    'Each version of the desktop app, newest first. This program counts its own versions (this one is {version}) and was built with the changes up to the one marked. The web client gets the same changes when its server is updated.',
   'native.about.notices':
     'This program contains software of others, under their own licences. Their notices are in {path}.',
   'native.about.noticesMissing':
@@ -63,7 +61,7 @@ export default {
   'native.moved.settings': 'your settings',
   'native.moved.picture': 'your picture',
   'native.moved.failed':
-    'What the desktop app keeps could not be read ({why}). To be the same person here, export your identity there (Settings → Profile → Export to a file) and import it here (Settings → Profile → Import from a file).',
+    'What the desktop app keeps could not be read ({why}). To be the same person here, export your identity there (Settings → Profile → Export to a file) and import it here (Settings → Profile → Replace with a file…).',
   'native.moved.soundsTaken_one': 'one of your sounds',
   'native.moved.soundsTaken_other': '{count} of your sounds',
   'native.moved.sounds_one':
@@ -111,4 +109,25 @@ export default {
   'native.menu.savePicture': 'Save picture',
   'native.menu.markRead': 'Mark as read',
   'native.menu.copyName': 'Copy name',
+  'native.identity.copyKey': 'Copy key',
+  'native.identity.replaceWith': 'Replace with a file…',
+  'native.identity.replaceTitle': 'Replace your identity?',
+  'native.identity.replaceBody':
+    'You stop being {short} on every server. Export it first if you may want it back.',
+  'native.identity.exportFirst': 'Export first',
+  'native.identity.replace': 'Replace',
+  'native.identity.exported':
+    'Exported to {path}. Anyone who has this file can be you on every server: keep it where only you can reach it.',
+  'native.identity.exportFailed': 'Could not export your identity: {why}',
+  'native.identity.previousKept': 'Your previous identity is kept as “{file}” in this program’s folder.',
+  'native.about.version':
+    'Schatter for the desktop <mono>{version}</mono>, build <mono>{build}</mono>, with the changes up to <mono>{changes}</mono>',
+  'native.about.versionAlone': 'Schatter for the desktop <mono>{version}</mono>, build <mono>{build}</mono>',
+  'native.about.included': 'Included in this build',
+  'native.about.folder': 'Where your things are kept',
+  'native.about.folderHint': 'Your identity and your settings are in this folder, on this device only.',
+  'native.about.openFolder': 'Open folder',
+  'native.card.fromKey': 'Made from your key',
+  'native.card.worn': 'The item you wear',
+  'native.poke.send': 'Send',
 };
