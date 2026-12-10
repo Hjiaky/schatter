@@ -587,13 +587,14 @@ async fn the_window_with_something_in_it() {
     tokio::time::sleep(Duration::from_millis(500)).await;
     screenshot("look-9-menu");
     xdotool(&["key", "Escape"]);
-    // Again, and with the keys from there: the eighth entry is the
+    // Again, and with the keys from there: the fifth entry (after
+    // invite, files and the two new channels, past a line) is the
     // server's settings, Return opens them, and Return in the name's
     // field saves the name and closes them.
     tokio::time::sleep(Duration::from_millis(300)).await;
     click(300, 104);
     tokio::time::sleep(Duration::from_millis(500)).await;
-    for _ in 0..7 {
+    for _ in 0..4 {
         xdotool(&["key", "Down"]);
         std::thread::sleep(Duration::from_millis(120));
     }
@@ -870,11 +871,12 @@ async fn the_window_with_something_in_it() {
     tokio::time::sleep(Duration::from_millis(1500)).await;
     let kept = std::fs::read_to_string(app_dir.join("inbox.json")).unwrap();
     assert!(kept.contains("Do you have a minute?"), "{kept}");
-    // Put away from its row, and back with the next message.
-    xdotool(&["mousemove", "300", "189"]);
+    // Put away from its row, and back with the next message. (The one
+    // server's direct messages have no head under the column's title.)
+    xdotool(&["mousemove", "300", "157"]);
     tokio::time::sleep(Duration::from_millis(600)).await;
     screenshot("look-26b-dm-row");
-    click(390, 189);
+    click(390, 157);
     app.expect("archived", |l| l == "TRACE dm Olivia archived=true")
         .await;
     tokio::time::sleep(Duration::from_millis(600)).await;
@@ -1796,7 +1798,9 @@ async fn the_cards() {
     tokio::time::sleep(Duration::from_secs(2)).await;
     click(300, 104);
     tokio::time::sleep(Duration::from_millis(500)).await;
-    click(233, 403);
+    // The server's settings: the fifth entry, below the line after the
+    // new channels.
+    click(233, 304);
     app.expect("the server's settings", |l| {
         l == "TRACE dialog server-settings"
     })
