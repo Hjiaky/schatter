@@ -4003,6 +4003,12 @@ pub fn size_gb(n: u64) -> String {
     }
 }
 
+/// The time as the gutter of a row without a name shows it: the clock,
+/// without "AM" or "PM", which would not fit there.
+fn gutter_time(time: &str) -> &str {
+    time.split(' ').next().unwrap_or(time)
+}
+
 /// Words with a line under them: something to press, said in the text.
 /// The web's `.link` "Cancel" at the end of a line that says one replies
 /// or edits.
@@ -4097,12 +4103,13 @@ fn message(m: Rc<MsgRow>, th: &Theme) -> El {
         // On the first line of the words, its baseline on theirs: the
         // text's line is 24 pixels high and holds 15-pixel letters, the
         // time's 19 and 12, so it stands half the difference of the lines
-        // lower, and a pixel for the smaller letters. Its digits are of
-        // one width, which keeps "00:00" inside the 36 pixels.
+        // lower, and a pixel for the smaller letters. Only the clock, in
+        // digits of one width: "00:00" fits the 36 pixels, " AM" would
+        // not (the tooltip says it all).
         gutter
             .pt((super::rich::LINE_M - line_of(12.0)) / 2.0 + 1.0)
             .child(
-                text(m.time.clone())
+                text(gutter_time(&m.time).to_owned())
                     .key(format!("chat-time-{}", m.id))
                     .font(text_of(12.0).features("'tnum' 1"))
                     .color(quiet)
@@ -4863,6 +4870,13 @@ mod tests {
         );
         assert_eq!(edited_at(false, false, &[]), Edited::Line);
         assert_eq!(edited_at(false, true, &words("hi")), Edited::Line);
+    }
+
+    #[test]
+    fn the_gutter_shows_the_clock_alone() {
+        assert_eq!(gutter_time("02:33 AM"), "02:33");
+        assert_eq!(gutter_time("14:33"), "14:33");
+        assert_eq!(gutter_time(""), "");
     }
 
     #[test]

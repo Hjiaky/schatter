@@ -669,7 +669,7 @@ async fn the_windows_build_in_use() {
     // Its name is there already; the folder is the dialog's own.
     keys(&wine, "Return");
     mo.expect(&mut bot, "the file saved", |l| {
-        l == "TRACE notice harbour.txt is saved."
+        l == "TRACE notice (info) harbour.txt is saved."
     })
     .await;
     let downloads = PathBuf::from(var("WINE_DOWNLOADS")).join("harbour.txt");

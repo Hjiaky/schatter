@@ -308,12 +308,12 @@ async fn the_window_with_something_in_it() {
     screenshot("look-1-chat");
 
     // Pointed at, a reaction names who gave it.
-    xdotool(&["mousemove", "566", "685"]);
+    xdotool(&["mousemove", "566", "646"]);
     tokio::time::sleep(Duration::from_secs(2)).await;
     screenshot("look-1b-who-reacted");
     // A click on a message's author, and on a mention, opens that person's
     // card, as in the list of members.
-    click(516, 580);
+    click(516, 541);
     app.expect("Olivia's card", |l| l == "TRACE card Olivia")
         .await;
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -350,10 +350,10 @@ async fn the_window_with_something_in_it() {
 
     // A reaction, by its chip.
     tokio::time::sleep(Duration::from_millis(500)).await;
-    xdotool(&["mousemove", "566", "600"]);
+    xdotool(&["mousemove", "566", "579"]);
     tokio::time::sleep(Duration::from_millis(500)).await;
     screenshot("look-3b-before-click");
-    click(566, 600);
+    click(566, 579);
     // Whichever of the two the server lists first is under the pointer.
     app.expect("a reaction", |l| {
         l.starts_with("TRACE reaction") && l.ends_with(" true Mo")
@@ -536,7 +536,7 @@ async fn the_window_with_something_in_it() {
     })
     .await;
     app.expect("the poke delivered", |l| {
-        l == "TRACE notice You poked Olivia."
+        l == "TRACE notice (info) You poked Olivia."
     })
     .await;
     xdotool(&["key", "Escape"]);
@@ -567,7 +567,7 @@ async fn the_window_with_something_in_it() {
     tokio::time::sleep(Duration::from_secs(1)).await;
     screenshot("look-8-two-servers");
     // Dismissed, it is not offered again, also not after a restart.
-    click(1223, 98);
+    click(957, 131);
     app.expect("the offer noticed", |l| l == "TRACE noticed 9.0.0")
         .await;
     // The trace line comes before the file is written and synced: it is

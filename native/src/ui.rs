@@ -5046,9 +5046,11 @@ impl Client {
             parts::float(true, th)
                 .key("offer")
                 .role("status")
-                .max_w(560.0)
+                // As wide as a poke's card, under which it stands.
+                .w(420.0)
                 .child(
                     row()
+                        .w_full()
                         .center_y()
                         .gap(theme::S3)
                         .px(theme::S4)
@@ -5056,7 +5058,7 @@ impl Client {
                         .child(
                             parts::small(words.trim().to_owned(), th.text)
                                 .grow(1.0)
-                                .shrink()
+                                .min_w(0.0)
                                 .wrap(),
                         )
                         .children(buttons),
