@@ -2346,6 +2346,13 @@ authority.
   server operator serving a modified client could still steal keys of people
   who use *that* web client; the desktop app (`desktop/`) removes this: it
   carries its own copy of the client and loads no code from servers.
+- An identity file is never sent by the web client either: a file
+  attached, pasted or dropped in the chat, put in a channel's files or
+  dropped anywhere on the window is read (up to 64 kB) and, where it holds
+  a key (`lib/idfile.ts`: JSON that says it is one or carries a secret),
+  held back and offered to be taken instead, after asking. An identity it
+  replaces is kept in the browser beside it
+  (`schatter.identity.previous.<first 8 of its key>`).
 - No cookies and no ambient credentials exist, so the WebSocket endpoint
   needs no origin checks: a connection is worth exactly the key that signed
   its handshake.

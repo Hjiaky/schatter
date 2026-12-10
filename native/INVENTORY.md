@@ -45,6 +45,20 @@ The words in the tables:
 
 How it was counted: the first word of the status cell of every table row (`in work (…)` counts as in work), by a script over the tables after the merge of the cards, the channel permissions, the settings, VP8, the cost of watching screens, the small items, the last rows, the four differences closed after them (the archive of conversations a browser kept, counted until then as nothing the native client needs, is taken over now) and the motion of cases and films. Not counted: the rows that only head a group of the app's table, and four rows with no one status (the spoiler row, the helpers of `util.ts`, and two that neither client has). A few rows were added where the web client had something the tables lacked; the counts include them.
 
+Where the native client does more than the web client (the rows that say
+"beyond the web", "native only" or "differs"), the web client has since
+taken most of it over: the window keys (in a browser, the keys it keeps
+for itself have an Alt+Shift stand-in or none), the choice of speakers
+and the chosen microphone coming back, files attached waiting in their
+channel, menus on a right click (messages, channels, a server in the
+rail), the emoji picker beside its button, a reply starting a group, the
+reply quote's " · ", the key in sixteen signs and whole on the card, the
+soundboard's question before Delete, its "Plays to everyone in…" and its
+dark writing on pale pads, identity files held back and asked about, and
+the card picture's stand-in said. Left with the native client: several
+identities, the share menu's summary (a browser asks itself), the Glass
+and Liquid metal themes, and what only a program on the desktop can do.
+
 Nothing was found that a merge lost: where two sessions had built the same
 feature, the one that is in the tree is whole and wired (taskbar attention
 for join, leave, stream, poke and direct message, on X11, Wayland and
