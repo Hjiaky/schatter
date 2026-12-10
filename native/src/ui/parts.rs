@@ -134,6 +134,28 @@ fn btn_sized(
     style: TextStyle,
     th: &Theme,
 ) -> El {
+    btn_words(key, icon_name, label, kind, style, false, th)
+}
+
+/// A `.btn` that shares a row with others in equal parts: where its part is
+/// narrower than its words, they go onto a second line inside it rather
+/// than out of it, and the row grows to hold them.
+pub fn btn_shared(key: impl Into<String>, label: impl Into<String>, kind: Kind, th: &Theme) -> El {
+    btn_words(key, None, label, kind, TEXT_M, true, th)
+        .min_h(H_CONTROL)
+        .py(S1)
+        .px(S2)
+}
+
+fn btn_words(
+    key: impl Into<String>,
+    icon_name: Option<&str>,
+    label: impl Into<String>,
+    kind: Kind,
+    style: TextStyle,
+    wrap: bool,
+    th: &Theme,
+) -> El {
     let (bg, fg, hover_bg, hover_fg) = match kind {
         Kind::Plain => (th.fill, th.text, th.fill_hover, th.text),
         // Of metal, the button that goes on is told by its rim.
@@ -163,13 +185,14 @@ fn btn_sized(
                 .flatten(),
         )
         .children(icon_name.map(|name| icon_hover(name, 16.0, fg, hover_fg)))
-        .child(
-            text(label)
-                .font(style)
-                .color(fg)
-                .group_color(hover_fg)
-                .nowrap(),
-        )
+        .child({
+            let words = text(label).font(style).color(fg).group_color(hover_fg);
+            if wrap {
+                words.wrap().shrink().align(Align::Center)
+            } else {
+                words.nowrap()
+            }
+        })
 }
 
 /// A smaller `.btn`, for rows of controls.
@@ -515,15 +538,19 @@ pub fn seg_option_in(
         .focusable(true)
         .press_on_return()
         .grow(1.0)
-        .h(H_ICON)
-        .px(if small { 0.0 } else { S3 })
+        // Words that do not fit their share go onto a second line, and
+        // the option grows with them (the web's `1fr` columns wrap their
+        // words too): they do not run out of it.
+        .min_h(H_ICON)
+        .py(2.0)
+        .px(if small { S1 } else { S3 })
         .min_w(0.0)
         .center()
         .radius(RADIUS_XS)
         .cursor(Cursor::Pointer)
         .child({
             let size = if small { TEXT_S } else { TEXT_M };
-            let words = text(label).nowrap();
+            let words = text(label).wrap().shrink().align(Align::Center);
             if chosen {
                 // The chosen one is marked by its weight too, not by its
                 // ground alone.

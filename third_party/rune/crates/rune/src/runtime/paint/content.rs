@@ -313,6 +313,7 @@ impl RuntimeCore {
             self.paint_positioned_text(i, &b, text_color, sel_ranges, mark_ranges);
             return Some(text_start);
         } else if let (Some(spec), Some(laid)) = (&n.text, &n.text_layout) {
+            note_overflow(&self.tree.nodes, i, self.env.scale);
             let text_start = self.instances.len();
             let flow = laid.view();
             let link_fx = link_fx.unwrap();
@@ -1296,3 +1297,50 @@ fn dot_underlines(decos: &mut Vec<crate::text::PaintedDeco>, from: usize, s: f32
 #[cfg(test)]
 #[path = "dotted_tests.rs"]
 mod dotted_tests;
+
+/// `RUNE_TEXT_OVERFLOW=1`, in a debug build: says once on standard error each text that runs
+/// out of its own box or of the boxes it sits in (three up), unless it is cut (`truncate`, a
+/// fade, an elision) or is a field's. What it finds is a text a control does not hold: a label
+/// wider than its button, a segment narrower than its words.
+fn note_overflow(nodes: &[Node], i: usize, s: f32) {
+    use std::sync::{Mutex, OnceLock};
+    static ON: OnceLock<bool> = OnceLock::new();
+    static SAID: Mutex<Option<std::collections::HashSet<String>>> = Mutex::new(None);
+    if !cfg!(debug_assertions) || !*ON.get_or_init(|| std::env::var_os("RUNE_TEXT_OVERFLOW").is_some_and(|v| v == "1")) {
+        return;
+    }
+    let n = &nodes[i];
+    let (Some(spec), Some(layout)) = (&n.text, n.text_layout.as_ref().and_then(TextLayout::single)) else { return };
+    if spec.truncate || spec.truncate_fade || n.elided.is_some() || n.input.is_some() || spec.content.trim().is_empty() {
+        return;
+    }
+    let t = n.target;
+    let own = t[2] - t[0] - n.inset[0] - n.inset[2];
+    let full = layout.full_width() / s.max(1e-4);
+    // A paragraph that wraps may end its lines a little past its box (the space at a break).
+    let mut over = if layout.lines().nth(1).is_some() { full - own - 4.0 } else { full - own };
+    let mut by = "its own box".to_owned();
+    let mut up = n.parent;
+    for _ in 0..3 {
+        let Some(p) = up else { break };
+        let a = &nodes[p];
+        up = a.parent;
+        // An anchor (a menu's point) has no width to hold anything.
+        if a.target[2] - a.target[0] < 1.0 {
+            continue;
+        }
+        let past = (a.target[0] - t[0]).max(t[2] - a.target[2]);
+        if past > over {
+            over = past;
+            by = format!("{} ({})", a.key.as_deref().unwrap_or("?"), a.role);
+        }
+    }
+    if over <= 1.0 {
+        return;
+    }
+    let what = format!("{:?} in {by}", spec.content);
+    let Ok(mut said) = SAID.lock() else { return };
+    if said.get_or_insert_with(Default::default).insert(what.clone()) {
+        eprintln!("rune: text overflow {over:.0}pt: {what}, key {:?}", n.key);
+    }
+}

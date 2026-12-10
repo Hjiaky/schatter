@@ -32,7 +32,7 @@ const de: Record<keyof typeof en, string> = {
   'people.total.short': 'Gesamt',
   'people.sending': 'Senden',
   'people.receiving': 'Empfangen',
-  'people.message': 'Nachricht schreiben',
+  'people.message': 'Nachricht',
   'people.copyIdentity': 'Identitätsschlüssel kopieren',
   'people.block': 'Blockieren',
   'people.unblock': 'Nicht mehr blockieren',

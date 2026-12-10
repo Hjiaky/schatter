@@ -520,7 +520,8 @@ async fn the_window_with_something_in_it() {
     tokio::time::sleep(Duration::from_millis(800)).await;
     screenshot("look-6-card");
     // "Poke" in it opens a line for why; Enter sends it, signed, to Olivia.
-    click(1155, 336);
+    // (Under the key, on a line of its own, "owner": it does not fit beside.)
+    click(1155, 363);
     tokio::time::sleep(Duration::from_millis(400)).await;
     xdotool(&["type", "--delay", "10", "Are you there?"]);
     tokio::time::sleep(Duration::from_millis(400)).await;
@@ -1291,8 +1292,9 @@ async fn a_case_open_and_idle() {
 /// Delete in the question a sound's Delete asks, at the board's foot.
 const DELETE_SOUND: (u32, u32) = (672, 842);
 
-/// Where the collection's buttons are, in the window as it opens.
-const NEWS_SHOW: (u32, u32) = (826, 128);
+/// "Show collection" in the news of cases, under its words, which do not
+/// leave it room beside them.
+const NEWS_SHOW: (u32, u32) = (826, 160);
 const OPEN_CASE: (u32, u32) = (404, 451);
 const WEAR: (u32, u32) = (1048, 438);
 /// With an item held: the button that opens a case, and the card in the

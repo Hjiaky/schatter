@@ -588,7 +588,10 @@ impl Client {
                             .help(user.to_owned()),
                     )
                     .children(role.map(|r| small(r, th.text_3).nowrap()))
-                    .children(swatches),
+                    .children(swatches)
+                    // What does not fit beside the key goes under it,
+                    // inside the card.
+                    .flex_wrap(),
             );
         let header = row()
             .items_start()
@@ -618,14 +621,15 @@ impl Client {
             )
             .child(who);
 
-        // `.actions`: the buttons share the row evenly.
-        let share = |b: El| b.w(0.0).grow(1.0).min_w(0.0).px(S2);
-        let mut actions = row().gap(S2);
+        // `.actions`: the buttons share the row evenly, in equal columns
+        // (the web's `flex: 1 1 0`), and one whose words need more takes
+        // it from the others rather than let them run out of it.
+        let mut shared: Vec<El> = Vec::new();
         if mine {
-            actions = actions.child(share(
-                parts::btn("card-profile", t("people.editProfile"), Kind::Plain, th)
+            shared.push(
+                parts::btn_shared("card-profile", t("people.editProfile"), Kind::Plain, th)
                     .on_press_tx(|c: &mut Client, tx| c.open_profile(tx)),
-            ));
+            );
             if s.has("cases_switch") {
                 let k = key.to_owned();
                 let waiting = if s.has("cases") {
@@ -633,33 +637,44 @@ impl Client {
                 } else {
                     0
                 };
-                let mut b = parts::btn("card-collection", t("people.collection"), Kind::Plain, th)
-                    .on_press_tx(move |c: &mut Client, tx| {
-                        c.card = None;
-                        c.open_collection(k.clone(), tx);
-                    });
+                let mut b =
+                    parts::btn_shared("card-collection", t("people.collection"), Kind::Plain, th)
+                        .on_press_tx(move |c: &mut Client, tx| {
+                            c.card = None;
+                            c.open_collection(k.clone(), tx);
+                        });
                 if waiting > 0 {
-                    b = b.child(parts::count(waiting, th));
+                    // Rides the button's corner (`docs/design/identity.md`,
+                    // edge controls): it takes none of the words' room.
+                    b = b.child(
+                        parts::count(waiting, th)
+                            .label(super::i18n::tn("cases.waiting", i64::from(waiting), &[]))
+                            .pin(None, Some(-H_COUNT / 2.0), Some(-H_COUNT / 4.0), None)
+                            .box_shadow(rune::Shadow {
+                                spread: 2.0,
+                                color: th.surface,
+                                ..rune::Shadow::default()
+                            }),
+                    );
                 }
-                actions = actions.child(share(b));
+                shared.push(b);
             }
         } else {
             if m.is_some() && s.has("dm") {
                 let (k, u) = (key.to_owned(), user.to_owned());
-                actions = actions.child(share(
-                    parts::btn("card-dm", t("people.message"), Kind::Primary, th).on_press_tx(
-                        move |c: &mut Client, tx| {
+                shared.push(
+                    parts::btn_shared("card-dm", t("people.message"), Kind::Primary, th)
+                        .on_press_tx(move |c: &mut Client, tx| {
                             c.card = None;
                             c.open_dm(&k, &u, tx);
-                        },
-                    ),
-                ));
+                        }),
+                );
             }
             if s.has("poke") && online {
                 let u = user.to_owned();
                 let open = self.card_poke.as_ref().is_some_and(|(who, _)| who == user);
-                actions = actions.child(share(
-                    parts::btn("card-poke", t("people.poke"), Kind::Plain, th)
+                shared.push(
+                    parts::btn_shared("card-poke", t("people.poke"), Kind::Plain, th)
                         // The line for why opens under it, and says so.
                         .expanded(open)
                         .on_press(move |c: &mut Client| {
@@ -671,7 +686,7 @@ impl Client {
                             line.focused = true;
                             c.card_poke = Some((u.clone(), line));
                         }),
-                ));
+                );
             }
         }
         // The rest is in the menu, under this button.
@@ -680,11 +695,9 @@ impl Client {
             Some(Menu { at: None, kind: MenuKind::Member { user: u, .. } }) if u == user
         );
         let (k, u) = (key.to_owned(), user.to_owned());
-        // At the right end, also where nothing stands before it.
-        let lone = !mine && !(m.is_some() && s.has("dm")) && !(s.has("poke") && online);
-        if lone {
-            actions = actions.child(el().grow(1.0));
-        }
+        let mut actions = row().gap(S2).child(shared_columns(shared));
+        // The menu's button at the right end, also where nothing stands
+        // before it: the columns, empty, hold the room.
         let more = el()
             .key("card-more")
             .role("button")
@@ -1482,8 +1495,69 @@ fn fact_table_with(facts: Vec<(String, String, Option<String>)>, th: &Theme) -> 
         }))
 }
 
+/// The card's buttons, in equal columns (the web's `flex: 1 1 0`).
+fn shared_columns(shared: Vec<El>) -> El {
+    el().key("card-shared")
+        .grow(1.0)
+        .min_w(0.0)
+        .equal_columns(shared.len().max(1))
+        .gap(S2)
+        .children(shared)
+}
+
 #[cfg(test)]
 mod tests {
+    /// The card's buttons stay inside it whatever their words: where a
+    /// part is narrower than they are, they take a second line in it.
+    #[test]
+    fn the_cards_buttons_keep_inside_it() {
+        // Rune hands a view its state as it is kept.
+        #[allow(clippy::trivially_copy_pass_by_ref)]
+        fn view(german: &bool, _: &mut rune::Cx<bool>) -> El {
+            let th = Theme::new(&super::super::theme::Look::default(), false);
+            let (a, b) = if *german {
+                ("Profil bearbeiten", "Sammlung")
+            } else {
+                ("Edit profile", "Collection")
+            };
+            let shared = vec![
+                parts::btn_shared("a", a, Kind::Plain, &th),
+                parts::btn_shared("b", b, Kind::Plain, &th),
+            ];
+            // As wide as the card's body.
+            let inner = super::super::card::CARD_WIDTH - 2.0 * S4;
+            col().child(
+                el().w(inner).child(
+                    row()
+                        .w_full()
+                        .gap(S2)
+                        .child(shared_columns(shared))
+                        .child(el().key("m").size(H_CONTROL, H_CONTROL)),
+                ),
+            )
+        }
+        let inner = super::super::card::CARD_WIDTH - 2.0 * S4;
+        fn english() -> bool {
+            false
+        }
+        fn german() -> bool {
+            true
+        }
+        for (german, start) in [(false, english as fn() -> bool), (true, german)] {
+            let spec = rune::AppSpec::new("card", (600.0, 300.0), start, view);
+            let mut rt =
+                rune::App::new(spec).headless_runtime((600.0, 300.0), rune::Env::default());
+            rt.frame(0.0);
+            let [a, b, m] = ["a", "b", "m"].map(|k| rt.presented(k).unwrap().0);
+            assert_eq!(m[0] + m[2], inner, "{german}: {m:?}");
+            assert_eq!(a[2], b[2], "{german}");
+            assert!(b[0] + b[2] <= m[0], "{german}: {b:?} {m:?}");
+            // Two lines only where one does not fit.
+            assert_eq!(a[3] > H_CONTROL, german, "{german}: {a:?}");
+            assert_eq!(a[3], b[3], "{german}");
+        }
+    }
+
     use super::*;
 
     fn member(i: usize, online: bool) -> Member {

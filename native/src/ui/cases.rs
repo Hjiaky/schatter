@@ -1205,38 +1205,16 @@ impl Client {
             out.push(
                 parts::float(true, th)
                     .key(format!("case-news-{}", s.key))
-                    .child(
-                        row()
-                            .center_y()
-                            .gap(S3)
-                            .py(S3)
-                            .pr(S3)
-                            .pl(S4)
-                            .child(icon("case", 20.0, th.text_2))
-                            .child(
-                                text(words)
-                                    .font(weight(TEXT_M, MEDIUM))
-                                    .color(th.text)
-                                    .wrap()
-                                    .grow(1.0)
-                                    .min_w(0.0),
-                            )
-                            .child(
-                                parts::btn("case-news-show", t("cases.news.show"), Kind::Plain, th)
-                                    .on_press_tx(move |c: &mut Client, tx| {
-                                        c.open_collection(k1.clone(), tx)
-                                    }),
-                            )
-                            .child(
-                                parts::btn(
-                                    "case-news-dismiss",
-                                    t("sidebar.dismiss"),
-                                    Kind::Quiet,
-                                    th,
-                                )
-                                .on_press(move |c: &mut Client| c.held_mut(&k2).saw()),
-                            ),
-                    ),
+                    .child(news_line(
+                        words,
+                        parts::btn("case-news-show", t("cases.news.show"), Kind::Plain, th)
+                            .on_press_tx(move |c: &mut Client, tx| {
+                                c.open_collection(k1.clone(), tx)
+                            }),
+                        parts::btn("case-news-dismiss", t("sidebar.dismiss"), Kind::Quiet, th)
+                            .on_press(move |c: &mut Client| c.held_mut(&k2).saw()),
+                        th,
+                    )),
             );
         }
         out
@@ -2346,8 +2324,93 @@ impl Client {
     }
 }
 
+/// The line of a news card: the case, the words, and its two buttons. The
+/// words keep their line where the buttons leave it room; where not, the
+/// buttons go under them, at the right, rather than squeeze them until a
+/// word runs out of its box.
+fn news_line(words: String, show: El, dismiss: El, th: &Theme) -> El {
+    row()
+        .key("case-news-line")
+        .w_full()
+        .flex_wrap()
+        .center_y()
+        .gap(S3)
+        .py(S3)
+        .pr(S3)
+        .pl(S4)
+        .child(
+            row()
+                .key("case-news-words")
+                .center_y()
+                .gap(S3)
+                // As wide as the words, which decides whether the buttons
+                // fit beside them; narrower only where the card is.
+                .shrink()
+                .child(icon("case", 20.0, th.text_2))
+                .child(
+                    text(words)
+                        .font(weight(TEXT_M, MEDIUM))
+                        .color(th.text)
+                        .wrap()
+                        .shrink(),
+                ),
+        )
+        .child(
+            row()
+                .key("case-news-buttons")
+                .center_y()
+                .justify_end()
+                .gap(S3)
+                // The rest of the line, or a line of its own: at the right
+                // either way, never narrower than the buttons.
+                .grow(1.0)
+                .child(show)
+                .child(dismiss),
+        )
+}
+
 #[cfg(test)]
 mod tests {
+    /// A news card's words are not squeezed under their buttons: where
+    /// both do not fit one line, the buttons go under the words.
+    #[test]
+    fn the_words_of_a_news_card_keep_their_room() {
+        // Rune hands a view its state as it is kept: a `String` here.
+        #[allow(clippy::ptr_arg)]
+        fn view(words: &String, _: &mut rune::Cx<String>) -> El {
+            let th = Theme::new(&super::super::theme::Look::default(), false);
+            col().child(el().w(420.0).child(news_line(
+                words.clone(),
+                parts::btn("show", "Sammlung zeigen", Kind::Plain, &th),
+                parts::btn("dismiss", "Ausblenden", Kind::Quiet, &th),
+                &th,
+            )))
+        }
+        fn long() -> String {
+            "Du hast 3 Kisten geschenkt bekommen.".to_owned()
+        }
+        fn short() -> String {
+            "A case.".to_owned()
+        }
+        for (words, under) in [(long as fn() -> String, true), (short, false)] {
+            let spec = rune::AppSpec::new("news", (600.0, 300.0), words, view);
+            let mut rt =
+                rune::App::new(spec).headless_runtime((600.0, 300.0), rune::Env::default());
+            rt.frame(0.0);
+            let words_at = rt.presented("case-news-words").unwrap().0;
+            let buttons = rt.presented("case-news-buttons").unwrap().0;
+            // At the right of the card, inside it.
+            assert_eq!(buttons[0] + buttons[2], 420.0 - S3, "{}", words());
+            assert!(words_at[0] + words_at[2] <= 420.0, "{}", words());
+            assert_eq!(
+                buttons[1] >= words_at[1] + words_at[3] - 0.5,
+                under,
+                "{}: {words_at:?} {buttons:?}",
+                words()
+            );
+        }
+    }
+
     use super::*;
 
     #[test]
