@@ -1339,6 +1339,10 @@ pub struct Client {
     mic_test_error: Option<String>,
     /// The page of the settings left last: where they open again.
     pub last_settings_tab: settings::Tab,
+    /// How many dialogs were opened: a dialog's scrolling part carries it
+    /// in its key, so that each opens at its top as the web's, built
+    /// anew, does, not where the one before was left.
+    pub dialog_opened: u64,
     monitoring: bool,
     /// Notifications shown, by the number they were given, for when one
     /// is clicked: the newest few.
@@ -1593,6 +1597,7 @@ impl Client {
             dialog_label: Default::default(),
             mic_test_error: None,
             last_settings_tab: settings::Tab::Profile,
+            dialog_opened: 0,
             monitoring: false,
             desk,
             keep_in_tray,
@@ -3776,6 +3781,7 @@ impl Client {
     pub fn open(&mut self, dialog: Dialog, tx: &mut Tx) {
         self.trace(|| format!("dialog {}", dialog.name()));
         self.copied = None;
+        self.dialog_opened = self.dialog_opened.wrapping_add(1);
         // Where the keys go back to when it closes: what had them, or,
         // from a menu's entry, what opened the menu. A dialog opened from
         // another keeps the first one's.
@@ -3823,7 +3829,10 @@ impl Client {
     pub fn open_over(&mut self, dialog: Dialog, tx: &mut Tx) {
         let under = self.dialog.take();
         let opener = self.dialog_opener.take();
+        // The one under comes back where it was left.
+        let opened = self.dialog_opened;
         self.open(dialog, tx);
+        self.dialog_opened = opened;
         self.dialog_under = under.map(|d| (Box::new(d), opener));
     }
 

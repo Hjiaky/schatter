@@ -1985,7 +1985,8 @@ impl Client {
     fn scrolled(&self, key: &'static str, head: El, rest: El) -> El {
         col().gap(S4).shrink().min_h(0.0).child(head).child(
             col()
-                .key(key)
+                // Anew for each opening: it opens at its top.
+                .key(format!("{key}-{}", self.dialog_opened))
                 .shrink()
                 .min_h(0.0)
                 // Room for the focus ring of what is at its edges, which

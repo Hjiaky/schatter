@@ -592,7 +592,7 @@ impl Client {
                     col()
                         // A page of its own for each: one opens at its
                         // top, not where the one before was scrolled to.
-                        .key(format!("set-page-{}", d.tab as u8))
+                        .key(format!("set-page-{}-{}", self.dialog_opened, d.tab as u8))
                         .grow(1.0)
                         .min_w(0.0)
                         .min_h(0.0)
