@@ -802,17 +802,27 @@ impl Client {
                                 .shrink()
                                 .min_w(0.0),
                         )
+                        // Quiet either way: a toggle, its icon and words
+                        // saying how it stands, pressed while the sound is
+                        // on, and what a press does said to the pointer.
                         .child(
-                            parts::btn(
+                            parts::btn_icon(
                                 "game-sound",
-                                sound,
                                 if self.game_sound {
-                                    Kind::Quiet
+                                    "speaker"
                                 } else {
-                                    Kind::Plain
+                                    "speaker-off"
                                 },
+                                sound,
+                                Kind::Quiet,
                                 th,
                             )
+                            .checked(self.game_sound)
+                            .help(if self.game_sound {
+                                t("games.soundTurnOff")
+                            } else {
+                                t("games.soundTurnOn")
+                            })
                             .on_press(|s: &mut Client| s.toggle_game_sound()),
                         )
                         .child(
@@ -823,7 +833,7 @@ impl Client {
                 .child(row().w_full().justify_center().child(table))
                 .child(
                     parts::words(status, if over { th.accent } else { th.text })
-                        .font(TEXT_M.lh(LINE))
+                        .font(TEXT_S.lh(LINE_S))
                         .wrap()
                         .w_full(),
                 ),
