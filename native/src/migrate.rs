@@ -285,7 +285,7 @@ pub fn take_over(store: &Store, found: &Found, from: &Path) -> Report {
             Err(why) => failed = failed.or(Some(why)),
         }
         if let Some(avatar) = &found.avatar
-            && store.save_avatar(Some(avatar)).is_ok()
+            && store.save_avatar(None, Some(avatar)).is_ok()
         {
             taken.push(Taken::Picture);
         }
@@ -794,7 +794,7 @@ mod tests {
         assert!(!prefs.members_open);
         assert_eq!(prefs.cue_volume, 0.25);
         assert_eq!(prefs.accent.map(|a| a.hue), Some(200.0));
-        assert!(store.avatar().is_some());
+        assert!(store.avatar(None).is_some());
         let _ = std::fs::remove_dir_all(&here);
         let _ = std::fs::remove_dir_all(&from);
     }

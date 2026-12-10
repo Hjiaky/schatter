@@ -2,8 +2,9 @@
 Type=Application
 Name=Schatter
 Comment=Self-hosted voice and text chat
-Exec=schatter-native
+Exec=schatter-native %U
 Icon=schatter-native
 Categories=Network;Chat;InstantMessaging;
 Terminal=false
+MimeType=application/x-schatter-identity;
 StartupWMClass=schatter-native

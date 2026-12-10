@@ -164,10 +164,29 @@ pub(crate) fn sort_with(args: &[String], schemes: Option<&[String]>) -> (Vec<Str
         }
         (links, files)
     }
+    // Windows starts the app with the path of a file opened with it (a registered file type):
+    // Schatter's change, so that `App::on_open_files` gets those too.
     #[cfg(not(target_os = "linux"))]
     {
-        (args.iter().filter(|a| opens(a, schemes)).cloned().collect(), Vec::new())
+        let mut links = Vec::new();
+        let mut files = Vec::new();
+        for arg in args {
+            if opens(arg, schemes) {
+                links.push(arg.clone());
+            } else if cfg!(target_os = "windows") && let Some(path) = local_file(arg) {
+                files.push(path);
+            }
+        }
+        (links, files)
     }
+}
+
+/// An argument that names a file there is by its whole path: one a desktop starts the app with
+/// to open it. A relative path, a folder or a path to nothing is not one.
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+pub(crate) fn local_file(arg: &str) -> Option<std::path::PathBuf> {
+    let path = std::path::Path::new(arg);
+    (path.is_absolute() && path.is_file()).then(|| path.to_path_buf())
 }
 
 /// The links and files among this process's launch arguments (Windows passes a link to the
@@ -507,7 +526,6 @@ mod handoff {
             super::super::incoming::receive(link);
         }
         if !files.is_empty() {
-            #[cfg(target_os = "linux")]
             super::super::incoming::receive_files(files);
         }
     }

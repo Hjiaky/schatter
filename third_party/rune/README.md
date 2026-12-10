@@ -123,6 +123,22 @@ client's words that are explained (`.term`) have. Other texts, and their
 backgrounds, strikes and links, are drawn as before. Its tests are in
 `dotted_tests.rs`, which `native/rune-tests.sh` runs.
 
+**7. Words that run out of their box, said** (`note_overflow` in
+`runtime/paint/content.rs`). In a debug build with `RUNE_TEXT_OVERFLOW=1`
+the painter says once per text, on standard error, when its line is wider
+than its own box or the nearest of three boxes around it, by how much and
+where (a key or a role). Truncated, faded and edited texts are left out.
+Nothing is drawn otherwise, and a release build has none of it.
+
+**8. Files opened on Windows** (`sort_with` and `local_file` in
+`open_url/instance.rs`; `receive_files` and `files_install` in
+`open_url/incoming.rs`). `App::on_open_files` was never called on
+Windows, which starts a program with the whole path of a file opened with
+it. An argument that is a whole path to a file there is now a file
+opened, from the first start and, with `single_instance`, from a later
+one. Its test is in `open_url/instance/file_uri_tests.rs`, which
+`native/rune-tests.sh` runs.
+
 The first three commits were made as a trial on another branch and taken
 over as they were; the names of their subjects are from then. Another
 change, a streaming picture drawn from its own buffer instead of a copy

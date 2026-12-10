@@ -8,7 +8,7 @@ use rune::{
 };
 
 use super::dialogs::Then;
-use super::i18n::{LOCALES, t, tp};
+use super::i18n::{LOCALES, t, tn, tp};
 use super::parts::{self, Kind, Named, Reach};
 use super::theme::*;
 use super::{Client, Dialog, cut};
@@ -71,7 +71,7 @@ impl SettingsDialog {
             // The page left last, as the web client opens it again (for as
             // long as the program runs); the first time, Profile.
             tab: client.last_settings_tab,
-            name: TextEdit::new(client.my_name.clone()),
+            name: TextEdit::new(client.self_in_view().name.clone()),
             capturing: false,
             capturing_global: None,
             refused: Vec::new(),
@@ -282,15 +282,16 @@ impl Client {
         let Some(name) = crate::names::sendable(&name, limit) else {
             return;
         };
-        if name == self.my_name {
+        let who = self.self_in_view().id.clone();
+        if name == self.self_in_view().name {
             return;
         }
         if let Some(d) = settings(self) {
             d.name = TextEdit::new(name.clone());
         }
-        self.my_name = name.clone();
-        self.send(Cmd::SetName(name));
-        // Every server is told: said of the program, not of one.
+        self.named(&who, &name);
+        self.send(Cmd::SetName { who, name });
+        // Every server of it is told: said of the program, not of one.
         self.say_on(None, &t("common.done"), false);
     }
 
@@ -327,7 +328,13 @@ impl Client {
             // the window has a way to hear from one.
             match prepare_picture(&path, square, limit.0, limit.1) {
                 Ok(data) => match &whose {
-                    PictureFor::Me => this.send(Cmd::SetAvatar(Some(data))),
+                    PictureFor::Me => {
+                        let who = this.self_in_view().id.clone();
+                        this.send(Cmd::SetAvatar {
+                            who,
+                            data: Some(data),
+                        });
+                    }
                     PictureFor::Server(key) => {
                         use base64::Engine;
                         let data = base64::engine::general_purpose::STANDARD.encode(&data);
@@ -379,12 +386,13 @@ impl Client {
         }
     }
 
-    /// Writes the identity to a file the web client can import.
-    pub(super) fn export_identity(&mut self, tx: &mut Tx) {
-        let Ok(identity) = self.store.identity("") else {
+    /// Writes an identity (`who`, its key) to a file the web client can
+    /// import, and this one again (`.schatter-identity`).
+    pub(super) fn export_identity(&mut self, who: String, tx: &mut Tx) {
+        let Some(identity) = self.store.identity_by(&who) else {
             return;
         };
-        let name = format!("schatter-identity-{}.json", &identity.id()[..8]);
+        let name = format!("schatter-{}.{IDENTITY_EXT}", &identity.id()[..8]);
         let dir = crate::fetch::home().unwrap_or_else(std::env::temp_dir);
         let text = identity.export();
         tx.save_file(
@@ -403,9 +411,9 @@ impl Client {
                             "native.identity.exported",
                             &[("path", &path.display().to_string())],
                         );
-                        // Asked before a replacement: said there too.
+                        // Asked before it is forgotten: said there too.
                         if let Some(super::Dialog::Confirm(c)) = &mut this.dialog
-                            && let Then::ReplaceIdentity { exported, .. } = &mut c.then
+                            && let Then::RemoveIdentity { exported, .. } = &mut c.then
                         {
                             *exported = Some(said.clone());
                         }
@@ -421,81 +429,326 @@ impl Client {
         );
     }
 
-    /// Takes an identity from a file (the web client's), and is that
-    /// person from now on, on every server; another key than the one in
-    /// use only once that is confirmed.
+    /// Asks for an identity's file (one this program wrote, or the web
+    /// client's), and offers to keep it.
     fn import_identity(&mut self, tx: &mut Tx) {
         tx.open_file(
-            // `accept="application/json,.json"`, as on the web.
-            FileDialogOptions::default().filter("JSON", &["json"]),
+            // What is in it decides, not its name: both kinds are offered.
+            FileDialogOptions::default()
+                .filter(t("native.identity.fileKind"), &[IDENTITY_EXT, "json"]),
             move |this: &mut Client, picked, tx| {
                 let Ok(Some(path)) = picked else {
                     return;
                 };
                 this.profile_note(NoteAbout::Identity, None);
-                let read = crate::store::read_up_to(&path, 64 * 1024)
-                    .ok()
-                    .flatten()
-                    .and_then(|data| String::from_utf8(data).ok());
-                let Some(text) = read else {
-                    this.profile_say(NoteAbout::Identity, true, t("core.identity.notFile"));
-                    return;
-                };
-                match schatter_core::Identity::import(&text) {
-                    Ok(mut identity) => {
-                        // The name stays the one in use if the file has none.
-                        if identity.name.trim().is_empty() {
-                            identity.name = this.my_name.clone();
-                        }
-                        if identity.id() == this.me {
-                            this.replace_identity(identity);
-                            return;
-                        }
-                        let confirm = super::dialogs::Confirm {
-                            title: t("native.identity.replaceTitle"),
-                            body: tp(
-                                "native.identity.replaceBody",
-                                &[("short", &parts::fingerprint(&this.me))],
-                            ),
-                            action: t("native.identity.replace"),
-                            danger: true,
-                            then: Then::ReplaceIdentity {
-                                identity: Box::new(identity),
-                                exported: None,
-                            },
-                        };
-                        this.open_over(super::Dialog::Confirm(confirm), tx);
-                    }
-                    Err(e) => this.profile_say(NoteAbout::Identity, true, import_failure(&e)),
+                match read_identity_file(&path) {
+                    Ok(text) => this.offer_identity(&text, tx),
+                    Err(why) => this.profile_say(NoteAbout::Identity, true, why),
                 }
             },
         );
     }
 
-    /// Is `identity` from now on: the file of the one in use is kept
-    /// beside it first (`Store::replace_identity`), then every server is
-    /// connected to again.
-    pub(super) fn replace_identity(&mut self, identity: schatter_core::Identity) {
-        let kept = match self.store.replace_identity(&identity) {
-            Ok(kept) => kept,
+    /// An identity's file, read (picked, dropped, or opened with this
+    /// program): asked whether to keep it, or said why not.
+    pub(super) fn offer_identity(&mut self, text: &str, tx: &mut Tx) {
+        let identity = match schatter_core::Identity::import(text) {
+            Ok(identity) => identity,
             Err(e) => {
-                self.profile_say(NoteAbout::Identity, true, e);
+                self.profile_say(NoteAbout::Identity, true, import_failure(&e));
                 return;
             }
         };
+        if let Some(v) = self.selves.iter().find(|v| v.id == identity.id()) {
+            let name = v.name.clone();
+            self.profile_say(
+                NoteAbout::Identity,
+                false,
+                tp("native.identity.already", &[("name", &name)]),
+            );
+            return;
+        }
+        if self.selves.len() > crate::store::MAX_IDENTITIES {
+            self.profile_say(NoteAbout::Identity, true, t("native.identity.tooMany"));
+            return;
+        }
+        let name = if identity.name.trim().is_empty() {
+            t("native.identity.unnamed")
+        } else {
+            cut(&identity.name, 32)
+        };
+        let confirm = super::dialogs::Confirm {
+            title: tp("native.identity.importTitle", &[("name", &name)]),
+            body: tp(
+                "native.identity.importBody",
+                &[("short", &parts::fingerprint(identity.id()))],
+            ),
+            action: t("native.identity.import"),
+            danger: false,
+            then: Then::ImportIdentity(Box::new(identity)),
+        };
+        self.open_over(super::Dialog::Confirm(confirm), tx);
+    }
+
+    /// Keeps `identity` beside one's others; it goes to no server until
+    /// one is chosen for it.
+    pub(super) fn keep_identity(&mut self, mut identity: schatter_core::Identity) {
+        // A file without a name: the one in view's, until it is changed.
+        if identity.name.trim().is_empty() {
+            identity.name = self.self_in_view().name.clone();
+        }
+        let said = tp("native.identity.added", &[("name", &identity.name)]);
+        self.profile_say(NoteAbout::Identity, false, said);
+        self.send(Cmd::AddIdentity(identity));
+    }
+
+    /// Makes another identity, called as the one in view, and keeps it.
+    fn new_identity(&mut self) {
+        if self.selves.len() > crate::store::MAX_IDENTITIES {
+            self.profile_say(NoteAbout::Identity, true, t("native.identity.tooMany"));
+            return;
+        }
+        let name = self.self_in_view().name.clone();
+        let Ok(identity) = schatter_core::Identity::generate(&name) else {
+            return;
+        };
+        let said = tp(
+            "native.identity.made",
+            &[("short", &parts::fingerprint(identity.id()))],
+        );
+        self.profile_say(NoteAbout::Identity, false, said);
+        self.send(Cmd::AddIdentity(identity));
+    }
+
+    /// Asks before an identity is forgotten, with a way to export it
+    /// first.
+    fn ask_remove_identity(&mut self, id: String, tx: &mut Tx) {
+        let Some(v) = self.selves.iter().find(|v| v.id == id) else {
+            return;
+        };
+        let first = self
+            .selves
+            .first()
+            .map_or(String::new(), |f| cut(&f.name, 32));
+        let confirm = super::dialogs::Confirm {
+            title: tp(
+                "native.identity.removeTitle",
+                &[("name", &cut(&v.name, 32))],
+            ),
+            body: tp(
+                "native.identity.removeBody",
+                &[("short", &parts::fingerprint(&v.id)), ("first", &first)],
+            ),
+            action: t("common.remove"),
+            danger: true,
+            then: Then::RemoveIdentity { id, exported: None },
+        };
+        self.open_over(super::Dialog::Confirm(confirm), tx);
+    }
+
+    /// At the first start: `identity` (from a file) is the first, in place
+    /// of the one made for the start; the file of that one is kept beside
+    /// it (`Store::replace_identity`).
+    pub(super) fn take_first_identity(&mut self, identity: schatter_core::Identity) {
+        if let Err(e) = self.store.replace_identity(&identity) {
+            self.say_on(None, &e, true);
+            return;
+        }
         self.me = identity.id().to_owned();
         self.inbox.set_user(&self.me.clone());
         self.my_name = identity.name.clone();
-        if let Some(d) = settings(self) {
-            d.name = TextEdit::new(identity.name.clone());
+        if let Some(first) = self.selves.first_mut() {
+            first.id = identity.id().to_owned();
+            first.name = identity.name.clone();
         }
-        let mut said = tp("settings.identity.imported", &[("name", &identity.name)]);
-        if let Some(file) = kept {
-            said.push(' ');
-            said.push_str(&tp("native.identity.previousKept", &[("file", &file)]));
-        }
-        self.profile_say(NoteAbout::Identity, false, said);
         self.send(Cmd::SetIdentity(identity));
+    }
+
+    /// Takes the identity files out of `paths` (by what is in them): none
+    /// is ever attached or uploaded, for it holds the key. The first is
+    /// offered to keep instead.
+    pub(super) fn keep_identities_back(
+        &mut self,
+        paths: Vec<std::path::PathBuf>,
+        tx: &mut Tx,
+    ) -> Vec<std::path::PathBuf> {
+        let (ids, rest): (Vec<_>, Vec<_>) = paths.into_iter().partition(|p| holds_identity(p));
+        if let Some(first) = ids.first() {
+            self.trace(|| "identity file held back".into());
+            self.say_on(None, &t("native.identity.neverSent"), false);
+            self.identity_file(first, tx);
+        }
+        rest
+    }
+
+    /// An identity's file, dropped or opened with this program: at the
+    /// first start it is the identity; later it is offered to keep.
+    pub(super) fn identity_file(&mut self, path: &std::path::Path, tx: &mut Tx) {
+        match read_identity_file(path) {
+            Ok(text) if self.my_name.trim().is_empty() => self.welcome_identity(&text, tx),
+            Ok(text) => self.offer_identity(&text, tx),
+            Err(why) => self.profile_say(NoteAbout::Identity, true, why),
+        }
+    }
+
+    /// Files opened with this program (a double click on one): an
+    /// identity's is offered; it opens no other kind.
+    pub fn files_opened(&mut self, paths: &[std::path::PathBuf], tx: &mut Tx) {
+        self.trace(|| format!("opened {} files", paths.len()));
+        let paths: Vec<_> = paths.iter().take(16).cloned().collect();
+        let (ids, rest): (Vec<_>, Vec<_>) = paths.into_iter().partition(|p| holds_identity(p));
+        if let Some(first) = ids.first() {
+            self.identity_file(first, tx);
+        } else if !rest.is_empty() {
+            self.say_on(None, &t("native.identity.notOpened"), true);
+        }
+    }
+
+    /// At the first start, an identity's file: it is the first identity,
+    /// and with a name in it the welcome is over.
+    pub(super) fn welcome_identity(&mut self, text: &str, tx: &mut Tx) {
+        match schatter_core::Identity::import(text) {
+            Ok(identity) => {
+                let named = !identity.name.trim().is_empty();
+                let short = parts::fingerprint(identity.id());
+                self.take_first_identity(identity);
+                self.welcome_said = Some((false, tp("native.welcome.taken", &[("short", &short)])));
+                if named {
+                    self.welcome.clear();
+                    self.welcome.focused = false;
+                    if let Some((address, code)) = self.welcome_to.take() {
+                        self.go_in(&address, &code, tx);
+                    }
+                } else {
+                    self.welcome.focused = true;
+                }
+            }
+            Err(e) => self.welcome_said = Some((true, import_failure(&e))),
+        }
+    }
+
+    /// Asks for an identity's file at the first start.
+    pub(super) fn welcome_file(&mut self, tx: &mut Tx) {
+        tx.open_file(
+            FileDialogOptions::default()
+                .filter(t("native.identity.fileKind"), &[IDENTITY_EXT, "json"]),
+            |this: &mut Client, picked, tx| {
+                let Ok(Some(path)) = picked else {
+                    return;
+                };
+                match read_identity_file(&path) {
+                    Ok(text) => this.welcome_identity(&text, tx),
+                    Err(why) => this.welcome_said = Some((true, why)),
+                }
+            },
+        );
+    }
+
+    /// One's identities: each with its key, how many servers it goes to,
+    /// and what exports, uses or forgets it.
+    fn identities_list(&self) -> El {
+        let th = &self.th;
+        let here = self.self_in_view().id.clone();
+        let active = self.active.clone();
+        let mut list = col().key("set-ids").gap(S2);
+        for (i, v) in self.selves.iter().enumerate() {
+            let short = &v.id[..v.id.len().min(16)];
+            let name = if v.name.trim().is_empty() {
+                t("native.identity.unnamed")
+            } else {
+                cut(&v.name, 32)
+            };
+            let mut about = parts::fingerprint(&v.id);
+            about.push_str(" · ");
+            about.push_str(&tn("native.identity.servers", v.servers.len() as i64, &[]));
+            let mut words = col()
+                .grow(1.0)
+                .shrink()
+                .gap(2.0)
+                .child(
+                    row()
+                        .gap(S2)
+                        .center_y()
+                        .flex_wrap()
+                        .child(parts::words(name.clone(), th.text).truncate().shrink())
+                        .children((v.id == here).then(|| {
+                            parts::small(t("native.identity.here"), th.accent)
+                                .key(format!("set-id-here-{short}"))
+                        })),
+                )
+                .child(parts::small(about, th.text_3).wrap());
+            if i == 0 {
+                words = words.help(t("native.identity.firstTip"));
+            }
+            let mut buttons = row().gap(S1).flex_wrap().justify_end();
+            if let Some(key) = active.clone()
+                && v.id != here
+            {
+                let who = v.id.clone();
+                buttons = buttons.child(
+                    parts::small_btn(
+                        format!("set-id-use-{short}"),
+                        t("native.identity.useHere"),
+                        Kind::Plain,
+                        th,
+                    )
+                    .on_press(move |this: &mut Client| {
+                        this.send(Cmd::UseIdentity {
+                            server: key.clone(),
+                            who: who.clone(),
+                        });
+                    }),
+                );
+            }
+            let who = v.id.clone();
+            buttons = buttons.child(
+                parts::small_btn(
+                    format!("set-id-export-{short}"),
+                    t("settings.identity.export"),
+                    Kind::Quiet,
+                    th,
+                )
+                .on_press_tx(move |this: &mut Client, tx| this.export_identity(who.clone(), tx)),
+            );
+            // The first is never forgotten: it goes wherever no other does.
+            if i > 0 {
+                let who = v.id.clone();
+                buttons = buttons.child(
+                    parts::small_btn(
+                        format!("set-id-remove-{short}"),
+                        t("common.remove"),
+                        Kind::Quiet,
+                        th,
+                    )
+                    .on_press_tx(move |this: &mut Client, tx| {
+                        this.ask_remove_identity(who.clone(), tx);
+                    }),
+                );
+            }
+            list = list.child(
+                row()
+                    .key(format!("set-id-{short}"))
+                    .gap(S3)
+                    .center_y()
+                    .padding(S2)
+                    .radius(RADIUS_S)
+                    .fill(if v.id == here { th.fill } else { transparent() })
+                    .child(parts::avatar(
+                        parts::Face {
+                            user: &v.id,
+                            name: &name,
+                            picture: self.own.avatar_of(&v.id),
+                            size: 32.0,
+                            online: true,
+                            speaking: false,
+                        },
+                        th,
+                    ))
+                    .child(words)
+                    .child(buttons),
+            );
+        }
+        list
     }
 
     pub(super) fn settings_view(&self, d: &SettingsDialog, cx: &mut Cx<Client>) -> El {
@@ -624,7 +877,8 @@ impl Client {
 
     fn profile_tab(&self, d: &SettingsDialog, cx: &mut Cx<Client>) -> El {
         let th = &self.th;
-        let id = self.me.clone();
+        let id = self.self_in_view().id.clone();
+        let my_name = self.self_in_view().name.clone();
         // The key as it is compared by eye: sixteen signs in four groups
         // (eight, as the web client writes it, can be ground out).
         let short = parts::fingerprint(&id);
@@ -636,8 +890,8 @@ impl Client {
         } else {
             crate::names::error(typed, self.own_name_limit())
         };
-        let changed = !typed.is_empty() && typed != self.my_name && problem.is_none();
-        let name = cut(&self.my_name, 32);
+        let changed = !typed.is_empty() && typed != my_name && problem.is_none();
+        let name = cut(&my_name, 32);
         // What the server in view has, else the one kept here.
         let picture = self.own_face();
         let has_picture = picture.is_some();
@@ -699,8 +953,12 @@ impl Client {
             );
         if has_picture {
             face = face.child(
-                parts::btn("set-pic-remove", t("common.remove"), Kind::Quiet, th)
-                    .on_press(|this: &mut Client| this.send(Cmd::SetAvatar(None))),
+                parts::btn("set-pic-remove", t("common.remove"), Kind::Quiet, th).on_press(
+                    |this: &mut Client| {
+                        let who = this.self_in_view().id.clone();
+                        this.send(Cmd::SetAvatar { who, data: None });
+                    },
+                ),
             );
         }
         let section = || col().gap(S3);
@@ -729,7 +987,7 @@ impl Client {
                     .children(problem.map(|p| parts::error_text(p, th).key("set-name-error")))
                     .child(face)
                     .children(note(NoteAbout::Picture))
-                    .child(parts::hint(t("settings.picture.hint"), th)),
+                    .child(parts::hint(t("native.identity.pictureHint"), th)),
             )
             // The picture behind one's card, where a server takes one.
             .children(self.card_section())
@@ -740,7 +998,7 @@ impl Client {
                     .child(
                         self.term(
                             "key-term",
-                            &t("settings.identity.about"),
+                            &t("native.identity.about"),
                             t("settings.identity.keyTip"),
                             FS_S,
                             cx,
@@ -796,42 +1054,28 @@ impl Client {
                                     ),
                             ),
                     )
+                    .child(self.identities_list())
                     .child(
                         row()
                             .gap(S2)
+                            .flex_wrap()
                             .child(
-                                parts::btn(
-                                    "set-id-export",
-                                    t("settings.identity.export"),
-                                    Kind::Plain,
-                                    th,
-                                )
-                                // Only here: where the file is, to carry it
-                                // by hand.
-                                .help(tp(
-                                    "native.identity.file",
-                                    &[(
-                                        "path",
-                                        &self
-                                            .store
-                                            .dir()
-                                            .join("identity.json")
-                                            .display()
-                                            .to_string(),
-                                    )],
-                                ))
-                                .on_press_tx(|this: &mut Client, tx| this.export_identity(tx)),
+                                parts::btn("set-id-new", t("native.identity.new"), Kind::Plain, th)
+                                    .on_press(|this: &mut Client| this.new_identity()),
                             )
-                            // Away from Export, at the other end: it puts
-                            // another person in place of this one.
-                            .child(el().grow(1.0))
                             .child(
                                 parts::btn(
                                     "set-id-import",
-                                    t("native.identity.replaceWith"),
-                                    Kind::Quiet,
+                                    t("native.identity.importFile"),
+                                    Kind::Plain,
                                     th,
                                 )
+                                // Only here: where the files are, to carry
+                                // them by hand.
+                                .help(tp(
+                                    "native.identity.file",
+                                    &[("path", &self.store.dir().display().to_string())],
+                                ))
                                 .on_press_tx(|this: &mut Client, tx| this.import_identity(tx)),
                             ),
                     )
@@ -2768,6 +3012,44 @@ fn theme_key(id: &str) -> &'static str {
 /// (`importIdentity`): "not a Schatter identity file" for what is no such
 /// file (not JSON, another kind, no secret), "damaged" for one that is,
 /// whose secret is not 64 hex digits.
+/// What an identity's file is called by this program: what it writes, and
+/// what a desktop opens with it. Its content decides what it is.
+pub const IDENTITY_EXT: &str = "schatter-identity";
+
+/// The most an identity's file is read of: one is a few hundred bytes.
+const IDENTITY_MOST: u64 = 64 * 1024;
+
+/// The text of an identity's file, or why it is not one to read.
+pub fn read_identity_file(path: &std::path::Path) -> Result<String, String> {
+    crate::store::read_up_to(path, IDENTITY_MOST)
+        .ok()
+        .flatten()
+        .and_then(|data| String::from_utf8(data).ok())
+        .ok_or_else(|| t("core.identity.notFile"))
+}
+
+/// Whether the file at `path` holds an identity: what it says, not what
+/// it is called. One is never sent anywhere as a file: it holds the key.
+pub fn holds_identity(path: &std::path::Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() <= IDENTITY_MOST)
+        && read_identity_file(path).is_ok_and(|text| looks_like_identity(&text))
+}
+
+/// Whether `text` is, or means to be, an identity's file: what the web
+/// client and this program write (`"type": "schatter-identity"`), or any
+/// JSON that holds a secret key as one does.
+pub fn looks_like_identity(text: &str) -> bool {
+    if schatter_core::Identity::import(text).is_ok() {
+        return true;
+    }
+    let Ok(serde_json::Value::Object(o)) = serde_json::from_str::<serde_json::Value>(text) else {
+        return false;
+    };
+    o.get("type").and_then(|v| v.as_str()) == Some("schatter-identity")
+        || o.contains_key("secretKey")
+        || o.contains_key("secret")
+}
+
 fn import_failure(e: &schatter_core::Error) -> String {
     match e {
         schatter_core::Error::Identity("the secret is not 64 hex digits") => {
@@ -2833,6 +3115,46 @@ fn icon_error_in(
 mod tests {
     use super::*;
     use rune::Key;
+
+    /// An identity's file is told by what is in it, not by its name, and
+    /// so is one that means to be one; nothing else is taken for one.
+    #[test]
+    fn an_identity_file_is_told_by_what_is_in_it() {
+        let dir = std::env::temp_dir().join(format!("schatter-idfile-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let identity = schatter_core::Identity::generate("Mo").unwrap();
+        let file = |name: &str, data: &[u8]| {
+            let path = dir.join(name);
+            std::fs::write(&path, data).unwrap();
+            path
+        };
+        // Whatever it is called.
+        for name in ["a.schatter-identity", "a.json", "holiday.png", "noname"] {
+            assert!(
+                holds_identity(&file(name, identity.export().as_bytes())),
+                "{name}"
+            );
+        }
+        // One of another version, or broken, still holds a key.
+        let later = identity.export().replace("\"v\": 1", "\"v\": 2");
+        assert!(holds_identity(&file("later.json", later.as_bytes())));
+        assert!(looks_like_identity(r#"{"secretKey": "00"}"#));
+        assert!(looks_like_identity(r#"{"type": "schatter-identity"}"#));
+        // Not one.
+        assert!(!holds_identity(&file(
+            "other.json",
+            br#"{"type": "photo"}"#
+        )));
+        assert!(!holds_identity(&file("text.txt", b"schatter-identity")));
+        assert!(!holds_identity(&file("bin", &[0xff, 0xfe, 0x00])));
+        assert!(!holds_identity(&dir), "a folder");
+        assert!(!holds_identity(&dir.join("gone")));
+        // Too large to be one is not read.
+        let mut large = identity.export().into_bytes();
+        large.resize(70 * 1024, b' ');
+        assert!(!holds_identity(&file("large.json", &large)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// Why a server's picture could not be used is said under it while
     /// that server's settings are open, as the web client says it; else

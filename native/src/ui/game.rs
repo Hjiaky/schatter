@@ -52,7 +52,11 @@ impl Client {
             Some(t("native.game.noteOff"))
         } else if invitation.playable().is_none() {
             Some(t("native.game.noteMissing"))
-        } else if m.author == self.me {
+        } else if m.author
+            == s.state
+                .as_ref()
+                .map_or_else(|| self.me_on(server), |st| st.me.id.clone())
+        {
             Some(t("native.game.noteMine"))
         } else if self.play.as_ref().is_some_and(|p| {
             !p.over && p.server() == Some(server) && p.table() == Some(invitation.table.as_str())

@@ -47,14 +47,26 @@ use crate::store::{MAX_LIST, Saved, Store};
 /// A server, by its address as [`crate::store::canonical`] spells it.
 pub type Key = String;
 
+/// One of one's identities, as the window is told of it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SelfView {
+    pub id: String,
+    pub name: String,
+    /// The servers of the rail it goes to.
+    pub servers: Vec<Key>,
+}
+
 /// What the window asks for.
 #[derive(Debug)]
 pub enum Cmd {
-    /// Puts a server into the rail, if it is not there, and connects.
+    /// Puts a server into the rail, if it is not there, and connects;
+    /// `who`, where given, is the key of the identity that goes there
+    /// from now on (one of [`Update::Selves`]).
     Connect {
         address: String,
         invite: Option<String>,
         claim: Option<String>,
+        who: Option<String>,
     },
     /// Connects again now. `trust`: the server answered with another key
     /// than it had, and the person takes the new one.
@@ -67,14 +79,33 @@ pub enum Cmd {
     Remove {
         server: Key,
     },
-    /// What to be called, on every server.
-    SetName(String),
-    /// Another identity (imported): kept, and every server connected to
-    /// again as it.
+    /// What an identity (`who`, its key) is called, on every server it
+    /// goes to.
+    SetName {
+        who: String,
+        name: String,
+    },
+    /// Another identity (imported) in place of the first: kept, and every
+    /// server the first went to connected to again as it.
     SetIdentity(Identity),
-    /// The picture of oneself (a PNG, JPEG or GIF), or none, on every
-    /// server.
-    SetAvatar(Option<Vec<u8>>),
+    /// Another identity kept beside the others (made here, or imported);
+    /// no server goes to it until one is told to.
+    AddIdentity(Identity),
+    /// Forgets an identity that is not the first; its servers go to the
+    /// first from now on.
+    RemoveIdentity(String),
+    /// The identity (`who`) that goes to `server` from now on: connected
+    /// to again as it.
+    UseIdentity {
+        server: Key,
+        who: String,
+    },
+    /// The picture of an identity (a PNG, JPEG or GIF), or none, on every
+    /// server it goes to.
+    SetAvatar {
+        who: String,
+        data: Option<Vec<u8>>,
+    },
     /// Makes a picture chosen here (`path`) into the one behind one's card
     /// (`ui::card::prepare_card`, within `limits`: bytes, width, height),
     /// off the window's thread and one at a time; the window is told what
@@ -83,9 +114,13 @@ pub enum Cmd {
         path: std::path::PathBuf,
         limits: (usize, u32, u32),
     },
-    /// The picture behind one's own card (`set_card`), or none, on every
-    /// server that takes one, and on those that come later (`syncCard`).
-    SetCard(Option<Vec<u8>>),
+    /// The picture behind an identity's card (`set_card`), or none, on
+    /// every server of it that takes one, and on those that come later
+    /// (`syncCard`).
+    SetCard {
+        who: String,
+        data: Option<Vec<u8>>,
+    },
     /// A frame as it is.
     Request {
         server: Key,
@@ -753,12 +788,16 @@ pub enum Update {
         wanted: Wanted,
         picture: Option<fetch::Picture>,
     },
-    /// One's own picture (`card`: the one behind one's card) as it is
-    /// kept here, for the profile to show where no server in view has it.
+    /// The picture of one of one's identities (`card`: the one behind its
+    /// card) as it is kept here, for the profile to show where no server
+    /// in view has it.
     Own {
+        who: String,
         card: bool,
         picture: Option<fetch::Picture>,
     },
+    /// One's identities, the first first, and the servers each goes to.
+    Selves(Vec<SelfView>),
     /// A picture chosen for one's card, made ready to send, or why not.
     CardMade(Result<Vec<u8>, String>),
     /// A picture not fetched now, its server's share of the fetcher being
@@ -1001,6 +1040,9 @@ struct Conn {
     has_avatar: bool,
     /// What the server calls itself, once known.
     name: String,
+    /// The key of the identity that goes to this server; empty for the
+    /// first.
+    who: String,
 }
 
 impl Conn {
@@ -1028,6 +1070,7 @@ impl Conn {
             features: Vec::new(),
             has_avatar: false,
             name: String::new(),
+            who: String::new(),
         }
     }
 
@@ -1256,8 +1299,37 @@ impl Sending {
     }
 }
 
-struct Worker {
+/// One of this person's identities, as its servers are given it: the
+/// key and name, the picture, and the one behind its card.
+struct Own {
     identity: Identity,
+    /// The picture, as it goes to servers (base64).
+    avatar: Option<String>,
+    /// The picture behind the card (base64, and its SHA-256), or none;
+    /// `None` while nothing was decided here, and what servers hold is
+    /// left as it is (`cardDecided` of the web client).
+    card: Option<Option<(String, String)>>,
+}
+
+impl Own {
+    fn kept(store: &Store, identity: Identity, first: bool) -> Self {
+        let id = (!first).then(|| identity.id().to_owned());
+        Self {
+            avatar: store.avatar(id.as_deref()).map(|data| base64(&data)),
+            card: store
+                .card(id.as_deref())
+                .map(|kept| kept.map(|data| card_of(&data))),
+            identity,
+        }
+    }
+}
+
+struct Worker {
+    /// The identity kept first (`identity.json`): it goes to every server
+    /// no other was chosen for.
+    first: Own,
+    /// The others (`identities/`), at most [`crate::store::MAX_IDENTITIES`].
+    others: Vec<Own>,
     store: Arc<Store>,
     stage: Stage,
     trace: bool,
@@ -1315,12 +1387,6 @@ struct Worker {
     eph_in: HashMap<(Key, String), (Incoming, u64, String)>,
     eph_held: u64,
     eph_out: HashMap<(Key, String), EphOut>,
-    /// The picture of this person, as it goes to servers (base64).
-    avatar: Option<String>,
-    /// The picture behind this person's card (base64, and its SHA-256), or
-    /// none; `None` while nothing was decided here, and what servers hold
-    /// is left as it is (`cardDecided` of the web client).
-    card: Option<Option<(String, String)>>,
     /// A picture for the card is being made: one at a time.
     card_making: Arc<AtomicBool>,
     /// How loud each voice is played, and the sound of each screen.
@@ -1445,12 +1511,18 @@ impl Worker {
         // servers are at most `MAX_LIST`.
         let (joined_tx, joined_rx) = mpsc::channel(MAX_LIST);
         let (picture_tx, picture_rx) = mpsc::unbounded_channel();
-        let avatar = store.avatar().map(|data| base64(&data));
-        let card = store.card().map(|kept| kept.map(|data| card_of(&data)));
+        let others = store
+            .identities()
+            .into_iter()
+            .filter(|other| other.id() != identity.id())
+            .map(|other| Own::kept(&store, other, false))
+            .collect();
+        let first = Own::kept(&store, identity, true);
         let prefs = store.prefs();
         schatter_audio::choose(&prefs.input_device, &prefs.output_device);
         Self {
-            identity,
+            first,
+            others,
             store,
             stage,
             trace,
@@ -1490,8 +1562,6 @@ impl Worker {
             eph_in: HashMap::new(),
             eph_held: 0,
             eph_out: HashMap::new(),
-            avatar,
-            card,
             card_making: Arc::new(AtomicBool::new(false)),
             echo: prefs.echo_cancellation,
             volumes: prefs.volumes,
@@ -1529,8 +1599,9 @@ impl Worker {
     /// Tells the window of one's own picture (or the one behind one's
     /// card) as it is kept: decoded off this thread, within the bounds of
     /// any other picture, as large as the profile draws it.
-    fn show_own(&self, card: bool, data: Option<Vec<u8>>) {
+    fn show_own(&self, who: &str, card: bool, data: Option<Vec<u8>>) {
         let updates = self.updates.clone();
+        let who = who.to_owned();
         tokio::spawn(async move {
             let picture = match data {
                 Some(data) => tokio::task::spawn_blocking(move || {
@@ -1541,8 +1612,68 @@ impl Worker {
                 .flatten(),
                 None => None,
             };
-            let _ = updates.send(Update::Own { card, picture }).await;
+            let _ = updates.send(Update::Own { who, card, picture }).await;
         });
+    }
+
+    /// The identity whose key is `id`; the first for any other.
+    fn own(&self, id: &str) -> &Own {
+        self.others
+            .iter()
+            .find(|o| o.identity.id() == id)
+            .unwrap_or(&self.first)
+    }
+
+    fn own_mut(&mut self, id: &str) -> &mut Own {
+        match self.others.iter().position(|o| o.identity.id() == id) {
+            Some(at) => &mut self.others[at],
+            None => &mut self.first,
+        }
+    }
+
+    /// The identity that goes to `server`.
+    fn own_on(&self, server: &str) -> &Own {
+        self.own(self.conns.get(server).map_or("", |c| c.who.as_str()))
+    }
+
+    /// Whether `id` is the key of one of one's identities.
+    fn is_self(&self, id: &str) -> bool {
+        self.first.identity.id() == id || self.others.iter().any(|o| o.identity.id() == id)
+    }
+
+    /// The servers `who` goes to.
+    fn servers_of(&self, who: &str) -> Vec<Key> {
+        self.conns
+            .iter()
+            .filter(|(_, c)| self.own(&c.who).identity.id() == who)
+            .map(|(k, _)| k.clone())
+            .collect()
+    }
+
+    /// Tells the window of one's identities and their servers.
+    fn tell_selves(&self) {
+        let selves = std::iter::once(&self.first)
+            .chain(&self.others)
+            .map(|o| SelfView {
+                id: o.identity.id().to_owned(),
+                name: o.identity.name.clone(),
+                servers: self.servers_of(o.identity.id()),
+            })
+            .collect();
+        self.tell(Update::Selves(selves));
+    }
+
+    /// Connects to `server` again from the start, as whoever goes there
+    /// now.
+    fn reconnect(&mut self, server: &str) {
+        if let Some(conn) = self.conns.get_mut(server) {
+            conn.close();
+            conn.reached = false;
+            conn.failures = 0;
+            conn.removed = None;
+            conn.has_avatar = false;
+        }
+        self.connect(server);
     }
 
     fn tell(&self, update: Update) {
@@ -1654,12 +1785,23 @@ impl Worker {
             self.tell(Update::Notice(why));
         }
         // One's own pictures, as they are kept, for the profile.
-        self.show_own(false, self.store.avatar());
-        self.show_own(true, self.store.card().flatten());
+        let first = self.first.identity.id().to_owned();
+        self.show_own(&first, false, self.store.avatar(None));
+        self.show_own(&first, true, self.store.card(None).flatten());
+        let others: Vec<String> = self
+            .others
+            .iter()
+            .map(|o| o.identity.id().to_owned())
+            .collect();
+        for id in others {
+            self.show_own(&id, false, self.store.avatar(Some(&id)));
+            self.show_own(&id, true, self.store.card(Some(&id)).flatten());
+        }
         // Every server in the rail, at once.
         for (address, _) in self.store.list() {
-            self.add(&address, None, None);
+            self.add(&address, None, None, None);
         }
+        self.tell_selves();
         let mut levels = tokio::time::interval(Duration::from_millis(200));
         levels.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut tick = tokio::time::interval(Duration::from_secs(1));
@@ -1737,7 +1879,13 @@ impl Worker {
     }
 
     /// Puts a server into the rail of this run and connects to it.
-    fn add(&mut self, address: &str, invite: Option<String>, claim: Option<String>) {
+    fn add(
+        &mut self,
+        address: &str,
+        invite: Option<String>,
+        claim: Option<String>,
+        who: Option<String>,
+    ) {
         let address = match crate::store::canonical(address) {
             Ok(address) => address,
             Err(why) => {
@@ -1774,10 +1922,26 @@ impl Worker {
                 return;
             }
         };
+        // Who goes: the one asked for, else the one chosen before, else
+        // the first; only one of one's own.
+        let who = who
+            .or_else(|| self.store.identity_for(&address))
+            .filter(|id| self.is_self(id))
+            .unwrap_or_default();
+        let who = self.own(&who).identity.id().to_owned();
+        let first = who == self.first.identity.id();
         let conn = self
             .conns
             .entry(address.clone())
             .or_insert_with(|| Conn::new(None, None, pin));
+        let who = if first { String::new() } else { who };
+        // Another goes than went: connected to again from the start.
+        if conn.who != who {
+            conn.who = who;
+            conn.connecting = false;
+            conn.reached = false;
+            conn.has_avatar = false;
+        }
         conn.invite = invite
             .filter(|s| !s.trim().is_empty())
             .or(conn.invite.take());
@@ -1812,6 +1976,7 @@ impl Worker {
     /// Connects to a server, in a task of its own: one that is slow to
     /// answer holds up nobody else.
     fn connect(&mut self, server: &str) {
+        let identity = self.own_on(server).identity.clone();
         let Some(conn) = self.conns.get_mut(server) else {
             return;
         };
@@ -1829,7 +1994,6 @@ impl Worker {
         options.invite = conn.invite.clone();
         options.claim = conn.claim.clone();
         options.expect_server = conn.pin.clone();
-        let identity = self.identity.clone();
         let tx = self.net_tx.clone();
         let key = server.to_owned();
         tokio::spawn(async move {
@@ -1960,12 +2124,12 @@ impl Worker {
         }));
         // The picture of this person goes where it is not yet, as the web
         // client sends it.
-        let send_avatar = !conn.has_avatar && conn.has("avatar") && self.avatar.is_some();
-        let send_card = card_owed(
-            self.card.as_ref(),
-            conn.has("card"),
-            ready.me.card.as_deref(),
-        );
+        let (has_avatar, takes_avatar, takes_card) =
+            (conn.has_avatar, conn.has("avatar"), conn.has("card"));
+        let own = self.own_on(&server);
+        let send_avatar = !has_avatar && takes_avatar && own.avatar.is_some();
+        let (avatar, card) = (own.avatar.clone(), own.card.clone());
+        let send_card = card_owed(card.as_ref(), takes_card, ready.me.card.as_deref());
         self.trace(|| format!("online {}", ready.server.name));
         self.tell(Update::Online {
             server: server.clone(),
@@ -1973,13 +2137,13 @@ impl Worker {
         });
         self.status(&server, ConnStatus::Online);
         if send_avatar {
-            let data = self.avatar.clone();
+            let data = avatar;
             self.send_to(&server, |handle| async move {
                 let _ = handle.request(Request::SetAvatar { data }).await;
             });
         }
         if send_card {
-            let data = self.card.clone().flatten().map(|(data, _)| data);
+            let data = card.flatten().map(|(data, _)| data);
             self.trace(|| "card sent".into());
             self.send_to(&server, |handle| async move {
                 let _ = handle.request(Request::SetCard { data }).await;
@@ -1993,6 +2157,7 @@ impl Worker {
 
     /// A connection could not be made.
     fn refused(&mut self, server: Key, e: Error) {
+        let nameless = self.own_on(&server).identity.name.trim().is_empty();
         let Some(conn) = self.conns.get_mut(&server) else {
             return;
         };
@@ -2016,7 +2181,7 @@ impl Worker {
         // Refused by a server that was given no name: the first name
         // entered tries it again (`Cmd::SetName`). Not one that proved
         // another key, which only the person's word lets in.
-        conn.refused_nameless = self.identity.name.trim().is_empty()
+        conn.refused_nameless = nameless
             && matches!(&e, Error::Refused { .. })
             && !matches!(&e, Error::ServerChanged { .. });
         // An invite that was given and is not taken is invalid; one that was
@@ -2286,12 +2451,19 @@ impl Worker {
                 address,
                 invite,
                 claim,
+                who,
             } => {
-                self.add(&address, invite, claim);
+                let asked = who.is_some();
+                self.add(&address, invite, claim, who);
                 if let Ok(address) = crate::store::canonical(&address)
-                    && self.conns.contains_key(&address)
+                    && let Some(conn) = self.conns.get(&address)
                 {
+                    let who = (!conn.who.is_empty()).then(|| conn.who.clone());
                     let _ = self.store.add(&address);
+                    if asked && let Err(e) = self.store.set_identity_for(&address, who.as_deref()) {
+                        self.tell(Update::Notice(e));
+                    }
+                    self.tell_selves();
                 }
             }
             Cmd::Retry {
@@ -2343,86 +2515,173 @@ impl Worker {
                     self.store.forget_old_archive(&id, &server);
                 }
             }
-            Cmd::SetName(name) => {
+            Cmd::SetName { who, name } => {
                 let name = name.trim().to_owned();
-                if name.is_empty() || name == self.identity.name {
+                if !self.is_self(&who) {
                     return;
                 }
-                let first = self.identity.name.trim().is_empty();
-                self.identity.name = name.clone();
-                if let Err(e) = self.store.save_identity(&self.identity) {
+                let own = self.own_mut(&who);
+                if name.is_empty() || name == own.identity.name {
+                    return;
+                }
+                let first = own.identity.name.trim().is_empty();
+                own.identity.name = name.clone();
+                let identity = own.identity.clone();
+                if let Err(e) = self.store.save_identity(&identity) {
                     self.tell(Update::Notice(e));
                 }
+                let servers = self.servers_of(&who);
                 // The servers that refused for want of a name are tried
                 // again with it.
                 if first {
-                    let refused: Vec<Key> = self
-                        .conns
+                    let refused: Vec<Key> = servers
                         .iter()
-                        .filter(|(_, c)| c.refused_nameless && !c.connecting)
-                        .map(|(k, _)| k.clone())
+                        .filter(|k| {
+                            self.conns
+                                .get(*k)
+                                .is_some_and(|c| c.refused_nameless && !c.connecting)
+                        })
+                        .cloned()
                         .collect();
                     for server in refused {
                         self.connect(&server);
                     }
                 }
-                for server in self.conns.keys() {
+                for server in &servers {
                     let name = name.clone();
                     self.send_to(server, |handle| async move {
                         let _ = handle.request(Request::SetName { name }).await;
                     });
                 }
+                self.tell_selves();
             }
             Cmd::SetIdentity(identity) => {
-                if let Err(e) = self.store.save_identity(&identity) {
+                if let Err(e) = self.store.save_identity_first(&identity) {
                     self.tell(Update::Notice(e));
                     return;
                 }
+                let was = self.first.identity.id().to_owned();
                 // Another key is another person: the picture of the old one
                 // is not put under it (the web client lets it go too).
-                if identity.id() != self.identity.id() {
-                    if let Err(e) = self.store.save_avatar(None) {
+                if identity.id() != was {
+                    if let Err(e) = self.store.save_avatar(None, None) {
                         self.tell(Update::Notice(e));
                     }
-                    self.avatar = None;
-                    self.show_own(false, None);
+                    self.first.avatar = None;
+                    self.show_own(identity.id(), false, None);
                     // Nor is anything decided of the new one's card: what
                     // its servers hold stays.
-                    if let Err(e) = self.store.forget_card() {
+                    if let Err(e) = self.store.forget_card(None) {
                         self.tell(Update::Notice(e));
                     }
-                    self.card = None;
-                    self.show_own(true, None);
+                    self.first.card = None;
+                    self.show_own(identity.id(), true, None);
                 }
-                self.identity = identity;
-                self.forget_voice();
-                self.end_call().await;
-                self.voice_status();
-                let servers: Vec<Key> = self.conns.keys().cloned().collect();
+                // Kept beside the first before, it is the first now.
+                self.others.retain(|o| o.identity.id() != identity.id());
+                let servers = self.servers_of(&was);
+                self.first.identity = identity;
+                if self
+                    .call
+                    .as_ref()
+                    .is_some_and(|c| servers.contains(&c.server))
+                {
+                    self.forget_voice();
+                    self.end_call().await;
+                    self.voice_status();
+                }
+                for server in servers {
+                    self.reconnect(&server);
+                }
+                self.tell_selves();
+            }
+            Cmd::AddIdentity(identity) => {
+                match self.store.add_identity(&identity) {
+                    Ok(true) => {
+                        let id = identity.id().to_owned();
+                        self.others.push(Own::kept(&self.store, identity, false));
+                        self.show_own(&id, false, None);
+                        self.show_own(&id, true, None);
+                    }
+                    Ok(false) => {}
+                    Err(e) => self.tell(Update::Notice(e)),
+                }
+                self.tell_selves();
+            }
+            Cmd::RemoveIdentity(id) => {
+                let Some(at) = self.others.iter().position(|o| o.identity.id() == id) else {
+                    return;
+                };
+                let servers = self.servers_of(&id);
+                for server in &servers {
+                    if let Err(e) = self.store.set_identity_for(server, None) {
+                        self.tell(Update::Notice(e));
+                    }
+                }
+                if let Err(e) = self.store.remove_identity(&id) {
+                    self.tell(Update::Notice(e));
+                    return;
+                }
+                self.others.remove(at);
+                if self
+                    .call
+                    .as_ref()
+                    .is_some_and(|c| servers.contains(&c.server))
+                {
+                    self.forget_voice();
+                    self.end_call().await;
+                    self.voice_status();
+                }
                 for server in servers {
                     if let Some(conn) = self.conns.get_mut(&server) {
-                        conn.close();
-                        conn.reached = false;
-                        conn.failures = 0;
-                        conn.removed = None;
+                        conn.who = String::new();
                     }
-                    self.connect(&server);
+                    self.reconnect(&server);
                 }
+                self.tell_selves();
             }
-            Cmd::SetAvatar(data) => {
-                if let Err(e) = self.store.save_avatar(data.as_deref()) {
+            Cmd::UseIdentity { server, who } => {
+                if !self.is_self(&who) || !self.conns.contains_key(&server) {
+                    return;
+                }
+                let stored = (who != self.first.identity.id()).then_some(who);
+                let Some(conn) = self.conns.get_mut(&server) else {
+                    return;
+                };
+                if conn.who.as_str() == stored.as_deref().unwrap_or("") {
+                    return;
+                }
+                conn.who = stored.clone().unwrap_or_default();
+                if let Err(e) = self.store.set_identity_for(&server, stored.as_deref()) {
                     self.tell(Update::Notice(e));
                 }
-                self.avatar = data.as_deref().map(base64);
-                for (server, conn) in &self.conns {
-                    if conn.has("avatar") {
-                        let data = self.avatar.clone();
-                        self.send_to(server, |handle| async move {
+                if self.call.as_ref().is_some_and(|c| c.server == server) {
+                    self.forget_voice();
+                    self.end_call().await;
+                    self.voice_status();
+                }
+                self.reconnect(&server);
+                self.tell_selves();
+            }
+            Cmd::SetAvatar { who, data } => {
+                if !self.is_self(&who) {
+                    return;
+                }
+                let kept = (who != self.first.identity.id()).then_some(who.as_str());
+                if let Err(e) = self.store.save_avatar(kept, data.as_deref()) {
+                    self.tell(Update::Notice(e));
+                }
+                let avatar = data.as_deref().map(base64);
+                self.own_mut(&who).avatar = avatar.clone();
+                for server in self.servers_of(&who) {
+                    if self.conns.get(&server).is_some_and(|c| c.has("avatar")) {
+                        let data = avatar.clone();
+                        self.send_to(&server, |handle| async move {
                             let _ = handle.request(Request::SetAvatar { data }).await;
                         });
                     }
                 }
-                self.show_own(false, data);
+                self.show_own(&who, false, data);
             }
             Cmd::MakeCard { path, limits } => {
                 // A second while one is made is not started: it is a
@@ -2441,21 +2700,26 @@ impl Worker {
                     let _ = updates.send(Update::CardMade(made)).await;
                 });
             }
-            Cmd::SetCard(data) => {
-                if let Err(e) = self.store.save_card(data.as_deref()) {
+            Cmd::SetCard { who, data } => {
+                if !self.is_self(&who) {
+                    return;
+                }
+                let kept = (who != self.first.identity.id()).then_some(who.as_str());
+                if let Err(e) = self.store.save_card(kept, data.as_deref()) {
                     self.tell(Update::Notice(e));
                 }
-                self.card = Some(data.as_deref().map(card_of));
+                let card = data.as_deref().map(card_of);
+                self.own_mut(&who).card = Some(card.clone());
                 self.trace(|| format!("card set {}", data.is_some()));
-                for (server, conn) in &self.conns {
-                    if conn.has("card") {
-                        let data = self.card.clone().flatten().map(|(data, _)| data);
-                        self.send_to(server, |handle| async move {
+                for server in self.servers_of(&who) {
+                    if self.conns.get(&server).is_some_and(|c| c.has("card")) {
+                        let data = card.clone().map(|(data, _)| data);
+                        self.send_to(&server, |handle| async move {
                             let _ = handle.request(Request::SetCard { data }).await;
                         });
                     }
                 }
-                self.show_own(true, data);
+                self.show_own(&who, true, data);
             }
             Cmd::Request { server, request } => {
                 self.send_to(&server, |handle| async move {
@@ -2944,7 +3208,8 @@ impl Worker {
         // the first seat. Both on one task, in this order; past the id
         // made here, they fail only with the connection, and the table
         // with it (see `lost`).
-        let (text, meta) = (invitation.text(&self.identity.name), invitation.meta());
+        let name = self.own_on(&server).identity.name.clone();
+        let (text, meta) = (invitation.text(&name), invitation.meta());
         let (table, updates) = (id.clone(), self.updates.clone());
         let sending = self.send_to(&server, |handle| async move {
             let said = match handle.table_join(&table, &channel).await {
@@ -3026,10 +3291,11 @@ impl Worker {
         if table.inlet.is_some() || table.users.len() < seats {
             return;
         }
+        let identity = self.own_on(&table.server).identity.clone();
         let players: Vec<String> = table.users.iter().take(seats).cloned().collect();
         let seat = players
             .iter()
-            .position(|p| p == self.identity.id())
+            .position(|p| p == identity.id())
             .map(|s| s as u32);
         let setup = Setup {
             wasm: Arc::from(table.game.wasm),
@@ -3037,7 +3303,7 @@ impl Worker {
             table: table.id.clone(),
             seats: players.clone(),
             locals: seat
-                .map(|s| vec![(s, self.identity.clone())])
+                .map(|s| vec![(s, identity.clone())])
                 .unwrap_or_default(),
         };
         let link = TableLink {
@@ -3620,7 +3886,7 @@ impl Worker {
             self.tell(Update::EphGot {
                 server: server.clone(),
                 id: id.to_owned(),
-                author: self.identity.id().to_owned(),
+                author: self.own_on(server).identity.id().to_owned(),
                 file,
                 got,
             });
@@ -3662,7 +3928,7 @@ impl Worker {
 
     /// Someone's ephemeral message arrived: room for its files, if there is.
     fn eph_arrived(&mut self, server: &Key, id: &str, author: &str, files: &[ephemeral::File]) {
-        if files.is_empty() || author == self.identity.id() {
+        if files.is_empty() || author == self.own_on(server).identity.id() {
             return;
         }
         let total: u64 = files.iter().map(|f| f.size).sum();
@@ -4975,7 +5241,7 @@ impl Worker {
             }
         }
         levels.push((
-            self.identity.id().to_owned(),
+            self.own_on(&call.server).identity.id().to_owned(),
             if speaking { 1.0 } else { 0.0 },
         ));
         self.tell(Update::Levels(levels));
@@ -5947,7 +6213,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn the_first_name_tries_again_the_servers_that_refused_without_one() {
         let (mut worker, _updates, dir) = worker("first-name");
-        worker.identity.name = String::new();
+        worker.first.identity.name = String::new();
         let nameless = "http://127.0.0.1:1".to_owned();
         let other = "http://127.0.0.1:2".to_owned();
         let changed = "http://127.0.0.1:3".to_owned();
@@ -5975,7 +6241,13 @@ mod tests {
         );
         // A server that is up, or never tried, is let be.
         assert!(!worker.conns[&other].refused_nameless);
-        worker.command(Cmd::SetName("Mo".into())).await;
+        let who = worker.first.identity.id().to_owned();
+        worker
+            .command(Cmd::SetName {
+                who,
+                name: "Mo".into(),
+            })
+            .await;
         assert!(
             worker.conns[&nameless].connecting,
             "tried again with the name"
@@ -6172,13 +6444,23 @@ mod tests {
     }
 
     async fn server(dir: &std::path::Path) -> (String, Option<String>) {
-        let args = [
+        server_with(dir, &[]).await
+    }
+
+    /// One that anyone may join, beside the person who claims it.
+    async fn open_server(dir: &std::path::Path) -> (String, Option<String>) {
+        server_with(dir, &["--open"]).await
+    }
+
+    async fn server_with(dir: &std::path::Path, more: &[&str]) -> (String, Option<String>) {
+        let mut args = vec![
             "schatter".to_owned(),
             "--listen=127.0.0.1:0".to_owned(),
             "--voice-port=0".to_owned(),
             "--voice-ip=127.0.0.1".to_owned(),
             format!("--data-dir={}", dir.join("server").display()),
         ];
+        args.extend(more.iter().map(|m| (*m).to_owned()));
         let server = schatter_server::Server::bind(Config::parse_from(args))
             .await
             .unwrap();
@@ -6242,6 +6524,139 @@ mod tests {
         }
     }
 
+    /// Each server is gone to by the identity chosen for it: told so when
+    /// it is added, kept for it, changed for it alone, and the first again
+    /// once the other is forgotten. A key that is none of one's own goes
+    /// nowhere.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn each_server_is_gone_to_by_the_identity_chosen_for_it() {
+        let dir = std::env::temp_dir().join(format!("schatter-net-selves-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (url, claim) = open_server(&dir.join("one")).await;
+        let (url2, claim2) = open_server(&dir.join("two")).await;
+        let store = Arc::new(Store::at(&dir.join("me")).unwrap());
+        let first = store.identity("Mo").unwrap();
+        let mo = first.id().to_owned();
+        let other = Identity::generate("Pia").unwrap();
+        let pia = other.id().to_owned();
+        // SAFETY: tests of this module set it to the same value.
+        unsafe { std::env::set_var("SCHATTER_AUDIO", "null") };
+        let (cmds, mut updates) = start(
+            first,
+            store.clone(),
+            Stage::default(),
+            crate::film::Players::default(),
+            Settings::default(),
+            false,
+        );
+        cmds.send(Cmd::AddIdentity(other)).unwrap();
+        until(&mut updates, "two identities", |u| match u {
+            Update::Selves(v) if v.len() == 2 && v[1].id == pia => Some(()),
+            _ => None,
+        })
+        .await;
+        async fn online_as(updates: &mut mpsc::Receiver<Update>, what: &str) -> (Key, String) {
+            until(updates, what, |u| match u {
+                Update::Online { server, ready } => Some((server, ready.me.id.clone())),
+                _ => None,
+            })
+            .await
+        }
+        cmds.send(Cmd::Connect {
+            address: url.clone(),
+            invite: None,
+            claim,
+            who: Some(pia.clone()),
+        })
+        .unwrap();
+        let (one, me) = online_as(&mut updates, "the first server").await;
+        assert_eq!(me, pia, "the identity chosen");
+        cmds.send(Cmd::Connect {
+            address: url2.clone(),
+            invite: None,
+            claim: claim2,
+            who: None,
+        })
+        .unwrap();
+        let (two, me) = online_as(&mut updates, "the second server").await;
+        assert_eq!(me, mo, "the first, where none was chosen");
+        assert_eq!(store.identity_for(&one).as_deref(), Some(pia.as_str()));
+        assert_eq!(store.identity_for(&two), None);
+        // Kept already: nothing changes, and the window is told again.
+        cmds.send(Cmd::AddIdentity(store.identity_by(&pia).unwrap()))
+            .unwrap();
+        until(&mut updates, "each with its server", |u| match u {
+            Update::Selves(v)
+                if v.len() == 2
+                    && v[0].servers == [two.clone()]
+                    && v[1].servers == [one.clone()] =>
+            {
+                Some(())
+            }
+            _ => None,
+        })
+        .await;
+
+        // A name goes to the servers of its identity.
+        cmds.send(Cmd::SetName {
+            who: pia.clone(),
+            name: "Pia B".into(),
+        })
+        .unwrap();
+        until(&mut updates, "the name on the first server", |u| match u {
+            Update::Frame { server, frame } if server == one => match *frame {
+                Frame::Member { member } if member.id == pia && member.name == "Pia B" => Some(()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .await;
+        assert_eq!(store.identity_by(&pia).unwrap().name, "Pia B");
+        assert_eq!(store.identity("").unwrap().name, "Mo");
+
+        // One that is not one's own is not taken: the first goes.
+        cmds.send(Cmd::UseIdentity {
+            server: one.clone(),
+            who: "ab".repeat(32),
+        })
+        .unwrap();
+        // Another server is changed for, and kept so.
+        cmds.send(Cmd::UseIdentity {
+            server: one.clone(),
+            who: mo.clone(),
+        })
+        .unwrap();
+        let (again, me) = online_as(&mut updates, "the first server again").await;
+        assert_eq!((again.as_str(), me.as_str()), (one.as_str(), mo.as_str()));
+        assert_eq!(store.identity_for(&one), None);
+
+        // Forgotten: its servers go to the first.
+        cmds.send(Cmd::UseIdentity {
+            server: two.clone(),
+            who: pia.clone(),
+        })
+        .unwrap();
+        let (moved, me) = online_as(&mut updates, "the second as the other").await;
+        assert_eq!((moved.as_str(), me.as_str()), (two.as_str(), pia.as_str()));
+        cmds.send(Cmd::RemoveIdentity(pia.clone())).unwrap();
+        let (back, me) = online_as(&mut updates, "the second as the first").await;
+        assert_eq!((back.as_str(), me.as_str()), (two.as_str(), mo.as_str()));
+        assert!(store.identities().is_empty());
+        assert_eq!(store.identity_for(&two), None);
+        // The first is never forgotten.
+        cmds.send(Cmd::RemoveIdentity(mo.clone())).unwrap();
+        cmds.send(Cmd::AddIdentity(store.identity("").unwrap()))
+            .unwrap();
+        until(&mut updates, "one identity", |u| match u {
+            Update::Selves(v) if v.len() == 1 && v[0].id == mo => Some(()),
+            _ => None,
+        })
+        .await;
+        assert_eq!(store.identity("").unwrap().id(), mo);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn the_picture_behind_the_card_is_made_sent_and_taken_to_a_server_that_was_away() {
         let dir = std::env::temp_dir().join(format!("schatter-net-card-{}", std::process::id()));
@@ -6266,6 +6681,7 @@ mod tests {
             address: url.clone(),
             invite: None,
             claim,
+            who: None,
         })
         .unwrap();
         let (one, limits) = until(&mut updates, "online", |u| match u {
@@ -6329,12 +6745,17 @@ mod tests {
 
         // Sent: the server says so, and the window is shown what is kept.
         let hash = fetch::sha256_hex(&data);
-        cmds.send(Cmd::SetCard(Some(data.clone()))).unwrap();
+        cmds.send(Cmd::SetCard {
+            who: me.clone(),
+            data: Some(data.clone()),
+        })
+        .unwrap();
         let (mut held, mut shown) = (false, None);
         until(&mut updates, "the card on the server, and shown", |u| {
             if let Update::Own {
                 card: true,
                 picture,
+                ..
             } = &u
             {
                 shown = Some(picture.as_ref().map(|p| (p.width, p.height)));
@@ -6346,13 +6767,14 @@ mod tests {
         .await;
         // As large as the profile draws it, no larger.
         assert_eq!(shown, Some(Some((640, 320))));
-        assert_eq!(store.card(), Some(Some(data.clone())));
+        assert_eq!(store.card(None), Some(Some(data.clone())));
 
         // A server that was away is brought to it when it says who we are.
         cmds.send(Cmd::Connect {
             address: url2.clone(),
             invite: None,
             claim: claim2,
+            who: None,
         })
         .unwrap();
         let two = until(&mut updates, "the second online", |u| match u {
@@ -6366,7 +6788,11 @@ mod tests {
         .await;
 
         // Taken away, on both; and kept so.
-        cmds.send(Cmd::SetCard(None)).unwrap();
+        cmds.send(Cmd::SetCard {
+            who: me.clone(),
+            data: None,
+        })
+        .unwrap();
         let mut gone = std::collections::HashSet::new();
         until(&mut updates, "the card gone from both", |u| {
             let Update::Frame { server, .. } = &u else {
@@ -6381,17 +6807,22 @@ mod tests {
         .await;
         // A picture of oneself kept here is shown too, whatever a server
         // holds.
-        cmds.send(Cmd::SetAvatar(Some(photo()))).unwrap();
+        cmds.send(Cmd::SetAvatar {
+            who: me.clone(),
+            data: Some(photo()),
+        })
+        .unwrap();
         let shown_face = until(&mut updates, "one's picture shown", |u| match u {
             Update::Own {
                 card: false,
                 picture: Some(p),
+                ..
             } => Some((p.width, p.height)),
             _ => None,
         })
         .await;
         assert_eq!(shown_face, (64, 48));
-        assert_eq!(store.card(), Some(None));
+        assert_eq!(store.card(None), Some(None));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -6418,6 +6849,7 @@ mod tests {
             address: url.clone(),
             invite: None,
             claim,
+            who: None,
         })
         .unwrap();
         let (server_key, channel) = until(&mut updates, "online", |u| match u {
@@ -6948,6 +7380,7 @@ mod fix_08 {
             address: format!("http://{proxy}"),
             invite: None,
             claim,
+            who: None,
         })
         .unwrap();
         online(&mut updates, Duration::from_secs(20)).await;
@@ -6988,6 +7421,7 @@ mod fix_08 {
             address: a_key.clone(),
             invite: None,
             claim: a_claim,
+            who: None,
         })
         .unwrap();
         let a_channel = channel_of(&*online(&mut updates, Duration::from_secs(20)).await);
@@ -6995,6 +7429,7 @@ mod fix_08 {
             address: b_key.clone(),
             invite: None,
             claim: b_claim,
+            who: None,
         })
         .unwrap();
         let b_channel = channel_of(&*online(&mut updates, Duration::from_secs(20)).await);
@@ -7082,6 +7517,7 @@ mod fix_08 {
             address: key.clone(),
             invite: None,
             claim,
+            who: None,
         })
         .unwrap();
         let ready = online(&mut updates, Duration::from_secs(20)).await;
@@ -7190,6 +7626,7 @@ mod fix_08 {
             address: key.clone(),
             invite: None,
             claim,
+            who: None,
         })
         .unwrap();
         let ready = online(&mut updates, Duration::from_secs(20)).await;
@@ -7321,6 +7758,7 @@ mod fix_08 {
             address: key.clone(),
             invite: Some(code),
             claim: None,
+            who: None,
         })
         .unwrap();
         online(&mut updates, Duration::from_secs(20)).await;
@@ -7414,6 +7852,7 @@ mod fix_08 {
             address: key.clone(),
             invite: None,
             claim,
+            who: None,
         })
         .unwrap();
         let ready = online(&mut updates, Duration::from_secs(20)).await;
@@ -7562,6 +8001,7 @@ mod fix_08 {
             address: a_key.clone(),
             invite: None,
             claim: a_claim,
+            who: None,
         })
         .unwrap();
         let ready = online(&mut updates, Duration::from_secs(20)).await;
@@ -7573,6 +8013,7 @@ mod fix_08 {
             address: b_key.clone(),
             invite: None,
             claim: b_claim,
+            who: None,
         })
         .unwrap();
         let ready = online(&mut updates, Duration::from_secs(20)).await;
@@ -7697,7 +8138,9 @@ mod fix_08 {
         let key = format!("http://{addr}");
         let mut options = Options::new(&key);
         options.claim = claim;
-        let (session, _) = Session::connect(&worker.identity, &options).await.unwrap();
+        let (session, _) = Session::connect(&worker.first.identity, &options)
+            .await
+            .unwrap();
         let mut conn = Conn::new(None, None, None);
         conn.handle = Some(session.handle());
         worker.conns.insert(key.clone(), conn);
@@ -7783,6 +8226,7 @@ mod fix_08 {
             address: format!("http://{proxy_addr}"),
             invite: None,
             claim,
+            who: None,
         })
         .unwrap();
         let key = loop {
@@ -7939,6 +8383,7 @@ mod verify_08 {
             address: format!("http://{proxy}"),
             invite: None,
             claim,
+            who: None,
         })
         .unwrap();
         let deadline = tokio::time::Instant::now() + Duration::from_secs(20);

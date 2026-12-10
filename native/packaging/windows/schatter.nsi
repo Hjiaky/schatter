@@ -119,6 +119,13 @@ Section "Schatter"
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "EstimatedSize" "$0"
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoModify" 1
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoRepair" 1
+  ; An identity's file (.schatter-identity) opens with the program, which
+  ; asks whether to keep it (src/ui/settings.rs, files_opened).
+  WriteRegStr HKCU "Software\Classes\.schatter-identity" "" "Schatter.Identity"
+  WriteRegStr HKCU "Software\Classes\Schatter.Identity" "" "Schatter identity"
+  WriteRegStr HKCU "Software\Classes\Schatter.Identity\DefaultIcon" "" '"${EXE}",0'
+  WriteRegStr HKCU "Software\Classes\Schatter.Identity\shell\open\command" "" '"${EXE}" "%1"'
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 SectionEnd
 
 ; `/S /RUN`, or `/S --updated` from the program updating itself: the
@@ -149,4 +156,10 @@ Section "Uninstall"
   DeleteRegKey HKCU "Software\Schatter Native"
   ; The identity the program gives itself for its toasts (src/desktop/windows.rs).
   DeleteRegKey HKCU "Software\Classes\AppUserModelId\de.schatter.native"
+  ; The identity's file type, if it is still this program's.
+  ReadRegStr $0 HKCU "Software\Classes\.schatter-identity" ""
+  StrCmp $0 "Schatter.Identity" 0 +2
+  DeleteRegKey HKCU "Software\Classes\.schatter-identity"
+  DeleteRegKey HKCU "Software\Classes\Schatter.Identity"
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 SectionEnd

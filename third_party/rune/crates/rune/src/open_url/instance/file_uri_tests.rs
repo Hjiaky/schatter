@@ -34,3 +34,19 @@ fn a_file_uri_is_a_file_whatever_schemes_the_app_named() {
     assert_eq!(links, ["myapp://x"]);
     assert_eq!(files, [PathBuf::from("/tmp/a.torrent")], "so it doesn't make the launch a reopen");
 }
+
+#[test]
+fn only_a_whole_path_to_a_file_there_is_one_opened() {
+    // What Windows starts the app with for a registered file type (`"%1"`).
+    let dir = std::env::temp_dir().join(format!("rune-local-file-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("a.torrent");
+    std::fs::write(&file, b"x").unwrap();
+    let local = crate::open_url::instance::local_file;
+    assert_eq!(local(file.to_str().unwrap()), Some(file.clone()));
+    assert_eq!(local(dir.to_str().unwrap()), None, "a folder");
+    assert_eq!(local(dir.join("gone").to_str().unwrap()), None, "nothing there");
+    assert_eq!(local("a.torrent"), None, "relative");
+    assert_eq!(local("--flag"), None);
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -108,6 +108,7 @@ fn connect(cmds: &mpsc::UnboundedSender<Cmd>, address: &str, claim: Option<Strin
         address: address.to_owned(),
         invite: None,
         claim,
+        who: None,
     })
     .unwrap();
 }

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- What a desktop calls the file of an identity, and that this program
+     opens it (the desktop entry's MimeType). -->
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-schatter-identity">
+    <comment>Schatter identity</comment>
+    <comment xml:lang="de">Schatter-Identität</comment>
+    <sub-class-of type="application/json"/>
+    <glob pattern="*.schatter-identity"/>
+  </mime-type>
+</mime-info>

@@ -203,7 +203,8 @@ impl Client {
                 .help_side(rune::Side::Right)
                 .child(icon_hover("plus", 18.0, th.text_3, th.text))
                 .on_press_tx(|s: &mut Client, tx| {
-                    s.open(Dialog::AddServer(AddServer::new()), tx);
+                    let who = s.self_in_view().id.clone();
+                    s.open(Dialog::AddServer(AddServer::new(&who)), tx);
                 }),
         );
         // Of metal, the rail is a slab that stays where it is while the

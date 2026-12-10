@@ -114,15 +114,23 @@ pub enum NameOf {
 pub struct AddServer {
     pub address: TextEdit,
     pub error: Option<String>,
+    /// Who goes there: the key of one of one's identities, or `None` for
+    /// a new one made for this server alone.
+    pub who: Option<String>,
+    /// What the new one is called.
+    pub new_name: TextEdit,
 }
 
 impl AddServer {
-    pub fn new() -> Self {
+    /// `who`: the identity offered first, the one of the server in view.
+    pub fn new(who: &str) -> Self {
         let mut address = TextEdit::new("");
         address.focused = true;
         Self {
             address,
             error: None,
+            who: Some(who.to_owned()),
+            new_name: TextEdit::new(""),
         }
     }
 }
@@ -145,11 +153,12 @@ pub enum Then {
         file: String,
         name: String,
     },
-    /// Take this identity in place of the one in use (an import of
-    /// another key); `exported`, where the one in use was just written
-    /// to a file, says where.
-    ReplaceIdentity {
-        identity: Box<schatter_core::Identity>,
+    /// Keep this identity (from a file) beside one's others.
+    ImportIdentity(Box<schatter_core::Identity>),
+    /// Forget this identity (its key); `exported`, where it was just
+    /// written to a file, says where.
+    RemoveIdentity {
+        id: String,
         exported: Option<String>,
     },
     /// A notice with a button to close it.
@@ -660,16 +669,50 @@ impl Client {
             }
             return;
         };
+        // Who goes: one of one's own, or one made now for this server.
+        let (chosen, typed) = (d.who.clone(), trimmed(&d.new_name));
+        let who = match chosen {
+            Some(who) => who,
+            None => {
+                let limit = self.own_name_limit();
+                let name = if typed.is_empty() {
+                    self.self_in_view().name.clone()
+                } else {
+                    typed
+                };
+                let Some(name) = crate::names::sendable(&name, limit) else {
+                    if let Some(Dialog::AddServer(d)) = &mut self.dialog {
+                        d.error = crate::names::error(&name, limit);
+                    }
+                    return;
+                };
+                if self.selves.len() > crate::store::MAX_IDENTITIES {
+                    if let Some(Dialog::AddServer(d)) = &mut self.dialog {
+                        d.error = Some(t("native.identity.tooMany"));
+                    }
+                    return;
+                }
+                let Ok(identity) = schatter_core::Identity::generate(&name) else {
+                    return;
+                };
+                let id = identity.id().to_owned();
+                self.send(Cmd::AddIdentity(identity));
+                id
+            }
+        };
         // A server that is here and online is only gone to, as on the web:
-        // connecting again would close its session first.
+        // connecting again would close its session first. Unless another
+        // goes there now.
         let online = self
             .server(&key)
             .is_some_and(|s| s.status == ConnStatus::Online);
-        if !online || invite.is_some() || claim.is_some() {
+        let another = self.server(&key).is_some() && self.me_on(&key) != who;
+        if !online || another || invite.is_some() || claim.is_some() {
             self.send(Cmd::Connect {
                 address: key.clone(),
                 invite,
                 claim,
+                who: Some(who),
             });
         }
         self.add_server(key.clone(), String::new());
@@ -692,6 +735,7 @@ impl Client {
             address,
             invite,
             claim,
+            who: None,
         });
     }
 
@@ -726,7 +770,8 @@ impl Client {
             Then::DeleteFile { server, file, name } => {
                 self.act(&server, Action::FileDelete { file, name }, Acting::Other);
             }
-            Then::ReplaceIdentity { identity, .. } => self.replace_identity(*identity),
+            Then::ImportIdentity(identity) => self.keep_identity(*identity),
+            Then::RemoveIdentity { id, .. } => self.send(Cmd::RemoveIdentity(id)),
             Then::Nothing => {}
         }
         if !back {
@@ -2031,6 +2076,7 @@ impl Client {
                     .key("dlg-add-hint")
                     .mt(-S3),
             )
+            .child(self.who_goes(d))
             .children(d.error.clone().map(|e| parts::error_text(e, th)))
             .child(row().justify_end().gap(S2).child({
                 let add = parts::btn("dlg-add-go", t("common.add"), Kind::Primary, th);
@@ -2046,21 +2092,95 @@ impl Client {
             }))
     }
 
+    /// Who goes to the server being added: one of one's identities, or a
+    /// new one for it alone, with what it is called.
+    fn who_goes(&self, d: &AddServer) -> El {
+        let th = &self.th;
+        let mut list = col().key("dlg-add-who").role("radiogroup").gap(S1);
+        for v in &self.selves {
+            let on = d.who.as_deref() == Some(v.id.as_str());
+            let name = if v.name.trim().is_empty() {
+                t("native.identity.unnamed")
+            } else {
+                cut(&v.name, 32)
+            };
+            let label = tp(
+                "native.addServer.as",
+                &[("name", &name), ("short", &parts::fingerprint(&v.id))],
+            );
+            let id = v.id.clone();
+            list = list.child(
+                parts::radio(
+                    format!("dlg-add-who-{}", &v.id[..v.id.len().min(16)]),
+                    label,
+                    on,
+                    th,
+                )
+                .on_press(move |s: &mut Client| {
+                    if let Some(Dialog::AddServer(d)) = &mut s.dialog {
+                        d.who = Some(id.clone());
+                        d.error = None;
+                    }
+                }),
+            );
+        }
+        let new = d.who.is_none();
+        list = list.child(
+            parts::radio("dlg-add-who-new", t("native.addServer.new"), new, th).on_press(
+                |s: &mut Client| {
+                    if let Some(Dialog::AddServer(d)) = &mut s.dialog {
+                        d.who = None;
+                        d.error = None;
+                        d.new_name.focused = true;
+                        d.address.focused = false;
+                    }
+                },
+            ),
+        );
+        if new {
+            list = list.child(
+                col().w_full().pl(16.0 + S3).pt(S1).child(boxed_field(
+                    t("common.name"),
+                    boxed(
+                        &d.new_name,
+                        "dlg-add-new-name",
+                        self.self_in_view().name.clone(),
+                        crate::names::HARD,
+                        |s| match &mut s.dialog {
+                            Some(Dialog::AddServer(d)) => Some(&mut d.new_name),
+                            _ => None,
+                        },
+                        th,
+                    )
+                    .on_submit(|s: &mut Client, tx| s.add_server_go(tx)),
+                    th,
+                )),
+            );
+        }
+        parts::field(
+            t("native.addServer.who"),
+            list.label(t("native.addServer.who")),
+            th,
+        )
+        .child(parts::hint(t("native.addServer.whoHint"), th))
+    }
+
     fn confirm_view(&self, c: &Confirm, cx: &mut Cx<Client>) -> El {
         let th = &self.th;
         // Before an identity is replaced: a way to keep it first, at the
         // left, away from what replaces it.
         let (export, exported) = match &c.then {
-            Then::ReplaceIdentity { exported, .. } => (
-                Some(
+            Then::RemoveIdentity { id, exported } => (
+                Some({
+                    let id = id.clone();
                     parts::btn(
                         "dlg-confirm-export",
                         t("native.identity.exportFirst"),
                         Kind::Plain,
                         th,
                     )
-                    .on_press_tx(|s: &mut Client, tx| s.export_identity(tx)),
-                ),
+                    .on_press_tx(move |s: &mut Client, tx| s.export_identity(id.clone(), tx))
+                }),
                 exported.clone(),
             ),
             _ => (None, None),
@@ -4168,7 +4288,8 @@ impl Client {
                 .child(
                     parts::btn("dlg-conn-add", t("sidebar.addServer"), Kind::Primary, th)
                         .on_press_tx(|s: &mut Client, tx| {
-                            s.open(Dialog::AddServer(AddServer::new()), tx);
+                            let who = s.self_in_view().id.clone();
+                            s.open(Dialog::AddServer(AddServer::new(&who)), tx);
                         }),
                 );
         };

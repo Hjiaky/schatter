@@ -7,7 +7,7 @@ export default {
   'native.theme.metal': 'Flüssiges Metall',
   'native.saved': '{name} ist gespeichert.',
   'native.identity.file':
-    'Deine Identität liegt in {path}. Es ist die Datei, die der Web-Client exportiert und importiert: So bist du in beiden dieselbe Person.',
+    'Deine Identitäten liegen in {path}. Ihre Dateien sind die, die der Web-Client exportiert und importiert, so kannst du in beiden dieselbe Person sein.',
   'native.device.output': 'Lautsprecher oder Kopfhörer',
   'native.device.micLost': 'Das Mikrofon ist weg. Jetzt in Gebrauch: {name}.',
   'native.device.micLostNone': 'Das Mikrofon ist weg, und es gibt kein anderes.',
@@ -28,7 +28,14 @@ export default {
   'native.files.moveToNew': '{name} in einen neuen Ordner verschieben',
   'native.files.folderInside': 'Ordnername, in {folder}',
   'native.addServer.sees':
-    'Der Server sieht deinen Namen, dein Bild und deine Netzwerkadresse. Du bist auf jedem Server, den du hinzufügst, dieselbe Person.',
+    'Der Server sieht deine Netzwerkadresse und Name, Bild und Schlüssel der Identität, mit der du beitrittst.',
+  'native.addServer.who': 'Beitreten als',
+  'native.addServer.as': '{name}, Schlüssel {short}',
+  'native.addServer.new': 'Eine neue Identität, nur für diesen Server',
+  'native.addServer.whoHint':
+    'Server, die denselben Schlüssel sehen, wissen, dass es dieselbe Person ist. Eine neue Identität ist nicht mit deinen anderen verbunden.',
+  'native.identity.tooMany': 'Du hast so viele Identitäten, wie dieses Programm aufbewahrt.',
+  'native.identity.unnamed': 'Ohne Namen',
   'native.dm.notice':
     'Direktnachrichten sind vor anderen Mitgliedern privat. Wer {server} betreibt, könnte sie lesen, bis Ende-zu-Ende-Verschlüsselung kommt.',
   'native.inbox.inDm': 'Direktnachricht · {server}',
@@ -120,12 +127,7 @@ export default {
   'native.menu.markRead': 'Als gelesen markieren',
   'native.menu.copyName': 'Namen kopieren',
   'native.identity.copyKey': 'Schlüssel kopieren',
-  'native.identity.replaceWith': 'Durch eine Datei ersetzen…',
-  'native.identity.replaceTitle': 'Deine Identität ersetzen?',
-  'native.identity.replaceBody':
-    'Du bist dann auf keinem Server mehr {short}. Exportiere sie zuerst, wenn du sie vielleicht zurückhaben willst.',
   'native.identity.exportFirst': 'Zuerst exportieren',
-  'native.identity.replace': 'Ersetzen',
   'native.identity.exported':
     'Exportiert nach {path}. Wer diese Datei hat, kann auf jedem Server du sein: bewahre sie dort auf, wo nur du hinkommst.',
   'native.identity.exportFailed': 'Deine Identität konnte nicht exportiert werden: {why}',
@@ -159,4 +161,30 @@ export default {
   'native.viewer.open': 'In deiner Bildanzeige öffnen',
   'native.viewer.openHint':
     'Öffnet eine Kopie, die dieses Programm geholt und geprüft hat, aus seinem eigenen Ordner: Keine Adresse mit deinem Dateischlüssel verlässt es.',
+  'native.identity.fileKind': 'Schatter-Identität',
+  'native.identity.already': '„{name}“ ist schon eine deiner Identitäten.',
+  'native.identity.importTitle': 'Die Identität „{name}“ behalten?',
+  'native.identity.importBody':
+    'Schlüssel {short}. Sie wird neben deinen anderen aufbewahrt und geht auf keinen Server, bis du sie wählst: beim Hinzufügen eines Servers oder mit „Hier verwenden“ in deinem Profil.',
+  'native.identity.import': 'Behalten',
+  'native.identity.added': '„{name}“ aufbewahrt. Wähle sie beim Hinzufügen eines Servers oder mit „Hier verwenden“.',
+  'native.identity.made': 'Eine neue Identität ist aufbewahrt, Schlüssel {short}. Wähle sie beim Hinzufügen eines Servers oder mit „Hier verwenden“.',
+  'native.identity.removeTitle': '„{name}“ vergessen?',
+  'native.identity.removeBody':
+    'Schlüssel {short}. Ihre Server werden von nun an als {first} betreten. Ohne exportierte Datei lässt sie sich nicht zurückholen.',
+  'native.identity.servers_one': 'auf {count} Server',
+  'native.identity.servers_other': 'auf {count} Servern',
+  'native.identity.here': 'Hier in Verwendung',
+  'native.identity.firstTip': 'Deine erste Identität: Sie geht auf jeden Server, für den keine andere gewählt wurde.',
+  'native.identity.useHere': 'Hier verwenden',
+  'native.identity.new': 'Neue Identität',
+  'native.identity.importFile': 'Datei importieren…',
+  'native.identity.neverSent': 'Eine Identitätsdatei wird nie gesendet: Sie enthält deinen Schlüssel.',
+  'native.identity.notOpened': 'Schatter öffnet nur Identitätsdateien.',
+  'native.welcome.file': 'Ich habe eine Identitätsdatei…',
+  'native.welcome.taken': 'Deine Identität aus der Datei, Schlüssel {short}.',
+  'native.identity.pictureHint':
+    'PNG, JPEG oder GIF. Name und Bild gehören zu dieser Identität: Die Server, auf die sie geht, zeigen sie ihren Mitgliedern.',
+  'native.identity.about':
+    'Es gibt kein Konto und kein Passwort. Du bist ein <key>Schlüssel</key> auf diesem Gerät, einer je Identität: Server, die denselben Schlüssel sehen, wissen, dass es dieselbe Person ist. Um auf einem anderen Gerät dieselbe Person zu sein, exportiere sie hier und importiere sie dort. Wer die Datei hat, kann du sein, also bewahre sie sicher auf.',
 };

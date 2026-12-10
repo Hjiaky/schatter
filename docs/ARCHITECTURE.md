@@ -2144,18 +2144,36 @@ browser draws them (`third_party/resvg/SCHATTER.md`; see Cases below).
   its owner only on Unix; on Windows the profile's own permissions; one
   that cannot be read is moved as it is to `identity.unreadable.<ms>.json`,
   never over another, and a new identity is made, as the web client does,
-  and said in a dialog);
+  and said in a dialog), the first identity;
+  `identities/`: the others, 16 at most, each in a folder named by the
+  first 16 of its key with its own picture and card's picture (a folder
+  whose file holds another key is left out);
   `server.json`: the servers in the rail (32 at most) and the key of
   every server that was reached (64 at most, each name cut to 64
   characters), under one spelling of its address, changed under one lock
   and never written larger than it can be read back (256 kB) — if that
   file cannot be read, no server is taken on trust and the person is told
   why; one torn by two writers or written too large by an older version
-  is mended with its keys; `settings.json`, held to its ranges when read;
+  is mended with its keys; which identity goes to each server of the rail
+  (`who`, a key and nothing else, else the first); `settings.json`, held to its ranges when read;
   `voice.json`; `inbox.json` (written at most once a second, when it
   changed, and read up to 8 MB); one's own sounds and picture. Every file is written
   through a temporary file of that write's own and renamed into place,
   and a server reached again with nothing changed is not written.
+
+- **Identities.** One per server: the first start asks for a name (a
+  new identity) or takes a file; adding a server asks which identity goes
+  there, or makes a new one for it alone. The worker connects each server
+  as its identity (`Conn::who`) and sends a name, a picture or a card's
+  picture only to that identity's servers; another identity for a server
+  is a new connection. The window's `me` for a server is the key the core
+  held the server to (`ready.me`). An identity's file (`.schatter-identity`
+  as this program writes it, JSON as the web client does) is told by what
+  is in it, never by its name: dropped anywhere, picked as an attachment
+  or for the file browser, it is held back and never sent, and offered to
+  keep instead; opened with the program (a double click: the Linux
+  packages' `MimeType` and `share/mime`, the Windows installer's
+  `HKCU\Software\Classes`), it is offered too. A file is read up to 64 kB.
 
 It holds to the rules of the core, with these ends of its own:
 

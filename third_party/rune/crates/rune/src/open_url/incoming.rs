@@ -253,8 +253,9 @@ pub(crate) fn prepare() {
 #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
 pub(crate) fn receive(url: String) { INBOX.receive(url); }
 
-/// Files from `org.freedesktop.Application.Open` (Linux, `single_instance`).
-#[cfg(target_os = "linux")]
+/// Files from `org.freedesktop.Application.Open` (Linux, `single_instance`), or from a later
+/// launch's arguments (Windows, Linux).
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 pub(crate) fn receive_files(paths: Vec<PathBuf>) { FILES_INBOX.receive(paths); }
 
 /// For a starting window: its app's links and opened files, while the guard lives.
@@ -284,7 +285,7 @@ mod platform {
     pub(super) fn install() -> bool { true }
     pub(super) fn remove() {}
     pub(super) fn files_handled_elsewhere() -> bool { false }
-    pub(super) fn files_install() -> bool { cfg!(target_os = "linux") }
+    pub(super) fn files_install() -> bool { cfg!(any(target_os = "linux", target_os = "windows")) }
     pub(super) fn files_remove() {}
 }
 

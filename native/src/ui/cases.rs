@@ -2158,8 +2158,8 @@ impl Client {
     /// One's own card as the others see it (`UserCard`).
     fn mine_view(&self, key: &str, held: &Held, picking: bool) -> El {
         let th = &self.th;
-        let me = self.me.clone();
-        let name = cut(&self.my_name, 32);
+        let me = self.me_on(key);
+        let name = cut(&self.self_on(key).name, 32);
         let state = self.server(key).and_then(|s| s.state.as_ref());
         let has_picture = self.server(key).is_some_and(|s| s.has("card"))
             && state

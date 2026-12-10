@@ -1121,7 +1121,7 @@ impl Client {
         let Some((key, channel)) = self.rows_for.clone() else {
             return (rows, true);
         };
-        let me = self.me.clone();
+        let me = self.me_on(&key);
         let Some(s) = self.server(&key) else {
             return (rows, true);
         };
@@ -1591,7 +1591,7 @@ impl Client {
                     .and_then(|st| st.log(&channel))
                     .and_then(|l| l.messages.iter().find(|m| m.id == *re))
                     .map(|m| m.author.clone())
-                    .filter(|a| *a != self.me)
+                    .filter(|a| s.state.as_ref().is_some_and(|st| *a != st.me.id))
             {
                 meta.insert("at".into(), json!([author]));
             }
@@ -1733,7 +1733,7 @@ impl Client {
         let mut found: Vec<(bool, bool, String, String)> = state
             .members
             .values()
-            .filter(|m| m.id != self.me && m.name.to_lowercase().contains(&q))
+            .filter(|m| m.id != state.me.id && m.name.to_lowercase().contains(&q))
             .take(2000)
             .map(|m| {
                 (
@@ -2149,6 +2149,11 @@ impl Client {
         let Some((key, channel)) = self.rows_for.clone() else {
             return;
         };
+        // An identity's file never goes to a server: it holds the key.
+        let paths = self.keep_identities_back(paths, tx);
+        if paths.is_empty() {
+            return;
+        }
         if self.eph {
             self.attach_eph(&key, paths, tx);
             return;
@@ -2212,8 +2217,10 @@ impl Client {
         channel: String,
         dir: String,
         paths: Vec<std::path::PathBuf>,
-        _tx: &mut Tx,
+        tx: &mut Tx,
     ) {
+        // An identity's file never goes to a server: it holds the key.
+        let paths = self.keep_identities_back(paths, tx);
         // As many as wait in a composer, at most, at a time.
         const MOST: usize = 50;
         let upload = self
@@ -2934,7 +2941,9 @@ impl Client {
                 .as_ref()
                 .and_then(|a| state.map(|st| cut(&st.name_of(a), 64)))
                 .unwrap_or_default();
-            let offer_notify = author.as_ref().is_some_and(|a| *a != self.me)
+            let offer_notify = author
+                .as_ref()
+                .is_some_and(|a| state.is_some_and(|st| *a != st.me.id))
                 && self.server(key).is_some_and(|s| s.has("mention"));
             Some(
                 mode_bar(
@@ -3542,7 +3551,7 @@ impl Client {
             0,
             (id.clone(), channel.to_owned(), text.clone(), picks.clone()),
         );
-        let me = self.me.clone();
+        let me = self.me_on(key);
         let Some(s) = self.server_mut(key) else {
             return false;
         };

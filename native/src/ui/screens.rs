@@ -335,7 +335,7 @@ impl Client {
         let th = &self.th;
         let width = 216.0;
         let height = (width * h as f32 / (w as f32).max(1.0)).min(160.0);
-        let me = self.me.clone();
+        let me = self.me_on(self.voice.server.as_deref().unwrap_or_default());
         let (viewers, tip) = self.viewers_of(&me);
         Some(
             col()
@@ -379,7 +379,7 @@ impl Client {
             return None;
         }
         let th = &self.th;
-        let me = self.me.clone();
+        let me = self.me_on(self.voice.server.as_deref().unwrap_or_default());
         let (_, tip) = self.viewers_of(&me);
         let picture = match self.stage.newest(crate::net::OWN_SCREEN) {
             Some((pixels, w, h)) => el()

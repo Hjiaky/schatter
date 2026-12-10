@@ -1126,8 +1126,13 @@ pub struct Client {
     blur_ok: std::cell::Cell<bool>,
     /// Whether the system asks for less motion: liquid metal stands still.
     system_calm: std::cell::Cell<bool>,
+    /// The key of the identity kept first: it goes to every server no
+    /// other was chosen for (`me_on` says who goes to one).
     me: String,
+    /// The first identity's name: until it has one, the welcome asks.
     my_name: String,
+    /// One's identities, the first first, and the servers each goes to.
+    selves: Vec<crate::net::SelfView>,
 
     servers: Vec<Server>,
     active: Option<Key>,
@@ -1315,6 +1320,8 @@ pub struct Client {
     /// The server asked for at the start, with its invite or claim, held
     /// until there is a name to go in with: a server refuses one without.
     welcome_to: Option<(String, String)>,
+    /// What came of an identity's file at the welcome (`true`: why not).
+    welcome_said: Option<(bool, String)>,
     /// The invite typed where a server asks for one.
     join: TextEdit,
     /// When the clock of [`Client::second`] last struck, and when the wake
@@ -1394,6 +1401,14 @@ pub struct Client {
     /// Cases, items and skins (`cases`).
     cases: cases::CasesUi,
 }
+
+/// What stands for one's identity before any is known (never, but for
+/// a list that is somehow empty).
+static NO_SELF: crate::net::SelfView = crate::net::SelfView {
+    id: String::new(),
+    name: String::new(),
+    servers: Vec::new(),
+};
 
 impl Client {
     /// The window's state, made on the thread that draws it. What the
@@ -1485,6 +1500,11 @@ impl Client {
             trace,
             app,
             my_name: start.name.clone(),
+            selves: vec![crate::net::SelfView {
+                id: me.clone(),
+                name: start.name.clone(),
+                servers: Vec::new(),
+            }],
             prefs,
             look,
             th,
@@ -1608,6 +1628,7 @@ impl Client {
             board_delete: false,
             welcome: TextEdit::new(start.name.clone()),
             welcome_to: None,
+            welcome_said: None,
             join: TextEdit::new(""),
             ticked: Instant::now(),
             read_told: None,
@@ -1721,12 +1742,13 @@ impl Client {
     }
 
     /// To the server asked for at the start.
-    fn go_in(&mut self, address: &str, code: &str, tx: &mut Tx) {
+    pub(super) fn go_in(&mut self, address: &str, code: &str, tx: &mut Tx) {
         let (invite, claim) = split_code(code);
         self.send(Cmd::Connect {
             address: address.to_owned(),
             invite,
             claim,
+            who: None,
         });
         if let Ok(key) = crate::store::canonical(address) {
             self.add_server(key.clone(), String::new());
@@ -1795,6 +1817,45 @@ impl Client {
     fn trace(&self, line: impl FnOnce() -> String) {
         if self.trace {
             println!("TRACE {}", line());
+        }
+    }
+
+    /// The key of the identity that goes to the server `key`: the one it
+    /// knows (which the core holds to the one that went), else the one
+    /// chosen for it, else the first.
+    pub fn me_on(&self, key: &str) -> String {
+        if let Some(st) = self.server(key).and_then(|s| s.state.as_ref()) {
+            return st.me.id.clone();
+        }
+        self.self_on(key).id.clone()
+    }
+
+    /// What `who`, one of one's identities, is called now: before the
+    /// worker says so.
+    pub fn named(&mut self, who: &str, name: &str) {
+        if let Some(v) = self.selves.iter_mut().find(|v| v.id == who) {
+            v.name = name.to_owned();
+        }
+        if who == self.me {
+            self.my_name = name.to_owned();
+        }
+    }
+
+    /// The identity chosen for the server `key`, else the first.
+    pub fn self_on(&self, key: &str) -> &crate::net::SelfView {
+        self.selves
+            .iter()
+            .find(|v| v.servers.iter().any(|s| s == key))
+            .or_else(|| self.selves.first())
+            .unwrap_or(&NO_SELF)
+    }
+
+    /// The identity of the server in view, else the first: the one the
+    /// profile shows and changes.
+    pub fn self_in_view(&self) -> &crate::net::SelfView {
+        match &self.active {
+            Some(key) => self.self_on(key),
+            None => self.selves.first().unwrap_or(&NO_SELF),
         }
     }
 
@@ -1949,7 +2010,6 @@ impl Client {
                 if self.active.is_none() {
                     self.active = Some(server.clone());
                 }
-                let me = ready.me.id.clone();
                 self.cases_ready(&server, ready.cases.as_ref());
                 let store = self.store.clone();
                 let mut reads = Vec::new();
@@ -1999,8 +2059,6 @@ impl Client {
                         request,
                     });
                 }
-                self.inbox.set_user(&me);
-                self.me = me;
                 if let Some(s) = self.server(&server)
                     && let Some(state) = &s.state
                 {
@@ -2196,13 +2254,20 @@ impl Client {
                 // The rows hold the pictures they were made with.
                 self.rows_stale = !self.rows.is_empty();
             }
-            Update::Own { card, picture } => {
-                let pixels = picture.map(|p| p.pixels);
-                if card {
-                    self.own.card = pixels;
-                } else {
-                    self.own.avatar = pixels;
+            Update::Own { who, card, picture } => {
+                self.own.set(who, card, picture.map(|p| p.pixels));
+            }
+            Update::Selves(selves) => {
+                let keys: Vec<&str> = selves.iter().map(|v| v.id.as_str()).collect();
+                self.own.keep_only(&keys);
+                if let Some(first) = selves.first() {
+                    self.me = first.id.clone();
+                    if !first.name.trim().is_empty() {
+                        self.my_name = first.name.clone();
+                    }
                 }
+                self.selves = selves;
+                self.rebuild();
             }
             Update::CardMade(made) => self.card_made(made),
             Update::PictureLater(wanted) => {
@@ -2417,7 +2482,7 @@ impl Client {
         // for reading alike: the window in front and focused, this server
         // and channel open, and no dialog over them.
         let viewing = active && self.window_active && self.dialog.is_none();
-        let me = self.me.clone();
+        let me = self.me_on(&key);
         let trace = self.trace;
         let dm_view = self.dm_view;
         let now = time::now_ms();
@@ -3201,7 +3266,7 @@ impl Client {
             return;
         }
         if let Frame::VoiceState { state: v } = frame
-            && v.user != self.me
+            && v.user != self.me_on(key)
         {
             let mine = self.voice.channel.clone();
             let screen = format!("screen:{}", v.user);
@@ -4237,6 +4302,12 @@ fn view_of(s: &Client, cx: &mut Cx<Client>) -> El {
     let th = &s.th;
     let root = material::root(row().key("schatter").w_full().h_full(), th)
         .children(material::ground(th, 1.0))
+        // A file dropped where nothing takes it: an identity's is offered
+        // to keep; nothing else is done with one.
+        .on_drop_files(|s: &mut Client, paths: &[std::path::PathBuf], tx| {
+            let paths: Vec<_> = paths.iter().take(16).cloned().collect();
+            let _ = s.keep_identities_back(paths, tx);
+        })
         // Before a text field takes them: the window's keys work while
         // one is written in.
         .on_key_preview(|s: &mut Client, e: &KeyEvent, tx| s.key(e, tx))
@@ -4856,8 +4927,9 @@ impl Client {
             // A name a server would refuse is said, and not sent.
             let limit = this.own_name_limit();
             if let Some(name) = crate::names::sendable(&this.welcome.text, limit) {
-                this.my_name = name.clone();
-                this.send(Cmd::SetName(name));
+                let who = this.me.clone();
+                this.named(&who, &name);
+                this.send(Cmd::SetName { who, name });
                 this.welcome.clear();
                 this.welcome.focused = false;
                 if let Some((address, code)) = this.welcome_to.take() {
@@ -4927,7 +4999,28 @@ impl Client {
                     go_on.on_press_tx(go)
                 }
             })
-            .child(parts::hint(t("sidebar.welcome.hint"), th).mt(theme::S2)),
+            .child(parts::hint(t("sidebar.welcome.hint"), th).mt(theme::S2))
+            // Or who one is already: a file exported here or from the
+            // web client, which is the identity from now on.
+            .child(
+                parts::btn(
+                    "welcome-file",
+                    t("native.welcome.file"),
+                    parts::Kind::Quiet,
+                    th,
+                )
+                .on_press_tx(|s: &mut Client, tx| s.welcome_file(tx)),
+            )
+            .children(self.welcome_said.as_ref().map(|(error, said)| {
+                if *error {
+                    parts::error_text(said.clone(), th).key("welcome-said")
+                } else {
+                    parts::small(said.clone(), th.text_2)
+                        .wrap()
+                        .key("welcome-said")
+                        .role("status")
+                }
+            })),
         )
     }
 

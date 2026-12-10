@@ -864,7 +864,7 @@ impl Client {
         let server = self.voice.server.as_deref()?;
         let channel = self.voice.channel.as_deref()?;
         let st = self.server(server)?.state.as_ref()?;
-        let v = st.voice.get(&self.me)?;
+        let v = st.voice.get(&st.me.id)?;
         if v.channel.as_deref() != Some(channel) {
             return None;
         }
@@ -1137,12 +1137,19 @@ impl Client {
     /// Oneself, at the foot of the column: opens the settings.
     fn me_bar(&self, _cx: &mut Cx<Client>) -> El {
         let th = &self.th;
-        let name = cut(&self.my_name, 32);
+        // Who goes to the server in view.
+        let shown = self.self_in_view();
+        let user = match &self.active {
+            Some(key) => self.me_on(key),
+            None => shown.id.clone(),
+        };
+        let name = cut(&shown.name, 32);
         let face = self
             .active
             .as_ref()
-            .and_then(|key| self.face(key, &self.me));
-        let speaking = self.levels.get(&self.me).copied().unwrap_or(0.0) > 0.5;
+            .and_then(|key| self.face(key, &user))
+            .or_else(|| self.own.avatar_of(&user));
+        let speaking = self.levels.get(&user).copied().unwrap_or(0.0) > 0.5;
         // `.foot`: oneself, and beside it (not in it) the collection.
         let me = row()
             .key("me")
@@ -1160,7 +1167,7 @@ impl Client {
             .help(t("sidebar.user.settings"))
             .child(parts::avatar(
                 Face {
-                    user: &self.me,
+                    user: &user,
                     name: &name,
                     picture: face,
                     size: 32.0,

@@ -33,9 +33,11 @@ pkgversion=$(echo "$version" | sed 's/-/~/')
 
 # The tree, as it lies under a prefix.
 usr=$work/tree/usr
-mkdir -p "$usr/bin" "$usr/share/applications" "$usr/share/metainfo" "$usr/share/doc/$name"
+mkdir -p "$usr/bin" "$usr/share/applications" "$usr/share/metainfo" "$usr/share/doc/$name" "$usr/share/mime/packages"
 install -m 755 "$bin" "$usr/bin/$name"
 install -m 644 packaging/linux/$name.desktop "$usr/share/applications/$name.desktop"
+# The identity's file type, which the entry opens (`MimeType`).
+install -m 644 packaging/linux/$name.mime.xml "$usr/share/mime/packages/$name.xml"
 sed "s/@VERSION@/$version/; s/@DATE@/$day/" packaging/linux/$name.metainfo.xml \
     > "$usr/share/metainfo/de.schatter.native.metainfo.xml"
 install -m 644 ../LICENSE "$usr/share/doc/$name/copyright"
@@ -126,6 +128,7 @@ cp -a "$usr" %{buildroot}/usr
 %files
 /usr/bin/$name
 /usr/share/applications/$name.desktop
+/usr/share/mime/packages/$name.xml
 /usr/share/metainfo/de.schatter.native.metainfo.xml
 /usr/share/icons/hicolor/*/apps/$name.png
 %license /usr/share/doc/$name/copyright

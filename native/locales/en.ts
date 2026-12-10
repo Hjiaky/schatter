@@ -8,7 +8,7 @@ export default {
     'From the next start of Schatter on, what is behind the window shows through it, where the desktop lets a window be seen through; blurred where the desktop can blur (Windows 11, some Wayland desktops). Until then the glass keeps its own light.',
   'native.theme.metal': 'Liquid metal',
   'native.identity.file':
-    'Your identity is kept in {path}. It is the file the web client exports and imports, so you can be the same person in both.',
+    'Your identities are kept in {path}. Their files are the ones the web client exports and imports, so you can be the same person in both.',
   'native.device.output': 'Speakers or headphones',
   'native.device.micLost': 'The microphone is gone. Now in use: {name}.',
   'native.device.micLostNone': 'The microphone is gone, and there is no other one.',
@@ -29,7 +29,14 @@ export default {
   'native.files.moveToNew': 'Move {name} to a new folder',
   'native.files.folderInside': 'Folder name, inside {folder}',
   'native.addServer.sees':
-    'The server sees your name, picture and network address. You are the same person on every server you add.',
+    'The server sees your network address, and the name, picture and key of whoever you join as.',
+  'native.addServer.who': 'Join as',
+  'native.addServer.as': '{name}, key {short}',
+  'native.addServer.new': 'A new identity, only for this server',
+  'native.addServer.whoHint':
+    'Servers that see the same key know it is the same person. A new identity is not linked to your others.',
+  'native.identity.tooMany': 'You have as many identities as this program keeps.',
+  'native.identity.unnamed': 'Unnamed',
   'native.dm.notice':
     'Direct messages are private from other members. The person running {server} could read them until end-to-end encryption arrives.',
   'native.inbox.inDm': 'Direct message · {server}',
@@ -121,12 +128,7 @@ export default {
   'native.menu.markRead': 'Mark as read',
   'native.menu.copyName': 'Copy name',
   'native.identity.copyKey': 'Copy key',
-  'native.identity.replaceWith': 'Replace with a file…',
-  'native.identity.replaceTitle': 'Replace your identity?',
-  'native.identity.replaceBody':
-    'You stop being {short} on every server. Export it first if you may want it back.',
   'native.identity.exportFirst': 'Export first',
-  'native.identity.replace': 'Replace',
   'native.identity.exported':
     'Exported to {path}. Anyone who has this file can be you on every server: keep it where only you can reach it.',
   'native.identity.exportFailed': 'Could not export your identity: {why}',
@@ -160,4 +162,30 @@ export default {
   'native.viewer.open': 'Open in your picture viewer',
   'native.viewer.openHint':
     'Opens a copy this program fetched and checked, kept in its own folder: no address with your file key leaves it.',
+  'native.identity.fileKind': 'Schatter identity',
+  'native.identity.already': '“{name}” is one of your identities already.',
+  'native.identity.importTitle': 'Keep the identity “{name}”?',
+  'native.identity.importBody':
+    'Key {short}. It is kept beside your others, and goes to no server until you choose it: when you add a server, or with “Use here” in your profile.',
+  'native.identity.import': 'Keep it',
+  'native.identity.added': 'Kept “{name}”. Choose it when you add a server, or with “Use here”.',
+  'native.identity.made': 'A new identity is kept, key {short}. Choose it when you add a server, or with “Use here”.',
+  'native.identity.removeTitle': 'Forget “{name}”?',
+  'native.identity.removeBody':
+    'Key {short}. Its servers are joined as {first} from now on. Without an exported file it cannot be brought back.',
+  'native.identity.servers_one': 'on {count} server',
+  'native.identity.servers_other': 'on {count} servers',
+  'native.identity.here': 'In use here',
+  'native.identity.firstTip': 'Your first identity: it goes to every server no other was chosen for.',
+  'native.identity.useHere': 'Use here',
+  'native.identity.new': 'New identity',
+  'native.identity.importFile': 'Import a file…',
+  'native.identity.neverSent': 'An identity file is never sent: it holds your key.',
+  'native.identity.notOpened': 'Schatter opens identity files only.',
+  'native.welcome.file': 'I have an identity file…',
+  'native.welcome.taken': 'Your identity from the file, key {short}.',
+  'native.identity.pictureHint':
+    'PNG, JPEG or GIF. Name and picture are this identity’s: the servers it goes to show them to their members.',
+  'native.identity.about':
+    'There is no account and no password. You are a <key>key</key> kept on this device, one per identity: servers that see the same key know it is the same person. To be the same person on another device, export it here and import it there. Whoever holds the file can be you, so keep it safe.',
 };

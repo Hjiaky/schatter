@@ -5,6 +5,7 @@
 //! and the arrow from a card to whoever it is of.
 
 use rune::{Cx, El, Pixels, SurfaceFit, Tx, col, el, row};
+use std::collections::HashMap;
 
 use super::i18n::{t, tp};
 use super::members::{Card, CardAnchor};
@@ -184,16 +185,50 @@ pub fn make_card(data: &[u8], max_bytes: usize, max_w: u32, max_h: u32) -> Resul
 
 // ---------------------------------------------- what is kept of oneself
 
-/// One's own pictures as they are kept here, and what came of the last
-/// picture chosen for the card.
+/// The pictures of one's identities as they are kept here, by their keys,
+/// and what came of the last picture chosen for a card.
 #[derive(Default)]
 pub struct Own {
-    /// The picture of oneself, as servers are sent it.
-    pub avatar: Option<Pixels>,
-    /// The picture behind one's card, as servers are sent it.
-    pub card: Option<Pixels>,
+    /// The picture of each, as servers are sent it.
+    pub avatars: HashMap<String, Pixels>,
+    /// The picture behind each one's card, as servers are sent it.
+    pub cards: HashMap<String, Pixels>,
     /// Why the picture chosen for the card was not taken.
     pub card_error: Option<String>,
+}
+
+impl Own {
+    pub fn avatar_of(&self, who: &str) -> Option<Pixels> {
+        self.avatars.get(who).cloned()
+    }
+
+    pub fn card_of(&self, who: &str) -> Option<&Pixels> {
+        self.cards.get(who)
+    }
+
+    /// What is kept of `who`'s pictures now (`card`: the one behind its
+    /// card); held for one's identities only, at most as many.
+    pub fn set(&mut self, who: String, card: bool, picture: Option<Pixels>) {
+        let held = if card {
+            &mut self.cards
+        } else {
+            &mut self.avatars
+        };
+        match picture {
+            Some(p) => {
+                held.insert(who, p);
+            }
+            None => {
+                held.remove(&who);
+            }
+        }
+    }
+
+    /// Forgets the pictures of identities that are no longer one's own.
+    pub fn keep_only(&mut self, keys: &[&str]) {
+        self.avatars.retain(|k, _| keys.contains(&k.as_str()));
+        self.cards.retain(|k, _| keys.contains(&k.as_str()));
+    }
 }
 
 impl Client {
@@ -236,7 +271,11 @@ impl Client {
         match made {
             Ok(data) => {
                 self.own.card_error = None;
-                self.send(Cmd::SetCard(Some(data)));
+                let who = self.self_in_view().id.clone();
+                self.send(Cmd::SetCard {
+                    who,
+                    data: Some(data),
+                });
             }
             Err(why) => {
                 self.trace(|| format!("card refused {why}"));
@@ -251,18 +290,19 @@ impl Client {
     pub(super) fn card_section(&self) -> Option<El> {
         self.card_limits()?;
         let th = &self.th;
-        let me = self.me.clone();
         let drawn = (150.0, 48.0);
         // What the server in view holds, else the copy kept here, else
         // what is worn or the key's own picture (`app.cardPicture`).
         let key = self.active.clone().unwrap_or_default();
+        let me = self.me_on(&key);
+        let own_card = self.own.card_of(&self.self_in_view().id);
         let held = self.server(&key).is_some_and(|s| {
             s.has("card")
                 && s.state
                     .as_ref()
                     .is_some_and(|st| st.me.id == me && st.me.card.is_some())
         });
-        let has_picture = held || self.own.card.is_some();
+        let has_picture = held || own_card.is_some();
         // With none chosen, the band is what stands in for one: said, so
         // that it is not taken for a picture set.
         let stand_in = (!has_picture).then(|| {
@@ -276,7 +316,7 @@ impl Client {
                 "native.card.fromKey"
             })
         });
-        let band = match &self.own.card {
+        let band = match own_card {
             Some(p) if !held => el()
                 .w(drawn.0)
                 .h(drawn.1)
@@ -324,7 +364,8 @@ impl Client {
                     .h(drawn.1)
                     .on_press(|this: &mut Client| {
                         this.own.card_error = None;
-                        this.send(Cmd::SetCard(None));
+                        let who = this.self_in_view().id.clone();
+                        this.send(Cmd::SetCard { who, data: None });
                     }),
             );
         }
@@ -356,8 +397,8 @@ impl Client {
     pub(super) fn own_face(&self) -> Option<Pixels> {
         self.active
             .as_ref()
-            .and_then(|key| self.face(key, &self.me))
-            .or_else(|| self.own.avatar.clone())
+            .and_then(|key| self.face(key, &self.me_on(key)))
+            .or_else(|| self.own.avatar_of(&self.self_in_view().id))
     }
 
     /// The picture of a server, as its settings show it beside what

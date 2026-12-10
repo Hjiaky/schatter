@@ -1030,8 +1030,8 @@ impl<S: 'static> App<S> {
     ///
     /// Linux: the `file://` URIs among the launch arguments (`Exec=myapp %U`, not `%F`), with
     /// `rune::single_instance` a later launch's too, and `org.freedesktop.Application.Open`'s;
-    /// see the README. Never called on Windows, which passes opened files to a new process as
-    /// launch arguments. Headless scripts deliver it with `{"open_files": ["a.torrent"]}`.
+    /// see the README. Windows: the whole paths of files among the launch arguments (a file type
+    /// registered with `"%1"`), with `rune::single_instance` a later launch's too. Headless scripts deliver it with `{"open_files": ["a.torrent"]}`.
     ///
     /// ```no_run
     /// use std::path::PathBuf;

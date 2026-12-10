@@ -111,10 +111,44 @@ fn args() -> Result<Args, String> {
                 );
                 std::process::exit(0);
             }
+            // A file opened with the program (an identity's): Rune hands
+            // it to the window (`App::on_open_files`), from this start or
+            // from a later one.
+            other if is_opened_file(other) => {}
             other => return Err(format!("unknown argument {other} (try --help)")),
         }
     }
     Ok(args)
+}
+
+#[cfg(test)]
+#[test]
+fn only_a_file_opened_with_the_program_is_an_argument_without_a_flag() {
+    let file = std::env::temp_dir().join(format!("schatter-opened-{}", std::process::id()));
+    std::fs::write(&file, b"{}").unwrap();
+    assert!(is_opened_file(file.to_str().unwrap()));
+    assert!(is_opened_file("file:///tmp/a.schatter-identity"));
+    assert!(is_opened_file("FILE:///tmp/a"));
+    assert!(!is_opened_file("a.schatter-identity"), "relative");
+    assert!(
+        !is_opened_file(std::env::temp_dir().to_str().unwrap()),
+        "a folder"
+    );
+    assert!(!is_opened_file("--name"));
+    assert!(!is_opened_file("https://chat.example.org"));
+    let _ = std::fs::remove_file(&file);
+}
+
+/// Whether an argument is a file the desktop opens with this program: a
+/// `file:` URI (Linux, `%U`) or a whole path to a file there (Windows,
+/// `"%1"`).
+fn is_opened_file(arg: &str) -> bool {
+    arg.get(..5)
+        .is_some_and(|s| s.eq_ignore_ascii_case("file:"))
+        || {
+            let path = std::path::Path::new(arg);
+            path.is_absolute() && path.is_file()
+        }
 }
 
 /// The voice gate as `SCHATTER_GATE` would have it for this run, for
@@ -294,6 +328,8 @@ fn main() {
         .on_close_request(|s: &mut ui::Client, tx| s.close_asked(tx))
         // Started once more: Rune shows the window and brings it forward.
         .on_reopen(|s: &mut ui::Client, _, _| s.reopened())
+        // An identity's file opened with the program: offered to keep.
+        .on_open_files(|s: &mut ui::Client, paths, tx| s.files_opened(paths, tx))
         // Where the desktop draws no menu of its own for a text field
         // (Linux), the program draws one.
         .on_field_menu(|s: &mut ui::Client, request, _| s.field_menu(request))

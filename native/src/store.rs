@@ -36,6 +36,11 @@ struct Servers {
     list: Option<Vec<String>>,
     #[serde(default)]
     active: Option<String>,
+    /// Which identity goes to a server of the rail, by its address, where
+    /// it is not the first (`identity.json`): the key of one of
+    /// `identities/`.
+    #[serde(default)]
+    who: BTreeMap<String, String>,
 }
 
 impl Servers {
@@ -64,11 +69,20 @@ impl Servers {
             list.drain(..over);
         }
         let field = |a: &Option<String>| a.clone().filter(|a| fits(a));
+        // Only for a server of the rail, and only a key.
+        let rail = list.clone().unwrap_or_else(|| self.list());
+        let who = self
+            .who
+            .iter()
+            .filter(|(address, id)| rail.contains(address) && is_key(id))
+            .map(|(a, id)| (a.clone(), id.clone()))
+            .collect();
         Servers {
             last: field(&self.last),
             known,
             list,
             active: field(&self.active),
+            who,
         }
     }
 
@@ -452,6 +466,16 @@ fn hold() -> u32 {
 /// Servers whose keys are kept. Beyond that the one not used longest goes.
 const MAX_KNOWN: usize = 64;
 
+/// Where identities besides the first are kept, each in a folder of its
+/// own (`identities/<first 16 of its key>/identity.json`), and how many.
+const IDENTITIES: &str = "identities";
+pub const MAX_IDENTITIES: usize = 16;
+
+/// Whether `id` is an identity's key as it is written: 64 lowercase hex.
+pub fn is_key(id: &str) -> bool {
+    id.len() == 64 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 /// One spelling per server address, so that `https://Chat.example.org/`
 /// and `chat.example.org:443` find the same key.
 pub fn canonical(address: &str) -> Result<String, String> {
@@ -640,8 +664,121 @@ impl Store {
         }
     }
 
+    /// Keeps `identity` where it is kept: in `identities/` if it is one of
+    /// those, else as the first.
     pub fn save_identity(&self, identity: &Identity) -> Result<(), String> {
-        write(&self.dir.join("identity.json"), &identity.export())
+        match self.slot(identity.id()) {
+            Some(slot) if slot.join("identity.json").is_file() => {
+                write(&slot.join("identity.json"), &identity.export())
+            }
+            _ => write(&self.dir.join("identity.json"), &identity.export()),
+        }
+    }
+
+    /// One of the identities kept, by its key: the first, or one beside
+    /// it.
+    pub fn identity_by(&self, id: &str) -> Option<Identity> {
+        let first = read(&self.dir.join("identity.json"))
+            .ok()
+            .flatten()
+            .and_then(|text| Identity::import(&text).ok())
+            .filter(|first| first.id() == id);
+        first.or_else(|| self.identities().into_iter().find(|o| o.id() == id))
+    }
+
+    /// Keeps `identity` as the first (`identity.json`), whatever else it
+    /// was kept as: beside the first it is no longer.
+    pub fn save_identity_first(&self, identity: &Identity) -> Result<(), String> {
+        write(&self.dir.join("identity.json"), &identity.export())?;
+        if let Some(slot) = self.slot(identity.id())
+            && slot.join("identity.json").is_file()
+        {
+            self.remove_identity(identity.id())?;
+        }
+        Ok(())
+    }
+
+    /// The folder of an identity besides the first, by its key: the first
+    /// sixteen of it under `identities/`. None for what is not a key.
+    fn slot(&self, id: &str) -> Option<PathBuf> {
+        is_key(id).then(|| self.dir.join(IDENTITIES).join(&id[..16]))
+    }
+
+    /// Where the files of an identity are (its picture, its card): the
+    /// folder of one of `identities/`, or this one for the first (`None`,
+    /// or a key that is none of those).
+    fn own_dir(&self, id: Option<&str>) -> PathBuf {
+        id.and_then(|id| self.slot(id))
+            .filter(|slot| slot.join("identity.json").is_file())
+            .unwrap_or_else(|| self.dir.clone())
+    }
+
+    /// The identities kept besides the first, in the order of their
+    /// folders; at most [`MAX_IDENTITIES`]. One whose file cannot be read,
+    /// or holds another key than its folder says, is left out (and left
+    /// where it is).
+    pub fn identities(&self) -> Vec<Identity> {
+        let Ok(entries) = std::fs::read_dir(self.dir.join(IDENTITIES)) else {
+            return Vec::new();
+        };
+        let mut names: Vec<String> = entries
+            .filter_map(Result::ok)
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter(|n| n.len() == 16 && n.bytes().all(|b| b.is_ascii_hexdigit()))
+            .take(4 * MAX_IDENTITIES)
+            .collect();
+        names.sort();
+        names
+            .into_iter()
+            .filter_map(|n| {
+                let path = self.dir.join(IDENTITIES).join(&n).join("identity.json");
+                let text = read(&path).ok()??;
+                let identity = Identity::import(&text).ok()?;
+                identity.id().starts_with(&n).then_some(identity)
+            })
+            .take(MAX_IDENTITIES)
+            .collect()
+    }
+
+    /// Keeps another identity beside the first. False where it is kept
+    /// already (as the first or another); an error where there are as
+    /// many as are kept, or it cannot be written.
+    pub fn add_identity(&self, identity: &Identity) -> Result<bool, String> {
+        let first = read(&self.dir.join("identity.json"))
+            .ok()
+            .flatten()
+            .and_then(|text| Identity::import(&text).ok());
+        let kept = self.identities();
+        if first.is_some_and(|f| f.id() == identity.id())
+            || kept.iter().any(|k| k.id() == identity.id())
+        {
+            return Ok(false);
+        }
+        if kept.len() >= MAX_IDENTITIES {
+            return Err(format!("{MAX_IDENTITIES} identities are kept at most"));
+        }
+        let slot = self.slot(identity.id()).ok_or("not a key")?;
+        let top = self.dir.join(IDENTITIES);
+        for dir in [&top, &slot] {
+            std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            private(dir, 0o700);
+        }
+        write(&slot.join("identity.json"), &identity.export())?;
+        Ok(true)
+    }
+
+    /// Forgets an identity besides the first, with its picture and card.
+    /// The first is never forgotten here.
+    pub fn remove_identity(&self, id: &str) -> Result<(), String> {
+        let Some(slot) = self.slot(id) else {
+            return Ok(());
+        };
+        match std::fs::remove_dir_all(&slot) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                Err(format!("{}: {e}", slot.display()))
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Keeps `identity` in place of the one kept now (an import). The
@@ -846,6 +983,40 @@ impl Store {
         }
         if servers.active.as_deref() == Some(address) {
             servers.active = None;
+        }
+        // Gone to again, it is asked again who goes.
+        servers.who.remove(address);
+        self.save_servers(&servers)
+    }
+
+    /// The key of the identity that goes to the server at `address`, where
+    /// it is not the first (`identity.json`).
+    pub fn identity_for(&self, address: &str) -> Option<String> {
+        let _held = self.lock_servers();
+        self.servers()
+            .ok()?
+            .who
+            .remove(address)
+            .filter(|id| is_key(id))
+    }
+
+    /// Which identity goes to the server at `address`: `None` for the
+    /// first. Only for a server of the rail.
+    pub fn set_identity_for(&self, address: &str, id: Option<&str>) -> Result<(), String> {
+        let _held = self.lock_servers();
+        let mut servers = self.servers()?;
+        let was = servers.who.get(address).cloned();
+        match id {
+            Some(id) if is_key(id) => {
+                servers.who.insert(address.to_owned(), id.to_owned());
+            }
+            Some(_) => return Err("not a key".into()),
+            None => {
+                servers.who.remove(address);
+            }
+        }
+        if servers.who.get(address) == was.as_ref() {
+            return Ok(());
         }
         self.save_servers(&servers)
     }
@@ -1200,13 +1371,14 @@ impl Store {
         self.dir.join("sounds").join(&sound.file)
     }
 
-    /// The picture of this person, as it is sent to servers.
-    pub fn avatar(&self) -> Option<Vec<u8>> {
-        read_up_to(&self.dir.join("avatar"), MAX_PICTURE).ok()?
+    /// The picture of an identity (`None`: the first), as it is sent to
+    /// servers.
+    pub fn avatar(&self, id: Option<&str>) -> Option<Vec<u8>> {
+        read_up_to(&self.own_dir(id).join("avatar"), MAX_PICTURE).ok()?
     }
 
-    pub fn save_avatar(&self, data: Option<&[u8]>) -> Result<(), String> {
-        let path = self.dir.join("avatar");
+    pub fn save_avatar(&self, id: Option<&str>, data: Option<&[u8]>) -> Result<(), String> {
+        let path = self.own_dir(id).join("avatar");
         match data {
             Some(data) => write_bytes(&path, data),
             None => match std::fs::remove_file(&path) {
@@ -1221,20 +1393,20 @@ impl Store {
     /// The picture behind this person's card, as it is sent to servers:
     /// `None` where nothing was decided here, `Some(None)` where it was
     /// taken away (an empty file), as the web client keeps `schatter.card`.
-    pub fn card(&self) -> Option<Option<Vec<u8>>> {
-        let data = read_up_to(&self.dir.join("card"), MAX_PICTURE).ok()??;
+    pub fn card(&self, id: Option<&str>) -> Option<Option<Vec<u8>>> {
+        let data = read_up_to(&self.own_dir(id).join("card"), MAX_PICTURE).ok()??;
         Some((!data.is_empty()).then_some(data))
     }
 
     /// Keeps the picture behind the card, or that there is none.
-    pub fn save_card(&self, data: Option<&[u8]>) -> Result<(), String> {
-        write_bytes(&self.dir.join("card"), data.unwrap_or_default())
+    pub fn save_card(&self, id: Option<&str>, data: Option<&[u8]>) -> Result<(), String> {
+        write_bytes(&self.own_dir(id).join("card"), data.unwrap_or_default())
     }
 
     /// Forgets what was decided of the card: another identity's servers
     /// keep what they hold.
-    pub fn forget_card(&self) -> Result<(), String> {
-        let path = self.dir.join("card");
+    pub fn forget_card(&self, id: Option<&str>) -> Result<(), String> {
+        let path = self.own_dir(id).join("card");
         match std::fs::remove_file(&path) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                 Err(format!("{}: {e}", path.display()))
@@ -1626,6 +1798,100 @@ mod tests {
             std::fs::read_to_string(dir.join(&kept)).unwrap(),
             "not a key"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Identities beside the first: kept each in a folder of its own,
+    /// with its pictures; at most so many; one is given to a server of
+    /// the rail and forgotten with it; what is not a key goes nowhere.
+    #[test]
+    fn identities_are_kept_beside_the_first_and_given_to_servers() {
+        let dir = scratch("identities");
+        let store = Store::at(&dir).unwrap();
+        let first = store.identity("Mo").unwrap();
+        assert!(store.identities().is_empty());
+        let pia = Identity::generate("Pia").unwrap();
+        assert_eq!(store.add_identity(&pia), Ok(true));
+        assert_eq!(store.add_identity(&pia), Ok(false), "kept already");
+        assert_eq!(store.add_identity(&first), Ok(false), "the first");
+        assert_eq!(store.identities().len(), 1);
+        assert_eq!(
+            store.identity_by(pia.id()).map(|i| i.name),
+            Some("Pia".into())
+        );
+        assert_eq!(
+            store.identity_by(first.id()).map(|i| i.name),
+            Some("Mo".into())
+        );
+        assert!(store.identity_by(&"0".repeat(64)).is_none());
+        // Its name and pictures are its own, not the first's.
+        let mut renamed = pia.clone();
+        renamed.name = "Pia B".into();
+        store.save_identity(&renamed).unwrap();
+        assert_eq!(store.identity("").unwrap().name, "Mo");
+        assert_eq!(store.identity_by(pia.id()).unwrap().name, "Pia B");
+        store.save_avatar(Some(pia.id()), Some(b"pia")).unwrap();
+        store.save_card(Some(pia.id()), Some(b"band")).unwrap();
+        assert_eq!(store.avatar(None), None);
+        assert_eq!(store.avatar(Some(pia.id())).as_deref(), Some(&b"pia"[..]));
+        assert_eq!(store.card(None), None);
+        assert_eq!(store.card(Some(pia.id())), Some(Some(b"band".to_vec())));
+        // A key that is no identity here has the first's.
+        assert_eq!(store.avatar(Some(&"a".repeat(64))), None);
+        // A file whose key is not the one its folder names is left out.
+        let other = Identity::generate("Lu").unwrap();
+        let wrong = dir.join(IDENTITIES).join(&other.id()[..16]);
+        std::fs::create_dir_all(&wrong).unwrap();
+        std::fs::write(wrong.join("identity.json"), pia.export()).unwrap();
+        std::fs::write(dir.join(IDENTITIES).join("not-a-key"), "x").unwrap();
+        assert_eq!(store.identities().len(), 1);
+        std::fs::remove_dir_all(&wrong).unwrap();
+        // At most so many.
+        for n in 1..MAX_IDENTITIES {
+            let more = Identity::generate(&format!("N{n}")).unwrap();
+            assert_eq!(store.add_identity(&more), Ok(true));
+        }
+        assert_eq!(store.identities().len(), MAX_IDENTITIES);
+        let over = Identity::generate("Over").unwrap();
+        assert!(store.add_identity(&over).is_err());
+
+        // Given to a server of the rail, and only as a key.
+        let a = "https://a.example.org".to_owned();
+        store.add(&a).unwrap();
+        assert_eq!(store.identity_for(&a), None);
+        store.set_identity_for(&a, Some(pia.id())).unwrap();
+        assert_eq!(store.identity_for(&a).as_deref(), Some(pia.id()));
+        assert!(store.set_identity_for(&a, Some("../../x")).is_err());
+        assert_eq!(store.identity_for(&a).as_deref(), Some(pia.id()));
+        // Not for one off the rail; and forgotten with the server.
+        let gone = "https://gone.example.org";
+        store.set_identity_for(gone, Some(pia.id())).unwrap();
+        assert_eq!(store.identity_for(gone), None);
+        store.remove(&a).unwrap();
+        assert_eq!(store.identity_for(&a), None);
+        // What a file says that is no key is not taken for one.
+        store.add(&a).unwrap();
+        let text = std::fs::read_to_string(dir.join("server.json")).unwrap();
+        let mut json: serde_json::Value = serde_json::from_str(&text).unwrap();
+        json["who"] = serde_json::json!({ a.clone(): "../../../etc" });
+        std::fs::write(dir.join("server.json"), json.to_string()).unwrap();
+        assert_eq!(store.identity_for(&a), None);
+
+        // Forgotten with its pictures; the first never.
+        store.remove_identity(pia.id()).unwrap();
+        assert!(store.identity_by(pia.id()).is_none());
+        assert_eq!(store.avatar(Some(pia.id())), None);
+        store.remove_identity(first.id()).unwrap();
+        assert_eq!(store.identity("").unwrap().id(), first.id());
+        store.remove_identity("../..").unwrap();
+        assert!(dir.join("identity.json").is_file());
+
+        // One beside the first that becomes the first is kept once.
+        let lu = Identity::generate("Lu").unwrap();
+        assert_eq!(store.add_identity(&lu), Ok(true));
+        store.save_identity_first(&lu).unwrap();
+        assert_eq!(store.identity("").unwrap().id(), lu.id());
+        assert!(store.identities().iter().all(|i| i.id() != lu.id()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2071,23 +2337,23 @@ mod tests {
         assert_eq!(store.prefs().share_programs, Some(Vec::new()));
         std::fs::write(dir.join("settings.json"), "{").unwrap();
         assert_eq!(store.prefs(), Prefs::default());
-        store.save_avatar(Some(b"png")).unwrap();
-        assert_eq!(store.avatar().as_deref(), Some(&b"png"[..]));
-        store.save_avatar(None).unwrap();
-        assert_eq!(store.avatar(), None);
+        store.save_avatar(None, Some(b"png")).unwrap();
+        assert_eq!(store.avatar(None).as_deref(), Some(&b"png"[..]));
+        store.save_avatar(None, None).unwrap();
+        assert_eq!(store.avatar(None), None);
         // The card's picture: nothing decided, one chosen, taken away, and
         // forgotten again with another identity.
-        assert_eq!(store.card(), None);
-        store.save_card(Some(b"png")).unwrap();
-        assert_eq!(store.card(), Some(Some(b"png".to_vec())));
-        store.save_card(None).unwrap();
-        assert_eq!(store.card(), Some(None));
-        store.forget_card().unwrap();
-        assert_eq!(store.card(), None);
-        store.forget_card().unwrap();
+        assert_eq!(store.card(None), None);
+        store.save_card(None, Some(b"png")).unwrap();
+        assert_eq!(store.card(None), Some(Some(b"png".to_vec())));
+        store.save_card(None, None).unwrap();
+        assert_eq!(store.card(None), Some(None));
+        store.forget_card(None).unwrap();
+        assert_eq!(store.card(None), None);
+        store.forget_card(None).unwrap();
         // One larger than a picture is kept is not read.
         std::fs::write(dir.join("card"), vec![1u8; MAX_PICTURE as usize + 1]).unwrap();
-        assert_eq!(store.card(), None);
+        assert_eq!(store.card(None), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

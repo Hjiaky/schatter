@@ -449,3 +449,15 @@ pixel lower, as Chromium draws them. A few lines in the painter; the
 underlines themselves still come from `rune-text`, unchanged. Unit tests
 in `runtime/paint/dotted_tests.rs` (run by `rune-tests.sh`). Rune could be
 asked for a `Span` with an underline style of its own.
+
+## An eighth change: files opened on Windows
+
+Change 8 in `../third_party/rune/README.md` (change 7 only says, in a
+debug build, which words run out of their box). `App::on_open_files` was never called on Windows, where a desktop starts
+the program with the whole path of the file opened with it (`"%1"`).
+`open_url/instance.rs`'s `sort_with` now takes an argument that is a whole
+path to a file there for a file opened (`local_file`), from this start and,
+with `rune::single_instance`, from a later one handed to the running
+program. Schatter needs it for an identity's file (`.schatter-identity`).
+A unit test in `open_url/instance/file_uri_tests.rs` (run by
+`rune-tests.sh`) guards `local_file`. Rune could be asked for it.

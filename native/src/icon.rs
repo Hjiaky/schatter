@@ -15,6 +15,9 @@
 pub const APP_ID: &str = "schatter-native";
 
 const MARK: &[u8] = include_bytes!("../../desktop/icons/app.png");
+/// The identity's file type, for a desktop that reads `mime/packages`.
+#[cfg(target_os = "linux")]
+const MIME: &[u8] = include_bytes!("../packaging/linux/schatter-native.mime.xml");
 
 /// The mark as the PNG file the desktop app has (a file for what wants
 /// one: the picture beside a Windows toast).
@@ -68,21 +71,33 @@ pub fn install() {
     }
     let icon = data.join("icons").join(format!("{APP_ID}.png"));
     let file = data.join("applications").join(format!("{APP_ID}.desktop"));
+    let mime = data.join("mime/packages").join(format!("{APP_ID}.xml"));
     let want = entry(&exec.to_string_lossy(), &icon.to_string_lossy());
     let fresh = std::fs::read_to_string(&file).is_ok_and(|have| have == want)
-        && std::fs::read(&icon).is_ok_and(|have| have == MARK);
+        && std::fs::read(&icon).is_ok_and(|have| have == MARK)
+        && std::fs::read(&mime).is_ok_and(|have| have == MIME);
     if fresh {
         return;
     }
     let written = (|| -> std::io::Result<()> {
         std::fs::create_dir_all(data.join("icons"))?;
         std::fs::create_dir_all(data.join("applications"))?;
+        std::fs::create_dir_all(data.join("mime/packages"))?;
         std::fs::write(&icon, MARK)?;
+        std::fs::write(&mime, MIME)?;
         std::fs::write(&file, &want)
     })();
     if let Err(e) = written {
         eprintln!("could not write {}: {e}", file.display());
+        return;
     }
+    // The desktop learns the identity's file type from what it made of
+    // the folder (once, while this waits; without the tool it does not).
+    let _ = std::process::Command::new("update-mime-database")
+        .arg(data.join("mime"))
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
 }
 
 /// Whether the program at `exec` lies in a prefix (`<prefix>/bin`) whose
@@ -131,7 +146,7 @@ fn entry(exec: &str, icon: &str) -> String {
     let quoted = quoted.replace(['\n', '\r'], " ");
     let icon = icon.replace(['\n', '\r'], " ");
     format!(
-        "[Desktop Entry]\nType=Application\nName=Schatter\nComment=Self-hosted voice and text chat\nExec={quoted}\nIcon={icon}\nCategories=Network;Chat;InstantMessaging;\nTerminal=false\nStartupWMClass={APP_ID}\n"
+        "[Desktop Entry]\nType=Application\nName=Schatter\nComment=Self-hosted voice and text chat\nExec={quoted} %U\nIcon={icon}\nCategories=Network;Chat;InstantMessaging;\nTerminal=false\nMimeType=application/x-schatter-identity;\nStartupWMClass={APP_ID}\n"
     )
 }
 
@@ -258,11 +273,12 @@ mod tests {
     fn the_entry_quotes_the_path_and_names_the_app_id() {
         let e = entry("/opt/my \"apps\"/$x\nschatter", "/home/a/icon.png");
         assert!(
-            e.contains("Exec=\"/opt/my \\\"apps\\\"/\\$x schatter\"\n"),
+            e.contains("Exec=\"/opt/my \\\"apps\\\"/\\$x schatter\" %U\n"),
             "{e}"
         );
         assert!(e.contains("StartupWMClass=schatter-native\n"));
-        assert_eq!(e.lines().count(), 9);
+        assert!(e.contains(" %U\n") && e.contains("MimeType=application/x-schatter-identity;\n"));
+        assert_eq!(e.lines().count(), 10);
     }
 
     #[test]
