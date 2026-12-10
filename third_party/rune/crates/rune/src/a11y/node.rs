@@ -604,6 +604,9 @@ impl RuntimeCore {
             let n = &self.tree.nodes[i];
             let field = n.input.is_some();
             if n.path.is_empty() || n.a11y.hidden || n.inert || !(field || roles::warn_nameless(n.role)) || !self.can_focus(i) { continue; }
+            // Only what a screen reader is given: not a control on its way out or the stub one
+            // that moved left behind, which keep no words of their own while they last.
+            if !self.a11y_in_tree(i) { continue; }
             if n.label.as_deref().is_some_and(|l| !l.trim().is_empty()) { continue; }
             let more = n.a11y.more.as_deref();
             if more.and_then(|m| m.labelled_by.as_deref()).and_then(|k| self.a11y_keyed(i, k)).is_some_and(|j| !self.a11y_words(j).is_empty()) { continue; }

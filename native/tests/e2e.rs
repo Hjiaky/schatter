@@ -82,6 +82,17 @@ struct App {
     child: Child,
     lines: Receiver<String>,
     seen: Vec<String>,
+    /// What Rune's debug build said is wrong with what was shown (a
+    /// control a screen reader cannot name): each fails the test at its
+    /// end, as in the look test.
+    faults: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    errors: Option<std::thread::JoinHandle<()>>,
+}
+
+/// A line of Rune's debug build that names a fault of the view.
+fn view_fault(line: &str) -> bool {
+    line.contains("has no name a screen reader can say")
+        || line.contains("a growth stack must be the last")
 }
 
 impl App {
@@ -109,10 +120,25 @@ impl App {
             // (Ctrl+G) to see that it then sends none of it.
             .env("SCHATTER_GATE", "off")
             .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
+            .stderr(Stdio::piped())
             .spawn()
             .expect("the program starts");
         let stdout = child.stdout.take().unwrap();
+        let stderr = child.stderr.take().unwrap();
+        let faults = std::sync::Arc::<std::sync::Mutex<Vec<String>>>::default();
+        let heard = faults.clone();
+        // Passed on as it comes.
+        let errors = std::thread::spawn(move || {
+            for line in std::io::BufReader::new(stderr)
+                .lines()
+                .map_while(Result::ok)
+            {
+                eprintln!("{line}");
+                if view_fault(&line) {
+                    heard.lock().unwrap().push(line);
+                }
+            }
+        });
         let (tx, lines) = channel();
         std::thread::spawn(move || {
             for line in std::io::BufReader::new(stdout)
@@ -128,6 +154,8 @@ impl App {
             child,
             lines,
             seen: Vec::new(),
+            faults,
+            errors: Some(errors),
         }
     }
 
@@ -180,6 +208,22 @@ impl Drop for App {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        // What it said last is read before it is judged (a moment at most:
+        // a helper it started may hold the pipe open).
+        if let Some(errors) = self.errors.take() {
+            let until = Instant::now() + Duration::from_secs(2);
+            while !errors.is_finished() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        let faults = self.faults.lock().unwrap();
+        if !std::thread::panicking() {
+            assert!(
+                faults.is_empty(),
+                "faults of the view:\n{}",
+                faults.join("\n")
+            );
+        }
     }
 }
 
