@@ -1029,8 +1029,8 @@ async fn an_update_through_the_installer() {
     let window = window_of(&wine);
     tokio::time::sleep(Duration::from_secs(1)).await;
     screenshot(&wine, "wine-9-offer");
-    // Update, at the right of the notice over the chat.
-    click_in(&wine, &window, 1041, 21);
+    // Update, in the card that floats at the top, left of Dismiss.
+    click_in(&wine, &window, 776, 45);
     up.expect_alone("loading", |l| l == "TRACE update loading 9.9.9")
         .await;
     up.expect_alone("loaded and checked", |l| l == "TRACE update ready")

@@ -164,7 +164,11 @@ print("[HKEY_CURRENT_USER\\Software\\Microsoft\\SystemCertificates\\Root\\Certif
 print('"Blob"=hex:' + ",".join("%02x" % b for b in blob))
 EOF
   wine regedit /S "$(winepath -w "$work/ca.reg")" || return 1
+  # As after wineboot: what regedit started without a display goes first,
+  # and what the installer started, before the program is.
+  wineserver -w 2>/dev/null || true
   DISPLAY=$WINE_DISPLAY timeout 180 wine "$work/setup-0.1.0.exe" /S || return 1
+  wineserver -w 2>/dev/null || true
   export WINE_INSTALLED="$WINEPREFIX/drive_c/users/$(id -un)/AppData/Local/Programs/Schatter Native/schatter-native.exe"
   test -f "$WINE_INSTALLED" || return 1
   export WINE_SETUP_NEWER=$work/setup-9.9.9.exe WINE_TLS_CERT=$work/tls.pem WINE_TLS_KEY=$work/tls.key
