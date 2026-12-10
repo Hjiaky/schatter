@@ -67,6 +67,10 @@ make_prefix() {
   local p=$1
   prefixes+=("$p")
   WINEPREFIX=$p wine wineboot --init >/dev/null 2>&1 || true
+  # Its server and desktop stay a moment after, made without a display:
+  # a program started then joins that desktop, which has no driver, and
+  # no window opens ("Call not implemented"). They go first.
+  WINEPREFIX=$p wineserver -w 2>/dev/null || true
   local sys=$p/drive_c/windows/system32
   test -f "$sys/kernel32.dll" &&
   x86_64-w64-mingw32-gcc -shared -O2 -o "$sys/icuuc.dll" packaging/wine/icuuc.c &&
