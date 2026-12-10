@@ -1414,13 +1414,8 @@ impl Client {
                     ),
             );
         }
-        any.then(|| {
-            row()
-                .key("pokes")
-                .pin(Some(0.0), Some(S4), Some(0.0), None)
-                .justify_center()
-                .child(list)
-        })
+        // Laid at the top of the window by `top_floats`.
+        any.then_some(list)
     }
 
     /// Opens the conversation with someone, asking the server for it if

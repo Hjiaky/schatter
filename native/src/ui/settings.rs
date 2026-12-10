@@ -290,7 +290,8 @@ impl Client {
         }
         self.my_name = name.clone();
         self.send(Cmd::SetName(name));
-        self.say_notice(t("common.done"));
+        // Every server is told: said of the program, not of one.
+        self.say_on(None, &t("common.done"), false);
     }
 
     /// Asks for a picture, makes it fit (a square for a person, the
@@ -373,7 +374,8 @@ impl Client {
     /// open.
     fn profile_say(&mut self, about: NoteAbout, error: bool, text: String) {
         if !self.profile_note(about, Some((error, text.clone()))) {
-            self.say_notice(text);
+            // Of the program, not of a server: shown on every one.
+            self.say_on(None, &text, error);
         }
     }
 

@@ -4029,8 +4029,12 @@ impl Client {
             .children(ask);
         // A notice is said in the dialog, which covers the chat where it
         // is said otherwise.
-        if let Some((notice, _)) = &self.notice {
-            pane = pane.child(parts::status_text("dlg-files-notice", notice.clone(), th));
+        if let Some(notice) = self.notice() {
+            pane = pane.child(if notice.error {
+                parts::status_text("dlg-files-notice", notice.text.clone(), th)
+            } else {
+                parts::info_text("dlg-files-notice", notice.text.clone(), th)
+            });
         }
         if placeholder {
             pane = pane.child(parts::hint(t("files.emptyFolder"), th));

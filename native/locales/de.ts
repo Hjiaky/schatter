@@ -156,4 +156,6 @@ export default {
   'native.sound.deleteAsk': 'Diesen Sound für alle löschen?',
   'native.sound.deleteOwnAsk': 'Diesen Sound löschen?',
   'native.sound.keep': 'Behalten',
+  'native.viewer.openOriginal':
+    'Im Browser öffnen. Die Adresse enthält deinen persönlichen Dateischlüssel für diesen Server: Wer sie sieht, kann seine Dateien wie du abrufen.',
 };

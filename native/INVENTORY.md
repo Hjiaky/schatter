@@ -381,7 +381,7 @@ Sizes: S = under about 50 lines and certain; M; L.
 | `error` ref = invite act | srv:1480-1486 (`inviteError` in the dialog) | — | ui.rs:2489-2500: the notice, and the invite dialog may ask again (`d.asked = false`) | present | said in the invite dialog, where the link would have been, in the server's words (ui.rs, `d.error`) |  |
 | `error` `rate_limited` without ref | srv:1488-1490 (pages stop "loading") | — | native/src/ui.rs (`Frame::Error`: clears `paging`) | present | built with this inventory | |
 | `error` ref = `voice_join` / `screen_start` | srv:1493-1497 | net.rs:1699-1721 | voice panel | present | | |
-| `error` otherwise → toast | srv:1498 | — | ui.rs:1889 (`say_notice`) | present | | |
+| `error` otherwise → toast | srv:1498 | — | ui.rs:1889 (`say_notice`) | present | Said on the server it came from and shown only while that server is open (`Server::notice`); what the program says of itself (settings not saved) on every server. What was done (a poke sent, a file saved, a name set) is a status in the second tone, not an error | |
 | `message` | srv:1946-1989 | core/session.rs:1195; core/state.rs:381 | ui.rs:2085-2200 (`Frame::Message`) | present | the mention count asks for a signed message and an author not blocked, as the web does (`ui.rs`, `Frame::Message`) | |
 | `history` | srv:2094-2158 | core/state.rs:396 | ui/chat.rs | present | | |
 | `messages` | srv:1198-1209 (previews, each signature-checked) | core/session.rs:1199 (checked) | ui.rs:1763-1776 | present | | |
@@ -582,8 +582,8 @@ Sizes: S = under about 50 lines and certain; M; L.
 | Narrow window: navigation and members as drawers with a veil | App.svelte:113-115, 231-280; app:75 | window is at least 720 wide (main.rs `min_size`) | n/a | | |
 | Theme and accent follow the settings and the system | App.svelte:38-42 | ui.rs:1106-1127, 2645-2661 | present | | |
 | Less motion from the settings | App.svelte:45-47 | ui/settings.rs:1901 (switch), ui.rs:1104, 3599 | present | - |  |
-| Update / notice bar at the top | App.svelte:119-161 | ui.rs:2972 (above the chat) | present | | |
-| Pokes shown as cards (4 at once) | srv:360, 3414; components/Pokes.svelte | ui/members.rs:628 | present | Each is said as it comes (`role=alert`, labelled by its title) | |
+| Update / notice bar at the top | App.svelte:119-161 | ui.rs:2972 (above the chat) | present | On purpose: a newer version on offer floats at the top as the web's `.update` card, with a plain button (any server may offer a program), naming the server by its name and host (`ui.rs` `offer_view`, `offer_from`); the update loading and the other notices stay a bar | |
+| Pokes shown as cards (4 at once) | srv:360, 3414; components/Pokes.svelte | ui/members.rs:628 | present | Drawn under dialogs and the picture viewer, with the offer of a newer version above them (`ui.rs` `top_floats`); Each is said as it comes (`role=alert`, labelled by its title) | |
 | "Pick a conversation" / "No conversations" in the DM view | App.svelte:97-98 | ui/inbox.rs:405 (`dm_pick`) | present | - |  |
 | News of new cases | app:657-669 | ui/cases.rs:1022 (`case_news`) | present | - |  |
 | **Games (app level)** | | | | | |
@@ -625,20 +625,20 @@ Not in the Svelte slice at all (so no rows): typing indicators, an unread divide
 | Start of DM: `chat.dm.notice` | Chat.svelte:744 | chat.rs:498-499 | present | native: names the server whose operator could read them (`native.dm.notice`) | - |
 | Loading mark while a page is fetched (`chat.loading`) | Chat.svelte:748-749 | chat.rs:1538-1543, 1560-1564 (the word "Loading" in the Older/Newer row) | present | Text, not the breathing dot | - |
 | Day separators: Today / Yesterday / written-out date with weekday | Chat.svelte:64-68, 756-758; util.ts:168, 320-326 | native/src/ui/chat.rs:1146-1148; native/src/ui/time.rs:127-152 (`date_with_weekday`, `day`) | present | - | - |
-| Grouping: new head on new day, other author, > 5 min gap, or after an ephemeral message | Chat.svelte:43, 64-68 | chat.rs:187, 257-259, 546, 550-555 | present | | - |
+| Grouping: new head on new day, other author, > 5 min gap, or after an ephemeral message | Chat.svelte:43, 64-68 | chat.rs:187, 257-259, 546, 550-555 | present | On purpose: a reply starts a group of its own (`chat.rs` `starts_group`), so that who replied is always named; the web's shows no name on a reply inside a group | - |
 | Avatar in the gutter of a head row | Chat.svelte:776-778 | chat.rs:2643-2654 | present | | - |
 | Click on avatar opens the person's card | Chat.svelte:776 (`use:person`) | native/src/ui/chat.rs:3868-3895 (`chat-face-`, press opens `card_from_chat` native/src/ui/chat.rs:2562; right click `menu_from_chat` 2577) | present | - | - |
 | Author name; click opens the person's card (underline on hover) | Chat.svelte:784, 1387-1399 | native/src/ui/chat.rs:3929-3948 (`chat-author-`, press = card, right click = person menu) | present | - | - |
 | Namesake tag: start of key beside the name, tooltip `people.sameName` | Chat.svelte:785-787; server.svelte.ts:836 | native/src/ui/chat.rs:3787-3794 (`name_tag`, `people.sameName`), 1240 (shared names), 3949 | present | - | - |
 | Time beside the name, tooltip with full date and time | Chat.svelte:788; util.ts:167-172, 313 | chat.rs:643-644, 2695-2701; time.rs:20-36, 81-83 | present | Full form has no seconds | - |
-| Full date/time tooltip on the text of follow-on rows | Chat.svelte:805 | chat.rs:2655-2663 (clock shown in the gutter on hover, no date) | present | built with this inventory | |
-| Reply quote line: "Name: text" (140 chars, marks stripped, spoilers masked) or files label | Chat.svelte:339-345, 791-796; markup.ts:271-283; files.ts:164-173 | chat.rs:579-614, 2665-2680; markup.rs:558-583; chat.rs:2578-2591 | present | | - |
+| Full date/time tooltip on the text of follow-on rows | Chat.svelte:805 | chat.rs:2655-2663 (clock shown in the gutter on hover, no date) | present | built with this inventory; On purpose: the gutter shows the clock without AM/PM (12 pixels, tabular digits), which would not fit its 36 pixels; the tooltip has the full time | |
+| Reply quote line: "Name: text" (140 chars, marks stripped, spoilers masked) or files label | Chat.svelte:339-345, 791-796; markup.ts:271-283; files.ts:164-173 | chat.rs:579-614, 2665-2680; markup.rs:558-583; chat.rs:2578-2591 | present | On purpose: drawn under the name row, as the web's, lit in the second tone when pointed at; its blocks are joined by ` · ` (`markup.rs` `preview_of`), the web's by a space, which ran a quote into what follows | - |
 | Click on quote jumps to the original (history `around`) | Chat.svelte:792 | chat.rs:2675-2678, 1127-1183 | present | | - |
 | Quote of a deleted message: `chat.preview.deleted` | Chat.svelte:342 | chat.rs:602 | present | | - |
 | Quote of a message whose signature fails: `chat.preview.unsigned` | Chat.svelte:343 | native/src/ui/chat.rs:1184 (`!o.verified` gives `chat.preview.unsigned`) | present | - | - |
 | Quote not loaded yet: "…" and fetched (`messages_get`) | Chat.svelte:341 | chat.rs:603-608, 708-723 | present | | - |
 | Message of a blocked person folded (`chat.blocked`), click shows it | Chat.svelte:797-801, 806 | chat.rs:668-669, 2704-2714 | present | | - |
-| "(edited)" mark with tooltip `chat.editedAt` | Chat.svelte:809-811 | chat.rs:647-650, 2731-2737 | present | On a line of its own | - |
+| "(edited)" mark with tooltip `chat.editedAt` | Chat.svelte:809-811 | chat.rs:647-650, 2731-2737 | present | On purpose: after the time on a row with the name; on a row without one at the end of the last words (not copied, no tooltip there); on a line of its own only after a code block or under files alone (`rich.rs` `edited_at`) | - |
 | Long message (> 1200 chars or > 16 lines) clamped, `chat.showMore` / `chat.showLess` | Chat.svelte:285, 804, 813-817 | chat.rs:196-197, 241-253, 2947-2965 | present | Cut, not faded | - |
 | Game invitation in a message | Chat.svelte:819 | chat.rs:675-679, 2727-2729 | present | (other slice) | - |
 | Reaction chips: emoji and count, own ones pressed, click toggles (`react` frame) | Chat.svelte:820-836 | chat.rs:653-658, 2739-2757, 2893-2905 | present | | - |
@@ -734,7 +734,7 @@ Not in the Svelte slice at all (so no rows): typing indicators, an unread divide
 | Long code lines scroll sideways | Rich.svelte:89-101 | native/src/ui/rich.rs:473-486 (`scroll_x`, no wrap) | present | - | - |
 | Quote lines `> ` | markup.ts:262-266; Rich.svelte:55-56, 69-74 | rich.rs:386-395 | present | | - |
 | Bare http(s) addresses become links (word start, trailing punctuation off, taken whole) | markup.ts:49-125 | markup.rs:76-190 | present | | - |
-| Link opens outside the app | Rich.svelte:25-29 | rich.rs:205-211, 240-244; markup.rs:245-268 | present | | - |
+| Link opens outside the app | Rich.svelte:25-29 | rich.rs:205-211, 240-244; markup.rs:245-268 | present | Native also shows the address that will be opened as the link's tooltip (`markup::target`) | - |
 | Link drawn left-to-right and isolated; non-ASCII host shown as `xn--…` | Rich.svelte:27; markup.ts:132-146 | rich.rs:72-89; markup.rs:210-240 | present | | - |
 | Mention `<@key>` shown as @Name (first 8 of key if unknown); own mention highlighted | Rich.svelte:30-34, 122-135 | rich.rs:90-104, 179-182 | present | | - |
 | Click on a mention opens that person's card | Rich.svelte:33-34 | native/src/ui/rich.rs:130-160 (`Pressed::Card`), 244-262; opens `card_from_chat` | present | - | - |
@@ -782,7 +782,7 @@ Native today: `Dialog::Picture` (dialogs.rs:2917-2946): the name as title, a clo
 | Size and "i of n" (`chat.viewer.position`) | Lightbox.svelte:260-265 | native/src/ui/viewer.rs:420-432 (`chat.viewer.position`, size) | present | - | - |
 | Zoom out / in buttons (`chat.viewer.zoomOut`, `zoomIn`), scale button that fits (`chat.viewer.scale`, `fit`) | Lightbox.svelte:117-118, 268-276 | native/src/ui/viewer.rs:434-465 (`chat.viewer.zoomOut`, `zoomIn`, `scale`, `fit`) | present | - | - |
 | Download (`chat.file.download`) | Lightbox.svelte:277-279 | native/src/ui/viewer.rs:468-476 (`chat.file.download`, `viewer_save` 358) | present | - | - |
-| Open in browser (`chat.file.openOriginal`) | Lightbox.svelte:280-284 | native/src/ui/viewer.rs:477-484 (`chat.file.openOriginal`, `viewer_external` 381) | present | - | - |
+| Open in browser (`chat.file.openOriginal`) | Lightbox.svelte:280-284 | native/src/ui/viewer.rs:477-484 (`chat.file.openOriginal`, `viewer_external` 381) | present | Its tooltip says the address carries the member's file key (`native.viewer.openOriginal`); the bytes already checked are not opened from a file instead (that would hand a server's file to whatever program the system picks) | - |
 | Close button (`common.close`) | Lightbox.svelte:285-287 | native/src/ui/viewer.rs:485-488 | present | - | - |
 | Previous / next buttons through the pictures of the message | Lightbox.svelte:120-123, 326-333 | native/src/ui/viewer.rs:605-655 (`chat.viewer.previous`, `next`) | present | - | - |
 | Keys: Escape closes; ←/→ step; `+`/`=` in, `-`/`_` out, `0` fit; Tab kept inside | Lightbox.svelte:205-241 | native/src/ui/viewer.rs:323-356 (`viewer_key`: arrows, + = - _ 0), native/src/ui.rs:3997, 4001 (Escape); Tab held by `modal_tx` | present | - | - |

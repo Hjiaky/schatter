@@ -168,6 +168,46 @@ fn eph_reason(reason: &str, mine: bool) -> String {
     })
 }
 
+/// A line said for a while (six seconds) under the chat: what went wrong,
+/// or what was done (a poke sent, a file saved), which is no error.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Notice {
+    pub text: String,
+    pub at: Instant,
+    pub error: bool,
+}
+
+impl Notice {
+    pub(crate) fn new(text: &str, error: bool) -> Self {
+        Self {
+            text: cut(text, 300),
+            at: Instant::now(),
+            error,
+        }
+    }
+
+    fn over(&self) -> bool {
+        self.at.elapsed() > Duration::from_secs(6)
+    }
+}
+
+/// The notice shown: the open server's, or the program's own (which no
+/// server is to blame for), whichever came last. What was said on another
+/// server is not shown here: a poke sent there is no news on this one.
+pub(crate) fn notice_shown<'a>(
+    servers: &'a [Server],
+    active: Option<&str>,
+    program: Option<&'a Notice>,
+) -> Option<&'a Notice> {
+    let own = active
+        .and_then(|a| servers.iter().find(|s| s.key == a))
+        .and_then(|s| s.notice.as_ref());
+    match (own, program) {
+        (Some(a), Some(b)) => Some(if b.at > a.at { b } else { a }),
+        (a, b) => a.or(b),
+    }
+}
+
 /// What is known of one server.
 pub struct Server {
     pub key: Key,
@@ -235,6 +275,8 @@ pub struct Server {
     pub invites: HashMap<i64, (String, i64)>,
     /// The link asked for: how long it is to last, and until when.
     pub invite_asked: Option<(i64, i64)>,
+    /// What was last said of this server, shown while it is open.
+    pub(crate) notice: Option<Notice>,
 }
 
 /// A poke that reached this client: who wants attention, and their line.
@@ -316,6 +358,7 @@ impl Server {
             last_text: None,
             invites: HashMap::new(),
             invite_asked: None,
+            notice: None,
         }
     }
 
@@ -1216,7 +1259,8 @@ pub struct Client {
     poke_rang: Option<Instant>,
     /// The term whose explanation is open (`rich::term`).
     term_hover: Option<rich::TermHover>,
-    notice: Option<(String, Instant)>,
+    /// What the program says of itself, not of a server ([`Server::notice`]).
+    notice: Option<Notice>,
     /// Why a call is not, lasting until it is put away: the reason and
     /// whether the call could not be made at all ("Voice unavailable").
     /// The tray and the keys that work in other programs.
@@ -1616,9 +1660,9 @@ impl Client {
                     let _ = taken.recv();
                 }
                 app.update(|this: &mut Client, _| {
-                    this.notice = Some((
-                        "The program's connection ended unexpectedly. Start it again.".into(),
-                        Instant::now(),
+                    this.notice = Some(Notice::new(
+                        "The program's connection ended unexpectedly. Start it again.",
+                        true,
                     ));
                 });
             });
@@ -1787,7 +1831,7 @@ impl Client {
     fn save_prefs(&mut self) {
         self.prefs = self.prefs.clone().sane();
         if let Err(e) = self.store.save_prefs(&self.prefs) {
-            self.notice = Some((cut(&e, 300), Instant::now()));
+            self.notice = Some(Notice::new(&e, true));
         }
         self.share_follows();
     }
@@ -1846,10 +1890,32 @@ impl Client {
         pick(self).unwrap_or_else(|| Box::leak(Box::new(TextEdit::new(""))))
     }
 
+    /// Says what went wrong, on the server open (where it was asked for).
     pub(crate) fn say_notice(&mut self, text: impl Into<String>) {
-        let text = text.into();
-        self.trace(|| format!("notice {text}"));
-        self.notice = Some((cut(&text, 300), Instant::now()));
+        let key = self.active.clone();
+        self.say_on(key.as_deref(), &text.into(), true);
+    }
+
+    /// Says what was done: not an error, and not drawn as one.
+    pub(crate) fn say_info(&mut self, text: impl Into<String>) {
+        let key = self.active.clone();
+        self.say_on(key.as_deref(), &text.into(), false);
+    }
+
+    /// Says something of this server, seen while it is open; without a
+    /// server (or one that is gone), of the program.
+    pub(crate) fn say_on(&mut self, server: Option<&str>, text: &str, error: bool) {
+        self.trace(|| format!("notice {}{text}", if error { "" } else { "(info) " }));
+        let notice = Notice::new(text, error);
+        match server.and_then(|k| self.server_mut(k)) {
+            Some(s) => s.notice = Some(notice),
+            None => self.notice = Some(notice),
+        }
+    }
+
+    /// The notice to draw: [`notice_shown`].
+    pub(crate) fn notice(&self) -> Option<&Notice> {
+        notice_shown(&self.servers, self.active.as_deref(), self.notice.as_ref())
     }
 
     // ----------------------------------------------------- from the net
@@ -2935,10 +3001,11 @@ impl Client {
                         .as_ref()
                         .map_or_else(String::new, |st| shown_name(st, &to));
                     let reason = if message.is_empty() { code } else { message };
-                    self.say_notice(tp(
+                    let text = tp(
                         "people.poke.failed",
                         &[("name", &cut(&name, 32)), ("reason", &cut(reason, 200))],
-                    ));
+                    );
+                    self.say_on(Some(&key), &text, true);
                     return self.rebuild();
                 }
                 let known = reference.as_deref().is_some_and(|r| {
@@ -2969,7 +3036,7 @@ impl Client {
                     && reference.as_deref() != Some("voice_join")
                     && !matches!(code.as_str(), "kicked" | "banned")
                 {
-                    self.say_notice(message.clone());
+                    self.say_on(Some(&key), message, true);
                 }
                 // Only an error about a message of ours changes a row: any
                 // other is said above, and the rows stay.
@@ -3008,8 +3075,9 @@ impl Client {
         {
             self.open_channel(channel, tx);
         }
+        // Said on the server it was sent from, and as what was done.
         if let Some(text) = said {
-            self.say_notice(text);
+            self.say_on(Some(&key), &text, false);
         }
         if let Some((name, line, poke_id)) = poked {
             self.trace(|| format!("poke from {name} {line}"));
@@ -3378,13 +3446,15 @@ impl Client {
             self.rebuild();
         }
         self.watch_reactions();
-        if self
-            .notice
-            .as_ref()
-            .is_some_and(|(_, at)| at.elapsed() > Duration::from_secs(6))
-        {
+        if self.notice.as_ref().is_some_and(Notice::over) {
             self.notice = None;
             changed = true;
+        }
+        for s in &mut self.servers {
+            if s.notice.as_ref().is_some_and(Notice::over) {
+                s.notice = None;
+                changed = true;
+            }
         }
         // The presence of whoever's connection is shown in their menu,
         // every four seconds.
@@ -4234,10 +4304,11 @@ fn view_of(s: &Client, cx: &mut Cx<Client>) -> El {
     root.children(s.soundboard(cx))
         .children(s.card_view(cx))
         .children(s.menu_view(cx))
+        // Pokes and the offer float under dialogs and the picture viewer.
+        .children(s.top_floats(cx))
         .children(s.dialog_view(cx))
         .children(s.film_speeds_view())
         .children(s.own_large_view(cx))
-        .children(s.pokes_view())
         .children(s.term_view(cx))
 }
 
@@ -4865,8 +4936,15 @@ impl Client {
         // With a channel open, the chat shows them under its header.
         if !has_channel {
             // A notice is seen wherever one is, not only under a channel.
-            if let Some((text, _)) = &self.notice {
-                main = main.child(self.notice_row("notice", text.clone(), Vec::new()));
+            if let Some(n) = self.notice() {
+                main = main.child(
+                    row()
+                        .key("notice")
+                        .px(theme::S4)
+                        .py(theme::S2)
+                        .fill(self.th.fill)
+                        .child(parts::notice_text(n, &self.th).grow(1.0).shrink()),
+                );
             }
             main = main
                 .children(self.stage_view(cx))
@@ -4897,12 +4975,12 @@ impl Client {
     /// The rows at the top of the middle, as the web client's notices
     /// (`App.svelte`): this program's update, or a newer version on
     /// offer; what the first start took over; what changed after an update.
-    fn notices_view(&self, cx: &mut Cx<Client>) -> Vec<El> {
+    fn notices_view(&self, _cx: &mut Cx<Client>) -> Vec<El> {
         let mut rows = Vec::new();
         match &self.app_update {
             Some(u) if !u.put_off => rows.push(self.update_view(u)),
-            Some(_) => {}
-            None => rows.extend(self.offer_view(cx)),
+            // Else a newer version on offer floats: `top_floats`.
+            _ => {}
         }
         rows.extend(self.moved_view());
         rows.extend(self.updated_view());
@@ -4938,9 +5016,21 @@ impl Client {
         Some((package, place))
     }
 
+    /// A newer version on offer, as the web's `.update` is: a quiet card
+    /// floating at the top, not a bar across the window, and no primary
+    /// button: any server may offer a program, so it is named, by its name
+    /// and its host, and what to load is the person's own idea. The card
+    /// is laid at the top with the pokes (`top_floats`).
     fn offer_view(&self, _cx: &mut Cx<Client>) -> Option<El> {
+        if self.app_update.is_some() {
+            return None;
+        }
         let (key, offer) = self.offer()?;
         let th = &self.th;
+        let server = offer_from(
+            &self.server(&key).map(Server::name).unwrap_or_default(),
+            &offer.host,
+        );
         let (k1, k2, v1, v2, href) = (
             key.clone(),
             key,
@@ -4955,45 +5045,85 @@ impl Client {
             th,
         )
         .on_press(move |this: &mut Client| this.noticed(&k2, &v2));
+        let card = |words: String, buttons: Vec<El>| {
+            parts::float(true, th)
+                .key("offer")
+                .role("status")
+                // As wide as a poke's card, under which it stands.
+                .w(420.0)
+                .child(
+                    row()
+                        .w_full()
+                        .center_y()
+                        .gap(theme::S3)
+                        .px(theme::S4)
+                        .py(theme::S2)
+                        .child(
+                            parts::small(words.trim().to_owned(), th.text)
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .wrap(),
+                        )
+                        .children(buttons),
+                )
+        };
         // Where it can replace itself: Update, as the desktop app has it.
         if self.self_update(&offer).is_some() {
             let words = tp(
                 "sidebar.app.updateOffer",
-                &[("version", &offer.version), ("server", &offer.host)],
+                &[("version", &offer.version), ("server", &server)],
             );
             let load = parts::small_btn(
                 "offer-update",
                 t("sidebar.app.update"),
-                parts::Kind::Primary,
+                parts::Kind::Plain,
                 th,
             )
             .help(format!("sha256 {}", offer.sha256))
             .on_press(move |this: &mut Client| this.load_update(offer.clone()));
-            return Some(self.notice_row("offer", words, vec![load, dismiss]));
+            return Some(card(words, vec![load, dismiss]));
         }
         // The words around the link, and the link's, as the web has them.
         let words = tp(
             "sidebar.app.desktopNotice",
-            &[("version", &offer.version), ("server", &offer.host)],
+            &[("version", &offer.version), ("server", &server)],
         );
         let (before, rest) = words.split_once("<link>").unwrap_or((&words, ""));
         let (link, after) = rest.split_once("</link>").unwrap_or((rest, ""));
-        let get = parts::small_btn(
-            "offer-get",
-            link.trim().to_owned(),
-            parts::Kind::Primary,
-            th,
+        let get = parts::small_btn("offer-get", link.trim().to_owned(), parts::Kind::Plain, th)
+            .help(format!("sha256 {}", offer.sha256))
+            .on_press_tx(move |this: &mut Client, tx| {
+                // What a server names is opened only as a link of the web:
+                // Rune refuses anything else.
+                if let Err(e) = tx.open_url(&href) {
+                    this.say_notice(format!("{e:?}"));
+                }
+                this.noticed(&k1, &v1);
+            });
+        Some(card(format!("{before}{after}"), vec![get, dismiss]))
+    }
+
+    /// What floats at the top of the window, under dialogs and the picture
+    /// viewer: the offer of a newer version, then the pokes.
+    fn top_floats(&self, cx: &mut Cx<Client>) -> Option<El> {
+        let offer = self.offer_view(cx);
+        let pokes = self.pokes_view();
+        if offer.is_none() && pokes.is_none() {
+            return None;
+        }
+        Some(
+            row()
+                .key("pokes")
+                .pin(Some(0.0), Some(theme::S4), Some(0.0), None)
+                .justify_center()
+                .child(
+                    col()
+                        .gap(theme::S2)
+                        .items_center()
+                        .children(offer)
+                        .children(pokes),
+                ),
         )
-        .help(format!("sha256 {}", offer.sha256))
-        .on_press_tx(move |this: &mut Client, tx| {
-            // What a server names is opened only as a link of the web:
-            // Rune refuses anything else.
-            if let Err(e) = tx.open_url(&href) {
-                this.say_notice(format!("{e:?}"));
-            }
-            this.noticed(&k1, &v1);
-        });
-        Some(self.notice_row("offer", format!("{before}{after}"), vec![get, dismiss]))
     }
 
     /// The update being loaded, loaded, or failed (`App.svelte`).
@@ -5350,6 +5480,17 @@ fn one_decimal(n: f32) -> String {
     i18n::decimal(f64::from(n), 1)
 }
 
+/// The server that offers a version, as it is named in the offer: by its
+/// name and, beside it, the host the file would come from.
+pub(crate) fn offer_from(name: &str, host: &str) -> String {
+    let name = name.trim();
+    if name.is_empty() || name.eq_ignore_ascii_case(host) {
+        host.to_owned()
+    } else {
+        format!("{} ({host})", cut(name, 64))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5445,6 +5586,47 @@ mod tests {
         store.save_old_archive(&lists).unwrap();
         let unseen = std::collections::HashMap::from([("read".to_owned(), 1u32)]);
         assert!(move_archive(&store, &ready(&["archive"]), address, &unseen).is_empty());
+    }
+
+    // A notice belongs to the server it was said of: a poke sent on one
+    // is not shown on another, and the program's own shows on each, unless
+    // the open server said something since.
+    #[test]
+    fn a_notice_is_shown_on_its_own_server() {
+        let mut a = Server::new("https://a".into(), "A".into());
+        let b = Server::new("https://b".into(), "B".into());
+        a.notice = Some(Notice::new("You poked Olivia.", false));
+        let servers = vec![a, b];
+        let shown = |active, program| {
+            notice_shown(&servers, active, program).map(|n: &Notice| n.text.clone())
+        };
+        assert_eq!(
+            shown(Some("https://a"), None).as_deref(),
+            Some("You poked Olivia.")
+        );
+        assert_eq!(shown(Some("https://b"), None), None);
+        assert_eq!(shown(None, None), None);
+        let program = Notice::new("Could not save.", true);
+        assert_eq!(
+            shown(Some("https://b"), Some(&program)).as_deref(),
+            Some("Could not save.")
+        );
+        // The newer of the two.
+        assert_eq!(
+            shown(Some("https://a"), Some(&program)).as_deref(),
+            Some("Could not save.")
+        );
+        let older = Notice {
+            at: servers[0].notice.as_ref().unwrap().at - Duration::from_secs(1),
+            ..program.clone()
+        };
+        assert_eq!(
+            shown(Some("https://a"), Some(&older)).as_deref(),
+            Some("You poked Olivia.")
+        );
+        // Long words are cut, and what is not an error says so.
+        let n = Notice::new(&"x".repeat(1000), false);
+        assert!(n.text.chars().count() <= 301 && !n.error);
     }
 
     /// A server's `ready`, as the program is handed it.
@@ -6206,5 +6388,21 @@ mod tests {
         };
         p.known.insert(thumb(1), Pic::Missing(long_ago));
         assert!(p.want(&thumb(1)).1, "given up on for good");
+    }
+
+    // An offer names the server by its name, with the host beside it: a
+    // name alone may be anyone's.
+    #[test]
+    fn an_offer_names_its_server_and_host() {
+        assert_eq!(
+            offer_from("Lighthouse", "chat.example.org"),
+            "Lighthouse (chat.example.org)"
+        );
+        assert_eq!(offer_from("  ", "chat.example.org"), "chat.example.org");
+        assert_eq!(
+            offer_from("chat.example.org", "chat.example.org"),
+            "chat.example.org"
+        );
+        assert!(offer_from(&"n".repeat(500), "h").chars().count() < 80);
     }
 }

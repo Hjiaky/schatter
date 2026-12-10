@@ -261,6 +261,24 @@ pub fn status_text(key: &str, label: impl Into<String>, th: &Theme) -> El {
         .child(small(label, th.danger).wrap())
 }
 
+/// What is said in a status, not as an error: a poke sent, a file saved.
+pub fn info_text(key: &str, label: impl Into<String>, th: &Theme) -> El {
+    el().key(key.to_owned())
+        .role("status")
+        .w_full()
+        .child(small(label, th.text_2).wrap())
+}
+
+/// A notice as it is drawn under the chat: an error as `.error-text`
+/// (read out at once), anything else as a status in the second tone.
+pub fn notice_text(n: &crate::ui::Notice, th: &Theme) -> El {
+    if n.error {
+        error_text(n.text.clone(), th)
+    } else {
+        info_text("notice-info", n.text.clone(), th)
+    }
+}
+
 /// A text field as `.input` is: on the tone of a control, with a ring in
 /// the accent while it has the keys. `field` is a `text_input(..)`; its
 /// `.on_edit(..)` and the rest are the caller's.
@@ -974,7 +992,7 @@ mod tests {
         assert!(tree.contains(r#""role":"status""#), "{tree}");
         assert!(tree.contains("The upload failed."), "{tree}");
         let files = include_str!("dialogs.rs");
-        assert!(files.contains(r#"status_text("dlg-files-notice", notice.clone(), th)"#));
+        assert!(files.contains(r#"status_text("dlg-files-notice", notice.text.clone(), th)"#));
     }
 
     // fix-09: R15-4, every icon that is a button is named.

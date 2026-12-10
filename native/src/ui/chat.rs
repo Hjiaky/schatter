@@ -120,6 +120,8 @@ pub struct MsgRow {
     pub files: Vec<FileView>,
     pub ping: bool,
     pub marked: bool,
+    /// Being edited in the line below: lit as one jumped to.
+    pub editing: bool,
     pub mine: bool,
     pub can_edit: bool,
     pub can_delete: bool,
@@ -534,6 +536,14 @@ fn apart(before: i64, at: i64) -> bool {
     at.saturating_sub(before) > GROUP_MS
 }
 
+/// Whether a message starts a group of its own, with its author's face and
+/// name: after another author, after a pause, and (unlike the web, where a
+/// reply inside a group shows no name) whenever it replies, so that who
+/// replied is never left to be guessed.
+fn starts_group(last: Option<(&str, i64)>, author: &str, at: i64, replies: bool) -> bool {
+    replies || last.is_none_or(|(a, before)| a != author || apart(before, at))
+}
+
 /// Notes `ids` as asked for, and says whether to ask: not once `asked`
 /// is full, so that it has an end.
 fn ask_once(asked: &mut std::collections::HashSet<String>, ids: &[String]) -> bool {
@@ -760,7 +770,7 @@ impl Client {
             .map(|i| self.more.saving.remove(i).1);
         match (error, at) {
             (None, _) => {
-                self.say_notice(tp("native.saved", &[("name", &cut(name, 100))]));
+                self.say_info(tp("native.saved", &[("name", &cut(name, 100))]));
             }
             (Some(e), Some(at)) => {
                 let words = if e.starts_with("the server answered")
@@ -1233,16 +1243,17 @@ impl Client {
                 built.push(Row::Day(time::day(m.at)));
                 last = None;
             }
-            let head = last.is_none_or(|(a, at, _)| a != m.author || apart(at, m.at));
-            last = Some((&m.author, m.at, day));
-            if !state.members.contains_key(&m.author) && !s.asked_names.contains(&m.author) {
-                unknown.push(m.author.clone());
-            }
             let meta: Value = m
                 .meta
                 .as_deref()
                 .and_then(|s| serde_json::from_str(s).ok())
                 .unwrap_or(Value::Null);
+            let replies = meta.get("re").and_then(Value::as_str).is_some();
+            let head = starts_group(last.map(|(a, at, _)| (a, at)), &m.author, m.at, replies);
+            last = Some((&m.author, m.at, day));
+            if !state.members.contains_key(&m.author) && !s.asked_names.contains(&m.author) {
+                unknown.push(m.author.clone());
+            }
             let mine = m.author == me;
             let author_rank = rank(&m.author);
             let outranks = author_rank.is_none_or(|r| r < my_role);
@@ -1272,7 +1283,7 @@ impl Client {
                             .parsed
                             .borrow_mut()
                             .get(&format!("q:{}", o.id), &o.content);
-                        let body = markup::plain_of(&blocks, &|id| state.name_of(id));
+                        let body = markup::preview_of(&blocks, &|id| state.name_of(id));
                         let body = if body.is_empty() && !o.files.is_empty() {
                             files_label(o.files.len(), &o.files[0].n)
                         } else {
@@ -1360,6 +1371,7 @@ impl Client {
                 files,
                 ping: !mine && super::pings_in(m.ping, &meta, &me),
                 marked: marked.as_deref() == Some(m.id.as_str()),
+                editing: self.editing.as_deref() == Some(m.id.as_str()),
                 mine,
                 can_edit: mine && can_edit && pend.is_none(),
                 can_delete,
@@ -1860,6 +1872,8 @@ impl Client {
         self.eph_off(tx);
         self.composer.replace_text(text);
         self.composer.focused = true;
+        // The message is lit while it is edited.
+        self.rebuild();
     }
 
     /// The server refused an edit: the line comes back with what was
@@ -2025,6 +2039,7 @@ impl Client {
     pub(super) fn stop_editing(&mut self, tx: &mut Tx) {
         self.editing = None;
         self.load_draft(tx);
+        self.rebuild();
     }
 
     /// Jumps to a message: the log is read again around it.
@@ -2631,7 +2646,9 @@ impl Client {
             // The message the emoji picker is open for stays lit, as if
             // it were pointed at.
             Some(Row::Msg(m)) => match &self.dialog {
-                Some(super::Dialog::Emoji(p)) if p.message == m.id && !m.ping && !m.marked => {
+                Some(super::Dialog::Emoji(p))
+                    if p.message == m.id && !m.ping && !m.marked && !m.editing =>
+                {
                     message(m.clone(), th).fill(th.surface_side)
                 }
                 _ => message(m.clone(), th),
@@ -2835,12 +2852,12 @@ impl Client {
                     }),
             );
         }
-        if let Some((notice, _)) = &self.notice {
+        if let Some(notice) = self.notice() {
             footer = footer.child(
                 row()
                     .px(S3)
                     .pb(S2)
-                    .child(parts::error_text(notice.clone(), th).grow(1.0).shrink()),
+                    .child(parts::notice_text(notice, th).grow(1.0).shrink()),
             );
         }
         // Said and offered also where one may only read.
@@ -3284,6 +3301,7 @@ impl MsgRow {
         }
         self.ping.hash(&mut h);
         self.marked.hash(&mut h);
+        self.editing.hash(&mut h);
         (
             self.can_edit,
             self.can_delete,
@@ -3373,6 +3391,7 @@ impl Client {
             files: Vec::new(),
             ping: false,
             marked: false,
+            editing: false,
             mine: e.author == me,
             can_edit: false,
             can_delete: false,
@@ -3993,11 +4012,17 @@ pub fn size_gb(n: u64) -> String {
     }
 }
 
+/// The time as the gutter of a row without a name shows it: the clock,
+/// without "AM" or "PM", which would not fit there.
+fn gutter_time(time: &str) -> &str {
+    time.split(' ').next().unwrap_or(time)
+}
+
 /// Words with a line under them: something to press, said in the text.
 /// The web's `.link` "Cancel" at the end of a line that says one replies
 /// or edits.
 fn cancel_link(key: &'static str, th: &Theme) -> El {
-    underlined(t("common.cancel"), th.text)
+    underlined(t("common.cancel"), th.text_2)
         .key(key)
         .reachable()
         .cursor(Cursor::Pointer)
@@ -4039,9 +4064,21 @@ fn message(m: Rc<MsgRow>, th: &Theme) -> El {
             .fill(th.accent_soft)
             .border_sides([0.0, 0.0, 0.0, 3.0], th.accent);
     }
-    if m.marked {
+    if m.marked || m.editing {
         line = line.fill(th.accent_soft);
     }
+    // Small words beside the message: fainter, but not too faint on a lit row.
+    let quiet = super::rich::quiet(&m, th);
+    let edited = m
+        .edited
+        .as_ref()
+        .map(|at| (at, super::rich::edited_at(m.head, m.blocked, &m.blocks)));
+    let edited_el = |at: &String| {
+        parts::small(t("chat.edited"), quiet)
+            .key(format!("chat-edited-{}", m.id))
+            .nowrap()
+            .help(at.clone())
+    };
     // The gutter: the picture, or the time when pointed at.
     let gutter = row().w(36.0).justify_center().pt(2.0);
     let gutter = if m.head {
@@ -4072,36 +4109,26 @@ fn message(m: Rc<MsgRow>, th: &Theme) -> El {
                 }),
         )
     } else {
-        gutter.child(
-            text(m.time.clone())
-                .key(format!("chat-time-{}", m.id))
-                .font(text_of(11.0))
-                .color(th.text_3)
-                .nowrap()
-                .group_opacity(0.0, 1.0)
-                // The day too, as the first row of the group says it.
-                .help(m.full.clone()),
-        )
+        // On the first line of the words, its baseline on theirs: the
+        // text's line is 24 pixels high and holds 15-pixel letters, the
+        // time's 19 and 12, so it stands half the difference of the lines
+        // lower, and a pixel for the smaller letters. Only the clock, in
+        // digits of one width: "00:00" fits the 36 pixels, " AM" would
+        // not (the tooltip says it all).
+        gutter
+            .pt((super::rich::LINE_M - line_of(12.0)) / 2.0 + 1.0)
+            .child(
+                text(gutter_time(&m.time).to_owned())
+                    .key(format!("chat-time-{}", m.id))
+                    .font(text_of(12.0).features("'tnum' 1"))
+                    .color(quiet)
+                    .nowrap()
+                    .group_opacity(0.0, 1.0)
+                    // The day too, as the first row of the group says it.
+                    .help(m.full.clone()),
+            )
     };
     let mut body = col().grow(1.0).min_w(0.0);
-    if let Some(q) = &m.quote {
-        let id = q.id.clone();
-        body = body.child(
-            row()
-                .key(format!("chat-quote-{}", m.id))
-                .reachable()
-                .center_y()
-                .gap(S1)
-                .cursor(Cursor::Pointer)
-                .child(icon("reply", 14.0, th.text_3))
-                .child(parts::small(q.text.clone(), th.text_3).truncate())
-                .on_press_tx(move |s: &mut Client, tx| {
-                    if let Some((key, channel)) = s.rows_for.clone() {
-                        s.jump(&key, &channel, &id, tx);
-                    }
-                }),
-        );
-    }
     if m.head {
         // The name and the time stand on one line of writing: the smaller
         // one is lifted by what its line is shorter below.
@@ -4129,12 +4156,43 @@ fn message(m: Rc<MsgRow>, th: &Theme) -> El {
                 })
                 .children(m.tag.clone().map(|tag| name_tag(tag, th)))
                 .child(
-                    parts::small(m.time.clone(), th.text_3)
+                    parts::small(m.time.clone(), quiet)
                         .key(format!("chat-time-{}", m.id))
                         .nowrap()
                         .pb(1.0)
                         .help(m.full.clone()),
+                )
+                // "(edited)" with the time, as the time is said.
+                .children(
+                    edited
+                        .filter(|(_, at)| *at == super::rich::Edited::Head)
+                        .map(|(at, _)| edited_el(at).pb(1.0)),
                 ),
+        );
+    }
+    // What it replies to, under the name as on the web: pressed, the
+    // list goes there, and pointed at it says so by its colour.
+    if let Some(q) = &m.quote {
+        let id = q.id.clone();
+        body = body.child(
+            row()
+                .key(format!("chat-quote-{}", m.id))
+                .reachable()
+                .hover_group()
+                .center_y()
+                .gap(S1)
+                .cursor(Cursor::Pointer)
+                .child(icon("reply", 14.0, quiet).group_color(th.text_2))
+                .child(
+                    parts::small(q.text.clone(), quiet)
+                        .group_color(th.text_2)
+                        .truncate(),
+                )
+                .on_press_tx(move |s: &mut Client, tx| {
+                    if let Some((key, channel)) = s.rows_for.clone() {
+                        s.jump(&key, &channel, &id, tx);
+                    }
+                }),
         );
     }
     if m.blocked {
@@ -4165,12 +4223,10 @@ fn message(m: Rc<MsgRow>, th: &Theme) -> El {
             body = body.child(super::game::invitation(&m.id, game, th));
         }
     }
-    if let Some(edited) = &m.edited {
-        body = body.child(
-            parts::small(t("chat.edited"), th.text_3)
-                .key(format!("chat-edited-{}", m.id))
-                .help(edited.clone()),
-        );
+    // On a line of its own only where it has no words to follow: after
+    // a block of code, under files alone. Inline, `rich::blocks` puts it.
+    if let Some((at, super::rich::Edited::Line)) = edited {
+        body = body.child(edited_el(at));
     }
     // Reactions, at the foot of the message.
     if !m.reactions.is_empty() {
@@ -4193,8 +4249,9 @@ fn message(m: Rc<MsgRow>, th: &Theme) -> El {
                     .label(tn("chat.reactionCount", i64::from(*n), &[("emoji", emoji)]))
                     .help(who.clone())
                     .child(parts::words(emoji.clone(), th.text).nowrap())
-                    .child(parts::small(
-                        n.to_string(),
+                    // Its digits of one width: a chip keeps its size as
+                    // the count changes.
+                    .child(text(n.to_string()).font(TEXT_S.features("'tnum' 1")).color(
                         if !checked {
                             th.text_3
                         } else if mine {
@@ -4799,6 +4856,46 @@ mod tests {
         let (shown, long) = shortened("x".repeat(LONG_CHARS * 3), false);
         assert!(long && shown.chars().count() <= LONG_CHARS + 1);
         assert_eq!(shortened("short".into(), false), ("short".into(), false));
+    }
+
+    // "(edited)" goes with the time on a row with the name; at the end of
+    // the last words on one without; on a line of its own after code, or
+    // where there are no words (files alone, a hidden message).
+    #[test]
+    fn edited_stands_where_it_reads() {
+        use super::super::rich::{Edited, edited_at};
+        let words = |s: &str| markup::parse(s);
+        assert_eq!(edited_at(true, false, &words("hi")), Edited::Head);
+        assert_eq!(edited_at(true, false, &[]), Edited::Head);
+        assert_eq!(edited_at(false, false, &words("hi")), Edited::Inline);
+        assert_eq!(edited_at(false, false, &words("> quoted")), Edited::Inline);
+        assert_eq!(
+            edited_at(false, false, &words("```\ncode\n```")),
+            Edited::Line
+        );
+        assert_eq!(
+            edited_at(false, false, &words("a\n```\ncode\n```\nb")),
+            Edited::Inline
+        );
+        assert_eq!(edited_at(false, false, &[]), Edited::Line);
+        assert_eq!(edited_at(false, true, &words("hi")), Edited::Line);
+    }
+
+    #[test]
+    fn the_gutter_shows_the_clock_alone() {
+        assert_eq!(gutter_time("02:33 AM"), "02:33");
+        assert_eq!(gutter_time("14:33"), "14:33");
+        assert_eq!(gutter_time(""), "");
+    }
+
+    #[test]
+    fn a_reply_starts_a_group() {
+        assert!(starts_group(None, "a", 0, false));
+        assert!(!starts_group(Some(("a", 0)), "a", 1, false));
+        assert!(starts_group(Some(("b", 0)), "a", 1, false));
+        assert!(starts_group(Some(("a", 0)), "a", GROUP_MS + 1, false));
+        // Within a group, by the same author, a moment later: still a head.
+        assert!(starts_group(Some(("a", 0)), "a", 1, true));
     }
 
     #[test]
