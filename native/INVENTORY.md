@@ -632,13 +632,13 @@ Not in the Svelte slice at all (so no rows): typing indicators, an unread divide
 | Namesake tag: start of key beside the name, tooltip `people.sameName` | Chat.svelte:785-787; server.svelte.ts:836 | native/src/ui/chat.rs:3787-3794 (`name_tag`, `people.sameName`), 1240 (shared names), 3949 | present | - | - |
 | Time beside the name, tooltip with full date and time | Chat.svelte:788; util.ts:167-172, 313 | chat.rs:643-644, 2695-2701; time.rs:20-36, 81-83 | present | Full form has no seconds | - |
 | Full date/time tooltip on the text of follow-on rows | Chat.svelte:805 | chat.rs:2655-2663 (clock shown in the gutter on hover, no date) | present | built with this inventory | |
-| Reply quote line: "Name: text" (140 chars, marks stripped, spoilers masked) or files label | Chat.svelte:339-345, 791-796; markup.ts:271-283; files.ts:164-173 | chat.rs:579-614, 2665-2680; markup.rs:558-583; chat.rs:2578-2591 | present | | - |
+| Reply quote line: "Name: text" (140 chars, marks stripped, spoilers masked) or files label | Chat.svelte:339-345, 791-796; markup.ts:271-283; files.ts:164-173 | chat.rs:579-614, 2665-2680; markup.rs:558-583; chat.rs:2578-2591 | present | On purpose: drawn under the name row, as the web's, lit in the second tone when pointed at; its blocks are joined by ` · ` (`markup.rs` `preview_of`), the web's by a space, which ran a quote into what follows | - |
 | Click on quote jumps to the original (history `around`) | Chat.svelte:792 | chat.rs:2675-2678, 1127-1183 | present | | - |
 | Quote of a deleted message: `chat.preview.deleted` | Chat.svelte:342 | chat.rs:602 | present | | - |
 | Quote of a message whose signature fails: `chat.preview.unsigned` | Chat.svelte:343 | native/src/ui/chat.rs:1184 (`!o.verified` gives `chat.preview.unsigned`) | present | - | - |
 | Quote not loaded yet: "…" and fetched (`messages_get`) | Chat.svelte:341 | chat.rs:603-608, 708-723 | present | | - |
 | Message of a blocked person folded (`chat.blocked`), click shows it | Chat.svelte:797-801, 806 | chat.rs:668-669, 2704-2714 | present | | - |
-| "(edited)" mark with tooltip `chat.editedAt` | Chat.svelte:809-811 | chat.rs:647-650, 2731-2737 | present | On a line of its own | - |
+| "(edited)" mark with tooltip `chat.editedAt` | Chat.svelte:809-811 | chat.rs:647-650, 2731-2737 | present | On purpose: after the time on a row with the name; on a row without one at the end of the last words (not copied, no tooltip there); on a line of its own only after a code block or under files alone (`rich.rs` `edited_at`) | - |
 | Long message (> 1200 chars or > 16 lines) clamped, `chat.showMore` / `chat.showLess` | Chat.svelte:285, 804, 813-817 | chat.rs:196-197, 241-253, 2947-2965 | present | Cut, not faded | - |
 | Game invitation in a message | Chat.svelte:819 | chat.rs:675-679, 2727-2729 | present | (other slice) | - |
 | Reaction chips: emoji and count, own ones pressed, click toggles (`react` frame) | Chat.svelte:820-836 | chat.rs:653-658, 2739-2757, 2893-2905 | present | | - |
@@ -734,7 +734,7 @@ Not in the Svelte slice at all (so no rows): typing indicators, an unread divide
 | Long code lines scroll sideways | Rich.svelte:89-101 | native/src/ui/rich.rs:473-486 (`scroll_x`, no wrap) | present | - | - |
 | Quote lines `> ` | markup.ts:262-266; Rich.svelte:55-56, 69-74 | rich.rs:386-395 | present | | - |
 | Bare http(s) addresses become links (word start, trailing punctuation off, taken whole) | markup.ts:49-125 | markup.rs:76-190 | present | | - |
-| Link opens outside the app | Rich.svelte:25-29 | rich.rs:205-211, 240-244; markup.rs:245-268 | present | | - |
+| Link opens outside the app | Rich.svelte:25-29 | rich.rs:205-211, 240-244; markup.rs:245-268 | present | Native also shows the address that will be opened as the link's tooltip (`markup::target`) | - |
 | Link drawn left-to-right and isolated; non-ASCII host shown as `xn--…` | Rich.svelte:27; markup.ts:132-146 | rich.rs:72-89; markup.rs:210-240 | present | | - |
 | Mention `<@key>` shown as @Name (first 8 of key if unknown); own mention highlighted | Rich.svelte:30-34, 122-135 | rich.rs:90-104, 179-182 | present | | - |
 | Click on a mention opens that person's card | Rich.svelte:33-34 | native/src/ui/rich.rs:130-160 (`Pressed::Card`), 244-262; opens `card_from_chat` | present | - | - |

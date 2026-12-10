@@ -21,7 +21,7 @@ use crate::fetch::Wanted;
 
 /// The line of running text: what the old window gave a text that named
 /// none (the golden ratio of the size, in whole pixels).
-const LINE_M: f32 = 24.0;
+pub(super) const LINE_M: f32 = 24.0;
 
 /// What a stretch of text is.
 #[derive(Clone, Default)]
@@ -160,12 +160,19 @@ fn flatten(
 /// A paragraph or a quote as one piece of text with spans, where links
 /// open and spoilers show when clicked. What is pressed is named by a
 /// letter and what it is about: `o` and an address, `r` and a spoiler.
+///
+/// `colour` is the colour of its words (a quote's are in the second tone),
+/// and `tail` what stands after its last word, smaller and fainter, and not
+/// copied with it: "(edited)" on a row without a name (`edited_at`).
+#[allow(clippy::too_many_arguments)]
 fn paragraph(
     id: String,
     nodes: &[Inline],
     m: &MsgRow,
     prefix: &str,
     lead: Option<String>,
+    colour: Color,
+    tail: Option<String>,
     th: &Theme,
 ) -> El {
     let mut runs = Runs {
@@ -179,6 +186,8 @@ fn paragraph(
         return el().h(4.0);
     }
     let mut spans = Vec::new();
+    // Mentions and inline code: their ground, with a little room inside.
+    let mut padded: Vec<(Range<usize>, Color)> = Vec::new();
     let mut links: Vec<(Range<usize>, String, Option<String>)> = Vec::new();
     // Spoilers are drawn as the web draws them: a box with round corners.
     // One box for a spoiler, however many pieces it is made of.
@@ -220,7 +229,7 @@ fn paragraph(
             covered.push(range.clone());
         } else {
             if let Some(background) = background {
-                span = span.bg(background, 0.0);
+                padded.push((range.clone(), background));
             }
             if let Some(user) = &look.user {
                 links.push((range.clone(), format!("u{user}"), None));
@@ -229,25 +238,41 @@ fn paragraph(
                 span = span.color(th.accent).underline(th.accent);
                 // Opened as a browser would take it, so that the window
                 // does not refuse a link it drew (`markup::target`).
+                // Where it leads is said when the pointer rests on it.
                 let opens = super::markup::target(url);
                 links.push((range.clone(), format!("o{opens}"), Some(opens)));
             }
         }
         spans.push(span);
     }
+    if let Some(tail) = tail {
+        let start = runs.text.len();
+        runs.text.push(' ');
+        runs.text.push_str(&tail);
+        let range = start..runs.text.len();
+        spans.push(
+            Span::new(start + 1, range.end)
+                .size(FS_S)
+                .color(quiet(m, th)),
+        );
+        runs.unwritten.push(range);
+    }
     let pressable = !links.is_empty();
     let mut out = parts::keeps_selection(
         rich(runs.text, spans)
             .key(id)
             .font(TEXT_M.lh(LINE_M))
-            .color(th.text)
+            .color(colour)
             .w_full(),
         th,
     )
     .span_boxes(
         boxes
             .into_iter()
-            .map(|(range, colour, _)| (range, SpanBox::new().bg(colour).radius(RADIUS_XS))),
+            .map(|(range, colour, _)| (range, SpanBox::new().bg(colour).radius(RADIUS_XS)))
+            .chain(padded.into_iter().map(|(range, colour)| {
+                (range, SpanBox::new().bg(colour).pad(3.0).radius(RADIUS_XS))
+            })),
     );
     for range in covered.into_iter().chain(runs.unwritten) {
         // What is covered is not handed out by copying either.
@@ -262,7 +287,7 @@ fn paragraph(
         let covered = id.starts_with('r');
         let link = Link::new(range, id);
         out = out.link(match href {
-            Some(url) => link.href(url),
+            Some(url) => link.help(url.clone()).href(url),
             // A spoiler is named for what a press does (`chat.spoiler.press`).
             None if covered => link.role("button").label(t("chat.spoiler.press")),
             None => link.role("button"),
@@ -561,20 +586,48 @@ fn marked(text: &str) -> (String, Range<usize>) {
 pub fn blocks(m: &MsgRow, th: &Theme) -> El {
     let mut out = col().w_full();
     let mut lead = Some(format!("{} ({}): ", m.name, m.time));
+    // "(edited)" at the end of the last words, where it goes there.
+    let inline = m
+        .edited
+        .is_some()
+        .then(|| edited_at(m.head, m.blocked, &m.blocks))
+        == Some(Edited::Inline);
+    let last = m.blocks.len().saturating_sub(1);
     for (i, block) in m.blocks.iter().enumerate() {
         let id = format!("p-{}-{i}", m.id);
+        let tail = (inline && i == last).then(|| t("chat.edited"));
         match block {
             Block::Paragraph(nodes) => {
-                out = out.child(paragraph(id, nodes, m, &i.to_string(), lead.take(), th));
+                out = out.child(paragraph(
+                    id,
+                    nodes,
+                    m,
+                    &i.to_string(),
+                    lead.take(),
+                    th.text,
+                    tail,
+                    th,
+                ));
             }
             Block::Quote(nodes) => {
                 // The line at its left took room of its own: three pixels.
+                // It is drawn in a tone that stays apart from the row's
+                // own when the row is pointed at.
                 out = out.child(
                     col()
                         .my(2.0)
                         .pl(S3 + 3.0)
-                        .border_sides([0.0, 0.0, 0.0, 3.0], th.fill)
-                        .child(paragraph(id, nodes, m, &i.to_string(), lead.take(), th)),
+                        .border_sides([0.0, 0.0, 0.0, 3.0], th.fill_hover)
+                        .child(paragraph(
+                            id,
+                            nodes,
+                            m,
+                            &i.to_string(),
+                            lead.take(),
+                            th.text_2,
+                            tail,
+                            th,
+                        )),
                 );
             }
             Block::Pre(code) => {
@@ -589,6 +642,8 @@ pub fn blocks(m: &MsgRow, th: &Theme) -> El {
                         .padding(S3)
                         .radius(RADIUS_S)
                         .fill(th.fill)
+                        // A hairline keeps its edge on a row pointed at.
+                        .border(1.0, th.ring)
                         .child(
                             // `0.92em` of the text, with its line height.
                             {
@@ -621,7 +676,7 @@ pub fn blocks(m: &MsgRow, th: &Theme) -> El {
                                     } else {
                                         t("common.copy")
                                     })
-                                    .font(text_of(14.0).lh(23.0))
+                                    .font(TEXT_S)
                                     .color(th.text_2)
                                     .nowrap(),
                                 )
@@ -642,6 +697,41 @@ pub fn blocks(m: &MsgRow, th: &Theme) -> El {
         }
     }
     out
+}
+
+/// Where a message says it was edited.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Edited {
+    /// Beside the time, on a row with the name.
+    Head,
+    /// At the end of its last words.
+    Inline,
+    /// On a line of its own: after a block of code, or under a message of
+    /// files alone (or one hidden).
+    Line,
+}
+
+/// Where "(edited)" goes on a message: [`Edited`].
+pub fn edited_at(head: bool, blocked: bool, blocks: &[Block]) -> Edited {
+    if head {
+        return Edited::Head;
+    }
+    match blocks.last() {
+        _ if blocked => Edited::Line,
+        Some(Block::Paragraph(nodes) | Block::Quote(nodes)) if !nodes.is_empty() => Edited::Inline,
+        _ => Edited::Line,
+    }
+}
+
+/// Small words beside a message (its time, "(edited)", what it replies
+/// to): in the third tone, and in the second where the row is lit, which
+/// the third is too faint on.
+pub fn quiet(m: &MsgRow, th: &Theme) -> Color {
+    if m.ping || m.marked || m.editing {
+        th.text_2
+    } else {
+        th.text_3
+    }
 }
 
 /// What the viewer needs of a picture of a message, but its server.
