@@ -52,6 +52,8 @@ impl Client {
             .reachable()
             .cursor(Cursor::Pointer)
             .named(t("sidebar.section.directMessages"))
+            // Beside the rail, not over the tile below.
+            .help_side(rune::Side::Right)
             .child(tile);
         if active {
             tile = tile
@@ -71,7 +73,7 @@ impl Client {
                     .child(parts::mentions(mentions, th)),
             );
         } else if unread && !active {
-            tile = tile.child(el().absolute(-10.0, 17.0).child(parts::dot(th)));
+            tile = tile.child(unread_dot(th));
         }
         tile.on_press_tx(|s: &mut Client, tx| s.open_dms(tx))
     }
@@ -138,7 +140,7 @@ impl Client {
                     .size(H_CONTROL, H_CONTROL)
                     .pixels_fit(&p, SurfaceFit::Fit),
                 None => text(initials(&name))
-                    .font(TEXT_S)
+                    .font(weight(TEXT_S, MEDIUM))
                     .color(match (active, metal) {
                         (true, false) => th.on_accent,
                         (true, true) => th.text,
@@ -153,6 +155,7 @@ impl Client {
                 // Named by its name, not by what the tile shows (initials
                 // or a picture), as the web's `aria-label`.
                 .named(name)
+                .help_side(rune::Side::Right)
                 .child(tile);
             if active {
                 server = server
@@ -174,7 +177,7 @@ impl Client {
                 );
             }
             if mentions == 0 && unread && (self.dm_view || !active) {
-                server = server.child(el().absolute(-10.0, 17.0).child(parts::dot(th)));
+                server = server.child(unread_dot(th));
             }
             column = column.child(
                 server
@@ -197,6 +200,7 @@ impl Client {
                 .hover_fill(th.fill)
                 .hover_group()
                 .named(t("sidebar.addServer"))
+                .help_side(rune::Side::Right)
                 .child(icon_hover("plus", 18.0, th.text_3, th.text))
                 .on_press_tx(|s: &mut Client, tx| {
                     s.open(Dialog::AddServer(AddServer::new()), tx);
@@ -209,4 +213,10 @@ impl Client {
             None => column,
         }
     }
+}
+
+/// What is unread on a tile, at its top right corner, as the web's `.dot`
+/// (4 pixels in from either side).
+fn unread_dot(th: &Theme) -> El {
+    parts::dot(th).pin(None, Some(4.0), Some(4.0), None)
 }
