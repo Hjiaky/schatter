@@ -484,11 +484,8 @@ impl Client {
                 }
             }
         };
-        let short = format!(
-            "{}·{}",
-            user.chars().take(4).collect::<String>(),
-            user.chars().skip(4).take(4).collect::<String>()
-        );
+        // Sixteen signs of the key in four groups: eight can be ground out.
+        let short = parts::fingerprint(user);
         let in_voice = state.voice.get(user).and_then(|v| {
             let channel = v.channel.as_deref()?;
             Some((v.clone(), state.channel(channel).map(|c| cut(&c.name, 32))))
@@ -587,6 +584,7 @@ impl Client {
                             .key("card-key")
                             .font(TEXT_S.mono())
                             .color(th.text_3)
+                            .nowrap()
                             .help(user.to_owned()),
                     )
                     .children(role.map(|r| small(r, th.text_3).nowrap()))
@@ -659,9 +657,12 @@ impl Client {
             }
             if s.has("poke") && online {
                 let u = user.to_owned();
+                let open = self.card_poke.as_ref().is_some_and(|(who, _)| who == user);
                 actions = actions.child(share(
-                    parts::btn("card-poke", t("people.poke"), Kind::Plain, th).on_press(
-                        move |c: &mut Client| {
+                    parts::btn("card-poke", t("people.poke"), Kind::Plain, th)
+                        // The line for why opens under it, and says so.
+                        .expanded(open)
+                        .on_press(move |c: &mut Client| {
                             if c.card_poke.is_some() {
                                 c.card_poke = None;
                                 return;
@@ -669,8 +670,7 @@ impl Client {
                             let mut line = TextEdit::new("");
                             line.focused = true;
                             c.card_poke = Some((u.clone(), line));
-                        },
-                    ),
+                        }),
                 ));
             }
         }
@@ -680,9 +680,16 @@ impl Client {
             Some(Menu { at: None, kind: MenuKind::Member { user: u, .. } }) if u == user
         );
         let (k, u) = (key.to_owned(), user.to_owned());
+        // At the right end, also where nothing stands before it.
+        let lone = !mine && !(m.is_some() && s.has("dm")) && !(s.has("poke") && online);
+        if lone {
+            actions = actions.child(el().grow(1.0));
+        }
         let more = el()
             .key("card-more")
             .role("button")
+            .has_popup(rune::HasPopup::Menu)
+            .expanded(more_open)
             .focusable(true)
             .press_on_return()
             .center()
@@ -748,7 +755,7 @@ impl Client {
                         )),
                     )
                     .child(
-                        parts::btn("card-poke-send", t("people.poke.send"), Kind::Primary, th)
+                        parts::btn("card-poke-send", t("native.poke.send"), Kind::Primary, th)
                             .on_press(|s: &mut Client| s.poke_go()),
                     ),
             );
@@ -776,15 +783,25 @@ impl Client {
                 th,
             ));
         }
+        // The whole key, to be selected and compared, at the foot.
+        body = body.child(parts::selection_with_menu(
+            text(user.to_owned())
+                .font(TEXT_S.mono())
+                .color(th.text_3)
+                .wrap_anywhere()
+                .label(t("settings.identity.pubKey")),
+            "card-key-full",
+            th,
+        ));
         let float = parts::float(true, th)
             .key("person-card")
             .focusable(true)
             .role("dialog")
             .label(tp("people.card.label", &[("name", &name)]))
             .w(super::card::CARD_WIDTH)
-            .clip_rounded(RADIUS)
-            .child(band)
-            .child(body)
+            // What is inside is cut to its corners, not the card itself,
+            // whose ring and shadow are drawn outside them.
+            .child(col().w_full().clip_rounded(RADIUS).child(band).child(body))
             .raise()
             .on_background_press(|_: &mut Client| {})
             // A press anywhere else puts it away, and still does what it
@@ -1309,7 +1326,7 @@ impl Client {
                 tp("people.poke.titleHere", &[("name", &name)])
             };
             let mut words = col().gap(S1).grow(1.0).min_w(0.0).child(
-                text(title)
+                text(title.clone())
                     .font(weight(TEXT_M, MEDIUM))
                     .color(th.text)
                     .truncate(),
@@ -1320,72 +1337,81 @@ impl Client {
             }
             let (k, id) = (s.key.clone(), p.id.clone());
             list = list.child(
-                parts::float(true, th).child(
-                    row()
-                        .center_y()
-                        .gap(S3)
-                        .py(S3)
-                        .pr(S3)
-                        .pl(S4)
-                        .child({
-                            // Who poked opens their card, and their menu.
-                            let face = format!("poke-face-{}-{}", s.key, p.id);
-                            let (k, u, k2, u2) =
-                                (s.key.clone(), p.from.clone(), s.key.clone(), p.from.clone());
-                            let anchor = face.clone();
-                            let anchor2 = face.clone();
-                            let held = self.card_by(&face);
-                            let face_el = el()
-                                .key(face.clone())
-                                .cursor(Cursor::Pointer)
-                                .expanded(held.is_some())
-                                .has_popup(rune::HasPopup::Dialog)
-                                .child(parts::avatar(
-                                    Face {
-                                        user: &p.from,
-                                        name: &name,
-                                        picture: self.face(&s.key, &p.from),
-                                        size: 32.0,
-                                        online: true,
-                                        speaking: false,
-                                    },
+                // Said as it comes, by who pokes.
+                parts::float(true, th)
+                    .role("alert")
+                    .label(title.clone())
+                    .child(
+                        row()
+                            .center_y()
+                            .gap(S3)
+                            .py(S3)
+                            .pr(S3)
+                            .pl(S4)
+                            .child({
+                                // Who poked opens their card, and their menu.
+                                let face = format!("poke-face-{}-{}", s.key, p.id);
+                                let (k, u, k2, u2) =
+                                    (s.key.clone(), p.from.clone(), s.key.clone(), p.from.clone());
+                                let anchor = face.clone();
+                                let anchor2 = face.clone();
+                                let held = self.card_by(&face);
+                                let face_el = el()
+                                    .key(face.clone())
+                                    .cursor(Cursor::Pointer)
+                                    .expanded(held.is_some())
+                                    .has_popup(rune::HasPopup::Dialog)
+                                    .child(parts::avatar(
+                                        Face {
+                                            user: &p.from,
+                                            name: &name,
+                                            picture: self.face(&s.key, &p.from),
+                                            size: 32.0,
+                                            online: true,
+                                            speaking: false,
+                                        },
+                                        th,
+                                    ))
+                                    .press_on_down()
+                                    .on_press(move |c: &mut Client| {
+                                        // A card asked for closes on a second
+                                        // press; one that passed by is kept.
+                                        if held == Some(true) {
+                                            c.card = None;
+                                        } else {
+                                            c.open_card(&k, &u, CardAnchor::Key(anchor.clone()));
+                                        }
+                                    })
+                                    .on_secondary_press({
+                                        let (k2, u2) = (k2.clone(), u2.clone());
+                                        move |c: &mut Client, p, _tx| {
+                                            c.open_person_menu(
+                                                &k2,
+                                                &u2,
+                                                (p.x, p.y),
+                                                Some(&anchor2),
+                                            );
+                                        }
+                                    });
+                                super::card::rests(face_el, &k2, &u2, &face)
+                            })
+                            .child(words)
+                            .child(
+                                parts::btn(
+                                    format!("poke-dismiss-{}-{}", s.key, p.id),
+                                    t("sidebar.dismiss"),
+                                    Kind::Quiet,
                                     th,
-                                ))
-                                .press_on_down()
+                                )
                                 .on_press(move |c: &mut Client| {
-                                    // A card asked for closes on a second
-                                    // press; one that passed by is kept.
-                                    if held == Some(true) {
-                                        c.card = None;
-                                    } else {
-                                        c.open_card(&k, &u, CardAnchor::Key(anchor.clone()));
+                                    if let Some(s) = c.server_mut(&k) {
+                                        s.pokes.retain(|p| p.id != id);
                                     }
-                                })
-                                .on_secondary_press({
-                                    let (k2, u2) = (k2.clone(), u2.clone());
-                                    move |c: &mut Client, p, _tx| {
-                                        c.open_person_menu(&k2, &u2, (p.x, p.y), Some(&anchor2));
-                                    }
-                                });
-                            super::card::rests(face_el, &k2, &u2, &face)
-                        })
-                        .child(words)
-                        .child(
-                            parts::btn(
-                                format!("poke-dismiss-{}-{}", s.key, p.id),
-                                t("sidebar.dismiss"),
-                                Kind::Quiet,
-                                th,
-                            )
-                            .on_press(move |c: &mut Client| {
-                                if let Some(s) = c.server_mut(&k) {
-                                    s.pokes.retain(|p| p.id != id);
-                                }
-                                // Seen, here as behind the bell.
-                                c.inbox.mark_read(&crate::inbox::poke_key(&k, &id));
-                            }),
-                        ),
-                ),
+                                    // Seen, here as behind the bell.
+                                    c.inbox.mark_read(&crate::inbox::poke_key(&k, &id));
+                                }),
+                            ),
+                    ),
             );
         }
         any.then(|| {

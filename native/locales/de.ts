@@ -61,8 +61,6 @@ export default {
   'native.game.noteMine': 'Deine Einladung.',
   'native.game.noteHere': 'Du sitzt an diesem Tisch.',
   'native.game.noGame': 'In diesem Kanal gibt es kein Spiel zum Mitspielen.',
-  'native.about.changesHint':
-    'Jede Version der Desktop-App, die neueste zuerst. Dieses Programm zählt seine eigenen Versionen (dieses ist {version}) und wurde mit den Änderungen bis zur markierten gebaut. Der Web-Client bekommt dieselben Änderungen, wenn sein Server aktualisiert wird.',
   'native.about.notices':
     'Dieses Programm enthält Software anderer, unter deren eigenen Lizenzen. Ihre Hinweise stehen in {path}.',
   'native.about.noticesMissing':
@@ -74,7 +72,7 @@ export default {
   'native.moved.settings': 'deine Einstellungen',
   'native.moved.picture': 'dein Bild',
   'native.moved.failed':
-    'Was die Desktop-App aufbewahrt, ließ sich nicht lesen ({why}). Um hier dieselbe Person zu sein, exportiere dort deine Identität (Einstellungen → Profil → In eine Datei exportieren) und importiere sie hier (Einstellungen → Profil → Aus einer Datei importieren).',
+    'Was die Desktop-App aufbewahrt, ließ sich nicht lesen ({why}). Um hier dieselbe Person zu sein, exportiere dort deine Identität (Einstellungen → Profil → In eine Datei exportieren) und importiere sie hier (Einstellungen → Profil → Durch eine Datei ersetzen…).',
   'native.moved.soundsTaken_one': 'einen deiner Sounds',
   'native.moved.soundsTaken_other': '{count} deiner Sounds',
   'native.moved.sounds_one':
@@ -122,4 +120,25 @@ export default {
   'native.menu.savePicture': 'Bild speichern',
   'native.menu.markRead': 'Als gelesen markieren',
   'native.menu.copyName': 'Namen kopieren',
+  'native.identity.copyKey': 'Schlüssel kopieren',
+  'native.identity.replaceWith': 'Durch eine Datei ersetzen…',
+  'native.identity.replaceTitle': 'Deine Identität ersetzen?',
+  'native.identity.replaceBody':
+    'Du bist dann auf keinem Server mehr {short}. Exportiere sie zuerst, wenn du sie vielleicht zurückhaben willst.',
+  'native.identity.exportFirst': 'Zuerst exportieren',
+  'native.identity.replace': 'Ersetzen',
+  'native.identity.exported':
+    'Exportiert nach {path}. Wer diese Datei hat, kann auf jedem Server du sein: bewahre sie dort auf, wo nur du hinkommst.',
+  'native.identity.exportFailed': 'Deine Identität konnte nicht exportiert werden: {why}',
+  'native.identity.previousKept': 'Deine bisherige Identität ist als „{file}“ im Ordner dieses Programms aufbewahrt.',
+  'native.about.version':
+    'Schatter für den Desktop <mono>{version}</mono>, Build <mono>{build}</mono>, mit den Änderungen bis <mono>{changes}</mono>',
+  'native.about.versionAlone': 'Schatter für den Desktop <mono>{version}</mono>, Build <mono>{build}</mono>',
+  'native.about.included': 'In diesem Build enthalten',
+  'native.about.folder': 'Wo deine Daten liegen',
+  'native.about.folderHint': 'Deine Identität und deine Einstellungen liegen in diesem Ordner, nur auf diesem Gerät.',
+  'native.about.openFolder': 'Ordner öffnen',
+  'native.card.fromKey': 'Aus deinem Schlüssel gemacht',
+  'native.card.worn': 'Der Gegenstand, den du trägst',
+  'native.poke.send': 'Senden',
 };

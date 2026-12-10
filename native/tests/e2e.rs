@@ -1253,7 +1253,9 @@ async fn the_program_from_the_outside() {
         .await;
     std::thread::sleep(Duration::from_millis(500));
     screenshot("2b-settings");
-    click(495, 288);
+    // The Voice page (the dialog is as tall as a dialog may be: the
+    // profile is longer than the least height of a page).
+    click(495, 271);
     std::thread::sleep(Duration::from_millis(500));
     screenshot("2c-voice");
     click(731, 443);

@@ -32,6 +32,32 @@ pub fn words(label: impl Into<String>, colour: Color) -> El {
     text(label).font(TEXT_M).color(colour)
 }
 
+/// The title of a section (a page's `h3`): words a little heavier than
+/// what they stand over, so that a section reads as one.
+pub fn heading(label: impl Into<String>, th: &Theme) -> El {
+    text(label)
+        .font(weight(TEXT_M, MEDIUM))
+        .color(th.text)
+        .role("heading")
+}
+
+/// A key as a person compares it by eye: its first sixteen hex signs in
+/// four groups ("22d3 cf58 0a1b 9e7f"). Eight could be ground out by
+/// anyone with a few hours to spare; sixteen cannot. Only hex signs are
+/// taken, so that a server's odd key cannot make it say more.
+pub fn fingerprint(key: &str) -> String {
+    let hex: Vec<char> = key
+        .chars()
+        .filter(char::is_ascii_hexdigit)
+        .take(16)
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    hex.chunks(4)
+        .map(|g| g.iter().collect::<String>())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// Text to select and copy (the web's `.selectable`): `.selectable(true)`
 /// with its highlight, and a note of a press on it, so that the line to
 /// write in does not take the keys back from the selection that press
@@ -477,16 +503,24 @@ pub fn seg_option_in(
         .center()
         .radius(RADIUS_XS)
         .cursor(Cursor::Pointer)
-        .child(
-            text(label)
-                .font(if small { TEXT_S } else { TEXT_M })
-                .color(if chosen { th.text } else { th.text_2 })
-                .nowrap(),
-        );
+        .child({
+            let size = if small { TEXT_S } else { TEXT_M };
+            let words = text(label).nowrap();
+            if chosen {
+                // The chosen one is marked by its weight too, not by its
+                // ground alone.
+                words.font(weight(size, MEDIUM)).color(th.text)
+            } else {
+                // A hovered one only has its words brought up: a ground
+                // of its own would read as more chosen than the chosen
+                // one.
+                words.font(size).color(th.text_2).group_color(th.text)
+            }
+        });
     if chosen {
         option.fill(th.surface)
     } else {
-        option.hover_fill(th.fill_hover)
+        option.hover_group()
     }
 }
 
@@ -501,14 +535,14 @@ pub fn check_with(key: impl Into<String>, label: El, on: bool, th: &Theme) -> El
 }
 
 /// A `check` that can not be switched now (`.check input:disabled`): its
-/// box is faded, its sentence is not, and there is nothing to press.
+/// box is faded and its sentence with it, and there is nothing to press.
 pub fn check_disabled(
     key: impl Into<String>,
     label: impl Into<String>,
     on: bool,
     th: &Theme,
 ) -> El {
-    check_drawn(key, words(label, th.text_2).wrap(), on, 0.4, th).disabled(true)
+    check_drawn(key, words(label, th.text_3).wrap(), on, 0.4, th).disabled(true)
 }
 
 /// The tick of a checked box, as Chromium draws one 16 pixels square.
@@ -551,6 +585,8 @@ fn check_drawn(key: impl Into<String>, label: El, on: bool, box_opacity: f32, th
         .center_y()
         .gap(S3)
         .min_h(H_ICON)
+        // The focus ring around the row, with the corners of a control.
+        .radius(RADIUS_S)
         .child(tick.opacity(box_opacity))
         .child(row().grow(1.0).min_w(0.0).child(label.grow(1.0).shrink()))
 }
@@ -865,6 +901,16 @@ pub fn breath(calm: bool, th: &Theme) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_key_is_shown_by_sixteen_signs_in_four_groups() {
+        let key = "22D3cf58a0b19e7f".to_owned() + &"0".repeat(48);
+        assert_eq!(fingerprint(&key), "22d3 cf58 a0b1 9e7f");
+        // A short or odd one says no more than the hex it has.
+        assert_eq!(fingerprint("22d3cf"), "22d3 cf");
+        assert_eq!(fingerprint("zz\u{202e}12-34"), "1234");
+        assert_eq!(fingerprint(""), "");
+    }
 
     /// A notice in a dialog is a status, read out when it comes, as the
     /// web's file browser has it; and the file browser shows it.

@@ -263,6 +263,19 @@ impl Client {
                     .is_some_and(|st| st.me.id == me && st.me.card.is_some())
         });
         let has_picture = held || self.own.card.is_some();
+        // With none chosen, the band is what stands in for one: said, so
+        // that it is not taken for a picture set.
+        let stand_in = (!has_picture).then(|| {
+            let worn = self
+                .server(&key)
+                .and_then(|s| s.state.as_ref())
+                .is_some_and(|st| st.me.id == me && st.me.skin.is_some());
+            t(if worn {
+                "native.card.worn"
+            } else {
+                "native.card.fromKey"
+            })
+        });
         let band = match &self.own.card {
             Some(p) if !held => el()
                 .w(drawn.0)
@@ -275,13 +288,23 @@ impl Client {
             .center_y()
             .gap(S2)
             .child(
-                el().key("set-card-band")
-                    .w(drawn.0)
-                    .h(drawn.1)
-                    .radius(RADIUS_S)
-                    .clip_rounded(RADIUS_S)
-                    .fill(th.surface_rail)
-                    .child(band),
+                col()
+                    .gap(2.0)
+                    .child(
+                        el().key("set-card-band")
+                            .w(drawn.0)
+                            .h(drawn.1)
+                            .radius(RADIUS_S)
+                            .clip_rounded(RADIUS_S)
+                            .fill(th.surface_rail)
+                            .child(band),
+                    )
+                    .children(stand_in.map(|said| {
+                        parts::small(said, th.text_3)
+                            .key("set-card-default")
+                            .w(drawn.0)
+                            .truncate()
+                    })),
             )
             .child(
                 parts::btn(
@@ -306,7 +329,7 @@ impl Client {
             col()
                 .key("set-card")
                 .gap(S3)
-                .child(parts::words(t("settings.card.title"), th.text))
+                .child(parts::heading(t("settings.card.title"), th))
                 .child(line)
                 .child(parts::hint(
                     t(if has_picture {
