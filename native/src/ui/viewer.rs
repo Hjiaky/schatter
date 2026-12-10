@@ -386,22 +386,30 @@ impl Client {
         }
     }
 
-    /// The address of a picture on its server, to open in the browser
-    /// (`chat.file.openOriginal`); none for what only this window holds.
-    fn viewer_external(&self, p: &ViewPic) -> Option<String> {
-        let Save::File { server, hash, .. } = &p.save else {
-            return None;
+    /// Opens the picture shown in the system's picture viewer, from a copy
+    /// fetched again, checked and kept in the program's folder
+    /// ([`crate::net::Cmd::OpenPicture`]): what is on a server only; what
+    /// only this window holds (a message that goes) is not written down.
+    fn viewer_open(&mut self) {
+        let Some(Dialog::Picture(v)) = &self.dialog else {
+            return;
         };
-        let key = &self.server(server)?.state.as_ref()?.file_key;
-        if key.is_empty() || hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return None;
-        }
-        Some(format!(
-            "{}/f/{hash}/{}?k={}",
-            server.trim_end_matches('/'),
-            schatter_core::http::encode(&crate::fetch::safe_name(&p.name)),
-            schatter_core::http::encode(key)
-        ))
+        let Some(ViewPic {
+            name,
+            save: Save::File { server, hash, size },
+            ..
+        }) = v.shown()
+        else {
+            return;
+        };
+        let cmd = crate::net::Cmd::OpenPicture {
+            server: server.clone(),
+            hash: hash.clone(),
+            name: name.clone(),
+            size: *size,
+        };
+        self.trace(|| "viewer open".to_owned());
+        self.send(cmd);
     }
 
     /// The viewer, over the whole window.
@@ -483,15 +491,14 @@ impl Client {
                 )
                 .on_press_tx(|s: &mut Client, tx| s.viewer_save(tx)),
             );
-        if let Some(url) = self.viewer_external(p) {
+        if matches!(p.save, Save::File { .. }) {
             tools = tools.child(
-                // The address hands the browser this member's file key:
-                // the tooltip says so before it is pressed.
-                tool("viewer-external", "external", t("chat.file.openOriginal"))
-                    .help(t("native.viewer.openOriginal"))
-                    .on_press_tx(move |_: &mut Client, tx| {
-                        let _ = tx.open_url(&url);
-                    }),
+                // native: the web's hands the browser an address with this
+                // member's file key in it; this opens a checked copy kept
+                // here, and no address leaves the program.
+                tool("viewer-external", "external", t("native.viewer.open"))
+                    .help(t("native.viewer.openHint"))
+                    .on_press(|s: &mut Client| s.viewer_open()),
             );
         }
         tools = tools.child(

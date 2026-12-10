@@ -2339,6 +2339,17 @@ impl Client {
                 self.rebuild();
             }
             Update::Saved { name, error } => self.saved(&name, error),
+            // Kept in the program's folder and checked: the system's
+            // picture viewer opens it.
+            Update::Opened { name, got } => match got {
+                Ok(path) => {
+                    self.trace(|| format!("opened {}", path.display()));
+                    if let Err(e) = tx.open_path(&path) {
+                        self.say_notice(format!("{}: {e}", cut(&name, 100)));
+                    }
+                }
+                Err(e) => self.say_notice(format!("{}: {e}", cut(&name, 100))),
+            },
         }
         true
     }

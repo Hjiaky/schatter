@@ -157,6 +157,7 @@ export default {
   'native.sound.deleteAsk': 'Delete this sound for everyone?',
   'native.sound.deleteOwnAsk': 'Delete this sound?',
   'native.sound.keep': 'Keep',
-  'native.viewer.openOriginal':
-    'Open in browser. The address carries your personal file key for this server: anyone who sees it can fetch its files as you.',
+  'native.viewer.open': 'Open in your picture viewer',
+  'native.viewer.openHint':
+    'Opens a copy this program fetched and checked, kept in its own folder: no address with your file key leaves it.',
 };

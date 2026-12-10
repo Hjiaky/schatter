@@ -48,6 +48,7 @@ elsewhere):
 | | |
 |---|---|
 | `identity.json` | the key; the file the web client exports and imports, so the same person can be used from both (Settings → Profile exports and imports it too); a file that cannot be read is moved to `identity.unreadable.<ms>.json` and a new identity is made; one replaced by an import (asked first) is kept as `identity.previous-<first 8 of its key>.json` |
+| `opened/` | the last picture opened from the picture viewer in the system's own viewer: fetched again and checked, never an address with the file key; emptied before the next one is kept |
 | `server.json` | the servers in the rail, in their order, each with the key it had on the first visit |
 | `settings.json` | the settings: theme, accent (`hue` 0 to 360, `chroma` 0 to 0.3), language, sounds, notifications (also for reactions: `notify_reactions`), what makes the window's title blink in the background (`attention`: `join`, `dm`, `poke`, `stream`, `leave`), less motion (`less_motion`), devices, keys, screen sharing, volumes, whether the members list and its guests are open |
 | `read.json` | for servers that keep no read position of their own: how far each channel was read, by the server's key (what the web client keeps in the browser); a server taken off the list takes its marks |

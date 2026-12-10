@@ -4012,6 +4012,15 @@ pub fn size_gb(n: u64) -> String {
     }
 }
 
+/// What the time in the gutter says when the pointer rests on it: the
+/// whole time, and below it when the message was edited.
+fn gutter_help(full: &str, edited: Option<&str>) -> String {
+    match edited {
+        Some(at) => format!("{full}\n{at}"),
+        None => full.to_owned(),
+    }
+}
+
 /// The time as the gutter of a row without a name shows it: the clock,
 /// without "AM" or "PM", which would not fit there.
 fn gutter_time(time: &str) -> &str {
@@ -4124,8 +4133,11 @@ fn message(m: Rc<MsgRow>, th: &Theme) -> El {
                     .color(quiet)
                     .nowrap()
                     .group_opacity(0.0, 1.0)
-                    // The day too, as the first row of the group says it.
-                    .help(m.full.clone()),
+                    // The day too, as the first row of the group says it,
+                    // and when it was edited: the "(edited)" at the end of
+                    // its words has no tooltip of its own, which would make
+                    // it a stop of the keys.
+                    .help(gutter_help(&m.full, m.edited.as_deref())),
             )
     };
     let mut body = col().grow(1.0).min_w(0.0);
@@ -4879,6 +4891,15 @@ mod tests {
         );
         assert_eq!(edited_at(false, false, &[]), Edited::Line);
         assert_eq!(edited_at(false, true, &words("hi")), Edited::Line);
+    }
+
+    #[test]
+    fn the_gutters_time_says_when_it_was_edited_too() {
+        assert_eq!(super::gutter_help("Thursday 03:15", None), "Thursday 03:15");
+        assert_eq!(
+            super::gutter_help("Thursday 03:15", Some("Edited 03:20")),
+            "Thursday 03:15\nEdited 03:20"
+        );
     }
 
     #[test]

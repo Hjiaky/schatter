@@ -163,6 +163,17 @@ pub enum Cmd {
         size: u64,
         to: std::path::PathBuf,
     },
+    /// Opens a picture of a message in the system's picture viewer: it is
+    /// fetched as [`Cmd::Download`] fetches, checked against its hash, and
+    /// written to `opened/` in the program's folder only if its first
+    /// bytes are a picture's. No address with the file key leaves the
+    /// program (the web's lightbox hands the browser one).
+    OpenPicture {
+        server: Key,
+        hash: String,
+        name: String,
+        size: u64,
+    },
     JoinVoice {
         server: Key,
         channel: String,
@@ -828,6 +839,12 @@ pub enum Update {
     Saved {
         name: String,
         error: Option<String>,
+    },
+    /// A picture to open ([`Cmd::OpenPicture`]): where it was kept, or why
+    /// it was not.
+    Opened {
+        name: String,
+        got: Result<std::path::PathBuf, String>,
     },
     /// Which sound of the soundboard plays now, by [`SoundFrom::key`]; none
     /// once it ended or was stopped.
@@ -2617,7 +2634,16 @@ impl Worker {
                 name,
                 size,
                 to,
-            } => self.download(server, hash, name, size, to),
+            } => self.download(server, hash, name, size, to, false),
+            Cmd::OpenPicture {
+                server,
+                hash,
+                name,
+                size,
+            } => {
+                let to = self.store.dir().join(OPENED);
+                self.download(server, hash, name, size, to, true);
+            }
             Cmd::JoinVoice { server, channel } => {
                 self.forget_voice();
                 self.end_call().await;
@@ -3736,6 +3762,7 @@ impl Worker {
         name: String,
         size: u64,
         to: std::path::PathBuf,
+        open: bool,
     ) {
         let Some(conn) = self.conns.get(&server) else {
             return;
@@ -3745,9 +3772,17 @@ impl Worker {
             return;
         }
         if self.downloads.waiting.load(Ordering::Relaxed) >= DOWNLOADS_QUEUED {
-            self.tell(Update::Saved {
-                name,
-                error: Some("too many downloads at once".into()),
+            let error = "too many downloads at once".to_owned();
+            self.tell(if open {
+                Update::Opened {
+                    name,
+                    got: Err(error),
+                }
+            } else {
+                Update::Saved {
+                    name,
+                    error: Some(error),
+                }
             });
             return;
         }
@@ -3767,20 +3802,42 @@ impl Worker {
                 Ok(_) => schatter_core::http::get(&server, &path, &limits).await,
                 Err(_) => Err(Error::Closed),
             };
-            let error = match got {
+            let body = match got {
                 Ok(r) if r.ok() && fetch::sha256_hex(&r.body) == hash.to_ascii_lowercase() => {
-                    tokio::task::spawn_blocking(move || save_beside(&to, &r.body))
-                        .await
-                        .map_err(|e| e.to_string())
-                        .and_then(|w| w.map_err(|e| e.to_string()))
-                        .err()
+                    Ok(r.body)
                 }
-                Ok(r) if r.ok() => Some("the file is not the one that was sent".into()),
-                Ok(r) => Some(format!("the server answered {}", r.status)),
-                Err(e) => Some(e.to_string()),
+                Ok(r) if r.ok() => Err("the file is not the one that was sent".to_owned()),
+                Ok(r) => Err(format!("the server answered {}", r.status)),
+                Err(e) => Err(e.to_string()),
+            };
+            let kept = match body {
+                Ok(body) => {
+                    let name = name.clone();
+                    tokio::task::spawn_blocking(move || {
+                        if open {
+                            keep_to_open(&to, &name, &body)
+                        } else {
+                            save_beside(&to, &body)
+                                .map(|()| to)
+                                .map_err(|e| e.to_string())
+                        }
+                    })
+                    .await
+                    .map_err(|e| e.to_string())
+                    .and_then(|w| w)
+                }
+                Err(e) => Err(e),
             };
             downloads.waiting.fetch_sub(1, Ordering::Relaxed);
-            let _ = updates.send(Update::Saved { name, error }).await;
+            let update = if open {
+                Update::Opened { name, got: kept }
+            } else {
+                Update::Saved {
+                    name,
+                    error: kept.err(),
+                }
+            };
+            let _ = updates.send(update).await;
         });
     }
 
@@ -5613,6 +5670,62 @@ fn save_beside(to: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
     written
 }
 
+/// The folder, in the program's own, where a picture to open is kept: it
+/// holds the last one only.
+const OPENED: &str = "opened";
+
+/// What a picture is by its first bytes, as the extension it is opened
+/// by: PNG, JPEG, GIF or WebP; none for anything else, whatever its name
+/// says, so no other kind of file goes to whatever program the system
+/// picks.
+fn picture_kind(data: &[u8]) -> Option<&'static str> {
+    if data.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("png")
+    } else if data.starts_with(&[0xff, 0xd8, 0xff]) {
+        Some("jpg")
+    } else if data.starts_with(b"GIF87a") || data.starts_with(b"GIF89a") {
+        Some("gif")
+    } else if data.len() >= 12 && data.starts_with(b"RIFF") && &data[8..12] == b"WEBP" {
+        Some("webp")
+    } else {
+        None
+    }
+}
+
+/// Keeps picture `data` in folder `dir` to be opened, under `name` with
+/// the extension its bytes say: what was kept there before goes first
+/// (one that is still open elsewhere may stay), and the folder is the
+/// person's alone.
+fn keep_to_open(
+    dir: &std::path::Path,
+    name: &str,
+    data: &[u8],
+) -> Result<std::path::PathBuf, String> {
+    let kind = picture_kind(data).ok_or_else(|| "the file is not a picture".to_owned())?;
+    if let Ok(old) = std::fs::read_dir(dir) {
+        for entry in old.flatten() {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+            .map_err(|e| e.to_string())?;
+    }
+    let stem = fetch::safe_name(name);
+    let stem = std::path::Path::new(&stem)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("picture")
+        .to_owned();
+    let to = dir.join(format!("{stem}.{kind}"));
+    save_beside(&to, data).map_err(|e| e.to_string())?;
+    Ok(to)
+}
+
 /// Downloads at once: running, and asked for.
 #[derive(Clone)]
 struct Downloads {
@@ -6389,7 +6502,7 @@ mod tests {
         // The file itself, saved: without where it was made.
         let saved = dir.join("saved.png");
         cmds.send(Cmd::Download {
-            server: server_key,
+            server: server_key.clone(),
             hash: meta.h.clone(),
             name: meta.n.clone(),
             size: meta.s,
@@ -6409,6 +6522,72 @@ mod tests {
             "where it was made is gone"
         );
         assert!(image::load_from_memory(&back).is_ok());
+
+        // To open it, it is kept in the program's folder, as the picture
+        // it is, whatever its name says; the one kept before goes.
+        let opened = dir.join("me").join(OPENED);
+        for (name, file) in [(meta.n.clone(), "photo.png"), ("run.exe".into(), "run.png")] {
+            cmds.send(Cmd::OpenPicture {
+                server: server_key.clone(),
+                hash: meta.h.clone(),
+                name,
+                size: meta.s,
+            })
+            .unwrap();
+            let got = until(&mut updates, "the picture to open", |u| match u {
+                Update::Opened { got, .. } => Some(got),
+                _ => None,
+            })
+            .await;
+            assert_eq!(got, Ok(opened.join(file)));
+            let kept: Vec<_> = std::fs::read_dir(&opened)
+                .unwrap()
+                .map(|e| e.unwrap().file_name())
+                .collect();
+            assert_eq!(kept, [file], "the last one only");
+            assert_eq!(
+                fetch::sha256_hex(&std::fs::read(opened.join(file)).unwrap()),
+                meta.h
+            );
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&opened).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700, "the folder is the person's alone");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Only what begins as a picture is kept to be opened: a server that
+    /// names a program a picture hands nothing to the system.
+    #[test]
+    fn what_is_opened_must_be_a_picture_by_its_bytes() {
+        assert_eq!(picture_kind(b"\x89PNG\r\n\x1a\n...."), Some("png"));
+        assert_eq!(picture_kind(&[0xff, 0xd8, 0xff, 0xe0]), Some("jpg"));
+        assert_eq!(picture_kind(b"GIF89a.."), Some("gif"));
+        assert_eq!(picture_kind(b"RIFF\0\0\0\0WEBPVP8 "), Some("webp"));
+        for not in [
+            &b""[..],
+            b"MZ\x90\0",
+            b"#!/bin/sh\n",
+            b"<svg>",
+            b"RIFF\0\0\0\0WAVE",
+            b"\x89PN",
+        ] {
+            assert_eq!(picture_kind(not), None, "{not:?}");
+        }
+        let dir = std::env::temp_dir().join(format!("schatter-opened-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(
+            keep_to_open(&dir, "photo.png", b"MZ\x90\0this is a program"),
+            Err("the file is not a picture".into())
+        );
+        assert!(!dir.exists(), "nothing is written for what is not one");
+        // A name that would climb out of the folder stays in it.
+        let kept = keep_to_open(&dir, "../../evil.sh", b"GIF89a..").unwrap();
+        assert_eq!(kept.parent(), Some(dir.as_path()));
+        assert_eq!(kept.extension().and_then(|e| e.to_str()), Some("gif"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
