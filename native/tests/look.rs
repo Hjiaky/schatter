@@ -728,6 +728,13 @@ async fn the_window_with_something_in_it() {
     app.expect("voice", |l| l == "TRACE voice connected").await;
     tokio::time::sleep(Duration::from_secs(1)).await;
     screenshot("look-16-voice");
+    // A click asks what kind of share it is, under a line that says what
+    // will be shared, before anything is.
+    click(340, 849);
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    screenshot("look-16a-share-start");
+    xdotool(&["key", "Escape"]);
+    tokio::time::sleep(Duration::from_millis(300)).await;
     // What a share shows is chosen with a right click on its button.
     xdotool(&["mousemove", "340", "849"]);
     std::thread::sleep(Duration::from_millis(150));
