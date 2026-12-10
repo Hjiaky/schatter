@@ -1156,7 +1156,7 @@ impl Client {
         } else if log.loaded {
             let voice = c.is_some_and(|c| c.kind == ChannelKind::Voice);
             rows.push(Row::Edge(if dm {
-                t("chat.dm.notice")
+                tp("native.dm.notice", &[("server", &cut(&s.name(), 48))])
             } else {
                 tp(
                     if voice {
@@ -2447,7 +2447,16 @@ impl Client {
                             .font(weight(TEXT_M, MEDIUM))
                             .color(th.text)
                             .nowrap(),
-                    ),
+                    )
+                    // The server that carries a direct message, which the
+                    // list of them mixes (native: the web's does not say).
+                    .children(dm_peer.is_some().then(|| {
+                        text(format!(" · {}", cut(&s.name(), 48)))
+                            .key("chat-dm-server")
+                            .font(TEXT_M)
+                            .color(th.text_3)
+                            .nowrap()
+                    })),
             )
             .child(
                 // Selectable, to be copied (`.selectable` on the web).

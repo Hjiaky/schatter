@@ -201,9 +201,13 @@ impl Client {
                         ),
                 );
             }
-            for archive in [false, true] {
-                list = list.children(self.dm_section(s, archive, cx));
-            }
+            // One server's sections, 16 pixels apart: the gap is the
+            // list's, so that the first section stays in place when the
+            // other comes or goes.
+            let sections = [false, true]
+                .into_iter()
+                .filter_map(|archive| self.dm_section(s, archive, !several, cx));
+            list = list.child(col().gap(S4).children(sections));
         }
         list
     }
@@ -212,7 +216,17 @@ impl Client {
     /// shows none of its rows, the open conversation included (it stays
     /// open in the chat); what is unread in the rows it hides is counted
     /// on its head instead.
-    fn dm_section(&self, s: &super::Server, archive: bool, _cx: &mut Cx<Client>) -> Option<El> {
+    ///
+    /// `alone`: the direct messages of the one server there are, under the
+    /// column's title, which already says "Direct messages": their section
+    /// has no head of its own, and so is never folded.
+    fn dm_section(
+        &self,
+        s: &super::Server,
+        archive: bool,
+        alone: bool,
+        _cx: &mut Cx<Client>,
+    ) -> Option<El> {
         let th = &self.th;
         let state = s.state.as_ref()?;
         let rows: Vec<DmRow> = s
@@ -229,16 +243,17 @@ impl Client {
         if rows.is_empty() {
             return None;
         }
+        let headless = alone && !archive;
         let folded = if archive {
             self.prefs.archive_folded
         } else {
-            self.prefs.dms_folded
+            self.prefs.dms_folded && !headless
         };
         let kind = if archive { "archive" } else { "dms" };
         let pings = super::total(rows.iter().map(|r| r.mentions));
         let mut mark = el().child(icon("chevron", 14.0, th.text_3));
         if folded {
-            mark = mark.rotate(-90.0);
+            mark = mark.rotate(-std::f32::consts::FRAC_PI_2);
         }
         let mut head = row()
             .key(format!("{kind}-fold-{}", s.key))
@@ -249,7 +264,6 @@ impl Client {
             .gap(S1)
             .h(H_ICON)
             .pl(S2)
-            .mt(if archive { S4 } else { 0.0 })
             .cursor(Cursor::Pointer)
             .label(t(if archive {
                 "sidebar.section.archivedDms"
@@ -279,7 +293,7 @@ impl Client {
         } else if folded && rows.iter().any(|r| r.unread) {
             head = head.child(el().mr(S3).child(parts::dot(th)));
         }
-        let mut section = col().child(head);
+        let mut section = col().children((!headless).then_some(head));
         if folded {
             return Some(section);
         }
@@ -351,10 +365,12 @@ impl Client {
                 .has_popup(rune::HasPopup::Menu);
             if archivable {
                 let (k, c) = (s.key.clone(), r.channel.clone());
+                // Putting one away says that a new message brings it back
+                // (native: the web's says "Archive" alone).
                 let (long, short) = if archive {
                     ("sidebar.dm.unarchive", "sidebar.dm.unarchiveShort")
                 } else {
-                    ("sidebar.dm.archive", "sidebar.dm.archiveShort")
+                    ("sidebar.dm.archive", "native.dm.archiveHint")
                 };
                 line = line.child(
                     el().group_opacity(0.0, 1.0).child(
@@ -715,7 +731,10 @@ impl Client {
                 if e.kind == list::Kind::Poke {
                     tp("chat.inbox.onServer", &[("server", &server)])
                 } else if s.dm_peer(&e.channel).is_some() {
-                    tp("core.notify.inDm", &[("server", &server)])
+                    // Native: the web's line takes the words of a
+                    // notification, which go on from "in": "a direct
+                    // message · Harbour".
+                    tp("native.inbox.inDm", &[("server", &server)])
                 } else {
                     let channel = st
                         .channel(&e.channel)
