@@ -54,7 +54,10 @@ pub const MAX_CHROMA: f32 = 0.3;
 /// Type as Rune takes it: the three sizes, at the weight of running text.
 /// A text says its own style; nothing is inherited from what is around it.
 /// Whether what is set apart gets a hairline ([`Theme::line`]).
-pub const LINES: bool = !matches!(option_env!("SCHATTER_LINES"), Some("none"));
+pub const LINES: bool = match option_env!("SCHATTER_LINES") {
+    Some(v) => !matches!(v.as_bytes(), b"none"),
+    None => true,
+};
 
 /// Lines are as high as the web client's ([`line_of`]).
 pub const TEXT_S: TextStyle = TextStyle::new(FS_S, 400.0).lh(line_of(FS_S));
