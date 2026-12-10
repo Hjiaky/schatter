@@ -644,6 +644,66 @@ impl Store {
         write(&self.dir.join("identity.json"), &identity.export())
     }
 
+    /// Keeps `identity` in place of the one kept now (an import). The
+    /// file of another key that is there is kept first, beside it, as
+    /// `identity.previous-<first 8 of its key>.json` (with a number after
+    /// it where a file of that name holds something else), so that the
+    /// key is not lost; nothing is replaced if that cannot be written.
+    /// The name of the file kept, where one was.
+    pub fn replace_identity(&self, identity: &Identity) -> Result<Option<String>, String> {
+        let path = self.dir.join("identity.json");
+        let text = identity.export();
+        let old = match read(&path) {
+            Ok(old) => old,
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        };
+        let kept = match old {
+            Some(old) if old != text => {
+                let short = match Identity::import(&old) {
+                    // The same key, written otherwise (another name):
+                    // nothing of it is lost.
+                    Ok(was) if was.id() == identity.id() => None,
+                    Ok(was) => Some(was.id().chars().take(8).collect::<String>()),
+                    // Not a key that reads: kept all the same, as it is.
+                    Err(_) => Some("unreadable".to_owned()),
+                };
+                match short {
+                    Some(short) => Some(self.keep_previous(&short, &old)?),
+                    None => None,
+                }
+            }
+            _ => None,
+        };
+        write(&path, &text)?;
+        Ok(kept)
+    }
+
+    /// Writes `old` as `identity.previous-<short>.json`, or under a
+    /// number where that name is taken by something else; the name.
+    fn keep_previous(&self, short: &str, old: &str) -> Result<String, String> {
+        for n in 0..100u32 {
+            let file = if n == 0 {
+                format!("identity.previous-{short}.json")
+            } else {
+                format!("identity.previous-{short}-{n}.json")
+            };
+            let to = self.dir.join(&file);
+            match read(&to) {
+                // Kept before, the same: kept still.
+                Ok(Some(there)) if there == old => return Ok(file),
+                Ok(None) if to.symlink_metadata().is_err() => {
+                    write(&to, old)?;
+                    return Ok(file);
+                }
+                _ => continue,
+            }
+        }
+        Err(format!(
+            "{}: no room for identity.previous-{short}.json",
+            self.dir.display()
+        ))
+    }
+
     fn lock_servers(&self) -> std::sync::MutexGuard<'_, ()> {
         self.servers_lock.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -1514,6 +1574,59 @@ mod tests {
         // What reports no length and never ends is not read at all.
         #[cfg(unix)]
         assert!(read_up_to(Path::new("/dev/zero"), 100).is_err());
+    }
+
+    #[test]
+    fn an_imported_identity_keeps_the_one_it_replaces() {
+        let dir = scratch("replace-identity");
+        let store = Store::at(&dir).unwrap();
+        // Nothing kept yet: nothing to keep aside.
+        let first = Identity::generate("first").unwrap();
+        assert_eq!(store.replace_identity(&first).unwrap(), None);
+        // The same key again, with another name: nothing is lost.
+        let mut renamed = Identity::import(&first.export()).unwrap();
+        renamed.name = "renamed".into();
+        assert_eq!(store.replace_identity(&renamed).unwrap(), None);
+        // Another key: the one there is kept beside it, as it was.
+        let was = std::fs::read_to_string(dir.join("identity.json")).unwrap();
+        let second = Identity::generate("second").unwrap();
+        let kept = store.replace_identity(&second).unwrap().unwrap();
+        assert_eq!(kept, format!("identity.previous-{}.json", &first.id()[..8]));
+        assert_eq!(std::fs::read_to_string(dir.join(&kept)).unwrap(), was);
+        assert_eq!(store.identity("").unwrap().id(), second.id());
+        let back = Identity::import(&std::fs::read_to_string(dir.join(&kept)).unwrap()).unwrap();
+        assert_eq!(back.id(), first.id());
+        // A file of that name holding something else is not written over.
+        let third = Identity::generate("third").unwrap();
+        let taken = format!("identity.previous-{}.json", &second.id()[..8]);
+        std::fs::write(dir.join(&taken), "someone else's").unwrap();
+        let kept = store.replace_identity(&third).unwrap().unwrap();
+        assert_eq!(
+            kept,
+            format!("identity.previous-{}-1.json", &second.id()[..8])
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join(&taken)).unwrap(),
+            "someone else's"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(dir.join(&kept))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        // One that does not read is kept all the same.
+        std::fs::write(dir.join("identity.json"), "not a key").unwrap();
+        let kept = store.replace_identity(&first).unwrap().unwrap();
+        assert_eq!(kept, "identity.previous-unreadable.json");
+        assert_eq!(
+            std::fs::read_to_string(dir.join(&kept)).unwrap(),
+            "not a key"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn scratch(name: &str) -> PathBuf {
