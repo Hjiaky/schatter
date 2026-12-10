@@ -534,6 +534,14 @@ fn apart(before: i64, at: i64) -> bool {
     at.saturating_sub(before) > GROUP_MS
 }
 
+/// Whether a message starts a group of its own, with its author's face and
+/// name: after another author, after a pause, and (unlike the web, where a
+/// reply inside a group shows no name) whenever it replies, so that who
+/// replied is never left to be guessed.
+fn starts_group(last: Option<(&str, i64)>, author: &str, at: i64, replies: bool) -> bool {
+    replies || last.is_none_or(|(a, before)| a != author || apart(before, at))
+}
+
 /// Notes `ids` as asked for, and says whether to ask: not once `asked`
 /// is full, so that it has an end.
 fn ask_once(asked: &mut std::collections::HashSet<String>, ids: &[String]) -> bool {
@@ -1233,16 +1241,17 @@ impl Client {
                 built.push(Row::Day(time::day(m.at)));
                 last = None;
             }
-            let head = last.is_none_or(|(a, at, _)| a != m.author || apart(at, m.at));
-            last = Some((&m.author, m.at, day));
-            if !state.members.contains_key(&m.author) && !s.asked_names.contains(&m.author) {
-                unknown.push(m.author.clone());
-            }
             let meta: Value = m
                 .meta
                 .as_deref()
                 .and_then(|s| serde_json::from_str(s).ok())
                 .unwrap_or(Value::Null);
+            let replies = meta.get("re").and_then(Value::as_str).is_some();
+            let head = starts_group(last.map(|(a, at, _)| (a, at)), &m.author, m.at, replies);
+            last = Some((&m.author, m.at, day));
+            if !state.members.contains_key(&m.author) && !s.asked_names.contains(&m.author) {
+                unknown.push(m.author.clone());
+            }
             let mine = m.author == me;
             let author_rank = rank(&m.author);
             let outranks = author_rank.is_none_or(|r| r < my_role);
@@ -4790,6 +4799,16 @@ mod tests {
         let (shown, long) = shortened("x".repeat(LONG_CHARS * 3), false);
         assert!(long && shown.chars().count() <= LONG_CHARS + 1);
         assert_eq!(shortened("short".into(), false), ("short".into(), false));
+    }
+
+    #[test]
+    fn a_reply_starts_a_group() {
+        assert!(starts_group(None, "a", 0, false));
+        assert!(!starts_group(Some(("a", 0)), "a", 1, false));
+        assert!(starts_group(Some(("b", 0)), "a", 1, false));
+        assert!(starts_group(Some(("a", 0)), "a", GROUP_MS + 1, false));
+        // Within a group, by the same author, a moment later: still a head.
+        assert!(starts_group(Some(("a", 0)), "a", 1, true));
     }
 
     #[test]

@@ -625,7 +625,7 @@ Not in the Svelte slice at all (so no rows): typing indicators, an unread divide
 | Start of DM: `chat.dm.notice` | Chat.svelte:744 | chat.rs:498-499 | present | | - |
 | Loading mark while a page is fetched (`chat.loading`) | Chat.svelte:748-749 | chat.rs:1538-1543, 1560-1564 (the word "Loading" in the Older/Newer row) | present | Text, not the breathing dot | - |
 | Day separators: Today / Yesterday / written-out date with weekday | Chat.svelte:64-68, 756-758; util.ts:168, 320-326 | native/src/ui/chat.rs:1146-1148; native/src/ui/time.rs:127-152 (`date_with_weekday`, `day`) | present | - | - |
-| Grouping: new head on new day, other author, > 5 min gap, or after an ephemeral message | Chat.svelte:43, 64-68 | chat.rs:187, 257-259, 546, 550-555 | present | | - |
+| Grouping: new head on new day, other author, > 5 min gap, or after an ephemeral message | Chat.svelte:43, 64-68 | chat.rs:187, 257-259, 546, 550-555 | present | On purpose: a reply starts a group of its own (`chat.rs` `starts_group`), so that who replied is always named; the web's shows no name on a reply inside a group | - |
 | Avatar in the gutter of a head row | Chat.svelte:776-778 | chat.rs:2643-2654 | present | | - |
 | Click on avatar opens the person's card | Chat.svelte:776 (`use:person`) | native/src/ui/chat.rs:3868-3895 (`chat-face-`, press opens `card_from_chat` native/src/ui/chat.rs:2562; right click `menu_from_chat` 2577) | present | - | - |
 | Author name; click opens the person's card (underline on hover) | Chat.svelte:784, 1387-1399 | native/src/ui/chat.rs:3929-3948 (`chat-author-`, press = card, right click = person menu) | present | - | - |
