@@ -1254,6 +1254,8 @@ pub struct Client {
     board_hex: TextEdit,
     /// The sound being changed in the soundboard, and the field for its name.
     board_pad: Option<(soundboard::Pad, TextEdit)>,
+    /// Whether the sound being changed asks to be deleted, under Delete.
+    board_delete: bool,
     /// Whether the window is in front: only then is what it shows read.
     window_active: bool,
     /// Whether the line to write in was given the focus since a channel
@@ -1554,6 +1556,7 @@ impl Client {
             told_tray: false,
             board_edit: false,
             board_pad: None,
+            board_delete: false,
             welcome: TextEdit::new(start.name.clone()),
             welcome_to: None,
             join: TextEdit::new(""),

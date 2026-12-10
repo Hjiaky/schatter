@@ -121,4 +121,8 @@ export default {
   'native.share.summaryNoPointer': 'kein Mauszeiger',
   'native.share.summarySound': 'Ton',
   'native.share.summaryNoSound': 'kein Ton',
+  'native.sound.playsTo': 'Alle in {channel} hören es',
+  'native.sound.deleteAsk': 'Diesen Sound für alle löschen?',
+  'native.sound.deleteOwnAsk': 'Diesen Sound löschen?',
+  'native.sound.keep': 'Behalten',
 }

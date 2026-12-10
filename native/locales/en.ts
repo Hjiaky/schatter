@@ -122,4 +122,8 @@ export default {
   'native.share.summaryNoPointer': 'no pointer',
   'native.share.summarySound': 'sound',
   'native.share.summaryNoSound': 'no sound',
+  'native.sound.playsTo': 'Plays to everyone in {channel}',
+  'native.sound.deleteAsk': 'Delete this sound for everyone?',
+  'native.sound.deleteOwnAsk': 'Delete this sound?',
+  'native.sound.keep': 'Keep',
 }
