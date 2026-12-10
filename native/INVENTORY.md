@@ -935,10 +935,10 @@ Things the task asked about that do **not exist in the Electron client either** 
 | Share button: starts a share / stops it; lit while sharing | Sidebar.svelte:610-639 | ui/sidebar.rs:854-909 | present |  |  |
 | Share button disabled with "You may not share your screen here" (no `share` permission or silenced), and while not connected | Sidebar.svelte:611, 618-631; voice.svelte.ts:400-402 | ui/sidebar.rs:725-736, 808-811, 860-873 | present |  |  |
 | Share button hidden where capture does not exist | Sidebar.svelte:610; voice.svelte.ts:386-388 | ui/sidebar.rs:854-909 | n/a | capture exists on every platform native is built for (Linux X11/Wayland, Windows: crates/video/src/capture_windows.rs); the button is always drawn |  |
-| Share menu "What do you share?": Text and code / A game or video (asked every time, remembered) | Sidebar.svelte:29-34, 651-659; voice.svelte.ts:499-506 | ui/dialogs.rs:1347-1440; ui/sidebar.rs:877-908 | present |  |  |
+| Share menu "What do you share?": Text and code / A game or video (asked every time, remembered) | Sidebar.svelte:29-34, 651-659; voice.svelte.ts:499-506 | ui/dialogs.rs:1347-1440; ui/sidebar.rs:877-908 | present | on purpose, beyond the web: the menu's first line says what a share carries ("Shares: the whole screen · pointer · no sound") with Change beside it, which opens the target, the pointer and the sound in place (`share_start`, `share_summary`); a browser asks those itself |  |
 | Share menu: which programs' sound (ShareSound) | Sidebar.svelte:660 | ui/dialogs.rs:1440-1530 | present |  |  |
-| Picking the screen/window | Electron picker `desktop/main.js:524-538` | ui/dialogs.rs:1347-1420; ui.rs:2755 | present |  |  |
-| Show the mouse pointer in the share | browser's default | ui/dialogs.rs:1500 | present |  |  |
+| Picking the screen/window | Electron picker `desktop/main.js:524-538` | ui/dialogs.rs:1347-1420; ui.rs:2755 | present | radio buttons under "Screen or window" (`parts::radio`); sharp or smooth the same, at a right click |  |
+| Show the mouse pointer in the share | browser's default | ui/dialogs.rs:1500 | present | said in the share menu's first line too |  |
 | Own share preview in the panel | Sidebar.svelte:663-665 | ui/sidebar.rs:938; ui/screens.rs:298-337 | present |  |  |
 | Leave voice (hang up) | Sidebar.svelte:641-649; voice.svelte.ts:416-425 | ui/sidebar.rs:910-914; net.rs:2411 | present |  |  |
 | Error note that stays after voice ended (kicked, moved, refused…), click dismisses | Sidebar.svelte:667-671; voice.svelte.ts:1016-1017, 1043 | ui/sidebar.rs:657-675; ui.rs:1646-1649 | present | a click puts it away |  |
@@ -1050,22 +1050,22 @@ Things the task asked about that do **not exist in the Electron client either** 
 | Closes on a press elsewhere, on Escape, and when a dialog opens | Soundboard.svelte:46-49, 133 | ui/soundboard.rs:441-445; ui.rs:3254, 4587 | present |  |  |
 | Soundboard volume 0-100 % (slider), applies to a sound that plays | Soundboard.svelte:137-147; voice.svelte.ts:903-907 | ui/soundboard.rs:310-337; net.rs:3906 | present | slider; a sound that plays goes on at the new volume (test net.rs:5905) |  |
 | Edit / Done mode | Soundboard.svelte:148-150 | ui/soundboard.rs:353-368 | present |  |  |
-| Hint when it cannot play: join first / silenced / no mixer | Soundboard.svelte:155-163 | ui/soundboard.rs:119-121, 426-436 | present |  |  |
+| Hint when it cannot play: join first / silenced / no mixer | Soundboard.svelte:155-163 | ui/soundboard.rs:119-121, 426-436 | present | on purpose, beyond the web: when it can, "Plays to everyone in {channel}" stands there instead |  |
 | Pads disabled while it cannot play | Soundboard.svelte:179, 227 | ui/soundboard.rs:201-203, 257 | present |  |  |
 | Problems said in the board (`role="alert"`) | Soundboard.svelte:164 | ui/soundboard.rs:514, 535-537 (as notices) | present |  |  |
 | "Mine" with "n of m" places for the role | Soundboard.svelte:168; server.svelte.ts:3161-3164 | ui/soundboard.rs:374-401 | present |  |  |
-| Own pad: colour, name, plays; dimmed and "fewer places" tooltip beyond the role's places | Soundboard.svelte:170-185 | ui/soundboard.rs:186-221 | present |  |  |
+| Own pad: colour, name, plays; dimmed and "fewer places" tooltip beyond the role's places | Soundboard.svelte:170-185 | ui/soundboard.rs:186-221 | present | on purpose: a pad's name is dark on a pale colour, white on a deep one (`parts::ink_on`); the web writes white on all |  |
 | Pad lit while its sound plays | Soundboard.svelte:174, 178, 222, 226 | ui/soundboard.rs:121, 165-167, 196, 244-252; ui.rs:1751 | present |  |  |
 | Press a playing pad again: stops; another pad: replaces | voice.svelte.ts:809-812 | net.rs:2880-2896 | present |  |  |
 | Add an own sound (file picker, audio only, 5 MB, name from the file, next colour) | Soundboard.svelte:72-77, 186-190, 212; sounds.svelte.ts:51-62 | ui/soundboard.rs:222-228, 672-708; store.rs:930 | present |  |  |
 | Hint "kept on this device" / "your role has no places" | Soundboard.svelte:192-196 | ui/soundboard.rs:393-400 | present |  |  |
-| Edit own: name (32), colour, delete | Soundboard.svelte:197-211 | ui/soundboard.rs:290-295, 487-550, 575-670 | present | any colour: palette of 44 plus a hex field |  |
+| Edit own: name (32), colour, delete | Soundboard.svelte:197-211 | ui/soundboard.rs:290-295, 487-550, 575-670 | present | any colour: palette of 44 plus a hex field, each colour a radio named by it, 24 px, the chosen one ringed; on purpose, Delete asks first in place ("Delete this sound?") |  |
 | Own sounds kept locally (IndexedDB / files), storage errors said | sounds.svelte.ts:17-86 | store.rs:905-990 | present |  |  |
 | Own sounds of the desktop app taken over (they sit in its IndexedDB) | sounds.svelte.ts:17-86; desktop profile `IndexedDB/` | migrate.rs:13-14, 168-170, 232 (only found and said: `sounds_left`; not copied) | present | `idb.rs`, migrate.rs `take_sounds` (at most 64, 5 MB each; what does not read is counted and said) |  |
 | Server sounds listed, play (fetched from `/api/file/<hash>`) | Soundboard.svelte:66-70, 215-233 | ui/soundboard.rs:229-280; net.rs:2896-2950 | present |  |  |
 | "No sounds for your role" | Soundboard.svelte:240-242 | ui/soundboard.rs:406-408 | present |  |  |
 | Add a server sound (admin): size limit said, name cleaned to the server's limit, `sound_add` | Soundboard.svelte:89-108, 234-238 | ui/soundboard.rs:281-289, 710-760 | present | name cleaned and cut to the server's limit; a name the server refuses falls back to the default name |  |
-| Edit a server sound (admin): name, colour, who may play (everyone / mods / admins), delete: `sound_update`, `sound_delete` | Soundboard.svelte:110-125, 243-273 | ui/soundboard.rs:296-308, 517-550, 648-669 | present | a name the server refuses is said before sending (`names::error`) |  |
+| Edit a server sound (admin): name, colour, who may play (everyone / mods / admins), delete: `sound_update`, `sound_delete` | Soundboard.svelte:110-125, 243-273 | ui/soundboard.rs:296-308, 517-550, 648-669 | present | a name the server refuses is said before sending (`names::error`); on purpose: who may play is a three-part segmented control, not three boxes, and Delete asks first in place ("Delete this sound for everyone?") |  |
 | Server pads not editable without admin | Soundboard.svelte:227, 244 | ui/soundboard.rs:262-280 | present |  |  |
 | Sound mixed into what is sent, heard by oneself, microphone gate shut meanwhile | voice.svelte.ts:825-842, 866-879, 920-933 | net.rs:2880-2960, 3825-3850 | present |  |  |
 | Decoded sounds kept for the next press, bounded | voice.svelte.ts:849-864 (64 MB) | net.rs:329-330 (16 sounds); sounds.rs:20-25 (5 MB, 30 s) | present |  |  |
@@ -1422,7 +1422,7 @@ Things the brief asked about that the Svelte client itself does **not** have (so
 |---|---|---|---|---|---|
 | Panel above the messages, as wide as the channel, at most 72 % of the window height less 96 | GP:25-31; Chat.svelte:736 | native/src/ui/game.rs:614-628 | present | - | - |
 | Title: "{game}: {n} players at this window" / "{game} with {names}" / "Watching {game}: {names}" | GP:142-148 | native/src/ui/game.rs:627-680 | present | - | - |
-| "Sound on / Sound off" toggle in the panel | GP:183-185 | native/src/ui/game.rs:684-686, 283-292 | present | - | - |
+| "Sound on / Sound off" toggle in the panel | GP:183-185 | native/src/ui/game.rs:684-686, 283-292 | present | on purpose: quiet in both states, a speaker icon by its state and the toggle's pressed state, the action said to the pointer (the web's turns filled when off) | - |
 | "Close" button (leaves the table: `table_leave`) | GP:186; app:1041-1054; srv:1643 | native/src/ui/game.rs:142-160; native/src/net.rs:2610 (`Cmd::LeaveTable`) | present | - | - |
 | Status line: starting / your turn + keys / player N + keys / moving / waiting; end text in accent | GP:150-159, 204 | native/src/ui/game.rs:645-690 | present | - | - |
 | Pointer move / down / up in game units; pointer captured while pressed | GP:65-75, 194-200 | native/src/ui/game.rs:702-724 | present | - | - |
@@ -1445,18 +1445,18 @@ Native has all of it: the UI in `native/src/ui/cases.rs` (dialog, scene, gift, n
 
 | Feature | Electron (file:line) | Native (file:line) | Status | What is missing | Size |
 |---|---|---|---|---|---|
-| Collection dialog (from own card, from the case news) | Collection.svelte:213; PC:399; Pk:36-39 | native/src/ui/cases.rs:698-706, 1255-1560; native/src/ui/members.rs:526-542 | present | - | - |
+| Collection dialog (from own card, from the case news) | Collection.svelte:213; PC:399; Pk:36-39 | native/src/ui/cases.rs:698-706, 1255-1560; native/src/ui/members.rs:526-542 | present | on purpose: as tall as it may be whatever it shows, so its buttons stay under the pointer; its content scrolls inside, the edge faded where more is below | - |
 | Open a case (button; "Open another"; asking state; 1 request `case_open`; gives up after a wait) | Collection.svelte:143-164, 233-235 | native/src/ui/cases.rs:724-762, 1328-1332, 622-640 | present | - | - |
 | Opening scene: latch, strip, reveal; sound by tier; calm under less-motion | CaseOpening.svelte:48-90, 181-195; unbox.ts | native/src/ui/cases.rs:189-250, 359-400, 490, 1579-1765; native/src/unbox.rs | present | - | - |
 | The crate squashes unevenly; the strip's mark jumps at each tile; each tile of the strip its own picture | CaseOpening.svelte:92-104, 118-121, 155-160 | native/src/ui/cases.rs (`squash`, `mark_jump`, `strip_asks`, `scene_view`); native/src/unbox.rs (`throw`: the strip thrown when a case is asked for) | present | the crate is made lower by its scale and wider by the room between its letters; the mark's jump is not clipped at the strip's edge, where the web's is; tiles flying past are drawn from a picture a quarter of their size | - |
-| Reveal: tier, finish, pattern, heat, odds | Collection.svelte:220-227 | native/src/ui/cases.rs:267-300, 1579-1765 | present | - | - |
+| Reveal: tier, finish, pattern, heat, odds | Collection.svelte:220-227 | native/src/ui/cases.rs:267-300, 1579-1765 | present | on purpose: the reveal shows the item and its tier; finish, pattern, heat and odds stand once, in the picked item beside it | - |
 | Refusals said: no case, collection full ({max}), cases off, no answer, other | Collection.svelte:141, 177-186, 251-253 | native/src/ui/cases.rs:708-722 (`blocked`), 633, 739, 1374-1377 (`cases.refused.*`) | present | - | - |
 | Count of unopened cases held | Collection.svelte:244 | native/src/ui/cases.rs:1360-1362 (`cases.held`) | present | - | - |
 | Odds table per tier | Collection.svelte:257-259; skin.ts:10 | native/src/ui/cases.rs:1385, 1756 | present | - | - |
 | Shelf of items (virtualised grid), count "N of max", filter by tier, order newest/rarest | Collection.svelte:274-295; ItemGrid.svelte:17-21, 99-124 | native/src/ui/cases.rs:1406-1520, 1766-1872 (`shelf_row`) | present | - | - |
 | Pick an item: large picture, facts, "Wear" / "Take off" (`case_wear`) | Collection.svelte:303-331 | native/src/ui/cases.rs:763-778, 1873-1974 | present | - | - |
 | Discard an item with confirmation (`case_drop`) | Collection.svelte:116-120, 320-332 | native/src/ui/cases.rs:779-794, 1925-1962 | present | - | - |
-| "Wear" straight after opening; "on your card" note | Collection.svelte:238-241 | native/src/ui/cases.rs:1348-1358 | present | - | - |
+| "Wear" straight after opening; "on your card" note | Collection.svelte:238-241 | native/src/ui/cases.rs:1348-1358 | present | on purpose: once shown, what was in the case is the picked item beside the stage, and Wear (or Take off) is there, not repeated under the stage | - |
 | Preview of one's own card with what it shows (picture covers / wearing / plain), "Take off" | Collection.svelte:339-366 | native/src/ui/cases.rs:1975-2062 (`mine_view`) | present | - | - |
 | How cases are earned: minutes in voice, per-day cap, today's count, whether one's group earns, timer with progress (running/paused/done) | Collection.svelte:372-398 | native/src/ui/cases.rs:2064-2145 (`how_view`) | present | - | - |
 | Gift cases (owner): member select (or fixed member from the person menu), count 1..limit, Give, result/refusal text | GiftCases.svelte:17-74; Dlg:363, 396-398 | native/src/ui/cases.rs:804-860, 1117-1250; native/src/ui/members.rs:1025-1028 | present | The count is a number field (`dialogs::number_box`); where it is none or above the limit the button says "Give cases" and does nothing, as the web's | - |
