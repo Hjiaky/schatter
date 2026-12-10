@@ -47,6 +47,8 @@ const de: Record<keyof typeof en, string> = {
   'sidebar.channel.files': 'Dateien von {name}',
   'sidebar.channel.settings': 'Einstellungen von {name}',
   'sidebar.channel.delete': '{name} löschen',
+  'sidebar.channel.markRead': 'Als gelesen markieren',
+  'sidebar.channel.copyName': 'Namen kopieren',
   'sidebar.unread': 'Ungelesen',
   'sidebar.mentions_one': '{count} Erwähnung',
   'sidebar.mentions_other': '{count} Erwähnungen',

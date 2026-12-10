@@ -23,7 +23,7 @@
   import { t, tn } from '../lib/i18n.svelte';
   import { filesLabel } from '../lib/files';
   import { STAGED_CHANNELS, type StagedFile } from '../lib/staged';
-  import { dayKey, formatDay, formatFull, formatTime, formatBytes } from '../lib/util';
+  import { copyText, dayKey, formatDay, formatFull, formatTime, formatBytes } from '../lib/util';
   import EmojiPicker from './EmojiPicker.svelte';
   import Inbox from './Inbox.svelte';
   import Rich from './Rich.svelte';
@@ -31,6 +31,7 @@
   import Avatar from './Avatar.svelte';
   import Icon from './Icon.svelte';
   import Attachments from './Attachments.svelte';
+  import ContextMenu, { ours, pointOf, type Point } from './ContextMenu.svelte';
   import GameInvite from './GameInvite.svelte';
   import GameMenu from './GameMenu.svelte';
   import GamePanel from './GamePanel.svelte';
@@ -702,6 +703,50 @@
     };
   }
 
+  // A message's menu: a right click, the menu key or Shift+F10 on it, with what its toolbar does
+  // and its text to copy. Over a selection, a link, a picture or a film the browser's own menu is
+  // better (its Copy, Open link, Save image), and Shift with a right click always gives it.
+  let msgMenu = $state<{ channel: string; id: string; row: HTMLElement; at: Point | null; anchor: HTMLElement } | null>(null);
+  const menuFor = $derived(msgMenu?.channel === channel.id ? items.find((x) => x.id === msgMenu?.id) : undefined);
+  /** A press that may open the menu, and whether its row had a selection then: on a Mac the press selects a word. */
+  let press: { at: number; touch: boolean; selected: boolean } | null = null;
+
+  const selectionIn = (row: Element) => {
+    const sel = window.getSelection();
+    return !!sel && !sel.isCollapsed && sel.rangeCount > 0 && sel.getRangeAt(0).intersectsNode(row);
+  };
+
+  function onPress(e: PointerEvent) {
+    const touch = e.pointerType === 'touch';
+    const row = (e.target as Element).closest('article.msg');
+    press = row && (e.button === 2 || e.ctrlKey || touch) ? { at: e.timeStamp, touch, selected: selectionIn(row) } : null;
+  }
+
+  function onMenu(e: MouseEvent) {
+    const target = e.target as Element;
+    const row = target.closest<HTMLElement>('article.msg');
+    if (!row || !ours(e)) return;
+    if (target.closest('a, img, video, audio, input, textarea')) return;
+    const pressed = press && e.timeStamp - press.at < 2000 ? press : null;
+    press = null;
+    // A long press of a finger selects text; the toolbar is always there for a finger.
+    if (pressed?.touch) return;
+    if (pressed ? pressed.selected : selectionIn(row)) return;
+    const m = items.find((x) => x.id === row.dataset.id);
+    if (!m || m.pending || m.failed || !(mayReply || mayReact || textIn(m) || canEdit(m) || conn.canDelete(m))) return;
+    e.preventDefault();
+    if (selectionIn(row)) window.getSelection()?.removeAllRanges();
+    msgMenu = { channel: channel.id, id: m.id, row, at: pointOf(e), anchor: target instanceof HTMLElement ? target : row };
+  }
+
+  // What the menu holds, as the toolbar has it.
+  const mayReply = $derived(canWrite && conn.has('reply'));
+  const mayReact = $derived(canReact && conn.has('react'));
+  const canEdit = (m: UiMessage) => canWrite && conn.has('edit') && m.author === conn.me?.id;
+  /** The text of a message as copying the whole of it gives it, without name and time; none while it is folded away. */
+  const textIn = (m: UiMessage) =>
+    m.content && !(conn.blocked.includes(m.author) && !unfolded[m.id]) ? blocksText(parseMarkup(m.content), nameOf).trim() : '';
+
   // A timeout ends by itself; look again when it does.
   let now = $state(Date.now());
   const timedOutUntil = $derived((conn.timedOutUntil ?? 0) > now ? conn.timedOutUntil : null);
@@ -755,7 +800,16 @@
   {/key}
 {/if}
 
-<div class="messages scroll" bind:this={scroller} onscroll={onScroll} oncopy={onCopy} role="log" aria-label={t('chat.log', { label })}>
+<div
+  class="messages scroll"
+  bind:this={scroller}
+  onscroll={onScroll}
+  oncopy={onCopy}
+  onpointerdown={onPress}
+  oncontextmenu={onMenu}
+  role="log"
+  aria-label={t('chat.log', { label })}
+>
   <div class="inner">
     {#if log?.loaded && !log.more}
       {#if dm}
@@ -920,6 +974,47 @@
       pickerFor = null;
     }}
   />
+{/if}
+
+{#if msgMenu && menuFor && !menuFor.pending && !menuFor.failed}
+  {@const m = menuFor}
+  {@const row = msgMenu.row}
+  {@const text = textIn(m)}
+  <ContextMenu
+    at={msgMenu.at}
+    anchor={msgMenu.anchor}
+    label={t('chat.menu', { name: conn.memberName(m.author) })}
+    testid="message-menu"
+    onclose={() => (msgMenu = null)}
+  >
+    {#snippet children(pick)}
+      {#if mayReply}
+        <button class="menu-item" role="menuitem" data-testid="mm-reply" onclick={() => pick(() => startReply(m))}>{t('chat.reply')}</button>
+      {/if}
+      {#if mayReact}
+        <!-- The picker belongs to the toolbar's button, which shows while it is open. -->
+        <button
+          class="menu-item"
+          role="menuitem"
+          data-testid="mm-react"
+          onclick={() => pick(() => togglePicker(m, row.querySelector<HTMLElement>('[data-testid="message-react"]') ?? row))}
+        >
+          {t('chat.reactionAdd')}
+        </button>
+      {/if}
+      {#if text}
+        <button class="menu-item" role="menuitem" data-testid="mm-copy-text" onclick={() => pick(() => void copyText(text))}>{t('chat.copyText')}</button>
+      {/if}
+      {#if canEdit(m)}
+        <button class="menu-item" role="menuitem" data-testid="mm-edit" onclick={() => pick(() => startEdit(m))}>{t('chat.editMessage')}</button>
+      {/if}
+      {#if conn.canDelete(m)}
+        <button class="menu-item danger" role="menuitem" data-testid="mm-delete" onclick={() => pick(() => confirmDelete(m))}>
+          {t('chat.deleteMessage')}
+        </button>
+      {/if}
+    {/snippet}
+  </ContextMenu>
 {/if}
 
 <footer>

@@ -27,6 +27,8 @@ const de: Record<keyof typeof en, string> = {
   'chat.editMessage': 'Nachricht bearbeiten',
   'chat.reply': 'Antworten',
   'chat.deleteMessage': 'Nachricht löschen',
+  'chat.copyText': 'Text kopieren',
+  'chat.menu': 'Nachricht von {name}',
   'chat.sendAgain': 'Erneut senden',
   'chat.discard': 'Verwerfen',
   'chat.editing': 'Du bearbeitest deine Nachricht',
