@@ -333,11 +333,14 @@ pub fn menu_item(
         .role("menuitem")
         .focusable(true)
         .press_on_return()
-        // One highlight, which the pointer and the keys both move (as a
-        // desktop's menu has it): the entry under it is the one Return
-        // presses, never one lit by the pointer beside another that has
-        // the keys.
-        .focus_highlight(th.fill_hover)
+        // The entry that has the keys has a ring in the accent inside its
+        // edge as well as the ground, so that it is told from the one the
+        // pointer lights: Return presses the ringed one. (Rune's
+        // `focus_highlight`, one highlight for both, left Return without
+        // effect in a text field's menu: `tests/e2e.rs`.)
+        .focus_fill(th.fill_hover)
+        .focus_ring(2.0, -2.0, th.accent)
+        .hover_fill(th.fill_hover)
         .center_y()
         .gap(S3)
         .w_full()

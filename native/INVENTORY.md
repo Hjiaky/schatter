@@ -860,7 +860,7 @@ Things the task asked about that do **not exist in the Electron client either** 
 | Feature | Electron (file:line) | Native (file:line) | Status | What is missing | Size |
 |---|---|---|---|---|---|
 | Server name as a button, chevron on hover, opens menu under it | components/Sidebar.svelte:206-216 | ui/sidebar.rs:66-123 | present | native: the chevron is always there, in text_3, lit while pointed at or open, so that the name is seen to open a menu |  |
-| Menu closes on Escape / press elsewhere | Sidebar.svelte:218 (`dismissable`) | ui.rs:4572; ui/dialogs.rs:1177-1286 | present | native: one highlight that the pointer and the keys both move (`focus_highlight`, as a desktop menu), so the entry Return presses is never in doubt; the web lights hover and focus apart |  |
+| Menu closes on Escape / press elsewhere | Sidebar.svelte:218 (`dismissable`) | ui.rs:4572; ui/dialogs.rs:1177-1286 | present | native: the entry that has the keys has a ring in the accent inside its edge besides the ground the pointer also lights, so the entry Return presses is never in doubt |  |
 | Menu: Invite people (`canInvite`) | Sidebar.svelte:219-228 | ui/sidebar.rs:1017-1023; ui.rs:377-386 | present | native: the entries stand in groups with a line between each two: invite, files · new channels · server settings, groups, moderation, notifications · copy address · leave, remove from list (red, set apart); the web has one list in another order |  |
 | Menu: Files (some channel with `manage_messages`, feature `files`) | Sidebar.svelte:229-238 | ui/sidebar.rs:1024-1033 | present |  |  |
 | Menu: Groups and access (admin, feature `acl`) | Sidebar.svelte:239-248 | ui/sidebar.rs:1034-1044 | present |  |  |
