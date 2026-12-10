@@ -1048,11 +1048,19 @@ mod tests {
         let mut rt = rune::App::new(spec).headless_runtime((400.0, 200.0), rune::Env::default());
         rt.frame(0.0);
         let tree = rt.accessibility_json().to_string();
-        assert_eq!(tree.matches(r#""role":"radio-button""#).count(), 2, "{tree}");
+        assert_eq!(
+            tree.matches(r#""role":"radio-button""#).count(),
+            2,
+            "{tree}"
+        );
         assert!(!tree.contains(r#""role":"check-box""#), "{tree}");
         // The chosen one says so, the other that it is not.
         assert_eq!(tree.matches(r#""states":["checked"]"#).count(), 1, "{tree}");
-        assert_eq!(tree.matches(r#""states":["unchecked"]"#).count(), 1, "{tree}");
+        assert_eq!(
+            tree.matches(r#""states":["unchecked"]"#).count(),
+            1,
+            "{tree}"
+        );
         assert!(tree.contains("The whole screen"), "{tree}");
     }
 }
