@@ -758,12 +758,14 @@ impl Client {
             let volume = self.prefs.volumes.get(user).copied().unwrap_or(1.0);
             let percent = (volume * 100.0).round() as i32;
             let (u, u2) = (user.to_owned(), user.to_owned());
+            let said = tp(
+                "sidebar.volume.label",
+                &[("name", &name), ("percent", &percent.to_string())],
+            );
             body = body.child(parts::field(
-                tp(
-                    "sidebar.volume.label",
-                    &[("name", &name), ("percent", &percent.to_string())],
-                ),
+                said.clone(),
                 parts::slider("card-volume", volume / 2.0, th)
+                    .label(said)
                     .on_drag(move |c: &mut Client, drag: &mut rune::Drag, _tx| {
                         c.set_volume(&u, parts::slider_part(drag.x, drag.w) * 2.0);
                     })
