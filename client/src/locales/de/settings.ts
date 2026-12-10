@@ -41,6 +41,8 @@ const de: Record<keyof typeof en, string> = {
   'settings.voice.microphone': 'Mikrofon',
   'settings.voice.systemDefault': 'Systemstandard',
   'settings.voice.microphoneN': 'Mikrofon {n}',
+  'settings.voice.output': 'Lautsprecher oder Kopfhörer',
+  'settings.voice.outputN': 'Lautsprecher {n}',
   'settings.voice.othersHearMe': 'Andere hören mich',
   'settings.voice.vad': 'Wenn ich spreche',
   'settings.voice.open': 'Immer',

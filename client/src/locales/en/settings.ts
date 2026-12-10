@@ -39,6 +39,8 @@ export default {
   'settings.voice.microphone': 'Microphone',
   'settings.voice.systemDefault': 'System default',
   'settings.voice.microphoneN': 'Microphone {n}',
+  'settings.voice.output': 'Speakers or headphones',
+  'settings.voice.outputN': 'Speakers {n}',
   'settings.voice.othersHearMe': 'Others hear me',
   'settings.voice.vad': 'When I speak',
   'settings.voice.open': 'Always',

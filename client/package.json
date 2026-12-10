@@ -9,7 +9,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "check": "svelte-check --tsconfig ./tsconfig.json && node scripts/style.check.mjs && node scripts/theme.check.mjs && node scripts/i18n.check.mjs",
-    "test": "node scripts/markup.check.mjs && node scripts/names.check.mjs && node scripts/files.check.mjs && node scripts/desktop.check.mjs && node scripts/gate.check.mjs && node scripts/game.check.mjs && node scripts/changelog.check.mjs && node scripts/retry.check.mjs && node scripts/floor.check.mjs && node scripts/attention.check.mjs && node scripts/copy.check.mjs && node scripts/zoom.check.mjs && node scripts/inbox.check.mjs && node scripts/staged.check.mjs && node scripts/cases.check.mjs && node scripts/look.check.mjs && node scripts/hostile.check.mjs && node scripts/hostile-server.check.mjs && node scripts/verify.check.mjs && node scripts/colour.check.mjs"
+    "test": "node scripts/markup.check.mjs && node scripts/names.check.mjs && node scripts/files.check.mjs && node scripts/desktop.check.mjs && node scripts/gate.check.mjs && node scripts/game.check.mjs && node scripts/changelog.check.mjs && node scripts/retry.check.mjs && node scripts/floor.check.mjs && node scripts/devices.check.mjs && node scripts/attention.check.mjs && node scripts/copy.check.mjs && node scripts/zoom.check.mjs && node scripts/inbox.check.mjs && node scripts/staged.check.mjs && node scripts/cases.check.mjs && node scripts/look.check.mjs && node scripts/hostile.check.mjs && node scripts/hostile-server.check.mjs && node scripts/verify.check.mjs && node scripts/colour.check.mjs"
   },
   "dependencies": {
     "@jitsi/rnnoise-wasm": "0.2.1",

@@ -917,6 +917,7 @@ export class App {
         return true;
       },
       trace: (line) => this.traceGame(line),
+      sink: this.settings.data.outputDevice,
     });
     game.sound = this.gameSound;
     this.game = game;
@@ -1024,6 +1025,7 @@ export class App {
         identities,
         send: (_self, _seat, sealed) => conn.tableSend(at.id, sealed),
         trace: (line) => this.traceGame(line),
+        sink: this.settings.data.outputDevice,
       });
       game.sound = this.gameSound;
       this.game?.close();

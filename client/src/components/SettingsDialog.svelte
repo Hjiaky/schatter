@@ -9,6 +9,7 @@
   import type { AttentionTrigger } from '../lib/attention';
   import { exportIdentity } from '../lib/identity';
   import type { DesktopKey } from '../lib/protocol';
+  import { canChooseOutput, choosable } from '../lib/devices';
   import { GATE_MAX_DB, GATE_MIN_DB, SCREEN_MBIT, type ScreenFps, keyLabel } from '../lib/settings.svelte';
   import { shareDetail } from '../lib/voice.svelte';
   import { ACCENT_MAX_CHROMA, ACCENT_PICKS, THEMES, accentColour, accentNow } from '../lib/themes';
@@ -124,9 +125,23 @@
   // What a server would refuse is said here, before the name is sent anywhere.
   const nameProblem = $derived(nameChanged ? nameError(cleanName(name), app.nameLimit) : null);
 
+  const inputs = $derived(choosable(devices, 'audioinput'));
+  const outputs = $derived(choosable(devices, 'audiooutput'));
+  // Where a browser cannot send its sound elsewhere, there is nothing to choose.
+  const pickOutput = canChooseOutput();
+
   $effect(() => {
     void voice.status; // device labels become available once the microphone was granted
-    void voice.listInputs().then((list) => (devices = list));
+    void voice.testing;
+    void voice.listDevices().then((list) => (devices = list));
+  });
+  // A device plugged in or out while the settings are open is in the lists at once.
+  $effect(() => {
+    const md = navigator.mediaDevices;
+    if (typeof md?.addEventListener !== 'function') return;
+    const update = () => void voice.listDevices().then((list) => (devices = list));
+    md.addEventListener('devicechange', update);
+    return () => md.removeEventListener('devicechange', update);
   });
 
   let notifyDenied = $state(false);
@@ -463,13 +478,30 @@
             <span class="label">{t('settings.voice.microphone')}</span>
             <select class="select" data-testid="input-device" bind:value={s.inputDevice} onchange={() => changed(true)}>
               <option value="">{t('settings.voice.systemDefault')}</option>
-              {#each devices as d, i (d.deviceId || i)}
-                {#if d.deviceId && d.deviceId !== 'default'}
-                  <option value={d.deviceId}>{d.label || t('settings.voice.microphoneN', { n: i + 1 })}</option>
-                {/if}
+              {#each inputs as d, i (d.deviceId)}
+                <option value={d.deviceId}>{d.label || t('settings.voice.microphoneN', { n: i + 1 })}</option>
               {/each}
             </select>
           </label>
+          {#if pickOutput}
+            <label class="field">
+              <span class="label">{t('settings.voice.output')}</span>
+              <select
+                class="select"
+                data-testid="output-device"
+                bind:value={s.outputDevice}
+                onchange={() => {
+                  app.settings.save();
+                  voice.applyOutput();
+                }}
+              >
+                <option value="">{t('settings.voice.systemDefault')}</option>
+                {#each outputs as d, i (d.deviceId)}
+                  <option value={d.deviceId}>{d.label || t('settings.voice.outputN', { n: i + 1 })}</option>
+                {/each}
+              </select>
+            </label>
+          {/if}
 
           <div class="field">
             <span class="label">{t('settings.voice.othersHearMe')}</span>

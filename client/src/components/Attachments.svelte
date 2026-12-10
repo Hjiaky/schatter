@@ -6,6 +6,8 @@
 
 <script lang="ts">
   import type { ServerConn, ShownFile, UiMessage } from '../lib/server.svelte';
+  import { app } from '../lib/app.svelte';
+  import { speakers } from '../lib/devices';
   import { CHECKED_MAX, mediaType } from '../lib/files';
   import { formatBytes } from '../lib/util';
   import { t } from '../lib/i18n.svelte';
@@ -135,9 +137,9 @@
             <div class="file">
               {#if state?.url && f.m.startsWith('video/')}
                 <!-- svelte-ignore a11y_media_has_caption -->
-                <video controls autoplay src={state.url} data-testid="file-video" onerror={(e) => unplayable(f, e)}></video>
+                <video controls autoplay src={state.url} use:speakers={app.settings.data.outputDevice} data-testid="file-video" onerror={(e) => unplayable(f, e)}></video>
               {:else if state?.url}
-                <audio controls autoplay src={state.url} data-testid="file-audio" onerror={(e) => unplayable(f, e)}></audio>
+                <audio controls autoplay src={state.url} use:speakers={app.settings.data.outputDevice} data-testid="file-audio" onerror={(e) => unplayable(f, e)}></audio>
               {/if}
               <div class="tile" data-testid="file-tile">
                 <Icon name="file" size={24} />

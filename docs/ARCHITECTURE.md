@@ -853,8 +853,13 @@ The web client takes from a server only what a call can be: an offer or
 answer is a string of at most 512 KiB (`frames.ts`, as the core), the screen slots of an
 offer are short strings, and a remote voice or screen stream is kept only
 for a member of that server, at most 64 of each. A microphone that goes away
-mid-call is fetched again and the person told; a microphone or capture
-fetched and not taken into the call is stopped.
+mid-call is fetched again and the person told, and the chosen one is taken
+up again when it is plugged in again (`devicechange`, only while a
+microphone runs); a microphone or capture fetched and not taken into the
+call is stopped. Where the browser has `setSinkId`, everything the client
+plays goes to the speakers chosen in the settings; speakers that are gone
+play on the default, without an error and without asking again until they
+are listed again.
 
 A voice channel is written in as well (feature `voice_text`): it is a text
 channel that can also be joined. Everything a text channel takes it takes
