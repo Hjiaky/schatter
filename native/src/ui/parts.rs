@@ -14,7 +14,7 @@ use rune::{
     el, row, text,
 };
 
-use super::icons::icon_hover;
+use super::icons::{icon, icon_hover};
 use super::material;
 use super::theme::*;
 
@@ -333,22 +333,47 @@ pub fn menu_item(
         .role("menuitem")
         .focusable(true)
         .press_on_return()
-        // The entry that has the keys is told by its ground, as the one
-        // the pointer is on.
-        .focus_fill(th.fill_hover)
+        // One highlight, which the pointer and the keys both move (as a
+        // desktop's menu has it): the entry under it is the one Return
+        // presses, never one lit by the pointer beside another that has
+        // the keys.
+        .focus_highlight(th.fill_hover)
         .center_y()
         .gap(S3)
         .w_full()
         .min_h(H_ROW)
         .px(S3)
         .radius(RADIUS_S)
-        .hover_fill(th.fill_hover)
         .hover_group()
         .cursor(Cursor::Pointer);
     if let Some(name) = icon_name {
         item = item.child(icon_hover(name, 18.0, rest, lit));
     }
     item.child(text(label).font(TEXT_M).color(rest).group_color(lit))
+}
+
+/// A menu's entry that cannot be chosen (`.menu-item:disabled`): in place,
+/// in the faint colour, skipped by the keys and lit by no pointer.
+pub fn menu_item_off(
+    key: impl Into<String>,
+    icon_name: Option<&str>,
+    label: impl Into<String>,
+    th: &Theme,
+) -> El {
+    let mut item = row()
+        .key(key)
+        .role("menuitem")
+        .disabled(true)
+        .center_y()
+        .gap(S3)
+        .w_full()
+        .min_h(H_ROW)
+        .px(S3)
+        .radius(RADIUS_S);
+    if let Some(name) = icon_name {
+        item = item.child(icon(name, 18.0, th.text_3));
+    }
+    item.child(text(label).font(TEXT_M).color(th.text_3))
 }
 
 /// `.count`: unread mentions.

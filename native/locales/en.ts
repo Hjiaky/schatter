@@ -22,6 +22,18 @@ export default {
   'native.people.lossDown': 'Packets lost, receiving',
   'native.people.sentInAll': 'Sent in all',
   'native.people.receivedInAll': 'Received in all',
+  // Navigation, the voice panel, direct messages and files.
+  'native.voice.micOn': 'Mic on',
+  'native.voice.muted': 'Muted',
+  'native.voice.deafened': 'Deafened',
+  'native.files.moveToNew': 'Move {name} to a new folder',
+  'native.files.folderInside': 'Folder name, inside {folder}',
+  'native.addServer.sees':
+    'The server sees your name, picture and network address. You are the same person on every server you add.',
+  'native.dm.notice':
+    'Direct messages are private from other members. The person running {server} could read them until end-to-end encryption arrives.',
+  'native.inbox.inDm': 'Direct message · {server}',
+  'native.dm.archiveHint': 'Archive (a new message brings it back)',
   'native.watch.most': 'No more than {n} screens are watched at once.',
   'native.share.gone':
     'What was chosen to share is not there any more. Choose again: right click on “Share your screen”.',

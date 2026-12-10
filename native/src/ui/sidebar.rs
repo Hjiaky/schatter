@@ -79,10 +79,15 @@ impl Client {
             S1,
             cx,
         );
-        let mut chevron = el().child(icon("chevron", 16.0, th.text_3));
-        if !open {
-            chevron = chevron.group_opacity(0.0, 1.0);
-        }
+        // Always there, in text_3, so that the name is seen to open
+        // something (the web's shows only while pointed at); lit while
+        // pointed at or open.
+        let chevron = el().child(super::icons::icon_hover(
+            "chevron",
+            16.0,
+            if open { th.text } else { th.text_3 },
+            th.text,
+        ));
         // A button that opens the server's menu (`aria-haspopup="menu"`),
         // reached with Tab as the web's is.
         let mut title = row()
@@ -398,9 +403,11 @@ impl Client {
                     }
                 })
             };
+            let mut chat_button = None;
             if let Some((mentions, unread)) = chat {
                 // Its text: always there, since it says what is unread.
                 let open = selected.as_deref() == Some(id.as_str());
+                let (strong, dot) = chat_marks(open, unread, mentions);
                 let c = id.clone();
                 let mut button = rune::row()
                     .key(format!("voice-chat-{id}"))
@@ -414,7 +421,7 @@ impl Client {
                     .radius(RADIUS_S)
                     .cursor(Cursor::Pointer)
                     .named(tp("sidebar.channel.chat", &[("name", &name)]))
-                    .mr(if can_manage { 0.0 } else { S1 })
+                    .mr(S1)
                     .on_press_tx(move |s: &mut Client, tx| s.open_channel(c.clone(), tx));
                 button = if open {
                     button.fill(th.fill).current(rune::Current::Page)
@@ -424,22 +431,27 @@ impl Client {
                 if mentions > 0 {
                     button = button.child(parts::mentions(mentions, th));
                 }
-                let strong = open || unread || mentions > 0;
                 button = button.child(super::icons::icon_hover(
                     "chat",
                     16.0,
                     if strong { th.text } else { th.text_3 },
                     th.text,
                 ));
-                if mentions == 0 && unread {
+                if dot {
                     button = button.child(parts::dot(th).pin(None, Some(3.0), Some(3.0), None));
                 }
-                row = row.child(button);
+                chat_button = Some(button);
             }
             // As on the web: settings and delete, and no files button
-            // (a voice channel's files are in the server's file browser),
-            // so that its chat button stands where the web's does.
-            let mut tools = rune::row().group_opacity(0.0, 1.0).gap(S1).pr(S1).ml(-S1);
+            // (a voice channel's files are in the server's file browser).
+            // They stand before the chat button (the web's stand after
+            // it), so that the chat button keeps its place at the end of
+            // the row whatever one may do there.
+            let mut tools = rune::row()
+                .group_opacity(0.0, 1.0)
+                .gap(S1)
+                .ml(-S1)
+                .pr(if chat_button.is_some() { 0.0 } else { S1 });
             if can_manage && acl {
                 let (k, c) = (key.to_owned(), id.clone());
                 tools = tools.child(
@@ -456,7 +468,10 @@ impl Client {
             if can_manage {
                 tools = tools.child(self.delete_channel_btn(key, &id, &name, true, cx));
                 row = row.child(tools);
-            } else if chat.is_none() {
+            }
+            if let Some(button) = chat_button {
+                row = row.child(button);
+            } else if !can_manage {
                 row = row.pr(S2);
             }
             list = list.child(row);
@@ -923,6 +938,15 @@ impl Client {
             .unwrap_or_default();
         let muted = self.muted;
         let deafened = self.deafened;
+        // What the microphone does, said before the place while the call
+        // is made: what the buttons below show is said in words too.
+        let mic = (self.voice.connected && silenced.is_none()).then_some(if deafened {
+            Mic::Deafened
+        } else if muted {
+            Mic::Muted
+        } else {
+            Mic::On
+        });
         let board = self.server(&server).is_some_and(|s| s.has("sound"));
         let sharing = self.voice.sharing;
         let quiet = silenced.is_some();
@@ -976,15 +1000,18 @@ impl Client {
                 // Taken as drawn: a press here first closes the board,
                 // as a press anywhere beside it does.
                 let open = self.board_open;
-                parts::icon_btn_c(
+                let button = parts::icon_btn_c(
                     "soundboard",
                     "music",
                     // Lit in the accent while a sound plays, as the web's
                     // `.sharing`; red as `.on` while it is open.
+                    // `.on` while it is open: lit and on a fill, not in
+                    // the red of what is switched off (native: the web's
+                    // red reads as an alarm here).
                     if self.board_playing.is_some() {
                         th.accent
                     } else if open {
-                        th.danger
+                        th.text
                     } else {
                         th.text_3
                     },
@@ -993,7 +1020,8 @@ impl Client {
                 .named(t("sidebar.voice.soundboard"))
                 .expanded(open)
                 .press_on_down()
-                .on_press(move |s: &mut Client| s.board_open = !open)
+                .on_press(move |s: &mut Client| s.board_open = !open);
+                if open { button.fill(th.fill) } else { button }
             });
         }
         let share_button = parts::icon_btn_c(
@@ -1052,8 +1080,20 @@ impl Client {
                     }
                 })
         };
+        // Hanging up in the red of what ends something, a little apart
+        // from the switches before it.
         buttons = buttons.child(share_button).child(
-            parts::icon_btn("leave", "hangup", false, th)
+            el().key("leave")
+                .role("button")
+                .focusable(true)
+                .press_on_return()
+                .center()
+                .size(H_ICON, H_ICON)
+                .ml(S2)
+                .radius(RADIUS_S)
+                .hover_fill(th.danger_soft)
+                .cursor(Cursor::Pointer)
+                .child(icon("hangup", 18.0, th.danger))
                 .named(t("sidebar.voice.leave"))
                 .on_press(|s: &mut Client| s.send(Cmd::LeaveVoice)),
         );
@@ -1070,7 +1110,11 @@ impl Client {
                 col()
                     .px(S2)
                     .child(small(status, if live { th.live } else { th.text_2 }))
-                    .child(small(place, th.text_3).truncate())
+                    .child(
+                        small(mic_place(mic, &place), th.text_3)
+                            .key("voice-place")
+                            .truncate(),
+                    )
                     // What the share sends, as the web client says it.
                     .children(self.share_stats.as_ref().map(|stats| {
                         small(super::share_line(stats), th.text_3)
@@ -1158,6 +1202,15 @@ impl Client {
             return Vec::new();
         };
         let mut items = Vec::new();
+        // Its entries in groups, a line between each two (none before the
+        // first): what is shared, the channels, the server's settings,
+        // its address, and leaving it, set apart in red at the end.
+        let mut groups: Vec<Vec<El>> = Vec::new();
+        let mut group = |items: &mut Vec<El>| {
+            if !items.is_empty() {
+                groups.push(std::mem::take(items));
+            }
+        };
         let connected = s.status == ConnStatus::Online;
         let owner = s.role() == Role::Owner;
         let managed = s.has("files")
@@ -1186,52 +1239,7 @@ impl Client {
                 ),
             );
         }
-        if connected && s.can_manage() && s.has("acl") {
-            let k = k.clone();
-            items.push(
-                item("m-groups", "users", t("sidebar.menu.groups"), false).on_press_tx(
-                    move |this: &mut Client, tx| {
-                        let d = super::dialogs::Groups::new(k.clone());
-                        this.open(Dialog::Groups(d), tx);
-                    },
-                ),
-            );
-        }
-        if connected && s.has("read") {
-            let k = k.clone();
-            items.push(
-                item(
-                    "m-notify",
-                    "speaker",
-                    t("sidebar.menu.notifications"),
-                    false,
-                )
-                .on_press_tx(move |this: &mut Client, tx| {
-                    this.open(
-                        Dialog::Notifications(super::dialogs::Notify {
-                            server: k.clone(),
-                            open: None,
-                        }),
-                        tx,
-                    )
-                }),
-            );
-        }
-        if connected && s.can_moderate() {
-            let k = k.clone();
-            items.push(
-                item(
-                    "m-moderation",
-                    "shield",
-                    t("sidebar.menu.moderation"),
-                    false,
-                )
-                .on_press_tx(move |this: &mut Client, tx| {
-                    let d = super::dialogs::Moderation::new(this, k.clone());
-                    this.open(Dialog::Moderation(d), tx);
-                }),
-            );
-        }
+        group(&mut items);
         if connected && s.can_manage() {
             for (id, kind, label) in [
                 (
@@ -1254,6 +1262,7 @@ impl Client {
                 ));
             }
         }
+        group(&mut items);
         if connected && owner {
             let k = k.clone();
             items.push(
@@ -1269,6 +1278,53 @@ impl Client {
                 }),
             );
         }
+        if connected && s.can_manage() && s.has("acl") {
+            let k = k.clone();
+            items.push(
+                item("m-groups", "users", t("sidebar.menu.groups"), false).on_press_tx(
+                    move |this: &mut Client, tx| {
+                        let d = super::dialogs::Groups::new(k.clone());
+                        this.open(Dialog::Groups(d), tx);
+                    },
+                ),
+            );
+        }
+        if connected && s.can_moderate() {
+            let k = k.clone();
+            items.push(
+                item(
+                    "m-moderation",
+                    "shield",
+                    t("sidebar.menu.moderation"),
+                    false,
+                )
+                .on_press_tx(move |this: &mut Client, tx| {
+                    let d = super::dialogs::Moderation::new(this, k.clone());
+                    this.open(Dialog::Moderation(d), tx);
+                }),
+            );
+        }
+        if connected && s.has("read") {
+            let k = k.clone();
+            items.push(
+                item(
+                    "m-notify",
+                    "speaker",
+                    t("sidebar.menu.notifications"),
+                    false,
+                )
+                .on_press_tx(move |this: &mut Client, tx| {
+                    this.open(
+                        Dialog::Notifications(super::dialogs::Notify {
+                            server: k.clone(),
+                            open: None,
+                        }),
+                        tx,
+                    )
+                }),
+            );
+        }
+        group(&mut items);
         {
             let k = k.clone();
             items.push(
@@ -1280,6 +1336,7 @@ impl Client {
                 ),
             );
         }
+        group(&mut items);
         let name = s.name();
         if connected && s.has("act") && !owner {
             let (k, n) = (k.clone(), name.clone());
@@ -1313,7 +1370,15 @@ impl Client {
                 },
             ),
         );
-        items
+        group(&mut items);
+        let mut all = Vec::new();
+        for (i, entries) in groups.into_iter().enumerate() {
+            if i > 0 {
+                all.push(parts::menu_line(th));
+            }
+            all.extend(entries);
+        }
+        all
     }
 }
 
@@ -1380,5 +1445,77 @@ mod banner_tests {
         assert_eq!(banner_height(0, 0, 1000.0), 240.0);
         // A window that is no size is not believed.
         assert_eq!(banner_height(100, 10_000, f32::NAN), 387.0);
+    }
+}
+
+/// How a voice channel's chat button tells what is written there: lit
+/// (`strong`) while it is open or has something new, and a dot for what is
+/// unread and not counted as mentions. What is open is being read, as a
+/// text channel's row: no dot there.
+pub(super) fn chat_marks(open: bool, unread: bool, mentions: u32) -> (bool, bool) {
+    let unread = unread && !open;
+    (open || unread || mentions > 0, unread && mentions == 0)
+}
+
+/// What the microphone does in a call, as the voice panel says it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Mic {
+    On,
+    Muted,
+    Deafened,
+}
+
+/// The voice panel's second line: the microphone's state where there is
+/// one to say, then the place ("Mic on · Lounge").
+pub(super) fn mic_place(mic: Option<Mic>, place: &str) -> String {
+    let state = match mic {
+        None => return place.to_owned(),
+        Some(Mic::On) => t("native.voice.micOn"),
+        Some(Mic::Muted) => t("native.voice.muted"),
+        Some(Mic::Deafened) => t("native.voice.deafened"),
+    };
+    if place.is_empty() {
+        state
+    } else {
+        format!("{state} · {place}")
+    }
+}
+
+#[cfg(test)]
+mod nav_tests {
+    use super::*;
+
+    #[test]
+    fn an_open_voice_chat_shows_no_dot() {
+        // Open: lit, and nothing unread to mark.
+        assert_eq!(chat_marks(true, true, 0), (true, false));
+        // Elsewhere: lit with a dot.
+        assert_eq!(chat_marks(false, true, 0), (true, true));
+        // Mentions are counted, not dotted.
+        assert_eq!(chat_marks(false, true, 2), (true, false));
+        assert_eq!(chat_marks(false, false, 0), (false, false));
+    }
+
+    #[test]
+    fn the_voice_panel_says_what_the_microphone_does() {
+        // In whichever language the tests run in.
+        let (on, muted, deaf) = (
+            t("native.voice.micOn"),
+            t("native.voice.muted"),
+            t("native.voice.deafened"),
+        );
+        assert_ne!(on, "native.voice.micOn");
+        assert_eq!(mic_place(Some(Mic::On), "Lounge"), format!("{on} · Lounge"));
+        assert_eq!(
+            mic_place(Some(Mic::Muted), "Lounge"),
+            format!("{muted} · Lounge")
+        );
+        assert_eq!(
+            mic_place(Some(Mic::Deafened), "Lounge"),
+            format!("{deaf} · Lounge")
+        );
+        assert_eq!(mic_place(Some(Mic::On), ""), on);
+        // Not in the call yet: the place alone.
+        assert_eq!(mic_place(None, "Lounge"), "Lounge");
     }
 }

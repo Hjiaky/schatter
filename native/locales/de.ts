@@ -21,6 +21,18 @@ export default {
   'native.people.lossDown': 'Pakete verloren beim Empfangen',
   'native.people.sentInAll': 'Insgesamt gesendet',
   'native.people.receivedInAll': 'Insgesamt empfangen',
+  // Navigation, die Sprachleiste, Direktnachrichten und Dateien.
+  'native.voice.micOn': 'Mikrofon an',
+  'native.voice.muted': 'Stumm',
+  'native.voice.deafened': 'Ton aus',
+  'native.files.moveToNew': '{name} in einen neuen Ordner verschieben',
+  'native.files.folderInside': 'Ordnername, in {folder}',
+  'native.addServer.sees':
+    'Der Server sieht deinen Namen, dein Bild und deine Netzwerkadresse. Du bist auf jedem Server, den du hinzufügst, dieselbe Person.',
+  'native.dm.notice':
+    'Direktnachrichten sind vor anderen Mitgliedern privat. Wer {server} betreibt, könnte sie lesen, bis Ende-zu-Ende-Verschlüsselung kommt.',
+  'native.inbox.inDm': 'Direktnachricht · {server}',
+  'native.dm.archiveHint': 'Archivieren (eine neue Nachricht holt sie zurück)',
   'native.watch.most': 'Mehr als {n} Bildschirme werden nicht gleichzeitig angesehen.',
   'native.share.gone':
     'Was zum Teilen gewählt war, ist nicht mehr da. Wähle neu: Rechtsklick auf „Bildschirm teilen“.',
