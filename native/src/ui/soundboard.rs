@@ -76,6 +76,16 @@ pub fn hex_colour(typed: &str) -> Option<String> {
         .then(|| format!("#{}", digits.to_ascii_lowercase()))
 }
 
+/// The place of the three a sound's role is shown in: an owner's or a
+/// regular's, which the editor offers no place for, under the nearest.
+fn who_may_play(role: Role) -> Role {
+    match role {
+        Role::Mod => Role::Mod,
+        Role::Admin | Role::Owner => Role::Admin,
+        Role::Member | Role::Regular | Role::Unknown => Role::Member,
+    }
+}
+
 impl Client {
     /// How many sounds of one's own the role keeps on the server the call
     /// is on.
@@ -119,6 +129,14 @@ impl Client {
         let silenced = self.silenced().is_some();
         let can_play = self.voice.connected && !silenced;
         let playing = self.board_playing.as_deref();
+        // The channel of the call, which hears what is played.
+        let channel_name = self
+            .voice
+            .channel
+            .as_deref()
+            .and_then(|c| s.state.as_ref()?.channel(c))
+            .map(|c| c.name.clone())
+            .unwrap_or_default();
 
         // `.pads`: as many 72 pixels or more wide as the panel holds,
         // eight apart.
@@ -152,7 +170,8 @@ impl Client {
                 .child(
                     text(cut(name, 32))
                         .font(weight(TEXT_S, MEDIUM))
-                        .color(th.on_media)
+                        // Dark on a pale colour, white on a deep one.
+                        .color(parts::ink_on(colour))
                         .truncate()
                         .min_w(0.0),
                 )
@@ -367,6 +386,7 @@ impl Client {
                 .on_press(|this: &mut Client| {
                     this.board_edit = !this.board_edit;
                     this.board_pad = None;
+                    this.board_delete = false;
                 }),
             )
             .child(
@@ -425,8 +445,18 @@ impl Client {
             .fill(th.surface)
             .scroll(ScrollSpec::default())
             .child(top)
-            // Why nothing can be played now, and what to do about it.
-            .children((!can_play).then(|| {
+            // Why nothing can be played now, and what to do about it; or,
+            // when it can, who hears it.
+            .child(if can_play {
+                parts::hint(
+                    tp(
+                        "native.sound.playsTo",
+                        &[("channel", &cut(&channel_name, 64))],
+                    ),
+                    th,
+                )
+                .key("board-to")
+            } else {
                 parts::hint(
                     if silenced {
                         t("people.sound.silenced")
@@ -436,7 +466,7 @@ impl Client {
                     th,
                 )
                 .key("board-idle")
-            }))
+            })
             .child(body)
             .raise()
             .on_background_press(|_: &mut Client| {})
@@ -452,6 +482,7 @@ impl Client {
 
     /// Opens the editor of a sound, or closes it when it is open.
     fn open_pad(&mut self, pad: Pad, name: &str, tx: &mut Tx) {
+        self.board_delete = false;
         if self.board_pad.as_ref().is_some_and(|(p, _)| *p == pad) {
             self.board_pad = None;
             return;
@@ -553,6 +584,7 @@ impl Client {
     }
 
     fn remove_pad(&mut self, _tx: &mut Tx) {
+        self.board_delete = false;
         let Some((pad, _)) = self.board_pad.take() else {
             return;
         };
@@ -584,20 +616,32 @@ impl Client {
         _cx: &mut Cx<Client>,
     ) -> El {
         let th = &self.th;
-        let mut swatches = row().flex_wrap().gap(S2);
+        // One of them, said as one (a radio each, named by its colour);
+        // the chosen one with a line around it, two pixels off.
+        let mut swatches = row()
+            .flex_wrap()
+            .gap(S2)
+            .padding(S1)
+            .role("radiogroup")
+            .label(t("people.sound.colour"));
         for c in palette() {
             let chosen_now = c.clone();
+            let on = colour.as_deref() == Some(c.as_str());
             let mut swatch = el()
                 .key(format!("board-pad-colour-{c}"))
-                .size(22.0, 22.0)
-                .radius(11.0)
+                .role("radio")
+                .checked(on)
+                .focusable(true)
+                .label(c.clone())
+                .size(24.0, 24.0)
+                .radius(12.0)
                 .cursor(Cursor::Pointer)
                 .fill(chosen(&c).unwrap_or(th.fill_hover))
                 .on_press_tx(move |this: &mut Client, tx| {
                     this.change_pad(Some(&chosen_now), None, tx)
                 });
-            if colour.as_deref() == Some(c.as_str()) {
-                swatch = swatch.border(2.0, th.text);
+            if on {
+                swatch = swatch.outline(2.0, 2.0, th.text);
             }
             swatches = swatches.child(swatch);
         }
@@ -642,36 +686,76 @@ impl Client {
             .child(
                 row()
                     .gap(S2)
+                    .center_y()
                     .child(el().grow(1.0).min_w(0.0).child(name))
                     .child(
-                        parts::small_btn("board-pad-save", t("common.save"), Kind::Plain, th)
+                        parts::btn("board-pad-save", t("common.save"), Kind::Plain, th)
                             .on_press_tx(|this: &mut Client, tx| this.change_pad(None, None, tx)),
                     ),
             )
             .child(parts::field(t("people.sound.colour"), swatches, th))
             .child(hex);
         if let (Pad::Server(_), Some(role)) = (&pad, role) {
-            let mut roles = col().gap(S1);
+            // One of three, all in view (`.seg`).
+            let mut roles = parts::seg(th)
+                .role("radiogroup")
+                .label(t("people.sound.whoMayPlay"));
             for (label, r) in [
                 (t("people.sound.everyone"), Role::Member),
                 (t("people.sound.modsUp"), Role::Mod),
                 (t("people.sound.admins"), Role::Admin),
             ] {
                 roles = roles.child(
-                    parts::check(format!("board-pad-role-{r:?}"), label, role == r, th)
-                        .on_press_tx(move |this: &mut Client, tx| {
-                            this.change_pad(None, Some(r), tx)
-                        }),
+                    parts::seg_option_in(
+                        format!("board-pad-role-{r:?}"),
+                        label,
+                        who_may_play(role) == r,
+                        true,
+                        th,
+                    )
+                    .on_press_tx(move |this: &mut Client, tx| this.change_pad(None, Some(r), tx)),
                 );
             }
             editor = editor.child(parts::field(t("people.sound.whoMayPlay"), roles, th));
         }
-        editor.child(
-            row().justify_end().child(
-                parts::small_btn("board-pad-delete", t("common.delete"), Kind::Danger, th)
-                    .on_press_tx(|this: &mut Client, tx| this.remove_pad(tx)),
-            ),
-        )
+        // Deleting asks first, in place: a server's sound goes for
+        // everyone on it.
+        if self.board_delete {
+            let ask = if matches!(pad, Pad::Server(_)) {
+                t("native.sound.deleteAsk")
+            } else {
+                t("native.sound.deleteOwnAsk")
+            };
+            editor.child(
+                row()
+                    .key("board-pad-ask")
+                    .gap(S2)
+                    .center_y()
+                    .flex_wrap()
+                    .child(
+                        parts::words(ask, th.text)
+                            .wrap()
+                            .grow(1.0)
+                            .shrink()
+                            .min_w(0.0),
+                    )
+                    .child(
+                        parts::small_btn("board-pad-delete", t("common.delete"), Kind::Danger, th)
+                            .on_press_tx(|this: &mut Client, tx| this.remove_pad(tx)),
+                    )
+                    .child(
+                        parts::small_btn("board-pad-keep", t("native.sound.keep"), Kind::Quiet, th)
+                            .on_press(|this: &mut Client| this.board_delete = false),
+                    ),
+            )
+        } else {
+            editor.child(
+                row().justify_end().child(
+                    parts::small_btn("board-pad-delete", t("common.delete"), Kind::Danger, th)
+                        .on_press(|this: &mut Client| this.board_delete = true),
+                ),
+            )
+        }
     }
 
     fn add_own_sound(&mut self, tx: &mut Tx) {
@@ -788,6 +872,25 @@ mod tests {
         for bad in ["", "#", "#fff", "#12345g", "#1234567", "red", "##112233"] {
             assert_eq!(hex_colour(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn a_sounds_role_is_one_of_the_three_offered() {
+        let offered = [Role::Member, Role::Mod, Role::Admin];
+        for role in [
+            Role::Member,
+            Role::Regular,
+            Role::Mod,
+            Role::Admin,
+            Role::Owner,
+            Role::Unknown,
+        ] {
+            let shown = who_may_play(role);
+            assert!(offered.contains(&shown), "{role:?}");
+        }
+        assert_eq!(who_may_play(Role::Mod), Role::Mod);
+        assert_eq!(who_may_play(Role::Owner), Role::Admin);
+        assert_eq!(who_may_play(Role::Regular), Role::Member);
     }
 
     #[test]

@@ -1521,19 +1521,8 @@ impl Client {
                 open.on_press(|c: &mut Client| c.open_case())
             });
         }
-        if let Some(won) = d.won.clone()
-            && d.scene.as_ref().is_some_and(|s| s.revealed(now))
-        {
-            if held.worn.as_deref() == Some(won.as_str()) {
-                foot = foot.child(parts::hint(t("cases.onCard"), th).key("case-worn"));
-            } else if held.item(&won).is_some() {
-                let k = key.clone();
-                foot = foot.child(
-                    parts::btn("case-wear", t("cases.wear"), Kind::Plain, th)
-                        .on_press(move |c: &mut Client| c.wear(&k, Some(won.clone()))),
-                );
-            }
-        }
+        // What was in it is put on the card from beside the stage, where
+        // it stands picked once it is shown (`picked_view`): not here too.
         foot = foot.child(el().grow(1.0)).child(
             parts::words(
                 if held.n == 0 {
@@ -1742,6 +1731,9 @@ impl Client {
                     .shrink()
                     .min_h(0.0)
                     .scroll(rune::ScrollSpec::default())
+                    // What is below the fold (how cases are earned) shows
+                    // that it is there.
+                    .scroll_edge_fade(24.0)
                     .child(
                         col()
                             .grow(1.0)
@@ -1887,7 +1879,6 @@ impl Client {
             Phase::Reveal(t) => {
                 let won = &scene.won;
                 let rank = won.tier.min(skin::MAX_TIER);
-                let (finish, pattern) = won.facts();
                 let tint = colour(rank);
                 let (size, seen) = if scene.motion {
                     let length = (420.0 + f64::from(rank) * 60.0) / 1000.0;
@@ -1950,6 +1941,8 @@ impl Client {
                         );
                     }
                 }
+                // Its finish, pattern and heat stand beside the stage,
+                // where it is picked once shown (`picked_view`): not twice.
                 col()
                     .key("unbox-reveal")
                     .center()
@@ -1964,24 +1957,6 @@ impl Client {
                             .gap(S2)
                             .child(parts::swatch(Some(tint), true, th))
                             .child(text(tier_name(rank)).font(TEXT_L).color(th.text)),
-                    )
-                    .child(
-                        parts::hint(
-                            format!(
-                                "{} {}",
-                                tp(
-                                    "cases.item.about",
-                                    &[
-                                        ("finish", &finish_name(finish)),
-                                        ("pattern", &pattern.to_string()),
-                                        ("heat", &heat_of(won)),
-                                    ],
-                                ),
-                                tp("cases.odds.of", &[("n", &ODDS[rank as usize].to_string())]),
-                            ),
-                            th,
-                        )
-                        .key("unbox-about"),
                     )
             }
         }

@@ -736,16 +736,16 @@ async fn the_window_with_something_in_it() {
     screenshot("look-16b-share-menu");
     // The menu hangs above the button: the note on sharing a window (a
     // window is offered here) stands under the targets and lifts them.
-    click(447, 507);
+    click(447, 493);
     app.expect("what is shared chosen", |l| {
         l == "TRACE share target screen"
     })
     .await;
     // Text or a game is asked in the same place.
-    click(447, 715);
+    click(447, 701);
     app.expect("a game chosen", |l| l == "TRACE share kind motion")
         .await;
-    click(447, 679);
+    click(447, 665);
     app.expect("text chosen", |l| l == "TRACE share kind detail")
         .await;
     xdotool(&["key", "Escape"]);
@@ -754,7 +754,7 @@ async fn the_window_with_something_in_it() {
     tokio::time::sleep(Duration::from_millis(800)).await;
     screenshot("look-17-board");
     // Edit, at the top of the board beside the voice panel.
-    click(698, 631);
+    click(698, 599);
     // Under load the board takes a while to turn to changing its sounds:
     // a pad pressed before that plays.
     tokio::time::sleep(Duration::from_millis(1200)).await;
@@ -770,19 +770,23 @@ async fn the_window_with_something_in_it() {
     .await;
     tokio::time::sleep(Duration::from_millis(500)).await;
     screenshot("look-18-sound-editor");
-    click(571, 523);
+    click(583, 544);
     app.expect("the sound in blue", |l| {
         l == "TRACE sounds Bell ring:Member:#44689c"
     })
     .await;
-    click(448, 761);
+    click(604, 793);
     app.expect("the sound for moderators", |l| {
         l == "TRACE sounds Bell ring:Mod:#44689c"
     })
     .await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     screenshot("look-19-sound-changed");
+    // Delete asks first, in place; the second Delete deletes.
     click(736, 834);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    screenshot("look-19b-sound-delete-ask");
+    click(DELETE_SOUND.0, DELETE_SOUND.1);
     app.expect("the sound gone", |l| l.trim_end() == "TRACE sounds")
         .await;
 
@@ -1277,13 +1281,16 @@ async fn a_case_open_and_idle() {
     measure("no case open").await;
 }
 
+/// Delete in the question a sound's Delete asks, at the board's foot.
+const DELETE_SOUND: (u32, u32) = (672, 842);
+
 /// Where the collection's buttons are, in the window as it opens.
 const NEWS_SHOW: (u32, u32) = (826, 128);
-const OPEN_CASE: (u32, u32) = (404, 545);
-const WEAR: (u32, u32) = (604, 458);
+const OPEN_CASE: (u32, u32) = (404, 451);
+const WEAR: (u32, u32) = (1048, 438);
 /// With an item held: the button that opens a case, and the card in the
 /// right-hand column once a case was opened.
-const OPEN_HELD: (u32, u32) = (404, 519);
+const OPEN_HELD: (u32, u32) = (404, 451);
 const MINE_CARD: (u32, u32) = (1040, 575);
 
 /// Half a second of a tone, as a WAV: a sound for the soundboard.
