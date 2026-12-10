@@ -782,7 +782,7 @@ Native today: `Dialog::Picture` (dialogs.rs:2917-2946): the name as title, a clo
 | Size and "i of n" (`chat.viewer.position`) | Lightbox.svelte:260-265 | native/src/ui/viewer.rs:420-432 (`chat.viewer.position`, size) | present | - | - |
 | Zoom out / in buttons (`chat.viewer.zoomOut`, `zoomIn`), scale button that fits (`chat.viewer.scale`, `fit`) | Lightbox.svelte:117-118, 268-276 | native/src/ui/viewer.rs:434-465 (`chat.viewer.zoomOut`, `zoomIn`, `scale`, `fit`) | present | - | - |
 | Download (`chat.file.download`) | Lightbox.svelte:277-279 | native/src/ui/viewer.rs:468-476 (`chat.file.download`, `viewer_save` 358) | present | - | - |
-| Open in browser (`chat.file.openOriginal`) | Lightbox.svelte:280-284 | native/src/ui/viewer.rs:477-484 (`chat.file.openOriginal`, `viewer_external` 381) | present | - | - |
+| Open in browser (`chat.file.openOriginal`) | Lightbox.svelte:280-284 | native/src/ui/viewer.rs:477-484 (`chat.file.openOriginal`, `viewer_external` 381) | present | Its tooltip says the address carries the member's file key (`native.viewer.openOriginal`); the bytes already checked are not opened from a file instead (that would hand a server's file to whatever program the system picks) | - |
 | Close button (`common.close`) | Lightbox.svelte:285-287 | native/src/ui/viewer.rs:485-488 | present | - | - |
 | Previous / next buttons through the pictures of the message | Lightbox.svelte:120-123, 326-333 | native/src/ui/viewer.rs:605-655 (`chat.viewer.previous`, `next`) | present | - | - |
 | Keys: Escape closes; ←/→ step; `+`/`=` in, `-`/`_` out, `0` fit; Tab kept inside | Lightbox.svelte:205-241 | native/src/ui/viewer.rs:323-356 (`viewer_key`: arrows, + = - _ 0), native/src/ui.rs:3997, 4001 (Escape); Tab held by `modal_tx` | present | - | - |

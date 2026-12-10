@@ -111,4 +111,6 @@ export default {
   'native.menu.savePicture': 'Save picture',
   'native.menu.markRead': 'Mark as read',
   'native.menu.copyName': 'Copy name',
+  'native.viewer.openOriginal':
+    'Open in browser. The address carries your personal file key for this server: anyone who sees it can fetch its files as you.',
 };

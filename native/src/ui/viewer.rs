@@ -485,11 +485,13 @@ impl Client {
             );
         if let Some(url) = self.viewer_external(p) {
             tools = tools.child(
-                tool("viewer-external", "external", t("chat.file.openOriginal")).on_press_tx(
-                    move |_: &mut Client, tx| {
+                // The address hands the browser this member's file key:
+                // the tooltip says so before it is pressed.
+                tool("viewer-external", "external", t("chat.file.openOriginal"))
+                    .help(t("native.viewer.openOriginal"))
+                    .on_press_tx(move |_: &mut Client, tx| {
                         let _ = tx.open_url(&url);
-                    },
-                ),
+                    }),
             );
         }
         tools = tools.child(

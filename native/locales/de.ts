@@ -110,4 +110,6 @@ export default {
   'native.menu.savePicture': 'Bild speichern',
   'native.menu.markRead': 'Als gelesen markieren',
   'native.menu.copyName': 'Namen kopieren',
+  'native.viewer.openOriginal':
+    'Im Browser öffnen. Die Adresse enthält deinen persönlichen Dateischlüssel für diesen Server: Wer sie sieht, kann seine Dateien wie du abrufen.',
 };
