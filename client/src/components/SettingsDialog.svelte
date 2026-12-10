@@ -1,5 +1,5 @@
 <script module lang="ts">
-  type Tab = 'profile' | 'voice' | 'screen' | 'messages' | 'look' | 'about';
+  type Tab = 'profile' | 'voice' | 'screen' | 'messages' | 'look' | 'keys' | 'about';
   // Opening the settings again lands where they were left, until the page is reloaded.
   let last: Tab = 'profile';
 </script>
@@ -16,6 +16,7 @@
   import { LOCALES, formatNumber, t, type Key } from '../lib/i18n.svelte';
   import { cleanName, copyText, formatBytes, fingerprint, nameError } from '../lib/util';
   import { cardLook } from '../lib/look';
+  import { KEYS } from '../lib/keys';
   import Avatar from './Avatar.svelte';
   import SkinBand from './SkinBand.svelte';
   import Changelog from './Changelog.svelte';
@@ -60,6 +61,7 @@
         ['screen', 'settings.tab.screen'],
         ['messages', 'settings.tab.messages'],
         ['look', 'settings.tab.look'],
+        ['keys', 'settings.tab.keys'],
         ['about', 'settings.tab.about'],
       ] as const
     )
@@ -279,6 +281,15 @@
     }
     offered = null;
   }
+
+  /** The window's keys where this page runs (lib/keys.ts), named in its language: "Strg+Umschalt+S". */
+  const windowKeys = KEYS.flatMap((k) => {
+    const key = desktop ? k.desktop : k.browser;
+    if (!key) return [];
+    const words = { Ctrl: t('settings.shortcuts.ctrl'), Shift: t('settings.shortcuts.shift'), PageDown: t('settings.shortcuts.pageDown') };
+    const shown = key.replace(/Ctrl|Shift|PageDown/g, (m) => words[m as keyof typeof words]);
+    return [{ action: k.action, shown }];
+  });
 
   function changed(reacquire: boolean) {
     app.settings.save();
@@ -999,6 +1010,17 @@
             <input type="checkbox" data-testid="less-motion-toggle" bind:checked={s.lessMotion} onchange={() => changed(false)} />
             <span>{t('settings.look.lessMotion')}</span>
           </label>
+        </section>
+      {:else if tab === 'keys'}
+        <section data-testid="window-keys">
+          {#each windowKeys as k (k.action)}
+            <div class="line">
+              <span class="grow">{t(`settings.shortcuts.${k.action}`)}</span>
+              <span class="mono" data-testid="window-key-{k.action}">{k.shown}</span>
+            </div>
+          {/each}
+          <p class="hint">{t('settings.shortcuts.hint')}</p>
+          {#if !desktop}<p class="hint">{t('settings.shortcuts.browser')}</p>{/if}
         </section>
       {:else}
         <section>

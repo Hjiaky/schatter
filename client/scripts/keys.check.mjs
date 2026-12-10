@@ -1,0 +1,101 @@
+// Self-check for src/lib/keys.ts: `node scripts/keys.check.mjs`.
+import assert from 'node:assert/strict';
+import { KEYS, REPEATS, keyAction } from '../src/lib/keys.ts';
+
+/** A key press as a browser reports it: `mods` like "ctrl+shift", `key` what it types. */
+const press = (mods, key, code = /^[a-z]$/i.test(key) ? `Key${key.toUpperCase()}` : key) => ({
+  key,
+  code,
+  ctrlKey: mods.includes('ctrl'),
+  shiftKey: mods.includes('shift'),
+  altKey: mods.includes('alt'),
+  metaKey: mods.includes('meta'),
+});
+const desktop = (mods, key, code) => keyAction(press(mods, key, code), true);
+const browser = (mods, key, code) => keyAction(press(mods, key, code), false);
+
+// The desktop app has native's keys (native/src/ui.rs, Client::key).
+assert.equal(desktop('ctrl', 'j'), 'voice');
+assert.equal(desktop('ctrl+shift', 'J'), 'nextVoice');
+assert.equal(desktop('ctrl', 'm'), 'mute');
+assert.equal(desktop('ctrl', 'd'), 'deafen');
+assert.equal(desktop('ctrl', 'g'), 'gate');
+assert.equal(desktop('ctrl', 'e'), 'eph');
+assert.equal(desktop('ctrl+shift', 'S'), 'share');
+assert.equal(desktop('ctrl+shift', 'W'), 'watch');
+assert.equal(desktop('ctrl', 'Tab'), 'nextChannel');
+assert.equal(desktop('ctrl', 'PageDown'), 'nextServer');
+assert.equal(desktop('ctrl', ',', 'Comma'), 'settings');
+assert.equal(desktop('ctrl+shift', 'P'), 'game');
+assert.equal(desktop('ctrl+shift', 'O'), 'invite');
+assert.equal(desktop('ctrl+shift', 'G'), 'joinGame');
+assert.equal(desktop('ctrl+shift', 'K'), 'gameSound');
+// The stand-ins of a browser are not the desktop app's.
+assert.equal(desktop('alt+shift', 'J'), null);
+assert.equal(desktop('alt+shift', 'PageDown'), null);
+
+// A browser never hands a page Ctrl+Tab, Ctrl+PageDown or Ctrl+Shift+W; the developer consoles
+// and Firefox's private window are left to it. Alt+Shift stands in where it can.
+for (const [mods, key] of [
+  ['ctrl', 'Tab'],
+  ['ctrl', 'PageDown'],
+  ['ctrl+shift', 'W'],
+  ['ctrl+shift', 'J'],
+  ['ctrl+shift', 'K'],
+  ['ctrl+shift', 'P'],
+  ['alt+shift', 'Tab'],
+]) {
+  assert.equal(browser(mods, key), null, `${mods}+${key} is the browser's`);
+}
+assert.equal(browser('alt+shift', 'J'), 'nextVoice');
+assert.equal(browser('alt+shift', 'W'), 'watch');
+assert.equal(browser('alt+shift', 'P'), 'game');
+assert.equal(browser('alt+shift', 'K'), 'gameSound');
+assert.equal(browser('alt+shift', 'PageDown'), 'nextServer');
+// The keys a page may take are native's.
+assert.equal(browser('ctrl', 'j'), 'voice');
+assert.equal(browser('ctrl', 'm'), 'mute');
+assert.equal(browser('ctrl', 'd'), 'deafen');
+assert.equal(browser('ctrl', 'g'), 'gate');
+assert.equal(browser('ctrl', 'e'), 'eph');
+assert.equal(browser('ctrl+shift', 'S'), 'share');
+assert.equal(browser('ctrl+shift', 'O'), 'invite');
+assert.equal(browser('ctrl+shift', 'G'), 'joinGame');
+assert.equal(browser('ctrl', ',', 'Comma'), 'settings');
+
+// Every action has its key in the desktop app; no key does two things in either place.
+for (const where of ['desktop', 'browser']) {
+  const bound = KEYS.map((k) => k[where]).filter(Boolean);
+  assert.equal(new Set(bound).size, bound.length, `a key twice in the ${where}`);
+}
+assert.ok(KEYS.every((k) => k.desktop));
+assert.ok([...REPEATS].every((a) => KEYS.some((k) => k.action === a)));
+
+// Only the modifiers named: more or fewer is another key.
+assert.equal(desktop('ctrl+shift', 'M'), null);
+assert.equal(desktop('', 'j'), null);
+assert.equal(desktop('shift', 'J'), null);
+assert.equal(desktop('ctrl+shift', 'Tab'), null);
+// AltGr is Ctrl and Alt together on Windows, and types: Ctrl+Alt+E is a € there.
+assert.equal(desktop('ctrl+alt', 'e'), null);
+assert.equal(browser('ctrl+alt+shift', 'J'), null);
+// Super (Command on a Mac) is the system's.
+assert.equal(desktop('ctrl+meta', 'm'), null);
+assert.equal(browser('meta', 'j'), null);
+
+// A letter is the one the layout types: Ctrl and the key that types M on a French keyboard (at
+// the place of the US ;) mutes; the key at the US M's place, which types , there, does not mute.
+assert.equal(desktop('ctrl', 'm', 'Semicolon'), 'mute');
+assert.equal(desktop('ctrl', ',', 'KeyM'), 'settings');
+// Where a key types no Latin letter, its place counts: Ctrl and the key that types ь in a
+// Russian layout is Ctrl+M; on a Mac, Alt+Shift+J types Ô.
+assert.equal(desktop('ctrl', 'ь', 'KeyM'), 'mute');
+assert.equal(browser('alt+shift', 'Ô', 'KeyJ'), 'nextVoice');
+assert.equal(browser('alt+shift', '„', 'KeyW'), 'watch');
+// Keys with no action, and what is not a key at all.
+assert.equal(desktop('ctrl', 'x'), null);
+assert.equal(desktop('ctrl', 'Control', 'ControlLeft'), null);
+assert.equal(desktop('ctrl', '', ''), null);
+assert.equal(desktop('ctrl', 'Unidentified', ''), null);
+
+console.log(`keys ok: ${KEYS.length} actions`);

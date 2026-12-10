@@ -3,6 +3,16 @@
 The version number belongs to the desktop app. The web client is served by
 the server and gets the same changes as soon as the server is updated.
 
+## Unreleased
+
+**Keys**
+- The keys of the native client: Ctrl+J joins voice or leaves it, Ctrl+M
+  and Ctrl+D mute and deafen, Ctrl+E writes an ephemeral message,
+  Ctrl+Shift+S shares the screen, Ctrl+, opens the settings, and more for
+  voice channels, screens, channels, servers and games. In a browser
+  Alt+Shift stands in for the keys the browser keeps. Settings, Keys lists
+  them.
+
 ## 0.1.13 (2026-12-01)
 
 **Cases**

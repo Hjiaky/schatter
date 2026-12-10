@@ -17,8 +17,7 @@
 
   const conn = $derived(app.active);
   const channel = $derived(conn?.status === 'ready' ? conn.channel(conn.activeChannel) : undefined);
-  // In the direct messages only a conversation is shown; in a server's view only its channels.
-  const shown = $derived(channel && (channel.kind === 'dm') === app.dmView ? channel : undefined);
+  const shown = $derived(app.inView?.channel);
 
   // A conversation opened from anywhere (a member's menu, a notification) shows the direct messages.
   $effect(() => {
@@ -70,7 +69,10 @@
 <!-- A file dropped where nothing takes it would open in the tab, away from the app: it is held
      here, and an identity file among such files is offered to be taken. -->
 <svelte:window
-  onkeydown={() => app.noteActive()}
+  onkeydown={(e) => {
+    app.noteActive();
+    app.windowKey(e);
+  }}
   onpointerdown={() => app.noteActive()}
   onpointerover={wholeWhenCut}
   ondragover={(e) => {

@@ -8,6 +8,7 @@ const de: Record<keyof typeof en, string> = {
   'settings.tab.screen': 'Bildschirm',
   'settings.tab.messages': 'Nachrichten',
   'settings.tab.look': 'Aussehen',
+  'settings.tab.keys': 'Tasten',
   'settings.tab.about': 'Info',
 
   'settings.pressKey': 'Taste drücken',
@@ -103,6 +104,28 @@ const de: Record<keyof typeof en, string> = {
   'settings.keys.rules':
     'Sie wirken, während ein Spiel oder ein anderes Fenster im Vordergrund ist. Eine Taste braucht Strg, Alt oder <modkey>Super</modkey>, außer sie ist F1 bis F24. Nur Buchstaben, Ziffern und F-Tasten.',
   'settings.keys.superTip': 'Die Taste mit dem Windows-Zeichen; auf dem Mac Command.',
+
+  'settings.shortcuts.voice': 'Dem ersten Sprachkanal dieses Servers beitreten oder den Sprachchat verlassen',
+  'settings.shortcuts.nextVoice': 'Zum nächsten Sprachkanal wechseln',
+  'settings.shortcuts.mute': 'Stummschalten an oder aus',
+  'settings.shortcuts.deafen': 'Ton aus oder wieder an',
+  'settings.shortcuts.gate': 'Mikrofon immer senden oder nur, wenn du sprichst',
+  'settings.shortcuts.eph': 'Eine flüchtige Nachricht schreiben oder damit aufhören',
+  'settings.shortcuts.share': 'Bildschirm teilen oder damit aufhören',
+  'settings.shortcuts.watch': 'Den nächsten geteilten Bildschirm ansehen; siehst du alle, keinen mehr',
+  'settings.shortcuts.nextChannel': 'Nächster Textkanal',
+  'settings.shortcuts.nextServer': 'Nächster Server',
+  'settings.shortcuts.settings': 'Einstellungen',
+  'settings.shortcuts.game': 'Das unter „Spiele“ gewählte Spiel an diesem Fenster spielen oder das Spiel schließen',
+  'settings.shortcuts.invite': 'Diesen Kanal zum gewählten Spiel einladen oder das Spiel schließen',
+  'settings.shortcuts.joinGame': 'Der neuesten Spieleinladung hier folgen',
+  'settings.shortcuts.gameSound': 'Töne des Spiels an oder aus',
+  'settings.shortcuts.hint': 'Sie wirken auch, während du schreibst.',
+  'settings.shortcuts.browser':
+    'Im Browser gehören Strg+Tab, Strg+Bild ab und einige Tasten mehr dem Browser: Für die meisten steht Alt+Umschalt, der nächste Kanal hat keine Taste. Die Desktop-App hat sie alle mit Strg.',
+  'settings.shortcuts.ctrl': 'Strg',
+  'settings.shortcuts.shift': 'Umschalt',
+  'settings.shortcuts.pageDown': 'Bild ab',
 
   'settings.screen.what': 'Was du teilst',
   'settings.screen.detail': 'Text und Code',

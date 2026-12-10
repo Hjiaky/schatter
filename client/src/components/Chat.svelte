@@ -487,6 +487,17 @@
     input?.focus();
   }
 
+  // Its key (lib/keys.ts) works wherever the keys are; when it is on, it can always be put off.
+  $effect(() => {
+    const key = () => {
+      if (canEph || eph) toggleEph();
+    };
+    app.ephKey = key;
+    return () => {
+      if (app.ephKey === key) app.ephKey = null;
+    };
+  });
+
   // What was to go ephemerally is kept by nobody, like its text: it does not wait for its channel.
   $effect(() => {
     void channel.id;

@@ -7,6 +7,7 @@ export default {
   'settings.tab.screen': 'Screen sharing',
   'settings.tab.messages': 'Messages',
   'settings.tab.look': 'Appearance',
+  'settings.tab.keys': 'Keys',
   'settings.tab.about': 'About',
 
   'settings.pressKey': 'Press a key',
@@ -99,6 +100,28 @@ export default {
   'settings.keys.rules':
     'They work while a game or another window is in front. A key needs Ctrl, Alt or <modkey>Super</modkey>, unless it is F1 to F24. Only letters, digits and F-keys.',
   'settings.keys.superTip': 'The key with the Windows sign; Command on a Mac.',
+
+  'settings.shortcuts.voice': 'Join the first voice channel of this server, or leave voice',
+  'settings.shortcuts.nextVoice': 'Go to the next voice channel',
+  'settings.shortcuts.mute': 'Mute, or unmute',
+  'settings.shortcuts.deafen': 'Deafen, or undeafen',
+  'settings.shortcuts.gate': 'Send the microphone always, or only when you speak',
+  'settings.shortcuts.eph': 'Write an ephemeral message, or stop',
+  'settings.shortcuts.share': 'Share your screen, or stop',
+  'settings.shortcuts.watch': 'Watch the next screen shared; once you watch them all, stop',
+  'settings.shortcuts.nextChannel': 'Next text channel',
+  'settings.shortcuts.nextServer': 'Next server',
+  'settings.shortcuts.settings': 'Settings',
+  'settings.shortcuts.game': 'Play the game picked under Games at this window, or close the game',
+  'settings.shortcuts.invite': 'Invite this channel to the game picked, or close the game',
+  'settings.shortcuts.joinGame': 'Join the newest game invitation here',
+  'settings.shortcuts.gameSound': 'Game sounds on or off',
+  'settings.shortcuts.hint': 'They work while you write, too.',
+  'settings.shortcuts.browser':
+    'In a browser, Ctrl+Tab, Ctrl+Page Down and a few more keys stay the browser’s: Alt+Shift stands in for most of them, and the next channel has no key. The desktop app has them all with Ctrl.',
+  'settings.shortcuts.ctrl': 'Ctrl',
+  'settings.shortcuts.shift': 'Shift',
+  'settings.shortcuts.pageDown': 'Page Down',
 
   'settings.screen.what': 'What you share',
   'settings.screen.detail': 'Text and code',

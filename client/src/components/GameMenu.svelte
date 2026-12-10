@@ -7,7 +7,6 @@
   import { t, tn } from '../lib/i18n.svelte';
   import { dismissable } from '../lib/actions';
   import { GAMES, type GameInfo } from '../lib/game/games';
-  import { invitationIn, playable } from '../lib/game/invitation';
   import type { Channel } from '../lib/protocol';
   import type { ServerConn } from '../lib/server.svelte';
   import Icon from './Icon.svelte';
@@ -22,22 +21,8 @@
     if (open && app.gameHashes === null) void app.loadGames();
   });
 
-  // The newest invitation in this channel this client can join: signed by its author, someone
-  // else's, for a game it has, at a table it is not at.
-  const joinable = $derived.by(() => {
-    const hashes = app.gameHashes;
-    if (!conn.has('table') || !hashes) return null;
-    const items = conn.logs[channel.id]?.items ?? [];
-    for (let i = items.length - 1; i >= 0; i--) {
-      const m = items[i];
-      if (m.verified !== true || m.pending) continue;
-      const invitation = invitationIn(m.meta, m.channel);
-      if (!invitation || m.author === conn.me?.id || app.atTableOf(conn, invitation.table)) continue;
-      const game = playable(invitation, hashes);
-      if (game) return { invitation, game };
-    }
-    return null;
-  });
+  // The newest invitation in this channel this client can join (its key: lib/keys.ts).
+  const joinable = $derived(app.joinableIn(conn, channel.id));
 
   const waiting = $derived(app.waitingFor);
 
