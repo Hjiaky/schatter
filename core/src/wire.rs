@@ -122,6 +122,30 @@ pub enum Request {
         act: String,
         sig: String,
     },
+    /// The unsigned frames of servers from before `act` (no feature `act`
+    /// in the server's list), as the web client sends them to such a
+    /// server: [`crate::Handle::act_unsigned`]. A server that has `act`
+    /// refuses them.
+    ChannelCreate {
+        name: String,
+        kind: ChannelKind,
+    },
+    ChannelDelete {
+        id: String,
+    },
+    ServerRename {
+        name: String,
+    },
+    InviteCreate {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        max_uses: Option<u32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        expires_in: Option<i64>,
+    },
+    SetRole {
+        user: String,
+        role: Role,
+    },
     Delete {
         channel: String,
         id: String,
@@ -180,6 +204,15 @@ pub enum Request {
     },
     DmPolicy {
         allow: String,
+    },
+    /// Puts one of my conversations away, or takes it out again (feature
+    /// `archive`). `seq`: the newest message I have of it, so that one on
+    /// its way brings it back at once.
+    DmArchive {
+        channel: String,
+        on: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        seq: Option<i64>,
     },
     /// Asks `to` for their attention; made with [`crate::Handle::poke`].
     Poke {
@@ -519,6 +552,10 @@ pub struct Limits {
     pub meta: usize,
     pub name: usize,
     pub channel_name: usize,
+    /// The server's own name, in characters.
+    pub server_name: usize,
+    /// The reason given to a time-out, kick or ban, in characters.
+    pub reason: usize,
     pub avatar: usize,
     pub avatar_side: u32,
     pub upload: u64,
@@ -552,6 +589,8 @@ impl Default for Limits {
             meta: 4096,
             name: 32,
             channel_name: 48,
+            server_name: 48,
+            reason: 200,
             avatar: 256 * 1024,
             avatar_side: 1024,
             upload: 0,
@@ -787,6 +826,11 @@ pub struct Dm {
     pub last_seq: i64,
     #[serde(default)]
     pub read_seq: Option<i64>,
+    /// Set while this person has put the conversation away (feature
+    /// `archive`): the newest message they had of it then. It counts as
+    /// archived for as long as `last_seq` is no later ([`Dm::archived`]).
+    #[serde(default)]
+    pub archived: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -1112,8 +1156,12 @@ impl Ready {
         // under another id a server could show what someone signed in a
         // channel as said to one alone.
         let (server, me) = (&self.server.id, &self.me.id);
-        self.dms
-            .retain(|dm| dm.channel == schatter_proto::dm_channel_id(server, me, &dm.peer));
+        self.dms.retain(|dm| {
+            dm.sound() && dm.channel == schatter_proto::dm_channel_id(server, me, &dm.peer)
+        });
+        for dm in &mut self.dms {
+            dm.mend();
+        }
         // Nothing larger than it can be: see [`MAX_NAME_BYTES`].
         self.members.retain(Member::sound);
         self.channels.retain(Channel::sound);
@@ -1322,6 +1370,14 @@ pub enum Frame {
         entries: Vec<AuditEntry>,
         #[serde(default)]
         more: bool,
+        /// Where to ask on from for older entries (`audit_get`'s
+        /// `before`): the last entry the server read, which the reader
+        /// may not have been shown. Servers from before it say nothing,
+        /// and a client goes on from the last entry it has. The server's
+        /// word, and only a place a log can have: the session leaves out
+        /// one that is not above zero.
+        #[serde(default)]
+        next: Option<i64>,
     },
     MemberInfo {
         info: MemberInfo,
@@ -1429,6 +1485,87 @@ impl Frame {
         Ok(frame)
     }
 
+    /// Whether a frame that is only passed on, and holds nothing in the
+    /// state, is within the bounds of what a server sends: every id and
+    /// text, and every list of it. The other kinds are held to theirs by
+    /// [`Frame::fits`], one by one. A server lists no more than a thousand
+    /// invites or bans, two thousand files, a thousand blocked or a
+    /// hundred entries of its log, so what has more than [`MAX_LISTING`]
+    /// is not what any sends.
+    pub fn bounded(&self) -> bool {
+        match self {
+            Frame::FileTicket { id, url } => id_fits(id) && url.len() <= MAX_URL,
+            Frame::EphSent { id, .. } | Frame::EphAck { id } | Frame::Poked { id } => id_fits(id),
+            Frame::EphPiece { id, data, .. } => {
+                id_fits(id) && data.len() <= crate::ephemeral::MAX_PIECE.div_ceil(3) * 4
+            }
+            Frame::EphEnd { id, reason } => id_fits(id) && id_fits(reason),
+            Frame::Files { channel, entries } => {
+                id_fits(channel)
+                    && entries.len() <= MAX_LISTING
+                    && entries.iter().all(|e| {
+                        [&e.id, &e.hash, &e.mime, &e.uploader, &e.msg]
+                            .into_iter()
+                            .all(|t| id_fits(t))
+                            && e.thumb.as_deref().is_none_or(id_fits)
+                            && e.folder.len() <= MAX_FILE_NAME
+                            && e.name.len() <= MAX_FILE_NAME
+                    })
+            }
+            Frame::FileChanged { .. } => self.fits(),
+            Frame::DmSettings { blocked, .. } => list_fits(blocked, MAX_LISTING, MAX_ID),
+            Frame::Acl { channel, lists } => {
+                id_fits(channel)
+                    && lists.len() <= MAX_LIST
+                    && lists
+                        .iter()
+                        .all(|(k, v)| id_fits(k) && list_fits(v, MAX_LISTING, MAX_ID))
+            }
+            Frame::Read { channel, .. } | Frame::ChannelDeleted { id: channel } => id_fits(channel),
+            Frame::Notify { scope, level } => {
+                id_fits(scope) && level.as_deref().is_none_or(id_fits)
+            }
+            Frame::Invites { invites } => {
+                invites.len() <= MAX_LISTING
+                    && invites
+                        .iter()
+                        .all(|i| id_fits(&i.code) && id_fits(&i.created_by))
+            }
+            Frame::Bans { bans } => {
+                bans.len() <= MAX_LISTING
+                    && bans.iter().all(|b| {
+                        id_fits(&b.user)
+                            && id_fits(&b.by)
+                            && b.name.as_ref().is_none_or(|n| n.len() <= MAX_NAME)
+                            && b.reason.as_ref().is_none_or(|r| r.len() <= MAX_TOPIC)
+                    })
+            }
+            Frame::MemberInfo { info } => {
+                id_fits(&info.user)
+                    && info.name.len() <= MAX_NAME
+                    && id_fits(&info.status)
+                    && info.invite.as_deref().is_none_or(id_fits)
+                    && info.invited_by.as_deref().is_none_or(id_fits)
+            }
+            Frame::Presence { presence } => id_fits(&presence.user),
+            Frame::ScreenCodecs { accepts } => list_fits(accepts, MAX_LIST, MAX_NAME),
+            Frame::Invite { code } => id_fits(code),
+            Frame::Acted { id } => id_fits(id),
+            // A page of the audit log is a hundred entries at most, and
+            // what each says was held to 4 kB when it was done.
+            Frame::Audit { entries, .. } => {
+                entries.len() <= MAX_LISTING
+                    && entries.iter().all(|e| {
+                        id_fits(&e.id)
+                            && id_fits(&e.actor)
+                            && e.sig.as_deref().is_none_or(id_fits)
+                            && e.act.len() <= MAX_META
+                    })
+            }
+            _ => true,
+        }
+    }
+
     /// Whether what this frame carries for a client to keep is within the
     /// bounds below: every text, list and message of it.
     pub fn fits(&self) -> bool {
@@ -1498,6 +1635,10 @@ pub const MAX_FILE_NAME: usize = 1024;
 pub const MAX_LIST: usize = 256;
 /// Who may watch one screen: everyone in a voice channel.
 pub const MAX_VIEWERS: usize = 1024;
+/// Entries of a listing a server sends whole: files, invites, bans, blocks.
+pub const MAX_LISTING: usize = 4096;
+/// Bytes of an address a server gives for an upload.
+pub const MAX_URL: usize = 2048;
 /// Groups of a server.
 pub const MAX_GROUPS: usize = 1024;
 /// Bytes of how a server describes the packages of its apps.
@@ -1581,8 +1722,29 @@ impl Channel {
 }
 
 impl Dm {
+    /// Whether this is no larger than a conversation can be: its id and
+    /// the other person's are ids. Its id is a hash of theirs, so a server
+    /// that makes it so can name anything as the other person.
+    pub fn sound(&self) -> bool {
+        ids([&self.channel, &self.peer])
+    }
+
     pub fn fits(&self) -> bool {
         id_fits(&self.channel) && id_fits(&self.peer)
+    }
+
+    /// Whether it is put away: nothing came into it since it was.
+    pub fn archived(&self) -> bool {
+        self.archived.is_some_and(|mark| self.last_seq <= mark)
+    }
+
+    /// A mark of the archive no later than the newest message: a server
+    /// keeps it so, and one later than that would keep the conversation
+    /// away whatever came into it after.
+    pub fn mend(&mut self) {
+        if let Some(mark) = &mut self.archived {
+            *mark = (*mark).min(self.last_seq);
+        }
     }
 }
 
@@ -1629,5 +1791,34 @@ impl Ready {
             && self.groups.iter().all(Group::fits)
             && self.dms.iter().all(Dm::fits)
             && id_fits(&self.file_key)
+    }
+}
+
+#[cfg(test)]
+mod limits_tests {
+    use super::*;
+
+    #[test]
+    fn a_servers_own_name_has_the_limit_the_server_says_or_the_one_it_had() {
+        let told: Limits = serde_json::from_str(r#"{"server_name":20,"name":16}"#).unwrap();
+        assert_eq!((told.server_name, told.name), (20, 16));
+        // A server from before it said so: what servers allowed.
+        let silent: Limits = serde_json::from_str(r#"{"name":16}"#).unwrap();
+        assert_eq!(silent.server_name, 48);
+        assert_eq!(Limits::default().server_name, 48);
+        // Not a number: no limits at all, as with every other field.
+        assert!(serde_json::from_str::<Limits>(r#"{"server_name":"x"}"#).is_err());
+    }
+
+    /// The reason of a moderation has the limit the server says, or the one
+    /// it had.
+    #[test]
+    fn a_reason_has_the_limit_the_server_says_or_the_one_it_had() {
+        let told: Limits = serde_json::from_str(r#"{"reason":120}"#).unwrap();
+        assert_eq!(told.reason, 120);
+        let silent: Limits = serde_json::from_str(r#"{"name":16}"#).unwrap();
+        assert_eq!(silent.reason, 200);
+        assert_eq!(Limits::default().reason, 200);
+        assert!(serde_json::from_str::<Limits>(r#"{"reason":-1}"#).is_err());
     }
 }

@@ -1,10 +1,17 @@
 name: native
 
 # The native client: its tests, the whole program on a virtual display, and
-# the program as an AppImage and a Windows installer. Started by hand or by
+# its packages: for Linux a tarball, a deb, an rpm and an AppImage, each
+# unpacked and started once; for Windows the program alone and an
+# installer, installed, started and removed. Started by hand or by
 # a tag `native-v<version>`; the tag must match native/Cargo.toml. Windows
 # minutes cost more: by hand it builds only when asked to, by a tag always.
-# A tag also publishes both as a GitHub release.
+# A tag also publishes them as a GitHub release, with SHA256SUMS and
+# schatter-native-<version>.json (native/packaging/manifest.sh).
+#
+# Signing: the Windows program and installer are signed where the secrets
+# NATIVE_WINDOWS_CERTIFICATE (a .pfx, base64) and
+# NATIVE_WINDOWS_CERTIFICATE_PASSWORD are set, and left unsigned where not.
 
 on:
   workflow_dispatch:
@@ -37,8 +44,9 @@ jobs:
           sudo apt-get install -y --no-install-recommends cmake pkg-config libxkbcommon-dev libxkbcommon-x11-dev \
             libwayland-dev libvulkan-dev libfontconfig-dev libxcb1-dev libasound2-dev \
             libpipewire-0.3-dev clang dbus pipewire pipewire-pulse pipewire-alsa wireplumber pulseaudio-utils \
-            xdg-desktop-portal gstreamer1.0-pipewire gstreamer1.0-plugins-base gstreamer1.0-tools \
-            sway grim xserver-xorg-core xserver-xorg-video-dummy x11-xserver-utils xvfb openbox xdotool imagemagick mesa-vulkan-drivers
+            xdg-desktop-portal xdg-desktop-portal-wlr gstreamer1.0-pipewire gstreamer1.0-plugins-base gstreamer1.0-tools \
+            sway grim xserver-xorg-core xserver-xorg-video-dummy x11-xserver-utils xvfb openbox xdotool xclip xterm imagemagick mesa-vulkan-drivers \
+            rpm cpio desktop-file-utils appstream
       - run: cargo fmt --all -- --check
         working-directory: native
       # --locked everywhere: Rune builds only with the versions in native/Cargo.lock.
@@ -65,6 +73,11 @@ jobs:
       # the compositor's backend.
       - run: ./wayland.sh
         working-directory: native
+      # The same against a real compositor (headless Sway) and its portal:
+      # skips, saying why, where the wlroots backend refuses a compositor
+      # without a graphics card.
+      - run: ./wayland-share.sh
+        working-directory: native
       # Several monitors and twice the scale, on Xorg's dummy driver.
       - run: ./screens.sh
         working-directory: native
@@ -72,16 +85,19 @@ jobs:
           SUDO: sudo
       - run: cargo build --release --locked
         working-directory: native
-      - name: AppImage
+      - name: Packages
         run: |
           v=$(sed -n 's/^version = "\(.*\)"$/\1/p' native/Cargo.toml | head -1)
           curl -fsSL -o "$RUNNER_TEMP/appimagetool" \
             https://github.com/AppImage/appimagetool/releases/download/1.9.0/appimagetool-x86_64.AppImage
           echo "46fdd785094c7f6e545b61afcfb0f3d98d8eab243f644b4b17698c01d06083d1  $RUNNER_TEMP/appimagetool" | sha256sum -c
           chmod +x "$RUNNER_TEMP/appimagetool"
-          mkdir out && cp native/target/release/schatter-native "out/schatter-native-$v-linux-x86_64"
-          native/packaging/appimage.sh "$RUNNER_TEMP/appimagetool" "$v" "$PWD/out"
-          (cd out && sha256sum -- * > SHA256SUMS)
+          native/packaging/linux.sh "$v" "$PWD/out" "$RUNNER_TEMP/appimagetool"
+          # All four, or none: a tool that is missing here is a mistake here.
+          test "$(ls out | wc -l)" = 4
+          native/packaging/manifest.sh "$v" out
+      # Each package unpacked into a root of its own and started.
+      - run: native/packaging/try-linux.sh "$PWD/out" "$RUNNER_TEMP/shots/packages"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-linux
@@ -101,24 +117,105 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # What the Linux job's clippy cannot see: the Windows code (toasts,
+      # tray, taskbar), with the same rules.
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        working-directory: native
+      # Includes, not ignored, what Windows' own XML parser makes of a
+      # toast with markup in its text (src/desktop/windows.rs).
       - run: cargo test --workspace --locked
         working-directory: native
         env:
           SCHATTER_AUDIO_EXPECT_NONE: 1
-      # The screen captured with GDI: a window painted one colour, the
-      # whole screen and that window alone.
+      # A test that ends the whole test program (a fault in memory, a stack
+      # that ran out) leaves no name behind: one at a time, the last line
+      # names it.
+      - name: Which test, if the program's tests ended early
+        if: failure()
+        shell: bash
+        working-directory: native
+        env:
+          SCHATTER_AUDIO_EXPECT_NONE: 1
+          RUST_BACKTRACE: 1
+        run: |
+          # Each test in a program of its own: one that ends the program is
+          # named, and every other one still runs. The test program is run
+          # itself, as cargo takes most of a minute to start on the runner;
+          # its path comes as JSON, with each backslash written twice.
+          exe=$(cargo test --bin schatter-native --locked --no-run --message-format=json 2>/dev/null |
+            sed -n 's/.*"executable":"\([^"]*\)".*/\1/p' | tail -1 | sed 's#\\\\#/#g')
+          "$exe" --list --format terse | sed -n 's/: test$//p' > "$RUNNER_TEMP/tests.txt"
+          echo "$(wc -l < "$RUNNER_TEMP/tests.txt") tests in $exe"
+          while read -r t; do
+            s=0
+            timeout 300 "$exe" --exact "$t" > "$RUNNER_TEMP/one.txt" 2>&1 || s=$?
+            if [ "$s" -ne 0 ]; then
+              echo "::error::$t ended with $s"
+              tail -40 "$RUNNER_TEMP/one.txt"
+            fi
+          done < "$RUNNER_TEMP/tests.txt"
+          exit 1
+      # The program's identity in the registry (the name and picture its
+      # toasts show), a toast handed to Windows' notification service, and
+      # the tray's icon and menu taking every change. A runner shows
+      # nothing to anyone: what Windows answers is printed.
+      - run: cargo test --bin schatter-native --locked -- --ignored --nocapture desktop::windows
+        working-directory: native
+      # A second start hands over to the first and ends, a start on another
+      # directory runs beside it, and the identity is written where Windows
+      # reads it.
+      - run: cargo test --test windows_shell --locked -- --ignored --nocapture
+        working-directory: native
+      # The screen captured the way the program does (Windows.Graphics.Capture
+      # where the runner has it): a window painted one colour, the whole
+      # screen and that window alone.
       - run: cargo test -p schatter-video --test video --locked -- --ignored a_painted_window
         working-directory: native
-      # The program draws its window (on the runner's WARP adapter).
+      # Each way of capturing (Windows.Graphics.Capture, DXGI desktop
+      # duplication, GDI) reads the runner's desktop, or says why not; a
+      # window is read alone where Windows can, and one that is gone ends
+      # the capture. What they print says which ways the runner has.
+      - run: cargo test -p schatter-video --test windows_capture --locked -- --ignored --nocapture
+        working-directory: native
+      # Media Foundation's encoder on the graphics card held to the contract
+      # of tests/encoders.rs; a runner has no card, and then each test says
+      # SKIPPED and passes. What it prints lists the encoders Windows has.
+      - run: cargo test -p schatter-video --test windows_encoder --locked -- --ignored --nocapture
+        working-directory: native
+      # The same code through a software encoder of Media Foundation's own
+      # (Microsoft's), where the runner has one: the only place the MFT's
+      # calls run without a card. Informational until it was seen to pass.
+      - run: cargo test -p schatter-video --test windows_encoder --locked -- --ignored --nocapture
+        working-directory: native
+        continue-on-error: true
+        env:
+          SCHATTER_MF_ANY: 1
+      # The program draws its window (on the runner's WARP adapter), kept
+      # to be seen: its text is Windows' own font, as the web client's is.
       - run: cargo test --test windows_window --locked -- --ignored --nocapture
         working-directory: native
+        env:
+          WINDOW_SHOT: ${{ runner.temp }}/window.png
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: windows-window
+          path: ${{ runner.temp }}/window.png
+          if-no-files-found: ignore
       - run: cargo build --release --locked
         working-directory: native
+      - name: Sign the program
+        shell: pwsh
+        run: native/packaging/windows/sign.ps1 native/target/release/schatter-native.exe
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.NATIVE_WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.NATIVE_WINDOWS_CERTIFICATE_PASSWORD }}
       - name: Installer
         shell: bash
         run: |
           v=$(sed -n 's/^version = "\(.*\)"$/\1/p' native/Cargo.toml | head -1)
           mkdir out
+          # The program alone, to be put anywhere and started.
           cp native/target/release/schatter-native.exe "out/schatter-native-$v-windows-x86_64.exe"
           # NSIS at one version: the runner's if it is that one, else from Chocolatey.
           want=3.11
@@ -128,30 +225,71 @@ jobs:
             nsis="/c/Program Files (x86)/NSIS/makensis.exe"
           fi
           test "$("$nsis" -VERSION)" = "v$want" || { echo "::error::makensis is $("$nsis" -VERSION), not v$want"; exit 1; }
-          "$nsis" -DVERSION="$v" -DBIN="$(cygpath -w "$PWD/native/target/release/schatter-native.exe")" \
-            -DOUT="$(cygpath -w "$PWD/out/schatter-native-$v-windows-x86_64-setup.exe")" \
-            "$(cygpath -w native/packaging/windows/schatter.nsi)"
-          (cd out && sha256sum -- * > SHA256SUMS)
+          native/packaging/windows/installer.sh "$nsis" "$v" "$PWD/native/target/release/schatter-native.exe" \
+            "$PWD/out/schatter-native-$v-windows-x86_64-setup.exe"
+      - name: Sign the installer
+        shell: pwsh
+        run: native/packaging/windows/sign.ps1 (Get-ChildItem out -Filter *-setup.exe).FullName
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.NATIVE_WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.NATIVE_WINDOWS_CERTIFICATE_PASSWORD }}
+      - name: Sums
+        shell: bash
+        run: |
+          v=$(sed -n 's/^version = "\(.*\)"$/\1/p' native/Cargo.toml | head -1)
+          native/packaging/manifest.sh "$v" out
       # The installer installs for this user, the installed program starts
       # and keeps its identity under %APPDATA%, the uninstaller takes it away.
-      - name: Install, start, uninstall
+      # A newer installer run without a window while the program runs, as
+      # a program that replaces itself would: it waits for it to end, puts
+      # the new one in place and starts it.
+      - name: Install, start, install over it, uninstall
         shell: pwsh
         run: |
           $setup = Get-ChildItem out -Filter *-setup.exe | Select-Object -First 1
+          $v = $setup.Name -replace '^schatter-native-(.*)-windows-x86_64-setup\.exe$', '$1'
           Start-Process $setup.FullName -ArgumentList '/S' -Wait
           $dir = Join-Path $env:LOCALAPPDATA 'Programs\Schatter Native'
           $exe = Join-Path $dir 'schatter-native.exe'
           if (-not (Test-Path $exe)) { throw "not installed: $exe" }
           if (-not (Test-Path (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Schatter (native).lnk'))) { throw 'no Start menu entry' }
+          if (-not (Test-Path (Join-Path ([Environment]::GetFolderPath('Desktop')) 'Schatter (native).lnk'))) { throw 'no entry on the desktop' }
+          $key = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\SchatterNative'
+          if ($key.DisplayVersion -ne $v) { throw "installed as version $($key.DisplayVersion), not $v" }
+          # The program's own properties: its name, its version, its icon.
+          $info = (Get-Item $exe).VersionInfo
+          if ($info.ProductName -ne 'Schatter' -or $info.ProductVersion -ne $v) { throw "the program says it is $($info.ProductName) $($info.ProductVersion)" }
+          Add-Type -AssemblyName System.Drawing
+          if (-not [System.Drawing.Icon]::ExtractAssociatedIcon($exe)) { throw 'the program has no icon' }
+          if ((Get-Item $setup.FullName).VersionInfo.ProductVersion -ne $v) { throw 'the installer has no version' }
           $env:SCHATTER_AUDIO = 'null'
           $p = Start-Process $exe -ArgumentList '--trace' -PassThru
           Start-Sleep -Seconds 15
           if ($p.HasExited) { throw "the installed program ended: $($p.ExitCode)" }
-          Stop-Process -Id $p.Id
+          # The identity its toasts go by (src/desktop/windows.rs).
+          $identity = 'HKCU:\Software\Classes\AppUserModelId\de.schatter.native'
+          if ((Get-ItemProperty $identity).DisplayName -ne 'Schatter') { throw 'no identity for toasts' }
+          if (-not (Test-Path (Get-ItemProperty $identity).IconUri)) { throw 'the toasts have no picture' }
           if (-not (Test-Path (Join-Path $env:APPDATA 'Schatter\native\identity.json'))) { throw 'no identity under %APPDATA%' }
+          # Over the running program: the installer waits, the program is
+          # ended as one that updates itself would end, and the new one starts.
+          $again = Start-Process $setup.FullName -ArgumentList '/S', '/RUN' -PassThru
+          Start-Sleep -Seconds 3
+          if ($again.HasExited) { throw 'the installer did not wait for the running program' }
+          Stop-Process -Id $p.Id
+          $again.WaitForExit(60000) | Out-Null
+          if (-not $again.HasExited -or $again.ExitCode -ne 0) { throw "installing over it ended with $($again.ExitCode)" }
+          Start-Sleep -Seconds 10
+          $started = Get-Process schatter-native -ErrorAction SilentlyContinue
+          if (-not $started) { throw 'the installer did not start the program' }
+          $started | Stop-Process
+          Start-Sleep -Seconds 2
           Start-Process (Join-Path $dir 'uninstall.exe') -ArgumentList '/S' -Wait
           Start-Sleep -Seconds 5
           if (Test-Path $exe) { throw 'still installed' }
+          if (Test-Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\SchatterNative') { throw 'still listed as installed' }
+          if (-not (Test-Path (Join-Path $env:APPDATA 'Schatter\native\identity.json'))) { throw 'the identity went with the program' }
+          if (Test-Path $identity) { throw 'the identity of the toasts stays after uninstall' }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-windows
@@ -161,6 +299,8 @@ jobs:
   # A tag publishes what the two jobs built, as release.yml does for the
   # desktop app, so that operators can take schatter-native files for
   # {data_dir}/desktop from a release rather than a workflow's artifacts.
+  # Beside them: SHA256SUMS, and schatter-native-<version>.json, which
+  # says of the AppImage and the installer what a server says of them.
   release:
     if: startsWith(github.ref, 'refs/tags/native-v')
     needs: [linux, windows]
@@ -175,11 +315,16 @@ jobs:
         with:
           pattern: native-*
           path: in
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: native/packaging
+          path: src
       # Each job summed its own files; the release sums them all at once.
       - run: |
           mkdir out
-          find in -type f ! -name SHA256SUMS -exec mv -t out {} +
-          cd out && sha256sum schatter-native-* > SHA256SUMS
+          find in -type f ! -name SHA256SUMS ! -name '*.json' -exec mv -t out {} +
+          src/native/packaging/manifest.sh "${GITHUB_REF_NAME#native-v}" out
       # Signed by GitHub: built by this workflow from this commit
       # (`gh attestation verify <file> --repo <owner>/<repo>`). Offered to
       # public repositories (and private ones on Enterprise Cloud only).

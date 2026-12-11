@@ -24,10 +24,10 @@
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use schatter_audio::{Backend, Devices, Mixer, Status, VoiceEncoder};
+use schatter_audio::{Backend, Devices, Mixer, Status, Told, VoiceEncoder};
 use schatter_core::ephemeral::{self, Broken, Incoming, Piece};
 use schatter_core::voice::{Call, Source, TrackId, TrackKind, VideoCodec, VoiceEvent};
 use schatter_core::wire::{Action, Frame, Limits, Ready, Request};
@@ -36,24 +36,37 @@ use schatter_game::sound::{Bank, Sound};
 use schatter_game::{GameHandle, Inlet, Link, Setup};
 use schatter_gate::{Gate, Settings};
 use schatter_video::capture::Capturer;
-use schatter_video::{Decoder, Encoder};
-use tokio::sync::mpsc;
+use schatter_video::{Decoder, Encode};
+use tokio::sync::{mpsc, oneshot};
 
 use crate::fetch::{self, Fetcher, MetaFile, Progress, Upload, Wanted};
+use crate::rate::{Plan, Rate, Steer};
 use crate::stage::Stage;
 use crate::store::{MAX_LIST, Saved, Store};
 
 /// A server, by its address as [`crate::store::canonical`] spells it.
 pub type Key = String;
 
+/// One of one's identities, as the window is told of it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SelfView {
+    pub id: String,
+    pub name: String,
+    /// The servers of the rail it goes to.
+    pub servers: Vec<Key>,
+}
+
 /// What the window asks for.
 #[derive(Debug)]
 pub enum Cmd {
-    /// Puts a server into the rail, if it is not there, and connects.
+    /// Puts a server into the rail, if it is not there, and connects;
+    /// `who`, where given, is the key of the identity that goes there
+    /// from now on (one of [`Update::Selves`]).
     Connect {
         address: String,
         invite: Option<String>,
         claim: Option<String>,
+        who: Option<String>,
     },
     /// Connects again now. `trust`: the server answered with another key
     /// than it had, and the person takes the new one.
@@ -66,14 +79,48 @@ pub enum Cmd {
     Remove {
         server: Key,
     },
-    /// What to be called, on every server.
-    SetName(String),
-    /// Another identity (imported): kept, and every server connected to
-    /// again as it.
+    /// What an identity (`who`, its key) is called, on every server it
+    /// goes to.
+    SetName {
+        who: String,
+        name: String,
+    },
+    /// Another identity (imported) in place of the first: kept, and every
+    /// server the first went to connected to again as it.
     SetIdentity(Identity),
-    /// The picture of oneself (a PNG, JPEG or GIF), or none, on every
-    /// server.
-    SetAvatar(Option<Vec<u8>>),
+    /// Another identity kept beside the others (made here, or imported);
+    /// no server goes to it until one is told to.
+    AddIdentity(Identity),
+    /// Forgets an identity that is not the first; its servers go to the
+    /// first from now on.
+    RemoveIdentity(String),
+    /// The identity (`who`) that goes to `server` from now on: connected
+    /// to again as it.
+    UseIdentity {
+        server: Key,
+        who: String,
+    },
+    /// The picture of an identity (a PNG, JPEG or GIF), or none, on every
+    /// server it goes to.
+    SetAvatar {
+        who: String,
+        data: Option<Vec<u8>>,
+    },
+    /// Makes a picture chosen here (`path`) into the one behind one's card
+    /// (`ui::card::prepare_card`, within `limits`: bytes, width, height),
+    /// off the window's thread and one at a time; the window is told what
+    /// came of it ([`Update::CardMade`]).
+    MakeCard {
+        path: std::path::PathBuf,
+        limits: (usize, u32, u32),
+    },
+    /// The picture behind an identity's card (`set_card`), or none, on
+    /// every server of it that takes one, and on those that come later
+    /// (`syncCard`).
+    SetCard {
+        who: String,
+        data: Option<Vec<u8>>,
+    },
     /// A frame as it is.
     Request {
         server: Key,
@@ -134,6 +181,12 @@ pub enum Cmd {
         to: std::path::PathBuf,
     },
     Fetch(Wanted),
+    /// Decodes a picture whose bytes the window holds (an ephemeral
+    /// message's), in the fetcher's turns.
+    Decode {
+        wanted: Wanted,
+        data: Arc<Vec<u8>>,
+    },
     Upload(Upload),
     CancelUpload(u64),
     /// Saves a file of a message to `to`, checked against its hash. No
@@ -144,6 +197,17 @@ pub enum Cmd {
         name: String,
         size: u64,
         to: std::path::PathBuf,
+    },
+    /// Opens a picture of a message in the system's picture viewer: it is
+    /// fetched as [`Cmd::Download`] fetches, checked against its hash, and
+    /// written to `opened/` in the program's folder only if its first
+    /// bytes are a picture's. No address with the file key leaves the
+    /// program (the web's lightbox hands the browser one).
+    OpenPicture {
+        server: Key,
+        hash: String,
+        name: String,
+        size: u64,
     },
     JoinVoice {
         server: Key,
@@ -160,7 +224,7 @@ pub enum Cmd {
         held: bool,
     },
     Share(bool),
-    /// How a share is made, from the next one on.
+    /// How the screen is shared: a share that runs follows.
     ShareOptions(ShareOptions),
     Watch {
         user: String,
@@ -200,12 +264,28 @@ pub enum Cmd {
         tone: Tone,
         volume: f32,
     },
+    /// The sound of a case being opened (`crate::unbox`), played here
+    /// after what plays here already; `None` stops what plays here.
+    Unbox(Option<Vec<f32>>),
+    /// Plays a sound file of a message of the chat (`id` names it for the
+    /// window): fetched, held to the hash its author signed, decoded and
+    /// played here, up to [`schatter_audio::FILES`] at once (the one that
+    /// started longest ago makes way); `None` stops all of them.
+    PlayFile(Option<PlayFile>),
+    /// Stops the file of the chat `id` that plays, or is on its way.
+    StopFile(String),
     /// A sound of the soundboard, from the server's files or from one's
     /// own, at a volume of 0 to 1.
     PlaySound {
         sound: SoundFrom,
         volume: f32,
     },
+    /// How loud the soundboard is now: what plays takes it at once.
+    SoundVolume(f32),
+    /// Whether the server passes on nothing of this person in the call
+    /// (a moderator's mute, or a channel one may only listen in): the
+    /// microphone is not taken then, and a sound stops.
+    Silenced(bool),
     /// Make a table in this channel, sit down at it and post an invitation
     /// there.
     Invite {
@@ -228,6 +308,33 @@ pub enum Cmd {
     /// One of the sounds a game may ask for, heard here only.
     GameSound(Sound),
 }
+
+/// A file of a message to be played in the chat.
+#[derive(Debug, Clone)]
+pub struct PlayFile {
+    pub id: String,
+    /// A film (its sender said `video/…`), else a sound.
+    pub film: bool,
+    pub server: Key,
+    pub hash: String,
+    pub name: String,
+    pub size: u64,
+}
+
+/// How a file of the chat that is played stands.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Playing {
+    /// Being fetched and checked, then decoded.
+    Checking,
+    Sounding,
+    /// Over, or stopped.
+    Done,
+    Failed(String),
+}
+
+/// Requests for a file of the chat that run at once, those that were
+/// given up on included: they end by themselves, each within a minute.
+const FILES_UNDER_WAY: usize = 2;
 
 /// A file picked for an ephemeral message.
 #[derive(Debug, Clone, PartialEq)]
@@ -259,7 +366,8 @@ pub enum SoundFrom {
 }
 
 impl SoundFrom {
-    fn key(&self) -> String {
+    /// What the sound is known by while it plays (`Update::SoundPlaying`).
+    pub fn key(&self) -> String {
         match self {
             SoundFrom::Server { server, file } => format!("{server} {file}"),
             SoundFrom::Own(path) => path.display().to_string(),
@@ -270,7 +378,8 @@ impl SoundFrom {
 /// Sounds kept decoded at once.
 const DECODED: usize = 16;
 
-/// The tones of voice, as the web client plays them.
+/// The tones of voice, as the web client plays them (`cue` in
+/// `voice.svelte.ts`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tone {
     Join,
@@ -278,44 +387,90 @@ pub enum Tone {
     Stream,
     /// Someone asks for attention: it knocks twice.
     Poke,
+    /// One's own microphone goes off (falling) and on again (rising), and
+    /// the same for the headphones, so that a key pressed without looking
+    /// is answered.
+    Mute,
+    Unmute,
+    Deafen,
+    Undeafen,
 }
 
+/// The gain of a tone at full volume (the web client's `CUE_PEAK`).
+const CUE_PEAK: f32 = 0.5;
+
 impl Tone {
-    /// The tone at 48 kHz: a sweep with a soft start and end.
-    pub fn samples(self, volume: f32) -> Vec<f32> {
-        if self == Tone::Poke {
-            // The second knock 0.18 seconds after the first began.
-            let knock = sweep(880.0, 1175.0, 0.12, volume);
-            let mut twice = knock.clone();
-            twice.resize(48_000 * 18 / 100, 0.0);
-            twice.extend(knock);
-            return twice;
-        }
-        let (from, to, secs) = match self {
-            Tone::Join => (520.0f32, 780.0f32, 0.16f32),
+    /// The pitch it begins at and ends at, in Hz, and how long it lasts in
+    /// seconds: the web client's table.
+    fn shape(self) -> (f32, f32, f32) {
+        match self {
+            Tone::Join => (520.0, 780.0, 0.16),
             Tone::Leave => (600.0, 400.0, 0.16),
-            Tone::Stream | Tone::Poke => (440.0, 880.0, 0.26),
-        };
-        sweep(from, to, secs, volume)
+            Tone::Stream => (440.0, 880.0, 0.26),
+            Tone::Poke => (880.0, 1175.0, 0.12),
+            Tone::Mute => (480.0, 320.0, 0.11),
+            Tone::Unmute => (320.0, 480.0, 0.11),
+            Tone::Deafen => (400.0, 220.0, 0.16),
+            Tone::Undeafen => (220.0, 400.0, 0.16),
+        }
+    }
+
+    /// The tone at 48 kHz, as the web client's oscillator makes it: a sine
+    /// whose pitch glides exponentially to its end 50 ms before the tone
+    /// does, and a level that rises exponentially to the peak in 15 ms and
+    /// falls exponentially to nothing.
+    pub fn samples(self, volume: f32) -> Vec<f32> {
+        let (from, to, secs) = self.shape();
+        let one = sweep(from, to, secs, volume);
+        if self != Tone::Poke {
+            return one;
+        }
+        // The second knock 0.18 seconds after the first began.
+        let mut twice = one.clone();
+        twice.resize(48_000 * 18 / 100, 0.0);
+        twice.extend(one);
+        twice
     }
 }
 
 fn sweep(from: f32, to: f32, secs: f32, volume: f32) -> Vec<f32> {
-    let peak = 0.5
+    let peak = CUE_PEAK
         * if volume.is_finite() {
             volume.clamp(0.0, 1.0)
         } else {
             0.0
         };
-    let n = (48_000.0 * secs) as usize;
-    let mut phase = 0.0f32;
+    // Never quite silent, as a ramp to nothing cannot be an exponential.
+    let peak = peak.max(0.0002);
+    const FLOOR: f32 = 0.0001;
+    let rate = 48_000.0f32;
+    let n = (rate * secs) as usize;
+    let (rise, glide) = (0.015f32, secs - 0.05);
+    let mut phase = 0.0f64;
     (0..n)
         .map(|i| {
-            let t = i as f32 / n as f32;
-            let hz = from * (to / from).powf(t);
-            phase += std::f32::consts::TAU * hz / 48_000.0;
-            let envelope = (t * 20.0).min(1.0) * (1.0 - t).powf(1.5);
-            phase.sin() * peak * envelope
+            let t = i as f32 / rate;
+            let hz = if t >= glide {
+                to
+            } else {
+                from * (to / from).powf(t / glide)
+            };
+            phase += f64::from(std::f32::consts::TAU * hz / rate);
+            let gain = if t < rise {
+                FLOOR * (peak / FLOOR).powf(t / rise)
+            } else {
+                peak * (FLOOR / peak).powf((t - rise) / (secs - rise))
+            };
+            // Wrapped, so that a long run stays exact.
+            phase %= std::f64::consts::TAU;
+            // The web's tone ends at 0.0001 and a little after: the last
+            // samples are not worth keeping.
+            (phase.sin() as f32)
+                * if volume.is_finite() && volume > 0.0 {
+                    gain
+                } else {
+                    0.0
+                }
         })
         .collect()
 }
@@ -335,6 +490,11 @@ pub struct ShareOptions {
     pub motion: bool,
     /// The screen's sound too.
     pub sound: bool,
+    /// The programs whose sound that is, by name (Linux); `None` for
+    /// every program.
+    pub programs: Option<Vec<String>>,
+    /// Encoded by the graphics card, where it can.
+    pub gpu: bool,
 }
 
 impl Default for ShareOptions {
@@ -347,6 +507,8 @@ impl Default for ShareOptions {
             mbit: 0,
             motion: false,
             sound: false,
+            programs: None,
+            gpu: false,
         }
     }
 }
@@ -385,14 +547,25 @@ impl ShareOptions {
 pub enum ConnStatus {
     Connecting,
     Online,
-    /// The connection was lost; trying again.
+    /// A try again is under way, after a lost connection.
     Reconnecting,
-    /// It was never reached; tried again by itself, and why not yet.
-    Offline(String),
-    /// It takes new members only with an invite.
-    NeedsInvite,
-    /// It cannot be connected to, and why. `changed`: another key answered
-    /// at its address.
+    /// An attempt did not reach the server; the next is waited for. `tries`
+    /// is the number of the one to come, of [`crate::retry::LIMIT`].
+    Offline {
+        tries: u32,
+    },
+    /// Eight attempts in a row did not reach it: nothing more is tried
+    /// until the person asks.
+    Unreachable,
+    /// It takes new members only with an invite. `invalid`: one was given
+    /// and the server did not take it.
+    NeedsInvite {
+        invalid: bool,
+    },
+    /// It cannot be connected to, and why (in the person's words, from the
+    /// web client's keys, or the server's own). Also what a moderator did:
+    /// kicked or banned, which is not undone by trying again by itself.
+    /// `changed`: another key answered at its address.
     Failed {
         why: String,
         changed: bool,
@@ -410,6 +583,82 @@ pub struct VoiceStatus {
     /// Why the microphone or the speakers are not there, if they are not.
     pub no_input: Option<String>,
     pub no_output: Option<String>,
+}
+
+/// What a share sends right now, as it was counted here: the web
+/// client's `ShareStats`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ShareStats {
+    pub width: u32,
+    pub height: u32,
+    /// Pictures sent in the last second.
+    pub fps: u32,
+    pub mbit: f32,
+    /// What keeps it below what was asked for, if anything does.
+    pub limit: Option<ShareLimit>,
+    /// Whether the graphics card encodes it, not the processor.
+    pub hardware: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShareLimit {
+    /// Capturing and encoding take longer than a picture's time.
+    Processor,
+    /// The connection does not carry more.
+    Connection,
+}
+
+/// One second of a share's thread.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Sent {
+    width: u32,
+    height: u32,
+    /// Pictures handed on, and their bytes.
+    pictures: u32,
+    bytes: u64,
+    /// Pictures the encoder left out to hold its bit rate.
+    skipped: u32,
+    /// Time spent looking at the screen, making it the size and colours
+    /// sent, and encoding, in microseconds.
+    grab_us: u64,
+    fit_us: u64,
+    encode_us: u64,
+    /// Pictures a second it was to send.
+    fps: u32,
+    /// Whether the graphics card encoded them.
+    hardware: bool,
+    /// Whether they were VP8, not H.264.
+    vp8: bool,
+}
+
+impl Sent {
+    /// What the window is told of it. `asked`: pictures a second the
+    /// settings say; `short`: whether the connection holds the share
+    /// below its ceiling.
+    fn stats(&self, asked: u32, plan: Plan, short: bool) -> ShareStats {
+        // The processor is the limit when the work on one picture takes
+        // nearly the time there is for one, and fewer came of it than
+        // were to.
+        let looked = u64::from(self.pictures + self.skipped).max(1);
+        let each = (self.grab_us + self.fit_us + self.encode_us) / looked;
+        let slow = each.saturating_mul(u64::from(self.fps)) > 900_000
+            && (self.pictures + self.skipped) * 10 < self.fps * 9;
+        let limit = if slow {
+            Some(ShareLimit::Processor)
+        } else if short || plan.held || plan.fps < asked {
+            Some(ShareLimit::Connection)
+        } else {
+            None
+        };
+        ShareStats {
+            width: self.width,
+            height: self.height,
+            fps: self.pictures,
+            mbit: self.bytes as f32 * 8.0 / 1e6,
+            limit,
+            hardware: self.hardware,
+        }
+    }
 }
 
 /// A game at a table, as the window gets it.
@@ -442,6 +691,19 @@ struct AtTable {
     inlet: Option<Inlet>,
 }
 
+/// A table this client sits at whose game has not begun: it waits for as
+/// many to sit down as the invitation said play.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Waiting {
+    pub server: Key,
+    pub table: String,
+    /// The game's id (`play::GAMES`).
+    pub game: &'static str,
+    /// How many sit there, and how many are asked for.
+    pub here: usize,
+    pub seats: usize,
+}
+
 /// What a game sends on its way to the table: handed from the game thread
 /// to this one, never waited for. A full queue drops it, and the others'
 /// games stop at the gap rather than go on without it.
@@ -459,8 +721,11 @@ impl Link for TableLink {
 /// Sealed messages waiting between the game thread and the connection.
 const SEALED: usize = 64;
 
-/// Why a game at a table ended when the server stopped listing tables.
-pub const GAMES_OFF: &str = "Games were switched off on this server. The game ended.";
+/// Why a game at a table ended when the server stopped listing tables, in
+/// the person's language (`games.ended.off`, as the web client says it).
+pub fn games_off() -> String {
+    crate::ui::i18n::t("games.ended.off")
+}
 
 /// What the window is told.
 #[derive(Debug)]
@@ -480,6 +745,17 @@ pub enum Update {
         frame: Box<Frame>,
     },
     Voice(VoiceStatus),
+    /// Why voice is not there, to stay until it is read: `failed` where the
+    /// call was wanted and did not come (the panel says "Voice
+    /// unavailable"), else a call that ended on purpose or a server that
+    /// gave up (`voice.error` of the web client).
+    VoiceError {
+        text: String,
+        failed: bool,
+    },
+    /// What the share sends, once a second while there is one; `None`
+    /// when it ended.
+    Share(Option<ShareStats>),
     /// How loud each voice is right now (user, 0..1).
     Levels(Vec<(String, f32)>),
     /// Whether the screen of `user` that is watched comes with sound.
@@ -492,6 +768,9 @@ pub enum Update {
     Mic(Option<(f32, bool)>),
     /// Something the person should read.
     Notice(String),
+    /// Why the microphone test did not start (`None`: it did, or ended):
+    /// stays under the test, as the web client's `voice.error` does.
+    TestError(Option<String>),
     /// A poke is on its way to `to` under this id: the server answers
     /// with `poked` or with an error that names it.
     Poking {
@@ -509,6 +788,18 @@ pub enum Update {
         wanted: Wanted,
         picture: Option<fetch::Picture>,
     },
+    /// The picture of one of one's identities (`card`: the one behind its
+    /// card) as it is kept here, for the profile to show where no server
+    /// in view has it.
+    Own {
+        who: String,
+        card: bool,
+        picture: Option<fetch::Picture>,
+    },
+    /// One's identities, the first first, and the servers each goes to.
+    Selves(Vec<SelfView>),
+    /// A picture chosen for one's card, made ready to send, or why not.
+    CardMade(Result<Vec<u8>, String>),
     /// A picture not fetched now, its server's share of the fetcher being
     /// full: to be asked for again, not taken for missing.
     PictureLater(Wanted),
@@ -550,15 +841,55 @@ pub enum Update {
         id: String,
         why: String,
     },
+    /// What one of ours holds, as it was read to be sent: the window shows
+    /// it from that, as the web client shows what it sent.
+    EphOwn {
+        server: Key,
+        id: String,
+        files: Vec<Arc<Vec<u8>>>,
+    },
+    /// One of ours was refused before it went anywhere (a file that does
+    /// not read, no connection): what was written is the window's to give
+    /// back.
+    EphRefused {
+        server: Key,
+        id: String,
+        why: String,
+    },
+    /// The server refused an edit: the text that was sent is the window's
+    /// to give back for another try.
+    EditRefused {
+        server: Key,
+        channel: String,
+        id: String,
+        text: String,
+        why: String,
+    },
     /// The connection to `server` ended: what was on its way is not coming.
     EphLost {
         server: Key,
+    },
+    /// How a file of the chat that was asked to be played stands.
+    FilePlay {
+        id: String,
+        how: Playing,
     },
     /// A download ended; `None`: it is where it was asked to be.
     Saved {
         name: String,
         error: Option<String>,
     },
+    /// A picture to open ([`Cmd::OpenPicture`]): where it was kept, or why
+    /// it was not.
+    Opened {
+        name: String,
+        got: Result<std::path::PathBuf, String>,
+    },
+    /// Which sound of the soundboard plays now, by [`SoundFrom::key`]; none
+    /// once it ended or was stopped.
+    SoundPlaying(Option<String>),
+    /// The table this client waits at, or none: it began, or it is over.
+    Waiting(Option<Waiting>),
     /// A game at a table started: the window draws it.
     Game(Box<Started>),
     /// The game at the table ended from outside, and why.
@@ -578,7 +909,7 @@ const SHARE_FPS: u32 = 10;
 /// Video tracks decoded at once: as many shares as can be watched
 /// (`ui::MAX_WATCHED`), and a server that sends more gets no more threads
 /// for them.
-const MAX_DECODERS: usize = 4;
+const MAX_DECODERS: usize = 6;
 /// Updates the window has not taken yet.
 const UPDATES: usize = 1024;
 /// Updates of this side's own kept while the window takes nothing: the
@@ -605,6 +936,9 @@ const DOWNLOADS_QUEUED: usize = 16;
 /// Sends to one server waiting for room in its queue, at most: past that
 /// it reads nothing, and what is sent to it fails at once.
 const OUTBOX: usize = 64;
+/// How long the leaving of a call is waited for when the window is gone:
+/// it takes at most twice the core's 3 s.
+const LAST_SENDS: Duration = Duration::from_secs(6);
 /// How long a connection has to have lasted for the wait before the next
 /// try to start again from a second.
 const STAYED_UP: Duration = Duration::from_secs(30);
@@ -617,7 +951,7 @@ const EPH_TRANSFERS: usize = 32;
 
 /// One of our ephemeral messages, its files going out.
 struct EphOut {
-    files: Vec<Vec<u8>>,
+    files: Vec<Arc<Vec<u8>>>,
     /// Where the next piece starts.
     file: usize,
     at: usize,
@@ -630,6 +964,7 @@ pub fn start(
     identity: Identity,
     store: Arc<Store>,
     stage: Stage,
+    player: crate::film::Players,
     gate: Settings,
     trace: bool,
 ) -> (mpsc::UnboundedSender<Cmd>, mpsc::Receiver<Update>) {
@@ -651,8 +986,9 @@ pub fn start(
                     return;
                 }
             };
-            runtime
-                .block_on(Worker::new(identity, store, stage, gate, trace, update_tx).run(cmd_rx));
+            runtime.block_on(
+                Worker::new(identity, store, stage, player, gate, trace, update_tx).run(cmd_rx),
+            );
         });
     if let Err(e) = spawned {
         log::error!("no thread for the network: {e}");
@@ -676,17 +1012,37 @@ struct Conn {
     generation: u64,
     connecting: bool,
     retry_at: Option<tokio::time::Instant>,
-    retry_wait: Duration,
+    /// It was given up on, for not reaching the server (`Unreachable`):
+    /// the network coming back is a reason to try again.
+    unreachable: bool,
+    /// Attempts in a row that did not reach the server (`retry.rs`).
+    failures: u32,
+    /// What a moderator said when this connection was ended by a kick or a
+    /// ban: it is not made again by itself.
+    removed: Option<String>,
+    /// The server refused a login that came without a name (none had been
+    /// entered yet): the first name entered tries it again, as the web
+    /// client's `start()` connects the servers only once there is one.
+    refused_nameless: bool,
     /// When the connection that is up came up.
     up_at: Option<tokio::time::Instant>,
     /// Sends to this server under way on tasks of their own.
     outbox: Arc<std::sync::atomic::AtomicUsize>,
+    /// Ends when the last of them has ended: the next one waits for it.
+    last_sent: std::cell::Cell<Option<oneshot::Receiver<()>>>,
+    /// Whether a join of a call on this server is under way.
+    joining: bool,
     file_key: String,
     limits: Limits,
     /// Whether this server lists a feature (from `ready`).
     features: Vec<String>,
     /// Whether the server has a picture of this person.
     has_avatar: bool,
+    /// What the server calls itself, once known.
+    name: String,
+    /// The key of the identity that goes to this server; empty for the
+    /// first.
+    who: String,
 }
 
 impl Conn {
@@ -701,13 +1057,20 @@ impl Conn {
             generation: 0,
             connecting: false,
             retry_at: None,
-            retry_wait: Duration::from_secs(1),
+            unreachable: false,
+            failures: 0,
+            removed: None,
+            refused_nameless: false,
             up_at: None,
             outbox: Default::default(),
+            last_sent: Default::default(),
+            joining: false,
             file_key: String::new(),
             limits: Limits::default(),
             features: Vec::new(),
             has_avatar: false,
+            name: String::new(),
+            who: String::new(),
         }
     }
 
@@ -715,6 +1078,9 @@ impl Conn {
         self.generation += 1;
         self.handle = None;
         self.connecting = false;
+        // What is still on its way went to the connection that ends: the
+        // next one's sends do not wait for it.
+        self.last_sent.take();
         if let Some(reader) = self.reader.take() {
             reader.abort();
         }
@@ -731,6 +1097,9 @@ impl Drop for Conn {
     }
 }
 
+/// A call as its join ended: the server, its connection, the channel.
+type Joined = (Key, u64, String, Result<Call, Error>);
+
 /// What the tasks of the connections say, with the server and connection
 /// they speak for. Nearly every one is a frame, taken out at once: a box
 /// would cost an allocation each (as in the core's `Event`).
@@ -744,7 +1113,10 @@ struct Track {
     source: Source,
     kind: TrackKind,
     /// Frames to a decoder of its own, for a screen's picture.
-    decoder: Option<std::sync::mpsc::SyncSender<Arc<[u8]>>>,
+    decoder: Option<std::sync::mpsc::SyncSender<Coded>>,
+    /// Whether a frame of it was lost before its decoder since the last
+    /// one the decoder was given.
+    gap: bool,
     /// Cleared when the track's pictures are no longer wanted: its
     /// decoder may still be at work on frames that were on their way.
     live: Arc<AtomicBool>,
@@ -756,10 +1128,84 @@ struct Track {
 struct Share {
     stop: Arc<AtomicBool>,
     keyframe: Arc<AtomicBool>,
+    /// What it sends of what the connection carries, and where its
+    /// thread reads that.
+    rate: Rate,
+    steer: Arc<Steer>,
+    /// The most its pictures may take, and how many a second were asked.
+    ceiling: u32,
+    fps: u32,
+    /// The widest and highest it sends, where its thread reads that.
+    size: Arc<AtomicU64>,
+    /// Set while no call takes its pictures: it looks at nothing then.
+    paused: Arc<AtomicBool>,
+    /// Whether the graphics card is to encode, where its thread reads that.
+    gpu: Arc<AtomicBool>,
+    /// Whether it is sent in VP8, not H.264, where its thread reads that.
+    vp8: Arc<AtomicBool>,
+    /// What it looks at, and how: what a share has to be made again for.
+    options: ShareOptions,
     /// The screen's sound, while it is shared with it.
     #[cfg(any(target_os = "linux", windows))]
     sound: Option<crate::share_sound::ShareSound>,
 }
+
+impl Share {
+    /// Whether it can go on as a share with `options`: the same thing
+    /// looked at, the same pointer and sound. The rest it is told, also
+    /// which programs' sound it is.
+    fn fits(&self, options: &ShareOptions) -> bool {
+        (
+            &self.options.target,
+            self.options.pointer,
+            self.options.sound,
+        ) == (&options.target, options.pointer, options.sound)
+    }
+
+    /// Goes on with `options`, from a whole picture.
+    fn tune(&mut self, options: &ShareOptions, rate: Rate, ceiling: u32) {
+        self.rate = rate;
+        self.ceiling = ceiling;
+        self.fps = options.fps.clamp(1, 60);
+        self.size.store(pack_size(options.max), Ordering::Relaxed);
+        self.gpu.store(options.gpu, Ordering::Relaxed);
+        self.steer.set(self.rate.tick(Instant::now()));
+        self.hear(options);
+        self.options = options.clone();
+    }
+
+    /// Takes which programs are heard in it: its links follow, the share
+    /// and its slots stay as they are.
+    fn hear(&mut self, options: &ShareOptions) {
+        self.options.programs = options.programs.clone();
+        #[cfg(target_os = "linux")]
+        if let Some(sound) = &self.sound {
+            sound.hear(options.programs.clone());
+        }
+    }
+
+    /// Whether `options` ask anything else of it than other programs to
+    /// be heard.
+    fn only_hears_otherwise(&self, options: &ShareOptions) -> bool {
+        self.options.programs != options.programs
+            && ShareOptions {
+                programs: options.programs.clone(),
+                ..self.options.clone()
+            } == *options
+    }
+}
+
+fn pack_size((w, h): (u32, u32)) -> u64 {
+    u64::from(w) << 32 | u64::from(h)
+}
+
+fn unpack_size(size: u64) -> (u32, u32) {
+    ((size >> 32) as u32, size as u32)
+}
+
+/// How long a share whose call broke waits for the next call before it
+/// lets go of the screen.
+const PARK_FOR: Duration = Duration::from_secs(45);
 
 impl Drop for Share {
     fn drop(&mut self) {
@@ -775,6 +1221,17 @@ struct InCall {
     connected_at: Option<Instant>,
     tracks: HashMap<TrackId, Track>,
     share: Option<Share>,
+    /// What the way to the server was last thought to carry.
+    estimate: Option<u64>,
+    /// The codecs this client sends (`SENDS`) that every viewer who could
+    /// not show its share so far can show: all of them while nobody has
+    /// had that trouble. Kept for the length of the call, as on the web.
+    accepts: Codecs,
+    /// Of the codecs this client sends, the one the server's offer listed
+    /// first on the screen's line: what a share is sent in where the
+    /// server does not rank codecs (no `codecs`), as a browser sends the
+    /// first of the offer there.
+    offered: Option<VideoCodec>,
     /// The sound card, held only while in a call: no microphone is open
     /// when nobody could hear it. (`None` only while it is being closed.)
     devices: Option<Devices>,
@@ -782,11 +1239,14 @@ struct InCall {
 
 /// What the threads beside this one have to say.
 enum Side {
+    /// A file of the chat was fetched, checked and decoded (or not): the
+    /// generation of the request it answers.
+    FileDecoded(u64, String, Result<crate::film::Media, String>),
     /// An encoded frame of the microphone, and where in its time it lies
     /// (samples at 48 kHz).
     Voice(Vec<u8>, u64),
-    /// An encoded picture of this screen.
-    Picture(Vec<u8>),
+    /// An encoded picture of this screen, and what it is encoded in.
+    Picture(VideoCodec, Vec<u8>),
     /// An encoded frame of the screen's sound (20 ms, stereo).
     #[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
     ScreenSound(Vec<u8>),
@@ -795,12 +1255,16 @@ enum Side {
     ShareFailed(Arc<AtomicBool>, String),
     /// A picture of this track did not decode.
     NeedKeyframe(TrackId),
+    /// What the share's thread did in the second that just ended.
+    ShareSent(Sent),
     /// An upload is ready to be begun: its file read and hashed.
     Prepared(u64, Box<Result<fetch::Prepared, String>>),
     /// Uploading one part (thumbnail or file) ended.
     PartDone(u64, Result<(), String>),
     /// A sound of the soundboard, decoded (or not), and how loud to play it.
     Sound(String, Result<Arc<Vec<f32>>, String>, f32),
+    /// One of our ephemeral messages could not be sent, and why.
+    EphFailed(Key, String, String),
 }
 
 /// An upload, from the file chosen to its place in a message.
@@ -835,8 +1299,37 @@ impl Sending {
     }
 }
 
-struct Worker {
+/// One of this person's identities, as its servers are given it: the
+/// key and name, the picture, and the one behind its card.
+struct Own {
     identity: Identity,
+    /// The picture, as it goes to servers (base64).
+    avatar: Option<String>,
+    /// The picture behind the card (base64, and its SHA-256), or none;
+    /// `None` while nothing was decided here, and what servers hold is
+    /// left as it is (`cardDecided` of the web client).
+    card: Option<Option<(String, String)>>,
+}
+
+impl Own {
+    fn kept(store: &Store, identity: Identity, first: bool) -> Self {
+        let id = (!first).then(|| identity.id().to_owned());
+        Self {
+            avatar: store.avatar(id.as_deref()).map(|data| base64(&data)),
+            card: store
+                .card(id.as_deref())
+                .map(|kept| kept.map(|data| card_of(&data))),
+            identity,
+        }
+    }
+}
+
+struct Worker {
+    /// The identity kept first (`identity.json`): it goes to every server
+    /// no other was chosen for.
+    first: Own,
+    /// The others (`identities/`), at most [`crate::store::MAX_IDENTITIES`].
+    others: Vec<Own>,
     store: Arc<Store>,
     stage: Stage,
     trace: bool,
@@ -846,6 +1339,10 @@ struct Worker {
     conns: BTreeMap<Key, Conn>,
     net_tx: mpsc::Sender<(Key, u64, Net)>,
     net_rx: mpsc::Receiver<(Key, u64, Net)>,
+    /// Calls joined on tasks of their own (see `join`), with the server,
+    /// its connection and the channel they are in.
+    joined_tx: mpsc::Sender<Joined>,
+    joined_rx: mpsc::Receiver<Joined>,
     call: Option<InCall>,
     /// The voice channel to be in, across reconnects.
     want_voice: Option<(Key, String)>,
@@ -860,6 +1357,10 @@ struct Worker {
     /// When to join voice again after it broke, and how often that was
     /// tried in a row.
     rejoin_at: Option<tokio::time::Instant>,
+    /// A share whose call ended while it was still wanted, kept for the
+    /// call that follows, and until when: a call made again goes on with
+    /// what was shared, and under Wayland nobody is asked a second time.
+    parked: Option<(Share, tokio::time::Instant)>,
     voice_tries: u32,
     unread: u32,
     mixer: Mixer,
@@ -886,8 +1387,8 @@ struct Worker {
     eph_in: HashMap<(Key, String), (Incoming, u64, String)>,
     eph_held: u64,
     eph_out: HashMap<(Key, String), EphOut>,
-    /// The picture of this person, as it goes to servers (base64).
-    avatar: Option<String>,
+    /// A picture for the card is being made: one at a time.
+    card_making: Arc<AtomicBool>,
     /// How loud each voice is played, and the sound of each screen.
     volumes: BTreeMap<String, f32>,
     screen_volumes: BTreeMap<String, f32>,
@@ -900,6 +1401,22 @@ struct Worker {
     board_was_playing: bool,
     /// Which sound plays, to stop it when it is asked for again.
     playing: Option<String>,
+    /// How loud the soundboard is, as `f32` bits: read where the sound is
+    /// mixed in, so that a change reaches what plays.
+    board_volume: Arc<AtomicU32>,
+    /// Whether the server passes on nothing of this person in the call.
+    silenced: bool,
+    /// Whether the sharer was told, in this share, that a viewer can show
+    /// nothing it could be sent in.
+    no_codec_told: bool,
+    /// The files of the chat that play (each on its own thread), how many
+    /// requests for one are under way (at most [`FILES_UNDER_WAY`]), and
+    /// those wanted that are not there yet: the number of each request and
+    /// the file's id (at most [`schatter_audio::FILES`]).
+    players: crate::film::Players,
+    file_tasks: Arc<AtomicUsize>,
+    file_gen: u64,
+    files_asked: Vec<(u64, String)>,
     share_options: ShareOptions,
     /// Playback for tones outside a call, and since when it is quiet.
     playback: Option<(Devices, Option<Instant>)>,
@@ -960,11 +1477,27 @@ fn base64(data: &[u8]) -> String {
     base64::engine::general_purpose::STANDARD.encode(data)
 }
 
+/// A picture behind a card as it goes to servers, and as a server names it.
+fn card_of(data: &[u8]) -> (String, String) {
+    (base64(data), fetch::sha256_hex(data))
+}
+
+/// Whether a server that said who we are has to be told of our card: it
+/// takes cards, something was decided here, and what it holds is not that
+/// (`syncCard`).
+fn card_owed(decided: Option<&Option<(String, String)>>, takes: bool, held: Option<&str>) -> bool {
+    let Some(decided) = decided else {
+        return false;
+    };
+    takes && decided.as_ref().map(|(_, hash)| hash.as_str()) != held
+}
+
 impl Worker {
     fn new(
         identity: Identity,
         store: Arc<Store>,
         stage: Stage,
+        player: crate::film::Players,
         gate: Settings,
         trace: bool,
         updates: mpsc::Sender<Update>,
@@ -974,12 +1507,22 @@ impl Worker {
         let (side_tx, side_rx) = mpsc::channel(16);
         let (sealed_tx, sealed_rx) = mpsc::channel(SEALED);
         let (net_tx, net_rx) = mpsc::channel(64);
+        // A join is under way on a server at most once at a time, and
+        // servers are at most `MAX_LIST`.
+        let (joined_tx, joined_rx) = mpsc::channel(MAX_LIST);
         let (picture_tx, picture_rx) = mpsc::unbounded_channel();
-        let avatar = store.avatar().map(|data| base64(&data));
+        let others = store
+            .identities()
+            .into_iter()
+            .filter(|other| other.id() != identity.id())
+            .map(|other| Own::kept(&store, other, false))
+            .collect();
+        let first = Own::kept(&store, identity, true);
         let prefs = store.prefs();
         schatter_audio::choose(&prefs.input_device, &prefs.output_device);
         Self {
-            identity,
+            first,
+            others,
             store,
             stage,
             trace,
@@ -988,6 +1531,8 @@ impl Worker {
             conns: BTreeMap::new(),
             net_tx,
             net_rx,
+            joined_tx,
+            joined_rx,
             call: None,
             want_voice: None,
             muted: false,
@@ -997,6 +1542,7 @@ impl Worker {
             want_share: false,
             share_stopping: false,
             rejoin_at: None,
+            parked: None,
             voice_tries: 0,
             unread: 0,
             mixer: Mixer::new(),
@@ -1016,15 +1562,22 @@ impl Worker {
             eph_in: HashMap::new(),
             eph_held: 0,
             eph_out: HashMap::new(),
-            avatar,
+            card_making: Arc::new(AtomicBool::new(false)),
             echo: prefs.echo_cancellation,
             volumes: prefs.volumes,
             screen_volumes: prefs.screen_volumes,
             mic_on: Arc::new(AtomicBool::new(false)),
             board: Default::default(),
             decoded: Vec::new(),
+            players: player,
+            file_tasks: Arc::new(AtomicUsize::new(0)),
+            file_gen: 0,
+            files_asked: Vec::new(),
             board_was_playing: false,
             playing: None,
+            board_volume: Arc::new(AtomicU32::new(1.0f32.to_bits())),
+            silenced: false,
+            no_codec_told: false,
             share_options: ShareOptions::default(),
             playback: None,
             mic_db: Arc::new(AtomicU32::new((-100f32).to_bits())),
@@ -1043,6 +1596,86 @@ impl Worker {
     /// Tells the window something of this side's own making. If the
     /// window takes nothing right now it is kept for later, except how
     /// loud the voices are, which is old news by then.
+    /// Tells the window of one's own picture (or the one behind one's
+    /// card) as it is kept: decoded off this thread, within the bounds of
+    /// any other picture, as large as the profile draws it.
+    fn show_own(&self, who: &str, card: bool, data: Option<Vec<u8>>) {
+        let updates = self.updates.clone();
+        let who = who.to_owned();
+        tokio::spawn(async move {
+            let picture = match data {
+                Some(data) => tokio::task::spawn_blocking(move || {
+                    fetch::decode_for(&data, if card { (640, 640) } else { (160, 160) }, false)
+                })
+                .await
+                .ok()
+                .flatten(),
+                None => None,
+            };
+            let _ = updates.send(Update::Own { who, card, picture }).await;
+        });
+    }
+
+    /// The identity whose key is `id`; the first for any other.
+    fn own(&self, id: &str) -> &Own {
+        self.others
+            .iter()
+            .find(|o| o.identity.id() == id)
+            .unwrap_or(&self.first)
+    }
+
+    fn own_mut(&mut self, id: &str) -> &mut Own {
+        match self.others.iter().position(|o| o.identity.id() == id) {
+            Some(at) => &mut self.others[at],
+            None => &mut self.first,
+        }
+    }
+
+    /// The identity that goes to `server`.
+    fn own_on(&self, server: &str) -> &Own {
+        self.own(self.conns.get(server).map_or("", |c| c.who.as_str()))
+    }
+
+    /// Whether `id` is the key of one of one's identities.
+    fn is_self(&self, id: &str) -> bool {
+        self.first.identity.id() == id || self.others.iter().any(|o| o.identity.id() == id)
+    }
+
+    /// The servers `who` goes to.
+    fn servers_of(&self, who: &str) -> Vec<Key> {
+        self.conns
+            .iter()
+            .filter(|(_, c)| self.own(&c.who).identity.id() == who)
+            .map(|(k, _)| k.clone())
+            .collect()
+    }
+
+    /// Tells the window of one's identities and their servers.
+    fn tell_selves(&self) {
+        let selves = std::iter::once(&self.first)
+            .chain(&self.others)
+            .map(|o| SelfView {
+                id: o.identity.id().to_owned(),
+                name: o.identity.name.clone(),
+                servers: self.servers_of(o.identity.id()),
+            })
+            .collect();
+        self.tell(Update::Selves(selves));
+    }
+
+    /// Connects to `server` again from the start, as whoever goes there
+    /// now.
+    fn reconnect(&mut self, server: &str) {
+        if let Some(conn) = self.conns.get_mut(server) {
+            conn.close();
+            conn.reached = false;
+            conn.failures = 0;
+            conn.removed = None;
+            conn.has_avatar = false;
+        }
+        self.connect(server);
+    }
+
     fn tell(&self, update: Update) {
         use mpsc::error::TrySendError;
         let mut untold = self.untold.borrow_mut();
@@ -1104,8 +1737,12 @@ impl Worker {
 
     /// Sends to one server on a task of its own: a server that stops
     /// reading fills its own queue and holds up what goes to it, never
-    /// this thread, every other server and the call with it. `false`
-    /// (nothing sent): not connected, or [`OUTBOX`] sends wait for it.
+    /// this thread, every other server and the call with it. They go in
+    /// the order they were made: each waits for the one before it to end,
+    /// so that what takes a while (leaving a call) still comes before what
+    /// is asked next, as it did when this thread waited for it. `false`
+    /// (nothing sent, `send` dropped): not connected, or [`OUTBOX`] sends
+    /// wait for it.
     fn send_to<F, Fut>(&self, server: &str, send: F) -> bool
     where
         F: FnOnce(Handle) -> Fut,
@@ -1119,17 +1756,24 @@ impl Worker {
         };
         let outbox = conn.outbox.clone();
         if outbox
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
                 (n < OUTBOX).then_some(n + 1)
             })
             .is_err()
         {
             return false;
         }
+        let (done, next) = oneshot::channel::<()>();
+        let before = conn.last_sent.replace(Some(next));
         let sending = send(handle);
         tokio::spawn(async move {
+            // Ended, or gone with its task: either way it is this one's turn.
+            if let Some(before) = before {
+                let _ = before.await;
+            }
             sending.await;
             outbox.fetch_sub(1, Ordering::SeqCst);
+            drop(done);
         });
         true
     }
@@ -1140,14 +1784,31 @@ impl Worker {
         if let Err(why) = self.store.servers_readable() {
             self.tell(Update::Notice(why));
         }
+        // One's own pictures, as they are kept, for the profile.
+        let first = self.first.identity.id().to_owned();
+        self.show_own(&first, false, self.store.avatar(None));
+        self.show_own(&first, true, self.store.card(None).flatten());
+        let others: Vec<String> = self
+            .others
+            .iter()
+            .map(|o| o.identity.id().to_owned())
+            .collect();
+        for id in others {
+            self.show_own(&id, false, self.store.avatar(Some(&id)));
+            self.show_own(&id, true, self.store.card(Some(&id)).flatten());
+        }
         // Every server in the rail, at once.
         for (address, _) in self.store.list() {
-            self.add(&address, None, None);
+            self.add(&address, None, None, None);
         }
+        self.tell_selves();
         let mut levels = tokio::time::interval(Duration::from_millis(200));
         levels.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut tick = tokio::time::interval(Duration::from_secs(1));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut looking = tokio::time::interval(crate::online::EVERY);
+        looking.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut route = crate::online::Watch::new(crate::online::route());
         loop {
             let retry = self.conns.values().filter_map(|c| c.retry_at).min();
             tokio::select! {
@@ -1159,6 +1820,7 @@ impl Worker {
                 Some((server, generation, net)) = self.net_rx.recv() => {
                     self.net(server, generation, net).await;
                 }
+                Some(joined) = self.joined_rx.recv() => self.joined(joined).await,
                 event = next_voice(&mut self.call) => self.voice_event(event).await,
                 Some(side) = self.side_rx.recv() => self.side(side).await,
                 Some((table, sealed)) = self.sealed_rx.recv() => self.sealed(table, sealed).await,
@@ -1177,24 +1839,67 @@ impl Worker {
                         self.connect(&server);
                     }
                 }
+                _ = until(self.parked.as_ref().map(|p| p.1)) => {
+                    self.parked = None;
+                    self.trace(|| "share let go".into());
+                }
                 _ = until(self.rejoin_at) => {
                     self.rejoin_at = None;
                     self.join().await;
                 }
-                _ = levels.tick() => self.levels(),
+                _ = levels.tick() => {
+                    self.levels();
+                    self.tend();
+                }
+                _ = looking.tick() => {
+                    if route.back(crate::online::route()) {
+                        self.network_back();
+                    }
+                }
                 _ = tick.tick() => {
                     self.uploads_due();
                     self.playback_due();
                 }
             }
         }
+        let left = self.call.as_ref().map(|c| c.server.clone());
         self.end_call().await;
+        // The leaving of the call, on its way to the server with whatever
+        // went there before it, would end with this thread: it has a few
+        // seconds.
+        let deadline = Instant::now() + LAST_SENDS;
+        while Instant::now() < deadline
+            && left
+                .as_ref()
+                .and_then(|server| self.conns.get(server))
+                .is_some_and(|c| c.outbox.load(Ordering::SeqCst) > 0)
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 
     /// Puts a server into the rail of this run and connects to it.
-    fn add(&mut self, address: &str, invite: Option<String>, claim: Option<String>) {
-        let Ok(address) = crate::store::canonical(address) else {
-            return;
+    fn add(
+        &mut self,
+        address: &str,
+        invite: Option<String>,
+        claim: Option<String>,
+        who: Option<String>,
+    ) {
+        let address = match crate::store::canonical(address) {
+            Ok(address) => address,
+            Err(why) => {
+                // One kept before the rule that refuses it, or handed over
+                // at the start: it is said why, not left as if on its way.
+                self.status(
+                    address,
+                    ConnStatus::Failed {
+                        why,
+                        changed: false,
+                    },
+                );
+                return;
+            }
         };
         if !self.conns.contains_key(&address) && self.conns.len() >= MAX_LIST {
             self.tell(Update::Notice(
@@ -1217,37 +1922,78 @@ impl Worker {
                 return;
             }
         };
+        // Who goes: the one asked for, else the one chosen before, else
+        // the first; only one of one's own.
+        let who = who
+            .or_else(|| self.store.identity_for(&address))
+            .filter(|id| self.is_self(id))
+            .unwrap_or_default();
+        let who = self.own(&who).identity.id().to_owned();
+        let first = who == self.first.identity.id();
         let conn = self
             .conns
             .entry(address.clone())
             .or_insert_with(|| Conn::new(None, None, pin));
+        let who = if first { String::new() } else { who };
+        // Another goes than went: connected to again from the start.
+        if conn.who != who {
+            conn.who = who;
+            conn.connecting = false;
+            conn.reached = false;
+            conn.has_avatar = false;
+        }
         conn.invite = invite
             .filter(|s| !s.trim().is_empty())
             .or(conn.invite.take());
         conn.claim = claim.filter(|s| !s.trim().is_empty()).or(conn.claim.take());
-        conn.retry_wait = Duration::from_secs(1);
+        conn.failures = 0;
+        conn.removed = None;
         self.connect(&address);
+    }
+
+    /// The network is back: the servers that were given up on for not
+    /// being reached get another try, with the count started over, as the
+    /// web client does when the browser is online again. A server that
+    /// refused (kicked, banned, another key) is not tried: that is not the
+    /// network's doing.
+    fn network_back(&mut self) {
+        let given_up: Vec<Key> = self
+            .conns
+            .iter()
+            .filter(|(_, c)| c.unreachable)
+            .map(|(k, _)| k.clone())
+            .collect();
+        for server in given_up {
+            self.trace(|| format!("network back, trying {server}"));
+            if let Some(conn) = self.conns.get_mut(&server) {
+                conn.failures = 0;
+                conn.connecting = false;
+            }
+            self.connect(&server);
+        }
     }
 
     /// Connects to a server, in a task of its own: one that is slow to
     /// answer holds up nobody else.
     fn connect(&mut self, server: &str) {
+        let identity = self.own_on(server).identity.clone();
         let Some(conn) = self.conns.get_mut(server) else {
             return;
         };
         conn.retry_at = None;
+        conn.unreachable = false;
         if conn.connecting {
             return;
         }
         conn.close();
         conn.connecting = true;
+        conn.refused_nameless = false;
         let generation = conn.generation;
         let reached = conn.reached;
         let mut options = Options::new(server);
         options.invite = conn.invite.clone();
         options.claim = conn.claim.clone();
         options.expect_server = conn.pin.clone();
-        let identity = self.identity.clone();
         let tx = self.net_tx.clone();
         let key = server.to_owned();
         tokio::spawn(async move {
@@ -1264,17 +2010,53 @@ impl Worker {
         );
     }
 
-    /// Tries a server again after a while: 1, 2, 4 … 30 seconds, a little
-    /// more or less, so that many clients a server lost do not all come
-    /// back in the same second.
+    /// An attempt did not reach the server, or a connection ended: it is
+    /// tried again after the web client's wait (1, 2, 4 … 30 seconds, a
+    /// little more or less, so that many clients a server lost do not all
+    /// come back in the same second), and given up on after eight in a
+    /// row, with a word to the person, who can try again.
     fn retry_later(&mut self, server: &str) {
         let Some(conn) = self.conns.get_mut(server) else {
             return;
         };
-        let jitter = 0.75 + (rand_unit() * 0.5);
-        let wait = conn.retry_wait.mul_f64(jitter);
-        conn.retry_at = Some(tokio::time::Instant::now() + wait);
-        conn.retry_wait = (conn.retry_wait * 2).min(Duration::from_secs(30));
+        conn.failures = (conn.failures + 1).min(crate::retry::LIMIT);
+        let tries = conn.failures + 1;
+        match crate::retry::next(conn.failures, rand_unit()) {
+            Some(wait) => {
+                conn.retry_at = Some(tokio::time::Instant::now() + wait.mul_f64(retry_scale()));
+                self.status(server, ConnStatus::Offline { tries });
+            }
+            None => {
+                conn.retry_at = None;
+                conn.unreachable = true;
+                self.status(server, ConnStatus::Unreachable);
+                self.gave_up(server);
+            }
+        }
+    }
+
+    /// The connection to a server will not come back by itself: a call on
+    /// it ends, and says so (`voice.closed.gaveUp`, as the web client does
+    /// when a connection gives up while it was in a call).
+    fn gave_up(&mut self, server: &str) {
+        if !self.want_voice.as_ref().is_some_and(|(s, _)| s == server) {
+            return;
+        }
+        let name = crate::ui::cut(
+            &self
+                .conns
+                .get(server)
+                .map(|c| c.name.clone())
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| server.to_owned()),
+            64,
+        );
+        self.forget_voice();
+        self.voice_error(
+            crate::ui::i18n::tp("voice.closed.gaveUp", &[("server", &name)]),
+            false,
+        );
+        self.voice_status();
     }
 
     async fn net(&mut self, server: Key, generation: u64, net: Net) {
@@ -1315,6 +2097,7 @@ impl Worker {
         conn.claim = None;
         conn.reached = true;
         conn.connecting = false;
+        conn.removed = None;
         // The wait before the next try is not shortened yet: only once
         // this connection has stayed up a while (see `lost`).
         conn.up_at = Some(tokio::time::Instant::now());
@@ -1322,6 +2105,7 @@ impl Worker {
         conn.limits = ready.server.limits;
         conn.features = ready.server.features.clone();
         conn.has_avatar = ready.me.avatar.is_some();
+        conn.name = crate::store::saved_name(&ready.server.name);
         conn.handle = Some(session.handle());
         let tx = self.net_tx.clone();
         let (key, generation) = (server.clone(), conn.generation);
@@ -1340,7 +2124,12 @@ impl Worker {
         }));
         // The picture of this person goes where it is not yet, as the web
         // client sends it.
-        let send_avatar = !conn.has_avatar && conn.has("avatar") && self.avatar.is_some();
+        let (has_avatar, takes_avatar, takes_card) =
+            (conn.has_avatar, conn.has("avatar"), conn.has("card"));
+        let own = self.own_on(&server);
+        let send_avatar = !has_avatar && takes_avatar && own.avatar.is_some();
+        let (avatar, card) = (own.avatar.clone(), own.card.clone());
+        let send_card = card_owed(card.as_ref(), takes_card, ready.me.card.as_deref());
         self.trace(|| format!("online {}", ready.server.name));
         self.tell(Update::Online {
             server: server.clone(),
@@ -1348,9 +2137,16 @@ impl Worker {
         });
         self.status(&server, ConnStatus::Online);
         if send_avatar {
-            let data = self.avatar.clone();
+            let data = avatar;
             self.send_to(&server, |handle| async move {
                 let _ = handle.request(Request::SetAvatar { data }).await;
+            });
+        }
+        if send_card {
+            let data = card.flatten().map(|(data, _)| data);
+            self.trace(|| "card sent".into());
+            self.send_to(&server, |handle| async move {
+                let _ = handle.request(Request::SetCard { data }).await;
             });
         }
         if self.want_voice.as_ref().is_some_and(|(s, _)| *s == server) && self.call.is_none() {
@@ -1361,44 +2157,49 @@ impl Worker {
 
     /// A connection could not be made.
     fn refused(&mut self, server: Key, e: Error) {
+        let nameless = self.own_on(&server).identity.name.trim().is_empty();
         let Some(conn) = self.conns.get_mut(&server) else {
             return;
         };
         conn.connecting = false;
-        let reached = conn.reached;
-        let lost = matches!(e, Error::Network(_) | Error::Timeout(_) | Error::Closed)
+        // What the web client does with what it was told at the login
+        // (`server.svelte.ts`): the network, a server that says nothing
+        // sensible and one that is too busy are waited for; the rest ends it.
+        let lost = matches!(
+            e,
+            Error::Network(_) | Error::Timeout(_) | Error::Closed | Error::Protocol(_)
+        ) && !mismatch(&e)
             || matches!(&e, Error::Refused { code, .. } if code == "rate_limited");
         if lost {
             // It was there before, or may come: it is tried again.
+            self.trace(|| format!("unreached {e}"));
             self.retry_later(&server);
-            self.status(
-                &server,
-                if reached {
-                    ConnStatus::Reconnecting
-                } else {
-                    ConnStatus::Offline(e.to_string())
-                },
-            );
             return;
         }
         // A claim is tried once.
         conn.claim = None;
+        // Refused by a server that was given no name: the first name
+        // entered tries it again (`Cmd::SetName`). Not one that proved
+        // another key, which only the person's word lets in.
+        conn.refused_nameless = nameless
+            && matches!(&e, Error::Refused { .. })
+            && !matches!(&e, Error::ServerChanged { .. });
+        // An invite that was given and is not taken is invalid; one that was
+        // not given is asked for.
+        let invite_given = conn.invite.take().is_some();
         self.trace(|| format!("failed {e}"));
-        if self.want_voice.as_ref().is_some_and(|(s, _)| *s == server) {
-            self.forget_voice();
-        }
+        // As the web client says it: waiting would never end.
+        self.gave_up(&server);
         let status = match &e {
-            Error::Refused { code, .. } if code == "invite_required" => ConnStatus::NeedsInvite,
+            Error::Refused { code, .. } if code == "invite_required" => ConnStatus::NeedsInvite {
+                invalid: invite_given,
+            },
             Error::ServerChanged { .. } => ConnStatus::Failed {
-                why: e.to_string(),
+                why: why_failed(&e),
                 changed: true,
             },
-            Error::Refused { message, .. } => ConnStatus::Failed {
-                why: message.clone(),
-                changed: false,
-            },
             _ => ConnStatus::Failed {
-                why: e.to_string(),
+                why: why_failed(&e),
                 changed: false,
             },
         };
@@ -1422,7 +2223,7 @@ impl Worker {
                             conn.features = ready.server.features.clone();
                         }
                         if !ready.server.has("table") {
-                            self.table_gone(&server, GAMES_OFF);
+                            self.table_gone(&server, &games_off());
                         }
                     }
                     Frame::Server { server: info } => {
@@ -1432,7 +2233,7 @@ impl Worker {
                             conn.limits = info.limits;
                             conn.features = info.features.clone();
                             if !info.has("table") {
-                                self.table_gone(&server, GAMES_OFF);
+                                self.table_gone(&server, &games_off());
                             }
                         }
                     }
@@ -1457,12 +2258,13 @@ impl Worker {
                             .is_some_and(|t| t.server == server && t.id == *id)
                         {
                             if users.is_empty() {
-                                self.table_gone(&server, "The table is closed.");
+                                self.table_gone(&server, &crate::ui::i18n::t("games.ended.closed"));
                             } else {
                                 if let Some(table) = &mut self.table {
                                     table.users.clone_from(users);
                                 }
                                 self.start_game();
+                                self.tell_waiting();
                             }
                         }
                     }
@@ -1481,12 +2283,28 @@ impl Worker {
                     // A join the server refuses is said like this, not
                     // with `voice_closed`: nothing is coming, and asking
                     // again would be refused again.
-                    Frame::Error { reference, .. }
-                        if reference.as_deref() == Some("voice_join")
-                            && self.call.as_ref().is_some_and(|c| c.server == server) =>
+                    // (It may come before the join's task has handed the
+                    // call over: then that call is left when it is.)
+                    Frame::Error {
+                        reference,
+                        message,
+                        code,
+                        ..
+                    } if reference.as_deref() == Some("voice_join")
+                        && (self.call.as_ref().is_some_and(|c| c.server == server)
+                            || self.conns.get(&server).is_some_and(|c| c.joining)
+                                && self.want_voice.as_ref().is_some_and(|(s, _)| *s == server)) =>
                     {
+                        // Said until the person puts it away, as the web
+                        // client's note (`onRefused`).
+                        let text = if message.trim().is_empty() {
+                            code.clone()
+                        } else {
+                            message.clone()
+                        };
                         self.forget_voice();
                         self.end_call().await;
+                        self.voice_error(text, false);
                         self.voice_status();
                     }
                     // Only the server the call is on refuses its screen: what
@@ -1525,6 +2343,16 @@ impl Worker {
                         self.eph_next(&server, id);
                         return;
                     }
+                    // A viewer's connection cannot show what this share is
+                    // sent in: it goes on in what every such viewer can.
+                    Frame::ScreenCodecs { accepts }
+                        if self
+                            .call
+                            .as_ref()
+                            .is_some_and(|c| c.server == server && c.share.is_some()) =>
+                    {
+                        self.screen_codecs(accepts);
+                    }
                     Frame::EphEnd { id, .. } => {
                         let k = (server.clone(), id.clone());
                         self.eph_out.remove(&k);
@@ -1537,6 +2365,13 @@ impl Worker {
                         ..
                     } if self.eph_out.contains_key(&(server.clone(), id.clone())) => {
                         self.eph_out.remove(&(server.clone(), id.clone()));
+                    }
+                    // Removed by a moderator: the connection is ended next
+                    // by the server, and not made again by itself.
+                    Frame::Error { code, message, .. } if code == "kicked" || code == "banned" => {
+                        if let Some(conn) = self.conns.get_mut(&server) {
+                            conn.removed = Some(removed_why(code, message));
+                        }
                     }
                     Frame::Error {
                         reference: Some(id),
@@ -1570,28 +2405,44 @@ impl Worker {
         self.eph_forget(&server);
         // A table is forgotten with the connection: messages missed while
         // away cannot be caught up yet, and the game would stop at the gap.
-        self.table_gone(&server, "The connection was lost, and the game with it.");
+        self.table_gone(&server, &crate::ui::i18n::t("games.ended.lost"));
         if let Some(conn) = self.conns.get_mut(&server) {
             conn.close();
             // A server that lets one in and then closes is tried again
             // ever more slowly, as one that does not let one in is: the
-            // wait starts over only after a connection that lasted.
+            // count starts over only after a connection that lasted.
             if conn
                 .up_at
                 .take()
                 .is_some_and(|at| at.elapsed() >= STAYED_UP)
             {
-                conn.retry_wait = Duration::from_secs(1);
+                conn.failures = 0;
             }
         }
+        // Removed by a moderator: the server ended the connection next, and
+        // coming back by itself would only be refused. It is said why.
+        let removed = self.conns.get_mut(&server).and_then(|c| c.removed.take());
         if self.call.as_ref().is_some_and(|c| c.server == server) {
             // What was asked for stays asked for: voice, and the share in it.
             self.rejoin_at = None;
             self.end_call().await;
         }
         self.voice_status();
+        if let Some(why) = removed {
+            if let Some(conn) = self.conns.get_mut(&server) {
+                conn.retry_at = None;
+            }
+            self.status(
+                &server,
+                ConnStatus::Failed {
+                    why,
+                    changed: false,
+                },
+            );
+            self.gave_up(&server);
+            return;
+        }
         self.retry_later(&server);
-        self.status(&server, ConnStatus::Reconnecting);
     }
 
     async fn command(&mut self, cmd: Cmd) {
@@ -1600,12 +2451,19 @@ impl Worker {
                 address,
                 invite,
                 claim,
+                who,
             } => {
-                self.add(&address, invite, claim);
+                let asked = who.is_some();
+                self.add(&address, invite, claim, who);
                 if let Ok(address) = crate::store::canonical(&address)
-                    && self.conns.contains_key(&address)
+                    && let Some(conn) = self.conns.get(&address)
                 {
+                    let who = (!conn.who.is_empty()).then(|| conn.who.clone());
                     let _ = self.store.add(&address);
+                    if asked && let Err(e) = self.store.set_identity_for(&address, who.as_deref()) {
+                        self.tell(Update::Notice(e));
+                    }
+                    self.tell_selves();
                 }
             }
             Cmd::Retry {
@@ -1626,71 +2484,242 @@ impl Worker {
                     if invite.is_some() {
                         conn.invite = invite;
                     }
-                    conn.retry_wait = Duration::from_secs(1);
+                    conn.failures = 0;
+                    conn.removed = None;
                     conn.connecting = false;
                 }
                 self.connect(&server);
             }
             Cmd::Remove { server } => {
-                self.table_gone(&server, "The server was taken out of the list.");
+                self.table_gone(&server, &crate::ui::i18n::t("games.ended.removed"));
                 if self.want_voice.as_ref().is_some_and(|(s, _)| *s == server) {
                     self.forget_voice();
                     self.end_call().await;
                     self.voice_status();
                 }
-                self.conns.remove(&server);
+                let id = self.conns.remove(&server).and_then(|c| c.pin.clone());
                 if let Err(e) = self.store.remove(&server) {
                     self.tell(Update::Notice(e));
                 }
+                // What a browser had put away for it goes with it.
+                self.store.forget_old_archive("", &server);
+                // What was kept of how far it was read goes with it,
+                // unless another entry of the list is the same server.
+                if let Some(id) = id
+                    && !self
+                        .conns
+                        .values()
+                        .any(|c| c.pin.as_deref() == Some(id.as_str()))
+                {
+                    let _ = self.store.forget_read_marks(&id);
+                    self.store.forget_old_archive(&id, &server);
+                }
             }
-            Cmd::SetName(name) => {
+            Cmd::SetName { who, name } => {
                 let name = name.trim().to_owned();
-                if name.is_empty() || name == self.identity.name {
+                if !self.is_self(&who) {
                     return;
                 }
-                self.identity.name = name.clone();
-                if let Err(e) = self.store.save_identity(&self.identity) {
+                let own = self.own_mut(&who);
+                if name.is_empty() || name == own.identity.name {
+                    return;
+                }
+                let first = own.identity.name.trim().is_empty();
+                own.identity.name = name.clone();
+                let identity = own.identity.clone();
+                if let Err(e) = self.store.save_identity(&identity) {
                     self.tell(Update::Notice(e));
                 }
-                for server in self.conns.keys() {
+                let servers = self.servers_of(&who);
+                // The servers that refused for want of a name are tried
+                // again with it.
+                if first {
+                    let refused: Vec<Key> = servers
+                        .iter()
+                        .filter(|k| {
+                            self.conns
+                                .get(*k)
+                                .is_some_and(|c| c.refused_nameless && !c.connecting)
+                        })
+                        .cloned()
+                        .collect();
+                    for server in refused {
+                        self.connect(&server);
+                    }
+                }
+                for server in &servers {
                     let name = name.clone();
                     self.send_to(server, |handle| async move {
                         let _ = handle.request(Request::SetName { name }).await;
                     });
                 }
+                self.tell_selves();
             }
             Cmd::SetIdentity(identity) => {
-                if let Err(e) = self.store.save_identity(&identity) {
+                if let Err(e) = self.store.save_identity_first(&identity) {
                     self.tell(Update::Notice(e));
                     return;
                 }
-                self.identity = identity;
-                self.forget_voice();
-                self.end_call().await;
-                self.voice_status();
-                let servers: Vec<Key> = self.conns.keys().cloned().collect();
+                let was = self.first.identity.id().to_owned();
+                // Another key is another person: the picture of the old one
+                // is not put under it (the web client lets it go too).
+                if identity.id() != was {
+                    if let Err(e) = self.store.save_avatar(None, None) {
+                        self.tell(Update::Notice(e));
+                    }
+                    self.first.avatar = None;
+                    self.show_own(identity.id(), false, None);
+                    // Nor is anything decided of the new one's card: what
+                    // its servers hold stays.
+                    if let Err(e) = self.store.forget_card(None) {
+                        self.tell(Update::Notice(e));
+                    }
+                    self.first.card = None;
+                    self.show_own(identity.id(), true, None);
+                }
+                // Kept beside the first before, it is the first now.
+                self.others.retain(|o| o.identity.id() != identity.id());
+                let servers = self.servers_of(&was);
+                self.first.identity = identity;
+                if self
+                    .call
+                    .as_ref()
+                    .is_some_and(|c| servers.contains(&c.server))
+                {
+                    self.forget_voice();
+                    self.end_call().await;
+                    self.voice_status();
+                }
+                for server in servers {
+                    self.reconnect(&server);
+                }
+                self.tell_selves();
+            }
+            Cmd::AddIdentity(identity) => {
+                match self.store.add_identity(&identity) {
+                    Ok(true) => {
+                        let id = identity.id().to_owned();
+                        self.others.push(Own::kept(&self.store, identity, false));
+                        self.show_own(&id, false, None);
+                        self.show_own(&id, true, None);
+                    }
+                    Ok(false) => {}
+                    Err(e) => self.tell(Update::Notice(e)),
+                }
+                self.tell_selves();
+            }
+            Cmd::RemoveIdentity(id) => {
+                let Some(at) = self.others.iter().position(|o| o.identity.id() == id) else {
+                    return;
+                };
+                let servers = self.servers_of(&id);
+                for server in &servers {
+                    if let Err(e) = self.store.set_identity_for(server, None) {
+                        self.tell(Update::Notice(e));
+                    }
+                }
+                if let Err(e) = self.store.remove_identity(&id) {
+                    self.tell(Update::Notice(e));
+                    return;
+                }
+                self.others.remove(at);
+                if self
+                    .call
+                    .as_ref()
+                    .is_some_and(|c| servers.contains(&c.server))
+                {
+                    self.forget_voice();
+                    self.end_call().await;
+                    self.voice_status();
+                }
                 for server in servers {
                     if let Some(conn) = self.conns.get_mut(&server) {
-                        conn.close();
-                        conn.reached = false;
-                        conn.retry_wait = Duration::from_secs(1);
+                        conn.who = String::new();
                     }
-                    self.connect(&server);
+                    self.reconnect(&server);
                 }
+                self.tell_selves();
             }
-            Cmd::SetAvatar(data) => {
-                if let Err(e) = self.store.save_avatar(data.as_deref()) {
+            Cmd::UseIdentity { server, who } => {
+                if !self.is_self(&who) || !self.conns.contains_key(&server) {
+                    return;
+                }
+                let stored = (who != self.first.identity.id()).then_some(who);
+                let Some(conn) = self.conns.get_mut(&server) else {
+                    return;
+                };
+                if conn.who.as_str() == stored.as_deref().unwrap_or("") {
+                    return;
+                }
+                conn.who = stored.clone().unwrap_or_default();
+                if let Err(e) = self.store.set_identity_for(&server, stored.as_deref()) {
                     self.tell(Update::Notice(e));
                 }
-                self.avatar = data.as_deref().map(base64);
-                for (server, conn) in &self.conns {
-                    if conn.has("avatar") {
-                        let data = self.avatar.clone();
-                        self.send_to(server, |handle| async move {
+                if self.call.as_ref().is_some_and(|c| c.server == server) {
+                    self.forget_voice();
+                    self.end_call().await;
+                    self.voice_status();
+                }
+                self.reconnect(&server);
+                self.tell_selves();
+            }
+            Cmd::SetAvatar { who, data } => {
+                if !self.is_self(&who) {
+                    return;
+                }
+                let kept = (who != self.first.identity.id()).then_some(who.as_str());
+                if let Err(e) = self.store.save_avatar(kept, data.as_deref()) {
+                    self.tell(Update::Notice(e));
+                }
+                let avatar = data.as_deref().map(base64);
+                self.own_mut(&who).avatar = avatar.clone();
+                for server in self.servers_of(&who) {
+                    if self.conns.get(&server).is_some_and(|c| c.has("avatar")) {
+                        let data = avatar.clone();
+                        self.send_to(&server, |handle| async move {
                             let _ = handle.request(Request::SetAvatar { data }).await;
                         });
                     }
                 }
+                self.show_own(&who, false, data);
+            }
+            Cmd::MakeCard { path, limits } => {
+                // A second while one is made is not started: it is a
+                // person's doing, and the first is answered.
+                if self.card_making.swap(true, Ordering::AcqRel) {
+                    return;
+                }
+                let (making, updates) = (self.card_making.clone(), self.updates.clone());
+                tokio::spawn(async move {
+                    let made = tokio::task::spawn_blocking(move || {
+                        crate::ui::card::prepare_card(&path, limits.0, limits.1, limits.2)
+                    })
+                    .await
+                    .unwrap_or_else(|_| Err(crate::ui::i18n::t("core.picture.notPrepared")));
+                    making.store(false, Ordering::Release);
+                    let _ = updates.send(Update::CardMade(made)).await;
+                });
+            }
+            Cmd::SetCard { who, data } => {
+                if !self.is_self(&who) {
+                    return;
+                }
+                let kept = (who != self.first.identity.id()).then_some(who.as_str());
+                if let Err(e) = self.store.save_card(kept, data.as_deref()) {
+                    self.tell(Update::Notice(e));
+                }
+                let card = data.as_deref().map(card_of);
+                self.own_mut(&who).card = Some(card.clone());
+                self.trace(|| format!("card set {}", data.is_some()));
+                for server in self.servers_of(&who) {
+                    if self.conns.get(&server).is_some_and(|c| c.has("card")) {
+                        let data = card.clone().map(|(data, _)| data);
+                        self.send_to(&server, |handle| async move {
+                            let _ = handle.request(Request::SetCard { data }).await;
+                        });
+                    }
+                }
+                self.show_own(&who, true, data);
             }
             Cmd::Request { server, request } => {
                 self.send_to(&server, |handle| async move {
@@ -1716,7 +2745,7 @@ impl Worker {
                     self.tell(Update::NotSent {
                         server: to,
                         id: said,
-                        why: "not connected".into(),
+                        why: crate::ui::i18n::t("core.conn.notConnected"),
                     });
                 }
             }
@@ -1728,11 +2757,23 @@ impl Worker {
                 meta,
             } => {
                 let updates = self.updates.clone();
-                self.send_to(&server, |handle| async move {
+                let to = server.clone();
+                let sending = self.send_to(&server, |handle| async move {
                     if let Err(e) = handle.edit(&channel, &id, &text, meta.as_deref()).await {
-                        let _ = updates.send(Update::Notice(e.to_string())).await;
+                        let _ = updates
+                            .send(Update::EditRefused {
+                                server: to,
+                                channel,
+                                id,
+                                text,
+                                why: e.to_string(),
+                            })
+                            .await;
                     }
                 });
+                if !sending {
+                    self.tell(Update::Notice("Not connected.".into()));
+                }
             }
             Cmd::React {
                 server,
@@ -1756,8 +2797,18 @@ impl Worker {
             }
             Cmd::Act { server, id, action } => {
                 let updates = self.updates.clone();
+                // A server from before signed actions gets the older unsigned
+                // frame, where it has one for this, as the web client does
+                // (`act` in `server.svelte.ts`); for what it has none for,
+                // nothing is sent.
+                let signed = self.conns.get(&server).is_none_or(|c| c.has("act"));
                 let sending = self.send_to(&server, |handle| async move {
-                    if let Err(e) = handle.act_as(&id, &action).await {
+                    let sent = if signed {
+                        handle.act_as(&id, &action).await
+                    } else {
+                        handle.act_unsigned(&action).await
+                    };
+                    if let Err(e) = sent {
                         let _ = updates.send(Update::Notice(e.to_string())).await;
                     }
                 });
@@ -1786,6 +2837,17 @@ impl Worker {
                     self.tell(Update::PictureLater(wanted));
                 }
             }
+            Cmd::Decode { wanted, data } => {
+                let tx = self.picture_tx.clone();
+                let started = self
+                    .fetcher
+                    .local(wanted.clone(), data, move |wanted, picture| {
+                        let _ = tx.send((wanted, picture));
+                    });
+                if !started {
+                    self.tell(Update::PictureLater(wanted));
+                }
+            }
             Cmd::Ephemeral {
                 server,
                 channel,
@@ -1798,7 +2860,7 @@ impl Worker {
                     .ephemeral(&server, &channel, &id, &text, files, ttl)
                     .await
                 {
-                    self.tell(Update::EphFailed { server, id, why });
+                    self.tell(Update::EphRefused { server, id, why });
                 }
             }
             Cmd::EphCancel { server, id } => {
@@ -1836,7 +2898,16 @@ impl Worker {
                 name,
                 size,
                 to,
-            } => self.download(server, hash, name, size, to),
+            } => self.download(server, hash, name, size, to, false),
+            Cmd::OpenPicture {
+                server,
+                hash,
+                name,
+                size,
+            } => {
+                let to = self.store.dir().join(OPENED);
+                self.download(server, hash, name, size, to, true);
+            }
             Cmd::JoinVoice { server, channel } => {
                 self.forget_voice();
                 self.end_call().await;
@@ -1872,28 +2943,42 @@ impl Worker {
             }
             Cmd::Share(on) => {
                 self.want_share = on;
+                if !on {
+                    self.parked = None;
+                }
                 // Before the call is up there is nothing to ask of it yet;
                 // it is asked when it is (see `Connected`).
                 if let Some(call) = &mut self.call
                     && call.connected
                 {
-                    let asked = if on {
-                        call.call.start_screen(self.share_options.sound).await
+                    let ask = if on {
+                        Request::ScreenStart {
+                            audio: self.share_options.sound,
+                        }
                     } else {
                         // Asked for here, so the end that follows is not
                         // the server's doing. (Share pressed again before
                         // it comes is still wanted after it.)
                         self.share_stopping = true;
                         call.share = None;
-                        call.call.stop_screen().await
+                        call.call.want_bitrate(0);
+                        Request::ScreenStop
                     };
-                    if asked.is_err() {
-                        self.tell(Update::Notice("The connection is gone.".into()));
+                    let server = call.server.clone();
+                    let updates = self.updates.clone();
+                    let gone = || Update::Notice("The connection is gone.".into());
+                    let asked = self.send_to(&server, |handle| async move {
+                        if handle.request(ask).await.is_err() {
+                            let _ = updates.send(gone()).await;
+                        }
+                    });
+                    if !asked {
+                        self.tell(gone());
                     }
                     self.voice_status();
                 }
             }
-            Cmd::ShareOptions(options) => self.share_options = options,
+            Cmd::ShareOptions(options) => self.share_with(options),
             Cmd::SetScreenVolume { user, volume } => {
                 let volume = if volume.is_finite() {
                     volume.clamp(0.0, 2.0)
@@ -1933,11 +3018,11 @@ impl Worker {
             }
             Cmd::Devices { input, output } => {
                 schatter_audio::choose(&input, &output);
-                // The call takes the new devices by being made again.
-                if self.call.is_some() {
-                    self.end_call().await;
-                    self.join().await;
-                }
+                // A call takes them in place and goes on: its sound card
+                // is opened again on the card's own thread, and nothing
+                // here waits for it.
+                self.trace(|| "devices chosen".into());
+                self.tend();
             }
             Cmd::Poke { server, to, text } => {
                 let updates = self.updates.clone();
@@ -1958,10 +3043,29 @@ impl Worker {
                 }
             }
             Cmd::Cue { tone, volume } => {
-                self.mixer.play_local(&tone.samples(volume));
+                let samples: Arc<[f32]> = tone.samples(volume).into();
+                self.mixer.play_cue(samples);
                 self.open_playback().await;
             }
+            Cmd::Unbox(Some(sound)) => {
+                self.mixer.play_local(&sound);
+                self.open_playback().await;
+            }
+            Cmd::Unbox(None) => self.mixer.stop_local(),
+            Cmd::PlayFile(Some(file)) => self.play_file(file),
+            Cmd::PlayFile(None) => self.stop_files(),
+            Cmd::StopFile(id) => self.stop_file(&id),
             Cmd::PlaySound { sound, volume } => self.play_sound(sound, volume),
+            Cmd::SoundVolume(volume) => self.sound_volume(volume),
+            Cmd::Silenced(silenced) => {
+                if self.silenced != silenced {
+                    self.silenced = silenced;
+                    if silenced {
+                        self.stop_sound();
+                    }
+                    self.capture();
+                }
+            }
             Cmd::Invite {
                 server,
                 channel,
@@ -1979,11 +3083,22 @@ impl Worker {
                     return;
                 };
                 self.leave_table().await;
-                let Some(handle) = self.handle(&server) else {
+                // What the core would refuse, refused here: past this, a
+                // join fails only with its connection, and the table with
+                // it (see `lost`).
+                if !schatter_proto::valid_id(&table) {
+                    self.tell(Update::Notice(crate::ui::i18n::t("native.game.notATable")));
                     return;
-                };
-                if let Err(e) = handle.table_join(&table, &channel).await {
-                    self.tell(Update::Notice(format!("Not joined: {e}")));
+                }
+                let updates = self.updates.clone();
+                let (id, at) = (table.clone(), channel);
+                let sending = self.send_to(&server, |handle| async move {
+                    if let Err(e) = handle.table_join(&id, &at).await {
+                        let _ = updates.send(Update::Notice(table_refusal(&e))).await;
+                    }
+                });
+                if !sending {
+                    self.tell(Update::Notice(crate::ui::i18n::t("core.conn.notConnected")));
                     return;
                 }
                 self.trace(|| format!("table join {table}"));
@@ -1995,13 +3110,15 @@ impl Worker {
                     users: Vec::new(),
                     inlet: None,
                 });
+                self.tell_waiting();
             }
             Cmd::LeaveTable => self.leave_table().await,
             Cmd::GameSound(sound) => {
                 let n = self.game_sounds.wrapping_add(1);
                 self.game_sounds = n;
                 let clip = self.bank.get_or_insert_with(Bank::new).clip(sound.kind, n);
-                self.mixer.play(clip, sound.gain());
+                // Heard deafened too, as the web client's game sounds are.
+                self.mixer.play_deafened_too(clip, sound.gain());
                 self.open_playback().await;
             }
             Cmd::MicTest(on) => {
@@ -2031,7 +3148,15 @@ impl Worker {
             }
             Cmd::Watch { user, on } => {
                 if let Some(call) = &self.call {
-                    let _ = call.call.watch(&user, on).await;
+                    let watch = user.clone();
+                    self.send_to(&call.server, |handle| async move {
+                        let _ = handle
+                            .request(Request::ScreenWatch {
+                                user: watch,
+                                watch: on,
+                            })
+                            .await;
+                    });
                     if !on {
                         // Frames still on their way must not put the
                         // picture back.
@@ -2074,29 +3199,29 @@ impl Worker {
             return;
         };
         self.leave_table().await;
-        let Some(handle) = self.handle(&server) else {
-            return;
-        };
         let Some(id) = crate::play::new_table_id() else {
             self.tell(Update::Notice("This system has no random numbers.".into()));
             return;
         };
         let invitation = crate::play::Invitation::to(game, seats, &id, &channel);
         // Seated before the invitation goes out: the one who invites has
-        // the first seat.
-        let said = match handle.table_join(&id, &channel).await {
-            Ok(()) => handle
-                .say(
-                    &channel,
-                    &invitation.text(&self.identity.name),
-                    Some(&invitation.meta()),
-                )
-                .await
-                .map(|_| ()),
-            Err(e) => Err(e),
-        };
-        if let Err(e) = said {
-            self.tell(Update::Notice(format!("No game: {e}")));
+        // the first seat. Both on one task, in this order; past the id
+        // made here, they fail only with the connection, and the table
+        // with it (see `lost`).
+        let name = self.own_on(&server).identity.name.clone();
+        let (text, meta) = (invitation.text(&name), invitation.meta());
+        let (table, updates) = (id.clone(), self.updates.clone());
+        let sending = self.send_to(&server, |handle| async move {
+            let said = match handle.table_join(&table, &channel).await {
+                Ok(()) => handle.say(&channel, &text, Some(&meta)).await.map(|_| ()),
+                Err(e) => Err(e),
+            };
+            if let Err(e) = said {
+                let _ = updates.send(Update::Notice(table_refusal(&e))).await;
+            }
+        });
+        if !sending {
+            self.tell(Update::Notice(crate::ui::i18n::t("core.conn.notConnected")));
             return;
         }
         self.trace(|| format!("table invite {id}"));
@@ -2108,15 +3233,35 @@ impl Worker {
             users: Vec::new(),
             inlet: None,
         });
+        self.tell_waiting();
     }
 
     async fn leave_table(&mut self) {
-        if let Some(table) = self.table.take()
-            && let Some(handle) = self.handle(&table.server)
-        {
-            let _ = handle.table_leave(&table.id).await;
+        if let Some(table) = self.table.take() {
+            let id = table.id.clone();
+            self.send_to(&table.server, |handle| async move {
+                let _ = handle.table_leave(&id).await;
+            });
             self.trace(|| format!("table left {}", table.id));
+            self.tell(Update::Waiting(None));
         }
+    }
+
+    /// Tells the window whom the table waits for, or that it waits for
+    /// no one.
+    fn tell_waiting(&self) {
+        let waiting = self
+            .table
+            .as_ref()
+            .filter(|t| t.inlet.is_none())
+            .map(|t| Waiting {
+                server: t.server.clone(),
+                table: t.id.clone(),
+                game: t.game.id,
+                here: t.users.len(),
+                seats: t.seats,
+            });
+        self.tell(Update::Waiting(waiting));
     }
 
     /// The table on `server` is over for this client, from outside.
@@ -2125,6 +3270,7 @@ impl Worker {
             && let Some(table) = self.table.take()
         {
             self.trace(|| format!("table gone {}", table.id));
+            self.tell(Update::Waiting(None));
             self.tell(Update::GameOver {
                 server: table.server,
                 table: table.id,
@@ -2145,10 +3291,11 @@ impl Worker {
         if table.inlet.is_some() || table.users.len() < seats {
             return;
         }
+        let identity = self.own_on(&table.server).identity.clone();
         let players: Vec<String> = table.users.iter().take(seats).cloned().collect();
         let seat = players
             .iter()
-            .position(|p| p == self.identity.id())
+            .position(|p| p == identity.id())
             .map(|s| s as u32);
         let setup = Setup {
             wasm: Arc::from(table.game.wasm),
@@ -2156,7 +3303,7 @@ impl Worker {
             table: table.id.clone(),
             seats: players.clone(),
             locals: seat
-                .map(|s| vec![(s, self.identity.clone())])
+                .map(|s| vec![(s, identity.clone())])
                 .unwrap_or_default(),
         };
         let link = TableLink {
@@ -2187,10 +3334,19 @@ impl Worker {
         if at.id != table {
             return;
         }
-        if let Some(handle) = self.handle(&at.server)
-            && handle.table_send(&table, &sealed).await.is_err()
-        {
-            self.tell(Update::Notice("The connection is gone.".into()));
+        // In turn with the moves before it (see `send_to`). With as many
+        // sends waiting as there may be, the server reads nothing: the
+        // move is lost, as one is when the game's own queue is full (see
+        // `TableLink`), and the person is told.
+        let updates = self.updates.clone();
+        let gone = || Update::Notice("The connection is gone.".into());
+        let sending = self.send_to(&at.server, |handle| async move {
+            if handle.table_send(&table, &sealed).await.is_err() {
+                let _ = updates.send(gone()).await;
+            }
+        });
+        if !sending && self.handle(&at.server).is_some() {
+            self.tell(Update::Notice("The server is not taking anything.".into()));
         }
     }
 
@@ -2200,7 +3356,7 @@ impl Worker {
         let Some((_, quiet)) = &mut self.playback else {
             return;
         };
-        if self.mixer.local_left() {
+        if self.mixer.local_left() || self.players.busy() {
             *quiet = None;
             return;
         }
@@ -2212,22 +3368,40 @@ impl Worker {
         }
     }
 
+    /// Which sound plays, and the window told when that changes.
+    fn set_playing(&mut self, key: Option<String>) {
+        if self.playing != key {
+            self.playing = key.clone();
+            self.tell(Update::SoundPlaying(key));
+        }
+    }
+
+    /// Ends the sound of the soundboard that plays, or is being loaded.
+    fn stop_sound(&mut self) {
+        self.board.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.mixer.stop_local();
+        self.set_playing(None);
+        self.capture();
+    }
+
     /// A sound of the soundboard: decoded once, then played from there.
     fn play_sound(&mut self, sound: SoundFrom, volume: f32) {
         if self.call.as_ref().is_none_or(|c| !c.connected) {
             self.tell(Update::Notice(crate::ui::i18n::t("people.sound.join")));
             return;
         }
+        // Nobody would hear it.
+        if self.silenced {
+            self.tell(Update::Notice(crate::ui::i18n::t("people.sound.silenced")));
+            return;
+        }
         let key = sound.key();
         // The same pad again stops it.
         if self.board_playing() && self.playing.as_deref() == Some(key.as_str()) {
-            self.board.lock().unwrap_or_else(|e| e.into_inner()).clear();
-            self.mixer.stop_local();
-            self.playing = None;
-            self.capture();
+            self.stop_sound();
             return;
         }
-        self.playing = Some(key.clone());
+        self.set_playing(Some(key.clone()));
         if let Some((_, samples)) = self.decoded.iter().find(|(k, _)| *k == key) {
             let samples = samples.clone();
             self.play(samples, volume);
@@ -2279,12 +3453,115 @@ impl Worker {
 
     // ---------------------------------------------------------- files
 
+    /// What plays of the file of the chat `id`, or is on its way, ends,
+    /// and is said to.
+    fn stop_file(&mut self, id: &str) {
+        if let Some(at) = self.files_asked.iter().position(|(_, a)| a == id) {
+            let (_, id) = self.files_asked.remove(at);
+            self.tell(Update::FilePlay {
+                id,
+                how: Playing::Done,
+            });
+        }
+        // The window hears of it from the player.
+        if let Some(p) = self.players.of(id) {
+            p.stop();
+        }
+    }
+
+    /// Every file of the chat that plays, or is on its way, ends.
+    fn stop_files(&mut self) {
+        for (_, id) in std::mem::take(&mut self.files_asked) {
+            self.tell(Update::FilePlay {
+                id,
+                how: Playing::Done,
+            });
+        }
+        for p in self.players.iter() {
+            p.stop();
+        }
+    }
+
+    /// Plays a sound or a film of a message: fetched whole, up to
+    /// [`film::SOUND_BYTES`] (a film [`film::FILM_BYTES`]), held to the
+    /// hash its author signed, then read and decoded on a player's
+    /// thread as it plays. Up to [`schatter_audio::FILES`] play at once,
+    /// and are on their way: past them, the one asked for longest ago
+    /// makes way, and once there, the one that started longest ago
+    /// ([`crate::film::Players::pick`]). The same file asked again starts
+    /// over. Never the server's word for what it is: what its sender said
+    /// (`film`) chooses the decoder, and the bytes have to be that.
+    fn play_file(&mut self, file: PlayFile) {
+        self.stop_file(&file.id);
+        if self.files_asked.len() >= schatter_audio::FILES {
+            let (_, oldest) = self.files_asked[0].clone();
+            self.stop_file(&oldest);
+        }
+        let failed = |this: &mut Self, why: &str| {
+            this.tell(Update::FilePlay {
+                id: file.id.clone(),
+                how: Playing::Failed(why.into()),
+            });
+        };
+        let Some(conn) = self.conns.get(&file.server) else {
+            return failed(self, "not connected");
+        };
+        let ok_hash = file.hash.len() == 64 && file.hash.bytes().all(|b| b.is_ascii_hexdigit());
+        if !ok_hash || conn.file_key.is_empty() {
+            return failed(self, "not connected");
+        }
+        let most = if file.film {
+            crate::film::FILM_BYTES
+        } else {
+            crate::film::SOUND_BYTES
+        };
+        if file.size > most as u64 {
+            return failed(self, "too large");
+        }
+        if self.file_tasks.load(Ordering::Relaxed) >= FILES_UNDER_WAY {
+            return failed(self, "not now");
+        }
+        let path = format!(
+            "/f/{}/{}?k={}",
+            file.hash,
+            schatter_core::http::encode(&fetch::safe_name(&file.name)),
+            schatter_core::http::encode(&conn.file_key)
+        );
+        self.file_gen = self.file_gen.wrapping_add(1);
+        let gen_ = self.file_gen;
+        self.files_asked.push((gen_, file.id.clone()));
+        self.tell(Update::FilePlay {
+            id: file.id.clone(),
+            how: Playing::Checking,
+        });
+        let (side, tasks) = (self.side_tx.clone(), self.file_tasks.clone());
+        tasks.fetch_add(1, Ordering::Relaxed);
+        tokio::spawn(async move {
+            let limits = schatter_core::http::Limits::new(most, Duration::from_secs(60));
+            let got = schatter_core::http::get(&file.server, &path, &limits).await;
+            let result = match got {
+                Ok(r) if r.ok() && fetch::sha256_hex(&r.body) == file.hash.to_ascii_lowercase() => {
+                    if file.film {
+                        Ok(crate::film::Media::Film(r.body))
+                    } else {
+                        Ok(crate::film::Media::Sound(r.body))
+                    }
+                }
+                Ok(r) if r.ok() => Err("the file is not the one that was sent".to_string()),
+                Ok(r) => Err(format!("the server answered {}", r.status)),
+                Err(e) => Err(e.to_string()),
+            };
+            tasks.fetch_sub(1, Ordering::Relaxed);
+            let _ = side.send(Side::FileDecoded(gen_, file.id, result)).await;
+        });
+    }
+
     fn upload(&mut self, upload: Upload) {
         let local = upload.local;
         let Some(conn) = self.conns.get(&upload.server) else {
             self.tell(Update::Upload {
                 local,
-                progress: Progress::Failed("not connected".into()),
+                progress: Progress::Failed(crate::ui::i18n::t("core.conn.notConnected")),
             });
             return;
         };
@@ -2386,7 +3663,7 @@ impl Worker {
             s.file = Some((id, hash));
         }
         let Some(handle) = self.handle(&server) else {
-            return self.upload_failed(local, "not connected".into());
+            return self.upload_failed(local, crate::ui::i18n::t("core.conn.notConnected"));
         };
         tokio::spawn(async move {
             let _ = handle.request(request).await;
@@ -2516,7 +3793,7 @@ impl Worker {
         picks: Vec<EphPick>,
         ttl: u32,
     ) -> Result<(), String> {
-        let (Some(handle), Some(conn)) = (self.handle(server), self.conns.get(server)) else {
+        let (Some(_), Some(conn)) = (self.handle(server), self.conns.get(server)) else {
             return Err("Not connected.".into());
         };
         let most = conn.limits.eph_files.min(ephemeral::MAX_BYTES);
@@ -2560,11 +3837,31 @@ impl Worker {
             });
             datas.push(data);
         }
-        handle
-            .ephemeral_as(id, channel, text, &files, ttl)
-            .await
-            .map_err(|e| e.to_string())?;
+        // On a task of its own (see `send_to`); its files are kept from
+        // now on, for the server cannot say it passed the message on
+        // before it has it. Should sending fail, they are let go of in
+        // `side`.
+        let side = self.side_tx.clone();
+        let (key, eph_id) = (server.clone(), id.to_owned());
+        let (channel, text) = (channel.to_owned(), text.to_owned());
+        let sending = self.send_to(server, |handle| async move {
+            if let Err(e) = handle
+                .ephemeral_as(&eph_id, &channel, &text, &files, ttl)
+                .await
+            {
+                let _ = side.send(Side::EphFailed(key, eph_id, e.to_string())).await;
+            }
+        });
+        if !sending {
+            return Err("The server is not taking anything.".into());
+        }
         if !datas.is_empty() {
+            let datas: Vec<Arc<Vec<u8>>> = datas.into_iter().map(Arc::new).collect();
+            self.tell(Update::EphOwn {
+                server: server.clone(),
+                id: id.to_owned(),
+                files: datas.clone(),
+            });
             self.eph_out.insert(
                 (server.clone(), id.to_owned()),
                 EphOut {
@@ -2589,7 +3886,7 @@ impl Worker {
             self.tell(Update::EphGot {
                 server: server.clone(),
                 id: id.to_owned(),
-                author: self.identity.id().to_owned(),
+                author: self.own_on(server).identity.id().to_owned(),
                 file,
                 got,
             });
@@ -2631,7 +3928,7 @@ impl Worker {
 
     /// Someone's ephemeral message arrived: room for its files, if there is.
     fn eph_arrived(&mut self, server: &Key, id: &str, author: &str, files: &[ephemeral::File]) {
-        if files.is_empty() || author == self.identity.id() {
+        if files.is_empty() || author == self.own_on(server).identity.id() {
             return;
         }
         let total: u64 = files.iter().map(|f| f.size).sum();
@@ -2731,6 +4028,7 @@ impl Worker {
         name: String,
         size: u64,
         to: std::path::PathBuf,
+        open: bool,
     ) {
         let Some(conn) = self.conns.get(&server) else {
             return;
@@ -2740,9 +4038,17 @@ impl Worker {
             return;
         }
         if self.downloads.waiting.load(Ordering::Relaxed) >= DOWNLOADS_QUEUED {
-            self.tell(Update::Saved {
-                name,
-                error: Some("too many downloads at once".into()),
+            let error = "too many downloads at once".to_owned();
+            self.tell(if open {
+                Update::Opened {
+                    name,
+                    got: Err(error),
+                }
+            } else {
+                Update::Saved {
+                    name,
+                    error: Some(error),
+                }
             });
             return;
         }
@@ -2762,20 +4068,42 @@ impl Worker {
                 Ok(_) => schatter_core::http::get(&server, &path, &limits).await,
                 Err(_) => Err(Error::Closed),
             };
-            let error = match got {
+            let body = match got {
                 Ok(r) if r.ok() && fetch::sha256_hex(&r.body) == hash.to_ascii_lowercase() => {
-                    tokio::task::spawn_blocking(move || save_beside(&to, &r.body))
-                        .await
-                        .map_err(|e| e.to_string())
-                        .and_then(|w| w.map_err(|e| e.to_string()))
-                        .err()
+                    Ok(r.body)
                 }
-                Ok(r) if r.ok() => Some("the file is not the one that was sent".into()),
-                Ok(r) => Some(format!("the server answered {}", r.status)),
-                Err(e) => Some(e.to_string()),
+                Ok(r) if r.ok() => Err("the file is not the one that was sent".to_owned()),
+                Ok(r) => Err(format!("the server answered {}", r.status)),
+                Err(e) => Err(e.to_string()),
+            };
+            let kept = match body {
+                Ok(body) => {
+                    let name = name.clone();
+                    tokio::task::spawn_blocking(move || {
+                        if open {
+                            keep_to_open(&to, &name, &body)
+                        } else {
+                            save_beside(&to, &body)
+                                .map(|()| to)
+                                .map_err(|e| e.to_string())
+                        }
+                    })
+                    .await
+                    .map_err(|e| e.to_string())
+                    .and_then(|w| w)
+                }
+                Err(e) => Err(e),
             };
             downloads.waiting.fetch_sub(1, Ordering::Relaxed);
-            let _ = updates.send(Update::Saved { name, error }).await;
+            let update = if open {
+                Update::Opened { name, got: kept }
+            } else {
+                Update::Saved {
+                    name,
+                    error: kept.err(),
+                }
+            };
+            let _ = updates.send(update).await;
         });
     }
 
@@ -2787,20 +4115,69 @@ impl Worker {
         };
         // A call takes the microphone from a test.
         self.end_test();
-        let Some(handle) = self.handle(&server) else {
+        let Some(conn) = self.conns.get(&server).filter(|c| c.handle.is_some()) else {
             // Not connected yet: joined when it is.
             self.voice_status();
             return;
         };
-        // Only what this client can show: the server tells whoever shares
-        // in another codec to send this one.
-        let joined = Call::join_with_video(&handle, &channel, &[VideoCodec::H264]).await;
+        // One join on a server at a time: what is wanted now is joined
+        // once the one under way is answered (see `joined`), after its
+        // call was left, if it is not the one wanted.
+        if conn.joining {
+            return;
+        }
+        // On a task of its own, in turn with what else goes to the server
+        // (see `send_to`): its call is handed back to `joined`.
+        let generation = conn.generation;
+        let (tx, key, at) = (self.joined_tx.clone(), server.clone(), channel.clone());
+        let sending = self.send_to(&server, |handle| async move {
+            // What this client can show, H.264 and VP8: the server tells
+            // whoever shares in another codec to send one of these, and
+            // says to this client's share what each viewer can show.
+            let joined =
+                Call::join_with_video(&handle, &at, &[VideoCodec::H264, VideoCodec::Vp8]).await;
+            let _ = tx.send((key, generation, at, joined)).await;
+        });
+        if sending {
+            if let Some(conn) = self.conns.get_mut(&server) {
+                conn.joining = true;
+            }
+        } else {
+            self.forget_voice();
+            self.voice_error(crate::ui::i18n::t("voice.err.notConnected"), true);
+        }
+        self.voice_status();
+    }
+
+    /// A join's task ended. Its call is taken if it is still the one
+    /// wanted, on the connection that is up, and no other was taken
+    /// meanwhile; otherwise it is left, and what is wanted now joined.
+    async fn joined(&mut self, (server, generation, channel, joined): Joined) {
+        let current = match self.conns.get_mut(&server) {
+            Some(conn) => {
+                conn.joining = false;
+                conn.generation == generation
+            }
+            None => false,
+        };
+        let wanted = current
+            && self.call.is_none()
+            && self.want_voice.as_ref() == Some(&(server.clone(), channel.clone()));
         let call = match joined {
-            Ok(call) => call,
-            Err(e) => {
+            Ok(call) if wanted => call,
+            Err(e) if wanted => {
                 self.forget_voice();
-                self.tell(Update::Notice(format!("Voice: {e}")));
+                self.voice_error(join_notice(&e), true);
                 self.voice_status();
+                return;
+            }
+            outdated => {
+                if let Ok(call) = outdated {
+                    self.leave(&server, call);
+                }
+                if self.call.is_none() {
+                    self.join().await;
+                }
                 return;
             }
         };
@@ -2814,6 +4191,7 @@ impl Worker {
         let speaking = self.speaking.clone();
         let mic_on = self.mic_on.clone();
         let board_queue = self.board.clone();
+        let board_volume = self.board_volume.clone();
         let mut gate = Gate::new(Settings::unpack(settings.load(Ordering::Relaxed)));
         let (mic_db, mic_open, monitor, monitor_mixer) = (
             self.mic_db.clone(),
@@ -2881,11 +4259,12 @@ impl Worker {
                     }
                     // A sound of the soundboard, mixed in.
                     let mut sound = [0f32; schatter_audio::FRAME];
+                    let loud = f32::from_bits(board_volume.load(Ordering::Relaxed));
                     let playing = {
                         let mut queue = board_queue.lock().unwrap_or_else(|e| e.into_inner());
                         let n = queue.len().min(schatter_audio::FRAME);
                         for (to, from) in sound.iter_mut().zip(queue.drain(..n)) {
-                            *to = from;
+                            *to = from * loud;
                         }
                         n > 0
                     };
@@ -2914,8 +4293,8 @@ impl Worker {
         .await;
         let Ok(devices) = opened else {
             self.forget_voice();
-            call.leave().await;
-            self.tell(Update::Notice("Voice: the sound system failed.".into()));
+            self.leave(&server, call);
+            self.voice_error(crate::ui::i18n::t("voice.media.other"), true);
             self.voice_status();
             return;
         };
@@ -2923,6 +4302,8 @@ impl Worker {
         armed.store(true, Ordering::Relaxed);
         self.mixer.set_silent(self.deafened);
         self.call = Some(InCall {
+            accepts: Codecs::ALL,
+            offered: None,
             server,
             call,
             channel,
@@ -2930,6 +4311,7 @@ impl Worker {
             connected_at: None,
             tracks: HashMap::new(),
             share: None,
+            estimate: None,
             devices: Some(devices),
         });
         self.voice_state().await;
@@ -2940,14 +4322,51 @@ impl Worker {
         self.mixer.set_silent(self.deafened);
         self.capture();
         if let Some(call) = &self.call {
-            let _ = call.call.set_state(self.muted, self.deafened).await;
+            let (muted, deafened) = (self.muted, self.deafened);
+            self.send_to(&call.server, |handle| async move {
+                let _ = handle
+                    .request(Request::VoiceState { muted, deafened })
+                    .await;
+            });
+        }
+    }
+
+    /// Leaves a call on a task of its own, in turn with what else goes to
+    /// its server (see `send_to`): what is asked of the server next, a
+    /// join among it, comes after the leaving and is not undone by it. Not
+    /// connected, or the server takes nothing: the call is dropped, which
+    /// leaves it too, only not in turn with anything.
+    fn leave(&self, server: &str, call: Call) {
+        self.send_to(server, |_| call.leave());
+    }
+
+    /// Looks after the sound devices of the call (see `Devices::tend`):
+    /// ones chosen anew are taken, one that was lost is made up for by
+    /// the system's default, and the person hears of that once. The call
+    /// goes on through all of it, with the microphone's gate, encoder and
+    /// clock as they are: a break in what is captured is a pause to the
+    /// others like any other.
+    fn tend(&mut self) {
+        let Some(devices) = self.call.as_ref().and_then(|c| c.devices.as_ref()) else {
+            return;
+        };
+        let tended = devices.tend();
+        for told in &tended.told {
+            self.trace(|| format!("devices {told:?}"));
+            self.tell(Update::Notice(device_notice(told)));
+        }
+        if tended.changed {
+            self.voice_status();
         }
     }
 
     /// Whether the microphone is taken: not while muted or deafened, and
     /// with push to talk only while its key is held.
     fn capture(&self) {
-        let mic = !self.muted && !self.deafened && (!self.push_to_talk || self.talk_held);
+        let mic = !self.muted
+            && !self.deafened
+            && !self.silenced
+            && (!self.push_to_talk || self.talk_held);
         self.mic_on.store(mic, Ordering::Relaxed);
         // A sound of the soundboard keeps capture going: it is sent with
         // what is captured, and the microphone itself is left out.
@@ -3000,14 +4419,23 @@ impl Worker {
         .await;
         match opened {
             Ok(devices) => {
-                if let Status::Missing(why) = devices.input() {
-                    self.tell(Update::Notice(format!("Voice: {why}")));
+                // No microphone: no test, and the words say why, as the
+                // web client's does.
+                if let Status::Missing(_) = devices.input() {
+                    self.tell(Update::TestError(Some(crate::ui::i18n::t(
+                        "voice.media.noDevice",
+                    ))));
+                    tokio::task::spawn_blocking(move || drop(devices));
+                    return;
                 }
+                self.tell(Update::TestError(None));
                 devices.set_echo_cancellation(self.echo, &self.mixer);
                 devices.set_capture(true);
                 self.test = Some(devices);
             }
-            Err(_) => self.tell(Update::Notice("Voice: the sound system failed.".into())),
+            Err(_) => self.tell(Update::TestError(Some(crate::ui::i18n::t(
+                "voice.media.other",
+            )))),
         }
     }
 
@@ -3018,6 +4446,29 @@ impl Worker {
             self.mic_open.store(false, Ordering::Relaxed);
             self.mixer.stop_local();
             tokio::task::spawn_blocking(move || drop(devices));
+        }
+    }
+
+    /// The soundboard's volume changed: what plays goes on at the new
+    /// one, what is sent from the next frame on and what is heard here
+    /// from what is left of it.
+    fn sound_volume(&mut self, volume: f32) {
+        let volume = if volume.is_finite() {
+            volume.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        self.board_volume.store(volume.to_bits(), Ordering::Relaxed);
+        let left: Vec<f32> = self
+            .board
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|s| s * volume)
+            .collect();
+        if !left.is_empty() {
+            self.mixer.stop_local();
+            self.mixer.play_local(&left);
         }
     }
 
@@ -3037,11 +4488,13 @@ impl Worker {
             0.0
         };
         let scaled: Vec<f32> = samples.iter().map(|s| s * volume).collect();
+        self.board_volume.store(volume.to_bits(), Ordering::Relaxed);
         {
             let mut queue = self.board.lock().unwrap_or_else(|e| e.into_inner());
-            // Another sound replaces the one playing.
+            // Another sound replaces the one playing. What waits is as
+            // the sound is: the volume is taken as it is sent.
             queue.clear();
-            queue.extend(scaled.iter().copied());
+            queue.extend(samples.iter().copied());
         }
         self.mixer.stop_local();
         self.mixer.play_local(&scaled);
@@ -3075,10 +4528,16 @@ impl Worker {
         self.tell(Update::Voice(status));
     }
 
+    /// Tells why voice is not there; it stays in the window until read.
+    fn voice_error(&self, text: String, failed: bool) {
+        self.tell(Update::VoiceError { text, failed });
+    }
+
     /// Voice is no longer wanted: not now, and not again by itself.
     fn forget_voice(&mut self) {
         self.want_voice = None;
         self.want_share = false;
+        self.parked = None;
         self.rejoin_at = None;
         self.voice_tries = 0;
     }
@@ -3093,6 +4552,147 @@ impl Worker {
 
     /// Ends the call, if there is one, and tells the server. What is
     /// wanted (`want_voice`) is the caller's to decide.
+    /// The server says that someone watching this share cannot show what it
+    /// is sent in, and lists what they can (`screen_codecs`). As the web
+    /// client does it: what every such viewer so far can show is kept, and
+    /// the share goes on in the best of it that this client sends. Here the
+    /// share's encoder changes, from a whole picture, and nothing is asked
+    /// of the server: every picture says what it is in, and its time runs
+    /// on, so those who watch see no break but the new keyframe. Nothing
+    /// new, nothing is done; nothing left that this client sends, that
+    /// viewer cannot be helped, the others keep their picture, and the
+    /// sharer is told once a share.
+    fn screen_codecs(&mut self, accepts: &[String]) {
+        let Some(call) = &mut self.call else { return };
+        let Some(share) = &call.share else { return };
+        let now = call.accepts.and(Codecs::named(accepts));
+        if now == call.accepts {
+            return;
+        }
+        let Some(codec) = now.best() else {
+            if !self.no_codec_told {
+                self.no_codec_told = true;
+                self.tell(Update::Notice(crate::ui::i18n::t("native.share.noCodec")));
+            }
+            self.trace(|| "share codec none".into());
+            return;
+        };
+        call.accepts = now;
+        let vp8 = codec == VideoCodec::Vp8;
+        if share.vp8.swap(vp8, Ordering::Relaxed) != vp8 {
+            self.trace(|| format!("share codec {}", if vp8 { "VP8" } else { "H264" }));
+        }
+    }
+
+    /// Starts sending the screen into the call, whose slots for it are
+    /// there: with the share kept from the call before, if it still fits
+    /// what is asked, or with a new one.
+    fn begin_share(&mut self) {
+        self.no_codec_told = false;
+        let Some(call) = &mut self.call else { return };
+        let mbit = self
+            .conns
+            .get(&call.server)
+            .map_or(1, |c| c.limits.screen_mbit.max(1));
+        let options = self.share_options.clone();
+        let ceiling = options.bitrate(mbit);
+        let rate = Rate::new(
+            Instant::now(),
+            ceiling,
+            options.fps,
+            options.motion,
+            options.sound,
+            call.estimate,
+        );
+        // The core looks for room for all of it; until it has found some
+        // the share sends what the estimate allows.
+        call.call.want_bitrate(rate.wanted());
+        let ranked = self
+            .conns
+            .get(&call.server)
+            .is_some_and(|c| c.has("codecs"));
+        let codec = share_codec(ranked, call.accepts, call.offered);
+        let kept = self.parked.take().map(|(share, _)| share);
+        call.share = Some(match kept.filter(|share| share.fits(&options)) {
+            Some(mut share) => {
+                share.tune(&options, rate, ceiling);
+                share.vp8.store(codec == VideoCodec::Vp8, Ordering::Relaxed);
+                share.keyframe.store(true, Ordering::Relaxed);
+                share.paused.store(false, Ordering::Relaxed);
+                if self.trace {
+                    println!("TRACE share kept");
+                }
+                share
+            }
+            None => share_on_a_thread(
+                self.side_tx.clone(),
+                rate,
+                ceiling,
+                options,
+                codec,
+                self.stage.clone(),
+                self.store.clone(),
+            ),
+        });
+    }
+
+    /// Takes how the screen is to be shared. A share that runs follows:
+    /// its size, pictures a second, bit rate and kind at once; what it
+    /// looks at and its pointer with a new look at the screen, in the
+    /// slots it has; its sound by being asked of the server again; which
+    /// programs' sound that is, by its links alone.
+    fn share_with(&mut self, options: ShareOptions) {
+        if self.share_options == options {
+            return;
+        }
+        self.share_options = options.clone();
+        if self.parked.as_ref().is_some_and(|(s, _)| !s.fits(&options)) {
+            self.parked = None;
+        }
+        let Some(call) = &mut self.call else { return };
+        let Some(share) = &mut call.share else { return };
+        if share.options.sound != options.sound {
+            // The slots are the server's: taken back and asked for again,
+            // in that order. The end that comes between is this side's.
+            self.share_stopping = true;
+            call.share = None;
+            call.call.want_bitrate(0);
+            let (server, audio) = (call.server.clone(), options.sound);
+            self.send_to(&server, |handle| async move {
+                if handle.request(Request::ScreenStop).await.is_ok() {
+                    let _ = handle.request(Request::ScreenStart { audio }).await;
+                }
+            });
+            self.trace(|| "share asked again".into());
+        } else if !share.fits(&options) {
+            call.share = None;
+            self.begin_share();
+            self.trace(|| "share looks elsewhere".into());
+        } else if share.only_hears_otherwise(&options) {
+            // Nothing of the pictures changes: their rate stays what the
+            // connection has shown it can be.
+            share.hear(&options);
+            self.trace(|| "share hears others".into());
+        } else {
+            let mbit = self
+                .conns
+                .get(&call.server)
+                .map_or(1, |c| c.limits.screen_mbit.max(1));
+            let ceiling = options.bitrate(mbit);
+            let rate = Rate::new(
+                Instant::now(),
+                ceiling,
+                options.fps,
+                options.motion,
+                options.sound,
+                call.estimate,
+            );
+            call.call.want_bitrate(rate.wanted());
+            share.tune(&options, rate, ceiling);
+            self.trace(|| "share tuned".into());
+        }
+    }
+
     async fn end_call(&mut self) {
         self.share_stopping = false;
         if let Some(mut call) = self.call.take() {
@@ -3103,15 +4703,25 @@ impl Worker {
                 }
             }
             self.mixer.clear();
+            // A sound of the soundboard stops with the call, and is not
+            // heard in the next.
+            self.stop_sound();
             self.speaking.store(false, Ordering::Relaxed);
             self.stage.remove(OWN_SCREEN);
-            call.share = None;
+            // A share still wanted waits for the call that follows.
+            self.parked = None;
+            if let Some(share) = call.share.take()
+                && self.want_share
+            {
+                share.paused.store(true, Ordering::Relaxed);
+                self.parked = Some((share, tokio::time::Instant::now() + PARK_FOR));
+            }
             // Closing a sound card can take its time, and a driver that
             // hangs must not hang the connection with it.
             if let Some(devices) = call.devices.take() {
                 tokio::task::spawn_blocking(move || drop(devices));
             }
-            call.call.leave().await;
+            self.leave(&call.server, call.call);
             self.trace(|| "voice left".into());
         }
     }
@@ -3123,7 +4733,11 @@ impl Worker {
                 call.connected = true;
                 call.connected_at = Some(Instant::now());
                 if self.want_share {
-                    let _ = call.call.start_screen(self.share_options.sound).await;
+                    // After the join, which went before it to this server.
+                    let (server, audio) = (call.server.clone(), self.share_options.sound);
+                    self.send_to(&server, |handle| async move {
+                        let _ = handle.request(Request::ScreenStart { audio }).await;
+                    });
                 }
                 self.trace(|| "voice connected".into());
                 self.voice_status();
@@ -3170,6 +4784,7 @@ impl Worker {
                         decoder,
                         live,
                         asked_keyframe: None,
+                        gap: false,
                         budget: AudioBudget::new(Instant::now()),
                     },
                 );
@@ -3214,9 +4829,9 @@ impl Worker {
             }
             Some(VoiceEvent::Video {
                 track,
+                codec,
                 data,
                 contiguous,
-                ..
             }) => {
                 // A decoder that cannot keep up loses pictures here. What
                 // follows a lost picture builds on something that is not
@@ -3224,8 +4839,13 @@ impl Worker {
                 let lost = match call.tracks.get_mut(&track) {
                     Some(Track {
                         decoder: Some(decoder),
+                        gap,
                         ..
-                    }) => decoder.try_send(data).is_err() || !contiguous,
+                    }) => {
+                        let after_gap = *gap || !contiguous;
+                        *gap = decoder.try_send((codec, data, after_gap)).is_err();
+                        *gap || !contiguous
+                    }
                     // A screen that found no thread free when it came: the
                     // thread of one that ended may have been at its last
                     // picture still. It is asked again with a frame, which
@@ -3258,35 +4878,28 @@ impl Worker {
                 // screen is the person's to show, not the server's to
                 // take. Nothing is captured, and the server is told to
                 // take the slots back.
-                let _ = call.call.stop_screen().await;
+                let server = call.server.clone();
+                self.send_to(&server, |handle| async move {
+                    let _ = handle.request(Request::ScreenStop).await;
+                });
             }
             // The core says it once for each time the slots come; a screen
             // that is being captured is not captured a second time.
             Some(VoiceEvent::ScreenReady { .. }) if call.share.is_some() => {}
-            Some(VoiceEvent::ScreenReady { .. }) => {
-                let mbit = self
-                    .conns
-                    .get(&call.server)
-                    .map_or(1, |c| c.limits.screen_mbit.max(1));
-                let options = self.share_options.clone();
-                let bitrate = options.bitrate(mbit);
-                call.share = Some(share_on_a_thread(
-                    self.side_tx.clone(),
-                    bitrate,
-                    options,
-                    self.stage.clone(),
-                ));
+            Some(VoiceEvent::ScreenReady { first, .. }) => {
+                call.offered = first;
+                self.begin_share();
                 self.pictures_sent = 0;
                 self.trace(|| "sharing on".into());
                 self.voice_status();
             }
             Some(VoiceEvent::ScreenEnded) => {
                 call.share = None;
+                call.call.want_bitrate(0);
+                self.tell(Update::Share(None));
                 self.stage.remove(OWN_SCREEN);
                 if taken_away(&mut self.want_share, &mut self.share_stopping) {
-                    self.tell(Update::Notice(
-                        "The screen cannot be shared: the server ended it".into(),
-                    ));
+                    self.tell(Update::Notice(crate::ui::i18n::t("voice.share.failed")));
                 }
                 self.trace(|| "sharing off".into());
                 self.voice_status();
@@ -3294,6 +4907,24 @@ impl Worker {
             Some(VoiceEvent::KeyframeWanted) => {
                 if let Some(share) = &call.share {
                     share.keyframe.store(true, Ordering::Relaxed);
+                }
+            }
+            Some(VoiceEvent::Estimate(bits)) => {
+                call.estimate = Some(bits);
+                if let Some(share) = &mut call.share {
+                    let plan = share.rate.estimate(Instant::now(), bits);
+                    share.steer.set(plan);
+                }
+            }
+            Some(VoiceEvent::Link(link)) => {
+                if self.trace {
+                    println!(
+                        "TRACE link estimate={} rtt={} lost_out={} lost_in={}",
+                        link.estimate.unwrap_or(0),
+                        link.rtt_ms.unwrap_or(0),
+                        link.lost_out.unwrap_or(0),
+                        link.lost_in.unwrap_or(0),
+                    );
                 }
             }
             Some(VoiceEvent::Closed(why)) => {
@@ -3335,24 +4966,28 @@ impl Worker {
                     // As the web client says it (`CLOSED_ON_PURPOSE`); a ban
                     // ends the whole connection, which says so itself.
                     use crate::ui::i18n::t;
+                    // (words, whether it is a fault: a call that ended on
+                    // purpose leaves a note, a fault a panel that says so.)
                     let notice = match why.as_str() {
-                        "moved" => Some(t("voice.closed.moved")),
-                        "channel_deleted" => Some(t("voice.closed.channelDeleted")),
-                        "kicked" => Some(t("voice.closed.kicked")),
-                        "timed_out" => Some(t("voice.closed.timedOut")),
-                        "no_access" => Some(t("voice.closed.noAccess")),
+                        "moved" => Some((t("voice.closed.moved"), false)),
+                        "channel_deleted" => Some((t("voice.closed.channelDeleted"), false)),
+                        "kicked" => Some((t("voice.closed.kicked"), false)),
+                        "timed_out" => Some((t("voice.closed.timedOut"), false)),
+                        "no_access" => Some((t("voice.closed.noAccess"), false)),
                         "banned" => None,
-                        "timeout" => Some(t("voice.err.connectFailed")),
+                        "timeout" => Some((t("voice.err.connectFailed"), true)),
                         // A fault, by the web client's words for it; anything
                         // else the server only gets the plain sentence for.
-                        "connection_lost" => Some(t("voice.err.lost")),
-                        "negotiation_failed" | "protocol_error" => Some(t("voice.err.setup")),
-                        "renegotiate" => Some(t("voice.err.afresh")),
-                        "server_error" => Some(t("voice.err.server")),
-                        _ => Some(t("voice.err.ended")),
+                        "connection_lost" => Some((t("voice.err.lost"), true)),
+                        "negotiation_failed" | "protocol_error" => {
+                            Some((t("voice.err.setup"), true))
+                        }
+                        "renegotiate" => Some((t("voice.err.afresh"), true)),
+                        "server_error" => Some((t("voice.err.server"), true)),
+                        _ => Some((t("voice.err.ended"), true)),
                     };
-                    if let Some(notice) = notice {
-                        self.tell(Update::Notice(notice));
+                    if let Some((text, failed)) = notice {
+                        self.voice_error(text, failed);
                     }
                 }
                 self.voice_status();
@@ -3385,20 +5020,86 @@ impl Worker {
             }
             Side::PartDone(local, done) => return self.part_done(local, done),
             Side::Sound(key, decoded, volume) => {
+                let key_of = key.clone();
                 match decoded {
                     Ok(samples) => {
                         self.decoded.retain(|(k, _)| *k != key);
                         self.decoded.push((key, samples.clone()));
                         let over = self.decoded.len().saturating_sub(DECODED);
                         self.decoded.drain(..over);
-                        if self.call.is_some() {
+                        // Another press that came while this one loaded
+                        // has the say, as in the web client.
+                        if self.call.is_some() && self.playing.as_deref() == Some(key_of.as_str()) {
                             self.play(samples, volume);
                         }
                     }
-                    Err(_) => self.tell(Update::Notice(crate::ui::i18n::t(
-                        "voice.soundboard.failed",
-                    ))),
+                    Err(_) => {
+                        if self.playing.as_deref() == Some(key_of.as_str()) {
+                            self.set_playing(None);
+                        }
+                        self.tell(Update::Notice(crate::ui::i18n::t(
+                            "voice.soundboard.failed",
+                        )));
+                    }
                 }
+                return;
+            }
+            Side::FileDecoded(gen_, id, result) => {
+                // Not one wanted any more: it was replaced or stopped.
+                let Some(at) = self.files_asked.iter().position(|(g, _)| *g == gen_) else {
+                    return;
+                };
+                self.files_asked.remove(at);
+                match result {
+                    Ok(media) => {
+                        // It may wait a moment for the one before to end:
+                        // not on this thread.
+                        let (player, mixer, trace, at) = (
+                            self.players.pick(&id),
+                            self.mixer.clone(),
+                            self.trace,
+                            id.clone(),
+                        );
+                        let started = tokio::task::spawn_blocking(move || {
+                            player.start(at, media, mixer, trace)
+                        })
+                        .await
+                        .unwrap_or_else(|_| Err("not now".into()));
+                        match started {
+                            Ok(()) => {
+                                self.open_playback().await;
+                                self.tell(Update::FilePlay {
+                                    id,
+                                    how: Playing::Sounding,
+                                });
+                            }
+                            Err(why) => self.tell(Update::FilePlay {
+                                id,
+                                how: Playing::Failed(why),
+                            }),
+                        }
+                    }
+                    Err(why) => self.tell(Update::FilePlay {
+                        id,
+                        how: Playing::Failed(why),
+                    }),
+                }
+                return;
+            }
+            Side::EphFailed(server, id, why) => {
+                self.eph_out.remove(&(server.clone(), id.clone()));
+                self.tell(Update::EphFailed { server, id, why });
+                return;
+            }
+            // A share that waits for a call and cannot go on: nobody is
+            // shown it now, and the next call looks at the screen afresh.
+            Side::ShareFailed(of, _)
+                if self
+                    .parked
+                    .as_ref()
+                    .is_some_and(|(s, _)| Arc::ptr_eq(&s.stop, &of)) =>
+            {
+                self.parked = None;
                 return;
             }
             _ => {}
@@ -3409,9 +5110,9 @@ impl Worker {
                 call.call
                     .send_voice_at(&frame, schatter_audio::FRAME as u32, at)
             }
-            Side::Picture(frame) => {
+            Side::Picture(codec, frame) => {
                 if call.share.is_some() {
-                    call.call.send_screen_video(VideoCodec::H264, &frame);
+                    call.call.send_screen_video(codec, &frame);
                     self.pictures_sent += 1;
                 }
             }
@@ -3429,15 +5130,55 @@ impl Worker {
                     return;
                 }
                 call.share = None;
+                call.call.want_bitrate(0);
+                self.tell(Update::Share(None));
                 self.stage.remove(OWN_SCREEN);
                 self.want_share = false;
-                self.tell(Update::Notice(format!(
-                    "The screen cannot be shared: {why}"
-                )));
+                // Why is for whoever looks into it, not for the person.
+                self.trace(|| format!("share failed: {why}"));
+                self.tell(Update::Notice(crate::ui::i18n::t("voice.share.failed")));
                 self.voice_status();
             }
             Side::NeedKeyframe(track) => ask_keyframe(call, track),
-            Side::Prepared(..) | Side::PartDone(..) | Side::Sound(..) => {}
+            Side::ShareSent(sent) => {
+                let Some(share) = &mut call.share else { return };
+                // Once a second: whether it uses what it may, and a share
+                // that was held may be let go.
+                share.rate.sent(sent.bytes.saturating_mul(8), sent.skipped);
+                // And whether its processor keeps up with it.
+                let looked = u64::from(sent.pictures + sent.skipped).max(1);
+                share
+                    .rate
+                    .worked((sent.grab_us + sent.fit_us + sent.encode_us) / looked);
+                let plan = share.rate.tick(Instant::now());
+                share.steer.set(plan);
+                let short = u64::from(plan.bitrate) * 10 < u64::from(share.ceiling) * 9;
+                let stats = sent.stats(share.fps, plan, short);
+                if self.trace {
+                    println!(
+                        "TRACE share {}x{} pictures={} skipped={} kbit={} plan_kbit={} plan_fps={} held={} grab_us={} fit_us={} encode_us={} processor_short={} codec={}",
+                        sent.width,
+                        sent.height,
+                        sent.pictures,
+                        sent.skipped,
+                        sent.bytes * 8 / 1000,
+                        plan.bitrate / 1000,
+                        plan.fps,
+                        plan.held,
+                        sent.grab_us / u64::from(sent.pictures + sent.skipped).max(1),
+                        sent.fit_us / u64::from(sent.pictures + sent.skipped).max(1),
+                        sent.encode_us / u64::from(sent.pictures + sent.skipped).max(1),
+                        share.rate.processor_short(),
+                        if sent.vp8 { "VP8" } else { "H264" },
+                    );
+                }
+                self.tell(Update::Share(Some(stats)));
+            }
+            Side::Prepared(..)
+            | Side::PartDone(..)
+            | Side::Sound(..)
+            | Side::FileDecoded(..)
+            | Side::EphFailed(..) => {}
         }
     }
 
@@ -3445,6 +5186,7 @@ impl Worker {
     fn levels(&mut self) {
         let playing = self.board_playing();
         if self.board_was_playing && !playing {
+            self.set_playing(None);
             self.capture();
         }
         self.board_was_playing = playing;
@@ -3499,10 +5241,143 @@ impl Worker {
             }
         }
         levels.push((
-            self.identity.id().to_owned(),
+            self.own_on(&call.server).identity.id().to_owned(),
             if speaking { 1.0 } else { 0.0 },
         ));
         self.tell(Update::Levels(levels));
+    }
+}
+
+/// What the person is told about a sound device of the call. The names
+/// are the system's, cut to what a notice holds.
+/// What a share is sent in, the one it is sent in by choice first: H.264
+/// as every encoder here makes it (constrained baseline, packetization
+/// mode 1), then VP8, for a viewer who cannot show that.
+const SENDS: [VideoCodec; 2] = [VideoCodec::H264, VideoCodec::Vp8];
+
+/// What a share starts in. Where the server ranks codecs (`codecs`), in
+/// what every viewer of this call who had trouble so far can show: H.264
+/// unless one of them cannot, as the web client puts its choice first in
+/// the offer. Where it does not, it says nothing of a viewer who cannot
+/// show the share, and the web client leaves the order to the browser,
+/// which sends the first of the offer: so does this client.
+fn share_codec(ranked: bool, accepts: Codecs, offered: Option<VideoCodec>) -> VideoCodec {
+    if ranked {
+        accepts.best().unwrap_or(VideoCodec::H264)
+    } else {
+        offered.unwrap_or(VideoCodec::H264)
+    }
+}
+
+/// Some of [`SENDS`], one bit each, in its order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Codecs(u8);
+
+impl Codecs {
+    const ALL: Codecs = Codecs((1 << SENDS.len()) - 1);
+
+    /// Those of [`SENDS`] a viewer's list (`screen_codecs`) names.
+    fn named(accepts: &[String]) -> Codecs {
+        let mut bits = 0;
+        for name in accepts {
+            if let Some(at) = SENDS.iter().position(|&codec| names(name, codec)) {
+                bits |= 1 << at;
+            }
+        }
+        Codecs(bits)
+    }
+
+    fn and(self, other: Codecs) -> Codecs {
+        Codecs(self.0 & other.0)
+    }
+
+    /// The one a share is sent in: the first of [`SENDS`] in it.
+    fn best(self) -> Option<VideoCodec> {
+        SENDS
+            .iter()
+            .enumerate()
+            .find(|(at, _)| self.0 & 1 << at != 0)
+            .map(|(_, &codec)| codec)
+    }
+}
+
+/// Whether `name`, as a server lists what a viewer can show (`VP8`, or
+/// `H264` with its profile-level-id and packetization mode), is `codec` as
+/// this client sends it. Told apart as the web client tells them apart
+/// (`codecKey`): H.264 by the first four hex digits of its profile (here
+/// `42e0`, constrained baseline) and the first digit of its mode (`1`); a
+/// field that is missing or not a number is the web client's default
+/// (`4200`, `0`).
+fn names(name: &str, codec: VideoCodec) -> bool {
+    let mut fields = name.split(' ');
+    let kind = fields.next().unwrap_or("");
+    match codec {
+        VideoCodec::Vp8 => kind.eq_ignore_ascii_case("vp8"),
+        VideoCodec::H264 => {
+            let profile = fields
+                .next()
+                .and_then(|id| id.get(..4))
+                .filter(|p| p.bytes().all(|b| b.is_ascii_hexdigit()))
+                .unwrap_or("4200");
+            let mode = fields
+                .next()
+                .and_then(|m| m.bytes().next())
+                .filter(u8::is_ascii_digit)
+                .unwrap_or(b'0');
+            kind.eq_ignore_ascii_case("h264")
+                && profile.eq_ignore_ascii_case("42e0")
+                && mode == b'1'
+        }
+    }
+}
+
+/// What a call that could not be joined is told as, in the web client's
+/// words: the server's own where it refused, else what went wrong.
+fn join_notice(e: &Error) -> String {
+    use crate::ui::i18n::t;
+    match e {
+        Error::Refused { message, .. } if !message.is_empty() => crate::ui::cut(message, 200),
+        Error::Closed => t("voice.err.notConnected"),
+        Error::Network(_) | Error::Timeout(_) => t("voice.err.connectFailed"),
+        _ => t("voice.err.setup"),
+    }
+}
+
+/// What is said of a table that could not be joined or made, in the
+/// window's language and in the web client's words: it went nowhere
+/// because the connection is gone (`core.conn.notConnected`), or the
+/// server refused, in its own words.
+fn table_refusal(e: &schatter_core::Error) -> String {
+    match e {
+        schatter_core::Error::Refused { message, .. } => message.clone(),
+        _ => crate::ui::i18n::t("core.conn.notConnected"),
+    }
+}
+
+fn device_notice(told: &Told) -> String {
+    use crate::ui::i18n::{t, tp};
+    let short = |name: &str| crate::ui::cut(name, 60);
+    match told {
+        Told::Lost {
+            input: true,
+            now: Some(now),
+        } => tp("native.device.micLost", &[("name", &short(now))]),
+        Told::Lost {
+            input: true,
+            now: None,
+        } => t("native.device.micLostNone"),
+        Told::Lost {
+            input: false,
+            now: Some(now),
+        } => tp("native.device.outLost", &[("name", &short(now))]),
+        Told::Lost {
+            input: false,
+            now: None,
+        } => t("native.device.outLostNone"),
+        Told::NotTaken { wanted, now, .. } => tp(
+            "native.device.notTaken",
+            &[("wanted", &short(wanted)), ("name", &short(now))],
+        ),
     }
 }
 
@@ -3613,7 +5488,7 @@ impl Decoding {
     /// A place among the [`MAX_DECODERS`], if one is free.
     fn begin(running: &Arc<AtomicUsize>) -> Option<Self> {
         running
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
                 (n < MAX_DECODERS).then_some(n + 1)
             })
             .ok()
@@ -3627,6 +5502,10 @@ impl Drop for Decoding {
     }
 }
 
+/// A frame of a screen on its way to its decoder: its codec, its bytes,
+/// and whether a frame before it was lost.
+type Coded = (VideoCodec, Arc<[u8]>, bool);
+
 /// A thread that turns the frames of one screen into pictures on the stage,
 /// or none while [`MAX_DECODERS`] of them run. `running` counts threads,
 /// not tracks: a server that ends a track and names another has not ended
@@ -3639,37 +5518,96 @@ fn decode_on_a_thread(
     live: Arc<AtomicBool>,
     trace: bool,
     running: &Arc<AtomicUsize>,
-) -> Option<std::sync::mpsc::SyncSender<Arc<[u8]>>> {
+) -> Option<std::sync::mpsc::SyncSender<Coded>> {
     let counted = Decoding::begin(running)?;
-    let (tx, rx) = std::sync::mpsc::sync_channel::<Arc<[u8]>>(8);
+    let (tx, rx) = std::sync::mpsc::sync_channel::<Coded>(8);
     std::thread::Builder::new()
         .name("decode".into())
         .spawn(move || {
             // Let go of when the thread ends, and if it never started.
             let _counted = counted;
             let Ok(mut decoder) = Decoder::new() else { return };
+            // A screen a browser sends in VP8: its decoder is made with
+            // its first frame. A share that changes its codec starts again
+            // from a whole picture, which is asked for.
+            let mut vp8: Option<schatter_video::Vp8Decoder> = None;
+            let mut last = None;
             let mut shown = 0u64;
             let mut traced = Instant::now();
+            // For the trace: pictures decoded, and the time decoding and
+            // making them took (made_us is within decode_us).
+            let (mut decoded_count, mut made_us, mut decode_us) = (0u64, 0u64, 0u64);
             // Ends when the track does: its sender is dropped, and what
             // was still on its way is not decoded.
-            while let Ok(frame) = rx.recv() {
+            while let Ok((codec, frame, after_gap)) = rx.recv() {
                 // The frames that were waiting when the track ended are
                 // nobody's any more: none of them is decoded.
                 if !live.load(Ordering::Relaxed) {
                     return;
                 }
-                match decoder.decode(&frame) {
-                    Ok(Some(picture)) => {
-                        let (w, h) = (picture.width, picture.height);
-                        if stage.show(&user, picture, &live) {
+                // A frame before this one never came: VP8 cannot tell (it
+                // would draw the next frames on a picture that is not
+                // there), so its decoder waits for the keyframe that was
+                // asked for. H.264's notices most such gaps by itself.
+                if after_gap
+                    && codec == VideoCodec::Vp8
+                    && let Some(vp8) = &mut vp8
+                {
+                    vp8.lost();
+                }
+                if last.replace(codec).is_some_and(|was| was != codec) {
+                    // What the decoder of that codec had before is no
+                    // ground for what comes now.
+                    match codec {
+                        VideoCodec::H264 => match Decoder::new() {
+                            Ok(fresh) => decoder = fresh,
+                            Err(_) => return,
+                        },
+                        VideoCodec::Vp8 => vp8 = None,
+                    }
+                    need_keyframe();
+                }
+                // Every frame is decoded, since the next builds on it; a
+                // picture is made of it only as the stage wants one. Both
+                // codecs hand their picture over the same way.
+                let began = Instant::now();
+                let show = |yuv: schatter_video::Yuv<'_>| {
+                    let size = (yuv.width, yuv.height);
+                    let Some(mut wanted) = stage.wants(&user, size.0, size.1, &live) else {
+                        return (size, false);
+                    };
+                    let began = Instant::now();
+                    let made = yuv.to_rgba(wanted.width, wanted.height, &mut wanted.buffer);
+                    made_us += micros(began.elapsed());
+                    let put = made.is_ok_and(|made| stage.put(&user, size, made, wanted.buffer, &live));
+                    (size, put)
+                };
+                let decoded = match codec {
+                    VideoCodec::H264 => decoder.decode_with(&frame, show),
+                    VideoCodec::Vp8 => vp8
+                        .get_or_insert_with(schatter_video::Vp8Decoder::new)
+                        .decode_with(&frame, show),
+                };
+                decode_us += micros(began.elapsed());
+                match decoded {
+                    Ok(Some(((w, h), put))) => {
+                        decoded_count += 1;
+                        if put {
                             shown += 1;
                         }
                         if trace && traced.elapsed() >= Duration::from_secs(1) {
                             traced = Instant::now();
-                            let (b, g, r) = stage.centre(&user).unwrap_or_default();
+                            let (r, g, b) = stage.centre(&user).unwrap_or_default();
+                            let (mw, mh) = stage.made(&user).unwrap_or_default();
+                            let counts = stage.counts();
+                            let id = crate::ui::cut_id(&user);
                             println!(
-                                "TRACE screen {} {w}x{h} pictures={shown} centre=#{r:02x}{g:02x}{b:02x}",
-                                crate::ui::cut_id(&user)
+                                "TRACE screen {id} {w}x{h} pictures={shown} centre=#{r:02x}{g:02x}{b:02x}"
+                            );
+                            println!(
+                                "TRACE made {id} decoded={decoded_count} size={mw}x{mh} made_us={made_us} decode_us={decode_us} early={} unseen={}",
+                                counts.early.load(Ordering::Relaxed),
+                                counts.unseen.load(Ordering::Relaxed),
                             );
                         }
                     }
@@ -3683,6 +5621,10 @@ fn decode_on_a_thread(
         })
         .ok()?;
     Some(tx)
+}
+
+fn micros(time: Duration) -> u64 {
+    u64::try_from(time.as_micros()).unwrap_or(u64::MAX)
 }
 
 /// Where a shared screen comes from.
@@ -3702,21 +5644,47 @@ impl Screen {
     }
 }
 
-/// A thread that looks at the screen ten times a second and hands over
-/// each look as an encoded picture, until its [`Share`] is dropped.
+/// How many shares were begun: a test counts them.
+#[cfg(test)]
+static SHARES: AtomicUsize = AtomicUsize::new(0);
+
+/// A thread that looks at the screen as often as its [`Steer`] says and
+/// hands over each look as an encoded picture, until its [`Share`] is
+/// dropped. Once a second it says what it did ([`Side::ShareSent`]).
+// `store` keeps the Wayland portal's token: only Linux has one.
+#[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
 fn share_on_a_thread(
     side: mpsc::Sender<Side>,
-    bitrate: u32,
+    mut rate: Rate,
+    ceiling: u32,
     options: ShareOptions,
+    codec: VideoCodec,
     stage: Stage,
+    store: Arc<Store>,
 ) -> Share {
+    #[cfg(test)]
+    SHARES.fetch_add(1, Ordering::SeqCst);
     let stop = Arc::new(AtomicBool::new(false));
     // The first picture has to be a whole one.
     let keyframe = Arc::new(AtomicBool::new(true));
+    let steer = Arc::new(Steer::new(rate.tick(Instant::now())));
+    let size = Arc::new(AtomicU64::new(pack_size(options.max)));
+    let paused = Arc::new(AtomicBool::new(false));
+    let gpu = Arc::new(AtomicBool::new(options.gpu));
+    let vp8 = Arc::new(AtomicBool::new(codec == VideoCodec::Vp8));
     #[allow(unused_mut)]
     let mut share = Share {
         stop: stop.clone(),
         keyframe: keyframe.clone(),
+        rate,
+        steer: steer.clone(),
+        ceiling,
+        fps: options.fps.clamp(1, 60),
+        size: size.clone(),
+        paused: paused.clone(),
+        gpu: gpu.clone(),
+        vp8: vp8.clone(),
+        options: options.clone(),
         #[cfg(any(target_os = "linux", windows))]
         sound: None,
     };
@@ -3728,11 +5696,16 @@ fn share_on_a_thread(
         if let Ok(mut encoder) = encoder {
             let _ = encoder.set_bitrate(opus::Bitrate::Bits(128_000));
             let mut out = vec![0u8; 4000];
-            let started = crate::share_sound::ShareSound::start(move |pcm| {
+            let frame = move |pcm: &[f32]| {
                 if let Ok(n) = encoder.encode_float(pcm, &mut out) {
                     let _ = to.try_send(Side::ScreenSound(out[..n].to_vec()));
                 }
-            });
+            };
+            // Which programs: only Linux can tell them apart.
+            #[cfg(target_os = "linux")]
+            let started = crate::share_sound::ShareSound::start(options.programs.clone(), frame);
+            #[cfg(not(target_os = "linux"))]
+            let started = crate::share_sound::ShareSound::start(frame);
             match started {
                 Ok(sound) => share.sound = Some(sound),
                 Err(why) => log::info!("the screen is shared without its sound: {why}"),
@@ -3754,9 +5727,23 @@ fn share_on_a_thread(
             let wayland = false;
             let mut screen = if wayland {
                 #[cfg(target_os = "linux")]
-                match schatter_video::wayland::Portal::start(options.pointer) {
-                    Ok(portal) => Screen::Portal(portal),
-                    Err(why) => return fail(why),
+                {
+                    // What the desktop gave the last time: asked with
+                    // again, so that nobody is asked for the screen twice.
+                    let mut request =
+                        schatter_video::wayland::Request::new(options.pointer, stop.clone());
+                    request.restore = store.portal_token();
+                    match schatter_video::wayland::Portal::start(request) {
+                        Ok(portal) => {
+                            // What it gives now is kept; where it gives
+                            // none, what was kept is let go.
+                            if let Err(why) = store.set_portal_token(portal.restore_token()) {
+                                log::info!("the screen's token is not kept: {why}");
+                            }
+                            Screen::Portal(portal)
+                        }
+                        Err(why) => return fail(why),
+                    }
                 }
                 #[cfg(not(target_os = "linux"))]
                 unreachable!("no portal here")
@@ -3773,46 +5760,152 @@ fn share_on_a_thread(
                     Err(why) => return fail(why),
                 }
             };
-            let fps = options.fps.clamp(1, 60);
             // A small picture of what is shared, for the window, once a second.
             let live = AtomicBool::new(true);
             let mut previewed: Option<Instant> = None;
-            let mut encoder: Option<Encoder> = None;
-            let began = Instant::now();
-            let mut n = 0u32;
+            let mut encoder: Option<Box<dyn Encode + Send>> = None;
+            // The graphics card is asked while the settings say so, and
+            // not again once it had no encoder or stopped encoding: not
+            // in this share, unless the person asks anew.
+            let (mut card_asked, mut card_gave_up) = (false, false);
+            let mut due = Instant::now();
+            let mut second = Instant::now();
+            let mut sent = Sent::default();
+            let mut picture = schatter_video::I420::default();
             while !stop.load(Ordering::Relaxed) {
-                let picture = match screen.grab() {
-                    Ok(picture) => schatter_video::fit(&picture, options.max.0, options.max.1),
+                if paused.load(Ordering::Relaxed) {
+                    // No call takes pictures: nothing is looked at.
+                    std::thread::sleep(Duration::from_millis(100));
+                    due = Instant::now();
+                    previewed = None;
+                    continue;
+                }
+                let plan = steer.plan();
+                let looked = Instant::now();
+                let screen_now = match screen.grab() {
+                    Ok(picture) => picture,
                     Err(why) => return fail(why),
                 };
+                sent.grab_us += micros(looked.elapsed());
+                // Held: two thirds of the width and height it would be
+                // sent at, whatever the screen's size.
+                let (mut w, mut h) = unpack_size(size.load(Ordering::Relaxed));
+                if plan.held {
+                    let (by, of) = crate::rate::FLOOR_SCALE;
+                    w = w.min(screen_now.width).saturating_mul(by) / of;
+                    h = h.min(screen_now.height).saturating_mul(by) / of;
+                }
+                // To its size and to the encoder's colours in one pass, on
+                // a few threads, into the picture that was there before.
+                let began = Instant::now();
+                let threads = schatter_video::threads_for(screen_now.width, screen_now.height);
+                if let Err(why) = schatter_video::to_i420(&screen_now, w, h, threads, &mut picture)
+                {
+                    return fail(why);
+                }
+                sent.fit_us += micros(began.elapsed());
                 if previewed.is_none_or(|at| at.elapsed() > Duration::from_secs(1)) {
                     previewed = Some(Instant::now());
-                    stage.show(OWN_SCREEN, schatter_video::fit(&picture, 432, 320), &live);
+                    stage.show(
+                        OWN_SCREEN,
+                        schatter_video::fit(&screen_now, 432, 320),
+                        &live,
+                    );
                 }
                 let size = (picture.width, picture.height);
-                if encoder.as_ref().map(Encoder::size) != Some(size) {
-                    // The screen changed its size: a new encoder, which
-                    // starts with a whole picture.
-                    encoder = match Encoder::new(size.0, size.1, fps as f32, bitrate) {
-                        Ok(encoder) => Some(encoder),
+                let card_wanted = gpu.load(Ordering::Relaxed);
+                card_gave_up &= card_asked || !card_wanted;
+                card_asked = card_wanted;
+                // A viewer who cannot show H.264 has it sent in VP8, which
+                // the processor encodes: the card's encoders make H.264.
+                let in_vp8 = vp8.load(Ordering::Relaxed);
+                let card = card_wanted && !card_gave_up && !in_vp8;
+                if encoder.as_ref().is_none_or(|e| {
+                    e.size() != size || e.hardware() != card || (e.name() == "VP8") != in_vp8
+                }) {
+                    // The screen changed its size, the share is held or
+                    // let go, who encodes was chosen otherwise, or the
+                    // codec changed: a new encoder, which starts with a
+                    // whole picture. Without a card that encodes it is
+                    // the software one.
+                    let made = if in_vp8 {
+                        schatter_video::Vp8Encoder::new(
+                            size.0,
+                            size.1,
+                            plan.fps as f32,
+                            plan.bitrate,
+                        )
+                        .map(|e| Box::new(e) as Box<dyn Encode + Send>)
+                    } else {
+                        schatter_video::encoder(size.0, size.1, plan.fps as f32, plan.bitrate, card)
+                    };
+                    let made = match made {
+                        Ok(encoder) => encoder,
                         Err(why) => return fail(why),
                     };
+                    card_gave_up |= card && !made.hardware();
+                    encoder = Some(made);
                     keyframe.store(true, Ordering::Relaxed);
                 }
                 if let Some(encoder) = &mut encoder {
-                    match encoder.encode(&picture, keyframe.swap(false, Ordering::Relaxed)) {
+                    // What the connection carries changed: the encoder is
+                    // told, and goes on from the picture it is at. One
+                    // that will not be told goes on as it was.
+                    if encoder.bitrate() != plan.bitrate
+                        && let Err(why) = encoder.set_bitrate(plan.bitrate)
+                    {
+                        log::debug!("the share keeps its bit rate: {why}");
+                    }
+                    if encoder.fps() != plan.fps as f32
+                        && let Err(why) = encoder.set_fps(plan.fps as f32)
+                    {
+                        log::debug!("the share keeps its frame rate: {why}");
+                    }
+                    let began = Instant::now();
+                    // A card that stops encoding is not the end of the
+                    // share: software takes over, from a whole picture.
+                    let on_card = encoder.hardware();
+                    let encoded = schatter_video::encode_or_fall_back(
+                        encoder,
+                        &picture,
+                        keyframe.swap(false, Ordering::Relaxed),
+                    );
+                    card_gave_up |= on_card && !encoder.hardware();
+                    sent.hardware = encoder.hardware();
+                    let codec = if encoder.name() == "VP8" {
+                        VideoCodec::Vp8
+                    } else {
+                        VideoCodec::H264
+                    };
+                    sent.vp8 = codec == VideoCodec::Vp8;
+                    sent.encode_us += micros(began.elapsed());
+                    match encoded {
                         Ok(frame) if !frame.is_empty() => {
+                            sent.pictures += 1;
+                            sent.bytes += frame.len() as u64;
                             // A connection that cannot take them loses
                             // pictures here, not sound.
-                            let _ = side.try_send(Side::Picture(frame));
+                            let _ = side.try_send(Side::Picture(codec, frame));
                         }
-                        Ok(_) => {}
+                        Ok(_) => sent.skipped += 1,
                         Err(why) => return fail(why),
                     }
                 }
-                n += 1;
-                let due = began + Duration::from_micros(u64::from(n) * 1_000_000 / u64::from(fps));
-                std::thread::sleep(due.saturating_duration_since(Instant::now()));
+                if second.elapsed() >= Duration::from_secs(1) {
+                    second = Instant::now();
+                    (sent.width, sent.height, sent.fps) = (size.0, size.1, plan.fps);
+                    // The window can do without one that finds no room.
+                    let _ = side.try_send(Side::ShareSent(std::mem::take(&mut sent)));
+                }
+                // The next picture a picture's time after this one was
+                // due; after one that took longer, from now, so that a
+                // slow moment is not made up for with a burst.
+                due += Duration::from_micros(1_000_000 / u64::from(plan.fps));
+                let now = Instant::now();
+                if due < now {
+                    due = now;
+                }
+                std::thread::sleep(due - now);
             }
         }
     });
@@ -3843,6 +5936,62 @@ fn save_beside(to: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
     written
 }
 
+/// The folder, in the program's own, where a picture to open is kept: it
+/// holds the last one only.
+const OPENED: &str = "opened";
+
+/// What a picture is by its first bytes, as the extension it is opened
+/// by: PNG, JPEG, GIF or WebP; none for anything else, whatever its name
+/// says, so no other kind of file goes to whatever program the system
+/// picks.
+fn picture_kind(data: &[u8]) -> Option<&'static str> {
+    if data.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("png")
+    } else if data.starts_with(&[0xff, 0xd8, 0xff]) {
+        Some("jpg")
+    } else if data.starts_with(b"GIF87a") || data.starts_with(b"GIF89a") {
+        Some("gif")
+    } else if data.len() >= 12 && data.starts_with(b"RIFF") && &data[8..12] == b"WEBP" {
+        Some("webp")
+    } else {
+        None
+    }
+}
+
+/// Keeps picture `data` in folder `dir` to be opened, under `name` with
+/// the extension its bytes say: what was kept there before goes first
+/// (one that is still open elsewhere may stay), and the folder is the
+/// person's alone.
+fn keep_to_open(
+    dir: &std::path::Path,
+    name: &str,
+    data: &[u8],
+) -> Result<std::path::PathBuf, String> {
+    let kind = picture_kind(data).ok_or_else(|| "the file is not a picture".to_owned())?;
+    if let Ok(old) = std::fs::read_dir(dir) {
+        for entry in old.flatten() {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+            .map_err(|e| e.to_string())?;
+    }
+    let stem = fetch::safe_name(name);
+    let stem = std::path::Path::new(&stem)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("picture")
+        .to_owned();
+    let to = dir.join(format!("{stem}.{kind}"));
+    save_beside(&to, data).map_err(|e| e.to_string())?;
+    Ok(to)
+}
+
 /// Downloads at once: running, and asked for.
 #[derive(Clone)]
 struct Downloads {
@@ -3856,6 +6005,64 @@ impl Default for Downloads {
             gate: Arc::new(tokio::sync::Semaphore::new(DOWNLOADS_AT_ONCE)),
             waiting: Default::default(),
         }
+    }
+}
+
+/// How much of the wait before the next attempt is waited, for tests: the
+/// number in `SCHATTER_RETRY_SCALE`, between a thousandth and 1; 1 where it
+/// is not set or not a number. The tries and their number are the same.
+fn retry_scale() -> f64 {
+    static SCALE: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *SCALE.get_or_init(|| {
+        std::env::var("SCHATTER_RETRY_SCALE")
+            .ok()
+            .and_then(|v| v.trim().parse::<f64>().ok())
+            .filter(|v| v.is_finite())
+            .map_or(1.0, |v| v.clamp(0.001, 1.0))
+    })
+}
+
+/// Whether a protocol fault at the login is one the web client ends on
+/// (`core.conn.identityMismatch`): the server changed its id, or logged us
+/// in as someone else. The other faults are a server that says nothing that
+/// can be read; the web client drops those frames and tries again.
+fn mismatch(e: &Error) -> bool {
+    matches!(e, Error::Protocol(why)
+        if why == "the server changed its id" || why == "logged in as someone else")
+}
+
+/// What a connection that cannot be made says to the person: the web
+/// client's words (`core.conn.*`), or the server's own where it gave some.
+fn why_failed(e: &Error) -> String {
+    use crate::ui::i18n::{t, tp};
+    match e {
+        Error::Address(_) => t("core.conn.badAddress"),
+        Error::ServerProof => t("core.conn.serverProof"),
+        Error::ServerChanged { .. } => t("core.conn.identityChanged"),
+        Error::Version(v) => tp(
+            "core.conn.protocolVersion",
+            &[
+                ("server", &v.to_string()),
+                ("client", &schatter_proto::PROTOCOL_VERSION.to_string()),
+            ],
+        ),
+        Error::Protocol(_) if mismatch(e) => t("core.conn.identityMismatch"),
+        Error::Refused { message, .. } if !message.trim().is_empty() => {
+            crate::ui::cut(message.trim(), 300)
+        }
+        // What the network says is waited for, never shown; the rest is
+        // not something a server did.
+        _ => t("core.conn.rejectedLogin"),
+    }
+}
+
+/// What a person who was kicked or banned is told: the server's words.
+fn removed_why(_code: &str, message: &str) -> String {
+    let message = message.trim();
+    if message.is_empty() {
+        crate::ui::i18n::t("core.conn.rejectedLogin")
+    } else {
+        crate::ui::cut(message, 300)
     }
 }
 
@@ -3884,6 +6091,24 @@ mod tests {
     use std::time::Duration;
 
     #[test]
+    fn a_table_that_was_not_joined_is_told_in_the_windows_words() {
+        use crate::ui::i18n::t;
+        let gone = table_refusal(&Error::Closed);
+        assert_eq!(gone, t("core.conn.notConnected"));
+        assert!(!gone.starts_with("Not joined"));
+        assert_eq!(
+            table_refusal(&Error::Invalid("a table id")),
+            t("core.conn.notConnected")
+        );
+        // The server's own words are its own.
+        let refused = Error::Refused {
+            code: "table_full".into(),
+            message: "That table is full.".into(),
+        };
+        assert_eq!(table_refusal(&refused), "That table is full.");
+    }
+
+    #[test]
     fn a_server_cannot_make_a_download_endless() {
         assert_eq!(download_cap(0), 0);
         assert_eq!(download_cap(100 << 20), 100 << 20);
@@ -3903,6 +6128,7 @@ mod tests {
             identity,
             store,
             Stage::default(),
+            crate::film::Players::default(),
             Settings::default(),
             false,
             updates_tx,
@@ -3922,8 +6148,31 @@ mod tests {
             while let Ok((mut stream, _)) = listener.accept().await {
                 count.fetch_add(1, Ordering::Relaxed);
                 tokio::spawn(async move {
-                    let mut request = [0u8; 4096];
-                    let _ = stream.read(&mut request).await;
+                    // The whole request is read before the answer: a
+                    // stream closed over bytes nobody read is reset on
+                    // Windows, and the client, rightly, asks once more.
+                    let mut request = Vec::new();
+                    let mut buffer = [0u8; 4096];
+                    loop {
+                        let head = request.windows(4).position(|w| w == b"\r\n\r\n");
+                        if let Some(head) = head {
+                            let text = String::from_utf8_lossy(&request[..head]).to_lowercase();
+                            let length = text
+                                .lines()
+                                .find_map(|line| line.strip_prefix("content-length:"))
+                                .and_then(|n| n.trim().parse::<usize>().ok())
+                                .unwrap_or(0);
+                            if request.len() >= head + 4 + length {
+                                break;
+                            }
+                        }
+                        match stream.read(&mut buffer).await {
+                            Ok(n) if n > 0 && request.len() < 1 << 20 => {
+                                request.extend_from_slice(&buffer[..n])
+                            }
+                            _ => break,
+                        }
+                    }
                     let _ = stream
                         .write_all(
                             b"HTTP/1.1 201 Created\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
@@ -3957,6 +6206,60 @@ mod tests {
             cancel: Arc::new(AtomicBool::new(false)),
             asked_at: Some(Instant::now()),
         }
+    }
+
+    /// A server that refused a login without a name is tried again with
+    /// the first name that is entered, and only that one, and only then.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_first_name_tries_again_the_servers_that_refused_without_one() {
+        let (mut worker, _updates, dir) = worker("first-name");
+        worker.first.identity.name = String::new();
+        let nameless = "http://127.0.0.1:1".to_owned();
+        let other = "http://127.0.0.1:2".to_owned();
+        let changed = "http://127.0.0.1:3".to_owned();
+        for address in [&nameless, &other, &changed] {
+            worker
+                .conns
+                .insert(address.clone(), Conn::new(None, None, None));
+        }
+        let refusal = || Error::Refused {
+            code: "bad_request".into(),
+            message: "Names must be 1–48 characters.".into(),
+        };
+        worker.refused(nameless.clone(), refusal());
+        worker.refused(
+            changed.clone(),
+            Error::ServerChanged {
+                expected: "a".into(),
+                found: "b".into(),
+            },
+        );
+        assert!(worker.conns[&nameless].refused_nameless);
+        assert!(
+            !worker.conns[&changed].refused_nameless,
+            "another key waits for a word"
+        );
+        // A server that is up, or never tried, is let be.
+        assert!(!worker.conns[&other].refused_nameless);
+        let who = worker.first.identity.id().to_owned();
+        worker
+            .command(Cmd::SetName {
+                who,
+                name: "Mo".into(),
+            })
+            .await;
+        assert!(
+            worker.conns[&nameless].connecting,
+            "tried again with the name"
+        );
+        assert!(!worker.conns[&nameless].refused_nameless);
+        assert!(!worker.conns[&other].connecting);
+        assert!(!worker.conns[&changed].connecting);
+        // A refusal after a name was entered is for another reason.
+        worker.conns.get_mut(&nameless).unwrap().connecting = false;
+        worker.refused(nameless.clone(), refusal());
+        assert!(!worker.conns[&nameless].refused_nameless);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -4080,10 +6383,23 @@ mod tests {
                 &running,
             )
         };
-        // What is not a picture, eight times: all a thread's queue holds.
-        let fill = |decoder: &std::sync::mpsc::SyncSender<Arc<[u8]>>| {
-            for _ in 0..8 {
-                let _ = decoder.try_send(Arc::from(&[0u8, 0, 0, 1, 0x65, 1, 2, 3][..]));
+        // What is not a picture, eight times: all a thread's queue holds,
+        // in either codec, changing from frame to frame.
+        let fill = |decoder: &std::sync::mpsc::SyncSender<Coded>| {
+            for n in 0..8 {
+                let _ = decoder.try_send(if n % 2 == 0 {
+                    (
+                        VideoCodec::H264,
+                        Arc::from(&[0u8, 0, 0, 1, 0x65, 1, 2, 3][..]),
+                        false,
+                    )
+                } else {
+                    (
+                        VideoCodec::Vp8,
+                        Arc::from(&[0x10u8, 0, 0, 0x9d, 1, 0x2a, 0xff, 0x3f][..]),
+                        n == 3,
+                    )
+                });
             }
         };
 
@@ -4107,7 +6423,7 @@ mod tests {
             live.store(false, Ordering::Relaxed);
         }
         for decoder in &held {
-            let _ = decoder.try_send(Arc::from(&[0u8][..]));
+            let _ = decoder.try_send((VideoCodec::H264, Arc::from(&[0u8][..]), false));
         }
         let deadline = Instant::now() + Duration::from_secs(20);
         while running.load(Ordering::Relaxed) > 0 {
@@ -4128,13 +6444,23 @@ mod tests {
     }
 
     async fn server(dir: &std::path::Path) -> (String, Option<String>) {
-        let args = [
+        server_with(dir, &[]).await
+    }
+
+    /// One that anyone may join, beside the person who claims it.
+    async fn open_server(dir: &std::path::Path) -> (String, Option<String>) {
+        server_with(dir, &["--open"]).await
+    }
+
+    async fn server_with(dir: &std::path::Path, more: &[&str]) -> (String, Option<String>) {
+        let mut args = vec![
             "schatter".to_owned(),
             "--listen=127.0.0.1:0".to_owned(),
             "--voice-port=0".to_owned(),
             "--voice-ip=127.0.0.1".to_owned(),
             format!("--data-dir={}", dir.join("server").display()),
         ];
+        args.extend(more.iter().map(|m| (*m).to_owned()));
         let server = schatter_server::Server::bind(Config::parse_from(args))
             .await
             .unwrap();
@@ -4186,6 +6512,320 @@ mod tests {
         png
     }
 
+    /// The card's picture a server says we have, from the frames the
+    /// thread passes on: `Some(None)` once it says there is none.
+    fn own_card(update: Update, server: &str, me: &str) -> Option<Option<String>> {
+        match update {
+            Update::Frame { server: s, frame } if s == server => match *frame {
+                Frame::Member { member } if member.id == me => Some(member.card),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Each server is gone to by the identity chosen for it: told so when
+    /// it is added, kept for it, changed for it alone, and the first again
+    /// once the other is forgotten. A key that is none of one's own goes
+    /// nowhere.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn each_server_is_gone_to_by_the_identity_chosen_for_it() {
+        let dir = std::env::temp_dir().join(format!("schatter-net-selves-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (url, claim) = open_server(&dir.join("one")).await;
+        let (url2, claim2) = open_server(&dir.join("two")).await;
+        let store = Arc::new(Store::at(&dir.join("me")).unwrap());
+        let first = store.identity("Mo").unwrap();
+        let mo = first.id().to_owned();
+        let other = Identity::generate("Pia").unwrap();
+        let pia = other.id().to_owned();
+        // SAFETY: tests of this module set it to the same value.
+        unsafe { std::env::set_var("SCHATTER_AUDIO", "null") };
+        let (cmds, mut updates) = start(
+            first,
+            store.clone(),
+            Stage::default(),
+            crate::film::Players::default(),
+            Settings::default(),
+            false,
+        );
+        cmds.send(Cmd::AddIdentity(other)).unwrap();
+        until(&mut updates, "two identities", |u| match u {
+            Update::Selves(v) if v.len() == 2 && v[1].id == pia => Some(()),
+            _ => None,
+        })
+        .await;
+        async fn online_as(updates: &mut mpsc::Receiver<Update>, what: &str) -> (Key, String) {
+            until(updates, what, |u| match u {
+                Update::Online { server, ready } => Some((server, ready.me.id.clone())),
+                _ => None,
+            })
+            .await
+        }
+        cmds.send(Cmd::Connect {
+            address: url.clone(),
+            invite: None,
+            claim,
+            who: Some(pia.clone()),
+        })
+        .unwrap();
+        let (one, me) = online_as(&mut updates, "the first server").await;
+        assert_eq!(me, pia, "the identity chosen");
+        cmds.send(Cmd::Connect {
+            address: url2.clone(),
+            invite: None,
+            claim: claim2,
+            who: None,
+        })
+        .unwrap();
+        let (two, me) = online_as(&mut updates, "the second server").await;
+        assert_eq!(me, mo, "the first, where none was chosen");
+        assert_eq!(store.identity_for(&one).as_deref(), Some(pia.as_str()));
+        assert_eq!(store.identity_for(&two), None);
+        // Kept already: nothing changes, and the window is told again.
+        cmds.send(Cmd::AddIdentity(store.identity_by(&pia).unwrap()))
+            .unwrap();
+        until(&mut updates, "each with its server", |u| match u {
+            Update::Selves(v)
+                if v.len() == 2
+                    && v[0].servers == [two.clone()]
+                    && v[1].servers == [one.clone()] =>
+            {
+                Some(())
+            }
+            _ => None,
+        })
+        .await;
+
+        // A name goes to the servers of its identity.
+        cmds.send(Cmd::SetName {
+            who: pia.clone(),
+            name: "Pia B".into(),
+        })
+        .unwrap();
+        until(&mut updates, "the name on the first server", |u| match u {
+            Update::Frame { server, frame } if server == one => match *frame {
+                Frame::Member { member } if member.id == pia && member.name == "Pia B" => Some(()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .await;
+        assert_eq!(store.identity_by(&pia).unwrap().name, "Pia B");
+        assert_eq!(store.identity("").unwrap().name, "Mo");
+
+        // One that is not one's own is not taken: the first goes.
+        cmds.send(Cmd::UseIdentity {
+            server: one.clone(),
+            who: "ab".repeat(32),
+        })
+        .unwrap();
+        // Another server is changed for, and kept so.
+        cmds.send(Cmd::UseIdentity {
+            server: one.clone(),
+            who: mo.clone(),
+        })
+        .unwrap();
+        let (again, me) = online_as(&mut updates, "the first server again").await;
+        assert_eq!((again.as_str(), me.as_str()), (one.as_str(), mo.as_str()));
+        assert_eq!(store.identity_for(&one), None);
+
+        // Forgotten: its servers go to the first.
+        cmds.send(Cmd::UseIdentity {
+            server: two.clone(),
+            who: pia.clone(),
+        })
+        .unwrap();
+        let (moved, me) = online_as(&mut updates, "the second as the other").await;
+        assert_eq!((moved.as_str(), me.as_str()), (two.as_str(), pia.as_str()));
+        cmds.send(Cmd::RemoveIdentity(pia.clone())).unwrap();
+        let (back, me) = online_as(&mut updates, "the second as the first").await;
+        assert_eq!((back.as_str(), me.as_str()), (two.as_str(), mo.as_str()));
+        assert!(store.identities().is_empty());
+        assert_eq!(store.identity_for(&two), None);
+        // The first is never forgotten.
+        cmds.send(Cmd::RemoveIdentity(mo.clone())).unwrap();
+        cmds.send(Cmd::AddIdentity(store.identity("").unwrap()))
+            .unwrap();
+        until(&mut updates, "one identity", |u| match u {
+            Update::Selves(v) if v.len() == 1 && v[0].id == mo => Some(()),
+            _ => None,
+        })
+        .await;
+        assert_eq!(store.identity("").unwrap().id(), mo);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_picture_behind_the_card_is_made_sent_and_taken_to_a_server_that_was_away() {
+        let dir = std::env::temp_dir().join(format!("schatter-net-card-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (url, claim) = server(&dir.join("one")).await;
+        let (url2, claim2) = server(&dir.join("two")).await;
+        let store = Arc::new(Store::at(&dir.join("me")).unwrap());
+        let identity = store.identity("Mo").unwrap();
+        let me = identity.id().to_owned();
+        // SAFETY: tests of this module set it to the same value.
+        unsafe { std::env::set_var("SCHATTER_AUDIO", "null") };
+        let (cmds, mut updates) = start(
+            identity,
+            store.clone(),
+            Stage::default(),
+            crate::film::Players::default(),
+            Settings::default(),
+            false,
+        );
+        cmds.send(Cmd::Connect {
+            address: url.clone(),
+            invite: None,
+            claim,
+            who: None,
+        })
+        .unwrap();
+        let (one, limits) = until(&mut updates, "online", |u| match u {
+            Update::Online { server, ready } => {
+                // Nothing was decided here: nothing is sent.
+                assert_eq!(ready.me.card, None);
+                Some((server, ready.server.limits))
+            }
+            _ => None,
+        })
+        .await;
+        assert!(limits.card > 0, "the server takes cards");
+
+        // A square picture is cut to a band, made off the window's thread.
+        let path = dir.join("square.png");
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(1200, 1200, |x, y| {
+            image::Rgb([(x / 5) as u8, (y / 5) as u8, 90])
+        }))
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+        std::fs::write(&path, &png).unwrap();
+        let wanted = (
+            limits.card.min(256 * 1024),
+            limits.card_width.min(1536),
+            limits.card_height.min(512),
+        );
+        cmds.send(Cmd::MakeCard {
+            path: path.clone(),
+            limits: wanted,
+        })
+        .unwrap();
+        let data = until(&mut updates, "the card made", |u| match u {
+            Update::CardMade(made) => Some(made.expect("the card is made")),
+            _ => None,
+        })
+        .await;
+        let band = image::load_from_memory(&data).unwrap();
+        assert_eq!((band.width(), band.height()), (900, 450));
+        // What cannot be a band says why, and sends nothing.
+        let thin = dir.join("thin.png");
+        let mut line = Vec::new();
+        image::DynamicImage::ImageRgb8(image::RgbImage::new(1, 1))
+            .write_to(
+                &mut std::io::Cursor::new(&mut line),
+                image::ImageFormat::Png,
+            )
+            .unwrap();
+        std::fs::write(&thin, &line).unwrap();
+        cmds.send(Cmd::MakeCard {
+            path: thin,
+            limits: wanted,
+        })
+        .unwrap();
+        let thin = until(&mut updates, "the thin one refused", |u| match u {
+            Update::CardMade(made) => Some(made),
+            _ => None,
+        })
+        .await;
+        assert!(thin.is_err());
+
+        // Sent: the server says so, and the window is shown what is kept.
+        let hash = fetch::sha256_hex(&data);
+        cmds.send(Cmd::SetCard {
+            who: me.clone(),
+            data: Some(data.clone()),
+        })
+        .unwrap();
+        let (mut held, mut shown) = (false, None);
+        until(&mut updates, "the card on the server, and shown", |u| {
+            if let Update::Own {
+                card: true,
+                picture,
+                ..
+            } = &u
+            {
+                shown = Some(picture.as_ref().map(|p| (p.width, p.height)));
+            } else if own_card(u, &one, &me).flatten().as_deref() == Some(hash.as_str()) {
+                held = true;
+            }
+            (held && shown.is_some()).then_some(())
+        })
+        .await;
+        // As large as the profile draws it, no larger.
+        assert_eq!(shown, Some(Some((640, 320))));
+        assert_eq!(store.card(None), Some(Some(data.clone())));
+
+        // A server that was away is brought to it when it says who we are.
+        cmds.send(Cmd::Connect {
+            address: url2.clone(),
+            invite: None,
+            claim: claim2,
+            who: None,
+        })
+        .unwrap();
+        let two = until(&mut updates, "the second online", |u| match u {
+            Update::Online { server, .. } if server != one => Some(server),
+            _ => None,
+        })
+        .await;
+        until(&mut updates, "the card on the second", |u| {
+            own_card(u, &two, &me).filter(|c| c.as_deref() == Some(hash.as_str()))
+        })
+        .await;
+
+        // Taken away, on both; and kept so.
+        cmds.send(Cmd::SetCard {
+            who: me.clone(),
+            data: None,
+        })
+        .unwrap();
+        let mut gone = std::collections::HashSet::new();
+        until(&mut updates, "the card gone from both", |u| {
+            let Update::Frame { server, .. } = &u else {
+                return None;
+            };
+            let server = server.clone();
+            if own_card(u, &server, &me) == Some(None) {
+                gone.insert(server);
+            }
+            (gone.len() == 2).then_some(())
+        })
+        .await;
+        // A picture of oneself kept here is shown too, whatever a server
+        // holds.
+        cmds.send(Cmd::SetAvatar {
+            who: me.clone(),
+            data: Some(photo()),
+        })
+        .unwrap();
+        let shown_face = until(&mut updates, "one's picture shown", |u| match u {
+            Update::Own {
+                card: false,
+                picture: Some(p),
+                ..
+            } => Some((p.width, p.height)),
+            _ => None,
+        })
+        .await;
+        assert_eq!(shown_face, (64, 48));
+        assert_eq!(store.card(None), Some(None));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn a_file_goes_up_with_a_message_and_comes_back_as_it_was_signed() {
         let dir = std::env::temp_dir().join(format!("schatter-net-files-{}", std::process::id()));
@@ -4201,6 +6841,7 @@ mod tests {
             identity,
             store,
             Stage::default(),
+            crate::film::Players::default(),
             Settings::default(),
             false,
         );
@@ -4208,6 +6849,7 @@ mod tests {
             address: url.clone(),
             invite: None,
             claim,
+            who: None,
         })
         .unwrap();
         let (server_key, channel) = until(&mut updates, "online", |u| match u {
@@ -4292,7 +6934,7 @@ mod tests {
         // The file itself, saved: without where it was made.
         let saved = dir.join("saved.png");
         cmds.send(Cmd::Download {
-            server: server_key,
+            server: server_key.clone(),
             hash: meta.h.clone(),
             name: meta.n.clone(),
             size: meta.s,
@@ -4312,6 +6954,72 @@ mod tests {
             "where it was made is gone"
         );
         assert!(image::load_from_memory(&back).is_ok());
+
+        // To open it, it is kept in the program's folder, as the picture
+        // it is, whatever its name says; the one kept before goes.
+        let opened = dir.join("me").join(OPENED);
+        for (name, file) in [(meta.n.clone(), "photo.png"), ("run.exe".into(), "run.png")] {
+            cmds.send(Cmd::OpenPicture {
+                server: server_key.clone(),
+                hash: meta.h.clone(),
+                name,
+                size: meta.s,
+            })
+            .unwrap();
+            let got = until(&mut updates, "the picture to open", |u| match u {
+                Update::Opened { got, .. } => Some(got),
+                _ => None,
+            })
+            .await;
+            assert_eq!(got, Ok(opened.join(file)));
+            let kept: Vec<_> = std::fs::read_dir(&opened)
+                .unwrap()
+                .map(|e| e.unwrap().file_name())
+                .collect();
+            assert_eq!(kept, [file], "the last one only");
+            assert_eq!(
+                fetch::sha256_hex(&std::fs::read(opened.join(file)).unwrap()),
+                meta.h
+            );
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&opened).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700, "the folder is the person's alone");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Only what begins as a picture is kept to be opened: a server that
+    /// names a program a picture hands nothing to the system.
+    #[test]
+    fn what_is_opened_must_be_a_picture_by_its_bytes() {
+        assert_eq!(picture_kind(b"\x89PNG\r\n\x1a\n...."), Some("png"));
+        assert_eq!(picture_kind(&[0xff, 0xd8, 0xff, 0xe0]), Some("jpg"));
+        assert_eq!(picture_kind(b"GIF89a.."), Some("gif"));
+        assert_eq!(picture_kind(b"RIFF\0\0\0\0WEBPVP8 "), Some("webp"));
+        for not in [
+            &b""[..],
+            b"MZ\x90\0",
+            b"#!/bin/sh\n",
+            b"<svg>",
+            b"RIFF\0\0\0\0WAVE",
+            b"\x89PN",
+        ] {
+            assert_eq!(picture_kind(not), None, "{not:?}");
+        }
+        let dir = std::env::temp_dir().join(format!("schatter-opened-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(
+            keep_to_open(&dir, "photo.png", b"MZ\x90\0this is a program"),
+            Err("the file is not a picture".into())
+        );
+        assert!(!dir.exists(), "nothing is written for what is not one");
+        // A name that would climb out of the folder stays in it.
+        let kept = keep_to_open(&dir, "../../evil.sh", b"GIF89a..").unwrap();
+        assert_eq!(kept.parent(), Some(dir.as_path()));
+        assert_eq!(kept.extension().and_then(|e| e.to_str()), Some("gif"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
@@ -4361,6 +7069,7 @@ mod fix_08 {
             identity,
             store,
             Stage::default(),
+            crate::film::Players::default(),
             Settings::default(),
             false,
             updates,
@@ -4376,6 +7085,7 @@ mod fix_08 {
             identity,
             store,
             Stage::default(),
+            crate::film::Players::default(),
             Settings::default(),
             false,
         )
@@ -4493,6 +7203,132 @@ mod fix_08 {
         assert_eq!(taken, 500);
     }
 
+    // ------------------------------------------------- the soundboard
+
+    /// Nothing of a person is passed on while they are silenced, so the
+    /// microphone is not taken and a sound that plays stops; it comes
+    /// back with the right to speak.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_silenced_person_takes_no_microphone_and_plays_no_sound() {
+        let dir = scratch("silenced");
+        let (tx, _rx) = mpsc::channel(UPDATES);
+        let mut worker = worker_alone(&dir, tx);
+        worker.capture();
+        assert!(worker.mic_on.load(Ordering::Relaxed), "open to begin with");
+        worker.board.lock().unwrap().extend([0.5f32; 4800]);
+        worker.playing = Some("a sound".into());
+        worker.command(Cmd::Silenced(true)).await;
+        assert!(!worker.mic_on.load(Ordering::Relaxed), "the microphone");
+        assert!(worker.board.lock().unwrap().is_empty(), "the sound");
+        assert!(worker.playing.is_none());
+        // Told again, nothing changes; lifted, the microphone is back.
+        worker.command(Cmd::Silenced(true)).await;
+        assert!(!worker.mic_on.load(Ordering::Relaxed));
+        worker.command(Cmd::Silenced(false)).await;
+        assert!(worker.mic_on.load(Ordering::Relaxed));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A new volume reaches what plays, whatever number it comes as.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_volume_of_the_soundboard_reaches_a_sound_that_plays() {
+        let dir = scratch("soundvolume");
+        let (tx, _rx) = mpsc::channel(UPDATES);
+        let mut worker = worker_alone(&dir, tx);
+        let loud = |w: &Worker| f32::from_bits(w.board_volume.load(Ordering::Relaxed));
+        worker.board.lock().unwrap().extend([0.5f32; 960]);
+        worker.command(Cmd::SoundVolume(0.25)).await;
+        assert_eq!(loud(&worker), 0.25);
+        // What waits to be sent is the sound itself: the volume is taken
+        // as it goes out.
+        assert!(worker.board.lock().unwrap().iter().all(|s| *s == 0.5));
+        worker.command(Cmd::SoundVolume(0.0)).await;
+        assert_eq!(loud(&worker), 0.0, "below a tenth, down to silence");
+        worker.command(Cmd::SoundVolume(7.0)).await;
+        assert_eq!(loud(&worker), 1.0);
+        worker.command(Cmd::SoundVolume(f32::NAN)).await;
+        assert_eq!(loud(&worker), 0.0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What a viewer can show is read from their list as the web client
+    /// reads it, and the share goes on in what all of them can show.
+    #[test]
+    fn a_share_goes_on_in_what_every_viewer_can_show() {
+        let list = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let named = |a: &[&str]| Codecs::named(&list(a));
+        let (h264, vp8) = (Codecs(1), Codecs(2));
+        // As a server names them.
+        assert_eq!(named(&["VP8", "H264 42e01f 1"]), Codecs::ALL);
+        assert_eq!(named(&["h264 42E01F 1", "vp8"]), Codecs::ALL);
+        assert_eq!(named(&["VP8"]), vp8);
+        assert_eq!(named(&["H264 42e01f 1"]), h264);
+        // Constrained baseline in packetization mode 1, and nothing else.
+        assert_eq!(
+            named(&["H264 42001f 1", "H264 640c1f 1", "H264 42e01f 0"]),
+            Codecs(0)
+        );
+        assert_eq!(named(&["H264 42e0 1x"]), h264);
+        assert_eq!(named(&["H264 42e01f x1"]), Codecs(0));
+        assert_eq!(named(&["H264"]), Codecs(0));
+        assert_eq!(
+            named(&["H2645 42e01f 1", "VP80", "", " VP8", "VP9"]),
+            Codecs(0)
+        );
+        assert_eq!(
+            named(&["H264 \u{e9}\u{e9}\u{e9} 1", "H264 42e\u{e9} 1"]),
+            Codecs(0)
+        );
+        assert_eq!(named(&[]), Codecs(0));
+        // H.264 first, VP8 when that is all that is left.
+        assert_eq!(Codecs::ALL.best(), Some(VideoCodec::H264));
+        assert_eq!(vp8.best(), Some(VideoCodec::Vp8));
+        assert_eq!(Codecs(0).best(), None);
+        // A viewer without H.264: VP8 for all. Then one who takes only
+        // H.264 (a program of before): nothing left, and the share stays
+        // in VP8 for those who see it.
+        let have = Codecs::ALL.and(named(&["VP8"]));
+        assert_eq!(have.best(), Some(VideoCodec::Vp8));
+        assert_eq!(have.and(named(&["H264 42e01f 1"])).best(), None);
+    }
+
+    /// A share starts as the web client's does: in its own choice where
+    /// the server ranks codecs (`codecs`), and in the first of the offer
+    /// that it sends where it does not.
+    #[test]
+    fn a_share_starts_in_the_offers_first_codec_where_the_server_ranks_none() {
+        let vp8 = Codecs(2);
+        let first = Some(VideoCodec::Vp8);
+        assert_eq!(share_codec(true, Codecs::ALL, first), VideoCodec::H264);
+        assert_eq!(share_codec(true, vp8, None), VideoCodec::Vp8);
+        assert_eq!(share_codec(true, Codecs(0), first), VideoCodec::H264);
+        assert_eq!(share_codec(false, Codecs::ALL, first), VideoCodec::Vp8);
+        let h264 = Some(VideoCodec::H264);
+        assert_eq!(share_codec(false, vp8, h264), VideoCodec::H264);
+        assert_eq!(share_codec(false, Codecs::ALL, None), VideoCodec::H264);
+    }
+
+    /// Which words a call that could not be joined is told in.
+    #[test]
+    fn a_call_that_cannot_be_joined_is_told_in_the_web_clients_words() {
+        use crate::ui::i18n::t;
+        assert_eq!(join_notice(&Error::Closed), t("voice.err.notConnected"));
+        assert_eq!(
+            join_notice(&Error::Timeout("voice")),
+            t("voice.err.connectFailed")
+        );
+        assert_eq!(
+            join_notice(&Error::Network("x".into())),
+            t("voice.err.connectFailed")
+        );
+        assert_eq!(join_notice(&Error::Voice("x".into())), t("voice.err.setup"));
+        let said = Error::Refused {
+            code: "no_access".into(),
+            message: "You may not.".into(),
+        };
+        assert_eq!(join_notice(&said), "You may not.");
+    }
+
     // ------------------------------------------------------------- R12-12
 
     #[test]
@@ -4544,6 +7380,7 @@ mod fix_08 {
             address: format!("http://{proxy}"),
             invite: None,
             claim,
+            who: None,
         })
         .unwrap();
         online(&mut updates, Duration::from_secs(20)).await;
@@ -4584,6 +7421,7 @@ mod fix_08 {
             address: a_key.clone(),
             invite: None,
             claim: a_claim,
+            who: None,
         })
         .unwrap();
         let a_channel = channel_of(&*online(&mut updates, Duration::from_secs(20)).await);
@@ -4591,6 +7429,7 @@ mod fix_08 {
             address: b_key.clone(),
             invite: None,
             claim: b_claim,
+            who: None,
         })
         .unwrap();
         let b_channel = channel_of(&*online(&mut updates, Duration::from_secs(20)).await);
@@ -4647,6 +7486,683 @@ mod fix_08 {
             "server B never stopped taking: the test tests nothing"
         );
         assert!(came, "server A's message did not come within 10 s");
+    }
+
+    /// Waits for the call on `server` to be connected.
+    async fn connected(updates: &mut mpsc::Receiver<Update>, server: &str) -> bool {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            match tokio::time::timeout_at(deadline, updates.recv()).await {
+                Ok(Some(Update::Voice(status)))
+                    if status.connected && status.server.as_deref() == Some(server) =>
+                {
+                    return true;
+                }
+                Ok(Some(_)) => {}
+                _ => return false,
+            }
+        }
+    }
+
+    /// Other sound devices are taken in the call that runs: it is not
+    /// left and joined again, as it was before.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn other_sound_devices_are_taken_in_the_call_that_runs() {
+        use schatter_core::wire::ChannelKind;
+        let dir = scratch("devices-in-call");
+        let (a, claim) = server(&dir.join("a")).await;
+        let (cmds, mut updates) = thread(&dir.join("me"));
+        let key = format!("http://{a}");
+        cmds.send(Cmd::Connect {
+            address: key.clone(),
+            invite: None,
+            claim,
+            who: None,
+        })
+        .unwrap();
+        let ready = online(&mut updates, Duration::from_secs(20)).await;
+        let me = ready.me.id.clone();
+        let voice = ready
+            .channels
+            .iter()
+            .find(|c| c.kind == ChannelKind::Voice)
+            .unwrap()
+            .id
+            .clone();
+        cmds.send(Cmd::JoinVoice {
+            server: key.clone(),
+            channel: voice.clone(),
+        })
+        .unwrap();
+        assert!(connected(&mut updates, &key).await, "no call");
+        while updates.try_recv().is_ok() {}
+        // Chosen again and again, as someone going through the list does.
+        for n in 0..5 {
+            cmds.send(Cmd::Devices {
+                input: format!("microphone {n}"),
+                output: format!("speakers {n}"),
+            })
+            .unwrap();
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+        cmds.send(Cmd::Devices {
+            input: String::new(),
+            output: String::new(),
+        })
+        .unwrap();
+        // The call is still the one it was, and does what it is told: the
+        // server says this side is muted in it, and never said it left.
+        cmds.send(Cmd::SetMuted(true)).unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        let mut muted = false;
+        while !muted {
+            match tokio::time::timeout_at(deadline, updates.recv()).await {
+                Ok(Some(Update::Voice(status))) => {
+                    assert!(status.connected, "the call was left: {status:?}");
+                    assert_eq!(status.channel.as_deref(), Some(voice.as_str()));
+                }
+                Ok(Some(Update::Frame { frame, .. })) => {
+                    if let Frame::VoiceState { state } = &*frame
+                        && state.user == me
+                    {
+                        assert_eq!(
+                            state.channel.as_deref(),
+                            Some(voice.as_str()),
+                            "the server saw the call left"
+                        );
+                        muted = state.muted;
+                    }
+                }
+                Ok(Some(_)) => {}
+                _ => panic!("the call no longer does what it is told"),
+            }
+        }
+        drop(cmds);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Passes everything on to `upstream`, until what is returned with
+    /// its address is called: that cuts every connection there is.
+    fn cuttable(upstream: std::net::SocketAddr) -> (std::net::SocketAddr, impl Fn()) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let open = Arc::new(std::sync::Mutex::new(Vec::<TcpStream>::new()));
+        let all = open.clone();
+        std::thread::spawn(move || {
+            for client in listener.incoming().map_while(Result::ok) {
+                let Ok(up) = TcpStream::connect(upstream) else {
+                    continue;
+                };
+                for (from, to) in [(&client, &up), (&up, &client)] {
+                    let (mut from, mut to) = (from.try_clone().unwrap(), to.try_clone().unwrap());
+                    std::thread::spawn(move || {
+                        let _ = std::io::copy(&mut from, &mut to);
+                        let _ = to.shutdown(std::net::Shutdown::Both);
+                    });
+                }
+                all.lock().unwrap().extend([client, up]);
+            }
+        });
+        (addr, move || {
+            for stream in open.lock().unwrap().drain(..) {
+                let _ = stream.shutdown(std::net::Shutdown::Both);
+            }
+        })
+    }
+
+    /// A share that runs takes a new size without being begun again, and
+    /// goes on in the call that follows a call made again; what it looks
+    /// at differently, it looks at afresh.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs a screen: e2e.sh runs it"]
+    async fn a_share_follows_its_settings_and_outlives_its_call() {
+        use schatter_core::wire::ChannelKind;
+        let dir = scratch("share-kept");
+        let (a, claim) = server(&dir.join("a")).await;
+        let (a, cut) = cuttable(a);
+        let (cmds, mut updates) = thread(&dir.join("me"));
+        let key = format!("http://{a}");
+        cmds.send(Cmd::Connect {
+            address: key.clone(),
+            invite: None,
+            claim,
+            who: None,
+        })
+        .unwrap();
+        let ready = online(&mut updates, Duration::from_secs(20)).await;
+        let voice = ready
+            .channels
+            .iter()
+            .find(|c| c.kind == ChannelKind::Voice)
+            .unwrap()
+            .id
+            .clone();
+        cmds.send(Cmd::JoinVoice {
+            server: key.clone(),
+            channel: voice,
+        })
+        .unwrap();
+        assert!(connected(&mut updates, &key).await, "no call");
+        // Pictures no wider than `width`, within 20 s.
+        async fn shared(updates: &mut mpsc::Receiver<Update>, width: u32) -> Option<ShareStats> {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+            loop {
+                match tokio::time::timeout_at(deadline, updates.recv()).await {
+                    Ok(Some(Update::Share(Some(stats))))
+                        if stats.width <= width && stats.mbit > 0.0 =>
+                    {
+                        return Some(stats);
+                    }
+                    Ok(Some(_)) => {}
+                    _ => return None,
+                }
+            }
+        }
+        let options = |width, pointer| ShareOptions {
+            max: (width, width),
+            fps: 15,
+            pointer,
+            ..ShareOptions::default()
+        };
+        let before = SHARES.load(Ordering::SeqCst);
+        cmds.send(Cmd::ShareOptions(options(800, true))).unwrap();
+        cmds.send(Cmd::Share(true)).unwrap();
+        let first = shared(&mut updates, 800).await.expect("no share");
+        assert!(first.width > 400, "{first:?}");
+        assert_eq!(SHARES.load(Ordering::SeqCst), before + 1);
+        // A smaller size: the same share sends it.
+        cmds.send(Cmd::ShareOptions(options(400, true))).unwrap();
+        let smaller = shared(&mut updates, 400).await.expect("not tuned");
+        assert_eq!(SHARES.load(Ordering::SeqCst), before + 1, "{smaller:?}");
+        // Other programs to be heard: the same share again.
+        cmds.send(Cmd::ShareOptions(ShareOptions {
+            programs: Some(vec!["a player".into()]),
+            ..options(400, true)
+        }))
+        .unwrap();
+        shared(&mut updates, 400).await.expect("no share after it");
+        assert_eq!(SHARES.load(Ordering::SeqCst), before + 1);
+        // The call is made again (the connection to its server broke):
+        // the share goes on in the next one.
+        cut();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            match tokio::time::timeout_at(deadline, updates.recv()).await {
+                Ok(Some(Update::Voice(status))) if !status.connected => break,
+                Ok(Some(_)) => {}
+                _ => panic!("the call was not made again"),
+            }
+        }
+        assert!(connected(&mut updates, &key).await, "no second call");
+        // What was still waiting from the first call is past by now.
+        while updates.try_recv().is_ok() {}
+        shared(&mut updates, 400)
+            .await
+            .expect("no share in the second call");
+        assert_eq!(SHARES.load(Ordering::SeqCst), before + 1);
+        // Without the pointer: looked at afresh, in the slots it has.
+        cmds.send(Cmd::ShareOptions(options(400, false))).unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while SHARES.load(Ordering::SeqCst) == before + 1 {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "not looked at afresh"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        shared(&mut updates, 400).await.expect("no share after it");
+        cmds.send(Cmd::Share(false)).unwrap();
+    }
+
+    /// A share watched by someone who cannot show H.264 (here a client
+    /// of the core that takes VP8 alone): the server says so to the
+    /// sharer, the share goes on in VP8 without new slots, and what that
+    /// viewer is sent decodes into pictures of the screen.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs a screen: e2e.sh runs it"]
+    async fn a_share_goes_to_vp8_for_a_viewer_who_cannot_show_h264() {
+        use schatter_core::wire::ChannelKind;
+        let dir = scratch("share-vp8");
+        let (addr, claim) = server(&dir.join("server")).await;
+        let key = format!("http://{addr}");
+        // Pia owns the server and invites Mo, who is this program.
+        let pia_id = crate::store::Store::at(&dir.join("pia"))
+            .unwrap()
+            .identity("Pia")
+            .unwrap();
+        let mut options = Options::new(&key);
+        options.claim = claim;
+        let (mut pia, ready) = Session::connect(&pia_id, &options).await.unwrap();
+        let voice = ready
+            .channels
+            .iter()
+            .find(|c| c.kind == ChannelKind::Voice)
+            .unwrap()
+            .id
+            .clone();
+        pia.act(&Action::InviteCreate {
+            max_uses: None,
+            expires_in: None,
+        })
+        .await
+        .unwrap();
+        let code = loop {
+            match tokio::time::timeout(Duration::from_secs(10), pia.next()).await {
+                Ok(Some(Event::Frame(Frame::Invite { code }))) => break code,
+                Ok(Some(_)) => {}
+                other => panic!("no invite: {other:?}"),
+            }
+        };
+        let (cmds, mut updates) = thread(&dir.join("me"));
+        cmds.send(Cmd::Connect {
+            address: key.clone(),
+            invite: Some(code),
+            claim: None,
+            who: None,
+        })
+        .unwrap();
+        online(&mut updates, Duration::from_secs(20)).await;
+        cmds.send(Cmd::JoinVoice {
+            server: key.clone(),
+            channel: voice.clone(),
+        })
+        .unwrap();
+        assert!(connected(&mut updates, &key).await, "no call");
+        // What the window is told is not looked at further.
+        let drain = tokio::spawn(async move { while updates.recv().await.is_some() {} });
+        cmds.send(Cmd::ShareOptions(ShareOptions {
+            max: (640, 640),
+            fps: 15,
+            ..ShareOptions::default()
+        }))
+        .unwrap();
+        cmds.send(Cmd::Share(true)).unwrap();
+
+        let mut call = Call::join_with_video(&pia.handle(), &voice, &[VideoCodec::Vp8])
+            .await
+            .unwrap();
+        let mut decoder = schatter_video::Vp8Decoder::new();
+        let (mut watching, mut pictures, mut other) = (false, 0u32, 0u32);
+        let mut size = (0, 0);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        while pictures < 20 {
+            tokio::select! {
+                _ = tokio::time::sleep_until(deadline) => panic!(
+                    "{pictures} pictures in VP8, {other} frames in another codec; watching: {watching}"
+                ),
+                event = pia.next() => match event {
+                    Some(Event::Frame(frame)) => {
+                        if call.signal(&frame) {
+                            continue;
+                        }
+                        if let Frame::VoiceState { state } = &frame
+                            && state.screen
+                            && state.user != pia_id.id()
+                            && !watching
+                        {
+                            watching = true;
+                            call.watch(&state.user, true).await.unwrap();
+                        }
+                    }
+                    Some(_) => {}
+                    None => panic!("Pia's session ended"),
+                },
+                event = call.next() => match event {
+                    Some(VoiceEvent::Video { codec: VideoCodec::Vp8, data, .. }) => {
+                        if let Ok(Some(picture)) = decoder.decode(&data) {
+                            size = (picture.width, picture.height);
+                            pictures += 1;
+                        }
+                    }
+                    Some(VoiceEvent::Video { .. }) => other += 1,
+                    Some(VoiceEvent::Closed(why)) => panic!("Pia's call ended: {why}"),
+                    Some(_) => {}
+                    None => panic!("Pia's call ended"),
+                },
+            }
+        }
+        assert_eq!(other, 0, "frames this viewer cannot show were sent");
+        assert!(size.0 > 0 && size.0 <= 640 && size.1 <= 640, "{size:?}");
+        cmds.send(Cmd::Share(false)).unwrap();
+        drop(cmds);
+        drain.abort();
+        call.leave().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A share under Wayland, through the desktop's portal and its
+    /// compositor, as `wayland-share.sh` sets them up: the whole of the
+    /// worker's share, from the portal to the pictures sent into a call.
+    /// What the compositor does meanwhile (its screen's size, the screen
+    /// going away) is done with `swaymsg`.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs a Wayland compositor and its portal: wayland-share.sh runs it"]
+    async fn a_share_under_wayland_follows_the_screen_and_ends_with_it() {
+        use schatter_core::wire::ChannelKind;
+        let sway = |args: &[&str]| {
+            let out = std::process::Command::new("swaymsg").args(args).output();
+            assert!(out.is_ok_and(|o| o.status.success()), "swaymsg {args:?}");
+        };
+        let dir = scratch("share-wayland");
+        let (a, claim) = server(&dir.join("a")).await;
+        let (cmds, mut updates) = thread(&dir.join("me"));
+        let key = format!("http://{a}");
+        cmds.send(Cmd::Connect {
+            address: key.clone(),
+            invite: None,
+            claim,
+            who: None,
+        })
+        .unwrap();
+        let ready = online(&mut updates, Duration::from_secs(20)).await;
+        let voice = ready
+            .channels
+            .iter()
+            .find(|c| c.kind == ChannelKind::Voice)
+            .unwrap()
+            .id
+            .clone();
+        cmds.send(Cmd::JoinVoice {
+            server: key.clone(),
+            channel: voice,
+        })
+        .unwrap();
+        assert!(connected(&mut updates, &key).await, "no call");
+        // Pictures of the width (and height) the screen has, within 30 s.
+        async fn shared(
+            updates: &mut mpsc::Receiver<Update>,
+            size: (u32, u32),
+        ) -> Result<ShareStats, String> {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+            loop {
+                match tokio::time::timeout_at(deadline, updates.recv()).await {
+                    Ok(Some(Update::Share(Some(stats))))
+                        if (stats.width, stats.height) == size && stats.mbit > 0.0 =>
+                    {
+                        return Ok(stats);
+                    }
+                    Ok(Some(Update::Notice(why))) => return Err(why),
+                    Ok(Some(_)) => {}
+                    _ => return Err("nothing came".into()),
+                }
+            }
+        }
+        // The screen as the script made it, and what it is nudged to
+        // (what changes on it is what makes the compositor send a frame).
+        let (w, h) = (1280, 800);
+        let store = Store::at(&dir.join("me")).unwrap();
+        assert_eq!(store.portal_token(), None);
+        let before = SHARES.load(Ordering::SeqCst);
+        cmds.send(Cmd::ShareOptions(ShareOptions {
+            target: "portal".into(),
+            fps: 15,
+            max: (1920, 1080),
+            ..ShareOptions::default()
+        }))
+        .unwrap();
+        cmds.send(Cmd::Share(true)).unwrap();
+        let nudge = std::thread::spawn(|| {
+            for c in ["112233", "445566", "778899", "aabbcc"]
+                .iter()
+                .cycle()
+                .take(40)
+            {
+                std::thread::sleep(Duration::from_millis(500));
+                let _ = std::process::Command::new("swaymsg")
+                    .args([
+                        "output",
+                        "HEADLESS-1",
+                        "bg",
+                        &format!("#{c}"),
+                        "solid_color",
+                    ])
+                    .output();
+            }
+        });
+        let first = shared(&mut updates, (w, h)).await.expect("no share");
+        println!("shared {}x{}", first.width, first.height);
+        assert_eq!(SHARES.load(Ordering::SeqCst), before + 1);
+        // The desktop's token is kept, for the next share to be asked with.
+        assert!(store.portal_token().is_some(), "no token was kept");
+        // The screen changes its size: the same share sends pictures of it.
+        // Not where the script found a backend that may die over it
+        // (xdg-desktop-portal-wlr 0.8.1, wayland-share.sh step 4).
+        let (w, h) = if std::env::var("SCHATTER_WAYLAND_RESIZE").as_deref() == Ok("0") {
+            println!("the change of size is left out: the backend may die over it");
+            (w, h)
+        } else {
+            sway(&["output", "HEADLESS-1", "mode", "1024x768"]);
+            shared(&mut updates, (1024, 768))
+                .await
+                .expect("the new size was not followed");
+            (1024, 768)
+        };
+        assert_eq!(SHARES.load(Ordering::SeqCst), before + 1);
+        // Without the pointer: looked at afresh, with the token, which the
+        // desktop took without asking.
+        cmds.send(Cmd::ShareOptions(ShareOptions {
+            target: "portal".into(),
+            fps: 15,
+            max: (1920, 1080),
+            pointer: false,
+            ..ShareOptions::default()
+        }))
+        .unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while SHARES.load(Ordering::SeqCst) == before + 1 {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "not looked at afresh"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        shared(&mut updates, (w, h))
+            .await
+            .expect("no share after it");
+        // Stopped while it is being asked for the screen: nothing is left.
+        cmds.send(Cmd::Share(false)).unwrap();
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        while updates.try_recv().is_ok() {}
+        cmds.send(Cmd::Share(true)).unwrap();
+        shared(&mut updates, (w, h)).await.expect("again");
+        // The compositor takes the screen away: the share ends, said in
+        // words, and the next one is the person's to start.
+        sway(&["output", "HEADLESS-1", "disable"]);
+        let why = shared(&mut updates, (0, 0)).await.expect_err("it went on");
+        println!("ended: {why}");
+        assert_eq!(why, crate::ui::i18n::t("voice.share.failed"));
+        nudge.join().unwrap();
+    }
+
+    /// What a call and a table ask of a server that stops reading holds
+    /// up only that server: what goes to another one still comes through
+    /// at once, and a call is joined there.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_server_that_stops_reading_holds_up_no_call_table_or_other_server() {
+        use schatter_core::wire::ChannelKind;
+        let dir = scratch("deaf-call");
+        let (a, a_claim) = server(&dir.join("a")).await;
+        let (b, b_claim) = server(&dir.join("b")).await;
+        let deaf = Arc::new(AtomicBool::new(false));
+        let b = proxy(b, None, deaf.clone(), Arc::default());
+        let (cmds, mut updates) = thread(&dir.join("me"));
+        let channel_of = |ready: &Ready, kind: ChannelKind| {
+            ready
+                .channels
+                .iter()
+                .find(|c| c.kind == kind)
+                .unwrap()
+                .id
+                .clone()
+        };
+        let (a_key, b_key) = (format!("http://{a}"), format!("http://{b}"));
+        cmds.send(Cmd::Connect {
+            address: a_key.clone(),
+            invite: None,
+            claim: a_claim,
+            who: None,
+        })
+        .unwrap();
+        let ready = online(&mut updates, Duration::from_secs(20)).await;
+        let (a_text, a_voice) = (
+            channel_of(&ready, ChannelKind::Text),
+            channel_of(&ready, ChannelKind::Voice),
+        );
+        cmds.send(Cmd::Connect {
+            address: b_key.clone(),
+            invite: None,
+            claim: b_claim,
+            who: None,
+        })
+        .unwrap();
+        let ready = online(&mut updates, Duration::from_secs(20)).await;
+        let (b_text, b_voice) = (
+            channel_of(&ready, ChannelKind::Text),
+            channel_of(&ready, ChannelKind::Voice),
+        );
+        // In a call on B.
+        cmds.send(Cmd::JoinVoice {
+            server: b_key.clone(),
+            channel: b_voice,
+        })
+        .unwrap();
+        assert!(connected(&mut updates, &b_key).await, "no call on B");
+        // B stops reading. What is sent to it fills the connection's
+        // buffers, then its queue, then the sends that wait for room: B is
+        // full once it refuses messages sent after a pause, which were sent
+        // while fewer than half of the waiting ones could have gone.
+        deaf.store(true, Ordering::SeqCst);
+        let text = "x".repeat(32 * 1024);
+        let mut full = false;
+        for _ in 0..100 {
+            for _ in 0..OUTBOX / 2 {
+                cmds.send(Cmd::Say {
+                    server: b_key.clone(),
+                    channel: b_text.clone(),
+                    id: schatter_core::new_id().unwrap(),
+                    text: text.clone(),
+                    meta: None,
+                })
+                .unwrap();
+            }
+            let pause = tokio::time::Instant::now() + Duration::from_millis(200);
+            while let Ok(Some(update)) = tokio::time::timeout_at(pause, updates.recv()).await {
+                full |= matches!(update, Update::NotSent { server, .. } if server == b_key);
+            }
+            if full {
+                break;
+            }
+        }
+        assert!(
+            full,
+            "server B never stopped taking: the test tests nothing"
+        );
+        // Everything the call and a table ask of B: each of these was
+        // waited for on the thread every server shares.
+        for cmd in [
+            Cmd::SetMuted(true),
+            Cmd::Watch {
+                user: "someone".into(),
+                on: true,
+            },
+            Cmd::Share(true),
+            Cmd::Share(false),
+            Cmd::JoinTable {
+                server: b_key.clone(),
+                table: schatter_core::new_id().unwrap(),
+                channel: b_text.clone(),
+                game: "pool",
+                seats: 2,
+            },
+            Cmd::LeaveTable,
+            Cmd::Ephemeral {
+                server: b_key.clone(),
+                channel: b_text.clone(),
+                id: schatter_core::new_id().unwrap(),
+                text: "soon gone".into(),
+                files: Vec::new(),
+                ttl: ephemeral::MIN_TTL,
+            },
+            Cmd::LeaveVoice,
+            Cmd::JoinVoice {
+                server: a_key.clone(),
+                channel: a_voice,
+            },
+        ] {
+            cmds.send(cmd).unwrap();
+        }
+        let id = schatter_core::new_id().unwrap();
+        cmds.send(Cmd::Say {
+            server: a_key.clone(),
+            channel: a_text,
+            id: id.clone(),
+            text: "still here".into(),
+            meta: None,
+        })
+        .unwrap();
+        let asked = Instant::now();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let (mut came, mut joined) = (false, false);
+        while !(came && joined) {
+            match tokio::time::timeout_at(deadline, updates.recv()).await {
+                Ok(Some(Update::Frame { server, frame })) if server == a_key => {
+                    came |= matches!(&*frame, Frame::Message { m } if m.id == id);
+                }
+                Ok(Some(Update::Voice(status))) => {
+                    joined |= status.connected && status.server.as_deref() == Some(&a_key);
+                }
+                Ok(Some(_)) => {}
+                _ => break,
+            }
+        }
+        eprintln!(
+            "server A's message came: {came}, a call on A: {joined}, after {:?}",
+            asked.elapsed()
+        );
+        deaf.store(false, Ordering::SeqCst);
+        drop(cmds);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(came, "server A's message did not come within 10 s");
+        assert!(joined, "no call on server A within 10 s");
+    }
+
+    /// Sends to one server go in the order they were made, even when one
+    /// takes a while (as leaving a call does) and the next would not.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn sends_to_a_server_keep_their_order() {
+        let dir = scratch("order");
+        let (addr, claim) = server(&dir.join("server")).await;
+        let (tx, _rx) = mpsc::channel(UPDATES);
+        let mut worker = worker_alone(&dir.join("me"), tx);
+        let key = format!("http://{addr}");
+        let mut options = Options::new(&key);
+        options.claim = claim;
+        let (session, _) = Session::connect(&worker.first.identity, &options)
+            .await
+            .unwrap();
+        let mut conn = Conn::new(None, None, None);
+        conn.handle = Some(session.handle());
+        worker.conns.insert(key.clone(), conn);
+        let order = Arc::new(std::sync::Mutex::new(Vec::new()));
+        for (n, wait) in [(1, 300), (2, 0), (3, 100), (4, 0)] {
+            let order = order.clone();
+            assert!(worker.send_to(&key, |_| async move {
+                tokio::time::sleep(Duration::from_millis(wait)).await;
+                order.lock().unwrap().push(n);
+            }));
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let outbox = worker.conns[&key].outbox.clone();
+        while (order.lock().unwrap().len() < 4 || outbox.load(Ordering::SeqCst) > 0)
+            && Instant::now() < deadline
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(*order.lock().unwrap(), [1, 2, 3, 4]);
+        assert_eq!(outbox.load(Ordering::SeqCst), 0);
+        drop(session);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // ------------------------------------------------------------- R12-6
@@ -4710,6 +8226,7 @@ mod fix_08 {
             address: format!("http://{proxy_addr}"),
             invite: None,
             claim,
+            who: None,
         })
         .unwrap();
         let key = loop {
@@ -4858,6 +8375,7 @@ mod verify_08 {
             identity,
             store,
             Stage::default(),
+            crate::film::Players::default(),
             Settings::default(),
             false,
         );
@@ -4865,6 +8383,7 @@ mod verify_08 {
             address: format!("http://{proxy}"),
             invite: None,
             claim,
+            who: None,
         })
         .unwrap();
         let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
@@ -4910,5 +8429,430 @@ mod verify_08 {
         let _ = std::fs::remove_dir_all(&dir);
         // Two at a time, cut at the signed size: a few MB at most.
         assert!(held < 256, "{held} MB held for {AT_ONCE} downloads");
+    }
+}
+
+/// What happens to a connection that cannot be made, is lost or is ended by
+/// a moderator, as the web client has it (`server.svelte.ts`): the tries,
+/// the number of them, and what is said.
+#[cfg(test)]
+mod connection_tests {
+    use super::*;
+
+    fn worker(name: &str) -> (Worker, mpsc::Receiver<Update>, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("schatter-conn-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Arc::new(Store::at(&dir).unwrap());
+        let identity = store.identity("Mo").unwrap();
+        let (updates_tx, updates) = mpsc::channel(UPDATES);
+        let worker = Worker::new(
+            identity,
+            store,
+            Stage::default(),
+            crate::film::Players::default(),
+            Settings::default(),
+            false,
+            updates_tx,
+        );
+        (worker, updates, dir)
+    }
+
+    const SERVER: &str = "http://127.0.0.1:9";
+
+    fn with_server(w: &mut Worker) {
+        let mut conn = Conn::new(None, None, None);
+        conn.connecting = true;
+        conn.name = "Lounge".into();
+        w.conns.insert(SERVER.into(), conn);
+    }
+
+    /// The statuses told so far, in order.
+    fn statuses(updates: &mut mpsc::Receiver<Update>) -> Vec<ConnStatus> {
+        let mut told = Vec::new();
+        while let Ok(update) = updates.try_recv() {
+            if let Update::Status { status, .. } = update {
+                told.push(status);
+            }
+        }
+        told
+    }
+
+    fn voice_notes(updates: &mut mpsc::Receiver<Update>) -> Vec<(String, bool)> {
+        let mut told = Vec::new();
+        while let Ok(update) = updates.try_recv() {
+            if let Update::VoiceError { text, failed } = update {
+                told.push((text, failed));
+            }
+        }
+        told
+    }
+
+    fn network() -> Error {
+        Error::Network("no route".into())
+    }
+
+    #[tokio::test]
+    async fn a_server_that_stays_away_is_tried_eight_times_and_then_given_up() {
+        let (mut w, mut updates, dir) = worker("eight");
+        with_server(&mut w);
+        for _ in 0..crate::retry::LIMIT {
+            w.refused(SERVER.into(), network());
+        }
+        let told = statuses(&mut updates);
+        // After each failed attempt: waiting, and the number of the next,
+        // of eight; after the eighth, nothing more is tried.
+        let mut expected: Vec<ConnStatus> = (2..=crate::retry::LIMIT)
+            .map(|tries| ConnStatus::Offline { tries })
+            .collect();
+        expected.push(ConnStatus::Unreachable);
+        assert_eq!(told, expected);
+        let conn = &w.conns[SERVER];
+        assert!(conn.retry_at.is_none(), "nothing is waited for any more");
+        // Asking again starts the count over.
+        w.command(Cmd::Retry {
+            server: SERVER.into(),
+            trust: false,
+            invite: None,
+        })
+        .await;
+        assert_eq!(w.conns[SERVER].failures, 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_server_given_up_on_is_tried_again_when_the_network_comes_back() {
+        let (mut w, mut updates, dir) = worker("online");
+        with_server(&mut w);
+        for _ in 0..crate::retry::LIMIT {
+            w.refused(SERVER.into(), network());
+        }
+        let _ = statuses(&mut updates);
+        assert!(w.conns[SERVER].unreachable);
+        assert_eq!(w.conns[SERVER].failures, crate::retry::LIMIT);
+        w.network_back();
+        // The count is over, and it is trying.
+        assert_eq!(w.conns[SERVER].failures, 0);
+        assert!(!w.conns[SERVER].unreachable);
+        assert!(w.conns[SERVER].connecting);
+        let told = statuses(&mut updates);
+        assert!(
+            matches!(
+                told.last(),
+                Some(ConnStatus::Connecting | ConnStatus::Reconnecting)
+            ),
+            "{told:?}"
+        );
+        // Nothing is given up on now: the network coming back again asks
+        // for nothing more.
+        w.network_back();
+        assert!(statuses(&mut updates).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_server_that_refused_is_not_tried_when_the_network_comes_back() {
+        let (mut w, mut updates, dir) = worker("online-refused");
+        with_server(&mut w);
+        // Waiting between tries is not given up on either.
+        w.refused(SERVER.into(), network());
+        let _ = statuses(&mut updates);
+        assert!(!w.conns[SERVER].unreachable);
+        let at = w.conns[SERVER].retry_at;
+        w.network_back();
+        assert_eq!(w.conns[SERVER].retry_at, at);
+        assert!(statuses(&mut updates).is_empty());
+        // One a moderator removed from: its own word, no network's.
+        w.conns.get_mut(SERVER).unwrap().connecting = false;
+        w.event(
+            SERVER.into(),
+            Event::Frame(Frame::Error {
+                code: "banned".into(),
+                message: "Be nice next time.".into(),
+                reference: None,
+            }),
+        )
+        .await;
+        w.lost(SERVER.into(), Closed::Remote("closed".into())).await;
+        let _ = statuses(&mut updates);
+        w.network_back();
+        assert!(statuses(&mut updates).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn the_waits_between_tries_are_the_web_clients() {
+        let (mut w, _updates, dir) = worker("waits");
+        with_server(&mut w);
+        let mut waits = Vec::new();
+        for _ in 1..crate::retry::LIMIT {
+            let before = tokio::time::Instant::now();
+            w.refused(SERVER.into(), network());
+            waits.push(w.conns[SERVER].retry_at.unwrap() - before);
+        }
+        // 1, 2, 4, 8, 16, 30, 30 seconds, a quarter more or less.
+        for (wait, base) in waits.iter().zip([1.0, 2.0, 4.0, 8.0, 16.0, 30.0, 30.0]) {
+            let s = wait.as_secs_f64();
+            assert!(
+                (base * 0.74..=base * 1.26).contains(&s) || retry_scale() < 1.0,
+                "{s} for {base}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_connection_that_lasted_starts_the_count_over_and_one_that_did_not_does_not() {
+        let (mut w, mut updates, dir) = worker("stayed");
+        with_server(&mut w);
+        w.conns.get_mut(SERVER).unwrap().failures = 5;
+        // Up for a short while only: the next wait is the sixth.
+        w.conns.get_mut(SERVER).unwrap().up_at = Some(tokio::time::Instant::now());
+        w.lost(SERVER.into(), Closed::Remote("gone".into())).await;
+        assert_eq!(
+            statuses(&mut updates).last(),
+            Some(&ConnStatus::Offline { tries: 7 })
+        );
+        // Up for long: it was a server that worked.
+        w.conns.get_mut(SERVER).unwrap().up_at =
+            tokio::time::Instant::now().checked_sub(Duration::from_secs(120));
+        w.lost(SERVER.into(), Closed::Remote("gone".into())).await;
+        assert_eq!(
+            statuses(&mut updates).last(),
+            Some(&ConnStatus::Offline { tries: 2 })
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn someone_kicked_or_banned_is_not_connected_by_itself_and_is_told_why() {
+        for code in ["kicked", "banned"] {
+            let (mut w, mut updates, dir) = worker(code);
+            with_server(&mut w);
+            w.conns.get_mut(SERVER).unwrap().connecting = false;
+            w.event(
+                SERVER.into(),
+                Event::Frame(Frame::Error {
+                    code: code.into(),
+                    message: "Be nice next time.".into(),
+                    reference: None,
+                }),
+            )
+            .await;
+            w.lost(SERVER.into(), Closed::Remote("closed".into())).await;
+            let told = statuses(&mut updates);
+            assert_eq!(
+                told.last(),
+                Some(&ConnStatus::Failed {
+                    why: "Be nice next time.".into(),
+                    changed: false
+                }),
+                "{code}"
+            );
+            let conn = &w.conns[SERVER];
+            assert!(conn.retry_at.is_none(), "{code}: no try is waited for");
+            assert_eq!(conn.failures, 0);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_kick_with_no_words_says_something() {
+        let (mut w, mut updates, dir) = worker("kick-quiet");
+        with_server(&mut w);
+        w.event(
+            SERVER.into(),
+            Event::Frame(Frame::Error {
+                code: "kicked".into(),
+                message: "  ".into(),
+                reference: None,
+            }),
+        )
+        .await;
+        w.lost(SERVER.into(), Closed::Remote("closed".into())).await;
+        let Some(ConnStatus::Failed { why, .. }) = statuses(&mut updates).pop() else {
+            panic!("not failed")
+        };
+        assert_eq!(why, crate::ui::i18n::t("core.conn.rejectedLogin"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_connection_that_gives_up_ends_the_call_in_it_and_says_so() {
+        for kicked in [false, true] {
+            let (mut w, mut updates, dir) = worker("voice-ended");
+            with_server(&mut w);
+            w.want_voice = Some((SERVER.into(), "lounge".into()));
+            if kicked {
+                w.event(
+                    SERVER.into(),
+                    Event::Frame(Frame::Error {
+                        code: "banned".into(),
+                        message: "Gone.".into(),
+                        reference: None,
+                    }),
+                )
+                .await;
+                w.lost(SERVER.into(), Closed::Remote("closed".into())).await;
+            } else {
+                // Tried again while it waits: the call is waited for.
+                w.refused(SERVER.into(), network());
+                assert!(w.want_voice.is_some());
+                for _ in 1..crate::retry::LIMIT {
+                    w.refused(SERVER.into(), network());
+                }
+            }
+            assert!(w.want_voice.is_none(), "no call is wanted any more");
+            let notes = voice_notes(&mut updates);
+            assert_eq!(
+                notes,
+                vec![(
+                    crate::ui::i18n::tp("voice.closed.gaveUp", &[("server", "Lounge")]),
+                    false
+                )],
+                "kicked: {kicked}"
+            );
+            assert!(notes[0].0.contains("Lounge"));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[tokio::test]
+    async fn what_goes_wrong_when_connecting_is_said_in_the_web_clients_words() {
+        use crate::ui::i18n::{t, tp};
+        let failed = |why: String, changed| ConnStatus::Failed { why, changed };
+        let cases: Vec<(Error, ConnStatus)> = vec![
+            (
+                Error::ServerProof,
+                failed(t("core.conn.serverProof"), false),
+            ),
+            (
+                Error::Version(9),
+                failed(
+                    tp(
+                        "core.conn.protocolVersion",
+                        &[
+                            ("server", "9"),
+                            ("client", &schatter_proto::PROTOCOL_VERSION.to_string()),
+                        ],
+                    ),
+                    false,
+                ),
+            ),
+            (
+                Error::Address("no".into()),
+                failed(t("core.conn.badAddress"), false),
+            ),
+            (
+                Error::ServerChanged {
+                    expected: "a".into(),
+                    found: "b".into(),
+                },
+                failed(t("core.conn.identityChanged"), true),
+            ),
+            (
+                Error::Protocol("the server changed its id".into()),
+                failed(t("core.conn.identityMismatch"), false),
+            ),
+            (
+                Error::Protocol("logged in as someone else".into()),
+                failed(t("core.conn.identityMismatch"), false),
+            ),
+            (
+                Error::Refused {
+                    code: "banned".into(),
+                    message: "You cannot join this server.".into(),
+                },
+                failed("You cannot join this server.".into(), false),
+            ),
+            (
+                Error::Refused {
+                    code: "nope".into(),
+                    message: String::new(),
+                },
+                failed(t("core.conn.rejectedLogin"), false),
+            ),
+        ];
+        for (error, status) in cases {
+            let (mut w, mut updates, dir) = worker("words");
+            with_server(&mut w);
+            let shown = format!("{error:?}");
+            w.refused(SERVER.into(), error);
+            assert_eq!(statuses(&mut updates), vec![status], "{shown}");
+            assert!(w.conns[SERVER].retry_at.is_none(), "{shown}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+        // A server that says nothing sensible is waited for, as on the web
+        // (where the frames that cannot be read are dropped and the attempt
+        // times out), and so is one that is too busy.
+        for error in [
+            Error::Protocol("no challenge".into()),
+            Error::Refused {
+                code: "rate_limited".into(),
+                message: "Slow down.".into(),
+            },
+            Error::Timeout("connecting"),
+            Error::Closed,
+        ] {
+            let (mut w, mut updates, dir) = worker("waited");
+            with_server(&mut w);
+            let shown = format!("{error:?}");
+            w.refused(SERVER.into(), error);
+            assert_eq!(
+                statuses(&mut updates),
+                vec![ConnStatus::Offline { tries: 2 }],
+                "{shown}"
+            );
+            assert!(w.conns[SERVER].retry_at.is_some(), "{shown}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_invite_that_was_given_and_refused_is_called_invalid() {
+        let required = || Error::Refused {
+            code: "invite_required".into(),
+            message: "This server is invite-only.".into(),
+        };
+        // None was given: it is asked for.
+        let (mut w, mut updates, dir) = worker("invite-none");
+        with_server(&mut w);
+        w.refused(SERVER.into(), required());
+        assert_eq!(
+            statuses(&mut updates),
+            vec![ConnStatus::NeedsInvite { invalid: false }]
+        );
+        // One was given and the server did not take it.
+        w.conns.get_mut(SERVER).unwrap().invite = Some("STALE".into());
+        w.refused(SERVER.into(), required());
+        assert_eq!(
+            statuses(&mut updates),
+            vec![ConnStatus::NeedsInvite { invalid: true }]
+        );
+        // And it is not given again: the next refusal is the plain one.
+        assert!(w.conns[SERVER].invite.is_none());
+        w.refused(SERVER.into(), required());
+        assert_eq!(
+            statuses(&mut updates),
+            vec![ConnStatus::NeedsInvite { invalid: false }]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn taking_a_server_off_the_list_forgets_how_far_it_was_read() {
+        let (mut w, _updates, dir) = worker("forget");
+        with_server(&mut w);
+        let id = "ab".repeat(32);
+        w.conns.get_mut(SERVER).unwrap().pin = Some(id.clone());
+        let marks = BTreeMap::from([("general".to_owned(), 7)]);
+        w.store.save_read_marks(&id, &marks).unwrap();
+        assert_eq!(w.store.read_marks(&id), marks);
+        w.command(Cmd::Remove {
+            server: SERVER.into(),
+        })
+        .await;
+        assert!(w.store.read_marks(&id).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

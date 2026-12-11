@@ -1,19 +1,22 @@
 import { BLINK_MS, shouldBlink, type AttentionTrigger } from './attention';
-import { identitySetAside, importIdentity, loadIdentity, saveIdentity, type Identity } from './identity';
+import { downloadIdentity, holdsIdentity, identitySetAside, importIdentity, keepPrevious, loadIdentity, saveIdentity, type Identity } from './identity';
 import { filesLabel, sha256Hex } from './files';
+import { SvelteMap } from 'svelte/reactivity';
 import { Inbox } from './inbox.svelte';
 import type { InboxEntry } from './inbox';
 import { t, tn } from './i18n.svelte';
 import { plainText } from './markup';
-import { MAX_NAME_LEN, desktopOffer, desktopUpdate, limitOf, nameProblem, newerVersion, shouldNotice, type ChannelKind, type DesktopKey, type DesktopWord, type Ephemeral, type Message } from './protocol';
+import { MAX_NAME_LEN, desktopOffer, desktopUpdate, limitOf, nameProblem, newerVersion, shouldNotice, type Channel, type ChannelKind, type DesktopKey, type DesktopWord, type Ephemeral, type Message } from './protocol';
 import { ServerConn, type ConnHooks, type Poke, type ReactionToMine } from './server.svelte';
 import { LocalSounds } from './sounds.svelte';
+import { Staged, type StagedFile } from './staged';
 import { Settings } from './settings.svelte';
-import { cleanName, hasStored, loadJson, parseHashParams, parseServerAddress, refusedHere, saveJson, prepareCard, preparePicture } from './util';
+import { cleanName, fingerprint, hasStored, loadJson, parseHashParams, parseServerAddress, refusedHere, saveJson, prepareCard, preparePicture } from './util';
 import { Voice } from './voice.svelte';
 import { createIdentity } from './identity';
 import { GameSession, loadModule } from './game/session.svelte';
-import { invitationTo, newTableId, type Invitation } from './game/invitation';
+import { invitationIn, invitationTo, newTableId, playable, type Invitation } from './game/invitation';
+import { REPEATS, keyAction, type KeyAction } from './keys';
 import { GAMES, type GameId, type GameInfo, type Hashes } from './game/games';
 
 const SERVERS_KEY = 'schatter.servers';
@@ -27,7 +30,7 @@ interface SavedServer {
 }
 
 export type Dialog =
-  | { kind: 'settings'; tab?: 'profile' }
+  | { kind: 'settings'; tab?: 'profile' | 'about' }
   | { kind: 'add-server' }
   | { kind: 'new-dm' }
   | { kind: 'invite'; conn: ServerConn }
@@ -43,7 +46,8 @@ export type Dialog =
   /** The owner gives a member cases. */
   | { kind: 'gift-cases'; conn: ServerConn; user: string }
   | { kind: 'files'; conn: ServerConn; channel?: string }
-  | { kind: 'confirm'; title: string; body: string; action: string; danger?: boolean; run: () => void };
+  /** `other`: a button beside the action that does something first and leaves the question open ("Export first"). */
+  | { kind: 'confirm'; title: string; body: string; action: string; danger?: boolean; run: () => void; other?: { label: string; run: () => void } };
 
 const UPDATE_CHECK_MS = 5 * 60 * 1000;
 
@@ -81,6 +85,8 @@ export class App {
   dmView = $state(false);
   /** The notifications behind the bell. */
   inbox = new Inbox(this.identity.pub);
+  /** Files attached in composers and not sent yet; they outlive the view of their server. */
+  staged = new Staged<StagedFile>(new SvelteMap());
   started = false;
   /** A game in this window: two at it, or a table on a server. One at a time. */
   game = $state<GameSession | null>(null);
@@ -225,6 +231,11 @@ export class App {
 
   /** The browser only: the server this page came from now serves another build of it. */
   updateReady = $state(false);
+  /**
+   * The app only: the version it now is, when it was another the last time it ran; said once, as
+   * the native client says it, with the way to what changed. Null otherwise.
+   */
+  updatedTo = $state<string | null>(updatedTo());
   /** Told once and put off: this page does not ask again. */
   private updateLater = false;
 
@@ -363,6 +374,13 @@ export class App {
 
   get active(): ServerConn | null {
     return this.servers.find((s) => s.base === this.activeBase) ?? null;
+  }
+
+  /** The channel shown: in the direct messages only a conversation, in a server's view only its channels. */
+  get inView(): { conn: ServerConn; channel: Channel } | null {
+    const conn = this.active;
+    const channel = conn?.status === 'ready' ? conn.channel(conn.activeChannel) : undefined;
+    return conn && channel && (channel.kind === 'dm') === this.dmView ? { conn, channel } : null;
   }
 
   /** Connect to every saved server. Requires a display name. */
@@ -714,6 +732,7 @@ export class App {
     if (this.atTable?.conn === conn) this.tableGone(t('games.ended.removed'));
     conn.dispose();
     this.inbox.forgetServer(base);
+    this.staged.forget(base);
     // fix-10 (R16-13): what this browser kept for it goes too; by its id only if no other entry is the same server.
     conn.forgetStorage(this.servers.some((s) => s !== conn && !!s.info && s.info.id === conn.info?.id));
     if (Object.hasOwn(this.settings.data.desktopNoticed, base)) {
@@ -912,6 +931,7 @@ export class App {
         return true;
       },
       trace: (line) => this.traceGame(line),
+      sink: this.settings.data.outputDevice,
     });
     game.sound = this.gameSound;
     this.game = game;
@@ -1019,6 +1039,7 @@ export class App {
         identities,
         send: (_self, _seat, sealed) => conn.tableSend(at.id, sealed),
         trace: (line) => this.traceGame(line),
+        sink: this.settings.data.outputDevice,
       });
       game.sound = this.gameSound;
       this.game?.close();
@@ -1060,6 +1081,202 @@ export class App {
     this.traceGame(`game sounds ${this.gameSound ? 'on' : 'off'}`);
   }
 
+  /**
+   * An identity file met where it was not asked for (dropped on the window, attached to a message,
+   * put in a channel's files): it is never sent; it is offered to be taken instead, after asking,
+   * with the chance to save the one in use first. `done` runs once it was taken.
+   */
+  offerIdentity(text: string, done?: () => void): void {
+    let next: Identity;
+    try {
+      next = importIdentity(text);
+    } catch (e) {
+      this.say((e as Error).message);
+      return;
+    }
+    if (next.pub === this.identity.pub) {
+      this.say(t('settings.identity.already'));
+      return;
+    }
+    const current = this.identity;
+    this.dialog = {
+      kind: 'confirm',
+      title: t('settings.identity.replaceTitle'),
+      body: t('settings.identity.replaceBody', {
+        name: next.name || t('settings.identity.unnamed'),
+        key: fingerprint(next.pub),
+        current: current.name || t('settings.identity.unnamed'),
+      }),
+      action: t('settings.identity.replace'),
+      danger: true,
+      other: { label: t('settings.identity.exportFirst'), run: () => downloadIdentity(current) },
+      run: () => {
+        this.importIdentity(text);
+        done?.();
+      },
+    };
+  }
+
+  /**
+   * Of `files`, those that are not identities. Each identity among them is held back: the person
+   * is told it is never sent, and it is offered to be taken.
+   */
+  async withoutIdentities<T extends Blob>(files: T[]): Promise<T[]> {
+    const kept: T[] = [];
+    let held: T | null = null;
+    for (const f of files) {
+      if (await holdsIdentity(f)) held ??= f;
+      else kept.push(f);
+    }
+    if (held) {
+      this.say(t('settings.identity.neverSent'));
+      const text = await held.text().catch(() => '');
+      if (text) this.offerIdentity(text);
+    }
+    return kept;
+  }
+
+  /** A word for the person where they are: the server in view says it, or else nothing can. */
+  private say(text: string): void {
+    if (this.active) this.active.notice = text;
+  }
+
+  /**
+   * The newest invitation in `channel` this client can join: signed by its author, someone
+   * else's, for a game it has, at a table it is not at.
+   */
+  joinableIn(conn: ServerConn, channel: string): { invitation: Invitation; game: GameInfo } | null {
+    const hashes = this.gameHashes;
+    if (!conn.has('table') || !hashes) return null;
+    const items = conn.logs[channel]?.items ?? [];
+    for (let i = items.length - 1; i >= 0; i--) {
+      const m = items[i];
+      if (m.verified !== true || m.pending) continue;
+      const invitation = invitationIn(m.meta, m.channel);
+      if (!invitation || m.author === conn.me?.id || this.atTableOf(conn, invitation.table)) continue;
+      const game = playable(invitation, hashes);
+      if (game) return { invitation, game };
+    }
+    return null;
+  }
+
+  // ------------------------------------------------------------------ keys
+
+  /** The timer button of the chat in view, for its key (Chat.svelte). */
+  ephKey: (() => void) | null = null;
+
+  /**
+   * A key went down in the window: one of its keys (lib/keys.ts) does what it does in the
+   * native client. In a text field too, as there. The settings take the key they wait for
+   * before this hears of it (SettingsDialog stops it on its way).
+   */
+  windowKey(e: KeyboardEvent): void {
+    if (e.defaultPrevented || e.isComposing || !this.identity.name) return;
+    const action = keyAction(e, !!window.schatterDesktop);
+    if (!action) return;
+    // Held or not, the key is the page's: a bookmark or a download does not open beside it.
+    e.preventDefault();
+    if (e.repeat && !REPEATS.has(action)) return;
+    void this.runKey(action);
+  }
+
+  /** What a key does: what native's does, with what the buttons here do. */
+  async runKey(action: KeyAction): Promise<void> {
+    const v = this.voice;
+    const conn = this.active?.status === 'ready' ? this.active : null;
+    const view = this.inView;
+    const picked = GAMES.find((g) => g.id === this.gamePick) ?? GAMES[0];
+    switch (action) {
+      case 'voice': {
+        // The first voice channel of the server in view: to it, or out of voice from it.
+        const target = conn?.voiceChannels[0];
+        if (v.active && conn && target && !v.isIn(conn, target.id)) void v.join(conn, target.id);
+        else if (v.active) v.leave();
+        else if (conn && target) void v.join(conn, target.id);
+        return;
+      }
+      case 'nextVoice': {
+        if (!conn) return;
+        const list = conn.voiceChannels;
+        const here = v.active && v.conn === conn ? v.channelId : null;
+        const at = list.findIndex((c) => c.id === here);
+        const next = list[at < 0 ? 0 : (at + 1) % list.length];
+        if (next && next.id !== here) void v.join(conn, next.id);
+        return;
+      }
+      case 'mute':
+        return v.setMuted(!v.muted);
+      case 'deafen':
+        return v.setDeafened(!v.deafened);
+      case 'gate': {
+        // Push to talk is a way of its own: the key leaves it be.
+        const s = this.settings.data;
+        if (s.mode === 'ptt') return;
+        s.mode = s.mode === 'vad' ? 'open' : 'vad';
+        this.settings.save();
+        v.applyGate();
+        return;
+      }
+      case 'eph':
+        return this.ephKey?.();
+      case 'share':
+        // What is shared is what was chosen last (Settings → Screen sharing); a key press may
+        // open the picker, as a click does.
+        if (v.sharing) v.stopShare();
+        else void v.startShare();
+        return;
+      case 'watch': {
+        // The next screen shared that is not watched yet; when every one is, none.
+        const on = v.conn;
+        if (!on || !v.channelId || v.status !== 'connected') return;
+        const next = on.occupants(v.channelId).find((o) => o.screen && o.user !== on.me?.id && !v.watching[o.user]);
+        if (next) {
+          v.watch(next.user, true);
+          this.drawer = 'none';
+        } else for (const user of Object.keys(v.watching)) v.watch(user, false);
+        return;
+      }
+      case 'nextChannel': {
+        if (!conn) return;
+        const list = conn.textChannels;
+        const at = list.findIndex((c) => c.id === conn.activeChannel);
+        const next = list[(at + 1) % list.length];
+        if (!next) return;
+        this.dmView = false;
+        this.selectChannel(conn, next.id);
+        return;
+      }
+      case 'nextServer': {
+        const at = this.servers.findIndex((s) => s.base === this.activeBase);
+        const next = this.servers[(at + 1) % this.servers.length];
+        if (next) this.openServer(next.base);
+        return;
+      }
+      case 'settings':
+        if (this.dialog?.kind !== 'settings') this.dialog = { kind: 'settings' };
+        return;
+      case 'game':
+        // A game is drawn with the chat: without one in view none starts.
+        if (this.game) this.closeGame();
+        else if (view) await this.playHere(picked);
+        return;
+      case 'invite':
+        if (this.game || this.waitingAtTable) this.closeGame();
+        else if (view && view.channel.kind !== 'voice') await this.invite(view.conn, view.channel.id, picked);
+        return;
+      case 'joinGame': {
+        if (!view || view.channel.kind === 'voice') return;
+        if (this.gameHashes === null && !(await this.loadGames())) return;
+        const found = this.joinableIn(view.conn, view.channel.id);
+        if (found) this.joinTable(view.conn, found.invitation, found.game);
+        else view.conn.notice = t('games.noGame');
+        return;
+      }
+      case 'gameSound':
+        return this.toggleGameSound();
+    }
+  }
+
   /** Replace the identity with an imported one and reconnect everywhere. */
   importIdentity(text: string): void {
     const next = importIdentity(text);
@@ -1078,6 +1295,8 @@ export class App {
         /* storage blocked: nothing was kept anyway */
       }
     }
+    // The one that goes is kept beside it: an import does not lose a key that was never exported.
+    if (next.pub !== this.identity.pub && this.identity.name) keepPrevious(this.identity);
     this.identity = next;
     saveIdentity(next);
     this.inbox.setUser(next.pub);
@@ -1097,4 +1316,17 @@ export const app = new App();
 // script. Nothing that comes later finds the app under a known name.
 if (typeof window !== 'undefined' && (window as unknown as { __schatterTest?: unknown }).__schatterTest === true) {
   (window as unknown as { __schatter: App }).__schatter = app;
+}
+
+/** Where the desktop app's version of the last run is kept, to say once that it changed. */
+const SEEN_VERSION_KEY = 'schatter.version';
+
+function updatedTo(): string | null {
+  const now = typeof window !== 'undefined' ? (window.schatterDesktop?.version ?? '') : '';
+  if (!now) return null;
+  const before = loadJson<string>(SEEN_VERSION_KEY, '');
+  if (before === now) return null;
+  saveJson(SEEN_VERSION_KEY, now);
+  // The first run has nothing it changed from.
+  return before ? now : null;
 }

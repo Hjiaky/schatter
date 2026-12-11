@@ -82,11 +82,33 @@ struct App {
     child: Child,
     lines: Receiver<String>,
     seen: Vec<String>,
+    /// What Rune's debug build said is wrong with what was shown (a
+    /// control a screen reader cannot name): each fails the test at its
+    /// end, as in the look test.
+    faults: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    errors: Option<std::thread::JoinHandle<()>>,
+}
+
+/// A line of Rune's debug build that names a fault of the view.
+fn view_fault(line: &str) -> bool {
+    line.contains("has no name a screen reader can say")
+        || line.contains("a growth stack must be the last")
 }
 
 impl App {
     fn start(args: &[&str], dir: &std::path::Path) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_schatter-native"))
+        Self::start_scaled(args, dir, None)
+    }
+
+    /// Started with the waits between tries at a server that is not there
+    /// cut to `scale` of what they are (`SCHATTER_RETRY_SCALE`): the tries
+    /// and their number are the same, so that giving up is seen in seconds.
+    fn start_scaled(args: &[&str], dir: &std::path::Path, scale: Option<&str>) -> Self {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_schatter-native"));
+        if let Some(scale) = scale {
+            command.env("SCHATTER_RETRY_SCALE", scale);
+        }
+        let mut child = command
             .args(args)
             .arg("--trace")
             .env("SCHATTER_NATIVE_DIR", dir)
@@ -98,10 +120,25 @@ impl App {
             // (Ctrl+G) to see that it then sends none of it.
             .env("SCHATTER_GATE", "off")
             .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
+            .stderr(Stdio::piped())
             .spawn()
             .expect("the program starts");
         let stdout = child.stdout.take().unwrap();
+        let stderr = child.stderr.take().unwrap();
+        let faults = std::sync::Arc::<std::sync::Mutex<Vec<String>>>::default();
+        let heard = faults.clone();
+        // Passed on as it comes.
+        let errors = std::thread::spawn(move || {
+            for line in std::io::BufReader::new(stderr)
+                .lines()
+                .map_while(Result::ok)
+            {
+                eprintln!("{line}");
+                if view_fault(&line) {
+                    heard.lock().unwrap().push(line);
+                }
+            }
+        });
         let (tx, lines) = channel();
         std::thread::spawn(move || {
             for line in std::io::BufReader::new(stdout)
@@ -117,6 +154,8 @@ impl App {
             child,
             lines,
             seen: Vec::new(),
+            faults,
+            errors: Some(errors),
         }
     }
 
@@ -169,6 +208,22 @@ impl Drop for App {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        // What it said last is read before it is judged (a moment at most:
+        // a helper it started may hold the pipe open).
+        if let Some(errors) = self.errors.take() {
+            let until = Instant::now() + Duration::from_secs(2);
+            while !errors.is_finished() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        let faults = self.faults.lock().unwrap();
+        if !std::thread::panicking() {
+            assert!(
+                faults.is_empty(),
+                "faults of the view:\n{}",
+                faults.join("\n")
+            );
+        }
     }
 }
 
@@ -176,6 +231,37 @@ fn click(x: u32, y: u32) {
     xdotool(&["mousemove", &x.to_string(), &y.to_string()]);
     std::thread::sleep(Duration::from_millis(150));
     xdotool(&["click", "1"]);
+}
+
+/// Waits until a pixel of the square at `x`, `y` of `size` on the screen
+/// `fits`.
+fn until_shown(what: &str, x: u32, y: u32, size: u32, fits: impl Fn((u8, u8, u8)) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let out = Command::new("import")
+            .args(["-window", "root", "-crop"])
+            .arg(format!("{size}x{size}+{x}+{y}"))
+            .args(["-depth", "8", "txt:-"])
+            .output()
+            .expect("ImageMagick is installed");
+        // Lines like "3,4: (74,85,63)  #4A553F  srgb(74,85,63)".
+        let shown = String::from_utf8_lossy(&out.stdout).lines().any(|line| {
+            let Some(rgb) = line.split_once('(').and_then(|(_, r)| r.split_once(')')) else {
+                return false;
+            };
+            let c: Vec<u8> = rgb
+                .0
+                .split(',')
+                .filter_map(|v| v.trim().parse().ok())
+                .collect();
+            c.len() >= 3 && fits((c[0], c[1], c[2]))
+        });
+        if shown {
+            return;
+        }
+        assert!(Instant::now() < deadline, "the window never showed: {what}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 fn xdotool(args: &[&str]) {
@@ -386,6 +472,8 @@ impl Bot {
                     }
                     Some(VoiceEvent::ScreenEnded) => self.screen_ready = false,
                     Some(VoiceEvent::KeyframeWanted) => self.keyframe = true,
+                    // What the connection carries is the program's to follow.
+                    Some(VoiceEvent::Estimate(_) | VoiceEvent::Link(_)) => {}
                     Some(VoiceEvent::Closed(_)) | None => {
                         self.call = None;
                         self.connected = false;
@@ -674,7 +762,335 @@ async fn the_program_from_the_outside() {
         l == "TRACE message general Mo signed hello from the window"
     })
     .await;
+    // Typing is doing something: the one server connected, which keeps
+    // presence, was told so, once.
+    app.expect(&mut bot, "being active", |l| l == "TRACE active 1")
+        .await;
+    assert!(
+        app.saw(|l| l.starts_with("TRACE active")).is_none(),
+        "told of being active more than once in half a minute"
+    );
     screenshot("2-text");
+    // The line's own menu, which the program draws where the desktop has
+    // none (Linux): from the Menu key, Cut takes what is chosen away, and
+    // Paste, the one entry that can be pressed then, puts it back.
+    app.forget();
+    xdotool(&["type", "--delay", "20", "cut and pasted"]);
+    xdotool(&["key", "ctrl+a"]);
+    xdotool(&["key", "Menu"]);
+    app.expect(&mut bot, "the line's menu", |l| l == "TRACE field menu")
+        .await;
+    std::thread::sleep(Duration::from_millis(300));
+    screenshot("2b-field-menu");
+    xdotool(&["key", "Return"]);
+    std::thread::sleep(Duration::from_millis(300));
+    xdotool(&["key", "Menu"]);
+    app.expect(&mut bot, "the line's menu again", |l| {
+        l == "TRACE field menu"
+    })
+    .await;
+    std::thread::sleep(Duration::from_millis(300));
+    xdotool(&["key", "Return"]);
+    std::thread::sleep(Duration::from_millis(300));
+    xdotool(&["key", "Return"]);
+    let pasted: Message = bot
+        .wait("the message cut and pasted", |f| match f {
+            Frame::Message { m } if m.author == mo => Some(m.clone()),
+            _ => None,
+        })
+        .await;
+    assert_eq!(pasted.content, "cut and pasted");
+    // Text to select, as on the web: dragged across, the last message
+    // stays selected (the line to write in does not take the keys back
+    // from it), Ctrl+C copies it, and pasted into the line it is sent
+    // again, with whose it was, as the web copies a whole message.
+    std::thread::sleep(Duration::from_millis(1500));
+    xdotool(&["mousemove", "497", "839"]);
+    std::thread::sleep(Duration::from_millis(200));
+    xdotool(&["mousedown", "1"]);
+    for x in (505..=705).step_by(10) {
+        xdotool(&["mousemove", &x.to_string(), "839"]);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    xdotool(&["mouseup", "1"]);
+    std::thread::sleep(Duration::from_millis(300));
+    screenshot("2c-selected");
+    xdotool(&["key", "ctrl+c"]);
+    std::thread::sleep(Duration::from_millis(300));
+    click(800, 887);
+    std::thread::sleep(Duration::from_millis(300));
+    xdotool(&["key", "ctrl+v"]);
+    std::thread::sleep(Duration::from_millis(300));
+    xdotool(&["key", "Return"]);
+    let copied: Message = bot
+        .wait("the message copied", |f| match f {
+            Frame::Message { m } if m.author == mo => Some(m.clone()),
+            _ => None,
+        })
+        .await;
+    assert!(
+        copied.content.starts_with("Mo (") && copied.content.ends_with("): cut and pasted"),
+        "copied as {:?}",
+        copied.content
+    );
+    // A right click on a message opens its menu at the pointer; its
+    // "Copy text" takes what it says, sent here again.
+    std::thread::sleep(Duration::from_millis(1500));
+    xdotool(&["mousemove", "600", "839"]);
+    std::thread::sleep(Duration::from_millis(200));
+    xdotool(&["click", "3"]);
+    let menu = format!("TRACE message menu {}", copied.id);
+    app.expect(&mut bot, "the message's menu", |l| l == menu)
+        .await;
+    std::thread::sleep(Duration::from_millis(400));
+    screenshot("2d-message-menu");
+    click(650, 741);
+    app.expect(&mut bot, "the message's text copied", |l| {
+        l == "TRACE copied message"
+    })
+    .await;
+    click(800, 887);
+    std::thread::sleep(Duration::from_millis(300));
+    xdotool(&["key", "ctrl+v"]);
+    std::thread::sleep(Duration::from_millis(300));
+    xdotool(&["key", "Return"]);
+    let again: Message = bot
+        .wait("the message's text sent again", |f| match f {
+            Frame::Message { m } if m.author == mo => Some(m.clone()),
+            _ => None,
+        })
+        .await;
+    assert_eq!(again.content, copied.content);
+    // Selected, its menu copies what is selected.
+    std::thread::sleep(Duration::from_millis(1500));
+    xdotool(&["mousemove", "497", "839"]);
+    std::thread::sleep(Duration::from_millis(200));
+    xdotool(&["mousedown", "1"]);
+    for x in (505..=545).step_by(10) {
+        xdotool(&["mousemove", &x.to_string(), "839"]);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    xdotool(&["mouseup", "1"]);
+    std::thread::sleep(Duration::from_millis(300));
+    xdotool(&["click", "3"]);
+    let menu = format!("TRACE message menu {} selection", again.id);
+    app.expect(&mut bot, "the selection's menu", |l| l == menu)
+        .await;
+    std::thread::sleep(Duration::from_millis(400));
+    screenshot("2e-selection-menu");
+    click(579, 588);
+    app.expect(&mut bot, "the selection copied", |l| {
+        l == "TRACE copied selection"
+    })
+    .await;
+    click(800, 887);
+    std::thread::sleep(Duration::from_millis(300));
+    xdotool(&["key", "ctrl+v"]);
+    std::thread::sleep(Duration::from_millis(300));
+    xdotool(&["key", "Return"]);
+    let part: Message = bot
+        .wait("the selection sent", |f| match f {
+            Frame::Message { m } if m.author == mo => Some(m.clone()),
+            _ => None,
+        })
+        .await;
+    assert!(
+        part.content.starts_with("Mo") && again.content.starts_with(&part.content),
+        "a part of {:?} copied as {:?}",
+        again.content,
+        part.content
+    );
+    std::thread::sleep(Duration::from_millis(300));
+    // And on a channel, its own.
+    xdotool(&["mousemove", "230", "191"]);
+    std::thread::sleep(Duration::from_millis(200));
+    xdotool(&["click", "3"]);
+    app.expect(&mut bot, "the channel's menu", |l| {
+        l.starts_with("TRACE channel menu ")
+    })
+    .await;
+    std::thread::sleep(Duration::from_millis(400));
+    screenshot("2f-channel-menu");
+    click(286, 217);
+    click(800, 887);
+    std::thread::sleep(Duration::from_millis(300));
+    xdotool(&["key", "ctrl+v"]);
+    std::thread::sleep(Duration::from_millis(300));
+    xdotool(&["key", "Return"]);
+    let named: Message = bot
+        .wait("the channel's name sent", |f| match f {
+            Frame::Message { m } if m.author == mo => Some(m.clone()),
+            _ => None,
+        })
+        .await;
+    assert_eq!(named.content, "#general");
+    // The keys open it too: the Menu key on the row that has them.
+    // Shift+F6 goes to a pane (a landmark, as the web's `<nav>`, `<main>`
+    // and `<aside>`: here the members), and Tab on through the servers
+    // to the channels; a menu opened on the way is closed again.
+    xdotool(&["key", "Escape"]);
+    std::thread::sleep(Duration::from_millis(300));
+    click(800, 887);
+    std::thread::sleep(Duration::from_millis(500));
+    xdotool(&["key", "shift+F6"]);
+    std::thread::sleep(Duration::from_millis(500));
+    app.take();
+    let mut reached = false;
+    for _ in 0..20 {
+        xdotool(&["key", "Tab"]);
+        std::thread::sleep(Duration::from_millis(100));
+        xdotool(&["key", "Menu"]);
+        bot.run(Duration::from_millis(400)).await;
+        let said = app.take();
+        for l in said.iter().filter(|l| !l.starts_with("TRACE drawn")) {
+            println!("  app (keys): {l}");
+        }
+        if said.iter().any(|l| l.starts_with("TRACE channel menu ")) {
+            reached = true;
+            break;
+        }
+        // Another menu (a server's): closed, and on.
+        if said.iter().any(|l| l == "TRACE menu opened") {
+            xdotool(&["key", "Escape"]);
+            bot.run(Duration::from_millis(600)).await;
+        }
+    }
+    assert!(reached, "no channel's row took the Menu key");
+    std::thread::sleep(Duration::from_millis(300));
+    screenshot("2f-channel-menu-key");
+    xdotool(&["key", "Escape"]);
+    // The keys go back to the row a frame after the menu is gone.
+    bot.run(Duration::from_millis(1000)).await;
+    app.expect(&mut bot, "the menu closed, the keys back on the row", |l| {
+        l == "TRACE menu closed keys=back"
+    })
+    .await;
+    // Closed, the keys are back on the row: Shift+F10 opens it again.
+    // On the CI's virtual display (after the shell's test) the key comes
+    // with Alt held as well ("TRACE key Function(10) shift=true
+    // alt=true"), and Alt+Shift+F10 is not the menu's key: there the Menu
+    // key shows the keys are back.
+    xdotool(&["key", "shift+F10"]);
+    bot.run(Duration::from_millis(1500)).await;
+    if app.saw(|l| l.starts_with("TRACE channel menu ")).is_none() {
+        let modifiers = Command::new("xmodmap").arg("-pm").output();
+        if let Ok(o) = modifiers {
+            println!(
+                "  modifiers: {}",
+                String::from_utf8_lossy(&o.stdout).replace('\n', " | ")
+            );
+        }
+        let layout = Command::new("xmodmap").arg("-pke").output();
+        let f10 = layout
+            .map(|o| {
+                String::from_utf8_lossy(&o.stdout)
+                    .lines()
+                    .filter(|l| l.contains(" F10"))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            })
+            .unwrap_or_default();
+        println!("  Shift+F10 opened no menu on this display; its F10: {f10}");
+        xdotool(&["key", "Menu"]);
+        app.expect(&mut bot, "the channel's menu again by the Menu key", |l| {
+            l.starts_with("TRACE channel menu ")
+        })
+        .await;
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    xdotool(&["key", "Escape"]);
+    std::thread::sleep(Duration::from_millis(300));
+    // On a link, the menu has the link's entries too.
+    click(800, 887);
+    xdotool(&["type", "--delay", "20", "see https://example.org"]);
+    xdotool(&["key", "Return"]);
+    let linked: Message = bot
+        .wait("the link sent", |f| match f {
+            Frame::Message { m } if m.author == mo => Some(m.clone()),
+            _ => None,
+        })
+        .await;
+    std::thread::sleep(Duration::from_millis(1500));
+    xdotool(&["mousemove", "580", "839"]);
+    std::thread::sleep(Duration::from_millis(200));
+    xdotool(&["click", "3"]);
+    let menu = format!("TRACE message menu {} link", linked.id);
+    app.expect(&mut bot, "the link's menu", |l| l == menu).await;
+    std::thread::sleep(Duration::from_millis(400));
+    screenshot("2g-link-menu");
+    xdotool(&["key", "Escape"]);
+    std::thread::sleep(Duration::from_millis(300));
+    // A channel with something unread is marked read from its menu.
+    bot.session
+        .say(&lounge, "in the lounge", None)
+        .await
+        .unwrap();
+    app.expect(&mut bot, "a message in the lounge", |l| {
+        l == "TRACE message Lounge Olivia signed in the lounge"
+    })
+    .await;
+    xdotool(&["mousemove", "230", "275"]);
+    std::thread::sleep(Duration::from_millis(200));
+    xdotool(&["click", "3"]);
+    let menu = format!("TRACE channel menu {lounge}");
+    app.expect(&mut bot, "the lounge's menu", |l| l == menu)
+        .await;
+    std::thread::sleep(Duration::from_millis(400));
+    screenshot("2h-unread-menu");
+    click(286, 301);
+    let read = format!("TRACE read {lounge}");
+    app.expect(&mut bot, "the lounge marked read", |l| l == read)
+        .await;
+    // A picture, pasted and sent, has a menu of its own: it opens in
+    // the viewer from there.
+    let png = std::env::temp_dir().join(format!("e2e-menu-{}.png", std::process::id()));
+    let made = Command::new("convert")
+        .args(["-size", "120x80", "xc:#c04040"])
+        .arg(&png)
+        .status()
+        .expect("ImageMagick is installed");
+    assert!(made.success());
+    let held = Command::new("xclip")
+        .args(["-selection", "clipboard", "-t", "image/png", "-i"])
+        .arg(&png)
+        .status()
+        .expect("xclip is installed");
+    assert!(held.success());
+    std::thread::sleep(Duration::from_millis(300));
+    click(800, 887);
+    std::thread::sleep(Duration::from_millis(300));
+    xdotool(&["key", "ctrl+v"]);
+    std::thread::sleep(Duration::from_millis(800));
+    xdotool(&["key", "Return"]);
+    let pictured: Message = bot
+        .wait("the picture sent", |f| match f {
+            Frame::Message { m } if m.author == mo && !m.files.is_empty() => Some(m.clone()),
+            _ => None,
+        })
+        .await;
+    let _ = std::fs::remove_file(&png);
+    // It is drawn (red), not "not read": its thumbnail is asked for once
+    // the server holds the message, not while it waits.
+    until_shown("the picture sent", 520, 790, 40, |(r, g, b)| {
+        r > 150 && g < 110 && b < 110
+    });
+    screenshot("2i-picture");
+    xdotool(&["mousemove", "550", "800"]);
+    std::thread::sleep(Duration::from_millis(200));
+    xdotool(&["click", "3"]);
+    let menu = format!("TRACE message menu {} picture", pictured.id);
+    app.expect(&mut bot, "the picture's menu", |l| l == menu)
+        .await;
+    std::thread::sleep(Duration::from_millis(400));
+    screenshot("2j-picture-menu");
+    click(611, 585);
+    app.expect(&mut bot, "the picture in the viewer", |l| {
+        l == "TRACE viewer 0 of 1"
+    })
+    .await;
+    std::thread::sleep(Duration::from_millis(400));
+    xdotool(&["key", "Escape"]);
+    std::thread::sleep(Duration::from_millis(300));
 
     // ---- pool for two at this window: two games on the game thread, in
     // lockstep, each saying the hash of its table after every shot
@@ -837,7 +1253,9 @@ async fn the_program_from_the_outside() {
         .await;
     std::thread::sleep(Duration::from_millis(500));
     screenshot("2b-settings");
-    click(495, 288);
+    // The Voice page (the dialog is as tall as a dialog may be: the
+    // profile is longer than the least height of a page).
+    click(495, 271);
     std::thread::sleep(Duration::from_millis(500));
     screenshot("2c-voice");
     click(731, 443);
@@ -858,18 +1276,28 @@ async fn the_program_from_the_outside() {
         xdotool(&["click", "5"]);
     }
     std::thread::sleep(Duration::from_millis(500));
+    // The wheel's turns are taken one by one; on a busy machine the last
+    // may come after half a second. Its box, ticked, where the page ends
+    // (the hint under the tones makes the page 63 pixels longer).
+    until_shown(
+        "the settings scrolled to their end",
+        656,
+        225,
+        16,
+        |(r, g, b)| g >= r + 20 && g >= b + 30,
+    );
     screenshot("2e-clean-up");
     // Echo cancellation off and on again, as the web client's settings
     // have it; the automatic level on and off again.
     for on in [false, true] {
-        click(664, 306);
+        click(664, 243);
         app.expect(&mut bot, "echo cancellation switched", |l| {
             l == format!("TRACE echo-cancellation {on}")
         })
         .await;
     }
     for on in [true, false] {
-        click(664, 350);
+        click(664, 287);
         app.expect(&mut bot, "the automatic level switched", |l| {
             l.starts_with("TRACE gate ") && l.contains(&format!("level: {on}"))
         })
@@ -918,6 +1346,25 @@ async fn the_program_from_the_outside() {
     })
     .await;
     screenshot("3-voice");
+    // A right click on someone in the channel opens their menu, a click
+    // their card (with their volume).
+    app.forget();
+    xdotool(&["mousemove", "253", "341"]);
+    xdotool(&["click", "3"]);
+    app.expect(&mut bot, "Olivia's menu", |l| {
+        l == "TRACE person menu Olivia"
+    })
+    .await;
+    std::thread::sleep(Duration::from_millis(300));
+    xdotool(&["key", "Escape"]);
+    std::thread::sleep(Duration::from_millis(300));
+    xdotool(&["click", "1"]);
+    app.expect(&mut bot, "Olivia's card", |l| l == "TRACE card Olivia")
+        .await;
+    std::thread::sleep(Duration::from_millis(400));
+    screenshot("3b-occupant-card");
+    xdotool(&["key", "Escape"]);
+    std::thread::sleep(Duration::from_millis(300));
 
     // Muted, nothing of Mo arrives, and everyone is told.
     xdotool(&["key", "ctrl+m"]);
@@ -1090,6 +1537,18 @@ async fn the_program_from_the_outside() {
         })
         .await;
     println!("  red arrived: {line}");
+    // Made at the tile's size, never larger than the screen, and only as
+    // often as the window draws (`stage.rs`): what was made is said too.
+    let made = app
+        .expect(&mut bot, "what was made of her screen", |l| {
+            l.strip_prefix(&format!("TRACE made {olivia8} "))
+                .and_then(|rest| rest.split(' ').find_map(|p| p.strip_prefix("size=")))
+                .and_then(|size| size.split_once('x'))
+                .and_then(|(w, h)| Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?)))
+                .is_some_and(|(w, h)| w > 0 && h > 0 && w <= 640 && h <= 360)
+        })
+        .await;
+    println!("  made: {made}");
     // It comes with sound: the tile has a volume, and it can be muted.
     app.expect(&mut bot, "the sound of her screen", |l| {
         l == format!("TRACE screen-sound {olivia8} true")
@@ -1115,6 +1574,21 @@ async fn the_program_from_the_outside() {
     })
     .await;
     screenshot("5-watching-blue");
+    // A double click on it fills the screen with it; Escape goes back.
+    xdotool(&["mousemove", "900", "400"]);
+    xdotool(&["click", "--repeat", "2", "--delay", "80", "1"]);
+    app.expect(&mut bot, "her screen filling the screen", |l| {
+        l == "TRACE stage full true"
+    })
+    .await;
+    std::thread::sleep(Duration::from_millis(2500));
+    screenshot("5b-full-screen");
+    xdotool(&["key", "Escape"]);
+    app.expect(&mut bot, "the window again", |l| {
+        l == "TRACE stage full false"
+    })
+    .await;
+    std::thread::sleep(Duration::from_millis(500));
     // She stops; the program stops watching by itself.
     bot.call.as_ref().unwrap().stop_screen().await.unwrap();
     bot.screen = None;
@@ -1249,7 +1723,7 @@ async fn the_program_from_the_outside() {
     })
     .await;
     app.expect(&mut bot, "being told why", |l| {
-        l == "TRACE notice Voice was taken over by another of your devices."
+        l == "TRACE voice-error false Voice was taken over by another of your devices."
     })
     .await;
     // It must not take the call back: for three seconds the other device
@@ -1301,6 +1775,11 @@ async fn the_program_from_the_outside() {
     xdotool(&["key", "ctrl+j"]);
     app.expect(&mut bot, "the refusal", |l| l.starts_with("TRACE error "))
         .await;
+    // Said until it is put away, not as a notice of a few seconds.
+    app.expect(&mut bot, "the refusal kept in the sidebar", |l| {
+        l.starts_with("TRACE voice-error false ")
+    })
+    .await;
     bot.run(Duration::from_secs(3)).await;
     assert!(
         !app.lines.try_iter().any(|l| l == "TRACE voice connected"),
@@ -1384,7 +1863,143 @@ async fn the_program_from_the_outside() {
     })
     .await;
 
+    // ---- how a connection ends and is said to have ended, as on the web
+    // Mo is in a call and is kicked: the call ends with a word that stays
+    // until it is put away, the state of the server says why, and nothing
+    // tries to connect again by itself.
+    bot.run(Duration::from_secs(1)).await;
+    let in_call = |bot: &mut Bot| {
+        bot.state
+            .voice
+            .get(&mo)
+            .is_some_and(|v| v.channel.as_deref() == Some(lounge.as_str()))
+    };
+    if !in_call(&mut bot) {
+        xdotool(&["key", "ctrl+j"]);
+        bot.until("Mo in a call to be kicked out of", |bot| in_call(bot))
+            .await;
+    }
+    app.forget();
+    bot.session
+        .act(&Action::Kick {
+            user: mo.clone(),
+            reason: Some("Out you go.".into()),
+        })
+        .await
+        .unwrap();
+    app.expect(&mut bot, "being told why", |l| {
+        l.starts_with("TRACE status refused ") && l.contains("Out you go.")
+    })
+    .await;
+    app.expect(&mut bot, "the call's end said", |l| {
+        l.starts_with("TRACE voice-error false ")
+    })
+    .await;
+    bot.run(Duration::from_secs(4)).await;
+    assert!(
+        app.saw(|l| l.starts_with("TRACE status connecting")
+            || l.starts_with("TRACE status reconnecting")
+            || l.starts_with("TRACE status offline")
+            || l.starts_with("TRACE online"))
+            .is_none(),
+        "someone who was kicked is connected again by itself"
+    );
+    screenshot("8-kicked");
     drop(app);
+
+    // A server that cannot be reached is tried eight times, each wait
+    // longer (cut here), and then given up on until the person asks.
+    let nobody = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let lost_dir = scratch.join("lost");
+    let mut lost = App::start_scaled(
+        &[
+            "--address",
+            &format!("http://127.0.0.1:{nobody}"),
+            "--name",
+            "Mo",
+        ],
+        &lost_dir,
+        Some("0.01"),
+    );
+    for tries in 2..=8 {
+        app_expect_alone(&mut lost, "a wait before the next try", |l| {
+            l == format!("TRACE status offline {tries}")
+        })
+        .await;
+    }
+    app_expect_alone(&mut lost, "being given up on", |l| {
+        l == "TRACE status unreachable"
+    })
+    .await;
+    screenshot("9-unreachable");
+    lost.forget();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(
+        lost.saw(|l| l.starts_with("TRACE status")).is_none(),
+        "tried again after giving up"
+    );
+    drop(lost);
+
+    // An invite the server does not take is called invalid; none given is
+    // asked for.
+    for (invite, said) in [
+        (Some("bogus-invite"), "TRACE status invite invalid"),
+        (None, "TRACE status invite needed"),
+    ] {
+        let dir = scratch.join(format!("invite-{}", invite.is_some()));
+        let url = server.url();
+        let mut args = vec!["--address", url.as_str(), "--name", "Jo"];
+        if let Some(invite) = invite {
+            args.extend(["--invite", invite]);
+        }
+        let mut asked = App::start(&args, &dir);
+        app_expect_alone(&mut asked, "the invite said to be wanted", |l| l == said).await;
+        drop(asked);
+    }
+
+    // An identity file that cannot be read is put aside as it is and a new
+    // one made, as the web client does: the program starts, says so in a
+    // dialog, and never ends over it.
+    let broken_dir = scratch.join("broken");
+    std::fs::create_dir_all(&broken_dir).unwrap();
+    std::fs::write(broken_dir.join("identity.json"), "this is not an identity").unwrap();
+    let mut broken = App::start(&["--name", "Mo"], &broken_dir);
+    app_expect_alone(&mut broken, "the unreadable identity said", |l| {
+        l.starts_with("TRACE set aside identity.unreadable.")
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(
+        broken.child.try_wait().unwrap().is_none(),
+        "the program ended over an identity file that cannot be read"
+    );
+    screenshot("10-identity-unreadable");
+    let aside: Vec<_> = std::fs::read_dir(&broken_dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with("identity.unreadable.")
+        })
+        .collect();
+    assert_eq!(aside.len(), 1, "the file is put aside");
+    assert_eq!(
+        std::fs::read_to_string(aside[0].path()).unwrap(),
+        "this is not an identity",
+        "as it was"
+    );
+    let kept = std::fs::read_to_string(broken_dir.join("identity.json")).unwrap();
+    assert!(
+        kept.contains("schatter-identity"),
+        "a new identity is kept: {kept}"
+    );
+    drop(broken);
+
     server.stop().await;
     let _ = std::fs::remove_dir_all(&scratch);
 }
@@ -1561,6 +2176,11 @@ async fn pool_at_a_table(app: &mut App, bot: &mut Bot, olivia: &Identity, mo: &s
     app.expect(bot, "tables on again", |l| l == "TRACE tables on")
         .await;
     xdotool(&["key", "ctrl+shift+o"]);
+    // He sits at his table alone, and the program says who it waits for.
+    app.expect(bot, "Mo waiting at his table", |l| {
+        l == "TRACE waiting pool 1 of 2"
+    })
+    .await;
     let invitation = bot
         .wait("Mo's invitation", |f| match f {
             Frame::Message { m } if m.author == mo && m.meta.is_some() => Some(m.clone()),

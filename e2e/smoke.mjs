@@ -225,6 +225,19 @@ try {
   await messageRow(olivia, 'Noted.').getByTestId('reply-quote').filter({ hasText: 'Olivia: Some bold words' }).waitFor();
   step('a reply shows what it answers');
 
+  // A right click on a message: its menu, with what its toolbar does, and its entries do it.
+  await formatted.locator('.text').click({ button: 'right' });
+  const messageMenu = gus.getByTestId('message-menu');
+  await messageMenu.waitFor();
+  const entries = await messageMenu.getByRole('menuitem').evaluateAll((all) => all.map((b) => b.dataset.testid));
+  if (entries.join() !== 'mm-reply,mm-react,mm-copy-text') throw new Error(`the menu of someone else's message holds ${entries}`);
+  await messageMenu.getByTestId('mm-reply').click();
+  await messageMenu.waitFor({ state: 'detached' });
+  await gus.getByTestId('replying').waitFor();
+  await gus.getByTestId('replying').locator('button.link').click();
+  await gus.getByTestId('replying').waitFor({ state: 'detached' });
+  step('a right click on a message opens its menu, and Reply there answers it');
+
   await formatted.hover();
   await formatted.getByTestId('message-react').click();
   await gus.getByTestId('emoji-search').fill('thumbs up');
@@ -2441,6 +2454,8 @@ try {
     mimeType: 'application/json',
     buffer: Buffer.from(JSON.stringify({ type: 'schatter-identity', v: 1, secret: '5a'.repeat(32), name: 'Hedda' })),
   });
+  // Replacing an identity is asked first; until then nothing has changed.
+  await gus.getByTestId('identity-replace').click();
   await gus.getByTestId('avatar-remove').waitFor({ state: 'detached' });
   await gus.keyboard.press('Escape');
   await gus.getByTestId('invite-input').fill(inviteLink);

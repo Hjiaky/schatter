@@ -1041,6 +1041,43 @@ async fn a_server_cannot_become_another_by_a_later_ready() {
     }
 }
 
+/// A server that, after it was let in, names another id than the one it
+/// proved: the frame is not passed on, and the connection ends there (what
+/// follows it is not read), as one that is no longer the server that was
+/// let in.
+#[tokio::test]
+async fn a_server_that_names_another_id_later_is_hung_up_on() {
+    let other = me();
+    let other_id = other.id().to_owned();
+    let options = server(move |mut ws| async move {
+        let key = me();
+        handshake(&mut ws, &key).await;
+        // The same server again says so, and is heard.
+        say(&mut ws, json!({"t": "server", "server": info(key.id())})).await;
+        say(&mut ws, json!({"t": "server", "server": info(&other_id)})).await;
+        // Nothing after that is read.
+        say(&mut ws, json!({"t": "invite", "code": "late"})).await;
+        park(ws).await;
+    })
+    .await;
+    let (mut session, _first) = connect(&options).await.unwrap();
+    assert!(matches!(
+        next(&mut session).await,
+        Event::Frame(Frame::Server { .. })
+    ));
+    assert_eq!(
+        next(&mut session).await,
+        Event::Forged {
+            what: "server",
+            user: other.id().to_owned()
+        }
+    );
+    assert!(matches!(
+        next(&mut session).await,
+        Event::Closed(Closed::Remote(_))
+    ));
+}
+
 /// A page of history far larger than a log, as large as a frame may be, is
 /// taken in at once, and soon.
 #[tokio::test]
@@ -1517,6 +1554,120 @@ async fn a_conversation_under_another_id_is_not_one() {
     }
 }
 
+/// A conversation put away stays away only until something newer comes
+/// into it. A mark of the archive past the newest message, which no
+/// server keeps, would hold it there whatever came; it is taken as the
+/// newest, in `ready` and as it comes later.
+#[tokio::test]
+async fn an_archive_mark_is_no_later_than_the_newest_message() {
+    let peer = Identity::generate("Peer").unwrap();
+    let options = server(move |mut ws| async move {
+        let key = me();
+        let hello = hear(&mut ws).await;
+        let nonce = "ab".repeat(32);
+        let proof = schatter_proto::server_proof_payload(hello["nonce"].as_str().unwrap(), &nonce);
+        say(
+            &mut ws,
+            json!({"t": "challenge", "v": 1, "server": info(key.id()), "nonce": nonce,
+                   "sig": key.sign(&proof)}),
+        )
+        .await;
+        let auth = hear(&mut ws).await;
+        let user = auth["user"].as_str().unwrap().to_owned();
+        let real = schatter_proto::dm_channel_id(key.id(), &user, peer.id());
+        let mut first = ready(key.id(), &user);
+        first["dms"] = json!([
+            {"channel": real, "peer": peer.id(), "last_seq": 3, "archived": i64::MAX},
+        ]);
+        say(&mut ws, first).await;
+        say(
+            &mut ws,
+            json!({"t": "dm", "dm": {"channel": real, "peer": peer.id(), "last_seq": 5,
+                   "archived": 9_000_000_000_i64}}),
+        )
+        .await;
+        // Not a number: not a conversation.
+        say(
+            &mut ws,
+            json!({"t": "dm", "dm": {"channel": real, "peer": peer.id(), "last_seq": 5,
+                   "archived": "always"}}),
+        )
+        .await;
+        park(ws).await;
+    })
+    .await;
+    let (mut session, ready) = connect(&options).await.unwrap();
+    let mut dm = ready.dms[0].clone();
+    assert_eq!(dm.archived, Some(3));
+    assert!(dm.archived());
+    // A message comes in: it is back.
+    dm.last_seq = 4;
+    assert!(!dm.archived());
+    match next(&mut session).await {
+        Event::Frame(Frame::Dm { dm }) => {
+            assert_eq!(dm.archived, Some(5));
+            assert!(dm.archived());
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(matches!(next(&mut session).await, Event::Unreadable(_)));
+}
+
+/// A conversation's id is a hash of the other person's, so a server that
+/// makes the id so can name anything as that person, megabytes of it. Such
+/// a conversation is left out of `ready` and not passed on later; the one
+/// that is as it should be still is.
+#[tokio::test]
+async fn a_conversation_larger_than_one_can_be_is_not_passed_on() {
+    let peer = Identity::generate("Peer").unwrap();
+    let peer_id = peer.id().to_owned();
+    let options = server(move |mut ws| async move {
+        let key = me();
+        let hello = hear(&mut ws).await;
+        let nonce = "ab".repeat(32);
+        let proof = schatter_proto::server_proof_payload(hello["nonce"].as_str().unwrap(), &nonce);
+        say(
+            &mut ws,
+            json!({"t": "challenge", "v": 1, "server": info(key.id()), "nonce": nonce,
+                   "sig": key.sign(&proof)}),
+        )
+        .await;
+        let auth = hear(&mut ws).await;
+        let user = auth["user"].as_str().unwrap().to_owned();
+        let huge = "ab".repeat(1_000_000);
+        let huge_channel = schatter_proto::dm_channel_id(key.id(), &user, &huge);
+        let real = schatter_proto::dm_channel_id(key.id(), &user, peer.id());
+        let mut first = ready(key.id(), &user);
+        first["dms"] = json!([
+            {"channel": huge_channel, "peer": huge, "last_seq": 1},
+            {"channel": real, "peer": peer.id(), "last_seq": 1},
+        ]);
+        say(&mut ws, first).await;
+        say(
+            &mut ws,
+            json!({"t": "dm", "dm": {"channel": huge_channel, "peer": huge, "last_seq": 2}}),
+        )
+        .await;
+        say(
+            &mut ws,
+            json!({"t": "dm", "dm": {"channel": real, "peer": peer.id(), "last_seq": 2}}),
+        )
+        .await;
+        park(ws).await;
+    })
+    .await;
+    let mut options = options;
+    options.timeouts.idle = Duration::from_secs(5);
+    let (mut session, ready) = connect(&options).await.unwrap();
+    assert_eq!(ready.dms.len(), 1);
+    assert_eq!(ready.dms[0].peer, peer_id);
+    assert!(matches!(next(&mut session).await, Event::Unreadable(_)));
+    match next(&mut session).await {
+        Event::Frame(Frame::Dm { dm }) => assert_eq!(dm.peer, peer_id),
+        other => panic!("{other:?}"),
+    }
+}
+
 /// A server keeps what it passes on for as long as it likes. An ephemeral
 /// message it hands out again, once read and put away, is not shown again.
 #[tokio::test]
@@ -1737,6 +1888,66 @@ async fn saying(key: Identity, frames: Vec<Value>) -> Options {
 }
 
 const MSG: &str = "msg0000000000000001";
+
+#[tokio::test]
+async fn where_an_audit_log_goes_on_is_a_place_in_it_or_nothing() {
+    let key = me();
+    let page = |next: Value| json!({"t": "audit", "more": true, "entries": [], "next": next});
+    let options = saying(
+        key,
+        vec![
+            page(json!(7)),
+            // A server from before `next` says nothing of it.
+            json!({"t": "audit", "more": true, "entries": []}),
+            page(Value::Null),
+            // Places no log has.
+            page(json!(0)),
+            page(json!(-5)),
+            page(json!(i64::MIN)),
+            // The last a log could have.
+            page(json!(i64::MAX)),
+            // Not a whole number at all: the frame is not read, and the
+            // session goes on.
+            page(json!("7")),
+            page(json!(7.5)),
+            page(json!(1e300)),
+            page(json!([7])),
+            page(json!(u64::MAX)),
+            page(json!(3)),
+        ],
+    )
+    .await;
+    let (mut session, _) = connect(&options).await.unwrap();
+    let mut heard = Vec::new();
+    for _ in 0..13 {
+        heard.push(match next(&mut session).await {
+            Event::Frame(Frame::Audit { next, more, .. }) => {
+                assert!(more);
+                Ok(next)
+            }
+            Event::Unreadable(_) => Err(()),
+            other => panic!("{other:?}"),
+        });
+    }
+    assert_eq!(
+        heard,
+        [
+            Ok(Some(7)),
+            Ok(None),
+            Ok(None),
+            Ok(None),
+            Ok(None),
+            Ok(None),
+            Ok(Some(i64::MAX)),
+            Err(()),
+            Err(()),
+            Err(()),
+            Err(()),
+            Err(()),
+            Ok(Some(3)),
+        ]
+    );
+}
 
 /// A message `author` signed in channel `c` on server `server`.
 fn signed_message(server: &Identity, author: &Identity, ts: i64, content: &str) -> Value {
@@ -2022,8 +2233,8 @@ async fn after_the_login_an_error_is_short_and_a_server_is_itself() {
             json!({"t": "error", "code": "bad", "message": "no", "ref": MSG}),
             json!({"t": "error", "code": "busy", "message": "no", "ref": "voice_join"}),
             json!({"t": "error", "code": "bad", "message": "no", "ref": "a\nb"}),
-            json!({"t": "server", "server": info(other.id())}),
             json!({"t": "server", "server": info(&k)}),
+            json!({"t": "server", "server": info(other.id())}),
         ],
     )
     .await;
@@ -2065,6 +2276,12 @@ async fn after_the_login_an_error_is_short_and_a_server_is_itself() {
             reference: None
         })
     );
+    // The server itself says so again: heard.
+    match next(&mut session).await {
+        Event::Frame(Frame::Server { server }) => assert_eq!(server.id, k),
+        other => panic!("{other:?}"),
+    }
+    // Another: not passed on, and the connection ends there.
     assert_eq!(
         next(&mut session).await,
         Event::Forged {
@@ -2072,10 +2289,10 @@ async fn after_the_login_an_error_is_short_and_a_server_is_itself() {
             user: other.id().to_owned()
         }
     );
-    match next(&mut session).await {
-        Event::Frame(Frame::Server { server }) => assert_eq!(server.id, k),
-        other => panic!("{other:?}"),
-    }
+    assert!(matches!(
+        next(&mut session).await,
+        Event::Closed(Closed::Remote(_))
+    ));
 }
 
 /// R09-11: `messages` is checked like `history`.
@@ -2539,7 +2756,9 @@ mod fix07 {
     }
 
     /// `repro purged` of review 22: a frame of 40 bytes against 12 000
-    /// logs and 10 000 conversations, and a `ready` again.
+    /// channels and conversations that messages came for, and a `ready`
+    /// again. (Logs of only [`schatter_core::state::MAX_LOGS`] of them are
+    /// kept now; the logs kept stay through both.)
     #[test]
     fn a_purge_and_a_ready_cost_no_more_than_the_logs_they_read() {
         let mut state = state(2000, 10_000);
@@ -2574,7 +2793,9 @@ mod fix07 {
             state.apply(&again);
         }
         let readies = start.elapsed();
-        assert!(state.log("d9999").is_some() && state.log("c1999").is_some());
+        let kept = schatter_core::state::MAX_LOGS;
+        assert!(state.log("c0").is_some() && state.log(&format!("c{}", kept - 1)).is_some());
+        assert!(state.log(&format!("c{kept}")).is_none() && state.log("d9999").is_none());
         assert!(
             purges < Duration::from_secs(1) && readies < Duration::from_secs(1),
             "20 purges took {purges:?}, 5 readies {readies:?}"
@@ -2739,54 +2960,54 @@ mod fix07 {
         assert_eq!(closed, "overrun");
     }
 
-    /// R10-5: the server stops reading, so the call's task waits to hand
-    /// on its answer to an offer; meanwhile the microphone fills the call's
-    /// queue. Leaving must not wait for a place in it.
-    #[tokio::test]
-    async fn leaving_a_call_that_is_stuck_ends() {
+    /// A server that answers a join, offers once more, and then reads
+    /// nothing, for longer than a test takes.
+    async fn offers_and_stops_reading(mut ws: Ws) {
         use str0m::change::SdpOffer;
         use str0m::media::{Direction, MediaKind};
         use str0m::{Candidate, Rtc};
-        str0m::crypto::from_feature_flags().install_process_default();
-        let mut options = server(|mut ws| async move {
-            handshake(&mut ws, &me()).await;
-            let join = hear(&mut ws).await;
-            assert_eq!(join["t"], "voice_join");
-            let mut rtc = Rtc::builder()
-                .set_ice_lite(true)
-                .set_rtp_mode(true)
-                .clear_codecs()
-                .enable_opus(true, false)
-                .build(std::time::Instant::now());
-            rtc.add_local_candidate(
-                Candidate::host("127.0.0.1:50000".parse().unwrap(), "udp").unwrap(),
-            );
-            let offer = SdpOffer::from_sdp_string(join["sdp"].as_str().unwrap()).unwrap();
-            let answer = rtc.sdp_api().accept_offer(offer).unwrap();
-            let mut change = rtc.sdp_api();
-            change.add_media(
-                MediaKind::Audio,
-                Direction::SendOnly,
-                Some("ab".repeat(32)),
-                None,
-                None,
-            );
-            let (offer, _pending) = change.apply().unwrap();
-            say(
-                &mut ws,
-                json!({"t": "voice_answer", "sdp": answer.to_sdp_string()}),
-            )
-            .await;
-            say(
-                &mut ws,
-                json!({"t": "voice_offer", "sdp": offer.to_sdp_string()}),
-            )
-            .await;
-            // Reads nothing more, for longer than the test takes.
-            tokio::time::sleep(Duration::from_secs(60)).await;
-            drop(ws);
-        })
+        handshake(&mut ws, &me()).await;
+        let join = hear(&mut ws).await;
+        assert_eq!(join["t"], "voice_join");
+        let mut rtc = Rtc::builder()
+            .set_ice_lite(true)
+            .set_rtp_mode(true)
+            .clear_codecs()
+            .enable_opus(true, false)
+            .build(std::time::Instant::now());
+        rtc.add_local_candidate(
+            Candidate::host("127.0.0.1:50000".parse().unwrap(), "udp").unwrap(),
+        );
+        let offer = SdpOffer::from_sdp_string(join["sdp"].as_str().unwrap()).unwrap();
+        let answer = rtc.sdp_api().accept_offer(offer).unwrap();
+        let mut change = rtc.sdp_api();
+        change.add_media(
+            MediaKind::Audio,
+            Direction::SendOnly,
+            Some("ab".repeat(32)),
+            None,
+            None,
+        );
+        let (offer, _pending) = change.apply().unwrap();
+        say(
+            &mut ws,
+            json!({"t": "voice_answer", "sdp": answer.to_sdp_string()}),
+        )
         .await;
+        say(
+            &mut ws,
+            json!({"t": "voice_offer", "sdp": offer.to_sdp_string()}),
+        )
+        .await;
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        drop(ws);
+    }
+
+    /// In a call with [`offers_and_stops_reading`], its connection full:
+    /// the call has its answer to the offer to hand on, and no room for it.
+    async fn a_call_whose_answer_waits() -> (Session, Call) {
+        str0m::crypto::from_feature_flags().install_process_default();
+        let mut options = server(offers_and_stops_reading).await;
         options.timeouts.idle = Duration::from_secs(60);
         options.timeouts.ping = Duration::from_secs(60);
         let (mut session, _) = connect(&options).await.unwrap();
@@ -2821,6 +3042,15 @@ mod fix07 {
         // The offer is taken, and its answer waits for the connection.
         assert!(call.signal(&signalling[1]));
         tokio::time::sleep(Duration::from_millis(300)).await;
+        (session, call)
+    }
+
+    /// R10-5: the server stops reading, so the call's answer to an offer
+    /// waits; meanwhile the microphone fills the call's queue. Leaving
+    /// must not wait for a place in it.
+    #[tokio::test]
+    async fn leaving_a_call_that_is_stuck_ends() {
+        let (_session, call) = a_call_whose_answer_waits().await;
         for _ in 0..600 {
             call.send_voice(b"frame", 960);
         }
@@ -2833,6 +3063,52 @@ mod fix07 {
             "{:?}",
             start.elapsed()
         );
+    }
+
+    /// The server stops reading while the call's answer to its offer is
+    /// to go out: the answer waits, the call does not. What else comes for
+    /// it is still taken (here its end), as is what arrives on its socket.
+    #[tokio::test]
+    async fn a_call_goes_on_while_its_answer_waits_for_the_server() {
+        let (_session, mut call) = a_call_whose_answer_waits().await;
+        assert!(call.signal(&Frame::VoiceClosed {
+            reason: "kicked".into()
+        }));
+        let closed = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                match call.next().await {
+                    Some(VoiceEvent::Closed(why)) => break why,
+                    Some(_) => {}
+                    None => panic!("the call ended without saying so"),
+                }
+            }
+        })
+        .await
+        .expect("the call stood still while its answer waited");
+        assert_eq!(closed, "kicked");
+    }
+
+    /// A server that offers again before it could have read the answer to
+    /// its last offer: the call ends, rather than keep answers piling up.
+    #[tokio::test]
+    async fn offers_faster_than_answers_are_read_end_the_call() {
+        let (_session, mut call) = a_call_whose_answer_waits().await;
+        assert!(call.signal(&Frame::VoiceOffer {
+            sdp: "v=0\r\n".into(),
+            screen: None,
+        }));
+        let closed = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                match call.next().await {
+                    Some(VoiceEvent::Closed(why)) => break why,
+                    Some(_) => {}
+                    None => panic!("the call ended without saying so"),
+                }
+            }
+        })
+        .await
+        .expect("the call went on with two answers to give");
+        assert_eq!(closed, "overrun");
     }
 
     /// R10-7: a signed ephemeral message, passed on again 15 s later
@@ -2921,4 +3197,1045 @@ mod fix07 {
             "an older edit, replayed, replaced the newer one and shows as verified"
         );
     }
+}
+
+// The frames below were the ones without a case of their own: what a server
+// says of files, of ephemeral files on their way, of who may see a channel,
+// of what was read, and of whom. Nothing in them is signed, so what holds
+// them is their shape, their size and when they come.
+
+/// Every kind of frame that had no case here, as an honest server sends it.
+fn honest_of_each() -> Vec<Value> {
+    let u = "ab".repeat(32);
+    vec![
+        json!({"t": "file_ticket", "id": "f", "url": "/api/upload/x"}),
+        json!({"t": "eph_sent", "id": "e", "to": 2, "relay": true}),
+        json!({"t": "eph_piece", "id": "e", "file": 0, "at": 0, "data": "YWJj"}),
+        json!({"t": "eph_ack", "id": "e"}),
+        json!({"t": "eph_end", "id": "e", "reason": "stalled"}),
+        json!({"t": "files", "channel": "c", "entries": [{"id": "f", "folder": "/",
+               "name": "n", "hash": "h", "size": 5, "mime": "image/png",
+               "uploader": u, "ts": 5, "msg": "m"}]}),
+        json!({"t": "file_changed", "channel": "c", "msg": "m",
+               "files": [{"id": "f", "h": "h", "n": "n"}]}),
+        json!({"t": "dm_settings", "blocked": [u], "dm_open": false}),
+        json!({"t": "poked", "id": "pok0000000000000001"}),
+        json!({"t": "acl", "channel": "c", "lists": {"view": ["r:mod", "u:x"]}}),
+        json!({"t": "read", "channel": "c", "seq": 4}),
+        json!({"t": "notify", "scope": "server", "level": null}),
+        json!({"t": "channel_deleted", "id": "c"}),
+        json!({"t": "invites", "invites": [{"code": "c", "created_by": u,
+               "created_at": 1, "max_uses": 2, "uses": 1, "expires_at": null}]}),
+        json!({"t": "bans", "bans": [{"user": u, "name": "n", "by": u, "at": 1,
+               "until": null, "reason": "r"}]}),
+        json!({"t": "member_info", "info": {"user": u, "name": "n", "status": "member",
+               "joined_at": 1, "invite": "c", "invited_by": null}}),
+        json!({"t": "presence", "presence": {"user": u, "joined_at": 1, "online_since": 2,
+               "active_at": 3, "devices": 2}}),
+        json!({"t": "screen_codecs", "accepts": ["VP8", "H264 42e01f 1"]}),
+    ]
+}
+
+/// The server sends `bad`, one frame after the other, each followed by a
+/// frame that is fine. Every bad one is said to be unreadable, none is
+/// passed on, and the session goes on.
+async fn all_refused(bad: Vec<Value>) {
+    assert!(
+        bad.len() < 60,
+        "{} are too many to follow one another",
+        bad.len()
+    );
+    let mut frames = Vec::new();
+    for b in &bad {
+        frames.push(b.clone());
+        frames.push(json!({"t": "invite", "code": "ok"}));
+    }
+    let mut options = saying(me(), frames).await;
+    options.timeouts.idle = Duration::from_secs(5);
+    let (mut session, _) = connect(&options).await.unwrap();
+    for b in bad {
+        match next(&mut session).await {
+            Event::Unreadable(why) => assert!(why.len() < 300, "{why}"),
+            other => panic!("{} was passed on as {other:?}", brief_of(&b)),
+        }
+        assert_eq!(
+            next(&mut session).await,
+            Event::Frame(Frame::Invite { code: "ok".into() })
+        );
+    }
+}
+
+fn brief_of(frame: &Value) -> String {
+    frame.to_string().chars().take(120).collect()
+}
+
+/// `frame` with `field` of it set to `value` (a dotted way into it).
+fn with(frame: &Value, way: &str, value: Value) -> Value {
+    let mut out = frame.clone();
+    let mut at = &mut out;
+    let parts: Vec<&str> = way.split('.').collect();
+    for (i, p) in parts.iter().enumerate() {
+        let key: Option<usize> = p.parse().ok();
+        let next = match key {
+            Some(n) => &mut at[n],
+            None => &mut at[*p],
+        };
+        if i + 1 == parts.len() {
+            *next = value;
+            return out;
+        }
+        at = next;
+    }
+    out
+}
+
+fn without(frame: &Value, way: &str) -> Value {
+    let mut out = frame.clone();
+    let (parent, last) = way.rsplit_once('.').map_or(("", way), |(a, b)| (a, b));
+    let mut at = &mut out;
+    for p in parent.split('.').filter(|p| !p.is_empty()) {
+        at = match p.parse::<usize>() {
+            Ok(n) => &mut at[n],
+            Err(_) => &mut at[p],
+        };
+    }
+    at.as_object_mut().unwrap().remove(last);
+    out
+}
+
+fn honest(kind: &str) -> Value {
+    honest_of_each()
+        .into_iter()
+        .find(|f| f["t"] == kind)
+        .unwrap()
+}
+
+#[tokio::test]
+async fn every_frame_of_these_kinds_is_passed_on_when_it_is_honest() {
+    let kinds = honest_of_each();
+    let mut frames = kinds.clone();
+    frames.push(json!({"t": "invite", "code": "end"}));
+    let mut options = saying(me(), frames).await;
+    options.timeouts.idle = Duration::from_secs(5);
+    let (mut session, _) = connect(&options).await.unwrap();
+    for sent in kinds {
+        match next(&mut session).await {
+            Event::Frame(f) => assert_ne!(f, Frame::Unknown, "{}", brief_of(&sent)),
+            other => panic!("{} came as {other:?}", brief_of(&sent)),
+        }
+    }
+}
+
+#[tokio::test]
+async fn these_frames_with_the_wrong_types_or_without_what_they_need_are_refused() {
+    let mut bad = Vec::new();
+    for (kind, ways) in [
+        // (field, wrong value) pairs; `None` drops the field.
+        (
+            "file_ticket",
+            vec![
+                ("id", Some(json!(5))),
+                ("url", None),
+                ("url", Some(json!(null))),
+                ("id", None),
+            ],
+        ),
+        (
+            "eph_sent",
+            vec![
+                ("to", Some(json!(-1))),
+                ("to", Some(json!("2"))),
+                ("relay", None),
+                ("id", None),
+                ("to", Some(json!(1e30))),
+            ],
+        ),
+        (
+            "eph_piece",
+            vec![
+                ("file", Some(json!(-1))),
+                ("file", Some(json!(4_294_967_296u64))),
+                ("at", Some(json!(-1))),
+                ("at", Some(json!(1.5))),
+                ("data", Some(json!(null))),
+                ("id", None),
+                ("data", None),
+            ],
+        ),
+        ("eph_ack", vec![("id", Some(json!(5))), ("id", None)]),
+        (
+            "eph_end",
+            vec![
+                ("id", None),
+                ("reason", Some(json!(5))),
+                ("id", Some(json!([]))),
+            ],
+        ),
+        (
+            "files",
+            vec![
+                ("entries", Some(json!("x"))),
+                ("entries", Some(json!([{}]))),
+                ("entries.0.size", Some(json!("big"))),
+                ("entries.0.size", Some(json!(1e30))),
+                ("channel", Some(json!(1))),
+                ("entries.0.msg", None),
+                ("entries", None),
+            ],
+        ),
+        (
+            "file_changed",
+            vec![
+                ("files", Some(json!([{"id": 1}]))),
+                ("msg", Some(json!(null))),
+                ("files", Some(json!("x"))),
+                ("files.0.h", None),
+                ("channel", None),
+            ],
+        ),
+        (
+            "dm_settings",
+            vec![
+                ("blocked", Some(json!([1]))),
+                ("dm_open", Some(json!("yes"))),
+                ("dm_open", None),
+                ("blocked", Some(json!({}))),
+            ],
+        ),
+        (
+            "poked",
+            vec![
+                ("id", None),
+                ("id", Some(json!([]))),
+                ("id", Some(json!(null))),
+            ],
+        ),
+        (
+            "acl",
+            vec![
+                ("lists", Some(json!({"view": "x"}))),
+                ("lists", Some(json!(["view"]))),
+                ("lists", Some(json!({"view": [1]}))),
+                ("lists", None),
+                ("channel", Some(json!({}))),
+            ],
+        ),
+        (
+            "read",
+            vec![
+                ("seq", Some(json!("4"))),
+                ("seq", Some(json!(1e30))),
+                ("channel", None),
+                ("seq", Some(json!(null))),
+                ("seq", Some(json!(1.5))),
+            ],
+        ),
+        (
+            "notify",
+            vec![
+                ("scope", None),
+                ("scope", Some(json!(5))),
+                ("level", Some(json!(5))),
+                ("level", Some(json!([]))),
+            ],
+        ),
+        (
+            "channel_deleted",
+            vec![
+                ("id", Some(json!(null))),
+                ("id", None),
+                ("id", Some(json!({}))),
+            ],
+        ),
+        (
+            "invites",
+            vec![
+                ("invites", Some(json!([{"code": "c"}]))),
+                ("invites", Some(json!({}))),
+                ("invites.0.created_at", Some(json!("x"))),
+                ("invites.0.uses", Some(json!(-1))),
+                ("invites.0.max_uses", Some(json!(-1))),
+                ("invites.0.code", Some(json!(7))),
+            ],
+        ),
+        (
+            "bans",
+            vec![
+                ("bans", Some(json!([{"user": "u"}]))),
+                ("bans.0.at", Some(json!("x"))),
+                ("bans.0.by", None),
+                ("bans", Some(json!(5))),
+            ],
+        ),
+        (
+            "member_info",
+            vec![
+                ("info", Some(json!(null))),
+                ("info", Some(json!({}))),
+                ("info.joined_at", Some(json!(1e30))),
+                ("info.status", None),
+                ("info.name", Some(json!(1))),
+            ],
+        ),
+        (
+            "presence",
+            vec![
+                ("presence.user", Some(json!(1))),
+                ("presence.devices", Some(json!(-1))),
+                ("presence.voice", Some(json!({"since": "x"}))),
+                ("presence.joined_at", None),
+                ("presence", Some(json!([]))),
+            ],
+        ),
+        (
+            "screen_codecs",
+            vec![
+                ("accepts", Some(json!("VP8"))),
+                ("accepts", Some(json!([1]))),
+                ("accepts", None),
+                ("accepts", Some(json!(null))),
+            ],
+        ),
+    ] {
+        let good = honest(kind);
+        for (way, value) in ways {
+            bad.push(match value {
+                Some(v) => with(&good, way, v),
+                None => without(&good, way),
+            });
+        }
+    }
+    // Each is followed by a good frame, which ends the count of nonsense,
+    // so the many of them do not end the session.
+    for chunk in bad.chunks(50) {
+        all_refused(chunk.to_vec()).await;
+    }
+}
+
+/// A text of `n` bytes.
+fn long(n: usize) -> Value {
+    json!("x".repeat(n))
+}
+
+#[tokio::test]
+async fn these_frames_larger_than_any_server_sends_are_not_passed_on() {
+    let big = 100_000;
+    let many = |n: usize, one: Value| Value::Array(vec![one; n]);
+    let entry = honest("files")["entries"][0].clone();
+    let invite = honest("invites")["invites"][0].clone();
+    let ban = honest("bans")["bans"][0].clone();
+    let bad = vec![
+        with(&honest("file_ticket"), "id", long(big)),
+        with(&honest("file_ticket"), "url", long(big)),
+        with(&honest("eph_sent"), "id", long(big)),
+        with(&honest("eph_piece"), "id", long(big)),
+        // More than a piece can be (192 kB of bytes, a third more as text).
+        with(&honest("eph_piece"), "data", long(300_000)),
+        with(&honest("eph_ack"), "id", long(big)),
+        with(&honest("eph_end"), "id", long(big)),
+        with(&honest("eph_end"), "reason", long(big)),
+        with(&honest("files"), "channel", long(big)),
+        with(&honest("files"), "entries", many(5000, entry.clone())),
+        with(&honest("files"), "entries.0.name", long(big)),
+        with(&honest("files"), "entries.0.hash", long(big)),
+        with(&honest("files"), "entries.0.folder", long(big)),
+        with(&honest("file_changed"), "msg", long(big)),
+        with(
+            &honest("file_changed"),
+            "files",
+            many(100, json!({"id": "f", "h": "h", "n": "n"})),
+        ),
+        with(&honest("dm_settings"), "blocked", many(5000, json!("u"))),
+        with(&honest("dm_settings"), "blocked", many(1, long(big))),
+        with(&honest("poked"), "id", long(big)),
+        with(&honest("acl"), "channel", long(big)),
+        with(
+            &honest("acl"),
+            "lists",
+            json!({"view": many(5000, json!("u:x"))}),
+        ),
+        with(&honest("acl"), "lists", json!({"view": [long(big)]})),
+        with(
+            &honest("acl"),
+            "lists",
+            Value::Object((0..5000).map(|n| (format!("k{n}"), json!([]))).collect()),
+        ),
+        with(&honest("read"), "channel", long(big)),
+        with(&honest("notify"), "scope", long(big)),
+        with(&honest("notify"), "level", long(big)),
+        with(&honest("channel_deleted"), "id", long(big)),
+        with(&honest("invites"), "invites", many(5000, invite.clone())),
+        with(&honest("invites"), "invites.0.code", long(big)),
+        with(&honest("bans"), "bans", many(5000, ban.clone())),
+        with(&honest("bans"), "bans.0.reason", long(big)),
+        with(&honest("bans"), "bans.0.name", long(big)),
+        with(&honest("member_info"), "info.name", long(big)),
+        with(&honest("member_info"), "info.invite", long(big)),
+        with(&honest("presence"), "presence.user", long(big)),
+        with(
+            &honest("screen_codecs"),
+            "accepts",
+            many(5000, json!("VP8")),
+        ),
+        with(&honest("screen_codecs"), "accepts", many(1, long(big))),
+    ];
+    all_refused(bad).await;
+}
+
+#[tokio::test]
+async fn these_frames_for_what_is_not_there_change_nothing_held() {
+    use schatter_core::state::State;
+    let user = me();
+    let Ok(Frame::Ready(ready)) = Frame::parse(&ready(user.id(), user.id()).to_string()) else {
+        panic!("the ready")
+    };
+    let mut state = State::new(*ready);
+    let before = format!("{:?}", state.channels);
+    for kind in [
+        "read",
+        "channel_deleted",
+        "file_changed",
+        "files",
+        "acl",
+        "notify",
+        "dm_settings",
+        "eph_sent",
+        "eph_piece",
+        "eph_ack",
+        "eph_end",
+        "poked",
+        "file_ticket",
+        "invites",
+        "bans",
+        "member_info",
+        "presence",
+        "screen_codecs",
+    ] {
+        // Again and again, for a channel and a message nobody has.
+        let frame = Frame::parse(&honest(kind).to_string()).unwrap();
+        for _ in 0..10_000 {
+            assert!(!state.apply(&frame).any(), "{kind} changed what is held");
+        }
+    }
+    assert_eq!(format!("{:?}", state.channels), before);
+    assert!(state.members.is_empty() && state.dms.is_empty());
+}
+
+#[tokio::test]
+async fn pieces_of_files_a_server_makes_up_are_not_put_together() {
+    use schatter_core::ephemeral::{Broken, File, Incoming, MAX_PIECE, Piece, encode, hash};
+    let data = b"hello world".to_vec();
+    let file = File {
+        name: "a.txt".into(),
+        size: data.len() as u64,
+        hash: hash(&data),
+        mime: "text/plain".into(),
+        spoiler: false,
+    };
+    let piece = |file: u64, at: u64, data: &str| {
+        let f = Frame::parse(
+            &json!({"t": "eph_piece", "id": "e", "file": file, "at": at, "data": data}).to_string(),
+        )
+        .unwrap();
+        let Frame::EphPiece { file, at, data, .. } = f else {
+            panic!("a piece")
+        };
+        (file, at, data)
+    };
+    let give = |incoming: &mut Incoming, file: u64, at: u64, data: &str| {
+        let (file, at, data) = piece(file, at, data);
+        incoming.take(file, at, &data)
+    };
+    // A file that was never announced, one far out of range.
+    let mut i = Incoming::new(std::slice::from_ref(&file));
+    assert_eq!(give(&mut i, 1, 0, "YWJj"), Err((1, Broken::OutOfOrder)));
+    assert_eq!(
+        give(&mut i, 4_000_000_000, 0, "YWJj"),
+        Err((4_000_000_000, Broken::OutOfOrder))
+    );
+    // Not base64, empty, and out of place: each ends the file, which then
+    // takes nothing more.
+    for (at, data) in [(0, "***"), (0, ""), (3, "YWJj"), (0, &*encode(&[1; 100]))] {
+        let mut i = Incoming::new(std::slice::from_ref(&file));
+        assert_eq!(
+            give(&mut i, 0, at, data),
+            Err((0, Broken::OutOfOrder)),
+            "{at} {data}"
+        );
+        assert!(i.over());
+        assert_eq!(
+            give(&mut i, 0, 0, &encode(&data_bytes())),
+            Err((0, Broken::OutOfOrder))
+        );
+        assert_eq!(i.got(0), 0);
+    }
+    // More than a piece can be.
+    let mut i = Incoming::new(std::slice::from_ref(&file));
+    let huge = "A".repeat(MAX_PIECE * 2);
+    assert_eq!(give(&mut i, 0, 0, &huge), Err((0, Broken::OutOfOrder)));
+    // The same piece twice: the second is out of place.
+    let mut i = Incoming::new(std::slice::from_ref(&file));
+    assert_eq!(give(&mut i, 0, 0, &encode(&data[..4])), Ok(Piece::More));
+    assert_eq!(
+        give(&mut i, 0, 0, &encode(&data[..4])),
+        Err((0, Broken::OutOfOrder))
+    );
+    // Whole, but not what was signed.
+    let mut i = Incoming::new(std::slice::from_ref(&file));
+    assert_eq!(
+        give(&mut i, 0, 0, &encode(b"HELLO WORLD")),
+        Err((0, Broken::NotSigned))
+    );
+    // Pieces for a file that is over, repeated without end: nothing is kept.
+    for _ in 0..10_000 {
+        assert!(give(&mut i, 0, 0, &encode(&data)).is_err());
+    }
+    assert_eq!(i.got(0), 0);
+    // The honest ones still make the file.
+    let mut i = Incoming::new(&[file]);
+    assert_eq!(give(&mut i, 0, 0, &encode(&data[..4])), Ok(Piece::More));
+    assert_eq!(
+        give(&mut i, 0, 4, &encode(&data[4..])),
+        Ok(Piece::Whole { file: 0, data })
+    );
+}
+
+fn data_bytes() -> Vec<u8> {
+    b"hello world".to_vec()
+}
+
+#[tokio::test]
+async fn a_flood_of_these_frames_is_taken_in_order_and_ends_at_the_bytes_waiting() {
+    // Every kind, again and again, much more than the queue holds, to a
+    // consumer that takes nothing at first.
+    let kinds = honest_of_each();
+    let mut frames = Vec::new();
+    for round in 0..40 {
+        for k in &kinds {
+            // Only the piece carries something large.
+            let mut f = k.clone();
+            if f["t"] == "eph_piece" {
+                f["data"] = json!("A".repeat(256 * 1024));
+            }
+            frames.push(with(&f, "x", json!(round)));
+        }
+    }
+    let n = frames.len();
+    let mut options = saying(me(), frames).await;
+    options.timeouts.idle = Duration::from_secs(5);
+    let (mut session, _) = connect(&options).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(
+        session.waiting() <= 16 * 1024 * 1024 + 512 * 1024,
+        "{}",
+        session.waiting()
+    );
+    let mut got = 0;
+    while got < n {
+        match next(&mut session).await {
+            Event::Frame(_) | Event::Unreadable(_) => got += 1,
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!(session.waiting(), 0);
+}
+
+// ------------------------------------------- a body handed on as it comes
+//
+// `http::get_to`, for what is too large to hold (the native client's
+// updates): a server that sends without end, names a chunk larger than
+// allowed, goes silent or answers with a failure is held to the limits,
+// and nothing of it waits in memory for the whole.
+
+mod streamed {
+    use super::*;
+    use schatter_core::http::{self, Limits};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// A server that reads one request and then writes `head` and calls
+    /// `then` with the connection.
+    async fn http_server<F, Fut>(head: &'static [u8], then: F) -> String
+    where
+        F: FnOnce(TcpStream) -> Fut + Send + 'static,
+        Fut: Future<Output = ()> + Send,
+    {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = [0u8; 4096];
+            let _ = stream.read(&mut request).await;
+            let _ = stream.write_all(head).await;
+            then(stream).await;
+        });
+        format!("http://{addr}")
+    }
+
+    async fn fetch(address: &str, max: usize, idle_ms: u64) -> (Result<u16, Error>, usize, usize) {
+        let mut got = 0usize;
+        let mut largest = 0usize;
+        let mut sink = |data: &[u8]| {
+            got += data.len();
+            largest = largest.max(data.len());
+            Ok(())
+        };
+        let limits = Limits::new(max, Duration::from_secs(5));
+        let r = tokio::time::timeout(
+            Duration::from_secs(8),
+            http::get_to(
+                address,
+                "/desktop/x",
+                &limits,
+                Duration::from_millis(idle_ms),
+                &mut sink,
+            ),
+        )
+        .await
+        .expect("a download that did not end");
+        (r, got, largest)
+    }
+
+    #[tokio::test]
+    async fn a_body_without_end_is_cut_at_the_limit() {
+        let address = http_server(b"HTTP/1.1 200 OK\r\n\r\n", |mut s| async move {
+            let block = vec![b'x'; 64 * 1024];
+            while s.write_all(&block).await.is_ok() {}
+        })
+        .await;
+        let (r, got, _) = fetch(&address, 1 << 20, 2000).await;
+        assert!(r.is_err(), "{r:?}");
+        assert!(got <= 1 << 20, "{got}");
+    }
+
+    #[tokio::test]
+    async fn a_chunk_larger_than_allowed_is_refused_before_it_is_read() {
+        let address = http_server(
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n7fffffff\r\n",
+            |mut s| async move {
+                let block = vec![b'x'; 64 * 1024];
+                while s.write_all(&block).await.is_ok() {}
+            },
+        )
+        .await;
+        let (r, got, _) = fetch(&address, 1 << 20, 2000).await;
+        assert!(r.is_err() && got == 0, "{r:?} {got}");
+        // A chunk within the limit is handed on in pieces, not held whole.
+        let address = http_server(
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n80000\r\n",
+            |mut s| async move {
+                let _ = s.write_all(&vec![b'y'; 0x80000]).await;
+                let _ = s.write_all(b"\r\n0\r\n\r\n").await;
+            },
+        )
+        .await;
+        let (r, got, largest) = fetch(&address, 1 << 20, 2000).await;
+        assert_eq!(r.unwrap(), 200);
+        assert_eq!(got, 0x80000);
+        assert!(largest <= 64 * 1024, "{largest}");
+    }
+
+    #[tokio::test]
+    async fn a_server_that_goes_silent_is_left() {
+        let address = http_server(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nabc",
+            |s| async move {
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                drop(s);
+            },
+        )
+        .await;
+        let started = std::time::Instant::now();
+        let (r, got, _) = fetch(&address, 1 << 20, 300).await;
+        assert!(matches!(r, Err(Error::Timeout(_))), "{r:?}");
+        assert_eq!(got, 3);
+        assert!(started.elapsed() < Duration::from_secs(3));
+        // Silent before it says anything at all.
+        let address = http_server(b"", |s| async move {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            drop(s);
+        })
+        .await;
+        let (r, _, _) = fetch(&address, 1 << 20, 300).await;
+        assert!(matches!(r, Err(Error::Timeout(_))), "{r:?}");
+    }
+
+    #[tokio::test]
+    async fn a_failure_and_a_lie_about_the_length_are_not_taken() {
+        let address = http_server(
+            b"HTTP/1.1 404 Not Found\r\nContent-Length: 5\r\n\r\nnope!",
+            |_| async {},
+        )
+        .await;
+        let (r, got, _) = fetch(&address, 1 << 20, 2000).await;
+        assert_eq!((r.unwrap(), got), (404, 0));
+        let address = http_server(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nshort",
+            |_| async {},
+        )
+        .await;
+        let (r, _, _) = fetch(&address, 1 << 20, 2000).await;
+        assert!(r.is_err());
+        let address = http_server(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 2000000\r\n\r\n",
+            |_| async {},
+        )
+        .await;
+        let (r, got, _) = fetch(&address, 1 << 20, 2000).await;
+        assert!(r.is_err() && got == 0);
+        // What the sink refuses ends it.
+        let address = http_server(b"HTTP/1.1 200 OK\r\n\r\nabcdef", |_| async {}).await;
+        let mut sink = |_: &[u8]| Err(Error::Invalid("not wanted"));
+        let limits = Limits::new(100, Duration::from_secs(5));
+        let r = http::get_to(&address, "/x", &limits, Duration::from_secs(1), &mut sink).await;
+        assert!(matches!(r, Err(Error::Invalid(_))), "{r:?}");
+    }
+}
+
+/// A server from before signed actions is told as the web client tells it,
+/// by the older unsigned frames, and only for what it has one for; what is
+/// sent has its ends, and nothing is signed and sent for what has none.
+#[tokio::test]
+async fn a_server_from_before_signed_actions_is_told_by_the_older_frames() {
+    use schatter_core::wire::{Action, ChannelKind, Role};
+    let (told, heard) = tokio::sync::mpsc::unbounded_channel::<Value>();
+    let options = server(move |mut ws| async move {
+        let key = me();
+        handshake(&mut ws, &key).await;
+        loop {
+            let frame = hear(&mut ws).await;
+            if frame.is_null() {
+                break;
+            }
+            let _ = told.send(frame);
+        }
+    })
+    .await;
+    let mut heard = heard;
+    let (session, _) = connect(&options).await.unwrap();
+    let handle = session.handle();
+    let user = "ab".repeat(32);
+    let id = "c".repeat(26);
+    for action in [
+        Action::ChannelCreate {
+            name: "news".into(),
+            kind: ChannelKind::Voice,
+            view: None,
+        },
+        Action::ChannelDelete { id: id.clone() },
+        Action::ServerUpdate {
+            name: Some("Lounge".into()),
+            invites_by: None,
+        },
+        Action::InviteCreate {
+            max_uses: Some(3),
+            expires_in: Some(3600),
+        },
+        Action::InviteCreate {
+            max_uses: None,
+            expires_in: None,
+        },
+        Action::Role {
+            user: user.clone(),
+            role: Role::Mod,
+        },
+    ] {
+        handle.act_unsigned(&action).await.unwrap();
+    }
+    let mut frames = Vec::new();
+    for _ in 0..6 {
+        let frame = tokio::time::timeout(Duration::from_secs(2), heard.recv())
+            .await
+            .expect("the frame came")
+            .unwrap();
+        frames.push(frame);
+    }
+    assert_eq!(
+        frames,
+        [
+            json!({"t": "channel_create", "name": "news", "kind": "voice"}),
+            json!({"t": "channel_delete", "id": id}),
+            json!({"t": "server_rename", "name": "Lounge"}),
+            json!({"t": "invite_create", "max_uses": 3, "expires_in": 3600}),
+            json!({"t": "invite_create"}),
+            json!({"t": "set_role", "user": user, "role": "mod"}),
+        ]
+    );
+    // What there is no older frame for is not said, and is not signed and
+    // sent as something else; what would break a line, or is no id, is not
+    // sent either.
+    let refused = [
+        Action::Leave,
+        Action::Kick {
+            user: user.clone(),
+            reason: None,
+        },
+        Action::ServerUpdate {
+            name: None,
+            invites_by: Some("member".into()),
+        },
+        Action::ServerUpdate {
+            name: Some("both".into()),
+            invites_by: Some("member".into()),
+        },
+        Action::ChannelCreate {
+            name: "a\nb".into(),
+            kind: ChannelKind::Text,
+            view: None,
+        },
+        Action::ChannelCreate {
+            name: "private".into(),
+            kind: ChannelKind::Text,
+            view: Some(vec![user.clone()]),
+        },
+        Action::ChannelDelete { id: "no".into() },
+        Action::Role {
+            user: "x".into(),
+            role: Role::Admin,
+        },
+    ];
+    for action in &refused {
+        assert!(
+            matches!(handle.act_unsigned(action).await, Err(Error::Invalid(_))),
+            "{action:?}"
+        );
+    }
+    assert!(
+        tokio::time::timeout(Duration::from_millis(300), heard.recv())
+            .await
+            .is_err(),
+        "nothing more was sent"
+    );
+}
+
+/// A server that orders, renames or leaves out the codecs of the line a
+/// screen goes on. What the core tells as the codec it lists first is one
+/// the connection can send in, or none; never a codec the server would
+/// refuse, and never a panic.
+#[test]
+fn the_first_codec_of_a_screen_line_is_one_that_can_be_sent() {
+    use schatter_core::voice::{Output, VideoCodec, Voice};
+    use schatter_core::wire::ScreenSlots;
+    use std::time::Instant;
+    use str0m::change::SdpOffer;
+    use str0m::media::{Direction, MediaKind};
+    use str0m::{Candidate, Rtc};
+    str0m::crypto::from_feature_flags().install_process_default();
+    let mangles: [fn(&str) -> String; 5] = [
+        |sdp| sdp.to_owned(),
+        // The m-line's payload types the other way round.
+        |sdp| {
+            sdp.lines()
+                .map(|line| match line.strip_prefix("m=video ") {
+                    Some(rest) => {
+                        let mut f: Vec<&str> = rest.split(' ').collect();
+                        f[2..].reverse();
+                        format!("m=video {}", f.join(" "))
+                    }
+                    None => line.to_owned(),
+                })
+                .collect::<Vec<_>>()
+                .join("\r\n")
+                + "\r\n"
+        },
+        |sdp| sdp.replace("VP8/90000", "VP9/90000"),
+        |sdp| sdp.replace("profile-level-id=42e01f", "profile-level-id=zz"),
+        // Another line is named as the screen's.
+        |sdp| sdp.to_owned(),
+    ];
+    for (n, mangle) in mangles.iter().enumerate() {
+        let now = Instant::now();
+        let mut voice = Voice::new("127.0.0.1:40000".parse().unwrap(), now).unwrap();
+        let offer = voice.join_offer().unwrap();
+        let mut server = Rtc::builder()
+            .set_ice_lite(true)
+            .set_rtp_mode(true)
+            .clear_codecs()
+            .enable_opus(true, false)
+            .enable_vp8(true)
+            .enable_h264(true)
+            .build(now);
+        server.add_local_candidate(
+            Candidate::host("127.0.0.1:50000".parse().unwrap(), "udp").unwrap(),
+        );
+        let answer = server
+            .sdp_api()
+            .accept_offer(SdpOffer::from_sdp_string(&offer).unwrap())
+            .unwrap();
+        voice.answer(&answer.to_sdp_string()).unwrap();
+        let mut change = server.sdp_api();
+        change.add_media(MediaKind::Video, Direction::RecvOnly, None, None, None);
+        let (next, _pending) = change.apply().unwrap();
+        let next = next.to_sdp_string();
+        // The line just added is the last.
+        let mid = next
+            .lines()
+            .filter_map(|l| l.strip_prefix("a=mid:"))
+            .next_back();
+        let video = if n == 4 { "audio?" } else { mid.unwrap() };
+        let slots = ScreenSlots {
+            video: video.trim().into(),
+            audio: None,
+        };
+        let next = mangle(&next);
+        if voice.offer(&next, Some(&slots)).is_err() {
+            continue;
+        }
+        let mut first = None;
+        for _ in 0..10_000 {
+            match voice.poll() {
+                Output::Wait(_) => break,
+                Output::Event(VoiceEvent::ScreenReady { first: f, .. }) => first = Some(f),
+                _ => {}
+            }
+        }
+        let first = first.expect("the slots were told");
+        let expected = match n {
+            // The server lists VP8 first, as a browser would send it there.
+            0 | 3 => Some(VideoCodec::Vp8),
+            // H.264 first, or VP8 gone.
+            1 | 2 => Some(VideoCodec::H264),
+            _ => None,
+        };
+        assert_eq!(first, expected, "mangle {n}");
+        if let Some(codec) = first {
+            let sent = voice.send_screen_video(now, codec, &[0, 0, 0, 1, 0x65, 0x88]);
+            assert!(
+                !matches!(&sent, Err(Error::Invalid(why)) if why.contains("does not take")),
+                "mangle {n}: {codec:?} cannot be sent: {sent:?}"
+            );
+        }
+    }
+}
+
+/// A server that sends messages and pages of history, asked for or not,
+/// for every one of many channels: the state keeps the logs of no more
+/// than [`schatter_core::state::MAX_LOGS`] channels, as the web client.
+#[test]
+fn a_server_cannot_make_a_log_for_every_channel() {
+    use schatter_core::state::{MAX_LOGS, State};
+    let channels: Vec<Value> = (0..200)
+        .map(|n| json!({"id": format!("c{n}"), "name": format!("c{n}"), "kind": "text", "position": n, "can": ["view", "send"]}))
+        .collect();
+    let ready = json!({
+        "t": "ready",
+        "me": {"id": "ab".repeat(32), "name": "Olivia", "role": "member"},
+        "server": {"id": "s", "name": "S"},
+        "channels": channels,
+    });
+    let Ok(Frame::Ready(ready)) = Frame::parse(&ready.to_string()) else {
+        panic!("the ready")
+    };
+    let mut state = State::new(*ready);
+    for n in 0..200 {
+        let m = json!({"seq": 1, "id": format!("msg{n:017}"), "channel": format!("c{n}"),
+            "author": "cd".repeat(32), "content": "x".repeat(1000), "ts": 1, "at": 1, "sig": ""});
+        let history = json!({"t": "history", "channel": format!("c{n}"), "messages": [m.clone()],
+            "more": true, "more_after": false});
+        let message = json!({"t": "message", "m": m});
+        for frame in [history, message] {
+            if let Ok(frame) = Frame::parse(&frame.to_string()) {
+                state.apply(&frame);
+            }
+        }
+    }
+    let kept = (0..200)
+        .filter(|n| state.log(&format!("c{n}")).is_some())
+        .count();
+    assert!(kept > 0 && kept <= MAX_LOGS, "{kept} logs");
+    assert!(state.log("c199").is_some(), "the newest page is kept");
+}
+
+/// A page of the audit log, the answer to an action and an invite are
+/// only passed on, so they are held to what a server sends like the
+/// other such frames: a page of a hundred entries of at most 4 kB each,
+/// an id, a code. An honest page is passed on; one larger than any server
+/// sends is unreadable, and the session goes on.
+#[tokio::test]
+async fn audit_pages_answers_and_invites_larger_than_any_server_sends_are_not_passed_on() {
+    let big = 100_000;
+    let u = "ab".repeat(32);
+    let entry = |seq: i64, act: Value| {
+        json!({"seq": seq, "id": format!("act{seq:016}"), "actor": u, "ts": 5, "at": 6,
+               "act": act, "sig": null})
+    };
+    let page =
+        |entries: Vec<Value>| json!({"t": "audit", "more": true, "entries": entries, "next": 1});
+    // As large as an honest server makes one.
+    let honest = page(
+        (1..=100)
+            .map(|n| {
+                entry(
+                    n,
+                    json!(format!(
+                        "{{\"k\":\"leave\",\"x\":\"{}\"}}",
+                        "y".repeat(4000)
+                    )),
+                )
+            })
+            .collect(),
+    );
+    let mut options = saying(me(), vec![honest]).await;
+    options.timeouts.idle = Duration::from_secs(5);
+    let (mut session, _) = connect(&options).await.unwrap();
+    match next(&mut session).await {
+        Event::Frame(Frame::Audit { entries, .. }) => assert_eq!(entries.len(), 100),
+        other => panic!("{other:?}"),
+    }
+
+    let one = entry(1, json!("{}"));
+    let bad = vec![
+        page(vec![one.clone(); 5000]),
+        page(vec![with(&one, "act", long(big))]),
+        page(vec![with(&one, "id", long(big))]),
+        page(vec![with(&one, "actor", long(big))]),
+        page(vec![with(&one, "sig", long(big))]),
+        json!({"t": "acted", "id": long(big)}),
+        json!({"t": "invite", "code": long(big)}),
+    ];
+    all_refused(bad).await;
+}
+
+/// A challenge belongs to the handshake. After it, one that names another
+/// id is the same as a `server` that does: reported as forged, and the
+/// connection ends. One that names this server is not what any server
+/// sends, and is not passed on.
+#[tokio::test]
+async fn a_challenge_after_the_login_is_not_believed() {
+    let other = me();
+    let other_id = other.id().to_owned();
+    let options = server(move |mut ws| async move {
+        let key = me();
+        handshake(&mut ws, &key).await;
+        let nonce = "ab".repeat(32);
+        let challenge = |id: &str| {
+            json!({"t": "challenge", "v": 1, "server": info(id), "nonce": nonce,
+                   "sig": "00".repeat(64)})
+        };
+        say(&mut ws, challenge(key.id())).await;
+        say(&mut ws, json!({"t": "invite", "code": "here"})).await;
+        say(&mut ws, challenge(&other_id)).await;
+        // Nothing after that is read.
+        say(&mut ws, json!({"t": "invite", "code": "late"})).await;
+        park(ws).await;
+    })
+    .await;
+    let (mut session, _first) = connect(&options).await.unwrap();
+    assert!(matches!(next(&mut session).await, Event::Unreadable(_)));
+    assert_eq!(
+        next(&mut session).await,
+        Event::Frame(Frame::Invite {
+            code: "here".into()
+        })
+    );
+    assert_eq!(
+        next(&mut session).await,
+        Event::Forged {
+            what: "server",
+            user: other.id().to_owned()
+        }
+    );
+    assert!(matches!(
+        next(&mut session).await,
+        Event::Closed(Closed::Remote(_))
+    ));
 }

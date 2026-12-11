@@ -16,13 +16,14 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte';
   import { app } from '../lib/app.svelte';
-  import { limitOf, type Channel, type MetaFile } from '../lib/protocol';
+  import { limitOf, type Channel } from '../lib/protocol';
   import { REACT_NAMES, type EphItem, type ServerConn, type ShownReaction, type UiMessage } from '../lib/server.svelte';
   import { parseMarkup, plainText } from '../lib/markup';
   import { blocksText, formatCopy, selectedIn, type CopyPart } from '../lib/copy';
   import { t, tn } from '../lib/i18n.svelte';
   import { filesLabel } from '../lib/files';
-  import { dayKey, formatDay, formatFull, formatTime, formatBytes } from '../lib/util';
+  import { STAGED_CHANNELS, type StagedFile } from '../lib/staged';
+  import { copyText, dayKey, formatDay, formatFull, formatTime, formatBytes } from '../lib/util';
   import EmojiPicker from './EmojiPicker.svelte';
   import Inbox from './Inbox.svelte';
   import Rich from './Rich.svelte';
@@ -30,6 +31,7 @@
   import Avatar from './Avatar.svelte';
   import Icon from './Icon.svelte';
   import Attachments from './Attachments.svelte';
+  import ContextMenu, { ours, pointOf, type Point } from './ContextMenu.svelte';
   import GameInvite from './GameInvite.svelte';
   import GameMenu from './GameMenu.svelte';
   import GamePanel from './GamePanel.svelte';
@@ -62,7 +64,8 @@
     let k = 0;
     for (const m of items) {
       const newDay = !prev || dayKey(prev.at) !== dayKey(m.at);
-      const head = newDay || prev!.author !== m.author || m.at - prev!.at > GROUP_MS;
+      // A reply starts a group of its own, as in the native client: who answers stands above it.
+      const head = newDay || prev!.author !== m.author || m.at - prev!.at > GROUP_MS || !!m.re;
       const before: EphItem[] = [];
       while (k < ephs.length && ephs[k].at <= m.at && !m.pending) before.push(ephs[k++]);
       rows.push({ m, head: head || before.length > 0, day: newDay ? formatDay(m.at) : null, before });
@@ -341,7 +344,7 @@
     if (p === undefined) return '…';
     if (p === null) return t('chat.preview.deleted');
     if (p === 'unsigned') return t('chat.preview.unsigned');
-    return `${conn.memberName(p.author)}: ${p.content ? plainText(p.content, nameOf).slice(0, 140) : filesLabel(p.meta)}`;
+    return `${conn.memberName(p.author)}: ${p.content ? plainText(p.content, nameOf, ' · ').slice(0, 140) : filesLabel(p.meta)}`;
   }
 
   // Scroll to a message that was jumped to, and mark it for a moment.
@@ -453,17 +456,9 @@
     grow();
   });
 
-  // Files waiting in the composer. Each uploads as soon as it is added.
-  interface Chip {
-    file: File;
-    spoiler: boolean;
-    sent: number;
-    of: number;
-    done?: MetaFile;
-    error?: string;
-    stop: AbortController;
-  }
-  let chips = $state<Chip[]>([]);
+  // Files waiting in the composer. They wait in their channel as drafts do, and go on uploading
+  // while the person looks elsewhere (staged.ts).
+  const chips = $derived(app.staged.of(conn.base, channel.id));
   let fileInput = $state<HTMLInputElement>();
 
   // Ephemeral: to whoever is here now, kept by nobody. Its files stay here until it is sent.
@@ -482,23 +477,32 @@
       ? !!conn.info?.limits?.eph_files && (dm || conn.can(channel.id, 'attach'))
       : !dm && !editing && conn.has('files') && !!conn.info?.limits?.upload && conn.can(channel.id, 'attach'),
   );
-  const waiting = $derived(!eph && chips.some((c) => !c.done));
+  // One that failed does not hold the message back: it says why, and is not sent.
+  const waiting = $derived(!eph && chips.some((c) => !c.done && !c.error));
 
   function toggleEph() {
     eph = !eph;
-    for (const c of chips) c.stop.abort();
-    chips = [];
+    app.staged.clear(conn.base, channel.id);
     ephChips = [];
     replyTo = null;
     input?.focus();
   }
 
-  // What was waiting for another channel is dropped.
+  // Its key (lib/keys.ts) works wherever the keys are; when it is on, it can always be put off.
+  $effect(() => {
+    const key = () => {
+      if (canEph || eph) toggleEph();
+    };
+    app.ephKey = key;
+    return () => {
+      if (app.ephKey === key) app.ephKey = null;
+    };
+  });
+
+  // What was to go ephemerally is kept by nobody, like its text: it does not wait for its channel.
   $effect(() => {
     void channel.id;
     return () => {
-      for (const c of chips) c.stop.abort();
-      chips = [];
       ephChips = [];
     };
   });
@@ -527,9 +531,16 @@
     if (eph) return addEphFiles(list);
     const max = conn.info?.limits?.upload ?? 0;
     const most = conn.info?.limits?.files_per_msg ?? 10;
+    // Where the files go, also once the person has moved on.
+    const { base } = conn;
+    const at = channel.id;
     for (const file of list) {
       if (chips.length >= most) {
         conn.notice = tn('chat.filesMost', most);
+        break;
+      }
+      if (!app.staged.room(base, at)) {
+        conn.notice = t('chat.filesElsewhere', { count: STAGED_CHANNELS });
         break;
       }
       if (file.size === 0) {
@@ -540,20 +551,22 @@
         conn.notice = t('chat.file.tooLarge', { name: file.name, size: formatBytes(max) });
         continue;
       }
-      const chip: Chip = $state({ file, spoiler: false, sent: 0, of: file.size, stop: new AbortController() });
-      chips.push(chip);
+      const chip: StagedFile = $state({ file, spoiler: false, sent: 0, of: file.size, stop: new AbortController() });
+      app.staged.add(base, at, chip);
       // The spoiler flag is added when sending, so a toggle during the upload still counts.
       conn
-        .upload(channel.id, file, {
+        .upload(at, file, {
           spoiler: false,
           onProgress: (sent, of) => ((chip.sent = sent), (chip.of = of)),
           signal: chip.stop.signal,
         })
         .then((f) => {
+          const here = app.staged.of(base, at);
+          if (!here.includes(chip)) return;
           // One upload backs one attachment: the same bytes twice would fail the whole message.
-          if (chips.some((c) => c !== chip && c.done?.h === f.h)) {
+          if (here.some((c) => c !== chip && c.done?.h === f.h)) {
             conn.notice = t('chat.file.duplicate');
-            chips = chips.filter((c) => c !== chip);
+            app.staged.remove(base, at, chip);
           } else chip.done = f;
         })
         .catch((e) => {
@@ -562,26 +575,32 @@
     }
   }
 
-  function removeChip(chip: Chip) {
-    chip.stop.abort();
-    chips = chips.filter((c) => c !== chip);
+  function removeChip(chip: StagedFile) {
+    app.staged.remove(conn.base, channel.id, chip);
   }
 
   function onPaste(e: ClipboardEvent) {
     if (!canAttach || !e.clipboardData?.files.length) return;
     e.preventDefault();
-    addFiles(e.clipboardData.files);
+    void attach(e.clipboardData.files);
+  }
+
+  /** Files to go with the message, an identity file among them held back: it holds a key. */
+  async function attach(list: Iterable<File>) {
+    const files = await app.withoutIdentities([...list]);
+    if (files.length) addFiles(files);
   }
 
   function onDrop(e: DragEvent) {
     if (!canAttach || !e.dataTransfer?.files.length) return;
     e.preventDefault();
-    addFiles(e.dataTransfer.files);
+    void attach(e.dataTransfer.files);
   }
 
   function send() {
     const text = draft.trim();
-    const attached = eph ? ephChips.length : chips.length;
+    const done = chips.filter((c) => c.done);
+    const attached = eph ? ephChips.length : done.length;
     if ((!text && !(attached && !editing)) || !conn.connected || waiting) return;
     const { content, at, all, here } = resolveMentions(text);
     if (content.length > maxContent) {
@@ -614,14 +633,14 @@
     // Writing something means being back in the present.
     if (log?.moreAfter) conn.present(channel.id);
     if (replyTo && replyPing && replyTo.author !== conn.me?.id) at.push(replyTo.author);
-    const files = chips.map((c) => ({ ...c.done!, ...(c.spoiler ? { sp: true as const } : {}) }));
+    const files = done.map((c) => ({ ...c.done!, ...(c.spoiler ? { sp: true as const } : {}) }));
     try {
       conn.sendMessage(channel.id, content, { re: replyTo?.id, at, all, here, files });
     } catch (e) {
       conn.notice = e instanceof Error ? e.message : t('chat.message.notSent');
       return;
     }
-    chips = [];
+    app.staged.clear(conn.base, channel.id);
     replyTo = null;
     picks = [];
     draft = '';
@@ -684,6 +703,50 @@
     };
   }
 
+  // A message's menu: a right click, the menu key or Shift+F10 on it, with what its toolbar does
+  // and its text to copy. Over a selection, a link, a picture or a film the browser's own menu is
+  // better (its Copy, Open link, Save image), and Shift with a right click always gives it.
+  let msgMenu = $state<{ channel: string; id: string; row: HTMLElement; at: Point | null; anchor: HTMLElement } | null>(null);
+  const menuFor = $derived(msgMenu?.channel === channel.id ? items.find((x) => x.id === msgMenu?.id) : undefined);
+  /** A press that may open the menu, and whether its row had a selection then: on a Mac the press selects a word. */
+  let press: { at: number; touch: boolean; selected: boolean } | null = null;
+
+  const selectionIn = (row: Element) => {
+    const sel = window.getSelection();
+    return !!sel && !sel.isCollapsed && sel.rangeCount > 0 && sel.getRangeAt(0).intersectsNode(row);
+  };
+
+  function onPress(e: PointerEvent) {
+    const touch = e.pointerType === 'touch';
+    const row = (e.target as Element).closest('article.msg');
+    press = row && (e.button === 2 || e.ctrlKey || touch) ? { at: e.timeStamp, touch, selected: selectionIn(row) } : null;
+  }
+
+  function onMenu(e: MouseEvent) {
+    const target = e.target as Element;
+    const row = target.closest<HTMLElement>('article.msg');
+    if (!row || !ours(e)) return;
+    if (target.closest('a, img, video, audio, input, textarea')) return;
+    const pressed = press && e.timeStamp - press.at < 2000 ? press : null;
+    press = null;
+    // A long press of a finger selects text; the toolbar is always there for a finger.
+    if (pressed?.touch) return;
+    if (pressed ? pressed.selected : selectionIn(row)) return;
+    const m = items.find((x) => x.id === row.dataset.id);
+    if (!m || m.pending || m.failed || !(mayReply || mayReact || textIn(m) || canEdit(m) || conn.canDelete(m))) return;
+    e.preventDefault();
+    if (selectionIn(row)) window.getSelection()?.removeAllRanges();
+    msgMenu = { channel: channel.id, id: m.id, row, at: pointOf(e), anchor: target instanceof HTMLElement ? target : row };
+  }
+
+  // What the menu holds, as the toolbar has it.
+  const mayReply = $derived(canWrite && conn.has('reply'));
+  const mayReact = $derived(canReact && conn.has('react'));
+  const canEdit = (m: UiMessage) => canWrite && conn.has('edit') && m.author === conn.me?.id;
+  /** The text of a message as copying the whole of it gives it, without name and time; none while it is folded away. */
+  const textIn = (m: UiMessage) =>
+    m.content && !(conn.blocked.includes(m.author) && !unfolded[m.id]) ? blocksText(parseMarkup(m.content), nameOf).trim() : '';
+
   // A timeout ends by itself; look again when it does.
   let now = $state(Date.now());
   const timedOutUntil = $derived((conn.timedOutUntil ?? 0) > now ? conn.timedOutUntil : null);
@@ -737,7 +800,16 @@
   {/key}
 {/if}
 
-<div class="messages scroll" bind:this={scroller} onscroll={onScroll} oncopy={onCopy} role="log" aria-label={t('chat.log', { label })}>
+<div
+  class="messages scroll"
+  bind:this={scroller}
+  onscroll={onScroll}
+  oncopy={onCopy}
+  onpointerdown={onPress}
+  oncontextmenu={onMenu}
+  role="log"
+  aria-label={t('chat.log', { label })}
+>
   <div class="inner">
     {#if log?.loaded && !log.more}
       {#if dm}
@@ -763,7 +835,7 @@
         class:failed={!!m.failed}
         data-testid="message"
         data-id={m.id}
-        class:marked={marked === m.id}
+        class:marked={marked === m.id || editing?.id === m.id}
         class:ping={m.ping}
         class:reacted={!!m.reactions?.length && m.verified !== false && !m.failed}
         data-author={m.author}
@@ -904,6 +976,47 @@
   />
 {/if}
 
+{#if msgMenu && menuFor && !menuFor.pending && !menuFor.failed}
+  {@const m = menuFor}
+  {@const row = msgMenu.row}
+  {@const text = textIn(m)}
+  <ContextMenu
+    at={msgMenu.at}
+    anchor={msgMenu.anchor}
+    label={t('chat.menu', { name: conn.memberName(m.author) })}
+    testid="message-menu"
+    onclose={() => (msgMenu = null)}
+  >
+    {#snippet children(pick)}
+      {#if mayReply}
+        <button class="menu-item" role="menuitem" data-testid="mm-reply" onclick={() => pick(() => startReply(m))}>{t('chat.reply')}</button>
+      {/if}
+      {#if mayReact}
+        <!-- The picker belongs to the toolbar's button, which shows while it is open. -->
+        <button
+          class="menu-item"
+          role="menuitem"
+          data-testid="mm-react"
+          onclick={() => pick(() => togglePicker(m, row.querySelector<HTMLElement>('[data-testid="message-react"]') ?? row))}
+        >
+          {t('chat.reactionAdd')}
+        </button>
+      {/if}
+      {#if text}
+        <button class="menu-item" role="menuitem" data-testid="mm-copy-text" onclick={() => pick(() => void copyText(text))}>{t('chat.copyText')}</button>
+      {/if}
+      {#if canEdit(m)}
+        <button class="menu-item" role="menuitem" data-testid="mm-edit" onclick={() => pick(() => startEdit(m))}>{t('chat.editMessage')}</button>
+      {/if}
+      {#if conn.canDelete(m)}
+        <button class="menu-item danger" role="menuitem" data-testid="mm-delete" onclick={() => pick(() => confirmDelete(m))}>
+          {t('chat.deleteMessage')}
+        </button>
+      {/if}
+    {/snippet}
+  </ContextMenu>
+{/if}
+
 <footer>
   {#if log?.moreAfter || away}
     <button class="present" data-testid="jump-present" onclick={toPresent}>
@@ -1029,7 +1142,7 @@
         hidden
         data-testid="attach-file"
         onchange={(e) => {
-          addFiles(e.currentTarget.files ?? []);
+          void attach([...(e.currentTarget.files ?? [])]);
           e.currentTarget.value = '';
         }}
       />
@@ -1067,7 +1180,7 @@
     {#if draft.length > maxContent - 400}
       <span class="remaining hint">{maxContent - draft.length}</span>
     {/if}
-    {#if draft.trim() || chips.length || (eph && ephChips.length)}
+    {#if draft.trim() || chips.some((c) => !c.error) || (eph && ephChips.length)}
       <button
         class="icon-btn send"
         aria-label={t('chat.send')}

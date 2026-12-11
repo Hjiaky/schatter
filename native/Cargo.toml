@@ -26,7 +26,19 @@ rune = { git = "https://github.com/anomalyco/rune", rev = "2f15e4a906489e6d6c844
 # repository at the same commit, moved together with `rune`.
 rune-fx = { git = "https://github.com/anomalyco/rune", rev = "2f15e4a906489e6d6c84498fd1c01d819132466e" }
 
+# Rune's crates `rune` and `rune-image` from the copy in ../third_party/rune
+# (the same commit, with three changes to its CPU painter and X11 frames:
+# ../third_party/rune/README.md), every other crate of Rune still from git
+# above. Moving the pin means a new copy with the changes made again. Taking
+# this away (and the two entries it moved in Cargo.lock back to git) undoes it.
+[patch."https://github.com/anomalyco/rune"]
+rune = { path = "../third_party/rune/crates/rune" }
+rune-image = { path = "../third_party/rune/crates/rune-image" }
+
 [patch.crates-io]
+# resvg 0.45.1 with three fixes, so that the pictures out of cases come out
+# as the web client's do in a browser: see third_party/resvg/SCHATTER.md.
+resvg = { path = "../third_party/resvg" }
 winit = { git = "https://github.com/anomalyco/rune", rev = "2f15e4a906489e6d6c84498fd1c01d819132466e" }
 sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "2f15e4a906489e6d6c84498fd1c01d819132466e" }
 parley_engine = { git = "https://github.com/anomalyco/rune", rev = "2f15e4a906489e6d6c84498fd1c01d819132466e" }
@@ -57,16 +69,25 @@ schatter-audio = { path = "crates/audio" }
 schatter-video = { path = "crates/video" }
 schatter-gate = { path = "crates/gate" }
 schatter-game = { path = "crates/game" }
-rune = { workspace = true }
+# The system's own Open and Save dialogs (attaching, saving a file, a
+# picture, the identity): without the feature every one of them answers
+# with an error and nothing opens (rfd on Windows, the portal on Linux).
+rune = { workspace = true, features = ["native-file-dialog"] }
 rune-fx = { workspace = true }
 # Only for the names of what Rune hands src/effects.rs to draw with: the
 # version Rune itself has, with what Rune asks of it.
 wgpu = { version = "~30.0.1", default-features = false }
 image = { version = "0.25.10", default-features = false, features = ["png"] }
+# The pictures out of cases (src/skin.rs), drawn as the web client draws
+# them, from SVG: the version Rune draws its SVG with, without fonts or
+# pictures inside a picture.
+resvg = { version = "0.45.1", default-features = false }
 getrandom = "0.4"
 log = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# The address of a link as a browser reads it (`ui/markup.rs`); already here by way of Rune and the core.
+url = "2"
 sha2 = "0.10"
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
@@ -87,6 +108,21 @@ x11rb = "0.13"
 # Not used by this program: Rune needs at least this version and does not
 # say so, and this line is what moves the lock there.
 wayland-client = "0.31.15"
+
+[target.'cfg(windows)'.dependencies]
+# Toasts under the program's own identity and its registration (src/desktop/
+# windows.rs), and the Downloads folder the shell knows (src/fetch.rs): the
+# versions Cargo.lock already holds for Rune's crates.
+windows = { version = "0.62.2", features = [
+    "Data_Xml_Dom",
+    "Foundation",
+    "UI_Notifications",
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_System_WinRT",
+    "Win32_UI_Shell",
+] }
+windows-registry = "0.6.1"
 
 [build-dependencies]
 # The program's icon in its resources, where GPUI takes the window's from;
@@ -113,6 +149,27 @@ opt-level = 3
 [profile.dev.package.rustfft]
 opt-level = 3
 
+# VP8 (crates/video/src/vp8.rs): unoptimised, the encoder is many times
+# slower, and a share in a debug build would give up nearly all its
+# pictures. (Built for debugging, the encoder still decodes every frame it
+# makes and compares, which is wanted in tests.)
+[profile.dev.package.vp8-encoder]
+opt-level = 3
+[profile.dev.package.vp8-decoder]
+opt-level = 3
+# AV1 (crates/video/src/av1.rs): unoptimised, the decoder takes some 90 ms
+# for a picture of 360p rather than 10, and the films' tests, which play
+# AV1 damaged hundreds of times, twice as long. Its checks of overflow stay.
+[profile.dev.package.fabric_av1]
+opt-level = 3
+# The encoder takes only this machine's own pictures, never what arrives,
+# and is safe Rust throughout: an overflow there would be a wrong picture,
+# not a way in. With the checks the release keeps elsewhere it took 28 ms
+# for a picture of 720p, without them 17 (`tests/speed.rs`, h264_and_vp8).
+# The decoder, which reads what others send, keeps them.
+[profile.release.package.vp8-encoder]
+overflow-checks = false
+
 # The game host interprets a game's code: unoptimised, wasmi is some ten
 # times slower, and a game's fuel per call would be worth that much less.
 [profile.dev.package.wasmi]
@@ -124,6 +181,41 @@ opt-level = 3
 [profile.dev.package.wasmi_collections]
 opt-level = 3
 [profile.dev.package.wasmparser]
+opt-level = 3
+# And the host itself: wasmi calls what a game imports with another
+# calling convention than Windows' own, and not optimised at all, a build
+# for Windows reads a wrong pointer there (found under Wine; a release
+# never did).
+[profile.dev.package.schatter-game]
+opt-level = 1
+
+# Pictures from servers (`src/fetch.rs`): unoptimised, a thumbnail of
+# 960 pixels takes 50 ms to decode and 200 ms to make smaller, and a
+# channel of pictures comes in at six a second.
+[profile.dev.package.image]
+opt-level = 3
+[profile.dev.package.png]
+opt-level = 3
+[profile.dev.package.fdeflate]
+opt-level = 3
+[profile.dev.package.zune-jpeg]
+opt-level = 3
+[profile.dev.package.zune-core]
+opt-level = 3
+[profile.dev.package.image-webp]
+opt-level = 3
+[profile.dev.package.gif]
+opt-level = 3
+[profile.dev.package.weezl]
+opt-level = 3
+
+# The pictures out of cases: unoptimised, a large one with a filter takes
+# seconds, and an opening shows empty tiles.
+[profile.dev.package.resvg]
+opt-level = 3
+[profile.dev.package.tiny-skia]
+opt-level = 3
+[profile.dev.package.tiny-skia-path]
 opt-level = 3
 
 [dev-dependencies]

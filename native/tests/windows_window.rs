@@ -1,8 +1,8 @@
 //! On Windows: the program starts, draws its window (DirectX) and keeps
 //! what it makes under %APPDATA% or where it is told. Its window is read
 //! back with the program's own GDI capture and has to be more than one
-//! colour. Run by the Windows CI job; not under Wine, which cannot draw
-//! it (DirectComposition).
+//! colour. Run by the Windows CI job, and under Wine by `windows.sh`: Wine
+//! has no DirectComposition, and Rune draws there on the processor.
 #![cfg(windows)]
 
 use std::io::BufRead;
@@ -53,7 +53,7 @@ fn the_window_is_drawn() {
     capturer.aim(&format!("window:{id}"), false).unwrap();
     let picture = capturer.grab().unwrap();
     let mut colours = std::collections::HashSet::new();
-    for p in picture.bgra.chunks_exact(4) {
+    for p in picture.bgra.as_chunks::<4>().0 {
         colours.insert((p[0], p[1], p[2]));
     }
     println!(
@@ -62,6 +62,19 @@ fn the_window_is_drawn() {
         picture.height,
         colours.len()
     );
+    // Kept where it is asked for, to be seen beside the web client's:
+    // its text is the system's font.
+    if let Some(path) = std::env::var_os("WINDOW_SHOT") {
+        let mut rgba = picture.bgra.clone();
+        for p in rgba.as_chunks_mut::<4>().0 {
+            p.swap(0, 2);
+            p[3] = 255;
+        }
+        image::RgbaImage::from_raw(picture.width, picture.height, rgba)
+            .expect("the picture is its size")
+            .save(&path)
+            .expect("the picture is kept");
+    }
     let _ = program.kill();
     let _ = program.wait();
     assert!(

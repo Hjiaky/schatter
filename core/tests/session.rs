@@ -530,6 +530,18 @@ async fn every_frame_both_ways() {
         .await
         .unwrap();
     wait(&mut owner, |f| matches!(f, Frame::Acl { .. }).then_some(())).await;
+    // The server's defaults are the lists of no channel at all: how a
+    // channel's dialog says "Server default: …".
+    owner
+        .request(Request::AclGet {
+            channel: String::new(),
+        })
+        .await
+        .unwrap();
+    wait(&mut owner, |f| {
+        matches!(f, Frame::Acl { channel, .. } if channel.is_empty()).then_some(())
+    })
+    .await;
 
     owner
         .request(Request::FilesList {
@@ -741,6 +753,15 @@ async fn addresses_nobody_answers_at() {
     // Not an address at all.
     let refused = Session::connect(&olivia, &Options::new("ftp://example.org")).await;
     assert!(matches!(refused, Err(Error::Address(_))), "{refused:?}");
+    // Without HTTPS, and not this computer or a network of one's own:
+    // refused before a name is looked up or a byte is sent.
+    for public in ["http://chat.example.org", "ws://8.8.8.8:4747"] {
+        let refused = Session::connect(&olivia, &Options::new(public)).await;
+        assert!(
+            matches!(&refused, Err(Error::Address(why)) if why.contains("https://")),
+            "{refused:?}"
+        );
+    }
     // TLS to a server that speaks none.
     let refused =
         Session::connect(&olivia, &Options::new(&format!("https://{}", server.addr))).await;

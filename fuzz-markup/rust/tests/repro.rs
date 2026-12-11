@@ -49,17 +49,71 @@ fn r23_3_override_before_a_link() {
 /// R23-5..8: where the two clients part (see the report for the web side).
 #[test]
 fn r23_5_to_8_differences() {
-    // R23-5: an address the web's URL parser refuses is a link here.
-    assert_eq!(parse("http://["), vec![Paragraph(vec![Link("http://[".into())])]);
-    assert_eq!(parse("http://\u{202E}x"), vec![Paragraph(vec![Link("http://\u{202E}x".into())])]);
+    // R23-5: an address the web's URL parser refuses was a link here; it
+    // is text now (the repository's own fix, `parses` in `markup.rs`).
+    assert_eq!(parse("http://["), vec![Paragraph(vec![Text("http://[".into())])]);
+    assert_eq!(parse("http://\u{202E}x"), vec![Paragraph(vec![Text("http://\u{202E}x".into())])]);
     // R23-6: a letter outside ASCII before the scheme: no link here, one on the web.
     assert_eq!(parse("ßhttp://a.b"), vec![Paragraph(vec![Text("ßhttp://a.b".into())])]);
-    // R23-7: U+FEFF is no space here (it is to JavaScript's \s), U+0085 is (it is not there).
-    assert_eq!(parse("http://x\u{FEFF}"), vec![Paragraph(vec![Link("http://x\u{FEFF}".into())])]);
+    // R23-7: U+FEFF was no space here (it is to JavaScript's \s) and is now
+    // one (it ends the address); U+0085 is one (it is not there).
+    assert_eq!(parse("http://x\u{FEFF}"), vec![Paragraph(vec![Link("http://x".into())])]);
     assert_eq!(parse("*a\u{0085}*"), vec![Paragraph(vec![Text("*a\u{0085}*".into())])]);
     // R23-8: an address of only punctuation is not taken whole, so marks inside it count.
     assert_eq!(
         parse("http://*****"),
         vec![Paragraph(vec![Text("http://".into()), Bold(vec![Text("*".into())])])]
     );
+}
+
+/// Found by `markup_parse` in December 2026: a link whose host is not ASCII
+/// is shown as the browser goes to it (`xn--…`), which is longer than what
+/// was written, and the target held the text shown to the length of the
+/// input. The parser is as meant; the bound is now the growth a host can
+/// have (`GROWTH`).
+#[test]
+fn an_idn_host_is_shown_longer_than_written_within_the_bound() {
+    use markup_fuzz::{GROWTH, check};
+    let input = std::fs::read_to_string("../inputs/idn-host-longer-than-written.txt").unwrap();
+    assert_eq!(input, "https://ü");
+    assert_eq!(parse(&input), vec![Paragraph(vec![Link("https://xn--tda".into())])]);
+    check(&input);
+    // The host that grows most of those that parse, three times in a row.
+    let worst = "https://㍿.㍿.㍿";
+    check(worst);
+    for c in ['ü', '㍿', '\u{10FFFF}', 'é'] {
+        let text = format!("https://{c}.{c}.{c}");
+        let Some(Paragraph(inline)) = parse(&text).into_iter().next() else { continue };
+        let shown: usize = inline
+            .iter()
+            .map(|n| if let Link(t) | Text(t) = n { t.len() } else { 0 })
+            .sum();
+        assert!(shown <= GROWTH * text.len(), "{text}: {shown}");
+        check(&text);
+    }
+}
+
+/// Found by `markup_parse` in December 2026: control characters in an
+/// address are shown as `%xx` (`shown()`), which is not what was written,
+/// and the target held a link to be written as it stands. As meant: a
+/// control character is not visible, `%01` is.
+#[test]
+fn a_control_character_in_an_address_is_shown_as_percent_xx() {
+    let input =
+        std::fs::read_to_string("../inputs/control-in-address-shown-as-percent.txt").unwrap();
+    let links: Vec<String> = parse(&input)
+        .iter()
+        .flat_map(|b| match b {
+            Paragraph(c) => c.clone(),
+            _ => vec![],
+        })
+        .filter_map(|n| if let Link(l) = n { Some(l) } else { None })
+        .collect();
+    assert_eq!(links.len(), 1);
+    assert!(links[0].contains("%01%00") && !links[0].contains('\u{1}'), "{links:?}");
+    markup_fuzz::check(&input);
+    // Printable ASCII is still shown as written.
+    for text in ["https://a.org/x", "see https://u@a.org:8080/p?q#f.", "https://a.org/%41"] {
+        markup_fuzz::check(text);
+    }
 }

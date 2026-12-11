@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!-- The program's manifest, in its resources (build.rs). It draws at each
+     monitor's own scale: Windows is told so before anything runs, not by
+     the call winit makes when its event loop is made, which comes after
+     the program has started (a window or a size asked for before it is
+     DPI-unaware and scaled by Windows, blurred). PerMonitorV2 from
+     Windows 10 1703, PerMonitor before it; `true/pm` for Windows 8.1. -->
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true/pm</dpiAware>
+      <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2, PerMonitor</dpiAwareness>
+    </windowsSettings>
+  </application>
+</assembly>

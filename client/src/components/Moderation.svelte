@@ -272,7 +272,8 @@
         <div class="item" data-testid="audit-entry">
           <div class="what">
             <span><b>{conn.memberName(e.actor)}</b> {describe(e.act)}</span>
-            <span class="hint">
+            <!-- An entry not signed by who it names, or signed wrongly, is marked as one not to trust. -->
+            <span class="hint" class:warn={e.verified !== true}>
               {formatFull(e.at)} ·
               {e.verified === true
                 ? t('dialogs.audit.signed')
@@ -324,5 +325,9 @@
 
   .check {
     padding-bottom: var(--s2);
+  }
+
+  .hint.warn {
+    color: var(--danger);
   }
 </style>

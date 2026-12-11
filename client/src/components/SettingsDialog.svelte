@@ -1,5 +1,5 @@
 <script module lang="ts">
-  type Tab = 'profile' | 'voice' | 'screen' | 'messages' | 'look' | 'about';
+  type Tab = 'profile' | 'voice' | 'screen' | 'messages' | 'look' | 'keys' | 'about';
   // Opening the settings again lands where they were left, until the page is reloaded.
   let last: Tab = 'profile';
 </script>
@@ -7,14 +7,16 @@
 <script lang="ts">
   import { app } from '../lib/app.svelte';
   import type { AttentionTrigger } from '../lib/attention';
-  import { exportIdentity } from '../lib/identity';
+  import { IDENTITY_EXT, IDENTITY_MOST, downloadIdentity, importIdentity, type Identity } from '../lib/identity';
   import type { DesktopKey } from '../lib/protocol';
+  import { canChooseOutput, choosable } from '../lib/devices';
   import { GATE_MAX_DB, GATE_MIN_DB, SCREEN_MBIT, type ScreenFps, keyLabel } from '../lib/settings.svelte';
   import { shareDetail } from '../lib/voice.svelte';
   import { ACCENT_MAX_CHROMA, ACCENT_PICKS, THEMES, accentColour, accentNow } from '../lib/themes';
   import { LOCALES, formatNumber, t, type Key } from '../lib/i18n.svelte';
-  import { cleanName, copyText, formatBytes, nameError, shortId } from '../lib/util';
+  import { cleanName, copyText, formatBytes, fingerprint, nameError } from '../lib/util';
   import { cardLook } from '../lib/look';
+  import { KEYS } from '../lib/keys';
   import Avatar from './Avatar.svelte';
   import SkinBand from './SkinBand.svelte';
   import Changelog from './Changelog.svelte';
@@ -24,7 +26,7 @@
   import Term from './Term.svelte';
 
   // `open`: the page asked for by whoever opened the settings (one's own card asks for the profile).
-  let { onclose, open }: { onclose: () => void; open?: 'profile' } = $props();
+  let { onclose, open }: { onclose: () => void; open?: 'profile' | 'about' } = $props();
 
   // The names of the themes, which are kept in lib/themes.ts in English. An id not listed here shows its own name.
   const THEME_NAME: Record<string, Key> = {
@@ -59,6 +61,7 @@
         ['screen', 'settings.tab.screen'],
         ['messages', 'settings.tab.messages'],
         ['look', 'settings.tab.look'],
+        ['keys', 'settings.tab.keys'],
         ['about', 'settings.tab.about'],
       ] as const
     )
@@ -124,9 +127,23 @@
   // What a server would refuse is said here, before the name is sent anywhere.
   const nameProblem = $derived(nameChanged ? nameError(cleanName(name), app.nameLimit) : null);
 
+  const inputs = $derived(choosable(devices, 'audioinput'));
+  const outputs = $derived(choosable(devices, 'audiooutput'));
+  // Where a browser cannot send its sound elsewhere, there is nothing to choose.
+  const pickOutput = canChooseOutput();
+
   $effect(() => {
     void voice.status; // device labels become available once the microphone was granted
-    void voice.listInputs().then((list) => (devices = list));
+    void voice.testing;
+    void voice.listDevices().then((list) => (devices = list));
+  });
+  // A device plugged in or out while the settings are open is in the lists at once.
+  $effect(() => {
+    const md = navigator.mediaDevices;
+    if (typeof md?.addEventListener !== 'function') return;
+    const update = () => void voice.listDevices().then((list) => (devices = list));
+    md.addEventListener('devicechange', update);
+    return () => md.removeEventListener('devicechange', update);
   });
 
   let notifyDenied = $state(false);
@@ -228,16 +245,11 @@
   }
 
   function doExport() {
-    const blob = new Blob([exportIdentity(app.identity)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `schatter-identity-${app.identity.pub.slice(0, 8)}.json`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    downloadIdentity(app.identity);
   }
+
+  // An identity from a file is asked about before it takes the place of the one in use.
+  let offered = $state<{ text: string; next: Identity } | null>(null);
 
   async function doImport(e: Event) {
     const input = e.currentTarget as HTMLInputElement;
@@ -246,14 +258,38 @@
     if (!file) return;
     importError = null;
     imported = false;
+    offered = null;
     try {
-      app.importIdentity(await file.text());
+      if (file.size > IDENTITY_MOST) throw new Error(t('core.identity.notFile'));
+      const text = await file.text();
+      const next = importIdentity(text);
+      if (next.pub === app.identity.pub) importError = t('settings.identity.already');
+      else offered = { text, next };
+    } catch (err) {
+      importError = (err as Error).message;
+    }
+  }
+
+  function replaceIdentity() {
+    if (!offered) return;
+    try {
+      app.importIdentity(offered.text);
       name = app.identity.name;
       imported = true;
     } catch (err) {
       importError = (err as Error).message;
     }
+    offered = null;
   }
+
+  /** The window's keys where this page runs (lib/keys.ts), named in its language: "Strg+Umschalt+S". */
+  const windowKeys = KEYS.flatMap((k) => {
+    const key = desktop ? k.desktop : k.browser;
+    if (!key) return [];
+    const words = { Ctrl: t('settings.shortcuts.ctrl'), Shift: t('settings.shortcuts.shift'), PageDown: t('settings.shortcuts.pageDown') };
+    const shown = key.replace(/Ctrl|Shift|PageDown/g, (m) => words[m as keyof typeof words]);
+    return [{ action: k.action, shown }];
+  });
 
   function changed(reacquire: boolean) {
     app.settings.save();
@@ -416,6 +452,10 @@
               {/if}
               <input bind:this={cardInput} type="file" accept="image/png,image/jpeg,image/gif" hidden data-testid="card-file" onchange={chooseCard} />
             </div>
+            <!-- With none chosen, the band is a stand-in, said so that it is not taken for a picture set. -->
+            {#if !app.cardPicture}
+              <p class="hint" data-testid="card-stand-in">{t(app.active?.skinOf(app.identity.pub) ? 'settings.card.worn' : 'settings.card.fromKey')}</p>
+            {/if}
             <p class="hint">{t(app.cardPicture ? 'settings.card.hintSet' : 'settings.card.hint')}</p>
             {#if cardError}<p class="error-text" role="alert" data-testid="card-error">{cardError}</p>{/if}
           </section>
@@ -433,7 +473,7 @@
               <span class="label">
                 <Term tip={t('settings.identity.pubKeyTip')}>{t('settings.identity.pubKey')}</Term>
               </span>
-              <span class="mono" title={app.identity.pub} data-testid="fingerprint">{shortId(app.identity.pub)}</span>
+              <span class="mono" title={app.identity.pub} data-testid="fingerprint">{fingerprint(app.identity.pub)}</span>
             </span>
             <button class="btn quiet" onclick={copyKey}>{copied ? t('common.copied') : t('common.copy')}</button>
           </div>
@@ -443,12 +483,28 @@
             <input
               bind:this={fileInput}
               type="file"
-              accept="application/json,.json"
+              accept=".{IDENTITY_EXT},.json,application/json"
               hidden
               data-testid="identity-file"
               onchange={doImport}
             />
           </div>
+          {#if offered}
+            <div class="ask" role="alertdialog" aria-labelledby="identity-ask">
+              <p id="identity-ask">
+                {t('settings.identity.replaceBody', {
+                  name: offered.next.name || t('settings.identity.unnamed'),
+                  key: fingerprint(offered.next.pub),
+                  current: app.identity.name || t('settings.identity.unnamed'),
+                })}
+              </p>
+              <div class="line">
+                <button class="btn quiet" onclick={() => (offered = null)}>{t('common.cancel')}</button>
+                <button class="btn" onclick={doExport}>{t('settings.identity.exportFirst')}</button>
+                <button class="btn danger" data-testid="identity-replace" onclick={replaceIdentity}>{t('settings.identity.replace')}</button>
+              </div>
+            </div>
+          {/if}
           {#if importError}<p class="error-text" role="alert">{importError}</p>{/if}
           {#if imported}<p class="hint" role="status">{t('settings.identity.imported', { name: app.identity.name })}</p>{/if}
         </section>
@@ -463,13 +519,30 @@
             <span class="label">{t('settings.voice.microphone')}</span>
             <select class="select" data-testid="input-device" bind:value={s.inputDevice} onchange={() => changed(true)}>
               <option value="">{t('settings.voice.systemDefault')}</option>
-              {#each devices as d, i (d.deviceId || i)}
-                {#if d.deviceId && d.deviceId !== 'default'}
-                  <option value={d.deviceId}>{d.label || t('settings.voice.microphoneN', { n: i + 1 })}</option>
-                {/if}
+              {#each inputs as d, i (d.deviceId)}
+                <option value={d.deviceId}>{d.label || t('settings.voice.microphoneN', { n: i + 1 })}</option>
               {/each}
             </select>
           </label>
+          {#if pickOutput}
+            <label class="field">
+              <span class="label">{t('settings.voice.output')}</span>
+              <select
+                class="select"
+                data-testid="output-device"
+                bind:value={s.outputDevice}
+                onchange={() => {
+                  app.settings.save();
+                  voice.applyOutput();
+                }}
+              >
+                <option value="">{t('settings.voice.systemDefault')}</option>
+                {#each outputs as d, i (d.deviceId)}
+                  <option value={d.deviceId}>{d.label || t('settings.voice.outputN', { n: i + 1 })}</option>
+                {/each}
+              </select>
+            </label>
+          {/if}
 
           <div class="field">
             <span class="label">{t('settings.voice.othersHearMe')}</span>
@@ -938,6 +1011,17 @@
             <span>{t('settings.look.lessMotion')}</span>
           </label>
         </section>
+      {:else if tab === 'keys'}
+        <section data-testid="window-keys">
+          {#each windowKeys as k (k.action)}
+            <div class="line">
+              <span class="grow">{t(`settings.shortcuts.${k.action}`)}</span>
+              <span class="mono" data-testid="window-key-{k.action}">{k.shown}</span>
+            </div>
+          {/each}
+          <p class="hint">{t('settings.shortcuts.hint')}</p>
+          {#if !desktop}<p class="hint">{t('settings.shortcuts.browser')}</p>{/if}
+        </section>
       {:else}
         <section>
           <p class="hint" data-testid="version">
@@ -1062,6 +1146,14 @@
   h3 {
     font-size: var(--fs-m);
     color: var(--text);
+  }
+
+  .ask {
+    display: grid;
+    gap: var(--s2);
+    padding: var(--s3);
+    border-radius: var(--radius-s);
+    background: var(--danger-soft);
   }
 
   .line {

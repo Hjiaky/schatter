@@ -22,6 +22,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
+use str0m::bwe::{Bitrate, BweKind};
 use str0m::change::{SdpAnswer, SdpOffer, SdpPendingOffer};
 use str0m::crypto::CryptoProvider;
 use str0m::format::{Codec, PayloadParams};
@@ -57,6 +58,25 @@ const OFFER_BURST: u32 = 64;
 const OFFER_EVERY: Duration = Duration::from_millis(250);
 /// How long the connection may take to come up, as the server allows.
 const CONNECT_WITHIN: Duration = Duration::from_secs(20);
+/// What the way to the server is taken to carry before it was measured.
+/// The measuring begins here and finds the rest by sending more for a
+/// moment and seeing what comes of it, which it can only do next to media
+/// of some size: a share of a screen that stands still stays near this
+/// until something moves (measured: 0.9 Mbit/s after ten seconds from 0.6
+/// with 40 kbit/s of pictures, 5.5 with 540). So it is what a share should
+/// be able to begin with, and more than a narrow line carries: there the
+/// first second or two of a share are late or lost, until it is measured.
+const ESTIMATE_START: u64 = 1_500_000;
+/// The most an estimate is passed on as, and the most that can be asked
+/// for: no server takes more of one screen.
+const ESTIMATE_MOST: u64 = 100_000_000;
+/// How often a new estimate is passed on at most, and how far it has to
+/// lie from the last one told. What a server acknowledges decides how
+/// often the engine has a new one; a server that acknowledges without end
+/// gets no more events out of it than this.
+const ESTIMATE_EVERY: Duration = Duration::from_millis(100);
+/// How often the engine says how the connection is doing ([`Link`]).
+const LINK_EVERY: Duration = Duration::from_secs(1);
 
 /// A track the server sends: one m-line of the connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -124,13 +144,45 @@ pub enum VoiceEvent {
     },
     /// The server set up the slots for this client's screen: frames can be
     /// sent. `audio`: whether there is one for the screen's sound.
-    ScreenReady { audio: bool },
+    /// `first`: of the codecs this client sends, the one the server's
+    /// offer lists first on the screen's line: what a browser sends where
+    /// the server does not rank codecs (no `codecs` feature).
+    ScreenReady {
+        audio: bool,
+        first: Option<VideoCodec>,
+    },
     /// The slots are gone: the share is over.
     ScreenEnded,
     /// A viewer needs a whole picture: make the next frame a keyframe.
     KeyframeWanted,
+    /// What the way to the server is now thought to carry, in bits a
+    /// second, all that is sent taken together. Measured from what the
+    /// server says arrived and when; it is the server's word, so it can
+    /// make a share worse than it had to be, and no more than that. Told
+    /// when it changed, ten times a second at most; one that finds the
+    /// queue full is dropped.
+    Estimate(u64),
+    /// How the connection did over the last second; dropped like sound
+    /// when the queue is full.
+    Link(Link),
     /// The connection is over, and why; nothing follows.
     Closed(String),
+}
+
+/// How the connection to the server is doing, as the engine counts it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Link {
+    /// The last estimate (see [`VoiceEvent::Estimate`]), once there is one.
+    pub estimate: Option<u64>,
+    /// There and back, in milliseconds.
+    pub rtt_ms: Option<u32>,
+    /// Of a thousand packets sent, how many the server says it missed.
+    pub lost_out: Option<u16>,
+    /// Of a thousand packets the server sent, how many did not arrive.
+    pub lost_in: Option<u16>,
+    /// Bytes of media sent and received since the connection began.
+    pub sent: u64,
+    pub received: u64,
 }
 
 /// What [`Voice::poll`] wants done.
@@ -172,6 +224,12 @@ pub struct Voice {
     /// Offers that may be taken now, as of `offered`.
     offers: u32,
     offered: Instant,
+    /// The time last heard of, for what the engine says without one.
+    clock: Instant,
+    /// The estimate as the engine last gave it, and as it was last passed
+    /// on, with when.
+    estimate: Option<u64>,
+    estimate_told: Option<(Instant, u64)>,
 }
 
 fn crypto() -> Arc<CryptoProvider> {
@@ -201,6 +259,8 @@ impl Voice {
             // ICE-lite. The codecs are the ones the server forwards.
             let mut rtc = Rtc::builder()
                 .set_crypto_provider(crypto())
+                .enable_bwe(Some(Bitrate::bps(ESTIMATE_START)))
+                .set_stats_interval(Some(LINK_EVERY))
                 .clear_codecs()
                 .enable_opus(true, false)
                 .enable_vp8(vp8)
@@ -231,6 +291,9 @@ impl Voice {
             lines: HashSet::new(),
             offers: OFFER_BURST,
             offered: now,
+            clock: now,
+            estimate: None,
+            estimate_told: None,
         })
     }
 
@@ -316,6 +379,7 @@ impl Voice {
                 Ok(answer) => answer,
                 Err(e) => return Err(v.fail(&format!("the server's offer: {e}"))),
             };
+            let first = screen.and_then(|s| first_video(sdp, &s.video));
             // The slots for a screen capture: the server receives on them,
             // so they are answered send only.
             let slots = screen.map(|s| Slots {
@@ -328,6 +392,7 @@ impl Voice {
                     v.video_began = None;
                     v.queued.push_back(VoiceEvent::ScreenReady {
                         audio: slots.audio.is_some(),
+                        first,
                     });
                 }
                 (true, None) => v.queued.push_back(VoiceEvent::ScreenEnded),
@@ -384,6 +449,7 @@ impl Voice {
         if stun_request(data) && !self.remote.contains(&from) {
             return;
         }
+        self.clock = self.clock.max(now);
         let _ = self.guarded(|v| {
             let Ok(receive) = Receive::new(Protocol::Udp, from, v.local, data) else {
                 return Ok(());
@@ -401,6 +467,7 @@ impl Voice {
 
     /// The time [`Output::Wait`] named has come.
     pub fn tick(&mut self, now: Instant) {
+        self.clock = self.clock.max(now);
         let _ = self.guarded(|v| {
             if let Err(e) = v.rtc.handle_input(Input::Timeout(now)) {
                 return Err(v.fail(&format!("the connection: {e}")));
@@ -513,6 +580,40 @@ impl Voice {
             {
                 self.queued.push_back(VoiceEvent::KeyframeWanted);
             }
+            RtcEvent::EgressBitrateEstimate(BweKind::Twcc { estimate, .. }) => {
+                let bits = bits_of(estimate);
+                self.estimate = Some(bits);
+                // Passed on when it moved by a twentieth or more, and not
+                // sooner than a tenth of a second after the last.
+                let news = match self.estimate_told {
+                    None => true,
+                    Some((at, told)) => {
+                        self.clock.saturating_duration_since(at) >= ESTIMATE_EVERY
+                            && bits.abs_diff(told) > told / 20
+                    }
+                };
+                if news {
+                    self.estimate_told = Some((self.clock, bits));
+                    self.queued.push_back(VoiceEvent::Estimate(bits));
+                }
+            }
+            RtcEvent::PeerStats(stats) => {
+                let per_mille = |fraction: Option<f32>| {
+                    fraction
+                        .filter(|f| f.is_finite())
+                        .map(|f| (f.clamp(0.0, 1.0) * 1000.0) as u16)
+                };
+                self.queued.push_back(VoiceEvent::Link(Link {
+                    estimate: self.estimate,
+                    rtt_ms: stats
+                        .rtt
+                        .map(|rtt| u32::try_from(rtt.as_millis()).unwrap_or(u32::MAX)),
+                    lost_out: per_mille(stats.egress_loss_fraction),
+                    lost_in: per_mille(stats.ingress_loss_fraction),
+                    sent: stats.bytes_tx,
+                    received: stats.bytes_rx,
+                }));
+            }
             _ => {}
         }
     }
@@ -589,6 +690,19 @@ impl Voice {
             if let Some(stream) = api.stream_rx_by_mid(track.0, None) {
                 stream.request_keyframe(str0m::media::KeyframeRequestKind::Pli);
             }
+            Ok(())
+        })
+    }
+
+    /// Says how much this client would send if the way carried it, in bits
+    /// a second: the engine then looks for that much room, by sending
+    /// more for a moment, and [`VoiceEvent::Estimate`] says what it found.
+    /// Without it nothing is looked for beyond what is sent anyway. It
+    /// sends nothing by itself and promises nothing.
+    pub fn want_bitrate(&mut self, bits: u64) -> Result<()> {
+        self.guarded(|v| {
+            let bits = bits.min(ESTIMATE_MOST);
+            v.rtc.bwe().set_bitrate(Bitrate::ZERO, Bitrate::bps(bits));
             Ok(())
         })
     }
@@ -673,6 +787,103 @@ fn source_of(stream_id: &str) -> Option<Source> {
     schatter_proto::screen_stream_user(stream_id).map(Source::Screen)
 }
 
+/// An estimate of the engine as bits a second: whatever it is, a number
+/// between nothing and [`ESTIMATE_MOST`].
+fn bits_of(estimate: Bitrate) -> u64 {
+    let bits = estimate.as_f64();
+    if bits.is_finite() && bits > 0.0 {
+        (bits as u64).min(ESTIMATE_MOST)
+    } else {
+        0
+    }
+}
+
+/// Of the codecs this client sends, the one an offer lists first on the
+/// m-line `mid`: a VP8, or an H.264 as [`fits`] takes it. One pass over
+/// the offer, whatever it holds; what does not read is passed over.
+fn first_video(sdp: &str, mid: &str) -> Option<VideoCodec> {
+    /// What a payload type of the line was said to be: its name (VP8,
+    /// H.264, or another), and whether its parameters are those of the
+    /// H.264 this client sends.
+    #[derive(Default, Clone, Copy)]
+    struct Kind {
+        vp8: bool,
+        h264: bool,
+        baseline: bool,
+    }
+    let mut payloads: Option<&str> = None;
+    let mut ours = false;
+    let mut kinds: HashMap<&str, Kind> = HashMap::new();
+    for line in sdp.lines().map(|line| line.trim_end_matches('\r')) {
+        if let Some(rest) = line.strip_prefix("m=") {
+            if ours {
+                break;
+            }
+            payloads = rest.splitn(4, ' ').nth(3);
+            kinds.clear();
+        } else if line.strip_prefix("a=mid:").map(str::trim) == Some(mid) {
+            ours = true;
+        } else if let Some(rest) = line.strip_prefix("a=rtpmap:") {
+            let (pt, name) = rest.split_once(' ').unwrap_or((rest, ""));
+            let name = name.split('/').next().unwrap_or("");
+            let kind = kinds.entry(pt).or_default();
+            kind.vp8 = name.eq_ignore_ascii_case("VP8");
+            kind.h264 = name.eq_ignore_ascii_case("H264");
+        } else if let Some(rest) = line.strip_prefix("a=fmtp:") {
+            let (pt, params) = rest.split_once(' ').unwrap_or((rest, ""));
+            let field = |key: &str| {
+                params
+                    .split(';')
+                    .filter_map(|p| p.trim().split_once('='))
+                    .find(|(k, _)| k.eq_ignore_ascii_case(key))
+                    .map(|(_, v)| v.trim())
+            };
+            let baseline = field("profile-level-id")
+                .and_then(|id| u32::from_str_radix(id, 16).ok())
+                == Some(0x42e01f);
+            let mode = field("packetization-mode") == Some("1");
+            kinds.entry(pt).or_default().baseline = baseline && mode;
+        }
+    }
+    if !ours {
+        return None;
+    }
+    payloads?
+        .split_ascii_whitespace()
+        .find_map(|pt| match kinds.get(pt) {
+            Some(kind) if kind.vp8 => Some(VideoCodec::Vp8),
+            Some(kind) if kind.h264 && kind.baseline => Some(VideoCodec::H264),
+            _ => None,
+        })
+}
+
+#[cfg(test)]
+mod first_video_tests {
+    use super::{VideoCodec, first_video};
+
+    const LINE: &str = "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=mid:0\r\na=rtpmap:111 opus/48000/2\r\n\
+        m=video 9 UDP/TLS/RTP/SAVPF 97 96 98\r\na=mid:1\r\na=rtpmap:96 VP8/90000\r\n\
+        a=rtpmap:97 rtx/90000\r\na=fmtp:97 apt=96;profile-level-id=42e01f;packetization-mode=1\r\n\
+        a=rtpmap:98 H264/90000\r\na=fmtp:98 profile-level-id=42e01f;packetization-mode=1\r\n";
+
+    #[test]
+    fn the_first_codec_this_client_sends_in_the_order_of_the_line() {
+        // rtx is passed over, though its parameters look like H.264's.
+        assert_eq!(first_video(LINE, "1"), Some(VideoCodec::Vp8));
+        let h264_first = LINE.replace("97 96 98", "98 96");
+        assert_eq!(first_video(&h264_first, "1"), Some(VideoCodec::H264));
+        // An H.264 of another profile is not what this client sends.
+        let high = h264_first
+            .replace("98 96", "98")
+            .replace("42e01f", "640c1f");
+        assert_eq!(first_video(&high, "1"), None);
+        assert_eq!(first_video(LINE, "0"), None);
+        assert_eq!(first_video(LINE, "2"), None);
+        assert_eq!(first_video("", "1"), None);
+        assert_eq!(first_video("m=video\na=mid:1\na=rtpmap:96", "1"), None);
+    }
+}
+
 fn fits(params: &PayloadParams, codec: VideoCodec) -> bool {
     let spec = params.spec();
     match codec {
@@ -694,6 +905,7 @@ enum Cmd {
     ScreenVideo(VideoCodec, Vec<u8>),
     ScreenAudio(Vec<u8>, u32),
     Keyframe(TrackId),
+    Want(u64),
     Closed(String),
     Leave,
 }
@@ -833,6 +1045,12 @@ impl Call {
         let _ = self.cmds.try_send(Cmd::Keyframe(track));
     }
 
+    /// How much a share would send if the way carried it (see
+    /// [`Voice::want_bitrate`]).
+    pub fn want_bitrate(&self, bits: u64) {
+        let _ = self.cmds.try_send(Cmd::Want(bits));
+    }
+
     /// Tells everyone whether this client is muted or deafened. Muting is
     /// then the application's to do: send no voice.
     pub async fn set_state(&self, muted: bool, deafened: bool) -> Result<()> {
@@ -898,6 +1116,11 @@ async fn run(
     let began = Instant::now();
     let mut connected = false;
     let mut told_server = false;
+    // The answer to an offer, until the session has room for it. The call
+    // goes on meanwhile: a server that stops reading holds up its answer,
+    // not the media. One at a time: a server that offers again before it
+    // could have read the answer to the last offer is not negotiating.
+    let mut answer: Option<String> = None;
     let mut buf = vec![0u8; 2000];
     'life: loop {
         if overrun.load(Ordering::Acquire) {
@@ -914,8 +1137,15 @@ async fn run(
                 Output::Event(event) => {
                     let last = matches!(event, VoiceEvent::Closed(_));
                     connected |= event == VoiceEvent::Connected;
-                    let media =
-                        matches!(event, VoiceEvent::Audio { .. } | VoiceEvent::Video { .. });
+                    // Media and measurements: the next one makes up for
+                    // one that found no room.
+                    let media = matches!(
+                        event,
+                        VoiceEvent::Audio { .. }
+                            | VoiceEvent::Video { .. }
+                            | VoiceEvent::Estimate(_)
+                            | VoiceEvent::Link(_)
+                    );
                     if media {
                         let _ = events.try_send(event);
                     } else if events.send(event).await.is_err() {
@@ -949,10 +1179,10 @@ async fn run(
                     let _ = voice.answer(&sdp);
                 }
                 Some(Cmd::Offer(sdp, screen)) => {
-                    if let Ok(answer) = voice.offer_at(Instant::now(), &sdp, screen.as_ref())
-                        && handle.request(Request::VoiceSdp { sdp: answer }).await.is_err()
-                    {
-                        voice.fail("the session is closed");
+                    if answer.is_some() {
+                        voice.fail("overrun");
+                    } else if let Ok(sdp) = voice.offer_at(Instant::now(), &sdp, screen.as_ref()) {
+                        answer = Some(sdp);
                     }
                 }
                 Some(Cmd::Voice(frame, samples, at)) => {
@@ -970,6 +1200,9 @@ async fn run(
                 Some(Cmd::Keyframe(track)) => {
                     let _ = voice.request_keyframe(track);
                 }
+                Some(Cmd::Want(bits)) => {
+                    let _ = voice.want_bitrate(bits);
+                }
                 Some(Cmd::Closed(reason)) => {
                     // The server ended it; there is nothing to tell it.
                     told_server = true;
@@ -977,10 +1210,73 @@ async fn run(
                 }
                 Some(Cmd::Leave) | None => voice.close(),
             },
+            room = handle.reserve(), if answer.is_some() => match (room, answer.take()) {
+                (Ok(room), Some(sdp)) => room.send(Request::VoiceSdp { sdp }),
+                _ => {
+                    voice.fail("the session is closed");
+                }
+            },
             _ = tokio::time::sleep_until(wake) => voice.tick(Instant::now()),
         }
     }
     if !told_server {
         let _ = handle.request(Request::VoiceLeave).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    fn estimate(bits: f64) -> RtcEvent {
+        RtcEvent::EgressBitrateEstimate(BweKind::Twcc {
+            estimate: Bitrate::from(bits),
+            can_probe: true,
+        })
+    }
+
+    /// An estimate comes out of what a server acknowledges, as often as it
+    /// likes: it is passed on a few times a second and no more, and
+    /// whatever number it is arrives as one between nothing and the most.
+    #[test]
+    fn estimates_are_held_to_a_rate_and_a_range() {
+        let start = Instant::now();
+        let mut voice = Voice::new("127.0.0.1:9".parse().unwrap(), start).unwrap();
+        for n in 0..100_000u32 {
+            voice.took(estimate(f64::from(n % 7) * 1e6));
+        }
+        assert_eq!(voice.queued.len(), 1, "one, while no time passed");
+        voice.queued.clear();
+
+        // A second of them, a thousand each millisecond.
+        for ms in 1..=1000u64 {
+            voice.tick(start + Duration::from_millis(ms));
+            for n in 0..1000u32 {
+                voice.took(estimate(f64::from(n) * 1e4));
+            }
+        }
+        let told = voice
+            .queued
+            .iter()
+            .filter(|e| matches!(e, VoiceEvent::Estimate(_)))
+            .count();
+        assert!((1..=10).contains(&told), "{told}");
+        voice.queued.clear();
+
+        for (ms, odd) in [f64::NAN, f64::INFINITY, -1.0, 1e30, 0.0]
+            .into_iter()
+            .enumerate()
+        {
+            voice.tick(start + Duration::from_secs(2 + ms as u64));
+            voice.took(estimate(odd));
+            assert!(voice.estimate.unwrap() <= ESTIMATE_MOST, "{odd}");
+        }
+        assert!(voice.queued.iter().all(|e| match e {
+            VoiceEvent::Estimate(bits) => *bits <= ESTIMATE_MOST,
+            _ => true,
+        }));
+        // And asking for more than there is asks for the most.
+        voice.want_bitrate(u64::MAX).unwrap();
     }
 }

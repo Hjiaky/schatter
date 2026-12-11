@@ -11,7 +11,7 @@ use std::net::SocketAddr;
 use std::time::Instant;
 
 use schatter_core::state::{self, State};
-use schatter_core::voice::{Output, Voice, VoiceEvent};
+use schatter_core::voice::{Output, VideoCodec, Voice, VoiceEvent};
 use schatter_core::wire::{Frame, ScreenSlots};
 use schatter_core::{Address, Identity};
 use str0m::change::SdpOffer;
@@ -36,7 +36,7 @@ fn frames() -> Vec<String> {
     let user = "ab".repeat(32);
     let sig = "cd".repeat(64);
     let server = format!(
-        r##"{{"id":"{user}","name":"S","open":false,"version":"0.1.0","build":"abc","features":["act","msg2"],"limits":{{"content":4000,"meta":4096,"name":32,"channel_name":48,"avatar":262144,"avatar_side":1024,"upload":100000000,"upload_chunk":524288,"files_per_msg":10,"screen_mbit":8,"card":262144,"card_width":1536,"card_height":512,"cases":200,"items":640,"case_minutes":30,"cases_daily":4,"case_gift":10}},"member_invites":false,"icon":"aa","desktop":{{"version":"1.0.0"}},"native":{{"version":"0.2.0","linux":{{"url":"/desktop/schatter-native-0.2.0-x86_64.AppImage","sha256":"ab","size":3}}}}}}"##
+        r##"{{"id":"{user}","name":"S","open":false,"version":"0.1.0","build":"abc","features":["act","msg2"],"limits":{{"content":4000,"meta":4096,"name":32,"channel_name":48,"server_name":48,"reason":200,"avatar":262144,"avatar_side":1024,"upload":100000000,"upload_chunk":524288,"files_per_msg":10,"screen_mbit":8,"card":262144,"card_width":1536,"card_height":512,"cases":200,"items":640,"case_minutes":30,"cases_daily":4,"case_gift":10}},"member_invites":false,"icon":"aa","desktop":{{"version":"1.0.0"}},"native":{{"version":"0.2.0","linux":{{"url":"/desktop/schatter-native-0.2.0-x86_64.AppImage","sha256":"ab","size":3}}}}}}"##
     );
     let member = format!(
         r##"{{"id":"{user}","name":"Mo","role":"mod","online":true,"muted_until":5,"groups":["g1"],"avatar":"aa","card":"{user}","skin":{{"tier":4,"seed":4294967295,"heat":1000}}}}"##
@@ -77,6 +77,9 @@ fn frames() -> Vec<String> {
         format!(
             r##"{{"t":"dm","dm":{{"channel":"d","peer":"{user}","last_seq":1,"read_seq":1}}}}"##
         ),
+        format!(
+            r##"{{"t":"dm","dm":{{"channel":"d","peer":"{user}","last_seq":1,"read_seq":1,"archived":1}}}}"##
+        ),
         format!(r##"{{"t":"dm_settings","blocked":["{user}"],"dm_open":false}}"##),
         format!(
             r##"{{"t":"poke","from":"{user}","id":"pok0000000000000001","ts":5,"text":"over here","sig":"{sig}"}}"##
@@ -112,6 +115,8 @@ fn frames() -> Vec<String> {
         format!(
             r##"{{"t":"audit","entries":[{{"seq":1,"id":"a","actor":"{user}","ts":1,"at":2,"act":"{{}}","sig":null}}],"more":true,"next":7}}"##
         ),
+        // A page of nothing the reader is shown, and where to go on from.
+        r##"{"t":"audit","entries":[],"more":true,"next":9000000000000000000}"##.into(),
         format!(
             r##"{{"t":"member_info","info":{{"user":"{user}","name":"n","status":"member","joined_at":1,"invite":"c","invited_by":null}}}}"##
         ),
@@ -187,6 +192,7 @@ fn too_large() -> Vec<String> {
         ),
         format!(r##"{{"t":"channel","channel":{{"id":"c1","name":"{big}","kind":"text"}}}}"##),
         format!(r##"{{"t":"dm","dm":{{"channel":"{big}","peer":"{user}"}}}}"##),
+        format!(r##"{{"t":"dm","dm":{{"channel":"d","peer":"{big}","archived":1}}}}"##),
         format!(
             r##"{{"t":"file_changed","channel":"c1","msg":"m","files":[{}]}}"##,
             vec![r##"{"id":"f","h":"h","n":"n"}"##; 100].join(",")
@@ -194,6 +200,55 @@ fn too_large() -> Vec<String> {
         format!(
             r##"{{"t":"ready","me":{{"id":"{user}","name":"x","role":"member"}},"server":{{"id":"{user}","name":"S"}},"groups":[{}]}}"##,
             vec![r##"{"id":"g","name":"n"}"##; 2000].join(",")
+        ),
+        // Frames that are only passed on: each larger than any server sends.
+        format!(r##"{{"t":"file_ticket","id":"f","url":"{big}"}}"##),
+        format!(r##"{{"t":"eph_sent","id":"{big}","to":1,"relay":false}}"##),
+        format!(
+            r##"{{"t":"eph_piece","id":"e","file":0,"at":0,"data":"{}"}}"##,
+            "A".repeat(300_000)
+        ),
+        format!(r##"{{"t":"eph_ack","id":"{big}"}}"##),
+        format!(r##"{{"t":"eph_end","id":"e","reason":"{big}"}}"##),
+        format!(
+            r##"{{"t":"files","channel":"c1","entries":[{}]}}"##,
+            vec![
+                format!(
+                    r##"{{"id":"f","folder":"/","name":"n","hash":"h","size":5,"mime":"x","uploader":"{user}","ts":5,"msg":"m"}}"##
+                );
+                5000
+            ]
+            .join(",")
+        ),
+        format!(r##"{{"t":"dm_settings","blocked":[{}],"dm_open":true}}"##, vec!["\"u\""; 5000].join(",")),
+        format!(r##"{{"t":"poked","id":"{big}"}}"##),
+        format!(r##"{{"t":"acl","channel":"c1","lists":{{"view":["{big}"]}}}}"##),
+        format!(r##"{{"t":"read","channel":"{big}","seq":1}}"##),
+        format!(r##"{{"t":"notify","scope":"{big}"}}"##),
+        format!(r##"{{"t":"channel_deleted","id":"{big}"}}"##),
+        format!(
+            r##"{{"t":"invites","invites":[{}]}}"##,
+            vec![format!(r##"{{"code":"c","created_by":"{user}","created_at":1}}"##); 5000].join(",")
+        ),
+        format!(
+            r##"{{"t":"bans","bans":[{{"user":"{user}","by":"{user}","at":1,"reason":"{big}"}}]}}"##
+        ),
+        format!(
+            r##"{{"t":"member_info","info":{{"user":"{user}","name":"{big}","status":"member","joined_at":1}}}}"##
+        ),
+        format!(r##"{{"t":"presence","presence":{{"user":"{big}","joined_at":1}}}}"##),
+        format!(
+            r##"{{"t":"screen_codecs","accepts":[{}]}}"##,
+            vec!["\"VP8\""; 5000].join(",")
+        ),
+        format!(r##"{{"t":"invite","code":"{big}"}}"##),
+        format!(r##"{{"t":"acted","id":"{big}"}}"##),
+        format!(
+            r##"{{"t":"audit","entries":[{{"seq":1,"id":"a","actor":"{user}","ts":1,"at":2,"act":"{big}","sig":null}}],"more":true,"next":7}}"##
+        ),
+        format!(
+            r##"{{"t":"audit","entries":[{}],"more":false}}"##,
+            vec![format!(r##"{{"seq":1,"id":"a","actor":"{user}","ts":1,"at":2,"act":"{{}}"}}"##); 5000].join(",")
         ),
     ]
 }
@@ -336,6 +391,45 @@ fn every_kind_of_frame_is_read() {
             state.apply(&frame);
             within_bounds(&state);
         }
+    }
+    // Those that are only passed on are said not to be within bounds, which
+    // the session takes for unreadable.
+    for text in too_large()
+        .iter()
+        .skip_while(|t| !t.contains("file_ticket"))
+    {
+        let frame = Frame::parse(text).unwrap_or_else(|e| panic!("{e}: {}", &text[..80]));
+        assert!(!frame.bounded(), "{}", &text[..80]);
+    }
+    // Every kind there is has its line among the frames.
+    let kinds: Vec<String> = frames()
+        .iter()
+        .filter_map(|t| {
+            let v: serde_json::Value = serde_json::from_str(t).ok()?;
+            v["t"].as_str().map(str::to_owned)
+        })
+        .collect();
+    for kind in [
+        "file_ticket",
+        "eph_sent",
+        "eph_piece",
+        "eph_ack",
+        "eph_end",
+        "files",
+        "file_changed",
+        "dm_settings",
+        "poked",
+        "acl",
+        "read",
+        "notify",
+        "channel_deleted",
+        "invites",
+        "bans",
+        "member_info",
+        "presence",
+        "screen_codecs",
+    ] {
+        assert!(kinds.iter().any(|k| k == kind), "no line for {kind}");
     }
     // What a later version adds is skipped, not refused.
     assert_eq!(
@@ -559,8 +653,12 @@ fn an_honest_exchange_still_works() {
     assert!(voice.join_offer().is_err(), "joining twice");
     let (answer, next) = honest(&offer);
     voice.answer(&answer).unwrap();
+    let mid = next
+        .lines()
+        .filter_map(|l| l.strip_prefix("a=mid:"))
+        .next_back();
     let slots = ScreenSlots {
-        video: "2".into(),
+        video: mid.unwrap().trim().into(),
         audio: None,
     };
     let reply = voice.offer(&next, Some(&slots)).unwrap();
@@ -574,7 +672,11 @@ fn an_honest_exchange_still_works() {
         }
     }
     assert!(
-        events.contains(&VoiceEvent::ScreenReady { audio: false }),
+        // The server lists VP8 first, as a browser would send it there.
+        events.contains(&VoiceEvent::ScreenReady {
+            audio: false,
+            first: Some(VideoCodec::Vp8),
+        }),
         "{events:?}"
     );
     // The tracks themselves are told once media flows; `tests/voice.rs`

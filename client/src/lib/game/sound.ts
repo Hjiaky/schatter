@@ -6,6 +6,7 @@
 // into a call.
 
 import type { Sound, SoundKind } from './runtime.ts';
+import { playOn } from '../devices.ts';
 
 export const RATE = 48_000;
 export const VARIANTS = 4;
@@ -175,9 +176,11 @@ export class GameSounds {
   private buffers = new Map<SoundKind, AudioBuffer[]>();
   private played = 0;
 
-  constructor() {
+  /** `sink`: the speakers chosen in the settings; empty for the system's default. */
+  constructor(sink = '') {
     try {
       this.ctx = new AudioContext();
+      void playOn(this.ctx, sink);
     } catch {
       this.ctx = null;
     }

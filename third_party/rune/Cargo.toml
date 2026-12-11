@@ -1,0 +1,165 @@
+# Rune (github.com/anomalyco/rune, MIT, see LICENSE) at commit 2f15e4a90648,
+# its crates `rune` and `rune-image` only, copied with three changes of ours
+# (README.md beside this file; native/RUNE-CHANGES.md). native/Cargo.toml takes them in
+# place of the git dependency with `[patch."https://github.com/anomalyco/rune"]`;
+# every other crate of Rune still comes from git at the same commit, named
+# below. The rest of this file is Rune's own root manifest, from
+# `[workspace.package]` on, with the paths of the crates not copied turned into
+# that git dependency, and its `[patch.crates-io]` pointing at the same commit
+# as native/Cargo.toml does.
+[workspace]
+resolver = "3"
+members = ["crates/rune", "crates/rune-image"]
+
+[patch.crates-io]
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "2f15e4a906489e6d6c84498fd1c01d819132466e" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "2f15e4a906489e6d6c84498fd1c01d819132466e" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "2f15e4a906489e6d6c84498fd1c01d819132466e" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "2f15e4a906489e6d6c84498fd1c01d819132466e" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "2f15e4a906489e6d6c84498fd1c01d819132466e" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "2f15e4a906489e6d6c84498fd1c01d819132466e" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "2f15e4a906489e6d6c84498fd1c01d819132466e" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "2f15e4a906489e6d6c84498fd1c01d819132466e" }
+
+[workspace.package]
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+# Internal workspace crates.
+procwatch = { git = "https://github.com/anomalyco/rune", rev = "2f15e4a906489e6d6c84498fd1c01d819132466e" }
+rune = { path = "crates/rune", default-features = false }
+rune-core = { git = "https://github.com/anomalyco/rune", rev = "2f15e4a906489e6d6c84498fd1c01d819132466e" }
+rune-edit = { git = "https://github.com/anomalyco/rune", rev = "2f15e4a906489e6d6c84498fd1c01d819132466e" }
+rune-fx = { git = "https://github.com/anomalyco/rune", rev = "2f15e4a906489e6d6c84498fd1c01d819132466e" }
+rune-gpu = { git = "https://github.com/anomalyco/rune", rev = "2f15e4a906489e6d6c84498fd1c01d819132466e", default-features = false }
+rune-highlights = { git = "https://github.com/anomalyco/rune", rev = "2f15e4a906489e6d6c84498fd1c01d819132466e" }
+rune-image = { path = "crates/rune-image", default-features = false }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "2f15e4a906489e6d6c84498fd1c01d819132466e", default-features = false }
+rune-knobs = { git = "https://github.com/anomalyco/rune", rev = "2f15e4a906489e6d6c84498fd1c01d819132466e" }
+rune-light = { git = "https://github.com/anomalyco/rune", rev = "2f15e4a906489e6d6c84498fd1c01d819132466e" }
+rune-luau = { git = "https://github.com/anomalyco/rune", rev = "2f15e4a906489e6d6c84498fd1c01d819132466e" }
+rune-media = { git = "https://github.com/anomalyco/rune", rev = "2f15e4a906489e6d6c84498fd1c01d819132466e", default-features = false }
+rune-mermaid = { git = "https://github.com/anomalyco/rune", rev = "2f15e4a906489e6d6c84498fd1c01d819132466e" }
+rune-motion = { git = "https://github.com/anomalyco/rune", rev = "2f15e4a906489e6d6c84498fd1c01d819132466e" }
+rune-notify = { git = "https://github.com/anomalyco/rune", rev = "2f15e4a906489e6d6c84498fd1c01d819132466e" }
+rune-ref = { git = "https://github.com/anomalyco/rune", rev = "2f15e4a906489e6d6c84498fd1c01d819132466e" }
+rune-spell = { git = "https://github.com/anomalyco/rune", rev = "2f15e4a906489e6d6c84498fd1c01d819132466e", default-features = false }
+rune-staging = { git = "https://github.com/anomalyco/rune", rev = "2f15e4a906489e6d6c84498fd1c01d819132466e" }
+rune-taffy = { git = "https://github.com/anomalyco/rune", rev = "2f15e4a906489e6d6c84498fd1c01d819132466e" }
+rune-text = { git = "https://github.com/anomalyco/rune", rev = "2f15e4a906489e6d6c84498fd1c01d819132466e", default-features = false }
+rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "2f15e4a906489e6d6c84498fd1c01d819132466e" }
+
+# Shared external crates.
+blake3 = "1"
+block2 = "0.6"
+bytemuck = { version = "1.25", features = ["derive"] }
+half = "2"
+image = { version = "0.25", default-features = false }
+js-sys = "0.3"
+libc = "0.2"
+miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
+moxcms = "0.8"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false }
+objc2-core-foundation = { version = "0.3", default-features = false }
+objc2-core-graphics = { version = "0.3", default-features = false }
+objc2-core-video = { version = "0.3", default-features = false }
+objc2-foundation = { version = "0.3", default-features = false }
+objc2-metal = { version = "0.3", default-features = false }
+parley = { version = "0.12", default-features = false }
+parley_engine = { version = "0.12", default-features = false }
+png = "0.18"
+pollster = "1"
+resvg = { version = "0.45", default-features = false }
+rustc-hash = "2"
+serde = "1"
+serde_json = "1"
+skrifa = "0.44"
+swash = "0.2.10"
+taffy = { version = "0.15", default-features = false }
+tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
+unicode-segmentation = "1.13"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+wasmi = { version = "1.1", default-features = false }
+web-sys = "0.3"
+wgpu = { version = "~30.0.1", default-features = false }
+wgpu-naga-bridge = "~30.0.1"
+windows = "0.62"
+windows-core = "0.62"
+windows-sys = "0.61"
+winit = { version = "0.30.13", default-features = false }
+zeroize = "1.8"
+
+# Full debug info for the workspace crates made a single `rune` test build use 18-23 GB of RAM;
+# line tables keep backtraces and file:line in panics at a fraction of that.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.release]
+codegen-units = 16
+incremental = true
+
+# Keep the optional `math` sandbox interpreter compact (saves ~558 KiB in FAT-LTO release builds
+# with zero effect on the UI thread since math typesets on a background worker and caches results).
+[profile.release.package.wasmi]
+opt-level = "z"
+[profile.release.package.wasmi_core]
+opt-level = "z"
+[profile.release.package.wasmi_ir]
+opt-level = "z"
+[profile.release.package.wasmi_collections]
+opt-level = "z"
+[profile.release.package.wasmparser]
+opt-level = "z"
+
+# Benchmarks and perf numbers. Same codegen as release, without incremental, which can move
+# frame timings. The runtime bench scripts refuse binaries built with any other profile.
+[profile.perf]
+inherits = "release"
+opt-level = 3
+codegen-units = 16
+lto = false
+debug = false
+incremental = false
+
+# `cargo bench` inherits release; scripts/check-reference-instructions.sh compares its instruction
+# counts across revisions.
+[profile.bench]
+incremental = false
+
+[profile.rune-hot]
+inherits = "dev"
+debug = 0
+incremental = true
+
+[profile.rune-hot.package.png]
+opt-level = 3
+
+[profile.rune-hot.package.fdeflate]
+opt-level = 3
+
+[workspace.lints.rust]
+# shared-lints begin
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+# shared-lints end
+unsafe_code = "deny" # pure-Rust crates use #![forbid(unsafe_code)]; FFI/SIMD leaf modules opt in locally
+
+[workspace.lints.clippy]
+# shared-lints begin
+await_holding_lock = "deny"
+await_holding_refcell_ref = "deny"
+dbg_macro = "deny"
+disallowed_methods = "deny"
+disallowed_types = "deny"
+expect_used = "warn"
+let_underscore_must_use = "deny"
+todo = "warn"
+undocumented_unsafe_blocks = "deny"
+unwrap_used = "warn"
+# shared-lints end

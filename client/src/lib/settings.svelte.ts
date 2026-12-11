@@ -27,7 +27,10 @@ export const SCREEN_MBIT = [2, 4, 6, 8, 12, 16] as const;
 export const SCREEN_MBIT_SERVER = 20;
 
 export interface SettingsData {
+  /** The microphone's device id; empty for the system's default. */
   inputDevice: string;
+  /** Where everything is heard (voices, shared screens, sounds, tones), by device id; empty for the system's default. */
+  outputDevice: string;
   echoCancellation: boolean;
   noiseSuppression: boolean;
   autoGainControl: boolean;
@@ -98,6 +101,7 @@ export interface SettingsData {
 
 const defaults: SettingsData = {
   inputDevice: '',
+  outputDevice: '',
   echoCancellation: true,
   noiseSuppression: true,
   autoGainControl: true,
@@ -175,6 +179,9 @@ function load(): SettingsData {
   if (stored.screenGameFps === undefined && stored.screenHint === 'motion' && stored.screenFps) {
     data.screenGameFps = stored.screenFps;
   }
+  // A device id is handed to the browser as it is: anything else is the default.
+  if (typeof data.inputDevice !== 'string') data.inputDevice = '';
+  if (typeof data.outputDevice !== 'string') data.outputDevice = '';
   const k = data.desktopKeys as Partial<SettingsData['desktopKeys']> | null;
   const key = (v: unknown) => (typeof v === 'string' && v ? v : null);
   data.desktopKeys = { mute: key(k?.mute), deafen: key(k?.deafen) };

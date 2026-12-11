@@ -54,6 +54,7 @@ export default {
   'voice.unsupported.secure': 'Voice needs a secure connection. Open this server over HTTPS (or via localhost) to use the microphone.',
 
   'voice.mic.lost': 'The microphone went away. Voice now uses the one the system has.',
+  'voice.mic.back': 'The chosen microphone is back.',
   'voice.share.failed': 'The screen could not be shared.',
   'voice.share.noSound': 'Shared without sound: this system cannot keep the call out of it.',
   'voice.share.detail': '{width} × {height} at {fps} fps, {mbit} Mbit/s, {codec}.',

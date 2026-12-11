@@ -370,7 +370,11 @@ signed" in the same quiet style as "signed".
 
 Clients from before `act` sent unsigned frames for the same things
 (`channel_create`, `channel_delete`, `server_rename`, `invite_create`,
-`set_role`); the server knows them and refuses them. One part of the server
+`set_role`); the server knows them and refuses them. A client sends them
+only to a server whose features lack `act`, and only for these five things
+(`act()` in the web client; `Handle::act_unsigned` in the Rust core, which
+sends nothing for any other action); a server that has `act` is told by
+`act` alone. One part of the server
 is still changed without a signature: its picture and the sound slots
 (owner, `set_icon`, `sound_slots`) and the soundboard (admin, `sound_add`,
 `sound_update`, `sound_delete`). The server writes each such change to the
@@ -727,8 +731,31 @@ name) and started. A copy that cannot replace itself (not an AppImage, a directo
 write to, a server without HTTPS) shows the link to the download as before. The hash proves
 the download arrived whole, not that the package is honest: it comes from the same server
 (known gap 18).
-The native client does the same with `native`: the link opens in the
-browser. A `desktop` field
+The native client does the same with `native` (`native/src/update.rs`),
+from the same source (the info each server it is on hands it, at the
+handshake and in `server` frames: nothing is asked of anyone else, and
+nothing on a timer), and checks at least as much. The offer: HTTPS, the
+server's own host, the path exactly `/desktop/<this system's package of
+that version>` (`schatter-native-<v>-x86_64.AppImage`,
+`schatter-native-<v>-windows-x86_64-setup.exe`), a release above its own
+version (never back, never a pre-release), 64 hex digits, 1 byte to
+1 GiB. On Update the package is streamed into a file made new for it,
+never held whole (`http::get_to` in the core: no redirect, the program's
+one `User-Agent` and nothing of the person's, an end at 30 seconds of
+silence, at 30 minutes and at the first byte beyond the size named); a
+file whose size or SHA-256 differs is removed. On Restart, once more: the
+size and the SHA-256; that it is an AppImage (ELF, marked `AI` 2) or a
+Windows program (`MZ`); and on Linux the version the new program says it
+is (`--version`, within 20 seconds, 256 bytes read), which has to be the
+one offered, so that a server cannot hand out an older release under a
+newer number. An AppImage (`$APPIMAGE`) in a folder the program may write
+to is renamed over the running one (taking the new version's name if the
+old one still had its release name) and started. A copy the installer put
+in place (its `uninstall.exe` beside it) loads into its own folder
+(`update/`) and runs the installer with `/S --updated`, which waits until
+the program has ended (30 seconds at most), replaces it and starts it.
+Anything else (a build of one's own, a copy unpacked by hand) cannot
+replace itself, and the link opens in the browser, as before. A `desktop` field
 with a foreign or malformed `url`, or a version that is not `n.n.n`, is
 ignored. The Windows installer is unsigned until there is a certificate.
 
@@ -826,8 +853,13 @@ The web client takes from a server only what a call can be: an offer or
 answer is a string of at most 512 KiB (`frames.ts`, as the core), the screen slots of an
 offer are short strings, and a remote voice or screen stream is kept only
 for a member of that server, at most 64 of each. A microphone that goes away
-mid-call is fetched again and the person told; a microphone or capture
-fetched and not taken into the call is stopped.
+mid-call is fetched again and the person told, and the chosen one is taken
+up again when it is plugged in again (`devicechange`, only while a
+microphone runs); a microphone or capture fetched and not taken into the
+call is stopped. Where the browser has `setSinkId`, everything the client
+plays goes to the speakers chosen in the settings; speakers that are gone
+play on the default, without an error and without asking again until they
+are listed again.
 
 A voice channel is written in as well (feature `voice_text`): it is a text
 channel that can also be joined. Everything a text channel takes it takes
@@ -842,7 +874,10 @@ one takes its messages and files along. The web client keeps the row of a
 voice channel for joining and puts a button beside it that opens what is
 written there and says what is unread; it shows neither on a server that
 does not list the feature, and sends nothing about a voice channel's text
-there. The native client does not show it yet (Known gaps).
+there. The native client does the same: a click of the mouse on the row
+opens what is written there and the second of a double click joins, and
+on a server without the feature a voice channel's messages are neither
+counted nor notified.
 
 Two things silence someone in a channel, and `voice_state` says which:
 `listen_only`, when the channel does not let them speak, and `gagged`, when a
@@ -957,16 +992,44 @@ bot or a command line: no window, no microphone, no codec.
   nobody signed is dropped, a deletion says whether whoever is named
   deleted. The server's nonce is 64 lowercase hex digits, as a server
   makes it, or the handshake ends. A `server` frame that names another id
-  is reported as forged, as a `ready` that does is. An edit does not name
+  is reported as forged, as a `ready` that does is, and ends the
+  connection: a server that says so after it proved a key is not the one
+  that was let in (`a_server_that_names_another_id_later_is_hung_up_on`); so is a
+  `challenge` after the login that names another id, and one that names
+  this server is unreadable (`a_challenge_after_the_login_is_not_believed`). An edit does not name
   its author; whoever keeps the messages checks it with the same functions
   (`State` does). The list of who reacted to a message (`reactions`) does
   not name its channel: the session remembers the channel of the last
   4096 messages it passed on verified and checks each entry against it,
   leaving out whoever did not sign; the list for a message it has not
   seen is dropped as unreadable.
+- **Address.** Without HTTPS a server is connected to, and asked for a
+  file, only on this computer or a network of one's own, as the desktop
+  app does it (`privateHost` in `client/src/lib/address.ts`,
+  `private_host` here): anywhere else whoever is on the way could read
+  and change what is said, and the address is refused before a name is
+  looked up. An address typed without a scheme is HTTPS unless it is one
+  of those. A browser brings `2130706433` and `127.1` into the form
+  `127.0.0.1` first; the core does not, and takes a name that ends in a
+  number as one's own only when it is four plain decimal numbers. The
+  native client shows the offer of a newer version by the same rule.
 - **Voice.** The WebRTC connection (str0m, the library the server uses),
   as a state machine without a socket, and a task that runs it on one:
   microphone up, voices and watched screens down, as encoded frames.
+  It measures what the way to the server carries (the engine's estimate
+  from what the server acknowledges, transport-wide) and says so
+  (`VoiceEvent::Estimate`), and once a second how the connection does
+  (`Link`: round trip, loss both ways, bytes). `want_bitrate` says how
+  much a share would send, and the engine looks for that much room with
+  padding; a call with voice alone sends nothing for it (measured: the
+  same bytes with and without). It starts at 1.5 Mbit/s and grows by
+  what is sent: next to 540 kbit/s of pictures it found 5.5 Mbit/s in
+  ten seconds, next to 40 kbit/s it stayed under one. The estimate is the server's word: a
+  server can make a share worse with it than it had to be, and no more.
+  It is passed on when it moved by a twentieth, ten times a second at
+  most, whatever a server acknowledges, and is a number up to 100
+  Mbit/s whatever the engine says; one that finds the queue full is
+  dropped like sound.
   Only Opus, VP8 and H.264 are taken. A STUN request from an address the
   server did not name as a candidate is dropped before the engine sees
   it: the server is ICE-lite and asks nothing, and such a request would
@@ -995,7 +1058,15 @@ It holds the server to what the server holds clients to:
    that is left out, one by one; the rest of its frame is read. Only a
    server that describes itself larger than any server does (in
    `challenge`, `ready` or `server`) is not read at all, since a client
-   keeps that description. What a server says in an error is quoted in a
+   keeps that description. The frames that are only passed on (files,
+   invites, bans, access lists, the blocked, who read what, the pieces of
+   ephemeral files and the rest, `Frame::bounded`) are unreadable if one of
+   their ids or texts is larger than that, or a list of them has more than
+   4096 entries (a server lists a thousand invites or bans, two thousand
+   files), or an upload address is longer than 2 kB. A page of the audit
+   log is held the same way (4096 entries, each id, actor and signature an
+   id's length, each action 64 kB; a server sends 100 entries of at most
+   4 kB), and so are an invite made and an action done (`acted`). What a server says in an error is quoted in a
    few hundred bytes (its code in 64, its message in 300), and what it
    refers to only if that is an id or a word of at most 64 letters,
    digits, `_` and `-`.
@@ -1003,7 +1074,10 @@ It holds the server to what the server holds clients to:
    every write have a time; a server that says nothing for 70 seconds (it
    pings every 25) is left. Leaving a call takes at most six seconds,
    whatever the call's task is waiting for: should it not end within
-   three, it is stopped and the server is told from here.
+   three, it is stopped and the server is told from here. A call's answer
+   to an offer waits for room in a connection the server does not read,
+   the call does not: its media and signalling go on, and a second offer
+   before the answer could be read ends it (`overrun`).
 4. **What would break a signature is not sent, and not believed.** A line
    break in a field that is signed as one line is refused here before it
    is signed. Before a signature that comes back counts, each field of the
@@ -1015,7 +1089,15 @@ It holds the server to what the server holds clients to:
    signatures are checked for one frame (an honest page holds 100):
    messages beyond that are passed on unverified, audit entries as
    unsigned, and reactions are left out. A conversation under an id that
-   is not its own is not passed on. An ephemeral message is passed on once
+   is not its own, or whose id or other person is longer than an id (the
+   id is a hash, which a server can make of megabytes), is not passed on, and a mark of its archive later than
+   its newest message is taken as the newest (a server keeps it so; a
+   later one would keep the conversation away whatever came into it).
+   Where a page of the audit log says to
+   go on from (`next`) is passed on only as a place a log has, a number
+   above zero; whether it leads further back is for the program that asks
+   to hold it to (the native client asks only ever further back than it
+   asked last). An ephemeral message is passed on once
    by a session (by author and id, 4096 at a time at most); across
    sessions a program remembers with `ephemeral::Seen`, as the native
    client does.
@@ -1029,7 +1111,11 @@ It holds the server to what the server holds clients to:
 
 - **State.** What a client knows about a server, built from `ready` and
   kept up by applying frames: members, channels, who is in voice, and a
-  log of at most 2000 messages per channel, each with at most 64 kinds of
+  log of at most 2000 messages per channel, of at most 24 channels as the
+  web client keeps them (`MAX_LOGS`: opening one, `State::use_log`, or a
+  page of its history lets go of the log opened longest ago, a log that
+  only messages made going first; a message for a channel without a log
+  is kept only while there is room), each with at most 64 kinds of
   reaction, whether they came one by one or with the message (`me` on
   those is the server's word). Since anyone can hand it frames, it holds
   what it keeps to sizes of its own (`wire::MAX_ID` and its kin, smaller
@@ -1096,8 +1182,20 @@ everything that makes or plays media.
 Those are the program's around it (see [The native client](#the-native-client)). A core that trusts the server's key in place of its
 certificate needs the login bound to the TLS connection first; until then
 it checks certificates as a browser does (see Known gaps), against the
-usual authorities and whatever roots the caller adds, and speaks TLS 1.3
-only, as every Schatter server does.
+usual authorities, the ones this computer trusts and whatever roots the
+caller adds, and speaks TLS 1.3 only, as every Schatter server does. The
+usual authorities come with the program (`webpki-roots`), so a computer
+with an empty store connects all the same. The computer's own (a
+company's, or one a person installed) are read from the system's store
+with `rustls-native-certs`: once, on a thread of their own, at most 1024
+certificates of at most 16 kB each. The first connections wait up to
+three seconds for that and go on without if it takes longer; a store
+that cannot be read, or an entry that is no certificate, is passed over
+and fails no connection. How much of the store's files is read before
+that count is taken is the library's to say: on Linux it reads the file
+and the directory the system (or `SSL_CERT_FILE` and `SSL_CERT_DIR`)
+names, whole. A root taken out of the store while the program runs is
+trusted until it ends.
 
 ## The native client
 
@@ -1108,6 +1206,36 @@ workspace of its own, because the window needs system libraries and exact
 versions the server does not (`native/README.md`). It runs on Linux
 (X11 and Wayland) and is built for Windows.
 
+Two of Rune's crates, `rune` and `rune-image`, are built from a copy in
+`third_party/rune/` (Rune is MIT; its licence and notices are kept there)
+at the same commit as the rest of Rune, with three changes to how it
+draws the window where there is no graphics card (its CPU painter and
+its X11 frames):
+an opaque image drawn pixel for pixel goes into the frame a row at a
+time instead of being shaded pixel by pixel; on X11 a frame goes to the
+server through shared memory (MIT-SHM) where the server has it and the
+connection passes descriptors, else through the socket as before; and a
+picture that changed repaints only the tiles over the rows that changed,
+which the atlas finds by comparing each row as it copies it, instead of
+hashing every texel each frame. Watching a shared screen without a
+graphics card took 84 to 88 % of a core before them and takes about a
+third with them (`native/RUNE-CHANGES.md`, which also has a change
+that was measured and dropped). A fourth change carried is a fix of a few
+lines to Rune's own code: on Wayland a window drawn on the CPU that was
+still moving after a frame asked for no next one, so a hover's fade
+stopped after its first step until the window's clock woke it a second
+later, and a row the pointer had left kept its toolbar meanwhile; it now
+asks, as Rune's GPU frames do (`native/tests/hover.rs`, run by
+`native/wayland.sh`, which found it). `native/Cargo.toml` takes the
+copy with a `[patch]` of Rune's git URL, so `Cargo.lock` differs only in
+the two entries having no source; `native/rune-tests.sh` runs Rune's own
+tests of what was changed, in a checkout of Rune with the copy laid over
+it. `third_party/rune/README.md` says how to carry the copy to a newer
+commit, and that a fork of Rune, or Rune itself, is the better home.
+resvg 0.45.1 is copied the same way into `third_party/resvg/`, with three
+fixes to its filters so that the pictures out of cases come out as a
+browser draws them (`third_party/resvg/SCHATTER.md`; see Cases below).
+
 ```
   ui.rs, ui/  the window; a State per server, drawn       (the window's thread)
      ▲ Update            │ Cmd
@@ -1116,8 +1244,8 @@ versions the server does not (`native/README.md`). It runs on Linux
      │  Opus frames ▲        │ H.264 frames ▲      │ HTTP
      ▼              │        ▼              │      ▼
   audio: Mixer → sound card  "decode" → stage → window   fetch: pictures, files, uploads
-         sound card → gate → Opus   "share": capture → H.264 (+ "share-sound" on Linux)
-  desktop.rs: "notify", "notify-clicks", tray, "keys"
+         sound card → gate → Opus   "share": capture → H.264 (+ "share-sound")
+  desktop.rs: "notify", "notify-clicks", tray, "keys"   (Windows: toasts, Rune's tray; desktop/windows.rs)
 
   play.rs    a game's panel: input in, newest picture out    (the window's thread)
      │ Input, sealed messages  ▲ shapes, events (sounds: to net.rs, played as the tones)
@@ -1133,6 +1261,18 @@ versions the server does not (`native/README.md`). It runs on Linux
   read when the program is built (`build.rs`). Only what the web client
   has no words for is in `native/locales`. The same server state gives the
   same screen.
+- **Connecting is the web client's** (`net.rs`, `retry.rs`): a server that
+  cannot be reached is tried after 1, 2, 4 … 30 seconds and given up on
+  after eight tries in a row, on the same timer as every connection and no
+  thread of its own; one that kicked or banned someone is not tried again
+  by itself. One given up on for not being reached is tried again, with
+  the count started over, when the network comes back (`online.rs`: a
+  route out that was gone is there again, looked at every two seconds,
+  as the web client acts on the browser's `online`). What a failure says to the person is the web client's words
+  for it. Where reading stopped, for a server without `read`, is kept in
+  `read.json` (at most 64 servers of 2048 channels each, 4 MB). Names are
+  checked before they are sent by the web client's rule and the server's
+  limits (`names.rs`).
 - **Three themes of its own**, Glass, Clear glass and Liquid metal, which
   set what surfaces are made of as well as their colours
   (`ui/material.rs`), and still no size or place. Glass is Rune's own
@@ -1168,13 +1308,31 @@ versions the server does not (`native/README.md`). It runs on Linux
   that lasted 30 seconds (or when the person connects), so a server that
   lets one in and closes at once is tried ever more slowly. What the
   window sends to a server (messages, edits, reactions, pokes, requests,
-  the pieces of an ephemeral transfer) goes on a task of its own, at most
-  64 waiting for each server, past which it fails at once: one that stops
-  reading holds up only what goes to it. Joining and leaving a call or a
-  table, what the call is told (mute, screen, watching), a game's moves
-  and an ephemeral message itself are still awaited on this thread. Media
-  never crosses the window's thread, except the newest picture of a
-  watched screen, which the window takes when it draws.
+  ephemeral messages and the pieces of their transfers, joining and
+  leaving a call or a table, what the call is told: mute, screen,
+  watching; a game's moves) goes on a task of its own, at most 64 waiting
+  for each server, past which it fails at once: one that stops reading
+  holds up only what goes to it. What goes to one server goes in the
+  order it was asked for, each task waiting for the one before it, so
+  that a leaving that takes its time (the core gives it up to twice 3 s)
+  still comes before the join asked after it. A joined call is handed
+  back to this thread and taken only if it is still the one wanted, on
+  the connection it was asked on; otherwise it is left. One join is under
+  way on a server at a time. In the call itself the answer to a server's
+  offer waits for room in the connection without holding up the media,
+  and a server that offers again before that answer could be read ends
+  the call. Media never crosses the window's thread, except the newest
+  picture of a watched screen, which the window takes when it draws. The
+  window is woken by itself once a second, while a game is open, and while
+  the fire of a voice channel's stage burns (every 180 or 520 ms, only
+  with the window in front and where the system does not ask for less
+  motion), while a GIF that moves is in view (each frame's time, 20 ms
+  at least, the same conditions), and while a picture out of a case whose
+  foil or stars move is in view (every 100 ms, the same conditions; what
+  moves is set into Rune's live values, and nothing is built again). The window folds as the web client's
+  does, by its width: up to 1040 points the list of members is a panel
+  over the window, up to 760 the rail and the sidebar are as well, with a
+  veil over the rest, and a button in the channel's header opens it.
 - **Sound.** The microphone is opened when a call is joined (or the
   microphone is tested) and closed when it is left. It is encoded where it
   is captured and dropped there when the connection cannot take it: late
@@ -1188,6 +1346,41 @@ versions the server does not (`native/README.md`). It runs on Linux
   sound (tones, the soundboard, hearing oneself: at most 10 s). Without a
   sound card the call works all the same, and the window says what is
   missing.
+- **The key to talk** is read in the window, from what the window is told:
+  a letter, an F-key, and (`App::modifier_keys`) Shift, Ctrl, Alt or Super
+  on their own, one event for each press and release. Caps Lock is told by
+  no event, so while it is the key and the window is in front it is asked
+  of the system every 25 ms from the window's own thread (`capslock.rs`:
+  one X11 connection kept for it, or `GetAsyncKeyState`; no thread, no
+  queue, nothing a server can change). A Wayland desktop cannot be asked,
+  and there Caps Lock cannot be chosen.
+- **Sound devices in a call** (`crates/audio`: `recover.rs` the rules,
+  `Devices::tend` what does them, five times a second from `net`). The
+  card's thread opens the microphone or the output again in place, each
+  by itself, while everything around the stream stays: the same capture
+  thread hands the next microphone's frames to the same gate, encoder and
+  clock, and the same mixer is played, drained by the timer while no
+  device asks. To the others a break in the microphone is a pause like
+  any other (more than 200 ms without a frame moves the clock on by the
+  time that passed, never back), and the call, its share and what is
+  watched are not touched. So other devices chosen in the settings are
+  taken in the call that runs, the side that changed alone. A device that
+  is lost while in use (unplugged, its driver failed: the stream's error)
+  is opened again at once, the chosen one if it is still there and opens,
+  the system's default otherwise, and the person is told once, with what
+  is used now. While nothing opens it is tried again after 1, 2, 4 s and
+  so on, every 30 s at most, with nothing told again; a side that worked
+  for 30 s starts over. On another device than the chosen one, the list
+  of devices is looked at every five seconds, and the chosen one is gone
+  back to when it is in it again: five times at most with the same
+  waits if it does not open, then not before it was gone from the list
+  or is chosen anew, as each try is a short break in what plays. One
+  opening is under way at a time, on the card's thread; asked more often,
+  it is done once more after. An error of a stream that is no longer the
+  one in use says nothing. Devices opened while another card thread hung
+  get theirs by the same waits once it answers. Outside a call nothing is
+  looked after: a test of the microphone and a tone keep the devices they
+  opened.
 - **Echo cancellation.** While it is on, the mixer keeps a mono copy of
   what it played, at most 300 ms, and the capture thread hands it and each
   10 ms of the microphone to WebRTC's AEC3 (the `aec3` crate), which finds
@@ -1204,7 +1397,7 @@ versions the server does not (`native/README.md`). It runs on Linux
   it. The gate opens only on a tick that RNNoise takes for a voice, that
   stands out of the noise floor of four speech bands (the lowest each was
   in the last 1.6 s), that RNNoise keeps most of when it takes out noise,
-  and that is louder than the floor the sensitivity sets; it stays open
+  and that is louder than the level it is set to (-70 to -10 dB); it stays open
   after the voice for as long as the person chose (100 ms to 1.5 s, 300 ms
   unless they did), and a steady sound starting out of quiet opens it
   on trial for 150 ms (the hiss before a vowel). The sound is delayed 30 ms
@@ -1218,40 +1411,264 @@ versions the server does not (`native/README.md`). It runs on Linux
   refused; after the first frame nothing is allocated or locked. It costs
   about 0.2 ms a frame of 20 ms on one core (release build); the echo
   canceller about 0.3 ms more.
-- **Screens.** Video is H.264 only, both ways, with OpenH264: the client
-  says so when it joins, and the server tells whoever shares in another
-  codec to change (`screen_codecs`). Up to four screens are watched at
-  once; each has a decoder thread of its own, counted for as long as it
+- **Screens.** Video is H.264 (OpenH264) and VP8 (the `vp8-encoder`
+  and `vp8-decoder` crates, Rust), both ways: the client offers both
+  when it joins, so a browser's screen comes in whichever it is sent in.
+  A share starts in H.264; when the server says that a viewer cannot
+  show it (`screen_codecs`), the client keeps what every such viewer of
+  the call can show, as the web client does (`codecKey`: VP8, or H.264
+  by the first four hex digits of its profile and its packetization
+  mode, here `42e0` and `1`), and goes on in the first of H.264 and VP8
+  in it. Unlike the web client it does not start the share again: the
+  share's thread makes a new encoder, which begins with a keyframe, on
+  the same slots, and every picture is written with its own codec's
+  payload type; its time runs on, so a browser takes the new codec as
+  the next picture. With nothing left that it sends, that viewer cannot
+  be helped, the others keep their picture, and the sharer is told once
+  a share. VP8 is encoded on the processor only (the cards' encoders
+  make H.264), under the same rules of size, pictures a second, bit
+  rate, keyframes and the processor's time as H.264
+  (`crates/video/src/vp8.rs`, `src/rate.rs`). A server without `codecs`
+  never says that a viewer cannot show the share; there the share starts
+  in the first codec of the server's offer for its slot that this client
+  sends (the core reads it from the offer, `ScreenReady::first`), as a
+  browser sends the first of the offer when the web client leaves the
+  order to it. Up to six screens are watched at
+  once, and a seventh is refused with a word why; each has a decoder thread of its own, counted for as long as it
   runs and gone with its track, so that screens which come and go start
   no more of them (what was still queued for a track that ended is
-  dropped, not decoded); frames it cannot keep up
+  dropped, not decoded); the thread holds an H.264 decoder and, from a
+  screen's first VP8 frame, a VP8 one, and a screen that changes its
+  codec starts that codec's decoder afresh and asks for a whole picture.
+  Frames it cannot keep up
   with are dropped before it, and a frame that does not decode asks the
   sharer for a whole picture, once a second at most. Before OpenH264 sees
   a frame, its NAL units are checked and a stream that announces a picture
-  larger than 4096 × 4096 is refused. Colours are read the way the stream
+  larger than 4096 × 4096 is refused; before the VP8 decoder sees one,
+  its header is read and a keyframe larger than that is refused, as is a
+  frame above 4 MiB, and an interframe before a keyframe is not decoded.
+  The VP8 decoder is safe Rust but for SSE2 and NEON kernels of its loop
+  filter; it is run inside `catch_unwind` all the same, so that a fault of
+  its own is a frame that does not decode. A VP8 decoder cannot tell
+  that a frame before this one is missing, nor a frame cut in its last
+  partition from a whole one (the format gives that partition no
+  length), and would draw what follows on a picture that is not there.
+  So the thread is told with each frame whether one was lost before it,
+  by the packets' numbers or because the queue before the decoder was
+  full; the VP8 decoder then takes nothing but a keyframe, which is asked
+  for, as for every loss. Colours are read the way the stream
   says (a browser sends a screen in full range and BT.709; read otherwise,
   everything is darker). Each watched screen is one picture (`stage.rs`)
   that a decoder sets anew and Rune draws again by itself; the window is
-  woken only when a screen comes, goes or changes its size. Sharing captures the screen, a monitor or
-  a window (X11, or GDI on Windows; under Wayland what the desktop's
+  woken only when a screen comes, goes or changes its size. Every frame is
+  decoded (the next builds on it), but a picture is made of it only when
+  it will be seen, and only as large as it is drawn: straight from the
+  decoder's planes to the window's RGBA in one pass (averaged where it is
+  smaller), at the window's pixels the tile takes (which the tile says
+  when it is laid out, never more than the screen's own size), into the
+  buffer Rune gave back for the one before. Rune then draws it pixel for
+  pixel, from the nearest texel. A picture is made only once the window
+  has drawn a frame since the last one was set; those that come faster
+  than the window shows them are dropped before any of that, and the one
+  after its next frame is the newest. A screen in no view the window
+  built (another channel's chat), or a window that says its frames are
+  kept from the screen (covered, minimised), gets a picture once a second
+  at most. So a decoder holds its decoder's pictures and two buffers of
+  the drawn size at most, and nothing is queued for the window. Sharing captures the screen, a monitor or
+  a window (X11; on Windows, see below; under Wayland what the desktop's
   portal hands over through PipeWire), at the size, rate and bit rate the
-  settings give, the web client's table; a viewer's request makes the next
-  picture a whole one. A stream the desktop ends (its own "stop sharing",
+  settings give, the web client's table, as far as the connection carries
+  them (`rate.rs`): the pictures get nine tenths of the core's estimate
+  less a voice and the screen's sound, between 150 kbit/s and the
+  settings' bit rate, and the encoder is told while it runs, without a
+  new one and without a whole picture. Pictures and size are given up
+  only by a share that is short of bits: one that sent seven tenths of
+  what it may in the last second, or whose encoder left a picture out,
+  until it has sent less than four tenths for three seconds. (A screen
+  that stands still sends little, so its estimate is small on any line,
+  and it would be taken for a narrow one.) Short of bits, *text and
+  code* keeps its size and gives up pictures (all of them with half its
+  bit rate or more, then 30, 15, 10, 5 a second), and *games and video*
+  keeps its pictures and is held at the web client's floor
+  (`client/src/lib/floor.ts`: two thirds of width and height, 30 a second
+  at most) once it has had less than four tenths of its bit rate for
+  1.5 s, not in its first five seconds; held,
+  it gives up pictures, and it is let go after ten seconds with half its
+  bit rate or more, 30 s after it was held at the earliest and twice as
+  long each time it fell again (four minutes at most). Who encodes is
+  behind one interface (`crates/video/src/encode.rs`): OpenH264 on one
+  thread, or the graphics card where the settings ask for it (off unless
+  switched on, as in the desktop app; a share that runs follows the
+  switch). On Linux that is VA-API, on Intel's and AMD's cards
+  (`vaapi.rs`); on Windows Media Foundation (`mf.rs`, below). libva is not linked: it is opened
+  when a share asks for the card (`libva.so.2`, `libva-drm.so.2`, on a
+  render node, so neither X11 nor Wayland has a part in it), and without
+  it, without a card, or with a driver that does not encode constrained
+  baseline to a bit rate, the share is encoded in software and the log
+  says why, once. The stream is the same whoever makes it: constrained
+  baseline, the parameter sets in front of every keyframe, keyframes
+  first and when asked and at no other time, BT.601 said in the stream.
+  So the parameter sets and the slice headers are written here
+  (`headers.rs`) and handed to the driver, and what the driver gives
+  back is taken apart before it is sent on: slices and parameter sets
+  are passed, anything else (filler, delimiters) is left out, and a
+  keyframe that was not asked for, none where one was, one without its
+  parameter sets, a parameter set of the driver's own that names another
+  profile, size or colours, or a frame above 4 MiB fails the picture, as
+  does a card that has not encoded it after two seconds (where libva can
+  be given an end). A card that fails a picture does not end the share:
+  the software encoder takes over at that picture, with a whole one, and
+  the card is not asked again in that share unless the setting is
+  switched again. For a share the card holds three surfaces of the
+  picture's size, one buffer for the encoded picture and at most one
+  image to fill a surface through; a picture's parameters are destroyed
+  with it. On Windows the card's encoder is the first MFT (`IMFTransform`)
+  `MFTEnumEx` lists as hardware for H.264 that takes the stream (four are
+  tried at most), driven as Chromium drives it: output format, input
+  format, settings (`ICodecAPI`: a mean bit rate, CBR, low latency, no
+  B-frames, CAVLC, one reference, keyframes only when forced), then the
+  stream; the bit rate is changed on the way, a keyframe forced through
+  `CODECAPI_AVEncVideoForceKeyFrame`, and the frame rate follows from the
+  times the pictures carry. Pictures go in in system memory, NV12 (I420
+  where NV12 is not taken), at the size of whole macroblocks with the
+  edges repeated. The MFT writes its own parameter sets, so what it gives
+  back is held to the stream more closely than a VA-API driver's
+  (`foreign.rs`): its sequence parameter set has to be baseline, of
+  frames, of the picture's macroblocks, with picture order type 0 or 2
+  and no more references than the level holds, and is written again in
+  this client's words (constrained baseline, the level VA-API writes,
+  the cropping to the picture's size, BT.601 limited, no reordering),
+  keeping what its slices are read with; its picture parameter set has to
+  be constrained baseline (CAVLC, one slice group, no weighted
+  prediction, no redundant pictures, nothing of the High profiles); its
+  slices P or I (an IDR picture I only, frame number 0), in the order of
+  their macroblocks and of one picture, and shown in the order they are
+  coded; and the parameter sets are put in front of every keyframe, also
+  where the MFT wrote them once or said them only in its format
+  (`MF_MT_MPEG_SEQUENCE_HEADER`). A keyframe it makes unasked is passed
+  on; one asked for that does not come is asked for again with the next
+  picture, six times at most. Its events (`METransformNeedInput`,
+  `METransformHaveOutput`) are taken one at a time (`BeginGetEvent`, a
+  channel that holds one), and the order of the calls is modelled
+  outside Windows (`mft.rs`) and tested there against a stand-in MFT made
+  of OpenH264 that lags, leaves pictures out, holds them, changes its
+  format, writes its sets once, fails, falls silent or never returns. The
+  MFT is made, used and let go of on a thread of its own
+  (`schatter-encoder`): the share's thread hands it a picture and waits
+  two seconds at most, and the MFT's thread waits for events 1.5 s at most
+  for a picture; a card that fails a picture, gives back what the checks
+  refuse, gives nothing back for 180 pictures in a row, or does not
+  answer in time, ends in software as on Linux, and a thread whose driver
+  never returns is left behind (after two such, the card is not asked
+  again until the program starts again). Once a second the
+  share's thread says what it sent, and the voice panel shows it as the
+  web client does (`1080p · 60 fps · 7.8 Mbit/s`, and on hover who
+  encodes it, and whether the processor or the connection keeps it below
+  what was asked). A
+  viewer's request makes the next picture a whole one. A stream the desktop ends (its own "stop sharing",
   a closed window) ends the share; its last picture is not sent on. On
   Linux the screen's sound comes from a sink of its
   own that every other program is linked into (`pactl`, `pw-link`,
-  `parec`, and `pw-dump`, of which at most 64 MB is read), on Windows from WASAPI's loopback of the output device, as the
-  desktop app does on each, made 48 kHz stereo and sent as stereo Opus.
+  `parec`, and `pw-dump`, of which at most 64 MB is read, for five
+  seconds at most), on Windows
+  from WASAPI's process loopback, which leaves this program's own sound
+  out (Windows 10 2004 and later; before, the loopback of the whole
+  output device, as the desktop app has it, the call's voices included),
+  made 48 kHz stereo and sent as stereo Opus.
+  On Linux it need not be every program: the share menu lists the ones
+  that play sound, as the desktop app's `shareSources` does (by the name
+  each gave the sound system, else its file's; 32 at most, a name cut to
+  80 characters and held to what is drawn), and what is ticked there is
+  kept (`share_programs`, 32 names at most; none at all is "every
+  program"). The names are compared with the names of what plays and
+  never reach a command. The list is not read by the window's thread: it
+  takes what was last known, once a second while the menu is open, and
+  what is older than three seconds is asked again beside it.
+- **Capture on Windows** (`native/crates/video/src/capture_windows.rs`)
+  has three ways, tried best first: Windows.Graphics.Capture
+  (`win_wgc.rs`, Windows 10 1903 and later: a monitor or a window alone,
+  from the GPU, the pointer and the yellow border left to the
+  compositor, the border asked away), DXGI desktop duplication
+  (`win_dxgi.rs`, Windows 8 and later: monitors only, not one turned on
+  its side, the pointer drawn here from the shape DXGI hands over), and
+  GDI (the screen copied by the CPU). The whole screen of several
+  monitors is one picture of them all, laid out as they stand. Each
+  picture is copied once from the GPU into memory the CPU reads, and only
+  the newest frame is taken: the frame pool holds two, and what the
+  compositor makes beyond them is dropped there. All of it runs on the
+  `share` thread, which asks without waiting (the first picture of a way
+  is waited for at most a second); a screen that did not change gives
+  its last picture again. A way that is lost (a display changed, sleep,
+  a GPU reset, a prompt or the lock screen) is built again, given up for
+  the next after three losses in ten seconds or when it cannot be built,
+  and the best is tried again after 5 s, then ever later up to a
+  minute; while none works the last picture is sent for at most 10 s,
+  then the share ends with the reason. A window or monitor that is gone
+  ends it at once. `SCHATTER_CAPTURE=wgc|dxgi|gdi` takes one way only.
+  What is platform-independent in this (rows copied by their pitch, the
+  layout, the pointer's three kinds of shape, when a way is built again)
+  is in `pixels.rs` and tested on Linux; the process loopback's formats
+  and samples in `native/crates/audio/src/pcm.rs`.
 - **Messages** (`ui/markup.rs`) are read as the web client reads them. A
   message is parsed once for its id and text, not on every rebuild, and
   the parse is linear in the text; at most 100 formatted pieces a
-  message, the rest plain text. An address ends at whitespace, at one of
+  message, the rest plain text. The rows of the channel on screen are made
+  from the log (`ui/chat.rs`), 2000 messages at most; the logs of 24
+  channels are kept, and a channel opened again whose log went asks for
+  its newest page again, as the web client does. A message that
+  comes at the end of it makes its own row, and the first message's again
+  where the oldest went for it; the rows between stay as they are. Every
+  other change (an edit, a reaction, a page of history, a picture that
+  arrived, a name) makes all of them anew, and so does a message once
+  what was parsed is more than twice the rows, so that what was parsed of
+  messages long gone has an end in a channel that never rests. An address ends at whitespace, at one of
   `` <>"'` `` or at a direction control, and only a host a URL parser
-  takes makes it a link. A link is drawn isolated, left to right; a host
-  of other than ASCII is shown in Punycode; it opens with what a browser
-  would write as `%xx` written so. A long message, ephemeral or not, is
+  takes makes it a link (the `url` crate, the parse the web client's
+  `new URL` follows). A link is drawn isolated, left to right, and so is
+  a mention's name; a host of other than ASCII is shown in Punycode as
+  the browser goes to it; it opens with what a browser would write as
+  `%xx` written so. Both clients read the texts of
+  `client/scripts/markup.vectors.json` to the same tree. A long message, ephemeral or not, is
   cut until it is opened. A mention goes to whom was picked in the list
   of members; a name typed and not picked stays text.
+- **The bell and the direct messages** are the web client's
+  (`ui/inbox.rs`, `inbox.rs`). Behind the bell are mentions, direct
+  messages, pokes and reactions to one's messages, of every server: made
+  of frames every client gets, only of what its author signed, never of
+  someone blocked, each for the identity that server is gone to by, and
+  kept in `inbox.json`, which goes with the first identity (100 entries, one server's oldest giving way first when one
+  server has the most). Whose a message is that someone reacted to is read
+  from the log, or from the few words kept of one's own last 200 messages
+  on each of 32 servers. The direct messages of every server are a view of
+  their own beside the servers, with those put away (`dm_archive`, kept by
+  the server) in a list of their own; a conversation counts as archived
+  while nothing newer than the server's mark is in it. Messages to us in a
+  conversation are counted as they come, since a server sends no count of
+  them.
+- **Drawing.** The window is built again when something that is drawn
+  changed, and rests otherwise: no frame while nothing happens. The
+  levels of the voices in a call come five times a second and are never
+  twice the same; the window is built again only when who speaks changed.
+  A message for a channel that is not on screen builds it again only if a
+  mark changed with it (a channel became unread, a mention is counted,
+  the conversations change their order), so a busy channel elsewhere
+  costs no frames. An error from the server makes the rows anew only if
+  it is about a message of one's own. How far a channel is read is told
+  to the server once a second at most, the newest mark when the second
+  is over: told for every message of a busy channel, the server refuses
+  most of them (eight a second is what it takes of history and marks
+  together), and each refusal came back as an error. With `--trace` the
+  program says once a second how many frames it drew, how often it built
+  the window and made the rows, and how long the last two took (`TRACE
+  drawn`); `native/measure.sh` reads that, and measures memory and
+  processor from the outside.
+- **Memory that was freed** goes back to the system (Linux with glibc):
+  a few seconds after the start, after a share or a call ended and after
+  a channel was left, the window's thread asks the allocator to give its
+  free pages back (`malloc_trim`, the one call into C the program makes
+  itself; a few milliseconds). Unasked, glibc keeps what a thread freed
+  for that thread: 35 MB after the start, 90 MB after two shares and more
+  with every further one while others are in the call.
 - **Pokes** are shown and sent as in the web client, only where the
   server lists them: 4 shown for a server, none from someone blocked, and
   one id rung for once while the program runs (of the last 200 that
@@ -1259,24 +1676,184 @@ versions the server does not (`native/README.md`). It runs on Linux
 - **Pictures and files** (`fetch.rs`, over the core's HTTP). At most four
   requests for pictures run and 256 wait, of which one server has at most
   two running and 64 waiting, so a slow server holds up only its own;
-  what finds its queue full is not fetched now and is asked for again
-  when it is drawn next. A file named in a message is checked against the
+  the window asks for no more of a server's than its queue takes, and the
+  rest when they are drawn next. A server's turn is for talking to it:
+  the picture is decoded in the turn of all. A server that answers "too
+  many" (a member's budget for downloads, `server/src/budget.rs`) is
+  asked again a second later, eight times at most, its other requests
+  waiting with it. A file named in a message is checked against the
   SHA-256 its author signed before it is shown or saved. A picture is
   decoded off the window's thread, no larger than 8192 pixels a side and
   256 MB each while decoding (with four at once, about 1.3 GB at worst),
-  and made no larger than it is drawn (a thumbnail 800 pixels a side, a
-  face 160); only PNG, JPEG, GIF and WebP reach a decoder, whatever else
-  the library could read. The window keeps 400 at most, the one drawn
+  and made no larger than it is drawn: a thumbnail to its box of 400 ×
+  300 points at the density the window draws at (its scale times the
+  zoom, 1 to 4; made again when that grows), a face 160 pixels, a card
+  640; only PNG, JPEG, GIF and WebP reach a decoder, whatever else the
+  library could read. The window keeps 400 at most, the one drawn
   longest ago going first, and 256 MB of them: past that, whole pictures
   go first and are fetched again when opened, then the oldest
   thumbnails, which stay blank until the pictures kept take half of that
-  again; avatars are not let go for room. A picture that did not come is
-  asked for again after a minute, and the viewer says it could not be
-  read rather than that it is loading. A file's name is shown as it
+  again; avatars are not let go for room. The rows are made newest
+  first, and count as drawn in that order: where not all fit, the oldest
+  rows' go. While they are made, room is made only of pictures they did
+  not ask for, and not of faces; where there is none, an older row's
+  picture is not asked for, so that the next rows do not ask again for
+  what went. Rows made again only to stand before rows that are kept (the
+  oldest message, when new ones come) take their pictures as they are. A picture that did not come is
+  asked for again after a minute, and the box in the chat and the viewer
+  say it could not be read rather than that it is loading. The pictures
+  of an ephemeral message are decoded from the bytes that came, in the
+  same turns as those fetched (four at once with them, 256 waiting), only
+  where the type its sender gave and its first bytes both say picture;
+  they are kept as the others, and let go of, the viewer closed on them,
+  when the message goes. The viewer (`ui/viewer.rs`, `Lightbox.svelte`)
+  shows one picture over the window, the whole one fetched when it is
+  opened and its thumbnail in its place until then, at most eight times
+  its size; it steps through the pictures of one message (32 at most).
+  Every number of its arithmetic that is not one (a size a sender gave,
+  a wheel, a stage of no size) is held to a scale and place it can have;
+  a size a sender gave is taken only up to 65536 a side, and only for
+  the stand-in. A file's name is shown as it
   would be saved, with nothing in it that turns its ending around. A
   download is read up to the size its message names (2 GB at most), two
   at a time and 16 in all, held in memory until it is checked against
   its hash, then written beside its place and renamed into it.
+  **Pictures of one's own.** One's picture and the one behind one's
+  card, as they are kept, are decoded the same way (on the connections'
+  thread's blocking pool, no larger than the profile draws them) and
+  handed to the window once each time they change. A picture chosen for
+  the card is read up to 32 MB, decoded within the same bounds (PNG,
+  JPEG or GIF by its first bytes), cut and encoded there as the web
+  client does it (`ui/card.rs`, `make_card`), one at a time: a second
+  asked for while one is made is not started.
+  **A card on a rest of the pointer** (`ui/card.rs`, `Rest`) is one
+  state for the window, whatever the lists hold: whom the pointer rests
+  on and when, when a card that passed by goes, and one wake of the
+  window asked for at a time.
+  **A GIF that moves** is kept as its frames only where it is shown in
+  the viewer or as a picture of an ephemeral message (a thumbnail, a
+  face and a card stand still): at most 200 frames and 96 MB of them,
+  from a canvas of at most 2048 pixels a side, each frame (which a GIF
+  sizes for itself, and the library makes at that size before it lays it
+  on the canvas) no larger than the canvas may be and made no larger
+  than 1024 a side, a frame asked to stay less than 20 ms staying 100;
+  what has more is cut where it stops fitting and goes round from there,
+  a larger canvas stands still at its first picture. They are decoded in
+  the turn of any picture, kept with it (and counted in the 256 MB), and
+  the window sets the next frame into the picture's one `Pixels` from its
+  own wake (`Client::animate`, asked for once, like the clock's): for the
+  picture in the viewer and at most eight of the list, only while the
+  window is in front and the system does not ask for less motion. The
+  window has no thread or queue for them.
+  **A sound or a film in the chat** (`film/`, `ui/film.rs`) plays in its
+  message with what a browser's controls offer: play and pause, the time,
+  a bar to seek on, a volume and turning the sound off; a film is drawn at
+  the web's size (as wide as it is, 420 points at most, in its shape),
+  and large over the window, as the picture viewer shows a picture, with
+  the window made full screen (and a window again when the view closes,
+  unless it was full screen before). A film's controls show while the
+  pointer moves over it and for 2.5 s after, and always while it is held
+  or their menu of speeds is open: the `film` thread decides it as it
+  plays and sets a live value. A file plays at a browser's speeds (0.25
+  to 2); its sound keeps its pitch (`film/stretch.rs`: WSOLA, pieces of
+  40 ms moved by up to 5 ms to fit, on the `film` thread, holding at most
+  a packet and two pieces it was handed), and the pictures follow that
+  sound's clock times the speed. Three files play at once, sounds or
+  films (`film::Players`: a player, a thread and a track of the mixer
+  each); a fourth goes on the player that started longest ago, which
+  makes way, and at most three are on their way. At its end a file
+  stays, held there, and plays again from the start. It is fetched
+  whole and held to its signed hash (one request at a time and at most two
+  under way, those given up on included), a sound (type audio) and a film
+  (type video) each up to 64 MiB, the web's `CHECKED_MAX`, and handed
+  over as its bytes. What its sender said chooses how it is played (a
+  sound's pictures, if it has any, are not shown; a film whose pictures
+  are not played is refused); the bytes have to be that. Each is played
+  by a thread of its player, `film`, that lives while a
+  file is loaded (playing, held, or at its end: ten minutes held and it
+  lets go), and is started only once the one before it on that player
+  has ended: three at most. It
+  reads the container itself, once, into where every packet lies and
+  when it plays, and decodes no more than is about to be played: a sound
+  of 64 MiB is never held decoded. MP4 and QuickTime (`film/mp4.rs`: the
+  `moov` box and its sample tables, an edit list's shift, the track's
+  turn for a phone held upright, and the fragments of a file written in
+  them, `moof` by `moof`, with the defaults of `trex` and `tfhd`;
+  QuickTime's PCM, which counts every frame a sample, read by its chunks),
+  Matroska and WebM (`film/mkv.rs`: the tracks and every block of every
+  cluster, laced or not, sizes left unknown by a recording that never
+  finished read as far as they belong), Ogg (`film/ogg.rs`: the first
+  stream of Vorbis, Opus or FLAC; every page held to its CRC, one that
+  fails left out with the packet it broke; the pages taken out in place,
+  so that the packets lie one after another in the file's own bytes; a
+  packet's time its page's granule position, spread over the packets the
+  page ends), FLAC (`film/flac.rs`: a frame found by its header, which has
+  to agree with the stream and its CRC-8, and ended where the next begins
+  and either the CRC-16 comes out right or the next frame's number
+  follows on), WAV (`film/wav.rs`: PCM of 8 to 32 bits and floats of 32
+  or 64; a `data` chunk larger than the file reaches to its end) and MP3
+  and ADTS (`film/mpa.rs`: behind ID3 tags, a stream taken up where two
+  headers in a row agree, the encoder's Xing or Info frame left out).
+  Every box, element, page and chunk is held to the one around it and to
+  the file, every count to 2^19 samples a track before anything is made
+  by it, every sample to 4 MiB and to the file, every time to four hours
+  (a longer one is refused), every side a container names to 4096, at
+  most 2^20 boxes (a file of fragments has six for each picture), 2^24
+  samples of fragments, 4 million elements, 2^22 pages and 4096 chunks
+  looked at, 256 frames laced in a block, 256 KiB of a codec's private
+  data or headers, 16 tracks or streams; PCM is cut into samples of a
+  quarter of a second and 64 KiB at most. The pictures are H.264 by
+  OpenH264, taken apart first as a screen's are (`crates/video/src/film.rs`:
+  slices and parameter sets passed, a set that announces more than 4096 a
+  side or more than 4096 × 2304 pixels, or fields, refused before the
+  decoder sees it; B-frames come out in the order they are shown and take
+  the earliest time handed in), VP8 by the screens' decoder held to the
+  same 4096 × 2304, and VP9 by `fabric_vp9` (`crates/video/src/vp9.rs`):
+  every frame of a packet, split as the decoder splits it, has its size
+  read from its header and refused beyond those bounds before the
+  decoder, which takes up to 16 384 a side, allocates for it (a size taken
+  from a reference frame was bounded when that frame was made); and AV1
+  by `fabric_av1` (`crates/video/src/av1.rs`): every sequence header, in
+  the `av1C` record and in every temporal unit (split into its OBUs as the
+  decoder splits it), has the largest frame it allows read and refused
+  beyond those bounds, or half the pixels for 4:4:4, before the decoder
+  sees it (every frame is at most that size, or a reference frame's,
+  bounded when it was made); a record of the professional profile (12
+  bits, 4:2:2), which the decoder does not do, is refused with its name,
+  and an empty one (ffmpeg writes it so in fragments) leaves the sequence
+  header to the samples; 10 bits are made 8 and 4:4:4 made 4:2:0 to be
+  shown. A panic of any of the three decoders is caught and is a picture
+  that does not decode. What
+  comes before a keyframe after a seek or a picture that did not decode
+  is skipped, not failed. The sound is AAC-LC (HE-AAC as its LC core, at
+  half its rate and without its highs), MP3, Vorbis and FLAC (symphonia),
+  Opus of one or two channels (libopus) or PCM (here), made stereo at
+  48 kHz, each packet at most 65 536 frames, a decoder's panic caught and
+  the sound given up. What a decoder allocates by as it is made is read
+  first: Vorbis' codebooks (symphonia makes a table of entries times
+  dimensions for each, before reading it) are held to 2^20 entries and
+  2^22 values in all, which also guards the soundboard's decoder; FLAC's
+  block to 65 535 frames, one to eight channels; every sound to 8 to
+  192 kHz. A film whose pictures are of another format (HEVC, …) is
+  refused with its name and stays a file to download; one whose sound is
+  of another format (AC-3, E-AC-3, ALAC, …) plays without it and says
+  so. The thread decodes at most four pictures ahead, each made no larger than
+  1920 a side, and half a second of sound ahead into the mixer's track
+  for the file that plays (two seconds at most, with its own volume, held
+  while paused, silent while deafened, played into no call); the pictures
+  follow what of that track the sound card has played, and where nothing
+  drains it for 250 ms, or there is no sound, the wall clock. The newest
+  picture due is set into one `Pixels` that Rune draws wherever the film
+  is shown; the time and the bars are Rune's live values, set from that
+  thread, so that nothing of the chat is built again while a film plays,
+  only when it starts, pauses, ends or fails. Seeking goes to the last
+  keyframe before the place and decodes up to it without showing what lies
+  before; held, the picture of the place is shown all the same. 48
+  pictures or 64 packets of sound in a row that do not decode end the film
+  or its sound with a word why. A decoder slower than the film (VP9 of
+  1080p, AV1 of 720p) falls behind: once the next picture to decode is a second late,
+  the film goes on from the last keyframe due, looked at twice a second
+  at most.
   Uploads go two at a time and 64 at most, in pieces against a ticket
   the server hands out within 15 seconds; a ticket is taken once for each
   part, only from the server the upload goes to and only for its own
@@ -1284,19 +1861,131 @@ versions the server does not (`native/README.md`). It runs on Linux
   says it stopped, with at most every piece twice and 8 more sends; a
   photo loses where it was taken (JPEG APP1/APP13 but its orientation,
   PNG text) if the setting says so.
+- **Cases** (`cases.rs`, `skin.rs`, `unbox.rs`, `ui/cases.rs`) are the web
+  client's: the same words, odds, finishes and pictures, worked out from
+  the same three numbers bit for bit (`skin.ts` checked against the web's
+  own results in the tests). What a server says of cases is taken whole
+  or not at all, as `applyCases` does, on top of the core's `Shelf`: a
+  `case_opened` only while one is asked for, a refusal only by the error
+  that names `case_open`, ten seconds of patience. A picture is the web's
+  SVG, the same to the byte, drawn by resvg (liquid metal painted
+  directly), which is built from a copy in `third_party/resvg/` with three
+  fixes to its filters (`SCHATTER.md` there): before them haze, flames and
+  the turned noise of four finishes came out wholly otherwise than in a
+  browser, and a test now holds every finish to pictures Chromium drew
+  (`native/tests/skins`). It is drawn on a `skins` thread
+  of its own: 32 waiting and 128 kept (600 × 192 pixels at most each,
+  under 60 MB), the one drawn longest ago going first; what finds the
+  queue full is asked for at a later drawing. The strip of an opening is
+  thrown when a case is asked for (its tiles mean nothing), and its
+  pictures are asked for then: every tile at a quarter of its size (76 ×
+  28) in the order they come by, then the last ten and what follows at
+  their size, 68 pictures in all, within the same queue and what is kept.
+  What a tier lays over a picture and moves (`ui/sheen.rs`: the gloss
+  under the pointer, the foil that drifts and follows it, the stars of
+  gold that twinkle) is Rune's live values, set by the pointer and by one
+  tick of the window every 100 ms; at most eight pictures move at once,
+  and none while the window is behind others or with less motion, when
+  nothing wakes the window for them. Nothing in a picture comes
+  from a server but a tier, a seed and a heat, each within its range, so
+  none can be larger, slower or other than these. Only the rows of the
+  shelf in view are built. The sound of an opening is made on an `unbox`
+  thread, one at a time (an opening while one sounds is silent), and
+  played as this side's own sound; another opening or the dialog closing
+  silences it. The picture a member chose for their card is fetched as a
+  face is, 640 pixels a side.
 - **Sounds of the soundboard** (`sounds.rs`) are anyone's files: at most
   5 MB read and 30 s kept, decoded (symphonia; Opus by libopus) to mono at
   48 kHz inside a guard that turns a decoder's panic into "not a sound".
   A panic is all it catches: an allocation that fails aborts. So what a
   file says a decoder allocates by is checked first (at most 2^18 frames
   a packet), and a file is read for at most 2^18 packets and 2^26
-  decoded samples. The 16 played last are kept decoded.
+  decoded samples. Symphonia's readers allocate by what a container
+  says, too, before they read it; so before one sees a file, the sizes
+  and counts of an MP4 or QuickTime file (every box within the one around
+  it, every table's count within its box, every sample's size within
+  the file), of a Matroska or WebM file
+  (every element within its parent, laced frames within their block, a
+  codec's own data 1 MiB) and of a WAV (every chunk but the sound within
+  the file), the comments and pictures in a FLAC's metadata (each within
+  its block), the frames of an ID3v2 tag (each within the tag) and the
+  comments of an Ogg stream (Vorbis, Opus, FLAC), and the pictures in
+  them, each within its packet, are held to the file
+  (`sounds::sizes_hold`), from where
+  symphonia would begin to read it: it looks for the first mark of a
+  format it knows within a file's first MiB, whatever stands before it.
+  What does not hold is "not a sound". The 16 played last are kept decoded.
 - **The desktop** (`desktop.rs`). Notifications go over D-Bus from a
   thread of their own, at most 4 waiting; another thread listens for a
   click and knows the last 32. A tray (StatusNotifierItem) and keys that
   work in other programs (global-hotkey, on a thread of its own) ask the
   window for things through one channel; only the person and the local
   desktop write to it, never a server.
+  **On Windows** (`desktop/windows.rs`) the same thread shows toasts
+  (`Windows.UI.Notifications`) under an identity the program gives
+  itself at its start (`de.schatter.native`, an `AppUserModelID`, with a
+  name and the mark's picture under `HKCU\Software\Classes\AppUserModelId`,
+  which the installer's uninstaller takes away), so that a toast shows
+  "Schatter" and the mark as the desktop app's do; the last 32 are kept so
+  that their click is heard, and one sends the same ask as on Linux. The
+  words of a toast are a member's or a server's and are bounded
+  (`toast.rs`: 200 and 400 characters, no control characters) and written
+  into the toast's XML as text, every `&`, `<`, `>`, quote and apostrophe
+  as an entity and every character XML does not allow left out, so that
+  no message can add a picture, a button or a link to a toast; a test
+  hands Windows' own XML parser such texts and counts what it finds. The
+  tray is Rune's (`Shell_NotifyIcon` on a window of its own and a thread
+  of its own), with the menu of the desktop app (`desktop::menu`, the
+  same for both systems) and a click that shows or hides the window.
+- **One program for one place.** Whatever is kept is kept in one
+  directory, and one program runs on it, as the desktop app is one
+  (`requestSingleInstanceLock`): a second start shows the window of the
+  first, restored if it was put away, and ends before it has read or
+  written a file there. This is Rune's `single_instance`, under a name
+  made of the directory (`store::instance_id`: the first 8 bytes of the
+  SHA-256 of its path as the system resolves it), so programs on
+  different directories run side by side. On Linux the first holds a
+  socket in `$XDG_RUNTIME_DIR` (`rune-instance-<name>.sock`, with a lock
+  beside it), which only the user can reach; on Windows a named pipe of
+  the user's session. A second start hands nothing over: `--address`,
+  `--invite` and `--claim` given to it are dropped (Known gaps 31). A program that was killed
+  leaves its socket and lock behind; the next start takes them over.
+- **Closed to the tray.** Where there is a tray and the setting says
+  so, closing the window hides it, as the desktop app hides its own (it
+  was minimised before): a click on the tray's icon shows it or puts it
+  away, the menu's first entry and a second start show it, and the first
+  time in a run a notification says that the program keeps running
+  there. Without a tray (no StatusNotifier host, or Windows' notification
+  area refused it) closing ends the program, as before.
+- **Asking to be looked at.** While the window is not in front, someone
+  coming into one's call, a direct message and a poke mark it as asking
+  for attention, and someone leaving or sharing a screen if that is
+  switched on: the five switches of the web client's settings, with its
+  rules (`attention.rs`, as `client/src/lib/attention.ts`): never while
+  in front, never for a conversation set to notify about nothing, and
+  the mark goes when the window is in front again. On X11 the mark is
+  `_NET_WM_STATE_DEMANDS_ATTENTION`, asked of the window manager for
+  the windows of this process (16 at most), on one thread that does
+  what was asked last. Under Wayland the program asks the compositor
+  for the window's attention (xdg-activation, as Rune does when a shown
+  window is asked to take the focus: `AppHandle::focus`, which does not
+  bring a window forward there) and the compositor shows it as it likes
+  and takes it back when the window is in front; a window put away in the
+  tray is not asked about. On Windows the taskbar button is flashed with
+  `FlashWindowEx` (Rune's `WindowHandle::flash`, which the program has
+  from `on_ready`): twice, left lit until the window is in front, and
+  not while Windows holds notifications back (Known gaps 31).
+- **Zoom.** Ctrl with `+` (or `=`), `-` and `0` draw what is in the
+  window larger, smaller or as it is, in the desktop app's steps: half a
+  level, a level being a fifth more, from -3 to 4. It is Rune's zoom of
+  the view (`Cx::zoom`), kept in `settings.json` and held to those ends
+  whatever the file says.
+- **The settings a file brings** are held to their ranges whatever it
+  says (`store::Prefs::sane`); a switch for attention that is not a
+  switch is its default, and an accent is a hue on the circle and a
+  strength from 0 to 0.3, worn by the rule of the web client's `theme.js`
+  (`theme::own_accent`: a search of at most 240 steps, whatever the
+  numbers).
 - **The screen is the person's.** Slots for a screen share that the server
   offers without having been asked are handed back, and nothing is
   captured. One share runs at a time, and one the server ends is started
@@ -1304,11 +1993,32 @@ versions the server does not (`native/README.md`). It runs on Linux
   more (a window closed or from an earlier run, a monitor unplugged)
   fails the share: the whole screen is never shown in its place, and
   Share or Ctrl+Shift+S ask to choose again. A window is the choice for
-  the running program only, not kept. On X11 and Windows a window is read
-  from the screen where it stands, so what lies over it is shared too;
-  the share menu says so. Under Wayland the desktop's portal shares the
-  window itself, and its dialog, once open, cannot be cancelled from
-  here; it is opened once for each time the person asks.
+  the running program only, not kept. On X11 (and on Windows without
+  Windows.Graphics.Capture) a window is read from the screen where it
+  stands, so what lies over it is shared too; the share menu says so.
+  On Windows with it the window itself is shared, as under Wayland,
+  where the desktop's portal shares it. The person is asked once for each time they start a
+  share, and not at all where the desktop remembers: the share asks to be
+  remembered, and the token the desktop gives (`screencast-token`, one line
+  of at most 128 printable characters, mode 600) is handed back at the
+  next share; "Ask me which screen again" in the share menu lets it go.
+  Stopping the share while the dialog is open ends the wait and closes the
+  portal's session. Every wait has an end: 20 seconds for a portal that
+  asks nobody, 5 minutes for the person, 10 for the first picture. The
+  stream is read as shared memory only (the buffers asked for are
+  `MemPtr` or `MemFd`, never DMA-BUFs), and never mapped by the stream:
+  memory in a file (`MemFd`) is read from it with `pread`, as a mapping is
+  only as good as its protection and size (PipeWire 1.6 maps
+  `xdg-desktop-portal-wlr` 0.8's buffers with no access, as they are not
+  marked readable, and reading them killed the program), and a read that
+  comes short is a frame left out; memory within the buffers' block
+  (`MemPtr`) is read where it is, PipeWire mapping that block readable
+  and writable and its server holding each buffer to it. One picture is kept, in a buffer
+  that is used again and not larger than 4096 rows of 4096 pixels and
+  4 KiB of padding, and it is turned into colours only when the share looks
+  at it. A stream that is paused with no format for 3 seconds (what a
+  producer that is gone leaves), a stream in error and a broken connection
+  end the share.
 - **Games** (`native/crates/game`, `docs/design/games-proposal.md`). A game
   is a WebAssembly module run by wasmi on a thread of its own, one game at a
   time. The window hands it input through a queue of 256 (dropped when
@@ -1377,19 +2087,98 @@ versions the server does not (`native/README.md`). It runs on Linux
   `voice_join`), closed on purpose (`moved`, `kicked`, `timed_out`,
   `no_access`, `channel_deleted`, said in the web client's words) or that
   never came up is not: that is someone's decision, or would fail the same
-  way.
+  way. A screen that was shared when its call ended, and is still wanted,
+  is kept for the call that follows: its thread looks at nothing
+  meanwhile, and goes on from a whole picture when the next call has its
+  slots, so that under Wayland nobody is asked for the screen a second
+  time. One share is kept at most, for 45 seconds, and not past leaving,
+  stopping the share or choosing something else to show.
+- **A share that runs is told.** Size, pictures a second, bit rate and
+  kind (text or a game) are taken by the share's thread from the next
+  picture on; another thing to show or the pointer switched makes a new
+  look at the screen in the slots the share has; its sound is asked of the
+  server again (`screen_stop`, then `screen_start`), since the slots are
+  the server's. Which programs are heard is told to the links' thread
+  alone, which looks again at once: the server is asked nothing, the
+  pictures and their rate stay as they are, and the links of a program
+  let go are cut.
+  Choosing other sound devices leaves the call, and the share with it,
+  as they are (see "Sound devices in a call").
+- **Moving from the desktop app.** On the first start (no identity kept
+  yet) the program looks for what the desktop app left
+  (`~/.config/Schatter`, `%APPDATA%\Schatter`; `$SCHATTER_DESKTOP_DIR`
+  for another place, and nowhere with `$SCHATTER_NATIVE_DIR` alone) and
+  takes it over: the identity, the servers in their order with the keys
+  each had on the first visit and the one looked at last, the settings
+  that mean the same here, one's picture, and the conversations put away
+  in the page before servers kept the archive, which are put away once
+  with `dm_archive` on the first `ready` of their server that offers it,
+  what is unread left out (`migrate.rs`, `archived.json`). The desktop
+  app keeps them in the page's `localStorage` (origin `app://schatter`),
+  which Chromium writes to `Local Storage/leveldb`; the key is not sealed
+  with `safeStorage`, so it can be read from outside. The directory is
+  read and never written (`leveldb.rs`): `CURRENT` names the manifest,
+  which names the tables and from which log on the logs count; every
+  record and block is checked against its CRC-32C, Snappy blocks unpack
+  to no more than they say, every length is checked against what holds
+  it, and the newest write of each key wins. A table's blocks lie in the
+  order its index names them, each once, and unpack to four times what
+  may be read at most, all tables together; the keys of a block, each
+  made from the one before, to no more than the block may be. At most 64 MB a file,
+  128 MB in all, read and kept, 256 files, 10 000 keys under the origin, 16 MB a value;
+  a pipe or a device is not opened. A log cut short at its end (a crash
+  of the desktop app's) is read as far as it is whole; anything else that
+  does not read is an error, said in the window with the way by hand:
+  export the identity there, import it here. Servers and the picture are
+  taken only with the identity they belong to. Tested against folders
+  Electron 44 wrote (`native/tests/electron`: one start, all in the log;
+  two, the first's log a Snappy table, a key removed, keys changed), and
+  against those damaged at random.
+- **Updating itself** and **the patch notes.** A newer release a server
+  offers is loaded, checked and put in place on the person's word
+  ([Desktop app download](#desktop-app-download)), with the web client's
+  notices and words. Settings → About shows `CHANGELOG.md` as the web
+  client does (`changelog.rs`, the same parse and ends), the newest
+  release marked as this one; the first start after an update says the
+  version and opens them. One line there says that the program holds
+  software of others and where the file of their notices lies (beside the
+  program on Windows, `share/doc/schatter-native` of its prefix on Linux,
+  looked for once; where it is not found, as under `cargo run`, that the
+  packages bring it).
 - **What is kept.** `identity.json` (the web client's format, readable by
-  its owner only on Unix; on Windows the profile's own permissions);
+  its owner only on Unix; on Windows the profile's own permissions; one
+  that cannot be read is moved as it is to `identity.unreadable.<ms>.json`,
+  never over another, and a new identity is made, as the web client does,
+  and said in a dialog), the first identity;
+  `identities/`: the others, 16 at most, each in a folder named by the
+  first 16 of its key with its own picture and card's picture (a folder
+  whose file holds another key is left out);
   `server.json`: the servers in the rail (32 at most) and the key of
   every server that was reached (64 at most, each name cut to 64
   characters), under one spelling of its address, changed under one lock
   and never written larger than it can be read back (256 kB) — if that
   file cannot be read, no server is taken on trust and the person is told
   why; one torn by two writers or written too large by an older version
-  is mended with its keys; `settings.json`, held to its ranges when read;
-  `voice.json`; one's own sounds and picture. Every file is written
+  is mended with its keys; which identity goes to each server of the rail
+  (`who`, a key and nothing else, else the first); `settings.json`, held to its ranges when read;
+  `voice.json`; `inbox.json` (written at most once a second, when it
+  changed, and read up to 8 MB); one's own sounds and picture. Every file is written
   through a temporary file of that write's own and renamed into place,
   and a server reached again with nothing changed is not written.
+
+- **Identities.** One per server: the first start asks for a name (a
+  new identity) or takes a file; adding a server asks which identity goes
+  there, or makes a new one for it alone. The worker connects each server
+  as its identity (`Conn::who`) and sends a name, a picture or a card's
+  picture only to that identity's servers; another identity for a server
+  is a new connection. The window's `me` for a server is the key the core
+  held the server to (`ready.me`). An identity's file (`.schatter-identity`
+  as this program writes it, JSON as the web client does) is told by what
+  is in it, never by its name: dropped anywhere, picked as an attachment
+  or for the file browser, it is held back and never sent, and offered to
+  keep instead; opened with the program (a double click: the Linux
+  packages' `MimeType` and `share/mime`, the Windows installer's
+  `HKCU\Software\Classes`), it is offered too. A file is read up to 64 kB.
 
 It holds to the rules of the core, with these ends of its own:
 
@@ -1397,18 +2186,38 @@ It holds to the rules of the core, with these ends of its own:
   thread per watched screen (4 at most, counted until they have ended,
   also after their track did); `share` while sharing, with `share-links`
   and `share-sound` on Linux, `share-sound` on Windows, and `portal` and
-  `pipewire` under Wayland; while the sound card is open (a call, a test
+  a single `portal` under Wayland (the portal's questions, the stream and the session's closing, in that order; on Windows, the system's own threads under
+  Windows.Graphics.Capture and the process loopback, which call into
+  this program only to set a flag or wake `share-sound`); on Linux `share-list` while the share menu
+  asks which programs play sound, one at a time, and `share-dump` under
+  it and under `share-links` for as long as one `pw-dump` is read; while the sound card is open (a call, a test
   of the microphone, a tone or a game's sound),
   `schatter-audio-drain`, `schatter-audio-capture` when the microphone is
-  taken, and `schatter-audio-card`, which holds the card's streams, with
-  the system's sound library's own threads under it (one card thread at
-  a time: while one does not answer, no other is started and the window
-  says why); `schatter-audio-names` now and then for the list of devices,
+  taken, and `schatter-audio-card`, which holds the card's streams and
+  opens them again, with the system's sound library's own threads under
+  it (one card thread at a time: while one does not answer, at first or
+  when it opens a device again, no other is started and the window says
+  why); `schatter-audio-names` now and then for the list of devices,
   one at a time (and `schatter-audio-tone` in place of the card under
   `SCHATTER_AUDIO=tone`, for tests); `notify`, `notify-clicks` and
-  `keys`, and the tray's (ksni); `updates` and `asks`, which hand the
+  `keys`, and the tray's (ksni; on Windows Rune's, and Windows' own for
+  toasts); on Windows `schatter-encoder` while a
+  share is encoded by the graphics card (one for each encoder; three at
+  most, those still closing counted, and none started after two stopped
+  answering), with Media Foundation's own threads under it, which call
+  into this program only to hand over one event; `attention`, one at a time and gone
+  once the window is marked; `rune-instance`, Rune's, which hears a
+  second start; `schatter-roots`, the core's, once, for the system's
+  certificates; `skins` once a picture out of a case is drawn, and
+  `unbox` while the sound of an opening is made and played, one at a
+  time; `updates` and `asks`, which hand the
   window what the connection and the desktop say; `game` while a game is
-  open; and tokio's blocking pool, for decoding pictures and sounds,
+  open; `update` while an update is loaded or put in place (one at a
+  time: the window starts no second while one is loading or loaded); `sweep`, once at a start, for a minute at most, when what an update
+  left behind cannot be removed yet (on Windows, while the installer that
+  started this copy is still running from it); `film` while a sound or a film of the chat is loaded, three at
+  most, one for each player (a player starts a new one only once its one
+  before has ended); and tokio's blocking pool, for decoding pictures and sounds,
   opening and closing the sound card, reading, hashing and making the
   thumbnail of a file to upload, and reading and writing the files the
   person sends ephemerally, saves or plays from their own sounds.
@@ -1420,7 +2229,9 @@ It holds to the rules of the core, with these ends of its own:
   window takes nothing, in which levels go at once and the oldest notices
   go first, while statuses, upload results and pictures are kept, 1024
   at most; 64 sends waiting for each server; 16 frames from the media
-  threads, 64 from the network tasks; 8 frames before each decoder; 4
+  threads, 64 from the network tasks; 8 frames before each decoder; one
+  picture to the graphics card's encoder thread and one back, and one
+  event of Media Foundation's at a time (Windows); 4
   notifications; 4 pokes shown for a server (8 drawn in all), the ids of
   200 that came and of 16 on their way, and a tone or notification for one
   every two seconds at most; requests for pictures as above, and one
@@ -1432,11 +2243,37 @@ It holds to the rules of the core, with these ends of its own:
   and the connection (dropped when full). Commands from
   the window and asks from the desktop are not bounded, and only the
   person makes them.
+- **A film or a sound of the chat:** three at once, each as follows (some
+  590 MB at worst each, 1.8 GB for three, as for four pictures decoding),
+  with half a second of its sound stretched at a time and its stretch
+  holding at most 69 000 frames handed in: its file (64 MiB at
+  most) held while it is loaded, an Ogg's made smaller in place; the
+  table of where its packets lie (2^19 a track, 24 bytes each, some
+  12 MB at most a track); four decoded pictures ahead, each at most 1920
+  a side (some 60 MB), the decoder's own pictures bounded by 4096 × 2304
+  pixels a picture (OpenH264 some 230 MB at worst, `fabric_vp9`, which
+  keeps 16 bits a sample and eight references, some 290 MB, `fabric_av1`,
+  the same and the copies its loop filters make, some 450 MB, estimated
+  from 97 MB measured for 1080p); two seconds
+  of its sound in the mixer, and one packet decoded beside it.
 - **Pictures and media:** 8 screens on the stage, 400 pictures and 256 MB
-  of them in the window, 48 layers of metal and lenses in a frame, 64 voices in the mixer, 10 s of sound of its own and 16 of a
+  of them in the window (an ephemeral message's among them), 128
+  pictures out of cases and 32 waiting to be made (8 of them moving at
+  once, with 21 live values each), 100 people on a voice
+  channel's stage (6 in front of a screen, 8 columns of six around the
+  fire; the rest counted), 48 layers of metal and lenses in a frame, 64 voices in the mixer, three
+  files of the chat on tracks of 2 s each, 10 s of sound of its own and 16 of a
   game's sounds playing at once, 300 ms of
   what was played for the echo canceller, 1 s of a screen's sound waiting
-  to be framed on Windows.
+  to be framed on Windows, and there 64 packets of at most 2 s taken from
+  the process loopback at a time; a Media Foundation encoder holds 4
+  pictures handed in and not given back (beyond, the oldest is taken to
+  have been left out), 2 given back and not yet sent, one buffer for an
+  encoded picture of 4 MiB at most where the MFT brings none, and 4 KiB
+  of parameter sets it says beforehand. Capturing on Windows holds the picture
+  it sends, the last of each way and one texture the CPU reads for each
+  monitor (or the window); the compositor's pool two frames; a pointer's
+  shape at most 512 × 512.
 - The voice gate holds 30 ms of sound and a fixed state of a few kilobytes
   per call, starts no thread, and reads nothing from the server.
 - **Ephemeral messages:** 32 transfers and 64 MB of files on their way in,
@@ -1509,6 +2346,13 @@ authority.
   server operator serving a modified client could still steal keys of people
   who use *that* web client; the desktop app (`desktop/`) removes this: it
   carries its own copy of the client and loads no code from servers.
+- An identity file is never sent by the web client either: a file
+  attached, pasted or dropped in the chat, put in a channel's files or
+  dropped anywhere on the window is read (up to 64 kB) and, where it holds
+  a key (`lib/idfile.ts`: JSON that says it is one or carries a secret),
+  held back and offered to be taken instead, after asking. An identity it
+  replaces is kept in the browser beside it
+  (`schatter.identity.previous.<first 8 of its key>`).
 - No cookies and no ambient credentials exist, so the WebSocket endpoint
   needs no origin checks: a connection is worth exactly the key that signed
   its handshake.
@@ -1987,11 +2831,7 @@ numbers:
     be passed by one upload when two finish at once, and does not count
     pictures of members (256 kB each). A member's share of it is counted
     for each member, so two members holding the same file each pay for
-    it. In the native client a moderator who is shown little of a long
-    audit log cannot page past 5000 entries hidden from them in a row: the
-    core does not read the `next` the server sends (`wire::Frame::Audit`
-    has only `entries` and `more`), and the client goes on from the last
-    entry it was shown. Whoever presents a claim link in the very instant `--reset-owner`
+    it. Whoever presents a claim link in the very instant `--reset-owner`
     replaces it is refused as the owner, but was written down as a member
     first and stays one without an invite; they held a link that would
     have made them the owner.
@@ -2012,11 +2852,14 @@ numbers:
     next to what it sums, so it shows a broken download and not a
     replaced one. Build provenance is attested only while the repository
     is public: GitHub offers no attestations to a private one without
-    Enterprise Cloud. The desktop app installs a package on its user's word
-    from any server it is connected to, checked only against the hash that
-    same server gave: a server someone joined can hand them a program that
-    then holds their identity for every server, if they press "Update" on
-    the notice that names its host. A release key the app knows, and a
+    Enterprise Cloud. The desktop app and the native client install a
+    package on their user's word from any server they are connected to,
+    checked only against the hash that same server gave (the native
+    client also against the version the program says it is, which an
+    honest old release cannot fake, a hostile one can): a server someone
+    joined can hand them a program that then holds their identity for
+    every server, if they press "Update" on the notice that names its
+    host. A release key the app knows, and a
     signature the server passes on, would close it. A certificate given
     with `--tls-cert` is read once. With `--domain`, a renewal that keeps
     failing is only in the server's log (an error once it has failed for a
@@ -2093,7 +2936,7 @@ numbers:
 23. What is written in a voice channel (`voice_text`) goes to every
     connection that may see the channel, and a server cannot tell which
     client is behind one. A client from before the feature (an older
-    desktop app, the native client, the Rust core's users) is sent those
+    desktop app, an older native client, the Rust core's users) is sent those
     messages and, in `ready`, the mentions it has not read there, and has
     nowhere to show them: an older web client counts such a mention in
     the tab's title and notifies about it without a place to read it.
@@ -2228,23 +3071,70 @@ numbers:
     fix exists); `tar` is held to 8.0.5 by an override in
     `desktop/package.json`, since `electron-builder` asks for 7.
 
-    In the native client: what is sent to a server for the call (joining
-    it, its state, the screen, watching), for tables (joining, leaving, a
-    game's moves) and an ephemeral message itself are still awaited on the
-    network thread, so a server that stops reading while one of these is
-    sent holds the other servers for as long as its connection may stay
-    silent (about 70 s). A download is held in memory until its hash is
+    In the native client: once 64 sends wait for a server that stops
+    reading, what else goes to it is refused, a game's move among it (the
+    person is told) and the leaving of a call, which is then left by
+    dropping it, out of turn with whatever follows. In the core's call, an
+    event that is not media (connected, a track, the end) waits for room
+    in the call's queue of events, and the media wait with it; that queue
+    is emptied by the network thread, which waits for no server any more
+    but still for the window when a server floods it with frames, and for
+    a sound card being opened. A server removed and added again while a
+    call on it is being joined may be handed the call that was begun
+    before; its signalling then fails, and it ends when it has not
+    connected in time. A download is held in memory until its hash is
     checked, at most two at once, each no larger than the size its message
-    signed (and 2 GB); it is not streamed to the file. Under Wayland a
-    screen share's portal dialog cannot be cancelled while it is open. On
-    X11 and Windows a shared window is read from the screen where it
-    stands, so whatever lies over it is shared too; the share menu says
-    so. A screen the server takes away is known by a rule that was tested
-    alone, not through a call. With more than 400 pictures in a log the
-    oldest are fetched again in a circle; with more than 256 MB of
-    thumbnails the oldest stay blank until half of that is free again.
-    `verify_memory.sh`, which measures this, has not run since the cache
-    was last changed. The lockfile holds no crate with an advisory that
+    signed (and 2 GB); it is not streamed to the file. Under Wayland,
+    switching a share's sound on or off while it runs makes a new share,
+    which asks for the screen again where the desktop gives no token (the
+    wlroots backend does; GNOME's and KDE's were not tried). Sharing a
+    window under Wayland, a DMA-BUF-only desktop, a window that changes
+    its size, a screen that changes its size under
+    `xdg-desktop-portal-wlr` 0.8.1 with Sway 1.11 (the backend mostly
+    dies over it, with a protocol error of its own, and the share ends in
+    words; the program does not start it again) and a desktop whose stream goes quiet without ending (nothing
+    but a 10-second wait for the first picture catches that, and a screen
+    that does not change may rightly send nothing) were not tried or are
+    not handled; see `native/RELEASE.md` → "Not tried". A sound device that is lost in a call is known by its
+    stream's error alone: one that goes quiet without one (a driver that
+    stops calling) is not made up for, only drained by the timer. Opening
+    the output again does not start the echo canceller over; it finds the
+    new delay by itself, and until then some echo may pass. A chosen
+    device that is listed and does not open is tried five times, each a
+    short break in what plays on the default. A card thread that hangs
+    while it opens a device again is not waited for when the call ends,
+    and until it answers no other is started: the next call then has no
+    sound and says so, and gets it once the thread answers. The fall back
+    to the default device and the way back were tried with ALSA's `null`
+    devices and with a stream's error made up, never by pulling a real
+    plug. Which programs a share carries the sound of is chosen on
+    Linux only (on Windows it is all that is played but this program's own), and by name: two
+    programs of one name are one, and a program that names itself as
+    another is heard in its place. The list in the share menu was looked
+    at once, with two programs playing, and is not clicked through by a
+    test: its parts are tested, and the sink with a program picked and
+    let go. With many programs the menu is higher than it may be and
+    scrolls. On
+    X11, and on Windows before 10 1903 or where Windows.Graphics.Capture
+    is lost, a shared window is read from the screen where it stands, so
+    whatever lies over it is shared too; the share menu says so where it
+    knows. None of the capture on Windows has run on a real Windows:
+    Windows.Graphics.Capture, DXGI desktop duplication, the process
+    loopback, the way a lost capture is built again and the fallbacks were
+    checked by the compiler only (`windows.sh`, under Wine, which has
+    neither of the others and should fall to GDI, was not run since), and
+    the yellow border has no setting yet (it is asked away). On Windows
+    before 10 2004 the screen's sound is all that is played, the call's
+    voices included, and the window does not say so. A screen the server takes away is known by a rule that was tested
+    alone, not through a call. With more than 400 pictures in a log, or
+    more than 256 MB of thumbnails (some 180 of the largest at a scale of
+    2), the oldest rows' stay blank until the log changes or half of that
+    is free again. On X11 a scale the desktop changes while the program
+    runs is not followed as it should be: Rune's winit takes the window's
+    scale from its monitor only when the window manager says it moved, so
+    the window is made twice as large and drawn at the old scale until it
+    is moved, and then a click misses what is drawn (Rune's to mend; on
+    X11 one scale holds for all monitors, read at the start). The lockfile holds no crate with an advisory that
     the root lock has closed, but keeps `wasmi` 2.0.2 and `spin` 0.9.8,
     which were yanked.
 
@@ -2253,10 +3143,343 @@ numbers:
     written. The crowd fuzzer in `server/tests/protocol.rs` draws from one
     seed unless `SCHATTER_FUZZ_SEED` names another, and CI names none;
     `core/tests/damaged.rs` draws from a fixed seed; the libFuzzer targets
-    in `fuzz/`, `fuzz-core/` and `fuzz-markup/` are neither built nor run
-    by CI. Nineteen of the 47 kinds of frame have no case in
-    `core/tests/hostile.rs` (among them `eph_piece`, `eph_end`, `files`,
-    `file_ticket`, `presence` and `acl`).
+    in `fuzz/`, `fuzz-core/`, `fuzz-markup/` and `fuzz-native/` are neither
+    built nor run by CI. They were run once, in December 2026, on a nightly
+    compiler: the eight targets of `fuzz-core/` ten minutes each (with
+    21.1 million executions of `address_identity`, 10.6 million of
+    `frame_parse`, 3.9 million of `verify_sigs`, 2.8 million of
+    `ephemeral_files`, 1.8 million of `http_response`, 137 thousand of
+    `voice_sdp`, 72 thousand of `session_seq` and 12 thousand of
+    `state_seq`: the last two make a whole server's worth of work for each
+    input, 20 and 120 inputs a second), the six of
+    `fuzz/` five minutes each (290 million of `media`, 34.5 million of
+    `client_frame`, 250 thousand of `sdp`, 228 thousand of `http`, 151
+    thousand of `proto_strings`, 23 thousand of `session`) and
+    `markup_parse` of `fuzz-markup/rust/` five minutes (1.4 million). None
+    found a fault in the core, the server or the parser: what they found
+    was in their own targets (`verify_sigs` held an honest signature over
+    fields the rules refuse to verify; `http` put its first request in
+    without the peer address that the server counts by, and got a 500;
+    `markup_parse` held the text shown to the length of what was written,
+    where a host that is not ASCII is shown as `xn--…` and a control
+    character in an address as `%xx`), and in `native/`, above. Minutes are
+    little for the targets that run a whole server or voice (`session`,
+    `session_seq`, `http`, `sdp`, `voice_sdp`, `state_seq`): they ran at
+    800 inputs a second at the most. Every kind of frame has a line in `core/tests/damaged.rs`, and
+    a case in `core/tests/hostile.rs`, most of them together for the
+    eighteen that had none (`file_ticket`, `eph_sent`, `eph_piece`,
+    `eph_ack`, `eph_end`, `files`, `file_changed`, `dm_settings`, `poked`,
+    `acl`, `read`, `notify`, `channel_deleted`, `invites`, `bans`,
+    `member_info`, `presence`, `screen_codecs`): wrong types, missing
+    fields, sizes beyond the bound, the same frame ten thousand times, for
+    what is not there, and pieces of a file that do not fit. Not tested:
+    what a consumer does with such a frame once it is passed on (the
+    native client's own cases), and these frames *in the wrong order of a
+    conversation* (an `eph_end` before an `eph_sent`), since the core keeps
+    no conversation for them: they are passed on as they come, and the
+    pieces are put together by `ephemeral::Incoming`, whose cases are in
+    `hostile.rs` as well. That a server cannot make more
+    estimates of a connection than ten a second, or one out of range, is
+    tested on the engine's events in `core/src/voice.rs`, not through a
+    server that acknowledges without end: `hostile.rs` has no such server.
+
+    A share that follows its connection (the native client's `rate.rs`)
+    was tried against the core's estimate on one machine: on a line of
+    2 Mbit/s the estimate stays between 1.8 and 2.3 and nothing is
+    dropped, and it finds a wider line again (`core/tests/voice.rs`).
+    Not tried: a real uplink, loss without a narrow line (Wi-Fi), and
+    what the estimate does next to another call on the same line. A
+    screen that stood still and then moves is sent with what the estimate
+    was until it has grown, some seconds; and on a line that carries
+    less than the 1.5 Mbit/s an estimate starts with, the first second
+    or two of a share are late or lost. A
+    share that is told to send less does so within a few pictures. A
+    processor that cannot keep up is given less to do: when reading,
+    fitting and encoding a picture took more than nine tenths of the
+    time a picture has for three seconds, *games and video* is held at
+    the floor's size first, and either kind then gives up pictures (30,
+    20, 15, 10, 5 a second); it gets them back, and then its size, after
+    ten seconds in which the work took half the time the next step has,
+    twice as long each time it fell again. This was tried with numbers
+    (`rate.rs`), not on a slow machine. OpenH264 is one thread, and that
+    is 1080p at sixty a second on a fast processor and no more.
+    What a watched screen receives is not shown, only what a share sends.
+32. Moving from the desktop app to the native client
+    (`native/src/migrate.rs`) takes over what the desktop app keeps in
+    the page's `localStorage`, read from outside from Chromium's LevelDB
+    files. One's own sounds of the soundboard, which are in IndexedDB
+    (`idb.rs`: records and file references of Chromium's own, values that
+    V8 serializes, files one each in a folder beside the database), are
+    read from outside as bounded as the rest (at most 8192 keys, 1 MiB a
+    value, 1024 records; a file only if it is a plain file of the size
+    the database names and at most what a sound here may be) and kept as
+    sounds of one's own like any added by hand: what does not read or
+    decode is counted and said. Not taken: the
+    web client's voice threshold (its scale is not the voice gate's), and
+    what only a page keeps (drafts, read marks, the inbox). Chromium has
+    begun to keep `localStorage` in SQLite instead (the Chromium of
+    December 2026 does; Electron 44, which the desktop app is built on,
+    does not): a desktop app moved to such an Electron will leave a file
+    this program does not read, and says so, and the identity is then
+    moved by hand (exported there, imported here). Data left by a desktop
+    app that ran from source (`schatter-desktop`, not `Schatter`) is not
+    looked for. The Windows side of updating itself (the installer run
+    with `/S --updated`, its wait and its restart) has not run anywhere.
+
+    Where the native client stands in for the desktop app's shell: a
+    second start shows the first window and hands it nothing, so
+    `--address`, `--invite` and `--claim` given to a second start are
+    dropped without a word (Rune hands over links only, and an address
+    is taken for none on purpose). A program that is killed leaves its
+    socket and its lock in the runtime directory, two small files for
+    each data directory ever used, which the tests add to. That one
+    program runs for one place was tried on Linux under X11 only; on
+    Windows and under Wayland it is Rune's word. The system's
+    certificates are read once: one added to the store, or taken out of
+    it, counts from the next start. How much of the store's files is
+    read before the count of 1024 is taken is the library's to say, and
+    reading them on Windows and macOS was built and tried by nobody.
+    The window asks to be looked at on X11 by the window's own mark,
+    under Wayland by asking the compositor (`AppHandle::focus`, which
+    Rune answers with `request_user_attention`: never tried against a
+    compositor that shows it, and what it shows is the compositor's to
+    say), and on Windows by `FlashWindowEx`, which has not run on Windows.
+    The five switches in the settings reach all three the same way
+    (`attention::flash`). That an event reaches the mark is tested in
+    parts (the rules, which session is Wayland's, and the mark on a
+    window of the test's own on X11), not from a poke to a blinking
+    entry.
+    **Windows' desktop has not run on Windows.** Toasts, their identity in
+    the registry, their click, the tray (icon, menu, a click), closing to
+    the tray, the keys that mute and deafen while another program is in
+    front (global-hotkey needs the window's thread to take messages, which
+    was read in its code and not seen), the flashing taskbar button and
+    the second start are written from the documents of the systems and
+    of Rune and were built for Windows (`cargo clippy --target
+    x86_64-pc-windows-gnu`) and checked there by the CI job's tests for
+    what a runner can see (`desktop/windows.rs`, `tests/windows_shell.rs`:
+    what Windows' XML parser makes of hostile text, the identity written
+    and taken away, a toast handed to the notification service, the tray's
+    icon taking its changes, one instance per directory). What needs a
+    person is the list in `native/RELEASE.md` → Not tried. A toast's click
+    reaches the program only while it runs, as the desktop app's does: a
+    toast left in the action center after a quit opens nothing. The desktop
+    app has no link handler (`schatter:`), no start with the system and no
+    overlay on the taskbar button either, so the program has none.
+    Closing to the tray was tried under X11 with openbox and a stand-in
+    for what shows trays; whether a window hidden under Wayland comes
+    back as it went was not.
+    The encoder on the graphics card (VA-API, `native/crates/video/src/vaapi.rs`)
+    was never run on a graphics card by its author: the machine it was
+    written on has none. It is written from libva's headers and from how
+    FFmpeg and libva-utils call it, and is tried against a stand-in for
+    libva (`tests/libva_stand_in.c`) that holds every call against those
+    headers and answers with a stream a decoder takes. That says that
+    libva is called as it is declared, and nothing about a driver. What
+    depends on the driver and was not seen: whether Intel's (iHD, i965)
+    and Mesa's take the packed parameter sets and slice header as they
+    are and write their own quantiser into the header; whether Mesa
+    hands out its surfaces or has the picture copied in; what each does
+    with a bit rate or frame rate that changes between keyframes; whether
+    a keyframe distance of 32767 suits their rate control; whether the
+    low-power encoder of Intel's cards holds a bit rate without firmware
+    it may lack; and how large a keyframe gets, since only the rate
+    control keeps a frame under 4 MiB. A driver that writes its own
+    parameter sets and leaves the colours out loses every share of 720
+    lines and more to software. With a libva before 2.9, or a driver
+    without `vaSyncBuffer`, a card that never answers holds the share's
+    thread for good (not the window's). The driver runs in the program's
+    own process and is trusted as any library is. The render nodes tried
+    are `/dev/dri/renderD128` to `135`, the first that makes an encoder;
+    `SCHATTER_RENDER_NODE` names another. `cargo test -p schatter-video
+    --test encoders -- --nocapture` holds the stream against a real card
+    where there is one and says so where there is none.
+    The encoder on the graphics card under Windows (Media Foundation,
+    `native/crates/video/src/mf.rs`) has never run on Windows at all: it
+    was written on Linux, built and linted for Windows with mingw-w64
+    (`cargo clippy --target x86_64-pc-windows-gnu`), and run under Wine 9,
+    which lists no hardware encoder (and no H.264 encoder at all), so
+    there only the start of Media Foundation, the listing and the way
+    back to software were seen. What is not Windows' (the order of the
+    calls and events of an asynchronous MFT, the thread, every wait, the
+    checks and the parameter sets written again) is tested on Linux
+    against a stand-in MFT made of OpenH264, which proves the model and
+    nothing about a driver. Not seen: whether Intel's (Quick Sync), AMD's
+    (AMF) and Nvidia's (NVENC) MFTs take pictures in system memory without
+    a Direct3D device (AMD's is said to want one; then it fails to open
+    and the share is encoded in software); whether they take
+    `eAVEncH264VProfile_ConstrainedBase`, or only baseline, and write
+    picture order type 0 or 2 (others are refused); whether they keep the
+    times of the pictures; whether a forced keyframe comes with that
+    picture or later; whether they change the bit rate between keyframes
+    through `CODECAPI_AVEncCommonMeanBitRate`; whether they hold one
+    picture back (each picture then waits a frame's length, 20 ms at
+    most, and goes out with the next); how they behave on a laptop with two cards (the
+    first Windows sorts is taken, and nothing names another); and what an
+    MFT's `BeginGetEvent` callback does when Media Foundation is shut
+    down under it. A driver that never returns from a call keeps a thread
+    for as long as the program runs. A real machine with each of the
+    three is to run `cargo test -p schatter-video --test windows_encoder
+    -- --ignored --nocapture` (which encoders Windows lists; the contract
+    of `tests/encoders.rs`; 240 pictures of 1080p at 60, the time each
+    takes and that each decodes; twenty encoders opened and closed), and
+    then a share with "Encode shares on the graphics card" switched on,
+    watched in a browser and in this client, for a few minutes, while the
+    connection changes its rate (the bit rate followed without a
+    keyframe), a viewer joins (a keyframe at once), the window shared
+    changes its size (a new encoder), the display sleeps and the screen
+    is locked, in a debug build (`cargo run`, which keeps its console)
+    so that the line saying why the card was given up, if it was, can be
+    read; the line under one's own share says who encodes it.
+33. Films in the native client (`native/src/film/`) are played as far as
+    a browser plays most of what people attach (H.264, VP8, VP9 and AV1
+    in MP4, in fragments or not, QuickTime, Matroska or WebM, with AAC,
+    MP3, Opus, Vorbis, FLAC or PCM; sounds in Ogg, FLAC, WAV, MP3, ADTS
+    and the same containers), not further: HEVC pictures, AV1 of the
+    professional profile (12 bits, 4:2:2), and AC-3, E-AC-3 and ALAC
+    sound, are not decoded (a film of those is a file to download, or
+    plays without its sound, and says so). Decoders of HEVC in Rust exist
+    (`rust_h265`, `rusty_h265`) and were left out: the browser client
+    does not decode HEVC in software either, they are new, and HEVC's
+    patents are licensed in pools for a fee (`native/RELEASE.md`). Nor are
+    interlaced H.264, AAC of more than two channels, the SBR and PS of
+    HE-AAC (its core is played), MPEG audio layers I and II, A-law and
+    µ-law, Vorbis in MP4 or Opus of more than two channels. One file
+    plays at a time, where the browser plays every one asked. A film's
+    pictures are decoded on one thread in software: a film of 4K at 60 a
+    second in H.264, of 1080p at 30 in VP9 (some 60 ms a picture without
+    SIMD) or of 720p at 30 in AV1 (some 45 ms) outruns it and falls
+    behind its sound, then goes on from the last keyframe due once a
+    second late; a film whose keyframes are far apart (a browser's
+    recording) then stands until the next. Seeking in such a film decodes
+    everything from the keyframe before. OpenH264 holds up to 16 pictures
+    for reference, of a size the checks bound (4096 × 2304), some 230 MB
+    at worst, `fabric_vp9` nine frames of 16 bits a sample, some 290 MB,
+    and `fabric_av1` eight references and the copies its filters make,
+    some 450 MB (estimated from 97 MB measured at 1080p, not measured at
+    the bound). `fabric_vp9` 0.1.1 is young and of one maker; it was
+    checked here against libvpx to the byte on one stream and against
+    random damage (no panic in 400 damaged streams), not against the WebM
+    project's test vectors. `fabric_av1` 0.1.1, of the same maker, is two
+    days old on crates.io; it was checked here against dav1d to the byte
+    on six streams of libaom, SVT-AV1 and rav1e (10 bits, 4:4:4, film
+    grain), and attacked as below, not against the Argon or libaom test
+    vectors; it has no `unsafe`, but does not forbid it. The time of an
+    Ogg packet is its page's, spread evenly over the
+    packets the page ends: a seek lands within a page of where it was
+    asked. An MP3's encoder delay (LAME's tag) is played, not left
+    out as a browser leaves it. That the film's sound and pictures stay
+    together was measured against the clock of the mixer (and the wall
+    where there is no sound), not seen and heard on a real sound card and
+    screen.
+34. Screens in VP8 in the native client (`native/crates/video/src/vp8.rs`)
+    rest on two young crates, `vp8-encoder` and `vp8-decoder` 0.1.3, of
+    one maker: their output was checked here against libavcodec and
+    libvpx (the same pictures, to the byte) and in Chromium, the decoder
+    against random damage; the WebM test vectors were not run here. The
+    encoder is one thread without SIMD, about four times OpenH264's time
+    for a picture (39 ms for 1080p on the machine it was measured on), so
+    a share of 1080p that has to go in VP8 gives up pictures or size on
+    most processors; there is no VP8 on a graphics card. Once a viewer of
+    the call needed VP8, every share of that call is in VP8, as in the
+    web client, also after that viewer left. A VP8 screen carries no
+    colours of its own and the server's library does not pass on the RTP
+    extension that would (`color-space`), so a browser's screen in VP8,
+    which Chromium makes in full range and BT.709, is shown here as every
+    browser on the server shows it, as BT.601 in limited range: darker,
+    and a little off in hue. The notices of the libraries in the packages
+    (`THIRD-PARTY-NOTICES.txt`, made by `native/packaging/notices.sh`,
+    in every package of the program beside its licence, and named in
+    Settings → About) are the texts the crates themselves carry: the
+    `NOTICE` of the two VP8 crates (the licence of RFC 6386's code),
+    OpenH264's and libopus's where their source is, `LICENSE-VP9` and
+    `LICENSE-AV1` with the patent licences of `fabric_vp9` and
+    `fabric_av1`, and the MIT, Apache-2.0 and MPL-2.0 texts. What stays
+    open: 32 packages carry no text of their own (the Symphonia crates,
+    under MPL-2.0, `taffy`, `wasmi`, `openh264`, `clipboard-win` and
+    others); for them the file names the licence and, for MIT,
+    Apache-2.0 and MPL-2.0, gives the standard text without their
+    copyright line, and for `clipboard-win` (BSL-1.0) no text at all. The
+    list is of every package of the program for both systems, not of the
+    ones one system's build links. The libraries the program loads from
+    the system (Vulkan, ALSA, PipeWire, X11 and the others the packages
+    name) are not carried and have no notice here; nor has anything that
+    is no crate (the web client's emoji data). That the texts are all
+    that those licences ask for has been judged by no one with standing
+    to say so. It was not tried against Firefox, nor on Windows.
+35. What reads anyone's bytes in the native client was attacked in
+    December 2026 (`native/src/attack.rs`: good samples damaged at random
+    for a fixed time, with a watchdog and a count of memory, minutes a
+    target; `fuzz-native/`: libFuzzer on the MP4 and Matroska readers, on
+    every container of a sound and on the LevelDB and IndexedDB readers),
+    which found and
+    mended a GIF whose frame was 8 GB, sounds whose MP4 tables asked for
+    32 GB or whose one sample for 2 GB, an MP3 whose ID3 tag named a
+    frame of 2 GB and a FLAC whose comment said 800 MB (once the sounds
+    of the chat were samples too), and LevelDB tables that unpacked a block without end or made
+    keys of hundreds of megabytes. Later the five targets of `fuzz-native/`
+    ran ten minutes each, on a nightly compiler (`film_mp4`, `film_mkv`,
+    `film_sound`, `leveldb_dir`, `idb_dir`, with 6.4, 9.2, 3.3, 6.8 and 2.9
+    million executions; `film_mp4`, `film_sound` and `film_mkv` again after
+    the finding, which is what these are). They found one thing: a sound of raw samples in an MP4 whose
+    edit list begins the track before the film did was indexed with samples
+    at times below zero (`pcm_samples`), which the index promises none
+    are; they are at zero now, with the file as a test
+    (`native/tests/findings/`, also a seed of the targets). The Ogg
+    files of the soundboard's decoder were open: symphonia makes a Vorbis
+    comment as large as the 32 bits the file states (an Ogg file whose
+    comment said 2 GiB made 2 GiB, measured), in a Vorbis stream, in an
+    Opus stream's `OpusTags` and in the metadata blocks of an Ogg FLAC
+    stream, and also a picture in a comment, which is a FLAC picture block
+    in base64 whose own lengths it makes the same way; `sizes_hold` now
+    walks the pages, puts the packets together, and holds each comment
+    and each such picture to its packet (a page's checksum is not looked
+    at, so a file whose pages are damaged is refused too, which is no
+    harm). AIFF is not open: symphonia is built here with its WAV reader and
+    without its AIFF reader, so a file in AIFF is no sound and costs what a
+    file of its size does, as a test measures. The C libraries (OpenH264,
+    libopus) were attacked through the program's own checks, not under a
+    sanitizer, and what they allocate is not counted. The `image` crate's
+    decoders are trusted within their limits. AV1 films were added to the
+    attack on films when `fabric_av1` came in (four of them, of 8 and 10
+    bits, 4:2:0 and 4:4:4, in WebM, Matroska and fragments): five minutes,
+    83 843 inputs, nothing found, 43 MiB at most alive and 255 ms for the
+    slowest; and the decoder alone, built for release, was given 1 800
+    streams of six encoders' damaged at random and cut short, without a
+    panic, 160 ms for the slowest unit. `fuzz-native/` takes the AV1 films
+    as seeds of its container targets; with no nightly compiler here they
+    were not run under libFuzzer again. The player's own thread
+    (seeking, pausing, the clock) was tested with films that read, not
+    attacked; what it decodes was. In the core, `purged` and `deleted` are
+    applied to the state, not only passed on, so they are not in
+    `Frame::bounded`: the user, channel, id and signature they carry are
+    passed on at whatever size a server sends, up to the 16 MB of a frame.
+    The state compares them and keeps none of it, and a `deleted` whose
+    fields are no ids counts as unsigned; a program that shows them as
+    they came shows what the server wrote.
+36. Rune's two crates built from a copy (`third_party/rune/`,
+    `native/RUNE-CHANGES.md`) are carried by hand: every move of Rune's pin
+    is a fresh copy of them at the new commit with the four changes made
+    again, then `native/rune-tests.sh`, the native checks and a
+    measurement, and nothing does it for us; while it is not done, the
+    copy keeps Rune's fixes in those two crates out. X11 frames go through
+    shared memory only where the connection passes file descriptors: a
+    remote display (over TCP, or forwarded over ssh) falls back to the
+    socket, as it was, and only a local Xvfb and TCP to localhost were
+    tried, not a real network. Under Wayland and on Windows only the first
+    and third changes apply: they are in the painter that X11, Wayland and
+    Windows share (`render/cpu_boot`, called from
+    `window/linux/cpu_frame.rs` and `window/win32/cpu_frame.rs`), while the
+    second is in X11's frames alone (Wayland hands the compositor `wl_shm`
+    buffers, shared memory already; Windows draws into a DIB). X11 and
+    Wayland were measured, Windows was not: the program as it is kept
+    costs about the same on both, watching a screen of 1280 × 720 at 30
+    takes 28 to 31 % of a core on Wayland (a headless Sway with the
+    pixman renderer, no graphics card, twice) and 28 % on X11
+    (`MEASURE_DISPLAY=wayland ./measure.sh`, `native/RELEASE.md` has the
+    table). There was no build from before the changes to run under
+    Wayland, so what they gained there is not a figure, and a real
+    compositor with a graphics card has not been run either.
 
 ## Encryption
 

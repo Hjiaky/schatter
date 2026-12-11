@@ -173,11 +173,13 @@ fn a_synthesised_voice() {
             // the noise, and noise does not keep the gate open.
             // Promised: the voice gets through, and noise does not keep
             // the gate open. In the bus less is promised: RNNoise hears a
-            // machine voice under a bus worse than the corpus's.
+            // machine voice under a bus worse than the corpus's, and at the
+            // web's level out of the box (-45 dB) it has to be surer of a
+            // voice than it was at -54, so a soft one is cut more there.
             let (sent, open) = if place.contains("6 dB(A) under") {
                 (0.0, 0.08)
             } else if place.contains("bus") {
-                (0.90, 0.08)
+                (0.84, 0.08)
             } else {
                 (0.95, 0.05)
             };

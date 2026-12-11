@@ -14,6 +14,7 @@ const de: Record<keyof typeof en, string> = {
   'games.more': 'Ein Spieler mehr',
   'games.joinNewest': 'Der neuesten Einladung hier folgen',
   'games.joinNewestOf': 'Der neuesten Einladung hier folgen: {game}',
+  'games.noGame': 'In diesem Kanal gibt es kein Spiel zum Mitspielen.',
   'games.soundTurnOff': 'Töne des Spiels ausschalten',
   'games.soundTurnOn': 'Töne des Spiels einschalten',
   'games.playHere': 'An diesem Fenster spielen',

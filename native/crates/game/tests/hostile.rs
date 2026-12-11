@@ -668,12 +668,22 @@ fn messages_that_are_not_right_are_refused_and_the_game_goes_on() {
     );
     t.alive();
     // A flood: what does not fit is not taken, and nothing waits on it.
-    let started = Instant::now();
-    let taken = (0..20_000)
-        .filter(|_| inlet.deliver(t.other.id(), vec![7; 200]))
-        .count();
-    assert!(started.elapsed() < Duration::from_secs(5));
-    assert!(taken < 20_000, "a queue without an end");
+    // (The game's thread empties the queue meanwhile, and on some systems
+    // it keeps up for a whole round: one round in ten that overruns it
+    // shows the end.)
+    let mut refused = false;
+    for _ in 0..10 {
+        let started = Instant::now();
+        let taken = (0..20_000)
+            .filter(|_| inlet.deliver(t.other.id(), vec![7; 200]))
+            .count();
+        assert!(started.elapsed() < Duration::from_secs(5));
+        if taken < 20_000 {
+            refused = true;
+            break;
+        }
+    }
+    assert!(refused, "a queue without an end");
     t.alive();
     // A message from further on: some were lost, and the game stops.
     let later = seal::seal(&t.context, &t.other, 9, &[1]);

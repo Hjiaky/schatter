@@ -4,7 +4,11 @@
 //! Screen shares travel as H.264 in the Annex B byte stream format (NAL units
 //! behind start codes), one access unit per frame. [`Decoder`] turns such
 //! frames into [`Picture`]s the GUI can draw, [`capture::Capturer`] reads the
-//! X11 screen and [`Encoder`] turns pictures into frames.
+//! X11 screen and an [`Encode`] turns pictures into frames: [`Encoder`] in
+//! software, or the graphics card where it is asked for and can
+//! ([`encoder`]). For a viewer who cannot show H.264 a share goes in VP8
+//! ([`Vp8Encoder`]), and a screen that comes in VP8 is shown with
+//! [`Vp8Decoder`].
 //!
 //! What a [`Decoder`] is fed comes from the network and is hostile: no input
 //! may panic, and none may make it allocate without end (see
@@ -14,18 +18,55 @@
 //! 16..=240), with 4:2:0 chroma sited between the pixels. The encoder says so
 //! in the stream (VUI); the decoder assumes it whatever a stream says.
 
+mod av1;
 #[cfg(target_os = "linux")]
 pub mod capture;
 #[cfg(windows)]
 #[path = "capture_windows.rs"]
 pub mod capture;
 mod codec;
+mod encode;
+mod film;
+#[cfg(any(target_os = "linux", windows))]
+mod foreign;
+mod frame;
+// Media Foundation writes its own slice headers: on Windows only the
+// parameter sets are written here.
+#[cfg(any(target_os = "linux", windows))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod headers;
+#[cfg(windows)]
+mod mf;
+/// The hardware encoders Media Foundation lists, for a test on Windows.
+#[cfg(windows)]
+#[doc(hidden)]
+pub use mf::hardware_encoders as media_foundation_encoders;
+#[cfg(any(target_os = "linux", windows))]
+mod mft;
 mod nal;
+#[cfg(any(windows, test))]
+mod pixels;
+mod shown;
+#[cfg(target_os = "linux")]
+mod vaapi;
+mod vp8;
+mod vp9;
 #[cfg(target_os = "linux")]
 pub mod wayland;
 
 pub use codec::{Decoder, Encoder};
+pub use encode::{Encode, encode_or_fall_back, encoder, hardware_encoder};
+pub use film::{FilmCodec, FilmDecoder, FilmPicture, MAX_FILM_PIXELS};
+pub use frame::{I420, fitted_size, threads_for, to_i420};
 pub use nal::is_keyframe;
+pub use shown::Yuv;
+pub use vp8::{Vp8Decoder, Vp8Encoder};
+
+/// The code that drives Media Foundation's encoder, run against a stand-in
+/// made of OpenH264, for the tests of a machine without Windows.
+#[cfg(any(target_os = "linux", windows))]
+#[doc(hidden)]
+pub use mft::stand_in;
 
 /// The largest width and the largest height of a picture that is decoded,
 /// converted or encoded. (The encoder's own limit is lower, see

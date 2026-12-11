@@ -106,13 +106,15 @@ export class GameSession {
     identities: Identity[];
     send: (self: GameSession, seat: number, sealed: Uint8Array) => boolean;
     trace?: (line: string) => void;
+    /** The speakers its sounds play on; empty for the system's default. */
+    sink?: string;
   }) {
     this.where = opts.where;
     this.identities = opts.identities;
     this.context = { server: opts.server, table: opts.table, module: opts.module };
     this.send = (seat, sealed) => opts.send(this, seat, sealed);
     this.trace = opts.trace ?? (() => {});
-    this.sounds = new GameSounds();
+    this.sounds = new GameSounds(opts.sink);
     this.worker = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module', name: 'game' });
     this.worker.onmessage = (e: MessageEvent<FromThread>) => this.heardFrom(e.data);
     this.worker.onerror = () => this.end(t('games.ended.failed'));

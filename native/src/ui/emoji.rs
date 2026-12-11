@@ -7,7 +7,7 @@ use rune::{Cursor, Cx, El, ScrollSpec, TextEdit, Tx, col, el, row, text, text_in
 use serde::Deserialize;
 
 use super::i18n::t;
-use super::parts;
+use super::parts::{self, Named, Reach};
 use super::theme::*;
 use super::{Client, Dialog};
 
@@ -42,15 +42,55 @@ fn group_key(name: &str) -> &'static str {
 
 const QUICK: [&str; 8] = ["👍", "❤️", "😂", "🎉", "😮", "😢", "🙏", "👀"];
 
+/// How many of the ones used last and the quick ones stand on top
+/// (`slice(0, 16)` of the web picker), and how many a search shows.
+const TOP: usize = 16;
+const FOUND: usize = 120;
+
+/// The ones on top with no search: those used last, newest first, then the
+/// quick ones that are not among them.
+fn top(recent: &[String]) -> Vec<String> {
+    let mut top: Vec<String> = recent.to_vec();
+    for q in QUICK {
+        if !top.iter().any(|e| e == q) {
+            top.push(q.to_owned());
+        }
+    }
+    top.truncate(TOP);
+    top
+}
+
+/// What a search finds, as the web picker finds it: the emoji whose name
+/// holds every word of `query`, in the order of the list, up to [`FOUND`].
+fn search<'a>(groups: &'a [Group], query: &str) -> Vec<&'a (String, String)> {
+    let query = query.to_lowercase();
+    let words: Vec<&str> = query.split_whitespace().collect();
+    if words.is_empty() {
+        return Vec::new();
+    }
+    groups
+        .iter()
+        .flat_map(|g| g.items.iter())
+        .filter(|(_, name)| {
+            // The names have capitals ("Santa Claus"); the words do not.
+            let name = name.to_lowercase();
+            words.iter().all(|w| name.contains(w))
+        })
+        .take(FOUND)
+        .collect()
+}
+
 pub struct Picker {
     pub server: String,
     pub channel: String,
     pub message: String,
     pub search: TextEdit,
+    /// The key of the button it was opened from, which it opens beside.
+    pub opener: String,
 }
 
 impl Picker {
-    pub fn new(server: String, channel: String, message: String) -> Self {
+    pub fn new(server: String, channel: String, message: String, opener: String) -> Self {
         // The search has the keys from the start.
         let mut search = TextEdit::new("");
         search.focused = true;
@@ -59,6 +99,7 @@ impl Picker {
             channel,
             message,
             search,
+            opener,
         }
     }
 }
@@ -66,20 +107,27 @@ impl Picker {
 impl Client {
     pub(super) fn emoji_view(&self, picker: &Picker, _cx: &mut Cx<Client>) -> El {
         let th = &self.th;
-        let query = picker.search.text.to_lowercase();
-        let words: Vec<&str> = query.split_whitespace().collect();
+        let searching = picker.search.text.split_whitespace().next().is_some();
         // `place` tells the ones on top from the same ones in their group:
-        // a key is one thing in the whole window.
-        let cell = |place: &str, e: &str| {
+        // a key is one thing in the whole window. `name` is what the web
+        // picker puts on the button as its title and its name (the emoji
+        // itself, for those on top).
+        let cell = |place: &str, e: &str, name: &str| {
             let emoji = e.to_owned();
             // Eight to a row, square.
             el().key(format!("emoji-{place}{e}"))
-                .role("button")
+                .reachable()
+                // Its name, also as its tooltip.
+                .named(name.to_owned())
+                // Told by its ground, as under the pointer.
+                .no_focus_ring()
+                .focus_fill(th.fill)
                 .size(41.0, 41.0)
                 .center()
                 .radius(RADIUS_XS)
                 .cursor(Cursor::Pointer)
                 .hover_fill(th.fill)
+                .help(name.to_owned())
                 .child(text(e).font(text_of(EMOJI)).color(th.text).nowrap())
                 .on_press_tx(move |s: &mut Client, tx| s.picked(emoji.clone(), tx))
         };
@@ -88,18 +136,12 @@ impl Client {
             .grow(1.0)
             .min_h(0.0)
             .scroll(ScrollSpec::default());
-        if words.is_empty() {
-            let mut top: Vec<String> = self.prefs.emoji.clone();
-            for q in QUICK {
-                if !top.iter().any(|e| e == q) {
-                    top.push(q.to_owned());
-                }
-            }
-            top.truncate(16);
+        if !searching {
+            let top = top(&self.prefs.emoji);
             body = body.child(
                 row()
                     .flex_wrap()
-                    .children(top.iter().map(|e| cell("top-", e))),
+                    .children(top.iter().map(|e| cell("top-", e, e))),
             );
             for g in groups() {
                 body = body
@@ -112,24 +154,18 @@ impl Client {
                     .child(
                         row()
                             .flex_wrap()
-                            .children(g.items.iter().map(|(e, _)| cell("", e))),
+                            .children(g.items.iter().map(|(e, name)| cell("", e, name))),
                     );
             }
         } else {
-            let found: Vec<&String> = groups()
-                .iter()
-                .flat_map(|g| g.items.iter())
-                .filter(|(_, name)| words.iter().all(|w| name.contains(w)))
-                .map(|(e, _)| e)
-                .take(120)
-                .collect();
+            let found = search(groups(), &picker.search.text);
             if found.is_empty() {
                 body = body.child(parts::hint(t("chat.emoji.none"), th));
             } else {
                 body = body.child(
                     row()
                         .flex_wrap()
-                        .children(found.into_iter().map(|e| cell("", e))),
+                        .children(found.into_iter().map(|(e, name)| cell("", e, name))),
                 );
             }
         }
@@ -182,7 +218,7 @@ impl Client {
         }
         self.prefs.emoji.retain(|e| *e != emoji);
         self.prefs.emoji.insert(0, emoji);
-        self.prefs.emoji.truncate(16);
+        self.prefs.emoji.truncate(TOP);
         self.save_prefs();
         self.focused = false;
     }
@@ -190,9 +226,88 @@ impl Client {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn the_emoji_are_there() {
-        assert_eq!(super::groups().len(), 9);
-        assert!(super::groups().iter().all(|g| !g.items.is_empty()));
+        assert_eq!(groups().len(), 9);
+        assert!(groups().iter().all(|g| !g.items.is_empty()));
+    }
+
+    #[test]
+    fn every_group_has_its_own_words_and_every_emoji_a_name() {
+        let mut keys: Vec<&str> = groups().iter().map(|g| group_key(&g.name)).collect();
+        keys.sort_unstable();
+        keys.dedup();
+        assert_eq!(keys.len(), groups().len(), "two groups share their words");
+        for g in groups() {
+            for (e, name) in &g.items {
+                assert!(!e.is_empty() && !name.is_empty());
+            }
+        }
+        // Each one is in the list once, so that a key is one thing.
+        let mut all: Vec<&str> = groups()
+            .iter()
+            .flat_map(|g| g.items.iter().map(|(e, _)| e.as_str()))
+            .collect();
+        let n = all.len();
+        all.sort_unstable();
+        all.dedup();
+        assert_eq!(all.len(), n);
+    }
+
+    #[test]
+    fn a_search_finds_what_the_web_picker_finds() {
+        let found = |q: &str| -> Vec<String> {
+            search(groups(), q)
+                .into_iter()
+                .map(|(e, _)| e.clone())
+                .collect()
+        };
+        assert!(found("").is_empty());
+        assert!(found("   ").is_empty());
+        assert!(found("grinning").contains(&"😀".to_owned()));
+        // Every word, in any order, in any case.
+        assert_eq!(found("FACE grinning"), found("grinning face"));
+        assert!(found("grinning face").contains(&"😀".to_owned()));
+        assert!(found("thumbs up").contains(&"👍".to_owned()));
+        // Names with capitals are found by words without.
+        assert!(found("santa").contains(&"🎅".to_owned()));
+        assert!(found("GERMANY").contains(&"🇩🇪".to_owned()));
+        assert!(found("ok hand").contains(&"👌".to_owned()));
+        assert!(found("zzzz no such emoji").is_empty());
+        // No more than a screenful, whatever is asked.
+        assert_eq!(found("a").len(), FOUND);
+        // Odd text asks nothing odd of it.
+        for q in [
+            "\u{202E}",
+            "ß",
+            "İ",
+            "\0",
+            "😀",
+            &"a ".repeat(500),
+            &"ü".repeat(10_000),
+        ] {
+            let _ = search(groups(), q);
+        }
+    }
+
+    #[test]
+    fn the_ones_on_top_are_the_ones_used_last_then_the_quick_ones() {
+        let quick = |n: usize| {
+            QUICK[..n]
+                .iter()
+                .map(|e| (*e).to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(top(&[]), quick(8));
+        // Used last first; a quick one among them is not there twice.
+        let got = top(&["🦀".to_owned(), "😂".to_owned()]);
+        assert_eq!(&got[..2], ["🦀", "😂"]);
+        assert_eq!(got.iter().filter(|e| *e == "😂").count(), 1);
+        assert_eq!(got.len(), 9);
+        // Never more than sixteen, however much was kept.
+        let many: Vec<String> = (0..40).map(|n| format!("x{n}")).collect();
+        assert_eq!(top(&many).len(), TOP);
     }
 }

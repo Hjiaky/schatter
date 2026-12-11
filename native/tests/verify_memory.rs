@@ -1,7 +1,9 @@
 //! Verification of review finding R15-1 (`docs/review/15-native-ui.md`,
 //! `docs/review/verify-08-native-memory.md`): the window's picture cache
-//! holds 400 pictures by count, not by bytes, and thrashes once more than
-//! 400 are wanted at once.
+//! held 400 pictures by count, not by bytes, and thrashed once more than
+//! 400 were wanted at once. It now holds 400 and 256 MB, a thumbnail made
+//! no larger than its box of 400 × 300 points at the window's density
+//! (here, on Xvfb, 1: 300 × 300 for these), and fetches none in a circle.
 //!
 //! A real server, members made of the core who post messages with files
 //! whose thumbnails are tiny PNGs of 960 × 960 (a few kB each, all within
@@ -40,7 +42,8 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// A PNG of 960 × 960 in one colour, made unique by `n`: some 4 kB that
-/// the program decodes to 3.7 MB of RGBA and keeps at that size.
+/// decode to 3.7 MB of RGBA, which the program keeps at the size it draws
+/// it (300 × 300 at a scale of 1, 360 kB).
 fn thumb(n: u32) -> Vec<u8> {
     let mut image = image::RgbaImage::from_pixel(960, 960, image::Rgba([40, 90, 160, 255]));
     image.put_pixel(n % 960, n / 960 % 960, image::Rgba([n as u8, 1, 2, 255]));
@@ -54,24 +57,38 @@ fn thumb(n: u32) -> Vec<u8> {
 async fn upload(session: &mut Session, address: &str, channel: &str, data: &[u8]) -> String {
     let id = schatter_core::new_id().unwrap();
     let hash = hex(&Sha256::digest(data));
-    session
-        .request(Request::FileBegin {
-            id: id.clone(),
-            channel: channel.to_owned(),
-            size: data.len() as u64,
-            sha256: hash.clone(),
-        })
-        .await
-        .unwrap();
-    let url = loop {
-        match tokio::time::timeout(Duration::from_secs(30), session.next()).await {
-            Ok(Some(Event::Frame(Frame::FileTicket { id: got, url }))) if got == id => break url,
-            Ok(Some(Event::Frame(Frame::Error { message, .. }))) => {
-                panic!("upload refused: {message}")
+    // A member's uploads are on a budget (60 at once, then two a second):
+    // past it the server says to slow down, and the poster waits.
+    let mut tries = 0;
+    let url = 'ticket: loop {
+        session
+            .request(Request::FileBegin {
+                id: id.clone(),
+                channel: channel.to_owned(),
+                size: data.len() as u64,
+                sha256: hash.clone(),
+            })
+            .await
+            .unwrap();
+        loop {
+            match tokio::time::timeout(Duration::from_secs(30), session.next()).await {
+                Ok(Some(Event::Frame(Frame::FileTicket { id: got, url }))) if got == id => {
+                    break 'ticket url;
+                }
+                Ok(Some(Event::Frame(Frame::Error { message, .. })))
+                    if message.contains("Slow down") && tries < 60 =>
+                {
+                    tries += 1;
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    continue 'ticket;
+                }
+                Ok(Some(Event::Frame(Frame::Error { message, .. }))) => {
+                    panic!("upload refused: {message}")
+                }
+                Ok(Some(Event::Closed(c))) => panic!("closed: {c:?}"),
+                Ok(Some(_)) => {}
+                _ => panic!("no ticket"),
             }
-            Ok(Some(Event::Closed(c))) => panic!("closed: {c:?}"),
-            Ok(Some(_)) => {}
-            _ => panic!("no ticket"),
         }
     };
     let path = &url[url.find("/api/upload/").unwrap()..];
@@ -154,11 +171,22 @@ fn counting_proxy(server: SocketAddr) -> (SocketAddr, Arc<AtomicUsize>) {
     (addr, thumbs)
 }
 
+/// What of the program is in memory (`VmRSS`), or of that what is its own
+/// (`RssAnon`: not the pages of its code and libraries, which a debug
+/// build and lavapipe's LLVM have 150 MB more of once the window draws).
 fn rss_mb(pid: u32) -> u64 {
+    status_mb(pid, "VmRSS:")
+}
+
+fn anon_mb(pid: u32) -> u64 {
+    status_mb(pid, "RssAnon:")
+}
+
+fn status_mb(pid: u32, field: &str) -> u64 {
     let status = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap_or_default();
     status
         .lines()
-        .find_map(|l| l.strip_prefix("VmRSS:"))
+        .find_map(|l| l.strip_prefix(field))
         .and_then(|v| v.trim().trim_end_matches("kB").trim().parse::<u64>().ok())
         .unwrap_or(0)
         / 1024
@@ -223,6 +251,8 @@ struct Measured {
     busy_fetches: usize,
     rss_before: u64,
     rss_peak: u64,
+    anon_before: u64,
+    anon_peak: u64,
 }
 
 /// The server on `port`, with its limits per address (120 new connections
@@ -348,12 +378,15 @@ async fn measure(pictures: usize, limits: bool) -> Measured {
     let pid = app.child.id();
     app.expect("being online", |l| l.starts_with("TRACE online"));
     let rss_before = rss_mb(pid);
+    let anon_before = anon_mb(pid);
     let mut rss_peak = rss_before;
+    let mut anon_peak = anon_before;
     let mut sample = |phase: &str, at: Duration| {
-        let rss = rss_mb(pid);
+        let (rss, anon) = (rss_mb(pid), anon_mb(pid));
         rss_peak = rss_peak.max(rss);
+        anon_peak = anon_peak.max(anon);
         println!(
-            "  {phase} t={:>4.1}s thumb GETs={:>5} rss={rss} MB",
+            "  {phase} t={:>4.1}s thumb GETs={:>5} rss={rss} MB anon={anon} MB",
             at.as_secs_f32(),
             thumbs.load(Ordering::Relaxed)
         );
@@ -392,10 +425,18 @@ async fn measure(pictures: usize, limits: bool) -> Measured {
         busy_fetches,
         rss_before,
         rss_peak,
+        anon_before,
+        anon_peak,
     };
     println!(
-        "RESULT limits={limits} pictures={} quiet_fetches={} busy_fetches={} rss_before={} MB rss_peak={} MB",
-        m.pictures, m.quiet_fetches, m.busy_fetches, m.rss_before, m.rss_peak
+        "RESULT limits={limits} pictures={} quiet_fetches={} busy_fetches={} rss_before={} MB rss_peak={} MB anon_before={} MB anon_peak={} MB",
+        m.pictures,
+        m.quiet_fetches,
+        m.busy_fetches,
+        m.rss_before,
+        m.rss_peak,
+        m.anon_before,
+        m.anon_peak
     );
     m
 }
@@ -423,12 +464,18 @@ fn more_than_the_cache_holds(m: &Measured) {
         "pictures held: {} MB more",
         m.rss_peak - m.rss_before
     );
+    // Of its own memory: 400 thumbnails at 360 kB are 144 MB.
+    assert!(
+        m.anon_peak.saturating_sub(m.anon_before) < 256,
+        "pictures held: {} MB more of its own",
+        m.anon_peak - m.anon_before
+    );
 }
 
 /// Above it, against a server without limits per address (behind a
-/// reverse proxy): each message that comes in fetches and decodes the
-/// thumbnails again, without end, and the pictures held are bounded by
-/// count (400 × 3.7 MB), not by bytes.
+/// reverse proxy): the rows ask for the 400 newest once, and the next
+/// rows, as messages come, for none again; the pictures held are bounded
+/// by bytes as well as by count.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs a display with a window manager: ./verify_memory.sh"]
 async fn r15_1_more_pictures_than_the_cache_holds() {
@@ -436,8 +483,7 @@ async fn r15_1_more_pictures_than_the_cache_holds() {
 }
 
 /// The same against a server reached directly, which takes 120 new
-/// connections a minute from one address: the refetching is slowed, the
-/// memory is not.
+/// connections a minute from one address.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs a display with a window manager: ./verify_memory.sh"]
 async fn r15_1_more_pictures_than_the_cache_holds_server_limits() {

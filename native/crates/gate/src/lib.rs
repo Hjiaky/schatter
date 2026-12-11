@@ -19,7 +19,7 @@
 //!   that a soft consonant it took for noise is quieter, not gone.
 //! - **The gate** opens on what RNNoise takes for a voice, what stands out
 //!   of the noise floor, what RNNoise keeps when it takes out noise, and
-//!   what is louder than the floor the sensitivity sets — all four, since
+//!   what is louder than the level the person chose (the threshold) — all four, since
 //!   each alone is fooled by something (see `Thresholds`). It stays open
 //!   through the pauses between words (the hold, [`HOLD_MS`] unless the
 //!   person chose another). The sound is delayed
@@ -64,10 +64,28 @@ pub const HOLD_MS: u16 = 300;
 pub const MIN_HOLD_MS: u16 = 100;
 pub const MAX_HOLD_MS: u16 = 1500;
 pub const HOLD_STEP_MS: u16 = 50;
-/// The highest sensitivity; the lowest is 0.
-pub const MAX_SENSITIVITY: u8 = 10;
-/// The sensitivity a gate has unless the person chose another.
-pub const DEFAULT_SENSITIVITY: u8 = 6;
+/// The quietest level that opens the gate (-70 dB) and the loudest (-10
+/// dB): the web client's whole range of the threshold, in steps of 1 dB.
+/// Above -30 dB only the level moves; how sure of a voice the gate must be
+/// stays as it is at -30.
+pub const MIN_THRESHOLD_DB: i8 = -70;
+pub const MAX_THRESHOLD_DB: i8 = -10;
+/// The level a gate opens at unless the person chose another.
+pub const DEFAULT_THRESHOLD_DB: i8 = -45;
+
+/// The level, in dB, of one of the steps of 4 dB that an older version kept
+/// (-5 to 10, more being more sensitive): -10 dB at -5, -30 at 0, -70 at
+/// 10. A step out of range is held to it.
+pub const fn step_db(step: i8) -> i8 {
+    let step = if step < -5 {
+        -5
+    } else if step > 10 {
+        10
+    } else {
+        step
+    };
+    -30 - 4 * step
+}
 
 /// RNNoise works on 10 ms at a time.
 const TICK: usize = nnnoiseless::DenoiseState::FRAME_SIZE;
@@ -126,9 +144,10 @@ pub enum Mode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Settings {
     pub mode: Mode,
-    /// 0 to [`MAX_SENSITIVITY`]: how quiet and how unsure a voice may be
-    /// and still open the gate. More is more sensitive.
-    pub sensitivity: u8,
+    /// [`MIN_THRESHOLD_DB`] to [`MAX_THRESHOLD_DB`]: how quiet, and with it
+    /// how unsure, a voice may be and still open the gate. Lower is more
+    /// sensitive.
+    pub threshold_db: i8,
     /// Noise suppression. Off, the sound is sent as it was captured,
     /// filtered only below 100 Hz.
     pub clean: bool,
@@ -144,7 +163,7 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             mode: Mode::Voice,
-            sensitivity: DEFAULT_SENSITIVITY,
+            threshold_db: DEFAULT_THRESHOLD_DB,
             clean: true,
             level: true,
             hold_ms: HOLD_MS,
@@ -161,7 +180,7 @@ impl Settings {
         };
         mode | (u32::from(self.clean) << 1)
             | (u32::from(self.level) << 2)
-            | (u32::from(self.sensitivity) << 8)
+            | (u32::from(self.threshold_db as u8) << 8)
             | (u32::from(self.hold_steps()) << 16)
     }
 
@@ -178,10 +197,9 @@ impl Settings {
         ms.saturating_mul(RATE as usize) / 1000 / TICK
     }
 
-    /// The level a sound has to have to open the gate, in dBFS: what the
-    /// sensitivity stands for, -30 at 0 down to -70 at the highest.
+    /// The level a sound has to have to open the gate, in dBFS.
     pub fn floor_db(self) -> f32 {
-        -30.0 - 4.0 * f32::from(self.sensitivity.min(MAX_SENSITIVITY))
+        f32::from(self.threshold_db.clamp(MIN_THRESHOLD_DB, MAX_THRESHOLD_DB))
     }
 
     /// The settings packed in `value`. Any number makes valid settings.
@@ -194,7 +212,8 @@ impl Settings {
             },
             clean: value & 2 != 0,
             level: value & 4 != 0,
-            sensitivity: ((value >> 8) & 0xff).min(u32::from(MAX_SENSITIVITY)) as u8,
+            threshold_db: (((value >> 8) & 0xff) as u8 as i8)
+                .clamp(MIN_THRESHOLD_DB, MAX_THRESHOLD_DB),
             hold_ms: {
                 let steps = u32::from((MAX_HOLD_MS - MIN_HOLD_MS) / HOLD_STEP_MS);
                 let steps = ((value >> 16) & 0xff).min(steps) as u16;
@@ -205,7 +224,10 @@ impl Settings {
 
     /// What a closed gate needs to open, and an open one to stay open.
     fn thresholds(self) -> Thresholds {
-        let s = self.sensitivity.min(MAX_SENSITIVITY) as f32;
+        // How sure of a voice the gate must be goes with the level, in
+        // steps of 4 dB from -30 (0) to -70 (10), as it did when the level
+        // was chosen in those steps; above -30 only the level moves.
+        let s = ((-30.0 - self.floor_db()) / 4.0).clamp(0.0, 10.0);
         let voice = 0.85 - 0.06 * s;
         let stands = 8.5 - 0.5 * s;
         Thresholds {
@@ -219,8 +241,8 @@ impl Settings {
     }
 }
 
-/// What a tick has to show to count as a voice. At the default
-/// sensitivity (6): louder than -54 dBFS; RNNoise about 50 % sure it is a
+/// What a tick has to show to count as a voice. At a level of -54 dB
+/// (the default is -45, the web's): louder than -54 dBFS; RNNoise about 50 % sure it is a
 /// voice (25 % to stay open); standing 5.5 dB out of the noise floor
 /// (2.75 dB to stay open); and RNNoise keeping at least a twelfth of it
 /// (-10.8 dB) when it takes out the noise. Each of these alone lets something through: RNNoise takes a
@@ -653,10 +675,10 @@ mod tests {
         assert_eq!(Settings::default().hold_ms, 300);
         assert_eq!(Settings::default().hold_ticks(), 30);
         for hold_ms in (MIN_HOLD_MS..=MAX_HOLD_MS).step_by(usize::from(HOLD_STEP_MS)) {
-            for sensitivity in 0..=MAX_SENSITIVITY {
+            for threshold_db in MIN_THRESHOLD_DB..=MAX_THRESHOLD_DB {
                 let chosen = Settings {
                     hold_ms,
-                    sensitivity,
+                    threshold_db,
                     ..Settings::default()
                 };
                 assert_eq!(Settings::unpack(chosen.pack()), chosen);
@@ -681,10 +703,37 @@ mod tests {
             let s = Settings::unpack(value);
             assert!((MIN_HOLD_MS..=MAX_HOLD_MS).contains(&s.hold_ms), "{value}");
             assert_eq!((s.hold_ms - MIN_HOLD_MS) % HOLD_STEP_MS, 0, "{value}");
-            assert!(s.sensitivity <= MAX_SENSITIVITY, "{value}");
+            assert!(
+                (MIN_THRESHOLD_DB..=MAX_THRESHOLD_DB).contains(&s.threshold_db),
+                "{value}"
+            );
             assert_eq!(Settings::unpack(s.pack()), s, "{value}");
         }
-        assert_eq!(Settings::default().floor_db(), -54.0);
+        // The web client's, out of the box (`gateThreshold: -45`).
+        assert_eq!(Settings::default().floor_db(), -45.0);
+        // The web client's whole range, -70 to -10 dB.
+        let at = |threshold_db| Settings {
+            threshold_db,
+            ..Settings::default()
+        };
+        assert_eq!(at(MAX_THRESHOLD_DB).floor_db(), -10.0);
+        assert_eq!(at(-30).floor_db(), -30.0);
+        assert_eq!(at(-47).floor_db(), -47.0);
+        assert_eq!(at(MIN_THRESHOLD_DB).floor_db(), -70.0);
+        // A level out of range is held to it.
+        assert_eq!(at(127).floor_db(), -10.0);
+        assert_eq!(at(-128).floor_db(), -70.0);
+        // The steps of 4 dB an older version kept are the same levels.
+        assert_eq!(step_db(-5), -10);
+        assert_eq!(step_db(0), -30);
+        assert_eq!(step_db(6), -54);
+        assert_eq!(step_db(10), -70);
+        assert_eq!((step_db(-100), step_db(100)), (-10, -70));
+        // A level between two steps asks a voice between theirs.
+        let sure = |db| at(db).thresholds().voice_open;
+        assert_eq!(sure(step_db(6)), 0.85 - 0.06 * 6.0);
+        assert!(sure(-58) < sure(-55) && sure(-55) < sure(-54));
+        assert_eq!(sure(-10), sure(-30));
     }
 
     /// Ticks an open gate stays open with no voice left.

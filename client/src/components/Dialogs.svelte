@@ -185,6 +185,7 @@
           use:autofocus
         />
       </label>
+      <p class="hint">{t('dialogs.addServer.sees')}</p>
       {#if error}<p class="error-text" role="alert">{error}</p>{/if}
       <div class="actions">
         <button class="btn primary" data-testid="add-server-submit" disabled={!text.trim()}>{t('common.add')}</button>
@@ -318,7 +319,7 @@
       </label>
       {#if nameProblem}<p class="error-text" role="alert" data-testid="name-error">{nameProblem}</p>{/if}
       <div class="actions">
-        <button class="btn primary" data-testid="server-name-save" disabled={!text.trim() || !!nameProblem}>
+        <button class="btn primary" data-testid="server-name-save" disabled={!text.trim() || !!nameProblem || text.trim() === dialog.conn.name}>
           {t('common.save')}
         </button>
       </div>
@@ -589,6 +590,7 @@
       <p class="body">{dialog.body}</p>
       <div class="actions">
         <button class="btn quiet" onclick={close}>{t('common.cancel')}</button>
+        {#if dialog.other}<button class="btn" onclick={dialog.other.run}>{dialog.other.label}</button>{/if}
         <button
           class="btn"
           class:danger={dialog.danger}

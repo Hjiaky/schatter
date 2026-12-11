@@ -42,7 +42,7 @@ fn main() {
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("cargo sets this"));
     std::fs::write(out_dir.join("words.rs"), out).expect("words.rs written");
     icons(&here, &out_dir);
-    resources(&here);
+    resources(&here, &out_dir);
     build_id(&here);
     let emoji = here.join("../client/src/data/emoji.json");
     println!("cargo:rerun-if-changed={}", emoji.display());
@@ -77,20 +77,79 @@ fn build_id(here: &Path) {
     println!("cargo:rustc-env=SCHATTER_BUILD={id}");
 }
 
-/// On Windows, the program's resources: its icon, which the window and
-/// Explorer take from there (`src/icon.rs`).
-fn resources(here: &Path) {
-    let rc = here.join("packaging/windows/schatter.rc");
-    println!("cargo:rerun-if-changed={}", rc.display());
-    println!(
-        "cargo:rerun-if-changed={}",
-        here.join("packaging/windows/schatter.ico").display()
-    );
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
-        embed_resource::compile(&rc, embed_resource::NONE)
-            .manifest_optional()
-            .expect("the resources compile");
+/// On Windows, the program's resources: its icon as number 1, where the
+/// window and Explorer take it from (`src/icon.rs`), what the file's
+/// properties and the task manager say of it (its name and version), and
+/// its manifest (`packaging/windows/schatter.manifest`: it draws at each
+/// monitor's scale, per-monitor DPI aware from the start).
+/// `packaging/windows/schatter.ico` is `desktop/icons/app.png` in the
+/// sizes Windows asks for:
+///   convert ../desktop/icons/app.png -define icon:auto-resize=256,128,64,48,32,24,16 packaging/windows/schatter.ico
+fn resources(here: &Path, out_dir: &Path) {
+    let ico = here.join("packaging/windows/schatter.ico");
+    let manifest = here.join("packaging/windows/schatter.manifest");
+    println!("cargo:rerun-if-changed={}", ico.display());
+    println!("cargo:rerun-if-changed={}", manifest.display());
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return;
     }
+    let var = |name: &str| std::env::var(name).expect("cargo sets this");
+    let version = var("CARGO_PKG_VERSION");
+    let numbers = format!(
+        "{},{},{},0",
+        var("CARGO_PKG_VERSION_MAJOR"),
+        var("CARGO_PKG_VERSION_MINOR"),
+        var("CARGO_PKG_VERSION_PATCH")
+    );
+    // VS_FF_PRERELEASE where the version says so (`0.1.0-rc.2`).
+    let flags = if var("CARGO_PKG_VERSION_PRE").is_empty() {
+        "0x0L"
+    } else {
+        "0x2L"
+    };
+    // In a resource script a backslash in a string is doubled.
+    let ico = ico.to_string_lossy().replace('\\', "\\\\");
+    let manifest = manifest.to_string_lossy().replace('\\', "\\\\");
+    // The manifest is resource 1 of type 24 (RT_MANIFEST), which Windows
+    // reads as the program starts.
+    let rc = format!(
+        r#"1 ICON "{ico}"
+1 24 "{manifest}"
+1 VERSIONINFO
+FILEVERSION {numbers}
+PRODUCTVERSION {numbers}
+FILEFLAGSMASK 0x3fL
+FILEFLAGS {flags}
+FILEOS 0x40004L
+FILETYPE 0x1L
+FILESUBTYPE 0x0L
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904b0"
+    BEGIN
+      VALUE "CompanyName", "Schatter"
+      VALUE "FileDescription", "Schatter"
+      VALUE "FileVersion", "{version}"
+      VALUE "InternalName", "schatter-native"
+      VALUE "LegalCopyright", "AGPL-3.0-or-later"
+      VALUE "OriginalFilename", "schatter-native.exe"
+      VALUE "ProductName", "Schatter"
+      VALUE "ProductVersion", "{version}"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END
+"#
+    );
+    let file = out_dir.join("schatter.rc");
+    std::fs::write(&file, rc).expect("schatter.rc written");
+    embed_resource::compile(&file, embed_resource::NONE)
+        .manifest_optional()
+        .expect("the resources compile");
 }
 
 /// The icons of the web client (`components/Icon.svelte`): one path each
@@ -149,9 +208,17 @@ fn icons(here: &Path, out_dir: &Path) {
             "M4 12a8 8 0 0 1 13.7-5.6L20 9M20 4v5h-5M20 12a8 8 0 0 1-13.7 5.6L4 15M4 20v-5h5",
         ),
         ("signal", "M5 19v-3M10 19v-7M15 19V8M20 19V4"),
+        // The player's (`ui/film.rs`): pause, and a sound turned off.
+        ("pause", "M8 5v14M16 5v14"),
+        ("speaker-off", "M11 5 6 9H3v6h3l5 4V5zM16 9l5 6M21 9l-5 6"),
         (
             "key",
             "M14 9a4.5 4.5 0 1 1-4.2 6.1L3 15v-3h3v-2h3l.9-.9A4.5 4.5 0 0 1 14 9zM15.5 12.5v.1",
+        ),
+        // The file browser's folders (`ui/dialogs.rs`).
+        (
+            "folder",
+            "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z",
         ),
         (
             "logout",

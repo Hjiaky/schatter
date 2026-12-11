@@ -7,6 +7,7 @@
   // docs/design/identity.md, section 9.3.
   import { onDestroy, type Snippet } from 'svelte';
   import { app } from '../lib/app.svelte';
+  import { playOn } from '../lib/devices';
   import { TIERS, TIER_COLOUR, roll, type Item } from '../lib/skin';
   import { HOLD, JOLT, ROLL, ease, plan, sound, type Plan } from '../lib/unbox';
   import SkinBand from './SkinBand.svelte';
@@ -55,6 +56,8 @@
     if (!app.settings.data.sounds || app.settings.data.cueVolume <= 0) return;
     try {
       ctx ??= new AudioContext();
+      // On the speakers chosen now, which may not be those of the last opening.
+      void playOn(ctx, app.settings.data.outputDevice);
       void ctx.resume();
     } catch {
       // No sound here; the picture is the whole of it.

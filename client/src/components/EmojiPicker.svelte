@@ -40,8 +40,44 @@
     if (words.length === 0) return null;
     return groups
       .flatMap((g) => g.items)
-      .filter(([, name]) => words.every((w) => name.includes(w)))
+      // The names have capitals ("Santa Claus", "flag: Germany"); the words do not.
+      .filter(([, name]) => {
+        const low = name.toLowerCase();
+        return words.every((w) => low.includes(w));
+      })
       .slice(0, 120);
+  });
+
+  // Beside the button it was opened with, as the native client opens it: above it with their
+  // right edges in line, below it where there is no room above, never past the window. Where
+  // that button is gone or out of sight, at the foot on the right as before.
+  const GAP = 4;
+  const EDGE = 8;
+  let box = $state<HTMLDivElement>();
+  let at = $state<{ left: number; top: number } | null>(null);
+  function place() {
+    if (!box) return;
+    const a = opener?.isConnected ? opener.getBoundingClientRect() : null;
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    if (!a || a.bottom <= 0 || a.top >= h || (a.width === 0 && a.height === 0)) {
+      at = null;
+      return;
+    }
+    const b = box.getBoundingClientRect();
+    const fit = (v: number, size: number, room: number) => Math.max(EDGE, Math.min(v, room - size - EDGE));
+    const top = a.top - GAP - b.height >= EDGE ? a.top - GAP - b.height : a.bottom + GAP;
+    at = { left: fit(a.right - b.width, b.width, w), top: fit(top, b.height, h) };
+  }
+  $effect(() => {
+    void opener;
+    place();
+    addEventListener('resize', place);
+    addEventListener('scroll', place, true);
+    return () => {
+      removeEventListener('resize', place);
+      removeEventListener('scroll', place, true);
+    };
   });
 
   function pick(emoji: string) {
@@ -58,7 +94,13 @@
   </div>
 {/snippet}
 
-<div class="picker float ground" role="dialog" aria-label={t('chat.emoji.choose')} data-testid="emoji-picker" use:dismissable={{ close: onclose, opener }}>
+<div
+  bind:this={box}
+  class="picker float ground"
+  class:anchored={at}
+  style:left={at ? `${at.left}px` : null}
+  style:top={at ? `${at.top}px` : null}
+  role="dialog" aria-label={t('chat.emoji.choose')} data-testid="emoji-picker" use:dismissable={{ close: onclose, opener }}>
   <input
     class="input"
     type="search"
@@ -95,6 +137,11 @@
     flex-direction: column;
     gap: var(--s2);
     padding: var(--s3);
+  }
+
+  .picker.anchored {
+    right: auto;
+    bottom: auto;
   }
 
   .list {

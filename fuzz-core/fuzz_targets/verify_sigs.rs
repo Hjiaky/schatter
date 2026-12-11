@@ -52,7 +52,17 @@ fuzz_target!(|i: Input| {
             Some(meta) => schatter_proto::message_payload_v2(&i.server, &m.channel, &m.id, m.ts, meta, &m.content),
         };
         m.sig = p.sign(&payload);
-        if !verify::message(&i.server, &m) {
+        // A signature over fields the rules refuse (an empty channel, an id
+        // that is no id, a time nobody may name, a line break before the
+        // last field) is honest and does not count, by design.
+        let fits = schatter_proto::one_line(&i.server)
+            && !m.channel.is_empty()
+            && m.channel.len() <= 64
+            && schatter_proto::one_line(&m.channel)
+            && schatter_proto::valid_id(&m.id)
+            && (0..=schatter_proto::MAX_TIME_MS).contains(&m.ts)
+            && m.meta.as_deref().is_none_or(schatter_proto::one_line);
+        if fits && !verify::message(&i.server, &m) {
             violated("verify_honest", || "an honest signature does not verify".into());
         }
         // The same signature for another channel or text says no.

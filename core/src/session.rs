@@ -355,6 +355,12 @@ impl Handle {
         self.requests.send(request).await.map_err(|_| Error::Closed)
     }
 
+    /// Waits for a place in the queue and holds it: what is sent through
+    /// it goes out in its turn. Fails once the session is closed.
+    pub(crate) async fn reserve(&self) -> Result<mpsc::Permit<'_, Request>> {
+        self.requests.reserve().await.map_err(|_| Error::Closed)
+    }
+
     /// Writes a message into a channel; returns its id. `meta` is compact
     /// JSON next to the text (what it replies to, its files), signed with it.
     pub async fn say(&self, channel: &str, content: &str, meta: Option<&str>) -> Result<String> {
@@ -589,6 +595,60 @@ impl Handle {
             sig: self.shared.identity.sign(&payload),
         })
         .await
+    }
+
+    /// States an action to a server from before signed actions (one whose
+    /// features lack `act`), the way the web client does: as the older
+    /// unsigned frame, for the five things those servers have one for
+    /// (making and deleting a channel, renaming the server, making an
+    /// invite, setting a role). Nothing else can be said to such a server:
+    /// it is [`Error::Invalid`], and nothing is sent. The server answers
+    /// without an id: there is no `acted` for these, and an error does not
+    /// refer to the request. Not for a server that has `act`, which refuses
+    /// these frames.
+    pub async fn act_unsigned(&self, action: &Action) -> Result<()> {
+        let request = match action {
+            Action::ChannelCreate {
+                name,
+                kind,
+                view: None,
+            } => {
+                check_line(name)?;
+                Request::ChannelCreate {
+                    name: name.clone(),
+                    kind: *kind,
+                }
+            }
+            Action::ChannelDelete { id } => {
+                check_id(id)?;
+                Request::ChannelDelete { id: id.clone() }
+            }
+            Action::ServerUpdate {
+                name: Some(name),
+                invites_by: None,
+            } => {
+                check_line(name)?;
+                Request::ServerRename { name: name.clone() }
+            }
+            Action::InviteCreate {
+                max_uses,
+                expires_in,
+            } => Request::InviteCreate {
+                max_uses: *max_uses,
+                expires_in: *expires_in,
+            },
+            Action::Role { user, role } => {
+                if !proto::is_hex(user, 64) {
+                    return Err(Error::Invalid("not a user"));
+                }
+                Request::SetRole {
+                    user: user.clone(),
+                    role: *role,
+                }
+            }
+            _ => return Err(Error::Invalid("an action this server has no frame for")),
+        };
+        self.request(request).await
     }
 }
 
@@ -949,6 +1009,7 @@ async fn run(
                     // part of the protocol.
                     _ => continue,
                 };
+                let mut ends = false;
                 let event = match Frame::parse(text.as_str()) {
                     Ok(Frame::Unknown) => continue,
                     Ok(frame @ (Frame::Table { .. } | Frame::TableData { .. })) => {
@@ -961,7 +1022,11 @@ async fn run(
                     Ok(frame) => {
                         unreadable = 0;
                         let me = shared.identity.id();
-                        check(&shared.server_id, me, frame, now_ms(), &mut shelf, &mut seen, &mut channels)
+                        let event = check(&shared.server_id, me, frame, now_ms(), &mut shelf, &mut seen, &mut channels);
+                        // A server that names another id than the one it
+                        // proved is no longer the one that was let in.
+                        ends = matches!(event, Event::Forged { what: "server", .. });
+                        event
                     }
                     Err(why) => {
                         unreadable += 1;
@@ -985,6 +1050,9 @@ async fn run(
                         }
                     }
                     Err(mpsc::error::TrySendError::Closed(_)) => break Closed::Local,
+                }
+                if ends {
+                    break Closed::Remote("the server named another id than the one it proved".into());
                 }
             }
             request = requests.recv() => {
@@ -1056,6 +1124,10 @@ fn check(
     seen: &mut Seen,
     channels: &mut Channels,
 ) -> Event {
+    // What is only passed on is not, if it is larger than any server sends.
+    if !frame.bounded() {
+        return Event::Unreadable("a frame larger than any server sends".into());
+    }
     match &mut frame {
         // The server and the login were proven at the handshake; a ready
         // that names others would make what was signed for one pass for
@@ -1079,6 +1151,18 @@ fn check(
                 what: "server",
                 user: brief(&server.id, 64),
             };
+        }
+        // A challenge belongs to the handshake. One after it that names
+        // another id is the same as such a `server`; one that names this
+        // server is not what any server sends.
+        Frame::Challenge { server, .. } if server.id != server_id => {
+            return Event::Forged {
+                what: "server",
+                user: brief(&server.id, 64),
+            };
+        }
+        Frame::Challenge { .. } => {
+            return Event::Unreadable("a challenge after the login".into());
         }
         // What a server says in an error is quoted, in a few words.
         Frame::Error {
@@ -1183,9 +1267,15 @@ fn check(
         // A conversation is known by the id its two people give it; under
         // any other a server could file one person's public words as said
         // in private, or the other way round.
+        // Its id is a hash of the other person's, so it says nothing of
+        // how large they are.
+        Frame::Dm { dm } if !dm.sound() => {
+            return Event::Unreadable("a conversation larger than one can be".into());
+        }
         Frame::Dm { dm } if dm.channel != proto::dm_channel_id(server_id, me, &dm.peer) => {
             return Event::Unreadable("a conversation under an id that is not its own".into());
         }
+        Frame::Dm { dm } => dm.mend(),
         Frame::Message { m } => {
             m.verified = verify::message(server_id, m);
             channels.note(m);
@@ -1233,10 +1323,13 @@ fn check(
             sig,
             verified,
         } => *verified = verify::deleted(server_id, channel, id, by, *ts, sig),
-        Frame::Audit { entries, .. } => {
+        Frame::Audit { entries, next, .. } => {
             for e in entries.iter_mut().take(MAX_CHECKED) {
                 e.verified = verify::audit(server_id, e);
             }
+            // Entries are counted from one: no other place is one to go
+            // on from.
+            *next = next.filter(|n| *n > 0);
         }
         _ => {}
     }

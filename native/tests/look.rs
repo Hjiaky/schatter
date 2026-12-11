@@ -41,20 +41,51 @@ async fn server(dir: std::path::PathBuf, name: &str) -> (String, Option<String>)
 struct App {
     child: Child,
     lines: Receiver<String>,
+    /// What Rune's debug build said is wrong with what was shown: a
+    /// control a screen reader cannot name, a growth stack with something
+    /// after it. Each is a fault of the view, and fails the test at its end.
+    faults: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    errors: Option<std::thread::JoinHandle<()>>,
+}
+
+/// A line of Rune's debug build that names a fault of the view.
+fn view_fault(line: &str) -> bool {
+    line.contains("has no name a screen reader can say")
+        || line.contains("a growth stack must be the last")
 }
 
 impl App {
     fn start(args: &[&str], dir: &std::path::Path) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_schatter-native"))
+        // `LOOK_APP` runs the steps that allow it on another build (one from
+        // before a change, to measure it against).
+        let program = std::env::var_os("LOOK_APP")
+            .unwrap_or_else(|| env!("CARGO_BIN_EXE_schatter-native").into());
+        let mut child = Command::new(program)
             .args(args)
             .arg("--trace")
             .env("SCHATTER_NATIVE_DIR", dir)
             .env("SCHATTER_AUDIO", "null")
             .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
+            .stderr(Stdio::piped())
             .spawn()
             .expect("the program starts");
         let stdout = child.stdout.take().unwrap();
+        let stderr = child.stderr.take().unwrap();
+        let faults = std::sync::Arc::<std::sync::Mutex<Vec<String>>>::default();
+        let heard = faults.clone();
+        // Passed on as it comes; another build (`LOOK_APP`) is not held to it.
+        let judged = std::env::var_os("LOOK_APP").is_none();
+        let errors = std::thread::spawn(move || {
+            for line in std::io::BufReader::new(stderr)
+                .lines()
+                .map_while(Result::ok)
+            {
+                eprintln!("{line}");
+                if judged && view_fault(&line) {
+                    heard.lock().unwrap().push(line);
+                }
+            }
+        });
         let (tx, lines) = channel();
         std::thread::spawn(move || {
             for line in std::io::BufReader::new(stdout)
@@ -66,7 +97,22 @@ impl App {
                 }
             }
         });
-        Self { child, lines }
+        Self {
+            child,
+            lines,
+            faults,
+            errors: Some(errors),
+        }
+    }
+
+    /// What the program said so far (it is given a moment first) holds no
+    /// line that `never` names.
+    async fn said_nothing(&mut self, what: &str, never: impl Fn(&str) -> bool) {
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        while let Ok(line) = self.lines.try_recv() {
+            println!("  app: {line}");
+            assert!(!never(&line), "{what}: {line}");
+        }
     }
 
     async fn expect(&mut self, what: &str, fits: impl Fn(&str) -> bool) {
@@ -88,6 +134,22 @@ impl Drop for App {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        // What it said last is read before it is judged (a moment at most:
+        // a helper it started may hold the pipe open).
+        if let Some(errors) = self.errors.take() {
+            let until = Instant::now() + Duration::from_secs(2);
+            while !errors.is_finished() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        let faults = self.faults.lock().unwrap();
+        if !std::thread::panicking() {
+            assert!(
+                faults.is_empty(),
+                "faults of the view:\n{}",
+                faults.join("\n")
+            );
+        }
     }
 }
 
@@ -125,9 +187,13 @@ async fn wait<T>(
     }
 }
 
+/// One window on the display at a time: the clicks are where it is.
+static ONE_WINDOW: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs a display with a window manager and xdotool: run ./e2e.sh"]
 async fn the_window_with_something_in_it() {
+    let _alone = ONE_WINDOW.lock().await;
     let scratch = std::env::temp_dir().join(format!("schatter-look-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&scratch);
     std::fs::create_dir_all(&scratch).unwrap();
@@ -223,10 +289,44 @@ async fn the_window_with_something_in_it() {
         )
         .await
         .unwrap();
-    app.expect("the mention", |l| l.contains("glad you are here"))
-        .await;
+    // Who reacted is asked of the server for the messages on screen, and
+    // the answer, which the core checked, is kept (it may come before the
+    // mention does, or after).
+    let asked = std::cell::Cell::new(false);
+    app.expect("the mention", |l| {
+        if l.starts_with("TRACE reacted ") {
+            asked.set(true);
+        }
+        l.contains("glad you are here")
+    })
+    .await;
     tokio::time::sleep(Duration::from_secs(2)).await;
+    if !asked.get() {
+        app.expect("who reacted", |l| l.starts_with("TRACE reacted "))
+            .await;
+    }
     screenshot("look-1-chat");
+
+    // Pointed at, a reaction names who gave it.
+    xdotool(&["mousemove", "566", "646"]);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    screenshot("look-1b-who-reacted");
+    // A click on a message's author, and on a mention, opens that person's
+    // card, as in the list of members.
+    click(516, 541);
+    app.expect("Olivia's card", |l| l == "TRACE card Olivia")
+        .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    screenshot("look-1c-card-of-author");
+    xdotool(&["key", "Escape"]);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    click(515, 839);
+    app.expect("Mo's card", |l| l == "TRACE card Mo").await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    screenshot("look-1d-card-of-mention");
+    xdotool(&["key", "Escape"]);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    click(800, 887);
 
     // Typed, with formatting.
     xdotool(&["type", "--delay", "15", "thanks, **this** looks *good*"]);
@@ -250,10 +350,10 @@ async fn the_window_with_something_in_it() {
 
     // A reaction, by its chip.
     tokio::time::sleep(Duration::from_millis(500)).await;
-    xdotool(&["mousemove", "566", "600"]);
+    xdotool(&["mousemove", "566", "579"]);
     tokio::time::sleep(Duration::from_millis(500)).await;
     screenshot("look-3b-before-click");
-    click(566, 600);
+    click(566, 579);
     // Whichever of the two the server lists first is under the pointer.
     app.expect("a reaction", |l| {
         l.starts_with("TRACE reaction") && l.ends_with(" true Mo")
@@ -276,12 +376,142 @@ async fn the_window_with_something_in_it() {
     })
     .await;
 
+    // Tab and Shift+Tab stay inside a dialog: a hundred presses each way
+    // (the settings have more stops than a few, and a ring of them to go
+    // round) and the keys are never anywhere but in it.
+    xdotool(&["key", "ctrl+comma"]);
+    app.expect("the settings, for the Tab", |l| {
+        l == "TRACE dialog settings"
+    })
+    .await;
+    app.expect("the keys in the dialog", |l| {
+        l == "TRACE dialog-focus settings true"
+    })
+    .await;
+    for key in ["Tab", "shift+Tab"] {
+        let mut args = vec!["key", "--delay", "15"];
+        args.extend(std::iter::repeat_n(key, 100));
+        xdotool(&args);
+    }
+    app.said_nothing("the keys left the dialog", |l| {
+        l == "TRACE dialog-focus settings false"
+    })
+    .await;
+    xdotool(&["key", "Escape"]);
+    app.expect("the dialog closed", |l| l == "TRACE dialog closed")
+        .await;
+
     // The settings.
     xdotool(&["key", "ctrl+comma"]);
     app.expect("the settings", |l| l == "TRACE dialog settings")
         .await;
     tokio::time::sleep(Duration::from_millis(500)).await;
     screenshot("look-5-settings");
+    // Its pages, with the keys: a click gives them to the list of pages,
+    // where the arrows, Home and End move and show.
+    let key = |name: &str| {
+        xdotool(&["key", name]);
+        std::thread::sleep(Duration::from_millis(120));
+    };
+    click(547, 251);
+    app.expect("the page clicked", |l| {
+        l == "TRACE settings tab settings.tab.profile"
+    })
+    .await;
+    key("Down");
+    app.expect("the voice page", |l| {
+        l == "TRACE settings tab settings.tab.voice"
+    })
+    .await;
+    key("End");
+    app.expect("the last page", |l| {
+        l == "TRACE settings tab settings.tab.about"
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    screenshot("look-5a-about");
+    key("Home");
+    app.expect("the first page", |l| {
+        l == "TRACE settings tab settings.tab.profile"
+    })
+    .await;
+    for _ in 0..3 {
+        key("Down");
+    }
+    app.expect("the messages page", |l| {
+        l == "TRACE settings tab settings.tab.messages"
+    })
+    .await;
+    // Notifications are off, so what they say cannot be switched and is
+    // passed over: the fifth stop is "when someone starts sharing".
+    for _ in 0..5 {
+        key("Tab");
+    }
+    key("space");
+    app.expect("the blink for a share", |l| {
+        l == "TRACE setting set-blink-stream"
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    screenshot("look-5b-messages");
+    for _ in 0..5 {
+        key("shift+Tab");
+    }
+    key("Down");
+    app.expect("the look page", |l| {
+        l == "TRACE settings tab settings.tab.look"
+    })
+    .await;
+    // The language, the system's theme and the twelve themes, an accent
+    // of one's own and the term explained in it, and then the quick
+    // picks: red is the first.
+    for _ in 0..17 {
+        key("Tab");
+    }
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    // The explanation of the accent term opened when the keys reached it,
+    // and was let go of when they moved on.
+    app.expect("the term opened by the keys", |l| {
+        l == "TRACE term accent-term focused"
+    })
+    .await;
+    app.expect("the term let go of", |l| {
+        l == "TRACE term accent-term let go"
+    })
+    .await;
+    screenshot("look-5c-picks");
+    key("Return");
+    app.expect("an accent picked", |l| l == "TRACE accent 27 0.2")
+        .await;
+    // Past the other seven picks, the colour's slider: three degrees on.
+    for _ in 0..8 {
+        key("Tab");
+    }
+    for _ in 0..3 {
+        key("Right");
+    }
+    app.expect("the hue moved", |l| l == "TRACE accent 30 0.2")
+        .await;
+    // The strength's slider, the faces, and less motion.
+    for _ in 0..3 {
+        key("Tab");
+    }
+    key("space");
+    app.expect("less motion", |l| l == "TRACE less motion true")
+        .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    screenshot("look-5d-look");
+    let kept: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(app_dir.join("settings.json")).unwrap())
+            .unwrap();
+    assert_eq!(kept["attention"]["stream"], true, "{kept}");
+    assert_eq!(kept["attention"]["join"], true, "{kept}");
+    assert_eq!(kept["less_motion"], true, "{kept}");
+    assert_eq!(kept["accent"]["hue"], 30.0, "{kept}");
+    assert!(
+        (kept["accent"]["chroma"].as_f64().unwrap() - 0.2).abs() < 1e-6,
+        "{kept}"
+    );
     xdotool(&["key", "Escape"]);
 
     // A member's card, once the settings are gone.
@@ -290,7 +520,8 @@ async fn the_window_with_something_in_it() {
     tokio::time::sleep(Duration::from_millis(800)).await;
     screenshot("look-6-card");
     // "Poke" in it opens a line for why; Enter sends it, signed, to Olivia.
-    click(1321, 362);
+    // (Under the key, on a line of its own, "owner": it does not fit beside.)
+    click(1155, 363);
     tokio::time::sleep(Duration::from_millis(400)).await;
     xdotool(&["type", "--delay", "10", "Are you there?"]);
     tokio::time::sleep(Duration::from_millis(400)).await;
@@ -306,13 +537,14 @@ async fn the_window_with_something_in_it() {
     })
     .await;
     app.expect("the poke delivered", |l| {
-        l == "TRACE notice You poked Olivia."
+        l == "TRACE notice (info) You poked Olivia."
     })
     .await;
     xdotool(&["key", "Escape"]);
 
     // The second server, by its claim, from the dialog for adding one.
-    click(131, 153);
+    // Under the direct messages and a rule, the first server, then the button.
+    click(131, 211);
     app.expect("the dialog", |l| l == "TRACE dialog add-server")
         .await;
     // One field, as on the web: the address, and the claim in its link.
@@ -336,10 +568,19 @@ async fn the_window_with_something_in_it() {
     tokio::time::sleep(Duration::from_secs(1)).await;
     screenshot("look-8-two-servers");
     // Dismissed, it is not offered again, also not after a restart.
-    click(1223, 98);
+    click(957, 131);
     app.expect("the offer noticed", |l| l == "TRACE noticed 9.0.0")
         .await;
-    let settings = std::fs::read_to_string(app_dir.join("settings.json")).unwrap();
+    // The trace line comes before the file is written and synced: it is
+    // waited for.
+    let mut settings = String::new();
+    for _ in 0..50 {
+        settings = std::fs::read_to_string(app_dir.join("settings.json")).unwrap();
+        if settings.contains("\"9.0.0\"") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
     assert!(settings.contains("\"9.0.0\""), "{settings}");
 
     // Its menu: Mo owns it.
@@ -347,6 +588,33 @@ async fn the_window_with_something_in_it() {
     tokio::time::sleep(Duration::from_millis(500)).await;
     screenshot("look-9-menu");
     xdotool(&["key", "Escape"]);
+    // Again, and with the keys from there: the fifth entry (after
+    // invite, files and the two new channels, past a line) is the
+    // server's settings, Return opens them, and Return in the name's
+    // field saves the name and closes them.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    click(300, 104);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    for _ in 0..4 {
+        xdotool(&["key", "Down"]);
+        std::thread::sleep(Duration::from_millis(120));
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    screenshot("look-9b-menu-keys");
+    xdotool(&["key", "Return"]);
+    app.expect("the server's settings", |l| {
+        l == "TRACE dialog server-settings"
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    xdotool(&["key", "ctrl+a"]);
+    xdotool(&["type", "--delay", "10", "Beacon"]);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    screenshot("look-9c-server-settings");
+    xdotool(&["key", "Return"]);
+    app.expect("the server renamed", |l| l == "TRACE server name Beacon")
+        .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
 
     // Files: Mo is made a moderator of Harbour, Ines puts a file there,
     // and Mo makes a folder in the file browser and moves the file into it.
@@ -395,7 +663,7 @@ async fn the_window_with_something_in_it() {
         body.len()
     );
     ines_session.say(&general, "", Some(&meta)).await.unwrap();
-    click(131, 110);
+    click(131, 168);
     app.expect("the file", |l| l.contains("Ines signed")).await;
     tokio::time::sleep(Duration::from_secs(1)).await;
     xdotool(&["mousemove", "230", "192"]);
@@ -408,7 +676,8 @@ async fn the_window_with_something_in_it() {
         .await;
     tokio::time::sleep(Duration::from_millis(500)).await;
     screenshot("look-11-files");
-    click(1113, 274);
+    // New folder, after Upload at the end of the bar.
+    click(1181, 291);
     tokio::time::sleep(Duration::from_millis(400)).await;
     xdotool(&["type", "--delay", "10", "maps"]);
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -419,10 +688,14 @@ async fn the_window_with_something_in_it() {
     // Left empty, the folder goes; a file is moved into a new one instead.
     click(473, 328);
     tokio::time::sleep(Duration::from_millis(500)).await;
-    click(1167, 342);
+    // The file's menu, and "Move to" in it.
+    click(1218, 373);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    screenshot("look-13b-file-menu");
+    click(1130, 491);
     tokio::time::sleep(Duration::from_millis(500)).await;
     screenshot("look-14-move");
-    click(462, 408);
+    click(678, 416);
     tokio::time::sleep(Duration::from_millis(400)).await;
     xdotool(&["type", "--delay", "10", "maps"]);
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -456,6 +729,13 @@ async fn the_window_with_something_in_it() {
     app.expect("voice", |l| l == "TRACE voice connected").await;
     tokio::time::sleep(Duration::from_secs(1)).await;
     screenshot("look-16-voice");
+    // A click asks what kind of share it is, under a line that says what
+    // will be shared, before anything is.
+    click(340, 849);
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    screenshot("look-16a-share-start");
+    xdotool(&["key", "Escape"]);
+    tokio::time::sleep(Duration::from_millis(300)).await;
     // What a share shows is chosen with a right click on its button.
     xdotool(&["mousemove", "340", "849"]);
     std::thread::sleep(Duration::from_millis(150));
@@ -464,19 +744,29 @@ async fn the_window_with_something_in_it() {
     screenshot("look-16b-share-menu");
     // The menu hangs above the button: the note on sharing a window (a
     // window is offered here) stands under the targets and lifts them.
-    click(447, 615);
+    click(447, 493);
     app.expect("what is shared chosen", |l| {
         l == "TRACE share target screen"
     })
     .await;
+    // Text or a game is asked in the same place.
+    click(447, 701);
+    app.expect("a game chosen", |l| l == "TRACE share kind motion")
+        .await;
+    click(447, 665);
+    app.expect("text chosen", |l| l == "TRACE share kind detail")
+        .await;
     xdotool(&["key", "Escape"]);
     tokio::time::sleep(Duration::from_millis(300)).await;
     click(291, 849);
     tokio::time::sleep(Duration::from_millis(800)).await;
     screenshot("look-17-board");
-    click(339, 371);
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    click(220, 642);
+    // Edit, at the top of the board beside the voice panel.
+    click(698, 599);
+    // Under load the board takes a while to turn to changing its sounds:
+    // a pad pressed before that plays.
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    click(478, 834);
     tokio::time::sleep(Duration::from_millis(500)).await;
     screenshot("look-17b-pad");
     xdotool(&["key", "End"]);
@@ -488,19 +778,23 @@ async fn the_window_with_something_in_it() {
     .await;
     tokio::time::sleep(Duration::from_millis(500)).await;
     screenshot("look-18-sound-editor");
-    click(315, 296);
+    click(583, 544);
     app.expect("the sound in blue", |l| {
         l == "TRACE sounds Bell ring:Member:#44689c"
     })
     .await;
-    click(200, 426);
+    click(604, 793);
     app.expect("the sound for moderators", |l| {
         l == "TRACE sounds Bell ring:Mod:#44689c"
     })
     .await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     screenshot("look-19-sound-changed");
-    click(367, 500);
+    // Delete asks first, in place; the second Delete deletes.
+    click(736, 834);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    screenshot("look-19b-sound-delete-ask");
+    click(DELETE_SOUND.0, DELETE_SOUND.1);
     app.expect("the sound gone", |l| l.trim_end() == "TRACE sounds")
         .await;
 
@@ -550,7 +844,463 @@ async fn the_window_with_something_in_it() {
     .await;
     tokio::time::sleep(Duration::from_millis(400)).await;
     screenshot("look-23-poke");
+
+    // Olivia writes to Mo directly: it counts on the direct messages in
+    // the rail and goes on the list behind the bell, with the poke.
+    session
+        .request(Request::DmOpen {
+            user: mo_id.clone(),
+        })
+        .await
+        .unwrap();
+    let dm = wait(&mut session, "the conversation", |f| match f {
+        Frame::Dm { dm } => Some(dm.channel.clone()),
+        _ => None,
+    })
+    .await;
+    session
+        .say(&dm, "Do you have a minute?", None)
+        .await
+        .unwrap();
+    app.expect("the direct message", |l| {
+        l.contains("Olivia signed Do you have a minute?")
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    screenshot("look-24-dm-waiting");
+    // The bell, left of the Games button.
+    click(1164, 104);
+    app.expect("the list", |l| l == "TRACE inbox 2 of 2").await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    screenshot("look-25-inbox");
+    // The newest, the direct message, opens the conversation.
+    click(1000, 190);
+    app.expect("the entry opened", |l| l == "TRACE inbox opened Dm")
+        .await;
+    tokio::time::sleep(Duration::from_millis(2000)).await;
+    screenshot("look-26-dm");
+    // Kept, for this identity.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let kept = std::fs::read_to_string(app_dir.join("inbox.json")).unwrap();
+    assert!(kept.contains("Do you have a minute?"), "{kept}");
+    // Put away from its row, and back with the next message. (The one
+    // server's direct messages have no head under the column's title.)
+    xdotool(&["mousemove", "300", "157"]);
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    screenshot("look-26b-dm-row");
+    click(390, 157);
+    app.expect("archived", |l| l == "TRACE dm Olivia archived=true")
+        .await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    screenshot("look-27-archived");
+    session
+        .say(&dm, "Never mind, found it.", None)
+        .await
+        .unwrap();
+    app.expect("the next message", |l| {
+        l.contains("Olivia signed Never mind")
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    screenshot("look-28-back");
+    // The server again, from the rail: its channels.
+    click(131, 168);
+    // #general again, where the pictures below are sent.
+    app.expect("the server's channel", |l| {
+        l == format!("TRACE channel {general}")
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    screenshot("look-29-server-again");
+
+    // Two pictures in one message, each with its thumbnail: shown small,
+    // and opened large in the viewer, which zooms and steps to the next.
+    let mut files = Vec::new();
+    for (i, (w, h, colour)) in [(600, 400, [200, 60, 40]), (300, 500, [40, 90, 200])]
+        .into_iter()
+        .enumerate()
+    {
+        let whole = png(w, h, colour);
+        let thumb = png(w / 4, h / 4, colour);
+        let hash = upload(&mut session, &url, &general, &whole).await;
+        let thumb = upload(&mut session, &url, &general, &thumb).await;
+        files.push(format!(
+            r#"{{"h":"{hash}","n":"picture-{i}.png","s":{},"m":"image/png","t":"{thumb}","w":{w},"ht":{h}}}"#,
+            whole.len()
+        ));
+    }
+    let meta = format!(r#"{{"files":[{}]}}"#, files.join(","));
+    session
+        .say(&general, "two pictures", Some(&meta))
+        .await
+        .unwrap();
+    app.expect("the pictures", |l| l.contains("Olivia signed two pictures"))
+        .await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    screenshot("look-30-pictures");
+    click(PICTURE.0, PICTURE.1);
+    app.expect("the viewer", |l| l == "TRACE viewer 0 of 2")
+        .await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    screenshot("look-31-viewer");
+    // The first fits at its own size: one step in is 125 %.
+    xdotool(&["key", "plus"]);
+    app.expect("zoomed in", |l| l == "TRACE viewer 0 125").await;
+    xdotool(&["key", "Right"]);
+    app.expect("the next picture", |l| l == "TRACE viewer 1 100")
+        .await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    screenshot("look-32-viewer-next");
+    xdotool(&["key", "Escape"]);
+    app.expect("the viewer closed", |l| l == "TRACE dialog closed")
+        .await;
+
+    // What is written in the voice channel Mo is in: one click on its row
+    // opens it, with who is there around the fire above it.
+    let lounge = ready
+        .channels
+        .iter()
+        .find(|c| c.kind == ChannelKind::Voice)
+        .unwrap()
+        .id
+        .clone();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    click(LOUNGE.0, LOUNGE.1);
+    app.expect("the lounge's chat", |l| {
+        l == format!("TRACE channel {lounge}")
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    screenshot("look-33-voice-chat");
+    xdotool(&["type", "--delay", "15", "hello from the lounge"]);
+    xdotool(&["key", "Return"]);
+    wait(&mut session, "Mo's message in the lounge", |f| match f {
+        Frame::Message { m } if m.channel == lounge && m.content == "hello from the lounge" => {
+            Some(())
+        }
+        _ => None,
+    })
+    .await;
+    session.say(&lounge, "and hello back", None).await.unwrap();
+    app.expect("the answer", |l| l.contains("Olivia signed and hello back"))
+        .await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    screenshot("look-34-voice-chat-answer");
 }
+
+/// Where the first picture of the message with two stands, and the row of
+/// the voice channel, in the window as `e2e.sh` makes it.
+const PICTURE: (u32, u32) = (500, 700);
+const LOUNGE: (u32, u32) = (230, 275);
+
+/// A picture of one colour, as a PNG.
+fn png(w: u32, h: u32, [r, g, b]: [u8; 3]) -> Vec<u8> {
+    let picture = image::RgbImage::from_pixel(w, h, image::Rgb([r, g, b]));
+    let mut out = std::io::Cursor::new(Vec::new());
+    picture.write_to(&mut out, image::ImageFormat::Png).unwrap();
+    out.into_inner()
+}
+
+/// Puts `body` on the server for `channel`, and gives its hash.
+async fn upload(session: &mut Session, url: &str, channel: &str, body: &[u8]) -> String {
+    let hash: String = Sha256::digest(body)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    session
+        .request(Request::FileBegin {
+            id: schatter_core::new_id().unwrap(),
+            channel: channel.to_owned(),
+            size: body.len() as u64,
+            sha256: hash.clone(),
+        })
+        .await
+        .unwrap();
+    let ticket = wait(session, "a ticket", |f| match f {
+        Frame::FileTicket { url, .. } => Some(url.clone()),
+        _ => None,
+    })
+    .await;
+    let put = schatter_core::http::put(
+        url,
+        &format!("{ticket}?at=0"),
+        "application/octet-stream",
+        body,
+        &schatter_core::http::Limits::new(1 << 20, Duration::from_secs(20)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(put.status, 201);
+    hash
+}
+
+/// The collection: the owner gives Mo cases, Mo is told so, opens one,
+/// and puts what was in it on the card. What the window draws of it is in
+/// the screenshots; what it does, in what it prints.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a display with a window manager and xdotool: run ./e2e.sh"]
+async fn the_collection() {
+    let _alone = ONE_WINDOW.lock().await;
+    let scratch = std::env::temp_dir().join(format!("schatter-cases-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::create_dir_all(&scratch).unwrap();
+    let (url, claim) = server(scratch.join("server"), "Harbour").await;
+    let olivia = Identity::generate("Olivia").unwrap();
+    let mut options = Options::new(&url);
+    options.claim = claim;
+    let (mut session, _) = Session::connect(&olivia, &options).await.unwrap();
+    session
+        .act(&Action::InviteCreate {
+            max_uses: None,
+            expires_in: None,
+        })
+        .await
+        .unwrap();
+    let invite = wait(&mut session, "an invite", |f| match f {
+        Frame::Invite { code } => Some(code.clone()),
+        _ => None,
+    })
+    .await;
+    let mut app = App::start(
+        &["--address", &url, "--invite", &invite, "--name", "Mo"],
+        &scratch.join("app"),
+    );
+    app.expect("no cases yet", |l| l.starts_with("TRACE cases n=0 "))
+        .await;
+    let mo = wait(&mut session, "Mo", |f| match f {
+        Frame::Member { member } if member.name == "Mo" => Some(member.id.clone()),
+        _ => None,
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+
+    // Three cases from the owner: said at the top of the window.
+    session
+        .act(&Action::CaseGift {
+            user: mo.clone(),
+            n: 3,
+        })
+        .await
+        .unwrap();
+    app.expect("the news", |l| l == "TRACE case news 3 gift")
+        .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    screenshot("cases-1-news");
+
+    // "Show collection" in the news opens it.
+    click(NEWS_SHOW.0, NEWS_SHOW.1);
+    app.expect("the collection", |l| l == "TRACE dialog collection")
+        .await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    screenshot("cases-2-collection");
+
+    // Opened: the server's answer starts the strip, which stops on it.
+    click(OPEN_CASE.0, OPEN_CASE.1);
+    app.expect("asked", |l| l == "TRACE case asked").await;
+    app.expect("what was in it", |l| l.starts_with("TRACE case opened "))
+        .await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    screenshot("cases-3-rolling");
+    app.expect("what was in it, shown", |l| {
+        l.starts_with("TRACE case shown ")
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    screenshot("cases-4-reveal");
+
+    // Put on the card, as everyone on the server sees it.
+    click(WEAR.0, WEAR.1);
+    app.expect("worn", |l| l.starts_with("TRACE case wear "))
+        .await;
+    app.expect("on the card", |l| {
+        l.starts_with("TRACE cases n=2 ") && l.contains(" items=1 ") && !l.ends_with("worn=-")
+    })
+    .await;
+    wait(&mut session, "Mo's card", |f| match f {
+        Frame::Member { member } if member.id == mo && member.skin.is_some() => Some(()),
+        _ => None,
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    screenshot("cases-5-worn");
+}
+
+/// A case opened and left open, with a gold item worn: what moves over the
+/// pictures (the foil, the stars, the gloss under the pointer) moves, and
+/// what that costs the processor while nothing else happens is printed
+/// (`LOOK_APP` measures another build the same way; the steps that read
+/// what only this build says are left out then).
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a display with a window manager and xdotool: run ./e2e.sh"]
+async fn a_case_open_and_idle() {
+    let _alone = ONE_WINDOW.lock().await;
+    let other = std::env::var_os("LOOK_APP").is_some();
+    let scratch = std::env::temp_dir().join(format!("schatter-idle-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::create_dir_all(&scratch).unwrap();
+    let (url, claim) = server(scratch.join("server"), "Harbour").await;
+    let olivia = Identity::generate("Olivia").unwrap();
+    let mut options = Options::new(&url);
+    options.claim = claim;
+    let (mut session, _) = Session::connect(&olivia, &options).await.unwrap();
+    session
+        .act(&Action::InviteCreate {
+            max_uses: None,
+            expires_in: None,
+        })
+        .await
+        .unwrap();
+    let invite = wait(&mut session, "an invite", |f| match f {
+        Frame::Invite { code } => Some(code.clone()),
+        _ => None,
+    })
+    .await;
+    let mut app = App::start(
+        &["--address", &url, "--invite", &invite, "--name", "Mo"],
+        &scratch.join("app"),
+    );
+    let mo = wait(&mut session, "Mo", |f| match f {
+        Frame::Member { member } if member.name == "Mo" => Some(member.id.clone()),
+        _ => None,
+    })
+    .await;
+    app.expect("in", |l| l.starts_with("TRACE cases n=0 "))
+        .await;
+    drop(app);
+    // A gold item, worn: written where the server keeps it, and told to
+    // the program when it connects again.
+    let db = scratch.join("server").join("schatter.db");
+    let wrote = Command::new("python3")
+        .arg("-c")
+        .arg(
+            "import sqlite3,sys\n\
+             c=sqlite3.connect(sys.argv[1])\n\
+             c.execute(\"INSERT INTO items (id,user,tier,seed,heat,at) VALUES ('g0ld',?,4,3735928559,731,0)\",(sys.argv[2],))\n\
+             c.execute(\"UPDATE users SET worn='g0ld' WHERE id=?\",(sys.argv[2],))\n\
+             c.commit()",
+        )
+        .arg(&db)
+        .arg(&mo)
+        .status()
+        .unwrap();
+    assert!(wrote.success());
+    let mut app = App::start(&[], &scratch.join("app"));
+    app.expect("the gold item", |l| {
+        l.starts_with("TRACE cases n=0 ") && l.contains(" items=1 ") && l.ends_with("worn=g0ld")
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    session
+        .act(&Action::CaseGift {
+            user: mo.clone(),
+            n: 1,
+        })
+        .await
+        .unwrap();
+    app.expect("the news", |l| l == "TRACE case news 1 gift")
+        .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    click(NEWS_SHOW.0, NEWS_SHOW.1);
+    app.expect("the collection", |l| l == "TRACE dialog collection")
+        .await;
+    if !other {
+        // The card's band, gold: its foil drifts and its stars twinkle.
+        app.expect("it moves", |l| {
+            l.strip_prefix("TRACE sheen ")
+                .and_then(|n| n.parse::<usize>().ok())
+                .is_some_and(|n| n >= 1)
+        })
+        .await;
+    }
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    screenshot("cases-6-held");
+    click(OPEN_HELD.0, OPEN_HELD.1);
+    app.expect("what was in it", |l| l.starts_with("TRACE case opened "))
+        .await;
+    if !other {
+        // The tiles had their pictures when they reached the mark: those
+        // that pass slowly at the end all, the rest nearly all (each is
+        // made small first, `RELEASE.md` says what a release build has).
+        app.expect("the strip's pictures", |l| {
+            let Some(rest) = l.strip_prefix("TRACE case strip ") else {
+                return false;
+            };
+            let numbers: Vec<u32> = rest
+                .split(|c: char| !c.is_ascii_digit())
+                .filter_map(|n| n.parse().ok())
+                .collect();
+            matches!(numbers[..], [pictured, seen, last, last_seen]
+                if seen > 0 && pictured * 4 >= seen * 3 && last_seen > 0 && last == last_seen)
+        })
+        .await;
+    }
+    app.expect("shown", |l| l.starts_with("TRACE case shown "))
+        .await;
+    // The pointer off every picture, and a moment for what still settles.
+    xdotool(&["mousemove", "5", "990"]);
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    screenshot("cases-7-idle");
+    let pid = app.child.id();
+    let cpu = |pid: u32| -> f64 {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+        let after = stat.rsplit_once(')').map_or("", |(_, rest)| rest);
+        let fields: Vec<&str> = after.split_whitespace().collect();
+        let ticks = |i: usize| {
+            fields
+                .get(i)
+                .and_then(|v| v.parse::<f64>().ok())
+                .unwrap_or(0.0)
+        };
+        // utime and stime, the 14th and 15th fields of the line.
+        (ticks(11) + ticks(12)) / 100.0
+    };
+    let measure = |what: &'static str| async move {
+        let (began, at) = (cpu(pid), Instant::now());
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        let used = (cpu(pid) - began) / at.elapsed().as_secs_f64() * 100.0;
+        println!("MEASURED {what}: {used:.1} % of a core");
+    };
+    measure("a case open and idle").await;
+    if !other {
+        // The pointer on the card's band: the gloss follows it, with no
+        // more than the live values set.
+        xdotool(&[
+            "mousemove",
+            &MINE_CARD.0.to_string(),
+            &MINE_CARD.1.to_string(),
+        ]);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        xdotool(&[
+            "mousemove",
+            &(MINE_CARD.0 + 60).to_string(),
+            &MINE_CARD.1.to_string(),
+        ]);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        screenshot("cases-8-gloss");
+    }
+    // Closed: nothing moves, nothing is woken for it.
+    xdotool(&["mousemove", "5", "990"]);
+    xdotool(&["key", "Escape"]);
+    app.expect("closed", |l| l == "TRACE dialog closed").await;
+    if !other {
+        app.expect("nothing moves", |l| l == "TRACE sheen 0").await;
+    }
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    measure("no case open").await;
+}
+
+/// Delete in the question a sound's Delete asks, at the board's foot.
+const DELETE_SOUND: (u32, u32) = (672, 842);
+
+/// "Show collection" in the news of cases, under its words, which do not
+/// leave it room beside them.
+const NEWS_SHOW: (u32, u32) = (826, 160);
+const OPEN_CASE: (u32, u32) = (404, 451);
+const WEAR: (u32, u32) = (1048, 438);
+/// With an item held: the button that opens a case, and the card in the
+/// right-hand column once a case was opened.
+const OPEN_HELD: (u32, u32) = (404, 451);
+const MINE_CARD: (u32, u32) = (1040, 575);
 
 /// Half a second of a tone, as a WAV: a sound for the soundboard.
 fn wav() -> Vec<u8> {
@@ -581,4 +1331,496 @@ fn click(x: u32, y: u32) {
     xdotool(&["mousemove", &x.to_string(), &y.to_string()]);
     std::thread::sleep(Duration::from_millis(150));
     xdotool(&["click", "1"]);
+}
+
+/// Where the chat's buttons are, in the window as it opens (and, for the
+/// last two, after it is made narrower from the right and below).
+const PLAY: (u32, u32) = (685, 826);
+const PRESENT: (u32, u32) = (960, 843);
+const MEMBERS_BUTTON: (u32, u32) = (970, 106);
+const NAV_BUTTON: (u32, u32) = (134, 106);
+
+/// The chat in its details: two people of one name, the way back to the
+/// present, the layout of a narrow window, a
+/// word that is not a mention, a sound played in the chat. Where the
+/// clicks are is fixed, in the window as `e2e.sh` makes it.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a display with a window manager and xdotool: run ./e2e.sh"]
+async fn the_chat_in_detail() {
+    let _alone = ONE_WINDOW.lock().await;
+    let scratch = std::env::temp_dir().join(format!("schatter-chat-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::create_dir_all(&scratch).unwrap();
+    let (url, claim) = server(scratch.join("server"), "Quay").await;
+
+    let olivia = Identity::generate("Olivia").unwrap();
+    let mut options = Options::new(&url);
+    options.claim = claim;
+    let (mut session, ready) = Session::connect(&olivia, &options).await.unwrap();
+    let general = ready
+        .channels
+        .iter()
+        .find(|c| c.kind == ChannelKind::Text)
+        .unwrap()
+        .id
+        .clone();
+    session
+        .act(&Action::InviteCreate {
+            max_uses: None,
+            expires_in: None,
+        })
+        .await
+        .unwrap();
+    let invite = wait(&mut session, "an invite", |f| match f {
+        Frame::Invite { code } => Some(code.clone()),
+        _ => None,
+    })
+    .await;
+
+    // Two people of one name, and enough said for the list to scroll.
+    let mut twins = Vec::new();
+    for _ in 0..2 {
+        let ines = Identity::generate("Ines").unwrap();
+        let mut options = Options::new(&url);
+        options.invite = Some(invite.clone());
+        let (s, _) = Session::connect(&ines, &options).await.unwrap();
+        s.say(&general, "I am Ines", None).await.unwrap();
+        twins.push(s);
+    }
+    // A member may say eight things at once and two in a second after.
+    for i in 0..24 {
+        session
+            .say(&general, &format!("line {i}"), None)
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(600)).await;
+    }
+    // A sound, half a second of a tone, put there by Olivia.
+    let tone = wav();
+    let hash = upload(&mut session, &url, &general, &tone).await;
+    let meta = serde_json::json!({ "files": [{
+        "h": hash, "n": "tone.wav", "s": tone.len(), "m": "audio/wav",
+    }] })
+    .to_string();
+    session.say(&general, "", Some(&meta)).await.unwrap();
+
+    let app_dir = scratch.join("app");
+    let mut app = App::start(
+        &["--address", &url, "--invite", &invite, "--name", "Mo"],
+        &app_dir,
+    );
+    app.expect("online", |l| l.starts_with("TRACE online Quay"))
+        .await;
+    app.expect("ready", |l| l.starts_with("TRACE ready")).await;
+    app.expect("the twins", |l| l == "TRACE namesakes 2").await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    screenshot("chat-1-twins");
+
+    // A sound is played from its tile; it ends by itself.
+    click(PLAY.0, PLAY.1);
+    app.expect("the sound checked", |l| l == "TRACE play checking")
+        .await;
+    app.expect("the sound playing", |l| l == "TRACE play playing")
+        .await;
+    screenshot("chat-2-playing");
+    app.expect("the sound over", |l| l == "TRACE play done")
+        .await;
+
+    // Scrolled up, the way back to the present is offered; it leads there.
+    xdotool(&["mousemove", "800", "400"]);
+    xdotool(&["click", "--repeat", "12", "--delay", "30", "4"]);
+    app.expect("scrolled away", |l| l == "TRACE away true")
+        .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    screenshot("chat-3-away");
+    click(PRESENT.0, PRESENT.1);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    screenshot("chat-3b-after");
+    app.expect("back at the end", |l| l == "TRACE away false")
+        .await;
+
+    // `@everyone` typed is only a word: nobody is pinged by it.
+    click(800, 887);
+    xdotool(&["type", "--delay", "15", "hello @everyone"]);
+    xdotool(&["key", "Return"]);
+    let said = wait(&mut session, "Mo's message", |f| match f {
+        Frame::Message { m } if m.content == "hello @everyone" => Some(m.clone()),
+        _ => None,
+    })
+    .await;
+    assert!(
+        said.meta.as_deref().is_none_or(|m| !m.contains("\"all\"")),
+        "a typed word reaches everyone: {:?}",
+        said.meta
+    );
+
+    // A narrow window folds the panels away; a button opens them, over it.
+    let resize = |w: &str, h: &str| {
+        xdotool(&["search", "--name", "^Schatter$", "windowsize", w, h]);
+    };
+    resize("900", "800");
+    app.expect("narrow members", |l| l == "TRACE layout narrow-members")
+        .await;
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    screenshot("chat-5-narrow-members");
+    click(MEMBERS_BUTTON.0, MEMBERS_BUTTON.1);
+    app.expect("the members over the window", |l| {
+        l == "TRACE drawer members"
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    screenshot("chat-6-members-over");
+    xdotool(&["key", "Escape"]);
+    app.expect("closed", |l| l == "TRACE drawer none").await;
+    resize("700", "800");
+    app.expect("narrow", |l| l == "TRACE layout narrow-nav")
+        .await;
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    screenshot("chat-7-narrow");
+    click(NAV_BUTTON.0, NAV_BUTTON.1);
+    app.expect("the navigation over the window", |l| {
+        l == "TRACE drawer nav"
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    screenshot("chat-8-nav-over");
+    xdotool(&["key", "Escape"]);
+    app.expect("closed again", |l| l == "TRACE drawer none")
+        .await;
+    resize("1600", "1000");
+    app.expect("wide again", |l| l == "TRACE layout wide").await;
+}
+
+/// Where the film's play button and the button that shows it large are,
+/// in the window as it opens (`e2e.sh`).
+const FILM_PLAY: (u32, u32) = (685, 826);
+const FILM_PAUSE: (u32, u32) = (516, 778);
+const FILM_LARGE: (u32, u32) = (796, 778);
+/// The button of the menu of speeds, and in the menu, half and twice the
+/// speed.
+const FILM_MORE: (u32, u32) = (764, 778);
+const FILM_HALF: (u32, u32) = (700, 516);
+const FILM_TWICE: (u32, u32) = (700, 732);
+
+/// A film in the chat: played in its message, its pictures seen to move
+/// on (the trace counts what was shown), slower and faster from its menu
+/// of speeds, its controls gone while nothing moves over it, paused and
+/// played on, shown large with the window full screen and the keys of a
+/// browser's player, and over by itself.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a display with a window manager and xdotool: run ./e2e.sh"]
+async fn a_film_in_the_chat() {
+    let _alone = ONE_WINDOW.lock().await;
+    let scratch = std::env::temp_dir().join(format!("schatter-film-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::create_dir_all(&scratch).unwrap();
+    let (url, claim) = server(scratch.join("server"), "Reel").await;
+
+    let olivia = Identity::generate("Olivia").unwrap();
+    let mut options = Options::new(&url);
+    options.claim = claim;
+    let (mut session, ready) = Session::connect(&olivia, &options).await.unwrap();
+    let general = ready
+        .channels
+        .iter()
+        .find(|c| c.kind == ChannelKind::Text)
+        .unwrap()
+        .id
+        .clone();
+    session
+        .act(&Action::InviteCreate {
+            max_uses: None,
+            expires_in: None,
+        })
+        .await
+        .unwrap();
+    let invite = wait(&mut session, "an invite", |f| match f {
+        Frame::Invite { code } => Some(code.clone()),
+        _ => None,
+    })
+    .await;
+    // Six seconds of a test picture with a tone, H.264 and AAC in MP4.
+    let film = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/films/look.mp4")).unwrap();
+    let hash = upload(&mut session, &url, &general, &film).await;
+    let meta = serde_json::json!({ "files": [{
+        "h": hash, "n": "reel.mp4", "s": film.len(), "m": "video/mp4",
+    }] })
+    .to_string();
+    session.say(&general, "", Some(&meta)).await.unwrap();
+
+    let mut app = App::start(
+        &["--address", &url, "--invite", &invite, "--name", "Mo"],
+        &scratch.join("app"),
+    );
+    app.expect("online", |l| l.starts_with("TRACE online Reel"))
+        .await;
+    app.expect("ready", |l| l.starts_with("TRACE ready")).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    screenshot("film-1-tile");
+
+    click(FILM_PLAY.0, FILM_PLAY.1);
+    // (The film's thread and the window print each on their own: the
+    // order of their lines is not fixed.)
+    app.expect("read and playing", |l| l == "TRACE play playing")
+        .await;
+    // The pictures move on: counted once a second, more each time.
+    let count = |l: &str| {
+        l.strip_prefix("TRACE film pictures ")
+            .and_then(|rest| rest.split(' ').next())
+            .and_then(|n| n.parse::<u64>().ok())
+    };
+    let mut seen = Vec::new();
+    while seen.len() < 2 {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let line = app.lines.recv_timeout(Duration::from_millis(100));
+            if let Ok(line) = line {
+                println!("  app: {line}");
+                if let Some(n) = count(&line) {
+                    seen.push(n);
+                    break;
+                }
+            }
+            assert!(Instant::now() < deadline, "no pictures counted");
+        }
+    }
+    assert!(
+        seen[1] > seen[0] && seen[0] > 0,
+        "the pictures stand: {seen:?}"
+    );
+    screenshot("film-2-playing");
+
+    // Slower, from the menu of speeds: half the speed, the sound with it.
+    click(FILM_MORE.0, FILM_MORE.1);
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    screenshot("film-3-speeds");
+    click(FILM_HALF.0, FILM_HALF.1);
+    app.expect("slower", |l| l == "TRACE film rate 0.5").await;
+    // Nothing moves over it: its controls go, as a browser's do; they
+    // come back with the pointer.
+    xdotool(&["mousemove", "690", "700"]);
+    app.expect("controls gone", |l| l == "TRACE film controls hidden")
+        .await;
+    screenshot("film-4-bare");
+    xdotool(&["mousemove", "700", "705"]);
+    app.expect("controls back", |l| l == "TRACE film controls shown")
+        .await;
+    // Paused, and played on; paused again.
+    click(FILM_PAUSE.0, FILM_PAUSE.1);
+    app.expect("paused", |l| l == "TRACE play paused").await;
+    click(FILM_PAUSE.0, FILM_PAUSE.1);
+    app.expect("played on", |l| l == "TRACE play playing").await;
+    click(FILM_PAUSE.0, FILM_PAUSE.1);
+    app.expect("paused again", |l| l == "TRACE play paused")
+        .await;
+    // Shown large, the window full screen; a browser's keys there: Space
+    // plays on and pauses, F goes back.
+    click(FILM_LARGE.0, FILM_LARGE.1);
+    app.expect("large", |l| l == "TRACE dialog film").await;
+    app.expect("full screen", |l| l == "TRACE film full screen")
+        .await;
+    tokio::time::sleep(Duration::from_millis(3000)).await;
+    screenshot("film-5-large");
+    xdotool(&["key", "space"]);
+    app.expect("on by a key", |l| l == "TRACE play playing")
+        .await;
+    xdotool(&["key", "space"]);
+    app.expect("paused by a key", |l| l == "TRACE play paused")
+        .await;
+    xdotool(&["key", "f"]);
+    app.expect("back", |l| l == "TRACE dialog closed").await;
+    app.expect("a window again", |l| l == "TRACE film window")
+        .await;
+    tokio::time::sleep(Duration::from_millis(3000)).await;
+    // Large again, and closed with Escape; then on at twice the speed to
+    // its end.
+    click(FILM_LARGE.0, FILM_LARGE.1);
+    app.expect("large again", |l| l == "TRACE dialog film")
+        .await;
+    tokio::time::sleep(Duration::from_millis(3000)).await;
+    xdotool(&["key", "Escape"]);
+    app.expect("closed", |l| l == "TRACE dialog closed").await;
+    app.expect("a window", |l| l == "TRACE film window").await;
+    tokio::time::sleep(Duration::from_millis(3000)).await;
+    click(FILM_PAUSE.0, FILM_PAUSE.1);
+    app.expect("on", |l| l == "TRACE play playing").await;
+    click(FILM_MORE.0, FILM_MORE.1);
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    click(FILM_TWICE.0, FILM_TWICE.1);
+    app.expect("faster", |l| l == "TRACE film rate 2").await;
+    app.expect("over", |l| l == "TRACE play done").await;
+    screenshot("film-6-over");
+}
+
+/// Cards: the picture behind one's own, decided here before and brought
+/// to the server when it says who Mo is; a card that opens when the
+/// pointer rests on someone, with its arrow, and goes when it leaves; the
+/// card of someone who is no longer a member, from an old message; the
+/// profile with the card's band.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a display with a window manager and xdotool: run ./e2e.sh"]
+async fn the_cards() {
+    let _alone = ONE_WINDOW.lock().await;
+    let scratch = std::env::temp_dir().join(format!("schatter-cards-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::create_dir_all(&scratch).unwrap();
+    let (url, claim) = server(scratch.join("server"), "Harbour").await;
+    let olivia = Identity::generate("Olivia").unwrap();
+    let mut options = Options::new(&url);
+    options.claim = claim;
+    let (mut session, ready) = Session::connect(&olivia, &options).await.unwrap();
+    let general = ready
+        .channels
+        .iter()
+        .find(|c| c.kind == ChannelKind::Text)
+        .unwrap()
+        .id
+        .clone();
+    session
+        .act(&Action::InviteCreate {
+            max_uses: None,
+            expires_in: None,
+        })
+        .await
+        .unwrap();
+    let invite = wait(&mut session, "an invite", |f| match f {
+        Frame::Invite { code } => Some(code.clone()),
+        _ => None,
+    })
+    .await;
+    // Ren says something and leaves: the message stays, Ren does not.
+    let ren = Identity::generate("Ren").unwrap();
+    let mut options = Options::new(&url);
+    options.invite = Some(invite.clone());
+    let (ren_session, _) = Session::connect(&ren, &options).await.unwrap();
+    ren_session
+        .say(&general, "I was here once, and then I went.", None)
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    ren_session.act(&Action::Leave).await.unwrap();
+    wait(&mut session, "Ren gone", |f| match f {
+        Frame::Member { member } if member.id == ren.id() && member.gone => Some(()),
+        _ => None,
+    })
+    .await;
+
+    // A picture behind the card was chosen here before (as the desktop's
+    // folder keeps it): the server is brought to it.
+    let app_dir = scratch.join("app");
+    std::fs::create_dir_all(&app_dir).unwrap();
+    let mut band = Vec::new();
+    image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(600, 200, |x, y| {
+        image::Rgb([(40 + x / 4) as u8, (90 + y / 3) as u8, 160])
+    }))
+    .write_to(
+        &mut std::io::Cursor::new(&mut band),
+        image::ImageFormat::Png,
+    )
+    .unwrap();
+    std::fs::write(app_dir.join("card"), &band).unwrap();
+    let band_hash: String = Sha256::digest(&band)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let mut app = App::start(
+        &["--address", &url, "--invite", &invite, "--name", "Mo"],
+        &app_dir,
+    );
+    app.expect("online", |l| l.starts_with("TRACE online Harbour"))
+        .await;
+    app.expect("the card sent", |l| l == "TRACE card sent")
+        .await;
+    let mo = wait(&mut session, "Mo's card", |f| match f {
+        Frame::Member { member } if member.name == "Mo" => {
+            (member.card.as_deref() == Some(band_hash.as_str())).then(|| member.id.clone())
+        }
+        _ => None,
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    screenshot("cards-1-start");
+
+    // The pointer rests on Olivia in the list: her card opens beside the
+    // row, an arrow pointing at it; it goes when the pointer leaves.
+    xdotool(&["mousemove", "1350", "141"]);
+    app.expect("Olivia's card on a rest", |l| l == "TRACE card rest Olivia")
+        .await;
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    screenshot("cards-2-rest");
+    xdotool(&["mousemove", "800", "400"]);
+    app.expect("gone with the pointer", |l| l == "TRACE card passed")
+        .await;
+    // Passing over the row opens nothing.
+    xdotool(&["mousemove", "1350", "141"]);
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    xdotool(&["mousemove", "800", "400"]);
+    tokio::time::sleep(Duration::from_millis(600)).await;
+
+    // Ren left: the name on the old message opens a card that says so.
+    click(509, 814);
+    app.expect("Ren's card", |l| l == "TRACE card Ren").await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    screenshot("cards-3-gone");
+    xdotool(&["key", "Escape"]);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    // A press opens it to stay; the pointer leaving does not close it.
+    click(1350, 141);
+    app.expect("Olivia's card, asked for", |l| l == "TRACE card Olivia")
+        .await;
+    xdotool(&["mousemove", "800", "600"]);
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    screenshot("cards-3b-asked");
+    let mut passed = false;
+    while let Ok(line) = app.lines.try_recv() {
+        passed |= line == "TRACE card passed";
+    }
+    assert!(!passed, "a card asked for stays when the pointer goes");
+    xdotool(&["key", "Escape"]);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    // The profile: the band of the card, with what changes and removes it.
+    xdotool(&["key", "ctrl+comma"]);
+    app.expect("the settings", |l| l == "TRACE dialog settings")
+        .await;
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    screenshot("cards-4-profile");
+    xdotool(&["key", "Escape"]);
+
+    // The server's picture, as its settings show it: Olivia gives Harbour
+    // one, and hands it over to Mo.
+    let mut icon = Vec::new();
+    image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(200, 100, |x, _| {
+        image::Rgb([200, (x + 30) as u8, 60])
+    }))
+    .write_to(
+        &mut std::io::Cursor::new(&mut icon),
+        image::ImageFormat::Png,
+    )
+    .unwrap();
+    session
+        .request(Request::SetIcon {
+            data: Some(base64::engine::general_purpose::STANDARD.encode(&icon)),
+        })
+        .await
+        .unwrap();
+    session
+        .act(&Action::Role {
+            user: mo,
+            role: Role::Owner,
+        })
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    click(300, 104);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    // The server's settings: the fifth entry, below the line after the
+    // new channels.
+    click(233, 304);
+    app.expect("the server's settings", |l| {
+        l == "TRACE dialog server-settings"
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    screenshot("cards-5-server-picture");
 }

@@ -3,6 +3,7 @@ import type { ServerConn } from './server.svelte';
 import { MAX_VOLUME, type ScreenHint, type ScreenProfile, type Settings } from './settings.svelte';
 import { formatNumber, t, type Key } from './i18n.svelte';
 import { FLOOR_FPS, FLOOR_SCALE, nextFloor, noFloor } from './floor';
+import { cameBack, playOn, type Device } from './devices';
 // The voice detector for the gate (RNNoise as WebAssembly), built into the server like every other file of the client.
 import rnnoiseUrl from '@jitsi/rnnoise-wasm/dist/rnnoise.wasm?url';
 
@@ -358,6 +359,16 @@ export class Voice {
   private knownScreens = new Map<string, MediaStream>();
   /** Watched screens turned up past 100 %, by user: the tile's element is silent and this plays instead. */
   private screenBoosts = new Map<string, ScreenBoost>();
+  /** The element each watched screen plays from (its tile's), to move it to other speakers. */
+  private screenEls = new Map<string, HTMLMediaElement>();
+  /**
+   * What the system listed at the last change of its devices, while the microphone runs; null
+   * while nothing listens for that.
+   */
+  private devicesBefore: Device[] | null = null;
+  /** Counts the changes of the devices: of several lists under way, the last one asked for is taken. */
+  private devicesTurn = 0;
+  private readonly onDevices = () => void this.devicesChanged();
 
   /** Someone else came into our voice channel, left it, or started to share their screen there. */
   onPeer: ((kind: 'join' | 'leave' | 'stream') => void) | null = null;
@@ -649,6 +660,8 @@ export class Voice {
    */
   playScreen(user: string, el: HTMLMediaElement, muted: boolean): void {
     const v = this.settings.screenVolumeOf(user);
+    this.screenEls.set(user, el);
+    void playOn(el, this.settings.data.outputDevice);
     // Deafening silences shared sound as well as voices.
     const silent = muted || this.deafened;
     const stream = this.screens[user];
@@ -780,6 +793,7 @@ export class Voice {
       this.stream = stream;
       this.mic = mic;
       this.testing = true;
+      this.followDevices();
       this.error = null;
       this.applyGate();
       this.syncMonitor();
@@ -932,14 +946,64 @@ export class Voice {
     });
   }
 
-  async listInputs(): Promise<MediaDeviceInfo[]> {
+  /** The microphones and speakers the system has; their names only once the microphone was allowed. */
+  async listDevices(): Promise<MediaDeviceInfo[]> {
     if (!navigator.mediaDevices?.enumerateDevices) return [];
     try {
-      const all = await navigator.mediaDevices.enumerateDevices();
-      return all.filter((d) => d.kind === 'audioinput');
+      return await navigator.mediaDevices.enumerateDevices();
     } catch {
       return [];
     }
+  }
+
+  /**
+   * Moves everything this call plays to the speakers chosen in the settings, at once. `again`
+   * when they were plugged in again: a browser does not go back to them by itself.
+   */
+  applyOutput(again = false): void {
+    const id = this.settings.data.outputDevice;
+    const all: object[] = [...[...this.remotes.values()].map((r) => r.el), ...this.screenEls.values()];
+    if (this.ctx) all.push(this.ctx);
+    if (this.monitorEl) all.push(this.monitorEl);
+    for (const sink of all) void playOn(sink, id, again);
+  }
+
+  /** While the microphone runs: a chosen microphone or speakers plugged in again are taken up again. */
+  private followDevices(): void {
+    const devices = navigator.mediaDevices;
+    if (this.devicesBefore || typeof devices?.addEventListener !== 'function') return;
+    this.devicesBefore = [];
+    devices.addEventListener('devicechange', this.onDevices);
+    const turn = ++this.devicesTurn;
+    void this.listDevices().then((list) => {
+      if (turn === this.devicesTurn && this.devicesBefore) this.devicesBefore = list;
+    });
+  }
+
+  private unfollowDevices(): void {
+    if (!this.devicesBefore) return;
+    this.devicesBefore = null;
+    this.devicesTurn++;
+    navigator.mediaDevices.removeEventListener('devicechange', this.onDevices);
+  }
+
+  private async devicesChanged(): Promise<void> {
+    const turn = ++this.devicesTurn;
+    const now = await this.listDevices();
+    const before = this.devicesBefore;
+    if (turn !== this.devicesTurn || !before) return;
+    this.devicesBefore = now;
+    const s = this.settings.data;
+    const track = this.stream?.getAudioTracks()[0];
+    const running = track?.getSettings().deviceId ?? '';
+    if (track && cameBack(s.inputDevice, running, before, now, 'audioinput')) {
+      const stream = this.stream;
+      await this.refreshInput();
+      if (this.stream !== stream && this.stream?.getAudioTracks()[0]?.getSettings().deviceId === s.inputDevice) {
+        this.notice = t('voice.mic.back');
+      }
+    }
+    if (cameBack(s.outputDevice, '', before, now, 'audiooutput')) this.applyOutput(true);
   }
 
   // From here to `onConnRemoved`: what a server connection tells about voice. The app passes
@@ -1148,6 +1212,7 @@ export class Voice {
       this.stream = stream;
       this.mic = mic;
       this.watchMic(stream);
+      this.followDevices();
       const pc = new RTCPeerConnection({ bundlePolicy: 'max-bundle' });
       this.pc = pc;
       const transceiver = pc.addTransceiver(mic.out, {
@@ -1252,8 +1317,10 @@ export class Voice {
     this.screenHasAudio = {};
     this.knownScreens.clear();
     for (const user of [...this.screenBoosts.keys()]) this.dropScreenBoost(user);
+    this.screenEls.clear();
     this.screenAccepts = null;
     this.notice = null;
+    this.unfollowDevices();
     if (this.pc) {
       this.pc.ontrack = null;
       this.pc.onconnectionstatechange = null;
@@ -1340,6 +1407,7 @@ export class Voice {
     this.removeRemote(user);
     const el = new Audio();
     el.autoplay = true;
+    void playOn(el, this.settings.data.outputDevice);
     el.srcObject = stream;
     void el.play().catch(() => {
       /* autoplay is allowed after the join click; ignore otherwise */
@@ -1378,6 +1446,7 @@ export class Voice {
 
   private unwatchLocal(user: string): void {
     delete this.watching[user];
+    this.screenEls.delete(user);
     delete this.screenHasAudio[user];
     this.dropScreenBoost(user);
     if (user in this.screens) {
@@ -1709,6 +1778,8 @@ export class Voice {
       try {
         const ctx = new Ctor();
         this.ctx = ctx;
+        // Its tones, the soundboard and the voices past 100 % come out of it.
+        void playOn(ctx, this.settings.data.outputDevice);
         // What we send runs through this context: a phone call or a sleeping
         // tab may suspend it, and then it has to be woken again.
         ctx.onstatechange = () => {
@@ -1790,7 +1861,10 @@ export class Voice {
       this.hearSound();
       return;
     }
-    this.monitorEl ??= new Audio();
+    if (!this.monitorEl) {
+      this.monitorEl = new Audio();
+      void playOn(this.monitorEl, this.settings.data.outputDevice);
+    }
     if (this.monitorEl.srcObject !== stream) this.monitorEl.srcObject = stream;
     void this.monitorEl.play().catch(() => {});
     this.hearSound();

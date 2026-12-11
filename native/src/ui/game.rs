@@ -9,14 +9,14 @@
 
 use std::time::Duration;
 
-use rune::{Cursor, Cx, El, KeyEvent, Phase, Tx, col, el, row};
+use rune::{Cursor, Cx, El, KeyEvent, Phase, Tx, col, el, row, text};
 use schatter_core::wire::{Action, Message};
 
 use super::i18n::{language, t, tn, tp};
-use super::parts::{self, Kind, Named};
+use super::parts::{self, Kind, Named, Reach};
 use super::theme::*;
 use super::{Acting, Client, Menu, MenuKind, cut};
-use crate::net::{Cmd, GAMES_OFF, Key, Started};
+use crate::net::{Cmd, Key, Started, games_off};
 use crate::play::{self, GameInfo, Invitation, Play};
 
 /// The height of a line of running text and of small text, as the window
@@ -52,11 +52,19 @@ impl Client {
             Some(t("native.game.noteOff"))
         } else if invitation.playable().is_none() {
             Some(t("native.game.noteMissing"))
-        } else if m.author == self.me {
+        } else if m.author
+            == s.state
+                .as_ref()
+                .map_or_else(|| self.me_on(server), |st| st.me.id.clone())
+        {
             Some(t("native.game.noteMine"))
         } else if self.play.as_ref().is_some_and(|p| {
             !p.over && p.server() == Some(server) && p.table() == Some(invitation.table.as_str())
-        }) {
+        }) || self
+            .waiting
+            .as_ref()
+            .is_some_and(|w| w.server == server && w.table == invitation.table)
+        {
             Some(t("native.game.noteHere"))
         } else {
             None
@@ -93,9 +101,10 @@ impl Client {
             .as_ref()
             .is_some_and(|p| p.server() == Some(server));
         if !on && here {
-            self.trace(|| format!("game ended {GAMES_OFF}"));
+            let why = games_off();
+            self.trace(|| format!("game ended {why}"));
             if let Some(play) = &mut self.play {
-                play.end(GAMES_OFF);
+                play.end(&why);
             }
         }
         // Invitations say whether they can be taken up.
@@ -120,6 +129,10 @@ impl Client {
             self.close_game(tx);
             return;
         }
+        // A game here takes the place of a table that waits.
+        if self.waiting.take().is_some() {
+            self.send(Cmd::LeaveTable);
+        }
         let game = self.picked_game();
         match Play::hot_seat(game, self.seats_for(game)) {
             Ok(play) => {
@@ -132,6 +145,12 @@ impl Client {
 
     /// Ends the game on screen; one at a table is left.
     pub(super) fn close_game(&mut self, _tx: &mut Tx) {
+        // A table whose game has not begun is left too.
+        if self.play.is_none() && self.waiting.take().is_some() {
+            self.send(Cmd::LeaveTable);
+            self.trace(|| "game closed".into());
+            self.rebuild();
+        }
         if let Some(play) = self.play.take() {
             if play.table().is_some() {
                 self.send(Cmd::LeaveTable);
@@ -203,7 +222,7 @@ impl Client {
     /// Invites the channel on screen to the game picked, at a table, or
     /// closes the game there is.
     pub(super) fn invite_game(&mut self, tx: &mut Tx) {
-        if self.play.is_some() {
+        if self.play.is_some() || self.waiting.is_some() {
             self.close_game(tx);
             return;
         }
@@ -333,7 +352,7 @@ impl Client {
             &self.menu,
             Some(Menu { at: None, kind: MenuKind::Games(k) }) if k == key
         );
-        let lit = open || self.play.is_some();
+        let lit = open || self.play.is_some() || self.waiting.is_some();
         let k = key.to_owned();
         let width = 320.0;
         let menu = self.menu_here(
@@ -386,6 +405,26 @@ impl Client {
                     .w_full(),
             )
         };
+        // Sitting at a table whose game has not begun: who is there, and
+        // a way to get up.
+        if self.play.is_none()
+            && let Some(w) = &self.waiting
+        {
+            return vec![
+                head(t(&format!("games.name.{}", w.game))),
+                hint(tp(
+                    "games.waitingJoin",
+                    &[
+                        ("here", &w.here.to_string()),
+                        ("seats", &w.seats.to_string()),
+                    ],
+                )),
+                item("game-close".into(), t("games.leave")).on_press_tx(|s: &mut Client, tx| {
+                    s.menu = None;
+                    s.close_game(tx);
+                }),
+            ];
+        }
         if let Some(play) = &self.play {
             return vec![
                 head(t(&format!("games.name.{}", play.game()))),
@@ -457,82 +496,119 @@ impl Client {
                     ],
                 )
             };
-            let label = format!("{}  ·  {seats}", t(&format!("games.name.{}", game.id)));
-            if game.id != picked.id {
-                let id = game.id;
-                items.push(
-                    item(format!("game-pick-{id}"), label)
-                        .on_press(move |s: &mut Client| s.game_pick = id),
-                );
+            // `.game`: the name, and how many play at the end of its line.
+            let picked_now = game.id == picked.id;
+            let id = game.id;
+            let line = row()
+                .key(format!("game-pick-{id}"))
+                .role("menuitemradio")
+                .focusable(true)
+                .press_on_return()
+                .center_y()
+                .gap(S2)
+                .w_full()
+                .min_h(H_ROW)
+                .px(S2)
+                .radius(RADIUS_S)
+                .hover_fill(th.fill_hover)
+                .hover_group()
+                .cursor(Cursor::Pointer)
+                .checked(picked_now)
+                .child(
+                    text(t(&format!("games.name.{id}")))
+                        .font(weight(TEXT_M, MEDIUM))
+                        .color(if picked_now { th.accent } else { th.text_2 })
+                        .group_color(if picked_now { th.accent } else { th.text })
+                        .truncate()
+                        .grow(1.0)
+                        .min_w(0.0),
+                )
+                .child(parts::small(seats, th.text_3).nowrap())
+                .on_press(move |s: &mut Client| s.game_pick = id);
+            if !picked_now {
+                items.push(line);
                 continue;
             }
-            // The one picked: in the accent, with what can be done with it.
-            items.push(
-                el().key(format!("game-pick-{}", game.id))
-                    .px(S2)
-                    .pt(S2)
-                    .child(
-                        parts::words(label, th.accent)
-                            .font(TEXT_M.lh(LINE))
-                            .wrap()
-                            .w_full(),
-                    ),
-            );
-            items.push(hint(t(&format!("games.about.{}", game.id))));
+            // The one picked stands in a well, with what can be done with it.
+            let mut well = col()
+                .key("game-picked")
+                .my(S1)
+                .pb(S1)
+                .radius(RADIUS)
+                .fill(th.surface_rail)
+                .child(line)
+                .child(hint(t(&format!("games.about.{}", game.id))));
             if game.max > game.min {
                 let n = self.seats_for(game);
-                let id = game.id;
-                let step = |key: &'static str, sign: &'static str, help: String, to: u32| {
-                    parts::small_btn(key, sign, Kind::Plain, th)
-                        .label(help.clone())
-                        .help(help)
-                        .on_press(move |s: &mut Client| {
-                            s.game_seats.insert(id, to);
-                        })
-                };
-                items.push(
-                    row()
-                        .center_y()
-                        .gap(S2)
-                        .px(S2)
-                        .pb(S1)
-                        .child(
-                            parts::small(t("games.players"), th.text_3)
-                                .font(TEXT_S.lh(LINE_S))
-                                .grow(1.0),
-                        )
-                        .child(step(
-                            "game-seats-fewer",
-                            "\u{2212}",
-                            t("games.fewer"),
-                            game.seats(n.saturating_sub(1)),
-                        ))
-                        .child(
-                            el().key("game-seats")
-                                .child(parts::words(n.to_string(), th.text).font(TEXT_M.lh(LINE))),
-                        )
-                        .child(step(
-                            "game-seats-more",
-                            "+",
-                            t("games.more"),
-                            game.seats(n + 1),
-                        )),
-                );
+                let step =
+                    |key: &'static str, sign: &'static str, help: String, to: u32, may: bool| {
+                        let b = el()
+                            .key(key)
+                            .reachable()
+                            .center()
+                            .size(H_ICON, H_ICON)
+                            .radius(RADIUS_S)
+                            .hover_fill(th.fill)
+                            .cursor(Cursor::Pointer)
+                            .child(parts::words(sign, th.text_2))
+                            .label(help.clone())
+                            .help(help);
+                        if may {
+                            b.on_press(move |s: &mut Client| {
+                                s.game_seats.insert(id, to);
+                            })
+                        } else {
+                            b.disabled(true).opacity(0.4)
+                        }
+                    };
+                well =
+                    well.child(
+                        row()
+                            .center_y()
+                            .gap(S1)
+                            .px(S2)
+                            .pb(S1)
+                            .child(
+                                parts::small(t("games.players"), th.text_3)
+                                    .font(TEXT_S.lh(LINE_S))
+                                    .grow(1.0),
+                            )
+                            .child(step(
+                                "game-seats-fewer",
+                                "\u{2212}",
+                                t("games.fewer"),
+                                game.seats(n.saturating_sub(1)),
+                                n > game.min,
+                            ))
+                            .child(
+                                row().key("game-seats").min_w(16.0).justify_center().child(
+                                    parts::words(n.to_string(), th.text).font(TEXT_M.lh(LINE)),
+                                ),
+                            )
+                            .child(step(
+                                "game-seats-more",
+                                "+",
+                                t("games.more"),
+                                game.seats(n + 1),
+                                n < game.max,
+                            )),
+                    );
             }
             if tables && channel_here {
-                items.push(item("game-invite".into(), t("games.invite")).on_press_tx(
+                well = well.child(item("game-invite".into(), t("games.invite")).on_press_tx(
                     |s: &mut Client, tx| {
                         s.menu = None;
                         s.invite_game(tx);
                     },
                 ));
             }
-            items.push(item("game-here".into(), t("games.playHere")).on_press_tx(
+            well = well.child(item("game-here".into(), t("games.playHere")).on_press_tx(
                 |s: &mut Client, tx| {
                     s.menu = None;
                     s.toggle_game(tx);
                 },
             ));
+            items.push(well);
         }
         items
     }
@@ -730,17 +806,27 @@ impl Client {
                                 .shrink()
                                 .min_w(0.0),
                         )
+                        // Quiet either way: a toggle, its icon and words
+                        // saying how it stands, pressed while the sound is
+                        // on, and what a press does said to the pointer.
                         .child(
-                            parts::btn(
+                            parts::btn_icon(
                                 "game-sound",
-                                sound,
                                 if self.game_sound {
-                                    Kind::Quiet
+                                    "speaker"
                                 } else {
-                                    Kind::Plain
+                                    "speaker-off"
                                 },
+                                sound,
+                                Kind::Quiet,
                                 th,
                             )
+                            .checked(self.game_sound)
+                            .help(if self.game_sound {
+                                t("games.soundTurnOff")
+                            } else {
+                                t("games.soundTurnOn")
+                            })
                             .on_press(|s: &mut Client| s.toggle_game_sound()),
                         )
                         .child(
@@ -751,7 +837,7 @@ impl Client {
                 .child(row().w_full().justify_center().child(table))
                 .child(
                     parts::words(status, if over { th.accent } else { th.text })
-                        .font(TEXT_M.lh(LINE))
+                        .font(TEXT_S.lh(LINE_S))
                         .wrap()
                         .w_full(),
                 ),
