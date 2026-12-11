@@ -118,7 +118,7 @@ export default {
   'settings.shortcuts.gameSound': 'Game sounds on or off',
   'settings.shortcuts.hint': 'They work while you write, too.',
   'settings.shortcuts.browser':
-    'In a browser, Ctrl+Tab, Ctrl+Page Down and a few more keys stay the browser’s: Alt+Shift stands in for most of them, and the next channel has no key. The desktop app has them all with Ctrl.',
+    'In a browser the keys are Alt+Shift and a letter, so that the browser keeps its own Ctrl keys; the next channel has no key there. The desktop app has them all with Ctrl.',
   'settings.shortcuts.ctrl': 'Ctrl',
   'settings.shortcuts.shift': 'Shift',
   'settings.shortcuts.pageDown': 'Page Down',

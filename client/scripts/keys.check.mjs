@@ -34,33 +34,41 @@ assert.equal(desktop('ctrl+shift', 'K'), 'gameSound');
 assert.equal(desktop('alt+shift', 'J'), null);
 assert.equal(desktop('alt+shift', 'PageDown'), null);
 
-// A browser never hands a page Ctrl+Tab, Ctrl+PageDown or Ctrl+Shift+W; the developer consoles
-// and Firefox's private window are left to it. Alt+Shift stands in where it can.
+// In a browser no key of the browser's own is taken: every Ctrl key but Ctrl+, is left to it,
+// and Alt+Shift stands in.
 for (const [mods, key] of [
   ['ctrl', 'Tab'],
   ['ctrl', 'PageDown'],
+  ['ctrl', 'j'],
+  ['ctrl', 'm'],
+  ['ctrl', 'd'],
+  ['ctrl', 'g'],
+  ['ctrl', 'e'],
+  ['ctrl+shift', 'S'],
   ['ctrl+shift', 'W'],
   ['ctrl+shift', 'J'],
   ['ctrl+shift', 'K'],
   ['ctrl+shift', 'P'],
+  ['ctrl+shift', 'O'],
+  ['ctrl+shift', 'G'],
   ['alt+shift', 'Tab'],
 ]) {
   assert.equal(browser(mods, key), null, `${mods}+${key} is the browser's`);
 }
-assert.equal(browser('alt+shift', 'J'), 'nextVoice');
+assert.ok(KEYS.every((k) => k.browser === null || k.browser === 'Ctrl+,' || k.browser.startsWith('Alt+Shift+')));
+assert.equal(browser('alt+shift', 'J'), 'voice');
+assert.equal(browser('alt+shift', 'N'), 'nextVoice');
+assert.equal(browser('alt+shift', 'M'), 'mute');
+assert.equal(browser('alt+shift', 'D'), 'deafen');
+assert.equal(browser('alt+shift', 'G'), 'gate');
+assert.equal(browser('alt+shift', 'E'), 'eph');
+assert.equal(browser('alt+shift', 'S'), 'share');
 assert.equal(browser('alt+shift', 'W'), 'watch');
 assert.equal(browser('alt+shift', 'P'), 'game');
+assert.equal(browser('alt+shift', 'O'), 'invite');
+assert.equal(browser('alt+shift', 'A'), 'joinGame');
 assert.equal(browser('alt+shift', 'K'), 'gameSound');
 assert.equal(browser('alt+shift', 'PageDown'), 'nextServer');
-// The keys a page may take are native's.
-assert.equal(browser('ctrl', 'j'), 'voice');
-assert.equal(browser('ctrl', 'm'), 'mute');
-assert.equal(browser('ctrl', 'd'), 'deafen');
-assert.equal(browser('ctrl', 'g'), 'gate');
-assert.equal(browser('ctrl', 'e'), 'eph');
-assert.equal(browser('ctrl+shift', 'S'), 'share');
-assert.equal(browser('ctrl+shift', 'O'), 'invite');
-assert.equal(browser('ctrl+shift', 'G'), 'joinGame');
 assert.equal(browser('ctrl', ',', 'Comma'), 'settings');
 
 // Every action has its key in the desktop app; no key does two things in either place.
@@ -90,7 +98,7 @@ assert.equal(desktop('ctrl', ',', 'KeyM'), 'settings');
 // Where a key types no Latin letter, its place counts: Ctrl and the key that types ь in a
 // Russian layout is Ctrl+M; on a Mac, Alt+Shift+J types Ô.
 assert.equal(desktop('ctrl', 'ь', 'KeyM'), 'mute');
-assert.equal(browser('alt+shift', 'Ô', 'KeyJ'), 'nextVoice');
+assert.equal(browser('alt+shift', 'Ô', 'KeyJ'), 'voice');
 assert.equal(browser('alt+shift', '„', 'KeyW'), 'watch');
 // Keys with no action, and what is not a key at all.
 assert.equal(desktop('ctrl', 'x'), null);

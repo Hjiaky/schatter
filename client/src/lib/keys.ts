@@ -25,20 +25,24 @@ export type KeyAction =
   | 'joinGame'
   | 'gameSound';
 
+// In a browser every key is Alt+Shift and a letter, so that no key of the browser's own (Ctrl+J
+// downloads, Ctrl+D a bookmark, Ctrl+G finds the next, …) is taken from it; where native's Shift
+// tells two actions apart, the second has a letter of its own there (N for the next voice
+// channel, A to accept a game's invitation). Only Ctrl+, is the same: no browser keeps it.
 /** Each action's key in the desktop app, and in a browser (null: none). In native's order. */
 export const KEYS: readonly { action: KeyAction; desktop: string; browser: string | null }[] = [
-  { action: 'voice', desktop: 'Ctrl+J', browser: 'Ctrl+J' },
-  { action: 'nextVoice', desktop: 'Ctrl+Shift+J', browser: 'Alt+Shift+J' },
-  { action: 'mute', desktop: 'Ctrl+M', browser: 'Ctrl+M' },
-  { action: 'deafen', desktop: 'Ctrl+D', browser: 'Ctrl+D' },
-  { action: 'gate', desktop: 'Ctrl+G', browser: 'Ctrl+G' },
-  { action: 'eph', desktop: 'Ctrl+E', browser: 'Ctrl+E' },
-  { action: 'share', desktop: 'Ctrl+Shift+S', browser: 'Ctrl+Shift+S' },
+  { action: 'voice', desktop: 'Ctrl+J', browser: 'Alt+Shift+J' },
+  { action: 'nextVoice', desktop: 'Ctrl+Shift+J', browser: 'Alt+Shift+N' },
+  { action: 'mute', desktop: 'Ctrl+M', browser: 'Alt+Shift+M' },
+  { action: 'deafen', desktop: 'Ctrl+D', browser: 'Alt+Shift+D' },
+  { action: 'gate', desktop: 'Ctrl+G', browser: 'Alt+Shift+G' },
+  { action: 'eph', desktop: 'Ctrl+E', browser: 'Alt+Shift+E' },
+  { action: 'share', desktop: 'Ctrl+Shift+S', browser: 'Alt+Shift+S' },
   { action: 'watch', desktop: 'Ctrl+Shift+W', browser: 'Alt+Shift+W' },
   { action: 'nextChannel', desktop: 'Ctrl+Tab', browser: null },
   { action: 'game', desktop: 'Ctrl+Shift+P', browser: 'Alt+Shift+P' },
-  { action: 'invite', desktop: 'Ctrl+Shift+O', browser: 'Ctrl+Shift+O' },
-  { action: 'joinGame', desktop: 'Ctrl+Shift+G', browser: 'Ctrl+Shift+G' },
+  { action: 'invite', desktop: 'Ctrl+Shift+O', browser: 'Alt+Shift+O' },
+  { action: 'joinGame', desktop: 'Ctrl+Shift+G', browser: 'Alt+Shift+A' },
   { action: 'gameSound', desktop: 'Ctrl+Shift+K', browser: 'Alt+Shift+K' },
   { action: 'nextServer', desktop: 'Ctrl+PageDown', browser: 'Alt+Shift+PageDown' },
   { action: 'settings', desktop: 'Ctrl+,', browser: 'Ctrl+,' },

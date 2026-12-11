@@ -9,9 +9,9 @@ the server and gets the same changes as soon as the server is updated.
 - The keys of the native client: Ctrl+J joins voice or leaves it, Ctrl+M
   and Ctrl+D mute and deafen, Ctrl+E writes an ephemeral message,
   Ctrl+Shift+S shares the screen, Ctrl+, opens the settings, and more for
-  voice channels, screens, channels, servers and games. In a browser
-  Alt+Shift stands in for the keys the browser keeps. Settings, Keys lists
-  them.
+  voice channels, screens, channels, servers and games. In a browser they
+  are Alt+Shift and a letter (Alt+Shift+J, M, D, …), so that the browser
+  keeps all of its own Ctrl keys. Settings, Keys lists them.
 
 ## 0.1.13 (2026-12-01)
 

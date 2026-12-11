@@ -122,7 +122,7 @@ const de: Record<keyof typeof en, string> = {
   'settings.shortcuts.gameSound': 'Töne des Spiels an oder aus',
   'settings.shortcuts.hint': 'Sie wirken auch, während du schreibst.',
   'settings.shortcuts.browser':
-    'Im Browser gehören Strg+Tab, Strg+Bild ab und einige Tasten mehr dem Browser: Für die meisten steht Alt+Umschalt, der nächste Kanal hat keine Taste. Die Desktop-App hat sie alle mit Strg.',
+    'Im Browser sind die Tasten Alt+Umschalt und ein Buchstabe, damit der Browser seine eigenen Strg-Tasten behält; der nächste Kanal hat dort keine Taste. Die Desktop-App hat sie alle mit Strg.',
   'settings.shortcuts.ctrl': 'Strg',
   'settings.shortcuts.shift': 'Umschalt',
   'settings.shortcuts.pageDown': 'Bild ab',
