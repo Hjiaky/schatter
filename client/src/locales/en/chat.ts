@@ -48,6 +48,7 @@ export default {
   'chat.format.code': 'code',
   'chat.format.block': 'code block',
   'chat.format.quote': 'quote',
+  'chat.formatPreview': 'Preview',
   'chat.jumpPresent': 'You are looking at older messages. <link>Jump to present</link>',
   'chat.preview.deleted': 'Original message was deleted',
   'chat.preview.unsigned': 'The signature of the original message could not be verified',

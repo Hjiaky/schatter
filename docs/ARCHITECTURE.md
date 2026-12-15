@@ -277,7 +277,9 @@ is and no other: bold, italic, spoiler, code, a code block, a quote. A button
 shows what to type for its format, and types it around the selection when
 pressed, or takes it away where it already stands (`lib/format.ts`). It
 changes the text in the composer and nothing else: what is sent is what a
-person could have typed.
+person could have typed. While the line is open, a draft with marks in it is
+shown above it as it will be read, by the component that draws messages;
+a draft of plain words is not shown twice.
 
 ### Ephemeral messages
 

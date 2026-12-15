@@ -51,6 +51,7 @@ const de: Record<keyof typeof en, string> = {
   'chat.format.code': 'Code',
   'chat.format.block': 'Codeblock',
   'chat.format.quote': 'Zitat',
+  'chat.formatPreview': 'Vorschau',
   'chat.jumpPresent': 'Du schaust dir ältere Nachrichten an. <link>Zu den neuesten springen</link>',
   'chat.preview.deleted': 'Die Originalnachricht wurde gelöscht',
   'chat.preview.unsigned': 'Die Signatur der Originalnachricht konnte nicht geprüft werden',

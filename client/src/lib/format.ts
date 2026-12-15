@@ -1,7 +1,7 @@
 // The marks of markup.ts, put around what is selected in the composer. Nothing is formatted
 // here: the text gets the characters a person would have typed, and markup.ts reads them.
 
-import { isSpace } from './markup.ts';
+import { isSpace, parseMarkup, type Inline } from './markup.ts';
 
 export type Format = 'bold' | 'italic' | 'spoiler' | 'code' | 'block' | 'quote';
 
@@ -80,4 +80,10 @@ export function format(text: string, start: number, end: number, kind: Format): 
     return { from: s - n, to: e + n, insert: text.slice(s, e), start: s - n, end: e - n };
   }
   return { from: s, to: e, insert: mark + text.slice(s, e) + mark, start: s + n, end: e + n };
+}
+
+/** Whether `text` is shown as anything but the words typed: a draft without marks needs no preview. */
+export function formatted(text: string): boolean {
+  const marks = (nodes: Inline[]): boolean => nodes.some((n) => n.t === 'code' || 'c' in n);
+  return parseMarkup(text).some((b) => b.t !== 'p' || marks(b.c));
 }

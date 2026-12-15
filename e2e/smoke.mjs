@@ -195,7 +195,10 @@ try {
   await olivia.getByTestId('format-bold').click();
   await olivia.getByTestId('format-spoiler').click();
   if ((await olivia.getByTestId('composer').inputValue()) !== 'Still ||water||') throw new Error('a format did not take its marks away');
+  await olivia.getByTestId('format-preview').locator('.spoiler', { hasText: 'water' }).waitFor();
   await shot(olivia, 'formats');
+  await olivia.getByTestId('composer').fill('Still water');
+  await olivia.getByTestId('format-preview').waitFor({ state: 'detached' });
   await olivia.getByTestId('composer').fill('');
   await olivia.getByTestId('formats-toggle').click();
   await olivia.getByTestId('formats').waitFor({ state: 'detached' });

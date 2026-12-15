@@ -1,6 +1,6 @@
 // Self-check for src/lib/format.ts: `node scripts/format.check.mjs`.
 import assert from 'node:assert/strict';
-import { FORMATS, format } from '../src/lib/format.ts';
+import { FORMATS, format, formatted } from '../src/lib/format.ts';
 import { parseMarkup } from '../src/lib/markup.ts';
 
 /** `text` with the selection written as [ ], after the format `kind`; the result written the same way. */
@@ -72,5 +72,9 @@ assert.deepEqual(made('spoiler', '[b]'), [{ t: 'p', c: [{ t: 'spoiler', c: [{ t:
 assert.deepEqual(made('code', '[b]'), [{ t: 'p', c: [{ t: 'code', text: 'b' }] }]);
 assert.deepEqual(made('block', 'a [b] c'), [{ t: 'p', c: [{ t: 'text', text: 'a ' }] }, { t: 'pre', text: 'b' }, { t: 'p', c: [{ t: 'text', text: ' c' }] }]);
 assert.deepEqual(made('quote', '[b]'), [{ t: 'quote', c: [{ t: 'text', text: 'b' }] }]);
+
+// A preview is for what has marks that are read; plain words, an address and lone marks have none.
+for (const text of ['**b**', '*i*', '||s||', '`c`', '> q', '```\nx\n```', 'a *b* c']) assert.ok(formatted(text), text);
+for (const text of ['', 'plain words', '2 * 3 * 4', 'https://example.org/a*b*', '**open', '```\nopen']) assert.ok(!formatted(text), text);
 
 console.log('format ok');

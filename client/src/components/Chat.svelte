@@ -19,7 +19,7 @@
   import { limitOf, type Channel, type MetaFile } from '../lib/protocol';
   import { REACT_NAMES, type EphItem, type ServerConn, type ShownReaction, type UiMessage } from '../lib/server.svelte';
   import { parseMarkup, plainText } from '../lib/markup';
-  import { FORMATS, format, type Format } from '../lib/format';
+  import { FORMATS, format, formatted, type Format } from '../lib/format';
   import { blocksText, formatCopy, selectedIn, type CopyPart } from '../lib/copy';
   import { t, tn } from '../lib/i18n.svelte';
   import { filesLabel } from '../lib/files';
@@ -645,6 +645,13 @@
     suggest = null;
   }
 
+  // With the line of formats open, a draft that has marks is shown above it as it will be read.
+  const drafted = $derived.by(() => {
+    if (app.settings.data.formatsFolded) return null;
+    const { content } = resolveMentions(draft.trim());
+    return formatted(content) ? content : null;
+  });
+
   function toggleFormats() {
     app.settings.data.formatsFolded = !app.settings.data.formatsFolded;
     app.settings.save();
@@ -1033,6 +1040,11 @@
     </ul>
   {/if}
   {#if !app.settings.data.formatsFolded && !timedOutUntil && conn.can(channel.id, 'send')}
+    {#if drafted !== null}
+      <div class="draft text scroll" role="status" aria-label={t('chat.formatPreview')} data-testid="format-preview">
+        <Rich content={drafted} {nameOf} me={conn.me?.id} />
+      </div>
+    {/if}
     <div class="formats" id="formats" role="toolbar" aria-label={t('chat.format')} data-testid="formats">
       {#each FORMATS as f (f.id)}
         <!-- The pointer does not take the focus: the selection in the composer stays. -->
@@ -1513,6 +1525,12 @@
     gap: var(--s1);
     padding: 0 var(--s2) var(--s2);
     animation: settle var(--dur) var(--ease);
+  }
+
+  .draft {
+    max-height: 9em;
+    padding: 0 var(--s4) var(--s2);
+    color: var(--text-2);
   }
 
   .formats button {
