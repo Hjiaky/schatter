@@ -936,10 +936,24 @@ fn a_painted_window_is_captured() {
     let mut capturer = Capturer::new().unwrap();
     let screen = capturer.grab().unwrap();
     println!(
-        "the screen: {}x{}, {:.0} % painted",
+        "the screen: {}x{}, {:.0} % painted, read {}",
         screen.width,
         screen.height,
-        share(&screen) * 100.0
+        share(&screen) * 100.0,
+        if capturer.shared() {
+            "from the graphics card (Desktop Duplication)"
+        } else {
+            "with GDI"
+        }
+    );
+    // How long a look takes, so that the two ways can be told apart.
+    let at = std::time::Instant::now();
+    for _ in 0..30 {
+        capturer.grab().unwrap();
+    }
+    println!(
+        "a look: {:.1} ms",
+        at.elapsed().as_secs_f64() * 1000.0 / 30.0
     );
     assert!(share(&screen) > 0.9);
     // The window is offered by its title, and captured alone.

@@ -105,9 +105,11 @@ jobs:
         working-directory: native
         env:
           SCHATTER_AUDIO_EXPECT_NONE: 1
-      # The screen captured with GDI: a window painted one colour, the
-      # whole screen and that window alone.
-      - run: cargo test -p schatter-video --test video --locked -- --ignored a_painted_window
+      # The screen captured: a window painted one colour, the whole screen
+      # and that window alone. It prints whether the graphics card handed
+      # the picture over (Desktop Duplication) or GDI read it, and how long
+      # a look took.
+      - run: cargo test -p schatter-video --test video --locked -- --ignored --nocapture a_painted_window
         working-directory: native
       # The program draws its window (on the runner's WARP adapter).
       - run: cargo test --test windows_window --locked -- --ignored --nocapture

@@ -1234,8 +1234,10 @@ versions the server does not (`native/README.md`). It runs on Linux
   that a decoder sets anew and Rune draws again by itself; the window is
   woken only when a screen comes, goes or changes its size. Sharing captures the screen, a monitor or
   a window (X11, into memory the X server shares with the program where
-  it does, MIT-SHM; GDI on Windows; under Wayland what the desktop's
-  portal hands over through PipeWire), at the size, rate and bit rate the
+  it does, MIT-SHM; on Windows what the graphics card hands over of each
+  monitor, Desktop Duplication, which gives a picture only when it
+  changed, and GDI where the card does not or a monitor is turned; under
+  Wayland what the desktop's portal hands over through PipeWire), at the size, rate and bit rate the
   settings give, the web client's table; a viewer's request makes the next
   picture a whole one. A look at the screen that shows what the last one
   showed is not encoded, but once a second. A picture is cut into as many

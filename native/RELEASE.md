@@ -217,6 +217,14 @@ On Linux, with the real system services and no person:
   is for a real Windows. The Windows CI job is written to do the rest on a
   real Windows: start the program and read its window back, then install
   with the installer, start the installed program and uninstall.
+- **The screen from the graphics card, on Windows.** Desktop Duplication
+  (`crates/video/src/capture_dxgi.rs`) was compiled for Windows and never
+  run: Wine has none, and there the program reads the screen with GDI as
+  before, which is what `windows.sh` tries. Not seen: a picture from it at
+  all, several monitors, one taken away or changed in size while shared,
+  the secure desktop coming and going, the pointer drawn into it. The
+  Windows job of `native.yml` says which of the two read the screen and
+  how long a look took.
 - **A real room and a real voice.** The echo canceller and the voice gate
   ran on sound played by programs, not on a person with speakers and a
   microphone. The gate was measured on made-up speech and noise and on
