@@ -111,6 +111,24 @@ jobs:
         working-directory: native
       - run: cargo test -p schatter-video --test video --locked -- --ignored --nocapture a_painted_window
         working-directory: native
+      # A program to run on a machine with a graphics card, which this
+      # one has not: it says how the screen is read there and whether the
+      # card encodes. Built with the C runtime inside, so that it starts
+      # on a Windows that has nothing installed.
+      - run: cargo build --release --locked -p schatter-video --example probe
+        working-directory: native
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+      - run: |
+          mkdir probe
+          cp native/target/release/examples/probe.exe probe/schatter-probe.exe
+          ./probe/schatter-probe.exe
+        shell: bash
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: schatter-probe
+          path: probe/schatter-probe.exe
+          if-no-files-found: error
       - run: cargo test --workspace --locked --no-fail-fast
         working-directory: native
         env:
