@@ -182,6 +182,25 @@ try {
   if ((await formatted.locator('b').count()) !== 0) throw new Error('message text became markup');
   step('formatting is shown; markup in a message stays text');
 
+  // The line of formats: folded until asked for, each button types its marks around the selection.
+  if ((await olivia.getByTestId('formats').count()) !== 0) throw new Error('the formats are shown before anyone asked');
+  await olivia.getByTestId('formats-toggle').click();
+  await olivia.getByTestId('composer').fill('Still water');
+  await olivia.getByTestId('composer').evaluate((el) => el.setSelectionRange(6, 11));
+  await olivia.getByTestId('format-bold').click();
+  await olivia.getByTestId('format-italic').click();
+  const typed = await olivia.getByTestId('composer').evaluate((el) => [el.value, el.selectionStart, el.selectionEnd, document.activeElement === el]);
+  if (JSON.stringify(typed) !== JSON.stringify(['Still ***water***', 9, 14, true])) throw new Error(`the formats typed ${JSON.stringify(typed)}`);
+  await olivia.getByTestId('format-italic').click();
+  await olivia.getByTestId('format-bold').click();
+  await olivia.getByTestId('format-spoiler').click();
+  if ((await olivia.getByTestId('composer').inputValue()) !== 'Still ||water||') throw new Error('a format did not take its marks away');
+  await shot(olivia, 'formats');
+  await olivia.getByTestId('composer').fill('');
+  await olivia.getByTestId('formats-toggle').click();
+  await olivia.getByTestId('formats').waitFor({ state: 'detached' });
+  step('the formats type their marks around the selection, and take them away again');
+
   const copied = await gus.evaluate(() => {
     const texts = [...document.querySelectorAll('[data-testid="message"] .text')];
     const copy = () => {

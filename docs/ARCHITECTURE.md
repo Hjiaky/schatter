@@ -271,6 +271,14 @@ so a direction override cannot turn it around, and shows a host that is
 not plain ASCII as the browser goes to it (`xn--…`). Colours a server
 gives (groups, sounds) go into a style only as `#rrggbb`.
 
+The composer has a line of formats above it, folded away until its button is
+pressed (the settings keep that). It holds one button for each format there
+is and no other: bold, italic, spoiler, code, a code block, a quote. A button
+shows what to type for its format, and types it around the selection when
+pressed, or takes it away where it already stands (`lib/format.ts`). It
+changes the text in the composer and nothing else: what is sent is what a
+person could have typed.
+
 ### Ephemeral messages
 
 An ephemeral message (feature `eph`) goes to whoever may see the channel and

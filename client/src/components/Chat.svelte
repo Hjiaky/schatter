@@ -19,6 +19,7 @@
   import { limitOf, type Channel, type MetaFile } from '../lib/protocol';
   import { REACT_NAMES, type EphItem, type ServerConn, type ShownReaction, type UiMessage } from '../lib/server.svelte';
   import { parseMarkup, plainText } from '../lib/markup';
+  import { FORMATS, format, type Format } from '../lib/format';
   import { blocksText, formatCopy, selectedIn, type CopyPart } from '../lib/copy';
   import { t, tn } from '../lib/i18n.svelte';
   import { filesLabel } from '../lib/files';
@@ -628,6 +629,27 @@
     stick = true;
   }
 
+  // The formats there are, as a line above the composer: each button shows what to type for it,
+  // and types it around the selection when pressed.
+  function mark(kind: Format) {
+    const el = input;
+    if (!el) return;
+    const edit = format(el.value, el.selectionStart, el.selectionEnd, kind);
+    el.focus();
+    el.setSelectionRange(edit.from, edit.to);
+    // As typing would: the change is one step of the field's own undo. Where the browser
+    // will not, the text is set, and undo does not reach behind it.
+    if (!document.execCommand(edit.insert ? 'insertText' : 'delete', false, edit.insert)) el.setRangeText(edit.insert);
+    draft = el.value;
+    el.setSelectionRange(edit.start, edit.end);
+    suggest = null;
+  }
+
+  function toggleFormats() {
+    app.settings.data.formatsFolded = !app.settings.data.formatsFolded;
+    app.settings.save();
+  }
+
   function retry(m: UiMessage) {
     try {
       conn.retryMessage(channel.id, m.id);
@@ -1010,6 +1032,16 @@
       {/each}
     </ul>
   {/if}
+  {#if !app.settings.data.formatsFolded && !timedOutUntil && conn.can(channel.id, 'send')}
+    <div class="formats" id="formats" role="toolbar" aria-label={t('chat.format')} data-testid="formats">
+      {#each FORMATS as f (f.id)}
+        <!-- The pointer does not take the focus: the selection in the composer stays. -->
+        <button data-testid="format-{f.id}" aria-label={t(`chat.format.${f.id}`)} onpointerdown={(e) => e.preventDefault()} onclick={() => mark(f.id)}>
+          <span class="mark">{f.open}</span><span class="word" data-format={f.id}>{t(`chat.format.${f.id}`)}</span><span class="mark">{f.close}</span>
+        </button>
+      {/each}
+    </div>
+  {/if}
   <div
     class="composer"
     class:eph
@@ -1047,6 +1079,17 @@
         <Icon name="timer" />
       </button>
     {/if}
+    <button
+      class="icon-btn"
+      aria-expanded={!app.settings.data.formatsFolded}
+      aria-controls="formats"
+      aria-label={t('chat.format')}
+      title={t('chat.format')}
+      data-testid="formats-toggle"
+      onclick={toggleFormats}
+    >
+      <Icon name="format" />
+    </button>
     <textarea
       onpaste={onPaste}
       oninput={findSuggest}
@@ -1461,6 +1504,54 @@
     color: var(--danger);
     padding: 0 var(--s3) var(--s2);
     animation: settle var(--dur) var(--ease);
+  }
+
+  /* What can be written, as it is written: a line of quiet buttons, each one its own example. */
+  .formats {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--s1);
+    padding: 0 var(--s2) var(--s2);
+    animation: settle var(--dur) var(--ease);
+  }
+
+  .formats button {
+    padding: 2px var(--s2);
+    border-radius: var(--radius-s);
+    font-size: var(--fs-s);
+    color: var(--text-2);
+    white-space: pre;
+    transition:
+      background var(--dur) var(--ease),
+      color var(--dur) var(--ease);
+  }
+
+  .formats button:hover {
+    background: var(--fill);
+    color: var(--text);
+  }
+
+  .mark {
+    font-family: var(--mono);
+    color: var(--text-3);
+  }
+
+  .word[data-format='bold'] {
+    font-weight: var(--w-strong);
+  }
+
+  .word[data-format='italic'] {
+    font-style: italic;
+  }
+
+  .word[data-format='spoiler'] {
+    padding: 0 3px;
+    border-radius: var(--radius-xs);
+    background: var(--fill);
+  }
+
+  .word:is([data-format='code'], [data-format='block']) {
+    font-family: var(--mono);
   }
 
   .composer {
