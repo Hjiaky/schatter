@@ -764,6 +764,20 @@ fn no_display_is_a_plain_error() {
     assert!(reason.contains("DISPLAY"), "{reason}");
 }
 
+/// The tests that paint the X display, one at a time. A connection is held
+/// open meanwhile: a server that `xvfb-run` starts resets when its last
+/// client leaves, and one that resets turns away whoever comes next.
+fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+    static X_DISPLAY: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    #[cfg(target_os = "linux")]
+    {
+        static KEPT: std::sync::OnceLock<Option<x11rb::rust_connection::RustConnection>> =
+            std::sync::OnceLock::new();
+        KEPT.get_or_init(|| x11rb::connect(None).ok().map(|(c, _)| c));
+    }
+    X_DISPLAY.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Needs an X display to paint on and read back, and `xsetroot`:
 ///
 /// ```text
@@ -772,6 +786,7 @@ fn no_display_is_a_plain_error() {
 #[test]
 #[ignore = "needs an X display: xvfb-run -a -s \"-screen 0 1280x720x24\" cargo test -p schatter-video -- --ignored"]
 fn the_screen_is_captured() {
+    let _display = one_at_a_time();
     let mut capturer = Capturer::new().unwrap();
     let (width, height) = capturer.size();
     assert!(width >= 16 && height >= 16, "{width}x{height}");
@@ -811,6 +826,143 @@ fn the_screen_is_captured() {
     let frame = encoder.encode(&picture, false).unwrap();
     let decoded = Decoder::new().unwrap().decode(&frame).unwrap().unwrap();
     assert!(psnr(&picture, &decoded) > 30.0);
+}
+
+/// A look reads only what the server says was drawn (Damage), and what it
+/// keeps is still what a look of its own sees: after a part of the screen
+/// is painted, a window comes, moves and goes, and the pointer moves. A
+/// screen that did not change is not a change. Needs an X display:
+///
+/// ```text
+/// xvfb-run -a -s "-screen 0 1280x720x24" cargo test -p schatter-video -- --ignored
+/// ```
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "needs an X display: xvfb-run -a -s \"-screen 0 1280x720x24\" cargo test -p schatter-video -- --ignored"]
+fn the_screen_is_captured_where_it_changes() {
+    use x11rb::connection::Connection;
+    use x11rb::protocol::xproto::{
+        ChangeGCAux, ConfigureWindowAux, ConnectionExt, CreateGCAux, CreateWindowAux, Rectangle,
+        SubwindowMode, WindowClass,
+    };
+
+    let _display = one_at_a_time();
+    let (painter, number) = x11rb::connect(None).unwrap();
+    let root = painter.setup().roots[number].root;
+    let gc = painter.generate_id().unwrap();
+    painter
+        .create_gc(
+            gc,
+            root,
+            &CreateGCAux::new().subwindow_mode(SubwindowMode::INCLUDE_INFERIORS),
+        )
+        .unwrap();
+    // Waits until the server has done what was asked, and a little for what
+    // it tells others about it.
+    let done = || {
+        painter.get_input_focus().unwrap().reply().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(30));
+    };
+    let paint = |on: u32, colour: u32, rect: Rectangle| {
+        painter
+            .change_gc(gc, &ChangeGCAux::new().foreground(colour))
+            .unwrap();
+        painter.poly_fill_rectangle(on, gc, &[rect]).unwrap();
+        done();
+    };
+    let rect = |x, y, width, height| Rectangle {
+        x,
+        y,
+        width,
+        height,
+    };
+    paint(root, 0x336699, rect(0, 0, 4000, 4000));
+
+    for pointer in [false, true] {
+        let mut capturer = Capturer::new().unwrap();
+        capturer.aim("screen", pointer).unwrap();
+        // What a capturer of its own sees now.
+        let fresh = || {
+            let mut capturer = Capturer::new().unwrap();
+            capturer.aim("screen", pointer).unwrap();
+            capturer.grab().unwrap()
+        };
+        let same = |what: &str, capturer: &mut Capturer, changed: bool| {
+            let (picture, differs) = capturer.look().unwrap();
+            let picture = picture.clone();
+            let fresh = fresh();
+            let wrong = picture
+                .bgra
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(fresh.bgra.as_chunks::<4>().0)
+                .filter(|(a, b)| a != b)
+                .count();
+            assert_eq!(picture.bgra.len(), fresh.bgra.len(), "{what}");
+            assert_eq!(wrong, 0, "{what} (pointer {pointer}): pixels differ");
+            assert_eq!(differs, changed, "{what} (pointer {pointer})");
+        };
+        capturer.look().unwrap();
+        same("a screen that did not change", &mut capturer, false);
+
+        paint(root, 0xe01020, rect(100, 80, 64, 64));
+        same("a small part painted", &mut capturer, true);
+        same("then nothing", &mut capturer, false);
+
+        let window = painter.generate_id().unwrap();
+        painter
+            .create_window(
+                0,
+                window,
+                root,
+                300,
+                200,
+                200,
+                100,
+                0,
+                WindowClass::INPUT_OUTPUT,
+                0,
+                &CreateWindowAux::new().background_pixel(0x20e010),
+            )
+            .unwrap();
+        painter.map_window(window).unwrap();
+        done();
+        same("a window mapped", &mut capturer, true);
+        paint(window, 0x101080, rect(10, 10, 20, 20));
+        same("drawn into the window", &mut capturer, true);
+        painter
+            .configure_window(window, &ConfigureWindowAux::new().x(40).y(30))
+            .unwrap();
+        done();
+        same("the window moved", &mut capturer, true);
+        painter.destroy_window(window).unwrap();
+        done();
+        same("the window gone", &mut capturer, true);
+
+        if pointer {
+            painter
+                .warp_pointer(x11rb::NONE, root, 0, 0, 0, 0, 120, 90)
+                .unwrap();
+            done();
+            same("the pointer moved", &mut capturer, true);
+            painter
+                .warp_pointer(x11rb::NONE, root, 0, 0, 0, 0, 120, 90)
+                .unwrap();
+            done();
+            same("the pointer moved where it was", &mut capturer, false);
+            painter
+                .warp_pointer(x11rb::NONE, root, 0, 0, 0, 0, 600, 400)
+                .unwrap();
+            done();
+            same(
+                "the pointer moved off what was painted",
+                &mut capturer,
+                true,
+            );
+        }
+        paint(root, 0x336699, rect(0, 0, 4000, 4000));
+    }
 }
 
 /// How long a 1280×720 frame takes. Only means something optimised:
