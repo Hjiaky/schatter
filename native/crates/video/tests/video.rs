@@ -361,6 +361,103 @@ fn types(frame: &[u8]) -> Vec<u8> {
     found
 }
 
+/// Whether some picture may refer to this frame: the `nal_ref_idc` of its
+/// slices, which are all the same.
+fn referenced(frame: &[u8]) -> bool {
+    let mut refs = Vec::new();
+    let mut i = 0;
+    while i + 3 < frame.len() {
+        if frame[i..i + 3] == [0, 0, 1] {
+            if matches!(frame[i + 3] & 0x1f, 1 | 5) {
+                refs.push(frame[i + 3] >> 5 & 3 != 0);
+            }
+            i += 3;
+        } else {
+            i += 1;
+        }
+    }
+    assert!(!refs.is_empty() && refs.iter().all(|&r| r == refs[0]));
+    refs[0]
+}
+
+/// Text goes out with every other picture one that no other refers to,
+/// which spares the encoder half of its preparation for finding text that
+/// moved; games and video do not. Either way it is one stream that
+/// decodes: keyframes first and when asked for, a new bit rate without
+/// one.
+#[test]
+fn text_alternates_with_pictures_nothing_refers_to() {
+    for content in [Content::Sharp, Content::Motion] {
+        let mut encoder = Encoder::with(1280, 720, 30.0, 3_000_000, content).unwrap();
+        let mut decoder = Decoder::new().unwrap();
+        let (mut sent, mut loose, mut due) = (0, 0, false);
+        for step in 0..60 {
+            if step == 20 {
+                encoder.set_bitrate(1_500_000);
+            }
+            let ask = step == 40;
+            due |= ask;
+            let picture = screen(1280, 720, step);
+            let frame = encoder.encode(&picture, ask).unwrap();
+            if frame.is_empty() {
+                continue;
+            }
+            assert_eq!(is_keyframe(&frame), step == 0 || due, "{content:?} {step}");
+            due = false;
+            sent += 1;
+            if !referenced(&frame) {
+                loose += 1;
+            }
+            let shown = decoder
+                .decode(&frame)
+                .unwrap_or_else(|e| panic!("{content:?} step {step}: {e}"))
+                .expect("a picture");
+            let db = psnr(&picture, &shown);
+            assert!(db > 30.0, "{content:?} step {step}: {db:.1} dB");
+        }
+        assert!(sent > 40, "{content:?}: {sent} sent");
+        match content {
+            Content::Sharp => assert!(loose * 2 + 3 >= sent, "{loose} of {sent}"),
+            Content::Motion => assert_eq!(loose, 0),
+        }
+    }
+}
+
+/// Text, which alternates between two kinds of pictures, follows a new bit
+/// rate too, without a keyframe: fewer bytes or fewer pictures.
+#[test]
+fn text_follows_the_bit_rate() {
+    let mut rng = Rng(11);
+    let mut encoder = Encoder::with(640, 360, 30.0, 4_000_000, Content::Sharp).unwrap();
+    let mut decoder = Decoder::new().unwrap();
+    let mut picture = screen(640, 360, 0);
+    let mut sent = |encoder: &mut Encoder, decoder: &mut Decoder, first: bool| {
+        let mut bytes = 0;
+        for n in 0..60 {
+            // A band of noise that is new in every picture.
+            let fresh = rng.bytes(640 * 60 * 4);
+            picture.bgra[..fresh.len()].copy_from_slice(&fresh);
+            let frame = encoder.encode(&picture, false).unwrap();
+            if frame.is_empty() {
+                continue;
+            }
+            assert_eq!(is_keyframe(&frame), first && n == 0);
+            decoder.decode(&frame).unwrap();
+            if n >= 20 {
+                bytes += frame.len();
+            }
+        }
+        bytes
+    };
+    let high = sent(&mut encoder, &mut decoder, true);
+    encoder.set_bitrate(500_000);
+    let low = sent(&mut encoder, &mut decoder, false);
+    assert!(low * 3 < high, "{high} bytes at 4 Mbit/s, {low} at 0.5");
+    encoder.set_bitrate(4_000_000);
+    let again = sent(&mut encoder, &mut decoder, false);
+    assert!(again > low * 3, "{low} bytes at 0.5 Mbit/s, {again} at 4");
+}
+
 #[test]
 fn pictures_survive_the_codec() {
     let frames = encoded(640, 360, 30, 20);

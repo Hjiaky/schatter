@@ -176,7 +176,27 @@ impl Encoder {
             p.iMultipleThreadIdc = threads as u16;
             p.iLoopFilterDisableIdc = 0;
             p.iSpatialLayerNum = 1;
-            p.iTemporalLayerNum = 1;
+            // Screen content: every other picture is one no picture refers
+            // to (a P picture with nal_ref_idc 0, plain baseline). OpenH264
+            // hashes every reference picture on one thread to search text
+            // that moved, and when little changes that is most of a
+            // picture's time; this way it does so half as often, which
+            // takes a quarter to a third off the time a picture of text
+            // takes (`examples/measure.rs`). The pictures in between are
+            // allowed a QP 2 higher, and what they change is sent again
+            // with the next reference; text is as sharp as before, scrolling
+            // costs some 7% more bits and a jump less. Moving pictures gain
+            // nothing from it and lose pictures where all of it scrolls.
+            // Three layers would need two references, which OpenH264's
+            // screen content does not take (it asserts there is one); the
+            // one is named so that nothing else decides it.
+            match content {
+                Content::Sharp => {
+                    p.iTemporalLayerNum = 2;
+                    p.iNumRefFrame = 1;
+                }
+                Content::Motion => p.iTemporalLayerNum = 1,
+            }
             let layer = &mut p.sSpatialLayers[0];
             layer.uiProfileIdc = sys::PRO_BASELINE;
             layer.iVideoWidth = width as c_int;
