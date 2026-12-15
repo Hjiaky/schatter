@@ -466,3 +466,20 @@ in both languages; no overflow in German at 390 px; the modal traps focus.
 Ideas: unread count and channel in the document title (5 lines); one "send the
 rest" after a refused burst; absolute time reachable by touch and keyboard.
 R2-36-2 confirmed.
+
+## 13 Core: state, voice, identity, HTTP, ephemeral, address
+
+| id | sev | how | finding | fix |
+|---|---|---|---|---|
+| R2-13-1 | **High** | run | `deleted.by` is copied into `Log::removed` with no length check and no budget (`state.rs:484-498`, `712-723`; `Frame::fits` does not list `Deleted`): 64 removals a log, each up to a frame of 16 MB; 256 MB measured in one log, across 2000 channels and 10 000 conversations. R10-1 again, through a field fix-07 added | `Frame::Deleted` in `Frame::fits` (`channel`, `id`, `by`, `sig` ≤ `MAX_ID`); `State` stores `by` only when it fits; tests in `hostile.rs` and `damaged.rs` |
+| R2-13-2 | Low | run | Live messages past `MAX_LOG` drop the oldest without setting `more_before` (`state.rs:387-393`): on an honest server native then shows "start of channel" and cannot scroll back | `if trim(log) { log.more_before = true; }` |
+| R2-13-3 | Low | run | The R10-9 edit order is bypassed after one forged edit: the message is unverified, no `ts` is held, and an older signed edit or the original sent again is taken as verified (`state.rs:707-709`). The web has the mirror (R2-22-3) | Keep the newest verified edit `ts` apart from `verified` |
+| R2-13-4 | Low | run | `Voice::bounded` keeps each `a=mid` whole while str0m reads 16 characters: 510 offers with 400 kB tails held 210 MB in one call (`voice.rs:367-371`) | Store `Mid::from(mid)`, or end the call on a mid over 32 bytes |
+| R2-13-5 | Info | read | `ephemeral::Seen` evicts across authors: one author's flood pushes out others' entries, which a server can then hand out again (compare R2-12-1) | A quota per author |
+| R2-13-6 | Info | read | The offer bucket counts every renegotiation; an honest busy room could come near "too many offers" (not measured) | A larger burst |
+| R2-13-7 | Info | read | `State::apply(Frame::Server)` and `State::new` take `server` and `me` without `fits()` | Check there too |
+
+Measured: a chunked body in 1-byte chunks costs 180 ns a chunk, linear and
+bounded. fix-07's other bounds hold; core tests pass.
+
+Ideas: IDNA for non-ASCII host names in addresses.
