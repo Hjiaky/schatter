@@ -291,3 +291,39 @@ Ideas: prefix notification tags with the server; one shared
 
 Seen in passing: `frames.ts:122` lets a server raise the name limits to 1000
 characters (area 22).
+
+## 22 Web client: state and protocol against a lying server
+
+| id | sev | how | finding | fix |
+|---|---|---|---|---|
+| R2-22-1 | Med | run | A text channel can be listed under a conversation's id (both are 24 hex; the signed string names the id, not the kind). What its author signed for everyone then shows, verified, as a private message to one person, and the reverse. A `dm` frame or a resync `ready` also turns a loaded channel, log included, into a conversation (`server.svelte.ts:1117-1132`, `1774-1782`, `1355-1372`). Known gap 31 lists only the core half | Refuse a `dm` for an id held as a channel, or drop its log first; the real fix is to sign the kind (message string v3) or give conversation ids their own form; list the web half under Known gaps; a case in `hostile-server.check.mjs` |
+| R2-22-2 | Low | run/read | An older or jump page with one id twice keeps both (`onHistory`, `'around'` and `fresh`); the keyed `#each` in `Chat.svelte:752` then throws in production and the channel shows "could not be shown" | Dedup by id in every branch, sort `'around'` by `seq` |
+| R2-22-3 | Low | run | The R10-9 edit-order guard (`server.svelte.ts:1210-1225`, from `b3e3523`) compares against an edit nobody verified: a forged edit dated far ahead replaces signed text and the author's real later edit is refused for the session | Order against the last edit that verified, or check the edit before it is written |
+| R2-22-4 | Low | read | CI runs neither `e2e/hostile.mjs` nor `render.mjs` nor `voice-local.mjs` (`ci.yml:123-124`); all pass today | Add the lines (area 29) |
+| R2-22-5 | Info | run | A full live log drops one message per arrival; the "a page at a time" splice after it is dead code; 0.134 ms a message against 0.029 ms | Drop a page when over by one, then trim |
+| R2-22-6 | Info | read | Leftover caps: `MEMBERS_MAX`, `FORMER_MAX` unused; the cap in force is 200 000 where fix-10 says 100 000; live reactions 64, fetched 20 | One name and number per bound; correct the docs |
+| R2-22-7 | Info | read | A frame over 16 Mi characters is dropped without a word; an over-large `ready` (near 130 000 members) ends as a timeout | A clear error in phase `auth` |
+
+Measured: one signature check 1.64 ms (noble 0.97 ms, torsion check of R
+0.61 ms; WebCrypto 0.17 ms); a full log of 2000 costs 3.5 s of checks; `ready`
+with 1000 channels and 100 000 members 821 ms. State handling is cheap; the
+checks dominate by 10 to 60 times.
+
+Ideas: cofactorless check, 35 % off (= R2-15-7, R2-16-9); WebCrypto for the
+equation in an async queue, only if that is not enough; one `merge(log, page)`
+for all four branches of `onHistory`.
+
+## 18 Native: audio, video, capture, sounds
+
+| id | sev | how | finding | fix |
+|---|---|---|---|---|
+| R2-18-1 | **High** | run | A 4 KB WebM soundboard file aborts the native client: symphonia's MKV reader allocates an element's claimed size (2^40) before reading (`symphonia-format-mkv-0.5.5/src/ebml.rs:480`); an abort passes `catch_unwind` (`sounds.rs:46`). A WAV LIST/INFO chunk does the same with 4 GB under a memory limit. The server passes both on by magic bytes alone (`media.rs:27`). Any member with a sound slot can do it to everyone who presses the pad | Walk the container's own lengths before the probe (EBML and RIFF, as `mp4_boxes` does); the same on the server (`webm_sound_fits`, `wav_sound_fits`); sturdier: decode in a child process with `RLIMIT_AS`; both files as tests and fuzz corpus |
+| R2-18-2 | Low | read | Outside a call the first game sound after 2 s of quiet is lost (queued before the card opens, dropped after 150 ms), and opening the card stalls the `net` thread for every server for up to 3 s (`net.rs:2000-2066`) | Open in a task that is not awaited; start a clip's clock at its first heard mix |
+| R2-18-3 | Low | read | The stage is keyed by user, not track: two screen tracks of one user alternate, and the end of either blanks the other (`stage.rs`, `net.rs:3141`) | Key by track; no second decoder for a user with a live track |
+| R2-18-4 | Perf | run | A decoded 4K frame takes 36 ms to become pixels (24 ms YUV→BGRA, 12 ms BGRA→RGBA in the stage), more than a frame at 30 fps; 1080p 6.4 ms | Write RGBA at once (saves a third); reuse the output buffer; SIMD |
+| R2-18-5 | Info | read | A packet marked not contiguous is decoded twice and charged once: 3× real time a track, not 1.5× | Charge twice, or skip FEC when the queue is full |
+| R2-18-6 | Info | read | `share_sound::links` clones nodes × ports JSON objects every 2 s | A map per dump |
+| R2-18-7 | Info | read | Starting a share unloads every `schatter_share` sink, another running instance's too | Name the sink with the pid |
+
+All of round 1's R13 fixes hold. Docs: "what a file says a decoder allocates
+by is checked first" is true of the decoder, not the demuxer.
