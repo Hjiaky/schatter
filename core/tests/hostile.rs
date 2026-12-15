@@ -2922,3 +2922,33 @@ mod fix07 {
         );
     }
 }
+
+#[tokio::test]
+async fn r2_29_a_first_frame_that_nests_without_end_ends_the_connection_only() {
+    // `desktop` and `native` are read as whatever JSON a server sends, in
+    // the first frame, before the server has proved its key. JSON that asks
+    // to be read again from a string inside it, round after round, ran
+    // serde_json out of stack before 1.0.157: an abort, not an error.
+    for field in ["desktop", "native"] {
+        let options = server(move |mut ws| async move {
+            hear(&mut ws).await;
+            let mut nested = "1".to_owned();
+            for _ in 0..14 {
+                let inner = serde_json::to_string(&nested).unwrap();
+                nested = format!(
+                    r#"{}{{"$serde_json::private::RawValue":{inner}}}{}"#,
+                    "[".repeat(120),
+                    "]".repeat(120)
+                );
+            }
+            let id = me().id().to_owned();
+            let text = format!(
+                r##"{{"t":"challenge","v":1,"server":{{"id":"{id}","name":"Trap","open":true,"{field}":{nested}}},"nonce":"ab","sig":"00"}}"##
+            );
+            let _ = ws.send(Message::Text(text.into())).await;
+            park(ws).await;
+        })
+        .await;
+        assert!(connect(&options).await.is_err(), "{field}");
+    }
+}
