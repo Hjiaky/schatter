@@ -346,3 +346,37 @@ with native on every web component change (all but R2-19-1 are web changes of
 
 Seen in passing: other merges of fix branches may have dropped files the same
 way as `6f09ba4` (area 32; compare R2-07-2).
+
+## 33 Running a server
+
+Done, not only read: release build, an upgrade from schema 13, Docker's final
+stage, `faketime`, a full disk, damaged pages.
+
+| id | sev | how | finding | fix |
+|---|---|---|---|---|
+| R2-33-1 | **High** | run | An empty or wrong `schatter.db` deletes every uploaded file at start: `Db::open` takes it as a new server, the R06-4 sweep (`lib.rs:150-171`, `files.rs:122-160`) unlinks every file the empty `blobs` table does not name, and a new server key and claim link are made | Refuse to start when the database has no `server_key` but `files/` holds anything; the sweep moves to `files/orphaned/` or stops above a share of what is there |
+| R2-33-2 | Med | run | No backup is documented, and `cp schatter.db` while the server runs copies a database with no tables (4096 bytes; the data is in the WAL). Restoring it leads to R2-33-1. The image has no `sqlite3` | A "Back up and restore" section; better `schatter --backup <dir>` (`VACUUM INTO` plus hard links of `files/`, about 40 lines) |
+| R2-33-3 | Med | run | Nothing locks the data directory: a new binary migrates the live database 13 → 16 before it finds the port taken, and the old server then cannot start again; on another port two servers run on one database, budgets doubled, and one's sweep can delete the other's upload in progress | `flock` on `data/schatter.lock` first in `Server::bind` |
+| R2-33-4 | Med | run | After a clock that ran ahead is fixed, members stay at their daily text and upload limit until real time catches up (`db.rs:571-581`, `1903-1910`; from the R05-8 fix) | Keep the count only for a day not more than one ahead |
+| R2-33-5 | Low | run | With the server's clock off, clients are told their clock is wrong (ephemeral, `ws.rs:3258`), and a 10-minute timeout is refused as "at most 28 days" (`ws.rs:2246`) | Word both as a difference; warn in the log when signed times are far off |
+| R2-33-6 | Low | run | A claim link made under a clock that ran ahead stays valid after the fix (`lib.rs:108-113`) | A future stamp counts as stale |
+| R2-33-7 | Low | run | A damaged table is found only by logins: the server starts, every login gets "Internal server error" (`quick_check` on 1.57 GB: 30 s cold) | `schatter --check`; one `error` line at the first `malformed` |
+| R2-33-8 | Low | run | `SCHATTER_OPEN=`, `=1`, `=yes` stop the server, against "an empty value counts as not given"; the image's health script reads `1`/`yes`/`on` as on | `BoolishValueParser`, empty as unset; or correct the docs |
+| R2-33-9 | Low | run | Start-up errors without path or cause: `disk I/O error` on a full disk, `malformed`; a host directory the container cannot write gets the advice `chmod 700` | Context with the path on each step of `Db::open`; name the user on permission denied |
+| R2-33-10 | Low | run | Logs carry ANSI colour codes into files, `docker logs` and journald (`main.rs:9-19`) | `.with_ansi(stdout().is_terminal())` |
+| R2-33-11 | Info | run | `useradd --create-home` puts `.bashrc`, `.profile`, `.bash_logout` into the data volume (`Dockerfile:39-41`) | `--no-create-home` |
+| R2-33-P1 | Info | run | Migrating 1.34 GB (2M messages) takes 8.0 s and 2.3× the space, with nothing logged before the copy | A line before the copy |
+
+Measured too: start with 20 000 files 65 ms; stop 4 ms idle (the close has no
+code; 1012 would tell clients to come back); a full disk at runtime leaves the
+process up and the database whole.
+
+Ideas: an "Operating" section in the README (backup, upgrade and its space,
+logs, a systemd unit, what a full disk or a wrong clock look like); warn at
+start when the storage quota exceeds the free space; a `server_full` error.
+
+Not run: the full `docker build` (registry limit and blocked mirror in the
+sandbox); the final stage was rebuilt on another base.
+
+Seen in passing: a plain start offers voice on loopback and the Docker bridge
+address to remote clients (area 05).
