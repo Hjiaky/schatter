@@ -105,3 +105,31 @@ Seen in passing: `LOGIN_TIMEOUT` does not cover the wait for `app.turn()`
 | R2-17-7 | Info | read | `save_beside` overwrites an existing `<to>.part`; `SaveBytes` writes in place; crashed `*.tmp` files are never cleaned | Small fixes |
 
 Seen in passing: thumbnails made by `prepare` ignore EXIF orientation (`fetch.rs:416`).
+
+## 36 Product: what is missing
+
+| id | sev | how | finding | fix |
+|---|---|---|---|---|
+| R2-36-1 | Med | run | Opening Moderation → Audit log sends `audit_get` 20 times in under 400 ms: the `$effect` in `Moderation.svelte:21-25` subscribes to what `loadAudit` changes. The read budget drains and "Slow down a little." stays under the composer | `else untrack(() => conn.loadAudit())` (tested: 1 request, 0 errors); assert one `audit_get` in `e2e/smoke.mjs` |
+| R2-36-2 | Med | run | A member on a new device gets no way to bring their identity: `Welcome.svelte` only makes a new key, then the server says "invite-only"; import is hidden in Settings → Profile | "I already have an identity" on the welcome and invite-only screens |
+| R2-36-3 | Low | read | The invite landing page does not name the server being joined, though `/api/info` serves name and picture without login | Show them |
+| R2-36-4 | Low | read | The member list (`Members.svelte:31-34`) has no filter; at 1000 members a moderator scrolls | Reuse NewDm's filter |
+| R2-36-5 | Info | run | `e2e/smoke.mjs:1609` failed once under CPU load, passed 111/111 alone | More margin |
+
+Ideas, in the reviewer's order of what blocks everyday use:
+
+1. **Notifications while no page is open, and an installable web app.** No
+   manifest, no service worker; on a phone nobody is ever notified. Web Push,
+   opt-in, with contentless payloads. Decide Decision 1 again now.
+2. **Search with FTS5.** Measured at 1 M messages: file +64 % (108 → 177 MB),
+   a one-word query limited to 3 channels 2.5 ms, 1000 inserts 2.9 ms. Must
+   filter by visible channels inside the query and quote client terms.
+3. **A report flow** for channel messages only, to moderators who can view
+   that channel: one table, two frames, one tab.
+4. **Owner tools:** `schatter --backup DIR` (`VACUUM INTO` plus `files/`);
+   a notice or badge when guests join; a server description shown on the
+   invite page.
+5. **Moderator tools:** purge on kick and timeout, slow mode per channel,
+   pinned messages; a typing indicator last.
+6. `everyday-completeness.md` §14 should say what was built since and what
+   comes next; the Roadmap has nothing for phones before "mobile apps".
