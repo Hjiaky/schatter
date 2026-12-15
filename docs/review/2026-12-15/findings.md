@@ -401,3 +401,19 @@ positions and colours; blocks that the blocked cannot tell (a product decision).
 Seen in passing: a second login of the owner took 365 ms in three of four runs
 (area 10, not chased); every historic `@everyone` counts as an unread mention
 for a new member (`db.rs:2809`).
+
+## 11 Server: concurrency
+
+| id | sev | how | finding | fix |
+|---|---|---|---|---|
+| R2-11-1 | Med | run | A reconnect storm after a restart collapses: logins wait for the turn without a limit and are served after the client gave up (`ws.rs:118-125`; clients give up after 15 s). To `ready`: 1000 members 4.1 s at the last; 2000: 21 s, 381 over 15 s; 3000: 57 s, 1677 over. With web-like retries at 3000: 1375 in, 1625 gave up for good, nobody in after 15.1 s. A login costs 4/10/19 ms of the turn at 1000/2000/3000; the server used 1.3 of 4 cores | `select!` between the turn and the stream, drop a login whose socket closed; past about 10 s refuse with `busy`; better: `ready` from a snapshot outside the turn, a longer client wait once `challenge` came |
+| R2-11-2 | Low | read | The voice relay takes one turn per engine event (`lib.rs:233-244`): a join's 49 offers each wait behind the whole queue, about 8.6 s for the last under gap 12's load; the event channel is unbounded | Drain what is ready (up to 64) in one turn |
+| R2-11-3 | Low | read | A finishing upload is counted nowhere between its ticket leaving the map and `finish_upload` (`files.rs:460`, `484-498`): a `file_begin` in that window passes the quota by one file | Keep the entry, marked finishing, until the commit |
+| R2-11-4 | Info | run | Shutdown is not graceful for WebSockets: `serve` returns 1 ms after the signal; queued frames and `Leaving` tasks are dropped; the 5 s grace has no effect. Nothing is left inconsistent | Count the tasks, a "stopping" flag, wait for writers |
+| R2-11-5 | Info | read | A panic in `enter` after `register` leaves the session registered for good (`ws.rs:195-218`; `Leaving` exists only once `enter` returns). No panic path found today | Create the guard right after `register` |
+| R2-11-6 | Info | read | `Outbox::push` counts a frame into `backlog` when the receiver is gone (`app.rs:61-69`) | `fetch_sub` on a failed send |
+
+Held: no await under the turn, no lock-order inversion, admission in one turn,
+presence and voice changed only in the turn, purge in batches.
+
+Ideas: one owner (`CancellationToken`) for the background and connection tasks.
