@@ -153,3 +153,24 @@ the native About.
 
 Seen in passing: `icon::see_through()` opens an X11 connection synchronously
 before the window exists (area 20); `desktop/memory.mjs` has no check in CI.
+
+## 07 Server: HTTP, files, uploads
+
+| id | sev | how | finding | fix |
+|---|---|---|---|---|
+| R2-07-1 | Med | run | One download costs O(attachments of that hash): `web.rs` `download` → `db.attachments_of_blob` (`db.rs:674`) returns every `files` row, then `allowed` runs 2 queries per row. 1 row 0.54 ms, 10 000 rows 42 ms, 50 000 rows 200 ms; at 10 000 another member's p90 went from 0.64 ms to 751 ms | `GROUP BY channel_id` (or dedupe in Rust), stop at the first allowed channel |
+| R2-07-2 | Low-Med | run | `/api/upload/*` is exempt from the per-address limiter (`web.rs` `counted`); an unknown ticket is answered 36 000/s with no 429, each answer walking every ticket under the tickets mutex. R06-2's fix was lost in merge `9cc210b`, and `fixes/01-server-access.md` describes a limiter that is gone | Count the unknown-ticket arm; drop `expire` from that path |
+| R2-07-3 | Low | run | A ticket takes empty or 1-byte pieces without end and without a budget (`files.rs` `Tickets::put`): 12 800/s, each a blocking task and an `open(O_APPEND)` | A floor for non-final pieces, or a piece count per ticket |
+| R2-07-4 | Low | read | `limits::Arrivals` has no size cap; the 100 000 the fix doc describes went with the merge | A cap, refusing new addresses past it |
+| R2-07-5 | Info | read | `/desktop/` has no bytes budget; `/f/` has one | Accept and write down, or add one |
+| R2-07-6 | Info | read/run | Still no test for the 408 of a slow piece, the 10 s header timeout, the 431, or losing `Attach` mid-upload (all hold by hand) | Add them |
+
+Performance: the web bundle is sent uncompressed. First load 1.12 MB; with
+gzip 0.43 MB (−62 %; `index-*.js` 694 → 217 kB). `static_file` copies the
+embedded bytes on every request (`into_owned`); `Bytes::from_static` avoids it.
+
+Ideas: precompressed assets (about 30 lines); one grouped query for download
+access; a per-ticket piece count.
+
+Seen in passing: `--max-connects-per-minute 0` also switches off the HTTP
+budget per address, and its warning does not say so (`config.rs:413`, `:309`).
