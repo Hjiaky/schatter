@@ -4341,12 +4341,23 @@ mod tests {
         .unwrap();
         let mut encoder = Encoder::new(64, 64, 30.0, 500_000).unwrap();
         let mut frame = |n: u8, whole: bool| {
+            // A block that moves on a ground that stays: a picture that is
+            // new all over would be made a whole one by the encoder itself.
+            let mut bgra = [30, 90, 200, 255].repeat(64 * 64);
+            let at = usize::from(n) * 8;
+            for y in 8..16 {
+                for x in at..at + 8 {
+                    bgra[(y * 64 + x) * 4..][..3].copy_from_slice(&[240, 240, 20]);
+                }
+            }
             let picture = Picture {
                 width: 64,
                 height: 64,
-                bgra: [n.wrapping_mul(40), 90, 200 - n, 255].repeat(64 * 64),
+                bgra,
             };
-            Arc::<[u8]>::from(encoder.encode(&picture, whole).unwrap())
+            let data = encoder.encode(&picture, whole).unwrap();
+            assert_eq!(schatter_video::is_keyframe(&data), whole, "picture {n}");
+            Arc::<[u8]>::from(data)
         };
         let until = |what: &str, done: &dyn Fn() -> bool| {
             let at = Instant::now();

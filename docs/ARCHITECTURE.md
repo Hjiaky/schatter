@@ -1267,7 +1267,9 @@ versions the server does not (`native/README.md`). It runs on Linux
   fails or says nothing for half a second OpenH264 goes on from that
   picture, with a keyframe. *Text and code* is encoded as screen content,
   *games and video* as moving pictures, which costs a third of the time
-  and three times the bits. The colours are converted in whole numbers,
+  and three times the bits. Of text and code every other picture is one
+  no picture refers to (two temporal layers, still constrained baseline),
+  which takes a quarter off the time a picture takes. The colours are converted in whole numbers,
   in vector code where the processor has AVX2, so every machine sends the
   same bytes for the same screen. A screen larger than the size sent is
   made smaller the same way, in bands on up to 4 threads, and by
