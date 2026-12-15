@@ -5,8 +5,8 @@ The condensed reports are in `findings.md`; ids here point there. Every
 number and every "run" is the reviewer's own measurement in its own
 container; none was repeated by the coordinator.
 
-**State:** 34 of 36 reports are in. Still running: 09 (server tests,
-mutation testing) and 14 (core tests). This file is updated when they land.
+**State:** 35 of 36 reports are in. Still running: 09 (server tests,
+mutation testing). This file is updated when it lands.
 
 Each finding is counted once. Where several reviewers found the same thing,
 the ids are listed together. The order within a group is the order to fix in.
@@ -75,12 +75,13 @@ freezes everything for half a minute and a restart is not survived.
 | # | what | ids | fix |
 |---|---|---|---|
 | D1 | A channel can be shown under a conversation's id and the reverse, with verified marks (web; gap 31 lists only core) | R2-22-1 | Refuse a `dm` for an id held as a channel now; sign the kind (message string v3) later; list the web half |
-| D2 | Core's `Seen` fills and then drops every ephemeral message from anyone for a day | R2-12-1, R2-13-5 | One `ephemeral::Seen` with a cap per author |
+| D2 | Core's `Seen` fills and then drops every ephemeral message from anyone for a day | R2-12-1 = R2-14-1, R2-13-5 | One `ephemeral::Seen` with a cap per author |
 | D3 | No pixel limit on pictures in the web client: 48 KB costs 2.1 GB | R2-23-1 | Refuse over 8192 px a side; one `MAX_PICTURE_SIDE` in `proto/` |
 | D4 | One server chooses what another server's sound button plays (web cache key) | R2-24-1, -3 | Key by server; check the hash; `bodyUpTo` |
 | D5 | The edit-order guard compares against an unverified edit (web and core) | R2-22-3 = R2-13-3 | Order against the last verified edit |
 | D6 | `ChannelKind` has no `#[serde(other)]`: one new kind locks every native client of today out | R2-35-1 | `Unknown`, dropped in `Ready::mend` |
 | D7 | Native: every queued upload held in memory (2.4 GB for 12 files); quadratic punycode on the UI thread; `std::fs::read` of a FIFO; a mid kept whole | R2-17-1, -2, R2-30-4, R2-13-4, R2-12-2 | Prepare lazily; refuse labels over 63; `read_up_to`; cap lists in `check` |
+| D7b | Native grows without end on `notify` scopes and the `dm_settings` block list; a 40-byte `purged` costs 9 ms of the UI thread; every message pays for every log | R2-14-5, -6, -7 | Bound both in `check`; a count per author per log; a running byte total |
 | D8 | Smaller: duplicate ids in a history page break the channel view; a `challenge` after login passed on; link userinfo shown as host; reaction "emoji" of any 64 characters; `Timeouts::idle` overflow; UTS 46 mapping missing in native | R2-22-2, R2-12-3, -5, R2-23-2, -3, R2-24-5, R2-19-7, R2-30 passing | as listed |
 
 ## E. Identity, signatures, privacy
@@ -120,7 +121,9 @@ freezes everything for half a minute and a restart is not survived.
 | G7 | Across versions and clients: interop crosses one plain message; native never meets an older server and its feature checks differ from the web's; `older.mjs` checks 7 features not at all | R2-35-2 to -6 | Steps both ways; `--only-features` for native; a CI job across versions |
 | G8 | CI compiles the tree cold four times a run (21 runner minutes) | R2-29 idea, R2-20-8 | `rust-cache` pinned by SHA |
 
-Reports 09 and 14 (mutation testing of server and core) belong here.
+| G9 | Core's tests let much through: 30 of 124 mutants of `state.rs` survive (`ready` taking in no member, `channel_deleted` keeping only the deleted channel); `damaged.rs` never reaches `session::check` and its state never nears a bound; 19 of 47 frames have no hostile test | R2-14-2, -3, -4, -5, -8 | One table-driven test of every frame against `honest_state()`; a `Checker` the tests can call; a large-state fixture; a `match` with no wildcard so a frame without its damaged line does not build |
+
+Report 09 (mutation testing of the server) belongs here.
 
 ## H. Web and native: what people meet
 

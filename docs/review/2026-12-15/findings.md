@@ -705,3 +705,35 @@ Seen in passing: native shows a host other than the one a link opens
 (`ｅｘａｍｐｌｅ.com` shows as `xn--mi7chab1aes7c.com`, the browser opens
 `example.com`): UTS 46 mapping before punycode is missing; the web links
 `http:///a`, native does not; R2-12-1 confirmed by reading.
+
+## 14 Core: tests
+
+Mutation testing with cargo-mutants on `state.rs` (124 mutants, 49 min) and
+`session.rs::check` (73 mutants, 26 min); state measured at 2000 channels,
+10 000 conversations, 100 000 members.
+
+| id | sev | how | finding | fix |
+|---|---|---|---|---|
+| R2-14-1 | Med | run | Same as R2-12-1, reproduced as a hostile test: after 4096 day-long ephemeral messages the session's `Seen` refuses a friend's message as "a second time" (`session.rs:648-658`); no test reaches the bound | Evict as `ephemeral::Seen` does, with a cap per author; test `a_flood_of_ephemeral_messages_does_not_silence_the_others` |
+| R2-14-2 | Med | run | `state.rs`: 30 of 124 mutants survive. With every core test passing, `ready` could take in no member and no voice state (`:158`, `:176`), `channel_deleted` could keep only the deleted channel (`:339`), another member's `member` frame could replace `me` (`:303`), and `server`, `members`, `read`, `file_changed` could be dropped whole; `react`'s emoji bound and take-back are untested | One table-driven test: an honest frame of every kind applied to `honest_state()`, asserting what changed; members and voice asserted after `ready` |
+| R2-14-3 | Med | run | `damaged.rs` never reaches `session::check` (private): Shelf, Tables, Seen, error quoting, DM ids, pokes, `MAX_CHECKED` get no damaged input in CI. Its `State` is reset by damaged `ready`s and ends at 1 channel and 4 messages, so no bound is approached; `within_bounds` runs about 18 times in 150 000 frames | A `#[doc(hidden)] Checker` used by `Session` and the test; start from a large state; check bounds every 97th frame read |
+| R2-14-4 | Low | run | `check`: 9 of 73 mutants survive. Untested: an oversized `voice_state` outside `ready` (`:1111`), the `meta` bound of an `edited` (`:1121`), `MAX_CHECKED` on `reactions` (`:1208`; a 16 MB frame would cost about 10^5 signature checks), and that an honest `channel` or `voice_state` passes | Three frames more in `what_is_kept_by_the_thousand…`; 1001 reactions in `a_page_asks_for_so_many_checks_and_no_more` |
+| R2-14-5 | Low | read | 19 of the 47 frames have no hostile test (all have a damaged line); `check` passes them with no rule. Two grow without end in native: `notify` scopes (`native/src/ui.rs:1753`) and the `dm_settings` block list (`:1762`) | Bound `notify.scope` and `blocked` in `check`; one table-driven hostile test for the 19 |
+| R2-14-6 | Low | run | R22-3 holds only for its test: a 40-byte `purged` scans every message held, 9 ms at 815 000 messages (`state.rs:500-522`), on native's UI thread; 100 a second keep it 90 % busy. `fixes/07-core-state.md:72` says O(logs + DMs) | A count per author per log; a test at `MAX_LOGS_BYTES` |
+| R2-14-7 | Info | run | Every message pays for every log: `settle_back` sums all logs, channels and DMs are scanned as lists; 148 µs into the last DM at 12 000 logs against 21 µs at 100 | A running `total_bytes`; a map from id to index |
+| R2-14-8 | Info | read | No test reaches `MAX_MEMBERS` by count, `MAX_SEEN`, `MAX_CHANNELS_SEEN`, `MAX_REMOVED` or the 10 000 former names | Add them |
+
+Measured at that size: `Frame::parse` of a 23.3 MB `ready` 112 ms, `State::new`
+51 ms, `State::clone` 210 ms, a history page of 2000 into a full log 20 ms,
+`member` 0.2 µs.
+
+Held: all 47 frames have a damaged line; core tests pass (lib 28, damaged 10,
+hostile 45); 64 of 73 mutants of `check` are killed; R22-1, -2, -4, -5 hold.
+
+Ideas: a `match` with no wildcard in `every_kind_of_frame_is_read`, so a new
+frame without its damaged line does not build; a "large server" fixture built
+from `Frame` values; `cargo mutants` on `check` and `state.rs` before a release.
+
+Seen in passing (area 13): `State::apply(Frame::Read)` ignores conversations,
+lowers `read_seq` and clears mentions at any seq; a `channel_deleted` naming a
+conversation's id removes its log (`state.rs:340`).
