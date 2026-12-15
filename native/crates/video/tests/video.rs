@@ -495,6 +495,59 @@ fn a_picture_that_fits_is_not_copied() {
     assert_eq!((smaller.width, smaller.height), (32, 24));
 }
 
+/// The sizes screens are shared at come out the size they did, and a line
+/// one pixel thin, across or down, is still there after scaling: each
+/// target pixel is the average of the source pixels under it, so none is
+/// skipped.
+#[test]
+fn thin_lines_survive_the_usual_sizes() {
+    for ((w, h), (mw, mh), want) in [
+        ((3840, 2160), (1920, 1080), (1920, 1080)),
+        ((2560, 1440), (1920, 1080), (1920, 1080)),
+        ((3440, 1440), (1920, 1080), (1920, 802)),
+        ((1920, 1200), (1920, 1080), (1728, 1080)),
+        ((1366, 768), (1280, 720), (1280, 718)),
+        ((3840, 2160), (1280, 720), (1280, 720)),
+    ] {
+        // White, with a black line every 7 pixels across and down.
+        let mut bgra = vec![255u8; w * h * 4];
+        for (y, row) in bgra.chunks_exact_mut(w * 4).enumerate() {
+            for (x, px) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                if x % 7 == 3 || y % 7 == 3 {
+                    *px = [0, 0, 0, 255];
+                }
+            }
+        }
+        let source = Picture {
+            width: w as u32,
+            height: h as u32,
+            bgra,
+        };
+        let small = fit(&source, mw, mh);
+        assert_eq!((small.width, small.height), want);
+        let (tw, th) = (want.0 as usize, want.1 as usize);
+        let at = |x: usize, y: usize| small.bgra[(y * tw + x) * 4];
+        // The darkest a line can be after scaling is when it shares its
+        // target pixel with the most white: one in three here.
+        let dark = 255 - 255 / w.div_ceil(tw).max(h.div_ceil(th)) as u8;
+        // The target column or row whose source columns or rows hold `line`.
+        let under = |line: usize, source: usize, target: usize| {
+            (0..target)
+                .rev()
+                .find(|&i| i * source / target <= line)
+                .unwrap()
+        };
+        for line in (3..w).step_by(7) {
+            let x = under(line, w, tw);
+            assert!((0..th).all(|y| at(x, y) <= dark), "{w}x{h}: column {line}");
+        }
+        for line in (3..h).step_by(7) {
+            let y = under(line, h, th);
+            assert!((0..tw).all(|x| at(x, y) <= dark), "{w}x{h}: row {line}");
+        }
+    }
+}
+
 #[test]
 fn a_keyframe_on_request_is_one() {
     let mut encoder = Encoder::new(320, 180, 15.0, 1_000_000).unwrap();

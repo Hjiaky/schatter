@@ -25,6 +25,7 @@ mod encoder;
 #[cfg(windows)]
 mod encoder_mf;
 mod nal;
+mod scale;
 mod screen_encoder;
 #[cfg(target_os = "linux")]
 pub mod wayland;
@@ -35,6 +36,7 @@ pub use encoder::{BITRATE, Content, Encoder};
 #[cfg(windows)]
 pub use encoder_mf::MfEncoder;
 pub use nal::is_keyframe;
+pub use scale::{fit, fit_owned};
 pub use screen_encoder::ScreenEncoder;
 
 /// The largest width and the largest height of a picture that is decoded,
@@ -115,96 +117,6 @@ pub struct Colour {
     pub full_range: bool,
     /// The BT.709 matrix instead of BT.601.
     pub bt709: bool,
-}
-
-/// A smaller copy that fits in `max_width` × `max_height`, keeping the aspect
-/// ratio (as far as whole, even numbers allow), with even width and height.
-/// Never larger than the source; a picture that already fits and is even
-/// comes back as a copy, one that fits but is odd loses its odd pixel by
-/// being scaled. Pixels are averaged (a box filter), which keeps small text
-/// legible when a screen is scaled down.
-///
-/// Edge cases: the result is never smaller than 2×2, so limits below 2 count
-/// as 2, and a source that is one pixel wide or high comes back two pixels
-/// wide or high. A picture whose `bgra` does not match its size, or that is
-/// empty, comes back unchanged.
-pub fn fit(picture: &Picture, max_width: u32, max_height: u32) -> Picture {
-    scaled(picture, max_width, max_height).unwrap_or_else(|| picture.clone())
-}
-
-/// [`fit`] for a picture that is given away: one that already fits is
-/// handed back as it is, not copied. A screen shared at its own size goes
-/// through here untouched.
-pub fn fit_owned(picture: Picture, max_width: u32, max_height: u32) -> Picture {
-    scaled(&picture, max_width, max_height).unwrap_or(picture)
-}
-
-/// The smaller copy [`fit`] makes, or `None` where the picture is to stay
-/// as it is.
-fn scaled(picture: &Picture, max_width: u32, max_height: u32) -> Option<Picture> {
-    let (w, h) = (picture.width as u64, picture.height as u64);
-    if w == 0 || h == 0 || w.checked_mul(h * 4) != Some(picture.bgra.len() as u64) {
-        return None;
-    }
-    let (max_w, max_h) = (max_width.max(2) as u64, max_height.max(2) as u64);
-    let (mut tw, mut th) = (w, h);
-    if w > max_w || h > max_h {
-        if w * max_h > h * max_w {
-            tw = max_w;
-            th = h * max_w / w;
-        } else {
-            th = max_h;
-            tw = w * max_h / h;
-        }
-    }
-    let tw = (tw & !1).max(2);
-    let th = (th & !1).max(2);
-    if (tw, th) == (w, h) {
-        return None;
-    }
-
-    let (w, h, tw, th) = (w as usize, h as usize, tw as usize, th as usize);
-    // The source columns and rows that make up each target column and row.
-    let spans = |source: usize, target: usize| -> Vec<(usize, usize)> {
-        (0..target)
-            .map(|i| {
-                let start = (i * source / target).min(source - 1);
-                let end = ((i + 1) * source / target).clamp(start + 1, source);
-                (start, end)
-            })
-            .collect()
-    };
-    let columns = spans(w, tw);
-    let rows = spans(h, th);
-    let mut bgra = vec![255u8; tw * th * 4];
-    let mut sums = vec![[0u32; 3]; tw];
-    for (&(y0, y1), out) in rows.iter().zip(bgra.chunks_exact_mut(tw * 4)) {
-        sums.fill([0; 3]);
-        for row in picture.bgra[y0 * w * 4..y1 * w * 4].chunks_exact(w * 4) {
-            for (&(x0, x1), sum) in columns.iter().zip(sums.iter_mut()) {
-                for px in row[x0 * 4..x1 * 4].as_chunks::<4>().0 {
-                    sum[0] += px[0] as u32;
-                    sum[1] += px[1] as u32;
-                    sum[2] += px[2] as u32;
-                }
-            }
-        }
-        for ((&(x0, x1), sum), px) in columns
-            .iter()
-            .zip(&sums)
-            .zip(out.as_chunks_mut::<4>().0.iter_mut())
-        {
-            let count = ((x1 - x0) * (y1 - y0)) as u32;
-            px[0] = ((sum[0] + count / 2) / count) as u8;
-            px[1] = ((sum[1] + count / 2) / count) as u8;
-            px[2] = ((sum[2] + count / 2) / count) as u8;
-        }
-    }
-    Some(Picture {
-        width: tw as u32,
-        height: th as u32,
-        bgra,
-    })
 }
 
 #[cfg(test)]

@@ -1250,7 +1250,10 @@ versions the server does not (`native/README.md`). It runs on Linux
   *games and video* as moving pictures, which costs a third of the time
   and three times the bits. The colours are converted in whole numbers,
   in vector code where the processor has AVX2, so every machine sends the
-  same bytes for the same screen. What each step costs is measured by
+  same bytes for the same screen. A screen larger than the size sent is
+  made smaller the same way, in bands on up to 4 threads, and by
+  averaging (a box filter), which keeps thin strokes and small text
+  visible (`--example scale` measures it). What each step costs is measured by
   `cargo run --release -p schatter-video --example measure`
   (`docs/testing.md` keeps what it printed). A stream the desktop ends (its own "stop sharing",
   a closed window) ends the share; its last picture is not sent on. On
