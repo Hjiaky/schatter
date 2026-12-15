@@ -61,3 +61,17 @@ revoking one device, one MLS leaf each); a signed succession from an old key
 to a new one, with a recovery key for loss; a passphrase on the export; a
 reminder to back up on claiming a server or receiving a role; key the server
 list by key, not address; a signed profile.
+
+## 02 Server: message requests
+
+| id | sev | how | finding | fix |
+|---|---|---|---|---|
+| R2-02-1 | Low | run | A `read` with a `seq` past the newest message moves nothing, yet every device of the member is told: `ws.rs:1491` drops `set_read`'s `changed` flag | Broadcast only if `changed`; add `i64::MAX` to the fix-02 test (`protocol.rs:10614`) |
+| R2-02-2 | Low | run | An empty conversation opened before the peer chose `dm_policy: nobody` still carries a first message, pokes and `eph` to them (`ws.rs:1906-1914`, `:3131`); up to 100 can be kept "armed" | Treat a conversation with no message as new in `send`, `eph`, poke |
+| R2-02-3 | Info | run | Sending again under the id of a deleted message is charged to the day's text before it is refused (`ws.rs:3183-3188`; `message_ref` skips tombstones) | Check the id with tombstones included |
+| R2-02-4 | Low (perf) | run | Empty conversations opened *toward* one member have no end; `dms()` (`db.rs:1318-1322`) costs 1 ms at 1000, 22.6 ms at 20 000, twice per `ready` | Drop empty ones in SQL; bound those a member is part of |
+| R2-02-5 | Info (perf) | read | `eph` runs one `blocks` query per online viewer, `here` one `user` + `allowed` per online user, inside the turn (`ws.rs:3322-3325`, `:3160-3166`) | One query for the blocker set |
+| R2-02-6 | Info | read | A conversation whose messages were all deleted leaves `ready` but is never let go as empty (`db.rs:1321` vs `open_dm`'s eviction) | One notion of "empty" |
+
+Ideas: one helper `Db::dm_started(channel)` for all five places;
+`#[must_use]` on the "changed" result of `set_*`.
