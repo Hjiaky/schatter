@@ -327,3 +327,22 @@ for all four branches of `onHistory`.
 
 All of round 1's R13 fixes hold. Docs: "what a file says a decoder allocates
 by is checked first" is true of the decoder, not the demuxer.
+
+## 19 Native: UI, hostile content, parity with the web client
+
+| id | sev | how | finding | fix |
+|---|---|---|---|---|
+| R2-19-1 | **High** | run | The picture cache thrashes from 401 faces in one drawing: `Pictures::want` (`ui.rs:436-446`) evicts by count what the same drawing just asked for, so every drawing of a member list with more than 400 avatars fetches all of them again, without end (401 faces: 401 fetches a drawing). Fix-08's `PICTURE_KEPT` and its two tests were lost in merge `6f09ba4`; `fixes/08-native-net.md:234-262` describes code that is not on main | Skip entries wanted in this drawing or the last few seconds; answer the placeholder when nothing can go; bring the test back; correct the fixes doc |
+| R2-19-2 | Med | run | `every_key_the_window_asks_for_is_there` fails on main: the person card shows raw `people.lossUp`, `people.lossDown`, `people.sentInAll`, `people.receivedInAll` (`members.rs:328-339`; the web renamed them in `b82e95e`). Unseen because `native.yml` runs only by hand or on a tag | Use the new keys; run the word check in `ci.yml` when locales change |
+| R2-19-3 | Med | read | Namesakes are not told apart in chat, the member list or ephemeral rows; the web tags them with the start of their key (`nameTag`, `91ce828`). Someone who takes the owner's name cannot be told from the owner | Port `nameKey`/`sharedNames`; the tag in `MsgRow`, member row, `EphRow` |
+| R2-19-4 | Med | read | Native does not know the `regular` role: removing a moderator or admin makes them `member`, two steps down (`members.rs:451`, `479`); no make or remove regular; guests not folded | `has_regular()` as on the web; demote to `Regular`; the two menu items |
+| R2-19-5 | Low | read | A picture that arrives does not rebuild the rows: faces and thumbnails in chat stay blank until something else rebuilds (`ui.rs:1281-1283`) | Rebuild on `Update::Picture` once a batch, or look pictures up while drawing |
+| R2-19-6 | Low | read | The file browser sorts up to 10 000 entries on every view with a `to_lowercase` per comparison (`dialogs.rs:2603-2612`) | `sort_by_cached_key`, or sort once per change |
+| R2-19-7 | Info | read | An ephemeral id is stored cut to 64 characters while core takes 128 bytes: lookups by the full id miss, two long ids can share a row key | Refuse ids over 64 |
+
+Round 1's R15-2 to R15-10 hold. Ideas: a line in the PR template for parity
+with native on every web component change (all but R2-19-1 are web changes of
+1 to 5 December that native did not follow).
+
+Seen in passing: other merges of fix branches may have dropped files the same
+way as `6f09ba4` (area 32; compare R2-07-2).
