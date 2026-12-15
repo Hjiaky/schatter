@@ -417,3 +417,25 @@ Held: no await under the turn, no lock-order inversion, admission in one turn,
 presence and voice changed only in the turn, purge in batches.
 
 Ideas: one owner (`CancellationToken`) for the background and connection tasks.
+
+## 03 Server: roles, moderation, settings, cases, desktop download, sounds
+
+| id | sev | how | finding | fix |
+|---|---|---|---|---|
+| R2-03-1 | Low | run | A ban that repeats the ban in force is written to the audit log again and rewrites `bans.at` (`ws.rs:2280-2355`); rule 5 | Compare with `active_ban`, answer `unchanged` as `Timeout` does |
+| R2-03-2 | Low | run | A moderator's `block_addr` locks out the owner and admins who share the address (household, NAT, one /64) for 24 h (`ws.rs:443` checks the address before the key), and an unban does not lift it; only a restart does | Check the block after the key is known and let moderators and above through; key blocks by user, `Unban` removes them |
+| R2-03-3 | Low | run | Handing the server to a timed-out member leaves an owner nobody can free for up to 28 days (`ws.rs:2186-2213`); only `--reset-owner` helps | Refuse `role: owner` for a timed-out member, or clear the timeout in `set_owner` |
+| R2-03-4 | Low | run | `case_wear` fans a `member` frame out to everyone on the `cases` budget (20, then 0.5/s) where a picture change has 3, then 0.2/s: 18 frames against 3 in the test | Take from `budgets.profile` too when the wear changes something |
+| R2-03-5 | Low | run | A kick or ban reason is cut at 300 bytes for the person it is meant for: 129 of 200 Cyrillic characters (`ws.rs:2276`, `2349`) | Build that error with room for the whole reason, or send it as its own field |
+| R2-03-6 | Low | run | A clock set back across midnight gives a second day of cases (4 + 4 + 4; `cases.rs:163`) | `if day > self.day` |
+| R2-03-7 | Info | read | A purge in batches goes on after the ban is lifted (`ws.rs:3773-3800`) | Stop when `active_ban` is gone |
+| R2-03-8 | Low | run | A moderator's `audit_get` parses up to 5000 hidden entries in full inside the turn: 24.5 ms a page at 4 kB entries, 4.3 ms at 150 B (`ws.rs:974-1003`, `3836`) | Deserialize a borrowed `{k, channel}`; better a `kind` column filtered in SQL |
+
+Ideas: a `soundboard` frame instead of a resync for all on every sound change
+(R2-03-9); `is_emoji` takes lone tag characters and skin-tone modifiers that
+show nothing (R2-03-10, gap 16); `Schatter-00.1.0.AppImage` is listed but the
+app ignores it (R2-03-11); Range and a byte budget per address for `/desktop/`
+(R2-03-12, -13).
+
+Authority, ranks, no-ops (but the ban), input handling and the desktop
+download held; the protocol suite passes (173).
