@@ -191,6 +191,10 @@ fn too_large() -> Vec<String> {
             r##"{{"t":"file_changed","channel":"c1","msg":"m","files":[{}]}}"##,
             vec![r##"{"id":"f","h":"h","n":"n"}"##; 100].join(",")
         ),
+        format!(r##"{{"t":"deleted","channel":"c1","id":"m","by":"{big}","ts":5,"sig":"{sig}"}}"##),
+        format!(
+            r##"{{"t":"deleted","channel":"c1","id":"m","by":"{user}","ts":5,"sig":"{big}"}}"##
+        ),
         format!(
             r##"{{"t":"ready","me":{{"id":"{user}","name":"x","role":"member"}},"server":{{"id":"{user}","name":"S"}},"groups":[{}]}}"##,
             vec![r##"{"id":"g","name":"n"}"##; 2000].join(",")
@@ -216,6 +220,10 @@ fn within_bounds(state: &State) {
         };
         assert!(log.messages.len() <= state::MAX_LOG);
         assert!(log.removed.len() <= state::MAX_REMOVED);
+        for r in &log.removed {
+            assert!(r.id.len() <= MAX_ID && r.author.len() <= MAX_ID);
+            assert!(r.by.as_ref().is_none_or(|by| by.len() <= MAX_ID));
+        }
         let bytes: usize = log.messages.iter().map(state::weigh).sum();
         assert!(bytes <= state::MAX_LOG_BYTES);
         total += bytes;

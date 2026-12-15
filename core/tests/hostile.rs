@@ -2324,6 +2324,34 @@ mod fix07 {
     }
 
     #[test]
+    fn r2_13_who_took_a_message_out_is_kept_only_as_long_as_a_key() {
+        // `by` of a `deleted` is kept with the removal, 64 a log. A server
+        // that fills it with megabytes got them kept, log after log.
+        let mut state = state(1, 0);
+        let huge = "z".repeat(1_000_000);
+        for seq in 1..=200 {
+            state.apply(&parse(json!({"t": "message", "m": message("c0", seq)})));
+            let frame = parse(json!({"t": "deleted", "channel": "c0",
+                "id": format!("msg{seq:017}"), "by": huge, "ts": 1, "sig": "ab"}));
+            assert!(!frame.fits());
+            state.apply(&frame);
+        }
+        let log = state.log("c0").unwrap();
+        // The messages are gone all the same: that is the server's to do.
+        assert!(log.messages.is_empty());
+        assert!(!log.removed.is_empty());
+        assert!(log.removed.iter().all(|r| r.by.is_none() && !r.signed));
+        // One that names a key is kept as before.
+        state.apply(&parse(json!({"t": "message", "m": message("c0", 300)})));
+        let frame = parse(json!({"t": "deleted", "channel": "c0",
+            "id": format!("msg{:017}", 300), "by": USER, "ts": 1, "sig": "ab"}));
+        assert!(frame.fits());
+        state.apply(&frame);
+        let last = state.log("c0").unwrap().removed.last().unwrap();
+        assert_eq!(last.by.as_deref(), Some(USER));
+    }
+
+    #[test]
     fn a_message_larger_than_any_server_sends_is_not_kept() {
         // As it comes from a server: refused when read, or left out by the
         // session's checks and the state it is handed to (main's way, one

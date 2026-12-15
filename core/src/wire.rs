@@ -1467,6 +1467,13 @@ impl Frame {
             Frame::Channel { channel } => channel.fits(),
             Frame::Dm { dm } => dm.fits(),
             Frame::VoiceState { state } => state.fits(),
+            Frame::Deleted {
+                channel,
+                id,
+                by,
+                sig,
+                ..
+            } => id_fits(channel) && id_fits(id) && id_fits(by) && id_fits(sig),
             _ => true,
         }
     }
@@ -1507,7 +1514,7 @@ pub const MAX_PACKAGES: usize = 64 * 1024;
 pub const MAX_REACTIONS: usize = 64;
 pub const MAX_EMOJI: usize = 64;
 
-fn id_fits(id: &str) -> bool {
+pub(crate) fn id_fits(id: &str) -> bool {
     id.len() <= MAX_ID
 }
 
