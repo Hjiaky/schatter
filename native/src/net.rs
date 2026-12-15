@@ -36,7 +36,7 @@ use schatter_game::sound::{Bank, Sound};
 use schatter_game::{GameHandle, Inlet, Link, Setup};
 use schatter_gate::{Gate, Settings};
 use schatter_video::capture::Capturer;
-use schatter_video::{Content, Decoder, Encoder};
+use schatter_video::{Content, Decoder, ScreenEncoder};
 use tokio::sync::mpsc;
 
 use crate::fetch::{self, Fetcher, MetaFile, Progress, Upload, Wanted};
@@ -3786,7 +3786,7 @@ fn share_on_a_thread(
             // A small picture of what is shared, for the window, once a second.
             let live = AtomicBool::new(true);
             let mut previewed: Option<Instant> = None;
-            let mut encoder: Option<Encoder> = None;
+            let mut encoder: Option<ScreenEncoder> = None;
             // What was encoded last, and when: a screen that has not changed
             // is not encoded again, but once a second, so that whoever
             // watches knows the share is alive.
@@ -3810,14 +3810,16 @@ fn share_on_a_thread(
                     }
                     let size = (picture.width, picture.height);
                     let mut whole = whole;
-                    if encoder.as_ref().map(Encoder::size) != Some(size) {
+                    if encoder.as_ref().map(ScreenEncoder::size) != Some(size) {
                         // The screen changed its size: a new encoder, which
-                        // starts with a whole picture.
-                        encoder = match Encoder::with(size.0, size.1, fps as f32, bitrate, content)
-                        {
-                            Ok(encoder) => Some(encoder),
-                            Err(why) => return fail(why),
-                        };
+                        // starts with a whole picture. The graphics card's
+                        // where it has one, the processor otherwise.
+                        encoder =
+                            match ScreenEncoder::with(size.0, size.1, fps as f32, bitrate, content)
+                            {
+                                Ok(encoder) => Some(encoder),
+                                Err(why) => return fail(why),
+                            };
                         whole = true;
                     }
                     if let Some(encoder) = &mut encoder {

@@ -20,7 +20,7 @@ emoji list.
 |---|---|
 | `src/` | the program: `ui.rs` and `ui/` the window (one file per part of the web client: rail, sidebar, chat, members, screens, dialogs, settings, soundboard, emoji), `net.rs` the thread with the connections, the call and the media, `fetch.rs` pictures, files and uploads, `sounds.rs` the soundboard's sounds, `store.rs` what is kept between runs, `stage.rs` the pictures of watched screens, `desktop.rs` notifications, tray and keys outside the window, `play.rs` a game's panel and invitations (`ui/game.rs` where they are shown), `share_sound.rs` the sound of a shared screen (Linux), `effects.rs` what the Liquid metal and Clear glass themes draw beyond Rune (`ui/material.rs` marks where), `offer.rs` a newer version a server offers (shown as a link, never downloaded here), `icon.rs` the program's icon and its desktop entry, `main.rs` the arguments and the window |
 | `crates/audio` | Opus, a mixer with a queue per voice and sound of its own (one after another, or a game's, over each other), echo cancellation (WebRTC's AEC3), the sound card (or none) and the choice of device |
-| `crates/video` | H.264 in and out (OpenH264; out on several threads, at a bit rate that can change while it runs), a decoder guarded against hostile streams, the colour conversions both need (`convert.rs`), screen capture: X11 (screen, monitor, window, pointer; through shared memory), Wayland (the desktop's portal and PipeWire), Windows (Desktop Duplication, `capture_dxgi.rs`, or GDI where that is not to be had); `--example measure` times each step |
+| `crates/video` | H.264 in and out (OpenH264; out on several threads, at a bit rate that can change while it runs; out of the graphics card on Windows where it has an encoder, `encoder_mf.rs`), a decoder guarded against hostile streams, the colour conversions both need (`convert.rs`), screen capture: X11 (screen, monitor, window, pointer; through shared memory), Wayland (the desktop's portal and PipeWire), Windows (Desktop Duplication, `capture_dxgi.rs`, or GDI where that is not to be had); `--example measure` times each step |
 | `crates/gate` | what of the microphone is sent: a high-pass, noise suppression (RNNoise, compiled in), a voice gate and a level control; and the made-up sounds it is measured with |
 | `crates/game` | the game host: a game module (WebAssembly) in wasmi on a thread of its own, with fuel, a memory limit and the ends of `docs/design/games-proposal.md` §5.4; signing what a game sends and checking what arrives; the few sounds a game may ask for, made here (`cargo run -p schatter-game --example hear -- pool.wav` writes what a break sounds like); pool and Schrottdrift, built from `../games/pool` and `../games/schrottdrift`, included as `modules/*.wasm`. Over the server it is wired to a table (`src/net.rs`), at one window to a loopback |
 
@@ -210,7 +210,8 @@ hash names, runs pool in two instances and on two threads against each
 other, and runs hostile modules and messages against the host.
 
 Environment variables for tests: `SCHATTER_AUDIO=tone:<hz>` or `null`
-replaces the sound card; `SCHATTER_GATE=off` sends the microphone as it is
+replaces the sound card; `SCHATTER_ENCODER=software` keeps a shared screen off the graphics
+card's encoder (Windows); `SCHATTER_GATE=off` sends the microphone as it is
 captured (always, not cleaned: a steady tone is no voice, and the gate would
 send none of it, so `e2e.sh` and `interop.sh` set this), `always` sends it
 always and cleaned, `voice` only while a voice is heard; this changes the run,

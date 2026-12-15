@@ -225,6 +225,17 @@ On Linux, with the real system services and no person:
   the secure desktop coming and going, the pointer drawn into it. The
   Windows job of `native.yml` says which of the two read the screen and
   how long a look took.
+- **A graphics card's encoder, on Windows.** `crates/video/src/encoder_mf.rs`
+  was compiled and never run on a card: neither this machine nor GitHub's
+  have one. What a card's encoder and the system's own share (the types,
+  the pictures in, the frames out, a keyframe on request) is tried by
+  `media_foundation_encodes_what_the_decoder_shows` where Windows has the
+  system's encoder; what only a card's does (saying on its own time when
+  it wants a picture and has a frame) is not tried at all. Not seen
+  either: what profile a card really sends, and whether a browser and
+  this client's decoder take it. The pictures still go to the card from
+  memory, not from the captured texture. On Linux nothing asks a
+  graphics card yet.
 - **A real room and a real voice.** The echo canceller and the voice gate
   ran on sound played by programs, not on a person with speakers and a
   microphone. The gate was measured on made-up speech and noise and on

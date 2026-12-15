@@ -1242,7 +1242,11 @@ versions the server does not (`native/README.md`). It runs on Linux
   picture a whole one. A look at the screen that shows what the last one
   showed is not encoded, but once a second. A picture is cut into as many
   slices as threads encode it (the cores there are, 4 at most, and none
-  for less than 270 rows); *text and code* is encoded as screen content,
+  for less than 270 rows); on Windows the graphics card encodes where
+  Media Foundation names an encoder of it that takes the pictures
+  (`encoder_mf.rs`; not with `SCHATTER_ENCODER=software`), and when it
+  fails or says nothing for half a second OpenH264 goes on from that
+  picture, with a keyframe. *Text and code* is encoded as screen content,
   *games and video* as moving pictures, which costs a third of the time
   and three times the bits. The colours are converted in whole numbers,
   in vector code where the processor has AVX2, so every machine sends the

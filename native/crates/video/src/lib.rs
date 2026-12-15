@@ -22,14 +22,20 @@ pub mod capture;
 mod codec;
 mod convert;
 mod encoder;
+#[cfg(windows)]
+mod encoder_mf;
 mod nal;
+mod screen_encoder;
 #[cfg(target_os = "linux")]
 pub mod wayland;
 
 pub use codec::Decoder;
 pub use convert::{bgra_to_i420_into, i420_to_bgra_as};
 pub use encoder::{BITRATE, Content, Encoder};
+#[cfg(windows)]
+pub use encoder_mf::MfEncoder;
 pub use nal::is_keyframe;
+pub use screen_encoder::ScreenEncoder;
 
 /// The largest width and the largest height of a picture that is decoded,
 /// converted or encoded. (The encoder's own limit is lower, see

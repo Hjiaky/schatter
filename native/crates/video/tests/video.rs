@@ -974,3 +974,76 @@ fn a_painted_window_is_captured() {
     // SAFETY: the window made above.
     unsafe { DestroyWindow(window) };
 }
+
+/// Media Foundation's encoders, where Windows has them: the system's own,
+/// which needs no graphics card, and a card's if there is one. Each is
+/// held to what OpenH264's is held to: the first frame is a keyframe with
+/// its parameter sets, one asked for comes, and this client's own decoder
+/// shows what went in. Where there is none (Wine), it says so and passes.
+#[cfg(windows)]
+#[test]
+fn media_foundation_encodes_what_the_decoder_shows() {
+    use schatter_video::MfEncoder;
+    type Make = fn(u32, u32, f32, u32) -> Result<MfEncoder, String>;
+    let kinds: [(&str, Make); 2] = [
+        ("the system's encoder", MfEncoder::system),
+        ("a graphics card's encoder", MfEncoder::new),
+    ];
+    for (name, make) in kinds {
+        let mut encoder = match make(1280, 720, 30.0, 4_000_000) {
+            Ok(encoder) => encoder,
+            Err(why) => {
+                println!("{name}: not here ({why})");
+                continue;
+            }
+        };
+        let mut decoder = Decoder::new().unwrap();
+        let at = std::time::Instant::now();
+        let (mut frames, mut keyframes, mut worst, mut bytes) = (0, 0, f64::INFINITY, 0);
+        let mut sent = std::collections::VecDeque::new();
+        for step in 0..60 {
+            let picture = screen(1280, 720, step);
+            let frame = encoder.encode(&picture, step == 40).unwrap();
+            sent.push_back(picture);
+            if frame.is_empty() {
+                continue;
+            }
+            bytes += frame.len();
+            if is_keyframe(&frame) {
+                keyframes += 1;
+                assert!(
+                    types(&frame).contains(&7),
+                    "{name}: a keyframe without its sets"
+                );
+            }
+            assert_eq!(
+                frames == 0,
+                is_keyframe(&frame) && keyframes == 1,
+                "{name}: frame {frames}"
+            );
+            let shown = decoder
+                .decode(&frame)
+                .unwrap_or_else(|e| panic!("{name}: frame {frames}: {e}"))
+                .expect("a picture per frame");
+            assert_eq!((shown.width, shown.height), (1280, 720));
+            // Frames come in the order the pictures went in.
+            let was = sent.pop_front().unwrap();
+            worst = worst.min(psnr(&was, &shown));
+            frames += 1;
+        }
+        println!(
+            "{name}: {frames} frames of 60, {keyframes} keyframes, worst {worst:.1} dB, {} kbit/s, \
+             {:.1} ms a picture",
+            bytes * 8 / 2 / 1000,
+            at.elapsed().as_secs_f64() * 1000.0 / 60.0
+        );
+        assert!(frames >= 50, "{name}: {frames} frames of 60");
+        assert_eq!(
+            keyframes, 2,
+            "{name}: the first frame and the one asked for"
+        );
+        assert!(worst > 28.0, "{name}: worst {worst:.1} dB");
+        encoder.set_bitrate(1_000_000);
+        assert!(encoder.bitrate() <= 4_000_000);
+    }
+}
