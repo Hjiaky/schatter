@@ -9,6 +9,9 @@ publish = false
 
 [dependencies]
 openh264 = "0.9"
+# The encoder is asked directly (`src/encoder.rs`): slices, threads and a bit
+# rate that changes are not in the crate above.
+openh264-sys2 = "0.9"
 log = "0.4"
 
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -17,6 +20,8 @@ x11rb = { version = "0.13", features = ["shm", "randr", "xfixes"] }
 ashpd = { version = "0.11", default-features = false, features = ["async-std"] }
 pipewire = "0.9"
 pollster = "0.2"
+# The memory the X server writes the screen into (`shmget`, `shmat`).
+libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_System_LibraryLoader"] }

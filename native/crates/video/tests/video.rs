@@ -5,7 +5,9 @@
 //! says how it is run.
 
 use schatter_video::capture::Capturer;
-use schatter_video::{Decoder, Encoder, Picture, bgra_to_i420, fit, i420_to_bgra, is_keyframe};
+use schatter_video::{
+    Content, Decoder, Encoder, Picture, bgra_to_i420, fit, fit_owned, i420_to_bgra, is_keyframe,
+};
 
 /// A small generator of the same numbers every run (xorshift64*).
 struct Rng(u64);
@@ -403,6 +405,94 @@ fn pictures_survive_the_codec() {
         .unwrap();
     assert_eq!(first[sps + 4], 66, "profile_idc");
     assert_eq!(first[sps + 5] & 0x40, 0x40, "constraint_set1_flag");
+}
+
+/// A picture large enough to be cut into slices for several threads comes
+/// out of the decoder as it went in, in both kinds of content, and the
+/// stream is still one this client's own checks let through.
+#[test]
+fn a_picture_in_slices_survives_the_codec() {
+    for content in [Content::Sharp, Content::Motion] {
+        let mut encoder = Encoder::with(1920, 1080, 30.0, 6_000_000, content).unwrap();
+        let mut decoder = Decoder::new().unwrap();
+        for step in 0..6 {
+            let picture = screen(1920, 1080, step);
+            let frame = encoder.encode(&picture, false).unwrap();
+            if frame.is_empty() {
+                continue;
+            }
+            assert_eq!(is_keyframe(&frame), step == 0, "{content:?} step {step}");
+            let shown = decoder
+                .decode(&frame)
+                .unwrap_or_else(|e| panic!("{content:?} step {step}: {e}"))
+                .expect("a picture");
+            assert_eq!((shown.width, shown.height), (1920, 1080));
+            let db = psnr(&picture, &shown);
+            assert!(db > 30.0, "{content:?} step {step}: {db:.1} dB");
+        }
+    }
+}
+
+/// The bit rate follows what is asked for while the stream runs, without a
+/// keyframe and without a new stream: the same decoder goes on.
+#[test]
+fn the_bit_rate_changes_while_it_runs() {
+    let mut rng = Rng(7);
+    let mut encoder = Encoder::with(640, 360, 30.0, 4_000_000, Content::Motion).unwrap();
+    let mut decoder = Decoder::new().unwrap();
+    // Noise, a quarter of it new in every picture: it takes whatever bits
+    // it gets. (All of it new would be a change of scene to the encoder,
+    // which answers those with a keyframe of its own.)
+    let mut picture = Picture {
+        width: 640,
+        height: 360,
+        bgra: rng.bytes(640 * 360 * 4),
+    };
+    let mut sent = |encoder: &mut Encoder, decoder: &mut Decoder, first: bool| {
+        let mut bytes = 0;
+        for n in 0..45 {
+            let fresh = rng.bytes(640 * 90 * 4);
+            picture.bgra[..fresh.len()].copy_from_slice(&fresh);
+            let frame = encoder.encode(&picture, false).unwrap();
+            if frame.is_empty() {
+                continue;
+            }
+            assert_eq!(is_keyframe(&frame), first && n == 0);
+            decoder.decode(&frame).unwrap();
+            // The first pictures are the rate control finding its way.
+            if n >= 15 {
+                bytes += frame.len();
+            }
+        }
+        bytes
+    };
+    let high = sent(&mut encoder, &mut decoder, true);
+    encoder.set_bitrate(500_000);
+    assert_eq!(encoder.bitrate(), 500_000);
+    let low = sent(&mut encoder, &mut decoder, false);
+    assert!(low * 3 < high, "{high} bytes at 4 Mbit/s, {low} at 0.5");
+    encoder.set_bitrate(4_000_000);
+    let again = sent(&mut encoder, &mut decoder, false);
+    assert!(again > low * 3, "{low} bytes at 0.5 Mbit/s, {again} at 4");
+    // Out of range is held to the range: the least there is, and what the
+    // encoder was made with.
+    encoder.set_bitrate(0);
+    assert_eq!(encoder.bitrate(), schatter_video::BITRATE.0);
+    encoder.set_bitrate(u32::MAX);
+    assert_eq!(encoder.bitrate(), 4_000_000);
+}
+
+/// A picture that fits is handed back as it is; one that does not is made
+/// what `fit` makes of it.
+#[test]
+fn a_picture_that_fits_is_not_copied() {
+    let picture = screen(64, 48, 0);
+    let at = picture.bgra.as_ptr();
+    let same = fit_owned(picture, 64, 48);
+    assert_eq!(same.bgra.as_ptr(), at);
+    let smaller = fit_owned(same.clone(), 32, 32);
+    assert_eq!(smaller, fit(&same, 32, 32));
+    assert_eq!((smaller.width, smaller.height), (32, 24));
 }
 
 #[test]

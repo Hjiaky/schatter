@@ -2,6 +2,7 @@
 //! monitor, or one window, with the pointer drawn in if one wants.
 
 use x11rb::connection::Connection;
+use x11rb::protocol::shm::ConnectionExt as _;
 use x11rb::protocol::xfixes::ConnectionExt as _;
 use x11rb::protocol::xproto::{
     AtomEnum, ConnectionExt, ImageFormat, ImageOrder, VisualClass, Window,
@@ -136,12 +137,90 @@ fn look() -> Result<Vec<Target>, String> {
     Ok(out)
 }
 
+/// Memory this program and the X server both see: the server writes the
+/// screen into it, which saves sending every picture through the socket.
+struct Shared {
+    /// The name the X server knows it by.
+    seg: u32,
+    at: *mut u8,
+    len: usize,
+}
+
+// SAFETY: the memory is this object's alone on this side, and only read.
+unsafe impl Send for Shared {}
+
+impl Shared {
+    /// `len` bytes, or `None` where the server and this program do not
+    /// share memory (another machine, a server without MIT-SHM, a refusal).
+    fn new(connection: &RustConnection, len: usize) -> Option<Self> {
+        connection.shm_query_version().ok()?.reply().ok()?;
+        // SAFETY: plain system calls; every result is checked, and the
+        // memory is marked to go away with its last user right after both
+        // sides hold it, so that nothing is left behind if this program dies.
+        unsafe {
+            let id = libc::shmget(libc::IPC_PRIVATE, len, libc::IPC_CREAT | 0o600);
+            if id < 0 {
+                return None;
+            }
+            let at = libc::shmat(id, std::ptr::null(), 0);
+            if at as isize == -1 {
+                libc::shmctl(id, libc::IPC_RMID, std::ptr::null_mut());
+                return None;
+            }
+            let seg = connection.generate_id().ok();
+            let attached = seg.is_some_and(|seg| {
+                connection
+                    .shm_attach(seg, id as u32, false)
+                    .ok()
+                    .is_some_and(|cookie| cookie.check().is_ok())
+            });
+            libc::shmctl(id, libc::IPC_RMID, std::ptr::null_mut());
+            match (seg, attached) {
+                (Some(seg), true) => Some(Self {
+                    seg,
+                    at: at.cast(),
+                    len,
+                }),
+                _ => {
+                    libc::shmdt(at);
+                    None
+                }
+            }
+        }
+    }
+
+    /// The first `out.len()` bytes, if there are that many.
+    fn read(&self, out: &mut [u8]) -> bool {
+        if out.len() > self.len {
+            return false;
+        }
+        // SAFETY: `at` is `len` bytes of attached memory, `out` is not part
+        // of it. The server writes there only while it answers a request of
+        // this connection, and that answer has been read.
+        unsafe { std::ptr::copy_nonoverlapping(self.at, out.as_mut_ptr(), out.len()) };
+        true
+    }
+
+    fn close(self, connection: &RustConnection) {
+        let _ = connection.shm_detach(self.seg);
+        let _ = connection.flush();
+    }
+}
+
+impl Drop for Shared {
+    fn drop(&mut self) {
+        // SAFETY: attached in `new`, detached once.
+        unsafe { libc::shmdt(self.at.cast()) };
+    }
+}
+
 /// The whole X11 screen (root window of the default screen of `$DISPLAY`).
 ///
-/// Each grab is a plain `GetImage` request: the server sends the pixels over
-/// its socket. (MIT-SHM, which would save that copy, is not used.) The screen
-/// has to have the usual layout: a TrueColor visual of depth 24 or 32 with 32
-/// bits per pixel stored as B G R X.
+/// The server writes each picture into memory it shares with this program
+/// (MIT-SHM); where it cannot (a display on another machine), each grab is
+/// a plain `GetImage` request and the pixels come over its socket. The
+/// screen has to have the usual layout: a TrueColor visual of depth 24 or 32
+/// with 32 bits per pixel stored as B G R X.
 pub struct Capturer {
     connection: RustConnection,
     root: Window,
@@ -151,9 +230,64 @@ pub struct Capturer {
     region: (i16, i16, u16, u16),
     target: Target,
     pointer: bool,
+    /// Room for the whole screen, where memory is shared; `None` after it
+    /// failed once, and then for good.
+    shared: Option<Shared>,
+    /// Whether sharing memory is still to be tried.
+    try_shared: bool,
 }
 
 impl Capturer {
+    /// Whether the last picture came through shared memory.
+    pub fn shared(&self) -> bool {
+        self.shared.is_some()
+    }
+
+    /// The region as the server writes it into shared memory, or `None`
+    /// where that does not work (and is then not tried again).
+    fn grab_shared(&mut self) -> Option<Vec<u8>> {
+        let len = self.width as usize * self.height as usize * 4;
+        if self.shared.as_ref().is_some_and(|s| s.len < len) {
+            // The screen grew: room for the new one.
+            if let Some(old) = self.shared.take() {
+                old.close(&self.connection);
+            }
+            self.try_shared = true;
+        }
+        if self.shared.is_none() && std::mem::take(&mut self.try_shared) {
+            // Room for the whole screen, so that a window or monitor that
+            // changes its size needs no new memory.
+            let geometry = self.connection.get_geometry(self.root).ok()?.reply().ok()?;
+            let whole = usize::from(geometry.width) * usize::from(geometry.height) * 4;
+            self.shared = Shared::new(&self.connection, whole.max(len));
+        }
+        let shared = self.shared.as_ref()?;
+        let reply = self
+            .connection
+            .shm_get_image(
+                self.root,
+                self.region.0,
+                self.region.1,
+                self.region.2,
+                self.region.3,
+                !0,
+                ImageFormat::Z_PIXMAP.into(),
+                shared.seg,
+                0,
+            )
+            .ok()
+            .and_then(|cookie| cookie.reply().ok());
+        let mut bgra = vec![0u8; len];
+        let read = reply.is_some_and(|r| r.size as usize == len) && shared.read(&mut bgra);
+        if !read {
+            if let Some(old) = self.shared.take() {
+                old.close(&self.connection);
+            }
+            return None;
+        }
+        Some(bgra)
+    }
+
     /// Connects to the X server named by `$DISPLAY`. `Err` with a plain
     /// reason when there is no display, or when its screen is laid out in a
     /// way this cannot read.
@@ -214,6 +348,8 @@ impl Capturer {
             region: (0, 0, width as u16, height as u16),
             target: Target::Screen,
             pointer: false,
+            shared: None,
+            try_shared: true,
         };
         capturer.measure()?;
         Ok(capturer)
@@ -360,21 +496,25 @@ impl Capturer {
     /// The screen now. Alpha is forced to 255.
     pub fn grab(&mut self) -> Result<Picture, String> {
         self.measure()?;
-        let image = self
-            .connection
-            .get_image(
-                ImageFormat::Z_PIXMAP,
-                self.root,
-                self.region.0,
-                self.region.1,
-                self.region.2,
-                self.region.3,
-                !0,
-            )
-            .map_err(|e| format!("lost the X display: {e}"))?
-            .reply()
-            .map_err(|e| format!("cannot read the screen: {e}"))?;
-        let mut bgra = image.data;
+        let mut bgra = match self.grab_shared() {
+            Some(bgra) => bgra,
+            None => {
+                self.connection
+                    .get_image(
+                        ImageFormat::Z_PIXMAP,
+                        self.root,
+                        self.region.0,
+                        self.region.1,
+                        self.region.2,
+                        self.region.3,
+                        !0,
+                    )
+                    .map_err(|e| format!("lost the X display: {e}"))?
+                    .reply()
+                    .map_err(|e| format!("cannot read the screen: {e}"))?
+                    .data
+            }
+        };
         if bgra.len() != self.width as usize * self.height as usize * 4 {
             return Err(format!(
                 "the X server sent {} bytes for a screen of {}x{}",

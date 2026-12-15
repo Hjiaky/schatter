@@ -1233,10 +1233,20 @@ versions the server does not (`native/README.md`). It runs on Linux
   everything is darker). Each watched screen is one picture (`stage.rs`)
   that a decoder sets anew and Rune draws again by itself; the window is
   woken only when a screen comes, goes or changes its size. Sharing captures the screen, a monitor or
-  a window (X11, or GDI on Windows; under Wayland what the desktop's
+  a window (X11, into memory the X server shares with the program where
+  it does, MIT-SHM; GDI on Windows; under Wayland what the desktop's
   portal hands over through PipeWire), at the size, rate and bit rate the
   settings give, the web client's table; a viewer's request makes the next
-  picture a whole one. A stream the desktop ends (its own "stop sharing",
+  picture a whole one. A look at the screen that shows what the last one
+  showed is not encoded, but once a second. A picture is cut into as many
+  slices as threads encode it (the cores there are, 4 at most, and none
+  for less than 270 rows); *text and code* is encoded as screen content,
+  *games and video* as moving pictures, which costs a third of the time
+  and three times the bits. The colours are converted in whole numbers,
+  in vector code where the processor has AVX2, so every machine sends the
+  same bytes for the same screen. What each step costs is measured by
+  `cargo run --release -p schatter-video --example measure`
+  (`docs/testing.md` keeps what it printed). A stream the desktop ends (its own "stop sharing",
   a closed window) ends the share; its last picture is not sent on. On
   Linux the screen's sound comes from a sink of its
   own that every other program is linked into (`pactl`, `pw-link`,
@@ -1395,7 +1405,10 @@ It holds to the rules of the core, with these ends of its own:
 
 - **Threads:** the window's; `net` (tokio on that one thread); a `decode`
   thread per watched screen (4 at most, counted until they have ended,
-  also after their track did); `share` while sharing, with `share-links`
+  also after their track did), which cuts a large picture into bands and
+  turns them into pixels on up to 4 threads that end with the picture;
+  `share` while sharing, which does the same the other way and has
+  OpenH264's own threads under it (4 at most, one per slice), with `share-links`
   and `share-sound` on Linux, `share-sound` on Windows, and `portal` and
   `pipewire` under Wayland; while the sound card is open (a call, a test
   of the microphone, a tone or a game's sound),

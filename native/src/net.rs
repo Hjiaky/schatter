@@ -36,7 +36,7 @@ use schatter_game::sound::{Bank, Sound};
 use schatter_game::{GameHandle, Inlet, Link, Setup};
 use schatter_gate::{Gate, Settings};
 use schatter_video::capture::Capturer;
-use schatter_video::{Decoder, Encoder};
+use schatter_video::{Content, Decoder, Encoder};
 use tokio::sync::mpsc;
 
 use crate::fetch::{self, Fetcher, MetaFile, Progress, Upload, Wanted};
@@ -3702,8 +3702,12 @@ impl Screen {
     }
 }
 
-/// A thread that looks at the screen ten times a second and hands over
-/// each look as an encoded picture, until its [`Share`] is dropped.
+/// How often a screen that does not change is sent all the same.
+const STILL_EVERY: Duration = Duration::from_secs(1);
+
+/// A thread that looks at the screen as often as the settings say and hands
+/// over each look that differs from the last as an encoded picture, until
+/// its [`Share`] is dropped.
 fn share_on_a_thread(
     side: mpsc::Sender<Side>,
     bitrate: u32,
@@ -3774,44 +3778,69 @@ fn share_on_a_thread(
                 }
             };
             let fps = options.fps.clamp(1, 60);
+            let content = if options.motion {
+                Content::Motion
+            } else {
+                Content::Sharp
+            };
             // A small picture of what is shared, for the window, once a second.
             let live = AtomicBool::new(true);
             let mut previewed: Option<Instant> = None;
             let mut encoder: Option<Encoder> = None;
+            // What was encoded last, and when: a screen that has not changed
+            // is not encoded again, but once a second, so that whoever
+            // watches knows the share is alive.
+            let mut last: Option<(schatter_video::Picture, Instant)> = None;
             let began = Instant::now();
             let mut n = 0u32;
             while !stop.load(Ordering::Relaxed) {
                 let picture = match screen.grab() {
-                    Ok(picture) => schatter_video::fit(&picture, options.max.0, options.max.1),
+                    Ok(picture) => schatter_video::fit_owned(picture, options.max.0, options.max.1),
                     Err(why) => return fail(why),
                 };
-                if previewed.is_none_or(|at| at.elapsed() > Duration::from_secs(1)) {
-                    previewed = Some(Instant::now());
-                    stage.show(OWN_SCREEN, schatter_video::fit(&picture, 432, 320), &live);
-                }
-                let size = (picture.width, picture.height);
-                if encoder.as_ref().map(Encoder::size) != Some(size) {
-                    // The screen changed its size: a new encoder, which
-                    // starts with a whole picture.
-                    encoder = match Encoder::new(size.0, size.1, fps as f32, bitrate) {
-                        Ok(encoder) => Some(encoder),
-                        Err(why) => return fail(why),
-                    };
-                    keyframe.store(true, Ordering::Relaxed);
-                }
-                if let Some(encoder) = &mut encoder {
-                    match encoder.encode(&picture, keyframe.swap(false, Ordering::Relaxed)) {
-                        Ok(frame) if !frame.is_empty() => {
-                            // A connection that cannot take them loses
-                            // pictures here, not sound.
-                            let _ = side.try_send(Side::Picture(frame));
+                let whole = keyframe.swap(false, Ordering::Relaxed);
+                let still = !whole
+                    && last
+                        .as_ref()
+                        .is_some_and(|(shown, at)| at.elapsed() < STILL_EVERY && *shown == picture);
+                if !still {
+                    if previewed.is_none_or(|at| at.elapsed() > Duration::from_secs(1)) {
+                        previewed = Some(Instant::now());
+                        stage.show(OWN_SCREEN, schatter_video::fit(&picture, 432, 320), &live);
+                    }
+                    let size = (picture.width, picture.height);
+                    let mut whole = whole;
+                    if encoder.as_ref().map(Encoder::size) != Some(size) {
+                        // The screen changed its size: a new encoder, which
+                        // starts with a whole picture.
+                        encoder = match Encoder::with(size.0, size.1, fps as f32, bitrate, content)
+                        {
+                            Ok(encoder) => Some(encoder),
+                            Err(why) => return fail(why),
+                        };
+                        whole = true;
+                    }
+                    if let Some(encoder) = &mut encoder {
+                        match encoder.encode(&picture, whole) {
+                            Ok(frame) if !frame.is_empty() => {
+                                // A connection that cannot take them loses
+                                // pictures here, not sound.
+                                let _ = side.try_send(Side::Picture(frame));
+                                last = Some((picture, Instant::now()));
+                            }
+                            // Left out to hold the bit rate: the next look
+                            // at the screen is encoded, changed or not.
+                            Ok(_) => last = None,
+                            Err(why) => return fail(why),
                         }
-                        Ok(_) => {}
-                        Err(why) => return fail(why),
                     }
                 }
-                n += 1;
-                let due = began + Duration::from_micros(u64::from(n) * 1_000_000 / u64::from(fps));
+                // The next look is due a whole number of pictures after the
+                // start; one that took too long is not made up for.
+                let per = 1_000_000 / u64::from(fps);
+                let passed = began.elapsed().as_micros() as u64;
+                n = n.max((passed / per) as u32) + 1;
+                let due = began + Duration::from_micros(u64::from(n) * per);
                 std::thread::sleep(due.saturating_duration_since(Instant::now()));
             }
         }

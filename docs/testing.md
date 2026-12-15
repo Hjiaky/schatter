@@ -639,6 +639,26 @@ desktop:
 - [ ] **Sharing.** Share from the native client: B sees the whole screen, readable, at the
   rate chosen in the settings. Then one monitor of two, then one window, with and without the
   pointer. Under Wayland the desktop's dialog asks what to share, and B sees that.
+  What a picture costs, 2026-12-15 (`cargo run --release -p schatter-video --example measure`;
+  made-up pictures, a page of "text" that scrolls twice a second with a quarter that always
+  moves; four virtual cores of a Xeon at 2.1 GHz with AVX2, nothing else running; milliseconds,
+  mean):
+
+  | | before | now |
+  | --- | --- | --- |
+  | a look at the X11 screen, 1920 × 1080 | 11.3 (through the socket) | 3.0 (shared memory) |
+  | a copy of a picture that already fits | 4.8 | none |
+  | BGRA to I420, 1920 × 1080 | 3.6 | 1.2 |
+  | encode, 1920 × 1080, text and code | 27 | 15 to 18 |
+  | encode, 1920 × 1080, games and video | 27 | 6 to 8 |
+  | encode, 2560 × 1440, games and video | 41 | 12 |
+  | decode to pixels, 1920 × 1080 | 15 | 7 to 9 |
+  | decode to pixels, 2560 × 1440 | 21 | 12 to 15 |
+
+  So on that machine a share in 1920 × 1080 has time for 60 pictures a second as games and
+  video and for 45 as text and code, where it had time for 23; and a screen that does not
+  change costs a look and a comparison (4 ms), not an encoded picture. Encoded in software
+  on both systems: no graphics card was asked, and none was there to ask.
 - [ ] **The screen's sound.** On Linux with PipeWire, share with sound while a video plays: B
   hears the video and not A's voice twice; A's own soundboard is not in it. Then
   `native/share-sound.sh` on that machine.
