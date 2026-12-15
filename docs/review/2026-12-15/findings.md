@@ -261,3 +261,16 @@ seeding harness as an `#[ignore]` test.
 | R2-24-4 | Low | run | `e2e/voice-local.mjs`, `hostile.mjs` and `render.mjs` are not run in CI (`ci.yml:123-124` runs only `smoke` and `older`); `voice-local` takes 8.1 s | Add them to the `e2e` job |
 | R2-24-5 | Info | read | `mayHold` (`voice.svelte.ts:1356`) accepts our own id: a server can name a stream after us, and its meter fights the local one | `user !== me` |
 | R2-24-6 | Info | run | RNNoise costs 1.54 % of a core per call and runs while muted, deafened or not pressing push-to-talk | Skip the detector while the gate is closed |
+
+## 05 Server: voice and screen sharing
+
+| id | sev | how | finding | fix |
+|---|---|---|---|---|
+| R2-05-1 | Low | run | Unwatching and watching again gets around the keyframe ration: each new track has a fresh `Asks` (`voice.rs:1406`) and `Cmd::Answer` asks the sharer directly (`:968-973`). 12 forced keyframes in 8 s where the ration allows 3; every viewer pays | Keep the ration per (viewer, origin) on the `Peer`; send the watch-start request through it |
+| R2-05-2 | Low | run | A share started again after a codec change asks the sharer for no keyframe (`voice.rs:957-967`), and one sent before the engine reads the answer is dropped (`:1637-1639`): viewers wait for their own PLI | A `keyframe_due` flag, asked on the first packet of the new capture |
+| R2-05-3 | Low | run | Each `voice_join` costs about 1 ms on the single voice thread (954 µs building the `Rtc`, `voice.rs:1049-1058`): 100 accounts sending their 10 joins hold every call about 1 s | Build the `Rtc` and answer in `spawn_blocking` in the handler |
+| R2-05-4 | Info | run | An offer that parses but names too many streams is still announced as a join then a leave, and ends the member's other voice connection (`ws.rs:1575` checks only `is_offer`) | `is_offer` also requires `modest(offer)` |
+| R2-05-5 | Info | run | Engine fixed costs at 500 peers: 53 µs per wake-up, 555 µs per `negotiate` pass (O(N²) across the server); one join in a channel of 50 is 49 passes, about 27 ms | Negotiate per channel; timers by deadline |
+
+Seen in passing: one hostile viewer claiming only H.264 moves an honest share
+to H.264 (`onScreenCodecs` takes the intersection; area 24).
