@@ -1448,6 +1448,8 @@ try {
   // through the connection, as a screen will. The owner gives two cases, the server rolls
   // what is in one, what is worn and an uploaded picture are told to everyone, and what is
   // thrown away is gone for everyone.
+  // When Gus last changed his card here, for the screens below to wait on his budget.
+  let cardsSetAt = 0;
   {
     const mine = (page) => page.evaluate(() => JSON.parse(JSON.stringify(window.__schatter.active.cases)));
     if (!(await olivia.evaluate(() => window.__schatter.active.casesOn && window.__schatter.active.canSwitchCases))) {
@@ -1509,6 +1511,7 @@ try {
 
     await gus.evaluate(() => window.__schatter.active.setCard(null));
     await olivia.waitForFunction((id) => window.__schatter.active.cardOf(id) === undefined, gusId);
+    cardsSetAt = Date.now();
     await gus.evaluate((id) => window.__schatter.active.dropItem(id), item.id);
     await olivia.waitForFunction((id) => window.__schatter.active.skinOf(id) === undefined, gusId);
     await gus.waitForFunction((id) => !window.__schatter.active.cases.items.some((i) => i.id === id), item.id);
@@ -1600,6 +1603,10 @@ try {
       }),
       'base64',
     );
+    // Choosing and removing a picture is two more on the member's profile budget (three, one
+    // back every five seconds), two of which went just above. How long the opening in between
+    // takes is the animation's business, so the budget is waited for rather than counted on.
+    await gus.waitForTimeout(Math.max(0, cardsSetAt + 10_000 - Date.now()));
     await gus.getByTestId('open-settings').click();
     await gus.getByTestId('settings-tab-profile').click();
     await gus.getByTestId('card-file').setInputFiles({ name: 'band.png', mimeType: 'image/png', buffer: band });
