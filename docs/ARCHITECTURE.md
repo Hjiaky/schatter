@@ -271,7 +271,8 @@ so a direction override cannot turn it around, and shows a host that is
 not plain ASCII as the browser goes to it (`xn--…`). Colours a server
 gives (groups, sounds) go into a style only as `#rrggbb`.
 
-The composer has a line of formats above it, folded away until its button is
+The composer has a line of formats inside it, above the writing and a step
+apart from it in tone (`--fill-hover`), folded away until its button is
 pressed (the settings keep that). It holds one button for each format there
 is and no other: bold, italic, spoiler, code, a code block, a quote. A button
 shows what to type for its format, and types it around the selection when

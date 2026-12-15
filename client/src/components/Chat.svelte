@@ -1039,21 +1039,6 @@
       {/each}
     </ul>
   {/if}
-  {#if !app.settings.data.formatsFolded && !timedOutUntil && conn.can(channel.id, 'send')}
-    {#if drafted !== null}
-      <div class="draft text scroll" role="status" aria-label={t('chat.formatPreview')} data-testid="format-preview">
-        <Rich content={drafted} {nameOf} me={conn.me?.id} />
-      </div>
-    {/if}
-    <div class="formats" id="formats" role="toolbar" aria-label={t('chat.format')} data-testid="formats">
-      {#each FORMATS as f (f.id)}
-        <!-- The pointer does not take the focus: the selection in the composer stays. -->
-        <button data-testid="format-{f.id}" aria-label={t(`chat.format.${f.id}`)} onpointerdown={(e) => e.preventDefault()} onclick={() => mark(f.id)}>
-          <span class="mark">{f.open}</span><span class="word" data-format={f.id}>{t(`chat.format.${f.id}`)}</span><span class="mark">{f.close}</span>
-        </button>
-      {/each}
-    </div>
-  {/if}
   <div
     class="composer"
     class:eph
@@ -1062,78 +1047,97 @@
     ondragover={(e) => canAttach && e.preventDefault()}
     ondrop={onDrop}
   >
-    {#if canAttach}
-      <button class="icon-btn" aria-label={t('chat.attach')} data-testid="attach" onclick={() => fileInput?.click()}>
-        <Icon name="clip" />
-      </button>
-      <input
-        bind:this={fileInput}
-        type="file"
-        multiple
-        hidden
-        data-testid="attach-file"
-        onchange={(e) => {
-          addFiles(e.currentTarget.files ?? []);
-          e.currentTarget.value = '';
-        }}
-      />
+    {#if !app.settings.data.formatsFolded}
+      <div class="above" id="formats">
+        {#if drafted !== null}
+          <div class="draft text scroll" role="status" aria-label={t('chat.formatPreview')} data-testid="format-preview">
+            <Rich content={drafted} {nameOf} me={conn.me?.id} />
+          </div>
+        {/if}
+        <div class="formats" role="toolbar" aria-label={t('chat.format')} data-testid="formats">
+          {#each FORMATS as f (f.id)}
+            <!-- The pointer does not take the focus: the selection in the composer stays. -->
+            <button data-testid="format-{f.id}" aria-label={t(`chat.format.${f.id}`)} onpointerdown={(e) => e.preventDefault()} onclick={() => mark(f.id)}>
+              <span class="mark">{f.open}</span><span class="word" data-format={f.id}>{t(`chat.format.${f.id}`)}</span><span class="mark">{f.close}</span>
+            </button>
+          {/each}
+        </div>
+      </div>
     {/if}
-    {#if canEph}
+    <div class="row">
+      {#if canAttach}
+        <button class="icon-btn" aria-label={t('chat.attach')} data-testid="attach" onclick={() => fileInput?.click()}>
+          <Icon name="clip" />
+        </button>
+        <input
+          bind:this={fileInput}
+          type="file"
+          multiple
+          hidden
+          data-testid="attach-file"
+          onchange={(e) => {
+            addFiles(e.currentTarget.files ?? []);
+            e.currentTarget.value = '';
+          }}
+        />
+      {/if}
+      {#if canEph}
+        <button
+          class="icon-btn"
+          class:active={eph}
+          aria-pressed={eph}
+          aria-label={t('chat.eph.toggle')}
+          title={t('chat.eph.toggle')}
+          data-testid="eph-toggle"
+          onclick={toggleEph}
+        >
+          <Icon name="timer" />
+        </button>
+      {/if}
       <button
         class="icon-btn"
-        class:active={eph}
-        aria-pressed={eph}
-        aria-label={t('chat.eph.toggle')}
-        title={t('chat.eph.toggle')}
-        data-testid="eph-toggle"
-        onclick={toggleEph}
+        aria-expanded={!app.settings.data.formatsFolded}
+        aria-controls="formats"
+        aria-label={t('chat.format')}
+        title={t('chat.format')}
+        data-testid="formats-toggle"
+        onclick={toggleFormats}
       >
-        <Icon name="timer" />
+        <Icon name="format" />
       </button>
-    {/if}
-    <button
-      class="icon-btn"
-      aria-expanded={!app.settings.data.formatsFolded}
-      aria-controls="formats"
-      aria-label={t('chat.format')}
-      title={t('chat.format')}
-      data-testid="formats-toggle"
-      onclick={toggleFormats}
-    >
-      <Icon name="format" />
-    </button>
-    <textarea
-      onpaste={onPaste}
-      oninput={findSuggest}
-      onclick={findSuggest}
-      onkeyup={(e) => {
-        if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'Home' || e.key === 'End') findSuggest();
-      }}
-      onblur={() => (suggest = null)}
-      bind:this={input}
-      bind:value={draft}
-      data-testid="composer"
-      rows="1"
-      maxlength={maxContent}
-      placeholder={t(eph ? 'chat.eph.placeholder' : 'chat.composer.placeholder', { label })}
-      aria-label={t(eph ? 'chat.eph.placeholder' : 'chat.composer.placeholder', { label })}
-      onkeydown={onKey}
-    ></textarea>
-    {#if draft.length > maxContent - 400}
-      <span class="remaining hint">{maxContent - draft.length}</span>
-    {/if}
-    {#if draft.trim() || chips.length || (eph && ephChips.length)}
-      <button
-        class="icon-btn send"
-        aria-label={t('chat.send')}
-        data-testid="send"
-        disabled={waiting}
-        title={waiting ? t('chat.waitingFiles') : undefined}
-        onclick={send}
-      >
-        <Icon name="send" />
-      </button>
-    {/if}
+      <textarea
+        onpaste={onPaste}
+        oninput={findSuggest}
+        onclick={findSuggest}
+        onkeyup={(e) => {
+          if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'Home' || e.key === 'End') findSuggest();
+        }}
+        onblur={() => (suggest = null)}
+        bind:this={input}
+        bind:value={draft}
+        data-testid="composer"
+        rows="1"
+        maxlength={maxContent}
+        placeholder={t(eph ? 'chat.eph.placeholder' : 'chat.composer.placeholder', { label })}
+        aria-label={t(eph ? 'chat.eph.placeholder' : 'chat.composer.placeholder', { label })}
+        onkeydown={onKey}
+      ></textarea>
+      {#if draft.length > maxContent - 400}
+        <span class="remaining hint">{maxContent - draft.length}</span>
+      {/if}
+      {#if draft.trim() || chips.length || (eph && ephChips.length)}
+        <button
+          class="icon-btn send"
+          aria-label={t('chat.send')}
+          data-testid="send"
+          disabled={waiting}
+          title={waiting ? t('chat.waitingFiles') : undefined}
+          onclick={send}
+        >
+          <Icon name="send" />
+        </button>
+      {/if}
+    </div>
   </div>
 </footer>
 
@@ -1518,19 +1522,31 @@
     animation: settle var(--dur) var(--ease);
   }
 
+  .row {
+    display: flex;
+    align-items: flex-end;
+    gap: var(--s2);
+    padding: var(--s2) var(--s2) var(--s2) var(--s4);
+  }
+
+  /* Inside the composer, above the writing and a step apart from it in tone: the draft as it
+     will be read, and the formats there are. */
+  .above {
+    padding: var(--s2) var(--s2) var(--s1);
+    background: var(--fill-hover);
+    animation: settle var(--dur) var(--ease);
+  }
+
   /* What can be written, as it is written: a line of quiet buttons, each one its own example. */
   .formats {
     display: flex;
     flex-wrap: wrap;
     gap: var(--s1);
-    padding: 0 var(--s2) var(--s2);
-    animation: settle var(--dur) var(--ease);
   }
 
   .draft {
     max-height: 9em;
-    padding: 0 var(--s4) var(--s2);
-    color: var(--text-2);
+    padding: 0 var(--s2) var(--s2);
   }
 
   .formats button {
@@ -1573,10 +1589,7 @@
   }
 
   .composer {
-    display: flex;
-    align-items: flex-end;
-    gap: var(--s2);
-    padding: var(--s2) var(--s2) var(--s2) var(--s4);
+    overflow: hidden;
     border-radius: var(--radius);
     background: var(--fill);
     outline: 2px solid transparent;
