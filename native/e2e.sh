@@ -3,7 +3,7 @@
 # window manager (the window is drawn only once it is told it is shown),
 # Vulkan on the CPU. Screenshots go to the directory given, if one is.
 #
-#   apt install xvfb openbox xdotool imagemagick mesa-vulkan-drivers dbus
+#   apt install xvfb openbox xdotool xterm imagemagick mesa-vulkan-drivers dbus
 #   ./e2e.sh [/tmp/shots]
 set -euo pipefail
 cd "$(dirname "$0")"

@@ -38,7 +38,7 @@ jobs:
             libwayland-dev libvulkan-dev libfontconfig-dev libxcb1-dev libasound2-dev \
             libpipewire-0.3-dev clang dbus pipewire pipewire-pulse pipewire-alsa wireplumber pulseaudio-utils \
             xdg-desktop-portal gstreamer1.0-pipewire gstreamer1.0-plugins-base gstreamer1.0-tools \
-            sway grim xserver-xorg-core xserver-xorg-video-dummy x11-xserver-utils xvfb openbox xdotool imagemagick mesa-vulkan-drivers
+            sway grim xserver-xorg-core xserver-xorg-video-dummy x11-xserver-utils xvfb openbox xdotool xterm imagemagick mesa-vulkan-drivers
       - run: cargo fmt --all -- --check
         working-directory: native
       # --locked everywhere: Rune builds only with the versions in native/Cargo.lock.
@@ -131,8 +131,19 @@ jobs:
           if-no-files-found: error
       # One at a time and aloud, so that a test that takes the process with
       # it is named. (To be taken out once the audio tests hold here.)
-      - run: cargo test -p schatter-audio --lib --locked -- --test-threads=1 --nocapture
+      - name: The audio tests, apart
+        working-directory: native
+        shell: bash
         continue-on-error: true
+        env:
+          SCHATTER_AUDIO_EXPECT_NONE: 1
+        run: |
+          cargo test -p schatter-audio --lib --locked --no-run
+          for what in "--test-threads=1" the_system_without echo:: mixer:: stereo48:: devices:: codec:: ""; do
+            echo "::group::audio tests: $what"
+            cargo test -p schatter-audio --lib --locked -- --nocapture $what && echo "HELD: $what" || echo "DIED: $what"
+            echo "::endgroup::"
+          done
       - run: cargo test --workspace --locked --no-fail-fast
         working-directory: native
         env:
