@@ -498,3 +498,28 @@ pass; R14-1 to R14-7 hold; the new `guide` command and sounds are bounded.
 
 Ideas: end a finished game's thread in the host; one generated table of sound
 kinds for both hosts.
+
+## 25 Desktop shell: Electron
+
+Run under Xvfb, dev app and a packaged `linux-unpacked` build.
+
+| id | sev | how | finding | fix |
+|---|---|---|---|---|
+| R2-25-1 | Med | run | A server down for more than about 91 s is given up for good (`retry.ts:5` `RETRY_LIMIT = 8`; `server.svelte.ts:993-1003`): an app in the tray stays offline all day, the tray shows nothing, every mention is lost. A two-minute upgrade is enough (150 s outage: still offline 90 s after the server was back). Compare R2-11-1 | After giving up on a server reached before, keep trying slowly (every 5 minutes with jitter); retry on window show and `powerMonitor` resume; a third tray icon for "offline" |
+| R2-25-2 | Low | run | Nothing handles a crashed page process: blank window, stale tray, no notifications (`main.js:665-697`) | `render-process-gone` → reload, limited; a check in `--auto` |
+| R2-25-3 | Low | run | `APPIMAGE` from the environment is believed (`main.js:40`, `299`): a Schatter not run from its AppImage but started from a program that is one writes that program into its desktop entry, and an update would overwrite that program's file (second step read) | Believe it only when `execPath` lies under `APPDIR` |
+| R2-25-4 | Low | read | Electron three patches behind again (44.11.6; 44.12.2 of 2026-12-08); `npm audit` does not see it | Bump; a step in `audit.yml` or Dependabot for `electron` |
+| R2-25-5 | Low | read | The Windows package's fuses are never read: `check.mjs --packaged` runs in the Linux job only (`release.yml:46`) | Run it in the Windows job |
+| R2-25-6 | Info | run | Hidden in the tray the app uses 4× the CPU of when shown (1.47 against 0.34 s a minute); `visibilityState` stays `visible` after `win.hide()`. Xvfb only: check on a real desktop | Compare minimised; upstream |
+| R2-25-7 | Info | read | `share-audio` is not serialised: overlapping calls leak a 2 s `pw-dump` timer or leave the sink on (`main.js:144-191`) | One promise chain |
+| R2-25-8 | Info | read | The desktop entry's `Exec` does not escape `%` (`main.js:39`) | `%%`, doubled backslashes |
+| R2-25-9 | Info | read | Docs: `ARCHITECTURE.md:762` says the release does not run `check.mjs --packaged` (it does); `:2219` says on the AppImage (it is `linux-unpacked`); fix-11 lists R18-10 as open (it is fixed) | Correct the lines |
+
+Held: `check.mjs` 25 of 25; fuses on the packaged build; launcher switches
+start nothing; no spell-check dictionary is fetched; update checks.
+
+Ideas: start at login (off by default); a hint where GNOME shows no tray icon;
+one `pw-dump --monitor` instead of 30 processes a minute.
+
+Seen in passing: `caseClock` (`server.svelte.ts:508-513`) wakes the page every
+second per connection, also in the tray and on servers without cases.
