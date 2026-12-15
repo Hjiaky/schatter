@@ -250,3 +250,14 @@ Ideas: `PRAGMA optimize` at open and hourly; a plan test over every statement
 that fails on `SCAN` of a table members can grow; `last_seq` per channel so
 `ready` stops computing counts; a read connection outside the turn; keep the
 seeding harness as an `#[ignore]` test.
+
+## 24 Web client: voice
+
+| id | sev | how | finding | fix |
+|---|---|---|---|---|
+| R2-24-1 | Med | run | The soundboard cache is keyed `server:<file>` with no server in the key, and the bytes are never checked against the hash (`Soundboard.svelte:58`, `:65-69`; `voice.svelte.ts:309,820`). One server can choose what another server's button plays into that server's call; reproduced with 0 requests to the honest server | Key by server; check fetched bytes against the hash |
+| R2-24-2 | Med | run | A mic test stopped while the microphone is still being fetched (permission prompt open) starts anyway with the dialog closed: `stopTest()` only acts once `testing` is set (`voice.svelte.ts:769-797`). The mic stays live with nothing on screen | A `testPending` flag; a step in `voice-local.mjs` |
+| R2-24-3 | Low | read | A server sound is fetched with `response.arrayBuffer()` and no size limit; everything else uses `bodyUpTo` | `bodyUpTo(response, conn.pictureLimits[0])` |
+| R2-24-4 | Low | run | `e2e/voice-local.mjs`, `hostile.mjs` and `render.mjs` are not run in CI (`ci.yml:123-124` runs only `smoke` and `older`); `voice-local` takes 8.1 s | Add them to the `e2e` job |
+| R2-24-5 | Info | read | `mayHold` (`voice.svelte.ts:1356`) accepts our own id: a server can name a stream after us, and its meter fights the local one | `user !== me` |
+| R2-24-6 | Info | run | RNNoise costs 1.54 % of a core per call and runs while muted, deafened or not pressing push-to-talk | Skip the detector while the gate is closed |
