@@ -190,3 +190,22 @@ budget per address, and its warning does not say so (`config.rs:413`, `:309`).
 
 Seen in passing: the server's secret key is in the database's `meta` table, so
 every database backup is a copy of the server's identity (areas 16, 33).
+
+## 12 Core: session, wire, verification, TLS
+
+| id | sev | how | finding | fix |
+|---|---|---|---|---|
+| R2-12-1 | Med | run | A member's 4096 ephemeral messages with `ttl` 86400 fill the session's `Seen` (`session.rs:648-668`, `MAX_SEEN` at `:631`); it then refuses instead of evicting, so every ephemeral message from anyone is dropped as "a second time" for up to a day. One account needs about 34 minutes at the server's `messages` rate | Use `ephemeral::Seen` (evicts the soonest to end) with a cap per author |
+| R2-12-2 | Low | run | The queue bound counts wire bytes: 31 MB waiting (not the documented 16) holds about 300 MB of heap, 520 MB at peak, through uncapped lists (`DmSettings.blocked`, `Acl.lists`, `ScreenCodecs.accepts`, `Messages.gone`, …) | Cap these lists in `check`, or `MAX_QUEUED` 4 MB; correct the doc |
+| R2-12-3 | Low | run | A `challenge` after the login that names another server is passed on (`session.rs:1050-1241` has no arm for it) | `Unreadable`, or `Forged` when the id differs |
+| R2-12-4 | Low | read | A `message_delete` audit entry is `Some(true)` though its `author` is unsigned; native shows "Mo deleted a message by Carol" as signed (`verify.rs:156-188`, `dialogs.rs:3120`); the web does the same | Document; show the author as the server's word |
+| R2-12-5 | Low | run | `Timeouts { idle: Duration::MAX }` panics the session task at `session.rs:935` (`heard + t.idle`) | Clamp or `checked_add` |
+
+Performance: `Frame::parse` of a 20 000-member `ready` (4.3 MB) takes 24 ms
+against 13 ms deserialised straight into `Ready`: the internally tagged enum
+buffers the whole frame first (1.85× CPU, about 10× transient memory).
+`verify::message` costs 61 µs. `cargo test -p schatter-core` takes 65 s.
+
+Ideas: one `Seen` for both places; read the tag first, then the variant;
+build the TLS `ClientConfig` once so reconnects can resume; charge the queue
+by estimated heap.
