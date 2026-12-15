@@ -483,3 +483,18 @@ Measured: a chunked body in 1-byte chunks costs 180 ns a chunk, linear and
 bounded. fix-07's other bounds hold; core tests pass.
 
 Ideas: IDNA for non-ASCII host names in addresses.
+
+## 21 Games and tables
+
+| id | sev | how | finding | fix |
+|---|---|---|---|---|
+| R2-21-1 | Low | read | A game ended from outside (connection lost, tables off, taken off the table) keeps running in both clients: Schrottdrift frames at 60 Hz, draws, plays sounds and takes input until the panel is closed, one core busy (`session.svelte.ts` `end()`, `native/src/play.rs:146`, `ui/game.rs:279`) | Web: `worker.terminate()`, ignore pictures and sounds once `over`; native: stop the handle in `Play::end`, skip `look()` |
+| R2-21-2 | Info | read | Gap 21 says a silent player's turn ends after 30 s; since `TURN_MS` is 30 s it is 40 s (`ARCHITECTURE.md:2061`) | Correct the line |
+| R2-21-3 | Low | run | `Tables::join` scans every seat: 65 µs a refused join at a full server (16 384 seats), in the turn; 100 members spamming cost 65 ms a second. `table_send` 2 µs; `all_seats` 1.8 ms a resync | A map from user to their (at most four) tables |
+| R2-21-4 | Info | read | Schrottdrift's noise test never reaches a waiting drone, so random `guide` bytes are tested only before one flies; the code read as bounded | Run the noise loop after a launch |
+
+Held: both game modules rebuild byte for byte; game, table and host tests
+pass; R14-1 to R14-7 hold; the new `guide` command and sounds are bounded.
+
+Ideas: end a finished game's thread in the host; one generated table of sound
+kinds for both hosts.
