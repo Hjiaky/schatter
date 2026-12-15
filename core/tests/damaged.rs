@@ -902,7 +902,9 @@ fn r2_29_a_value_that_asks_to_be_read_again_is_not_followed_down() {
             format!(
                 r##"{{"t":"challenge","v":1,"server":{{"id":"{user}","name":"S","open":false,"native":{nested}}},"nonce":"ab","sig":"00"}}"##
             ),
-            format!(r##"{{"t":"server","server":{{"id":"{user}","name":"S","open":false,"desktop":{nested}}}}}"##),
+            format!(
+                r##"{{"t":"server","server":{{"id":"{user}","name":"S","open":false,"desktop":{nested}}}}}"##
+            ),
         ];
         for text in frames {
             std::thread::Builder::new()
