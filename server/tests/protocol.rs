@@ -24,6 +24,49 @@ struct TestServer {
     dir: std::path::PathBuf,
 }
 
+/// The servers this test binary runs, by data directory: a directory is
+/// one server's at a time, so a test that starts a second one in it stops
+/// the first ([`stop`]), as a restart does.
+static RUNNING: std::sync::Mutex<
+    Vec<(
+        std::path::PathBuf,
+        tokio::sync::oneshot::Sender<()>,
+        tokio::task::JoinHandle<()>,
+    )>,
+> = std::sync::Mutex::new(Vec::new());
+
+/// Serves `server`, whose data directory is `dir`, until [`stop`].
+fn serving(server: Server, dir: &std::path::Path) {
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let task = tokio::spawn(async move {
+        let _ = server
+            .serve(async move {
+                // Dropped without a word (the test ended): serve on.
+                if stopped.await.is_err() {
+                    std::future::pending::<()>().await;
+                }
+            })
+            .await;
+    });
+    RUNNING.lock().unwrap().push((dir.to_owned(), stop, task));
+}
+
+/// Stops the server running in `dir`, if this test started one, and waits
+/// until it has let go of the directory.
+async fn stop(dir: &std::path::Path) {
+    let found = {
+        let mut running = RUNNING.lock().unwrap();
+        running
+            .iter()
+            .position(|(d, _, _)| d == dir)
+            .map(|at| running.swap_remove(at))
+    };
+    if let Some((_, stop, task)) = found {
+        let _ = stop.send(());
+        let _ = task.await;
+    }
+}
+
 impl Drop for TestServer {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.dir);
@@ -47,7 +90,7 @@ async fn start_in(dir: std::path::PathBuf, extra_args: &[&str]) -> TestServer {
     let server = Server::bind(Config::parse_from(args)).await.unwrap();
     let addr = server.addr;
     let claim = server.claim_token.clone().unwrap();
-    tokio::spawn(server.serve(std::future::pending()));
+    serving(server, dir.as_ref());
     TestServer { addr, claim, dir }
 }
 
@@ -1887,9 +1930,9 @@ async fn what_is_said_in_a_channel_goes_to_exactly_those_who_may_view_it() {
     let server = TestServer {
         addr: bound.addr,
         claim: bound.claim_token.clone().unwrap(),
-        dir,
+        dir: dir.clone(),
     };
-    tokio::spawn(bound.serve(std::future::pending()));
+    serving(bound, &dir);
 
     let (mut owner, ready) = Client::connect(
         &server,
@@ -6337,7 +6380,7 @@ async fn the_voice_port_answers_no_stranger() {
         let server = Server::bind(Config::parse_from(args)).await.unwrap();
         let addr = server.addr;
         let claim = server.claim_token.clone().unwrap();
-        tokio::spawn(server.serve(std::future::pending()));
+        serving(server, dir.as_ref());
         TestServer { addr, claim, dir }
     };
     let join = Join {
@@ -7078,6 +7121,7 @@ async fn a_claim_link_nobody_used_is_not_made_anew_while_there_is_an_owner() {
         .unwrap();
 
     // The next start offers the server to nobody.
+    stop(&dir).await;
     let again = Server::bind(args(&dir)).await.unwrap();
     assert_eq!(again.claim_token, None);
     let left: i64 = database(&server)
@@ -8004,9 +8048,10 @@ async fn restart_in(dir: &std::path::Path, extra_args: &[&str]) -> TestServer {
         format!("--data-dir={}", dir.display()),
     ];
     args.extend(extra_args.iter().map(|s| (*s).to_owned()));
+    stop(dir).await;
     let server = Server::bind(Config::parse_from(args)).await.unwrap();
     let addr = server.addr;
-    tokio::spawn(server.serve(std::future::pending()));
+    serving(server, dir);
     TestServer {
         addr,
         claim: String::new(),
@@ -8442,7 +8487,7 @@ async fn a_connection_that_does_not_read_misses_table_data_and_stays() {
     let app = server.app.clone();
     let addr = server.addr;
     let claim = server.claim_token.clone().unwrap();
-    tokio::spawn(server.serve(std::future::pending()));
+    serving(server, dir.as_ref());
     let server = TestServer { addr, claim, dir };
     let join = Join {
         name: "Olivia",
@@ -9565,6 +9610,7 @@ async fn cases_are_switched_and_their_group_named_by_the_owner_alone() {
 async fn bound_in(
     dir: &std::path::Path,
 ) -> (TestServer, std::sync::Arc<schatter_server::app::App>) {
+    stop(dir).await;
     let bound = Server::bind(Config::parse_from([
         "schatter".to_owned(),
         "--listen=127.0.0.1:0".to_owned(),
@@ -9580,7 +9626,7 @@ async fn bound_in(
         claim: bound.claim_token.clone().unwrap_or_default(),
         dir: dir.to_owned(),
     };
-    tokio::spawn(bound.serve(std::future::pending()));
+    serving(bound, dir.as_ref());
     (server, app)
 }
 
@@ -11395,10 +11441,99 @@ async fn files_no_upload_names_are_swept_at_start() {
     std::fs::write(&foreign, b"mine").unwrap();
     assert!(at(&kept).exists());
 
+    stop(&dir).await;
     let _server = start_in(dir.clone(), &["--open"]).await;
     assert!(!at(&orphan).exists());
     assert!(at(&kept).exists());
     assert!(foreign.exists());
+}
+
+/// R2-33-1: a database that is empty next to stored files is not the one
+/// of this data directory (an empty file, a copy made while the server ran
+/// and without its journal). The server does not start on it: it would
+/// make itself a new key and sweep every upload away as named by nothing.
+#[tokio::test]
+async fn an_empty_database_beside_uploads_starts_no_server() {
+    let dir = std::env::temp_dir().join(format!("schatter-test-{}", auth::random_hex::<8>()));
+    let (key, kept) = {
+        let server = start_in(dir.clone(), &["--open"]).await;
+        let (mut mia, ready) = Client::connect(
+            &server,
+            new_key(),
+            Join {
+                name: "Mia",
+                ..Default::default()
+            },
+        )
+        .await;
+        let text = channel_id(&ready, "text");
+        let h = mia.upload(&server, &text, &blob(2000)).await;
+        // Kept alive past the drop below, which would remove the directory.
+        std::mem::forget(server);
+        (mia.server_id.clone(), h)
+    };
+    let at = dir.join("files").join(&kept[..2]).join(&kept);
+    assert!(at.exists());
+    let args = || {
+        Config::parse_from([
+            "schatter".to_owned(),
+            "--listen=127.0.0.1:0".to_owned(),
+            "--voice-port=0".to_owned(),
+            "--voice-ip=127.0.0.1".to_owned(),
+            "--open".to_owned(),
+            format!("--data-dir={}", dir.display()),
+        ])
+    };
+
+    // While it runs, the directory is its alone (R2-33-3): a second server
+    // would migrate the database under it and sweep what it is storing.
+    let second = Server::bind(args()).await.err().expect("a second server");
+    assert!(
+        second.to_string().contains("another Schatter server"),
+        "{second}"
+    );
+    stop(&dir).await;
+
+    // The database is put aside, journal and all, and an empty file takes
+    // its place, as a copy of `schatter.db` alone is while the data is in
+    // the journal.
+    let names = ["schatter.db", "schatter.db-wal", "schatter.db-shm"];
+    let aside = dir.join("aside");
+    std::fs::create_dir(&aside).unwrap();
+    for name in names {
+        let _ = std::fs::rename(dir.join(name), aside.join(name));
+    }
+    let clear = || {
+        for name in names {
+            let _ = std::fs::remove_file(dir.join(name));
+        }
+    };
+    std::fs::write(dir.join("schatter.db"), b"").unwrap();
+    let refused = Server::bind(args()).await.err().expect("no server");
+    assert!(refused.to_string().contains("is empty"), "{refused}");
+    assert!(at.exists(), "the upload went with the refusal");
+    // With no database at all it is the same.
+    clear();
+    assert!(Server::bind(args()).await.is_err());
+    assert!(at.exists());
+
+    // The right database back: the same server, and the file is there.
+    clear();
+    for name in names {
+        let _ = std::fs::rename(aside.join(name), dir.join(name));
+    }
+    let again = restart_in(&dir, &["--open"]).await;
+    let (mia, _) = Client::connect(
+        &again,
+        new_key(),
+        Join {
+            name: "Mia2",
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(mia.server_id, key);
+    assert!(at.exists());
 }
 
 // fix-05: database costs, tables, small leaks

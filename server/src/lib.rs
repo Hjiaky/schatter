@@ -75,6 +75,32 @@ pub struct Server {
     pub claim_token: Option<String>,
     listener: TcpListener,
     tls: tls::Tls,
+    /// Held for as long as the server lives ([`lock_data_dir`]).
+    _lock: std::fs::File,
+}
+
+/// Takes the data directory for this process: a lock on `schatter.lock` in
+/// it, which the system lets go of when the process ends, however it ends.
+fn lock_data_dir(dir: &std::path::Path) -> Result<std::fs::File> {
+    let path = dir.join("schatter.lock");
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .with_context(|| format!("opening {}", path.display()))?;
+    restrict_to_owner(&path)?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(std::fs::TryLockError::WouldBlock) => anyhow::bail!(
+            "another Schatter server is running on the data directory {}: \
+             stop it first, or give this one its own directory",
+            dir.display()
+        ),
+        Err(std::fs::TryLockError::Error(e)) => {
+            Err(e).with_context(|| format!("locking {}", path.display()))
+        }
+    }
 }
 
 /// For a server whose owner lost their key: writes a new claim token and
@@ -146,6 +172,11 @@ impl Server {
         create_private_dir(&cfg.data_dir)
             .with_context(|| format!("creating data directory {}", cfg.data_dir.display()))?;
         warn_if_shared(&cfg.data_dir);
+        // One server a data directory, and before the database is opened:
+        // opening it migrates it, which a server already running on it
+        // does not survive, and two servers would each sweep away what the
+        // other is storing (R2-33-3).
+        let lock = lock_data_dir(&cfg.data_dir)?;
         let db_path = cfg.data_dir.join("schatter.db");
         let db = Db::open(&db_path)?;
         // The database holds the server's private key and every message,
@@ -160,11 +191,33 @@ impl Server {
             }
         }
         let files = files::Store::open(&cfg.data_dir).context("opening the file store")?;
+        // A database with no server key is a new one. Next to stored
+        // files it is not the database of this data directory: an empty
+        // file, or a copy made while the server ran, without its journal.
+        // Going on would make a new server of it and sweep every upload
+        // away as named by nothing (R2-33-1).
+        let known = db.meta("server_key")?.is_some();
+        if !known && files.holds_files().context("looking into the file store")? {
+            anyhow::bail!(
+                "the database {} is empty, but {} holds uploaded files: this is not the \
+                 database they belong to. Put the right schatter.db back (with its \
+                 schatter.db-wal, if it was copied while the server ran), or move the \
+                 files directory away to start a new server. No file was removed.",
+                db_path.display(),
+                cfg.data_dir.join("files").display()
+            );
+        }
         match files.sweep(&db) {
-            Ok((0, _)) => {}
-            Ok((n, bytes)) => tracing::warn!(
+            Ok(files::Swept::Removed(0, _)) => {}
+            Ok(files::Swept::Removed(n, bytes)) => tracing::warn!(
                 "removed {n} stored files ({bytes} bytes) that no upload names, \
                  left by an earlier run that stopped part way"
+            ),
+            Ok(files::Swept::NotOurs { unnamed, stored }) => tracing::error!(
+                "{unnamed} of the {stored} stored files are named by no upload in {}: \
+                 this looks like another database than the one they belong to. \
+                 None was removed, and none of them can be downloaded.",
+                db_path.display()
             ),
             Err(e) => tracing::warn!("looking for stored files no upload names: {e}"),
         }
@@ -316,6 +369,7 @@ impl Server {
             claim_token,
             listener,
             tls,
+            _lock: lock,
         })
     }
 
