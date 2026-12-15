@@ -555,3 +555,25 @@ Seen in passing: no fuzz dictionary holds the RawValue marker (area 30); the
 Windows `schatter-audio` test binary died without a summary in native run
 49520380482 (not chased); `Value` is also parsed at `core/src/verify.rs:169`,
 `ephemeral.rs:126`, `native/src/ui/chat.rs:559`.
+
+## 35 The clients against each other and across versions
+
+The old side is `b8fd48b` (2026-12-01): server, web client and native, built
+in a worktree.
+
+| id | sev | how | finding | fix |
+|---|---|---|---|---|
+| R2-35-1 | Med | run | `ChannelKind` has no `#[serde(other)]` (`core/src/wire.rs:16`; `Role` got one in `91eade6`): one channel of an unknown kind makes core refuse the whole `ready`, so no native client of today can log in to a newer server that adds a channel kind. The web drops only that channel | `Unknown` with `#[serde(other)]`, dropped in `Ready::mend`; lines in `damaged.rs` and `hostile.rs` |
+| R2-35-2 | Low | run | `e2e/smoke.mjs` and `native/interop.mjs` cannot run against a server from before `regular`: they wait 30 s for the guest fold (`smoke.mjs:56-59`) | Copy `older.mjs`'s `openGuests` |
+| R2-35-3 | Low | read | The per-feature loop of `older.mjs` (the R16-14 fix) checks nothing for `act`, `presence`, `codecs`, `archive`, `poke`, `cases`, `regular`; `table` is never left out; `FRAMES.cases` lists frames that need no `cases` | Open a person card and a conversation in `look()`; more `SHOWS` entries; one round with tables on |
+| R2-35-4 | Low | read | Native and core never run against a server with fewer features, and native's checks differ from the web's: no `msg2` rule in `has` (`ui.rs:264`), channel create, invite, role, rename always sent as `act`, no `dm_archive`, `dm.archived` ignored | Take the `msg2` rule into `has`; check `act`; a native e2e with `--only-features` |
+| R2-35-5 | Low | read | Interop crosses one plain message each way; edits, replies, mentions, reactions, deletions, ephemeral messages, pokes, conversations and files never pass web↔native, though each side checks them with its own code | Steps 1c to 1j both ways |
+| R2-35-6 | Info | run | Server behaviour fixes get no feature name: against the 12-01 server a watcher's picture froze after a codec change in 1 of 2 runs (fixed server-side in `0886494`) | Re-watch a share that stood still 2 s after a codec change, or name such fixes |
+
+Held, all run: current web against the 12-01 server 111 of 111 smoke steps
+(with the R2-35-2 change), current native against it 24 of 24; the 12-01 web
+and native against the current server 107 of 107 and 24 of 24. The server
+sends 47 kinds of frame and both clients know all of them.
+
+Ideas: a CI job across versions (about 8 minutes of tests); one generated
+frame table checked against `wire.rs` and `protocol.ts`.
