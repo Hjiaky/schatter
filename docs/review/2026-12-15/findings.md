@@ -577,3 +577,29 @@ sends 47 kinds of frame and both clients know all of them.
 
 Ideas: a CI job across versions (about 8 minutes of tests); one generated
 frame table checked against `wire.rs` and `protocol.ts`.
+
+## 10 Server: performance and scale under load
+
+Release build, seeded databases, load generator on the same 4 cores over
+loopback (latencies are upper bounds). Cases: 300 members all online; 2000
+all online; 50 members with 500 channels; 6000 members with 200 or 600 online.
+
+| id | sev | how | finding | fix |
+|---|---|---|---|---|
+| R2-10-1 | **High** | run | Every WebSocket keeps a write buffer as large as the largest frame it was ever sent, its `ready`, for the life of the connection (tungstenite's `out_buffer` reserves and never shrinks; `web.rs:211` bounds only the flush). 67 kB `ready` → 90 kB a connection; 492 kB → 485 kB; 6.57 MB → 6.8 MB: 984 MB at 2000 online, 4.08 GB at 600 online of 6000 members, about 28 GB at the 4096-connection cap. `malloc_trim` frees nothing. A member's 8 connections pin 53 MB there | Send large frames as fragments, or reallocate the buffer after one over 1 MB (tokio-tungstenite directly, about 40 lines); upstream `shrink_to`; a smaller `ready` (gap 6) |
+| R2-10-2 | **High** | run | A resync costs O(online × members × connections) inside the turn: 28 to 29 s at 2000 online (943 MB sent), 16.5 s at 6000 members with 200 online; every request, login and voice signal waits. Cause: `App::members` asks `hub.here` per member, a scan of all sessions (`app.rs:787-794`, `260`), and `resync` builds the same member list once per person online (`ws.rs:638-668`). The `actions` budget allows 30 at once: 15 minutes of freeze | Build the online set once and the member list once per resync: 29.3 s → 9.5 s with the reviewer's two-part patch; then serialize the member list once |
+| R2-10-3 | Med | run/read | Changes that alter nobody's view still send everyone a whole `ready`: topic, channel rename or move, group create, rename, colour, every soundboard change (`ws.rs:2546`, `2602`, `2634`, `1176-1252`). Same as R2-08's idea and R2-03-9 | `channel`, `groups` and `soundboard` frames, behind a feature name |
+| R2-10-4 | Med | run | Every frame into a restricted channel reads the whole member table (= R2-08-6): 67 to 72 ms at 6000 members; ten members writing at their allowed 2/s put everyone's requests at p50 621 ms | Keep role and groups in `Session`, decide for the sessions in memory |
+| R2-10-5 | Med | run | `ready` is built in the turn: 15.8 ms with 500 channels (= R2-08-5), 110 ms at 6000 members; 600 logins line up for 59 s (compare R2-11-1) | Read the lists once; `prepare_cached` for `users()` and `channels()`; a cached member list; later a read-only connection outside the turn |
+| R2-10-6 | Low | read | Each 192 kB ephemeral piece asks `audience()`, the R2-10-4 query: an 8 MB file is 3 s of turn at 6000 members | Gone with R2-10-4's fix |
+| R2-10-7 | Info | run | Gap 12's "about 7 ms for each person online" does not carry over: 1.9 ms at 300/300, 14.6 ms at 2000/2000, 82 ms at 6000 members | Give the formula and two points; correct "kept for one alone" per R2-10-1 |
+| R2-10-8 | Info | run | Bringing 2000 members online sends 508 MB of `member` frames to those already there | A presence delta `{id, online}` |
+
+Held: HTTP kept answering during a 29 s resync (p50 0.4 ms); no failure, panic
+or log line under any load; open-channel fan-out to 2000 online reaches the
+last receiver after 18.8 ms; SQLite writes show in no profile.
+
+Ideas: an online index in `Hub`; the shared parts of `ready` serialized once
+per change; role and list facts in memory; coalesce resyncs to one a second; a
+`ready` that does not list everyone (gap 6); the harness as
+`pressure scale` in `attack/`.
