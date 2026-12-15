@@ -519,6 +519,36 @@ mod tests {
         }
     }
 
+    /// The code for processors without AVX2 is the same loop compiled
+    /// without it; on a machine with AVX2 the other tests take the vector
+    /// path, so this one runs the plain one by itself.
+    #[test]
+    fn the_plain_path_gives_what_the_vector_path_gives() {
+        let (w, h) = (1283usize, 37usize);
+        let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
+        let (y, u, v) = (noise(w * h, 4), noise(cw * ch, 5), noise(cw * ch, 6));
+        let planes = Planes::new(&y, &u, &v, (w, cw, cw), w as u32, h as u32).unwrap();
+        for colour in [
+            Colour::default(),
+            Colour {
+                full_range: true,
+                bt709: false,
+            },
+        ] {
+            let m = Matrix::of(colour);
+            for order in [Order::Bgra, Order::Rgba] {
+                let mut fast = Vec::new();
+                planes_to_pixels(planes, colour, order, &mut fast);
+                let mut plain = vec![0u8; w * h * 4];
+                match order {
+                    Order::Bgra => band_to_pixels::<false>(planes, 0, &mut plain, m),
+                    Order::Rgba => band_to_pixels::<true>(planes, 0, &mut plain, m),
+                }
+                assert!(plain == fast, "{order:?}");
+            }
+        }
+    }
+
     /// What is too short for its size is refused, and the buffer is left
     /// as it was.
     #[test]
