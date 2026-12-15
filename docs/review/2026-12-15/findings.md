@@ -75,3 +75,19 @@ list by key, not address; a signed profile.
 
 Ideas: one helper `Db::dm_started(channel)` for all five places;
 `#[must_use]` on the "changed" result of `set_*`.
+
+## 01 Server: handshake, login, invites, bans
+
+| id | sev | how | finding | fix |
+|---|---|---|---|---|
+| R2-01-1 | Med | run | Every key that signs correctly but is refused (no invite) leaves a `Budgets` entry in `App.budgets` for up to an hour: `ws.rs:517` calls `app.budgets(user)` before the invite check, against what fix-01 (R01-4) says. Measured +1573 B per refused login at 6460/s; 64 addresses at the default connect rate hold about 720 MB | Read `known_budgets`; create the entry only after admission. Test `a_refused_stranger_leaves_nothing_behind` |
+| R2-01-2 | Low | run | `--domain` on a port other than 443 derives `public_url` with the port (`lib.rs:219-221`), so browsers behind a 443→8443 forward are all refused `bad_signature` | Accept the bare name too, or warn at start; README |
+| R2-01-3 | Low | read | Five handshake tests report 01 §3 asked for are still missing: bad nonce, `auth` before `hello`, bad host, silence until `LOGIN_TIMEOUT`, a banned key with a valid invite | Add them |
+| R2-01-4 | Info | read | The 300 kB `hello` case of `a_connection_that_has_not_logged_in_may_send_little` (`protocol.rs:9938-9942`) passes without the fix | Use a valid nonce plus padding |
+| R2-01-5 | Info | read | The self-signed certificate is made once (`tls.rs:60-64`); a later `--domain` or voice IP is not in it and nothing says so | Warn or regenerate |
+
+Ideas: refuse blocked addresses before the upgrade; rejection sampling in
+`random_code`; sweep idle budgets every 5 minutes instead of hourly.
+
+Seen in passing: `LOGIN_TIMEOUT` does not cover the wait for `app.turn()`
+(area 11); `active_ban` runs a `DELETE` on every stranger's login (area 04).
