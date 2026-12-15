@@ -174,3 +174,19 @@ access; a per-ticket piece count.
 
 Seen in passing: `--max-connects-per-minute 0` also switches off the HTTP
 budget per address, and its warning does not say so (`config.rs:413`, `:309`).
+
+## 15 Signed strings and cryptography
+
+| id | sev | how | finding | fix |
+|---|---|---|---|---|
+| R2-15-1 | Med | run | No Rust test pins `verify_strict` (`proto/src/lib.rs:174`): replace it with `verify` and all 408 tests of proto, core and server still pass, while the identity key `0100…00` then signs any message | A `#[test]` in `proto` from four vectors: identity key, `R + T8`, `S + L`, a mixed-order key |
+| R2-15-2 | Low | run / read | Two DM ids that collide (96 bits, about 2^48 work a side) merge into one channel of four members: `open_dm` (`db.rs:1298-1308`) adds members to a channel that already has others. Round 1's open question 1; no fix, no Known gap | Refuse in `open_dm` when `dm_members` holds anyone but the two |
+| R2-15-3 | Info | run | Over 768 crafted vectors the web client and `proto::verify` disagree only on mixed-order keys (gap 30): web refuses 280, Rust accepts 280 | Refuse a key with a torsion part at login (one line), or R2-15-7 |
+| R2-15-4 | Info | read | Web `verifyAudit` (`server.svelte.ts:3264-3276`) and core `verify::audit` (`verify.rs:170-178`) judge a moderator's deletion by different rules (`ts` equality; a broken entry) | Align the web to the core |
+| R2-15-5 | Info | read | R11-10 still open: `random_code` (`auth.rs:26-33`) keeps its modulo bias and the comment says 60 bits (59.4) | Fix the comment or reject bytes ≥ 248 |
+| R2-15-6 | Perf | run | Per signature: Rust 45.6 µs, noble alone 967 µs, web `verifyBytes` 1587 µs; 620 µs of that is `R.isTorsionFree()` on every signature (`verify.ts:35`) | See R2-15-7 |
+| R2-15-7 | Idea | run | A cofactorless check in the web client (about 15 lines over noble's `Point`) agrees with `proto::verify` on 768/768 vectors, closes gap 30 on the web side and is 33 % faster (1073 µs). Same proposal as R2-16-9 | Needs the shared vectors |
+| R2-15-8 | Idea | read | One `proto/vectors.json` for signed strings and verify verdicts, read by a `proto` test, `verify.check.mjs` and `native/crates/game` | About 50 lines |
+
+Seen in passing: the server's secret key is in the database's `meta` table, so
+every database backup is a copy of the server's identity (areas 16, 33).
