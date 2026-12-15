@@ -36,7 +36,7 @@ use schatter_game::sound::{Bank, Sound};
 use schatter_game::{GameHandle, Inlet, Link, Setup};
 use schatter_gate::{Gate, Settings};
 use schatter_video::capture::Capturer;
-use schatter_video::{Content, Decoder, ScreenEncoder};
+use schatter_video::{Content, Decoded, Decoder, Order, ScreenEncoder};
 use tokio::sync::mpsc;
 
 use crate::fetch::{self, Fetcher, MetaFile, Progress, Upload, Wanted};
@@ -744,7 +744,9 @@ struct Track {
     source: Source,
     kind: TrackKind,
     /// Frames to a decoder of its own, for a screen's picture.
-    decoder: Option<std::sync::mpsc::SyncSender<Arc<[u8]>>>,
+    decoder: Option<std::sync::mpsc::SyncSender<Coded>>,
+    /// A frame was dropped since the last one the decoder was given.
+    dropped: bool,
     /// Cleared when the track's pictures are no longer wanted: its
     /// decoder may still be at work on frames that were on their way.
     live: Arc<AtomicBool>,
@@ -3168,6 +3170,7 @@ impl Worker {
                         source,
                         kind,
                         decoder,
+                        dropped: false,
                         live,
                         asked_keyframe: None,
                         budget: AudioBudget::new(Instant::now()),
@@ -3224,8 +3227,9 @@ impl Worker {
                 let lost = match call.tracks.get_mut(&track) {
                     Some(Track {
                         decoder: Some(decoder),
+                        dropped,
                         ..
-                    }) => decoder.try_send(data).is_err() || !contiguous,
+                    }) => pass_on(decoder, dropped, data, contiguous),
                     // A screen that found no thread free when it came: the
                     // thread of one that ended may have been at its last
                     // picture still. It is asked again with a frame, which
@@ -3627,6 +3631,49 @@ impl Drop for Decoding {
     }
 }
 
+/// A frame on its way to a decoder.
+struct Coded {
+    data: Arc<[u8]>,
+    /// Something before it was lost: dropped here, or never arrived.
+    after_gap: bool,
+}
+
+/// Frames that wait for a decoder at most. Past them a frame is dropped,
+/// and the pictures after it wait for a whole one (see [`pass_on`]). A
+/// decoder that is behind decodes what waits without turning it into
+/// pixels, so it catches up faster than it fell behind. The frames that
+/// wait hold off a drop through a stall of their number (some 130 ms at
+/// 60 pictures a second, 270 at 30), and a drop costs more than that wait:
+/// the screen stands still until the sharer has sent a whole picture,
+/// which is asked for once a second at most.
+const DECODE_QUEUE: usize = 8;
+
+/// Hands `data` to a screen's decoder, or drops it when the decoder's queue
+/// is full (or its thread has ended). Says whether a whole picture is to be
+/// asked for: after a frame dropped here or lost on the way (`contiguous`
+/// false), what follows builds on what is not there. The decoder is told
+/// as much with the next frame that reaches it (`dropped` holds it until
+/// then), so that it shows nothing until a whole picture came rather than
+/// pictures built on the wrong one.
+fn pass_on(
+    decoder: &std::sync::mpsc::SyncSender<Coded>,
+    dropped: &mut bool,
+    data: Arc<[u8]>,
+    contiguous: bool,
+) -> bool {
+    let after_gap = *dropped || !contiguous;
+    match decoder.try_send(Coded { data, after_gap }) {
+        Ok(()) => {
+            *dropped = false;
+            after_gap
+        }
+        Err(_) => {
+            *dropped = true;
+            true
+        }
+    }
+}
+
 /// A thread that turns the frames of one screen into pictures on the stage,
 /// or none while [`MAX_DECODERS`] of them run. `running` counts threads,
 /// not tracks: a server that ends a track and names another has not ended
@@ -3639,45 +3686,82 @@ fn decode_on_a_thread(
     live: Arc<AtomicBool>,
     trace: bool,
     running: &Arc<AtomicUsize>,
-) -> Option<std::sync::mpsc::SyncSender<Arc<[u8]>>> {
+) -> Option<std::sync::mpsc::SyncSender<Coded>> {
     let counted = Decoding::begin(running)?;
-    let (tx, rx) = std::sync::mpsc::sync_channel::<Arc<[u8]>>(8);
+    // One fewer in the channel: the decoder holds the next frame out of it
+    // while it decodes one (see below), and that one waits too.
+    let (tx, rx) = std::sync::mpsc::sync_channel::<Coded>(DECODE_QUEUE - 1);
     std::thread::Builder::new()
         .name("decode".into())
         .spawn(move || {
             // Let go of when the thread ends, and if it never started.
             let _counted = counted;
-            let Ok(mut decoder) = Decoder::new() else { return };
+            let Ok(mut decoder) = Decoder::new() else {
+                return;
+            };
             let mut shown = 0u64;
             let mut traced = Instant::now();
+            // The pixels of the next picture are written into the buffer
+            // the stage handed back for the last one.
+            let mut pixels = Vec::new();
+            let mut next = None;
             // Ends when the track does: its sender is dropped, and what
             // was still on its way is not decoded.
-            while let Ok(frame) = rx.recv() {
+            while let Some(frame) = next.take().or_else(|| rx.recv().ok()) {
                 // The frames that were waiting when the track ended are
                 // nobody's any more: none of them is decoded.
                 if !live.load(Ordering::Relaxed) {
                     return;
                 }
-                match decoder.decode(&frame) {
-                    Ok(Some(picture)) => {
-                        let (w, h) = (picture.width, picture.height);
-                        if stage.show(&user, picture, &live) {
+                if frame.after_gap {
+                    decoder.lost();
+                }
+                // A newer frame waits already: this one is decoded, as what
+                // follows builds on it, but not turned into pixels that
+                // nobody would see.
+                next = rx.try_recv().ok();
+                let decoded = if next.is_some() {
+                    decoder.decode_unseen(&frame.data)
+                } else {
+                    decoder.decode_into(&frame.data, Order::Rgba, &mut pixels)
+                };
+                let size = match decoded {
+                    Ok(Decoded::Picture { width, height }) => {
+                        if stage.show_rgba(&user, width, height, &mut pixels, &live) {
                             shown += 1;
+                        } else {
+                            // Not on the stage: the next picture goes up,
+                            // even if it is the same.
+                            decoder.forget_shown();
                         }
-                        if trace && traced.elapsed() >= Duration::from_secs(1) {
-                            traced = Instant::now();
-                            let (b, g, r) = stage.centre(&user).unwrap_or_default();
-                            println!(
-                                "TRACE screen {} {w}x{h} pictures={shown} centre=#{r:02x}{g:02x}{b:02x}",
-                                crate::ui::cut_id(&user)
-                            );
-                        }
+                        Some((width, height))
                     }
+                    // The picture that is up already: nothing to draw again.
+                    Ok(Decoded::Unchanged) if trace => stage.newest(&user).map(|(_, w, h)| (w, h)),
+                    Ok(Decoded::Unchanged) => None,
+                    Ok(Decoded::Unseen) => None,
                     // Nothing to show yet: the stream was joined in the
                     // middle, or its first whole picture was lost.
-                    Ok(None) if shown == 0 => need_keyframe(),
-                    Ok(None) => {}
-                    Err(_) => need_keyframe(),
+                    Ok(Decoded::Nothing) if shown == 0 => {
+                        need_keyframe();
+                        None
+                    }
+                    Ok(Decoded::Nothing) => None,
+                    Err(_) => {
+                        need_keyframe();
+                        None
+                    }
+                };
+                if let Some((w, h)) = size
+                    && trace
+                    && traced.elapsed() >= Duration::from_secs(1)
+                {
+                    traced = Instant::now();
+                    let (b, g, r) = stage.centre(&user).unwrap_or_default();
+                    println!(
+                        "TRACE screen {} {w}x{h} pictures={shown} centre=#{r:02x}{g:02x}{b:02x}",
+                        crate::ui::cut_id(&user)
+                    );
                 }
             }
         })
@@ -4098,6 +4182,97 @@ mod tests {
     }
 
     #[test]
+    fn a_dropped_frame_is_told_with_the_next_that_gets_through() {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Coded>(2);
+        let frame = || Arc::from(&[0u8, 0, 0, 1, 0x41][..]);
+        let mut dropped = false;
+        // Room for two; the third and fourth are dropped, and a whole
+        // picture is asked for.
+        assert!(!pass_on(&tx, &mut dropped, frame(), true));
+        assert!(!pass_on(&tx, &mut dropped, frame(), true));
+        assert!(pass_on(&tx, &mut dropped, frame(), true));
+        assert!(pass_on(&tx, &mut dropped, frame(), true));
+        let gaps = |rx: &std::sync::mpsc::Receiver<Coded>| {
+            rx.try_iter().map(|c| c.after_gap).collect::<Vec<_>>()
+        };
+        assert_eq!(gaps(&rx), [false, false]);
+        // The next that gets through says that something came before it,
+        // and the one after that does not.
+        assert!(pass_on(&tx, &mut dropped, frame(), true));
+        assert!(!pass_on(&tx, &mut dropped, frame(), true));
+        assert_eq!(gaps(&rx), [true, false]);
+        // Lost on the way: the same.
+        assert!(pass_on(&tx, &mut dropped, frame(), false));
+        assert_eq!(gaps(&rx), [true]);
+        // A decoder that has ended takes nothing.
+        drop(rx);
+        assert!(pass_on(&tx, &mut dropped, frame(), true));
+    }
+
+    /// What follows a frame that was lost is not drawn (it would be built
+    /// on the wrong picture): a whole picture is asked for, and drawn.
+    #[test]
+    fn after_a_gap_nothing_is_drawn_until_a_whole_picture() {
+        use schatter_video::{Encoder, Picture};
+        let running = Arc::new(AtomicUsize::new(0));
+        let stage = Stage::default();
+        let live = Arc::new(AtomicBool::new(true));
+        let asked = Arc::new(AtomicUsize::new(0));
+        let counter = asked.clone();
+        let decoder = decode_on_a_thread(
+            "u".into(),
+            stage.clone(),
+            move || {
+                counter.fetch_add(1, Ordering::Relaxed);
+            },
+            live.clone(),
+            false,
+            &running,
+        )
+        .unwrap();
+        let mut encoder = Encoder::new(64, 64, 30.0, 500_000).unwrap();
+        let mut frame = |n: u8, whole: bool| {
+            let picture = Picture {
+                width: 64,
+                height: 64,
+                bgra: [n.wrapping_mul(40), 90, 200 - n, 255].repeat(64 * 64),
+            };
+            Arc::<[u8]>::from(encoder.encode(&picture, whole).unwrap())
+        };
+        let until = |what: &str, done: &dyn Fn() -> bool| {
+            let at = Instant::now();
+            while !done() {
+                assert!(at.elapsed() < Duration::from_secs(10), "{what}");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        let drawn = || stage.newest("u").map(|(pixels, ..)| pixels.signature().1);
+        let send = |data, after_gap| {
+            decoder.send(Coded { data, after_gap }).unwrap();
+        };
+
+        send(frame(0, true), false);
+        until("the first picture", &|| drawn().is_some());
+        let first = drawn();
+        let _lost = frame(1, false);
+        send(frame(2, false), true);
+        until("a whole picture asked for", &|| {
+            asked.load(Ordering::Relaxed) > 0
+        });
+        send(frame(3, false), false);
+        until("a whole picture asked for again", &|| {
+            asked.load(Ordering::Relaxed) > 1
+        });
+        assert_eq!(drawn(), first);
+        send(frame(4, true), false);
+        until("the whole picture", &|| drawn() != first);
+        let whole = drawn();
+        send(frame(5, false), false);
+        until("what follows it", &|| drawn() != whole);
+        live.store(false, Ordering::Relaxed);
+    }
+
+    #[test]
     fn screens_that_come_and_go_start_no_more_threads_than_can_be_watched() {
         let running = Arc::new(AtomicUsize::new(0));
         let stage = Stage::default();
@@ -4112,9 +4287,12 @@ mod tests {
             )
         };
         // What is not a picture, eight times: all a thread's queue holds.
-        let fill = |decoder: &std::sync::mpsc::SyncSender<Arc<[u8]>>| {
-            for _ in 0..8 {
-                let _ = decoder.try_send(Arc::from(&[0u8, 0, 0, 1, 0x65, 1, 2, 3][..]));
+        let fill = |decoder: &std::sync::mpsc::SyncSender<Coded>| {
+            for _ in 0..DECODE_QUEUE {
+                let _ = decoder.try_send(Coded {
+                    data: Arc::from(&[0u8, 0, 0, 1, 0x65, 1, 2, 3][..]),
+                    after_gap: false,
+                });
             }
         };
 
@@ -4138,7 +4316,10 @@ mod tests {
             live.store(false, Ordering::Relaxed);
         }
         for decoder in &held {
-            let _ = decoder.try_send(Arc::from(&[0u8][..]));
+            let _ = decoder.try_send(Coded {
+                data: Arc::from(&[0u8][..]),
+                after_gap: false,
+            });
         }
         let deadline = Instant::now() + Duration::from_secs(20);
         while running.load(Ordering::Relaxed) > 0 {

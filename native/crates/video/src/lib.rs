@@ -29,8 +29,8 @@ mod screen_encoder;
 #[cfg(target_os = "linux")]
 pub mod wayland;
 
-pub use codec::Decoder;
-pub use convert::{bgra_to_i420_into, i420_to_bgra_as};
+pub use codec::{Decoded, Decoder};
+pub use convert::{Order, bgra_to_i420_into, i420_to_bgra_as, i420_to_pixels_into};
 pub use encoder::{BITRATE, Content, Encoder};
 #[cfg(windows)]
 pub use encoder_mf::MfEncoder;
