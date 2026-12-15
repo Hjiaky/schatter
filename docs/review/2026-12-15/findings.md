@@ -603,3 +603,30 @@ Ideas: an online index in `Hub`; the shared parts of `ready` serialized once
 per change; role and list facts in memory; coalesce resyncs to one a second; a
 `ready` that does not list everyone (gap 6); the harness as
 `pressure scale` in `attack/`.
+
+## 26 Web client: performance
+
+Headless Chromium against a release server with a seeded database (members
+and really signed messages), load from Node clients; long tasks, latency per
+message, heap, DOM nodes, CPU profiles.
+
+| id | sev | how | finding | fix |
+|---|---|---|---|---|
+| R2-26-1 | **High** | run | Every change to a log builds a new row object for every message (`Chat.svelte:59-73`), so the keyed `{#each}` evaluates every row and parses every `Rich` markup again. At 2000 rows one incoming message costs 225 to 255 ms of main thread; at 10 messages a second the tab falls 50 to 90 s behind and never catches up; at 1 a second it holds a quarter of a core | Keep a row object while its message, `head`, `day` and `before` are unchanged (a `WeakMap`, diff in the report): latency p50 at the cap 21.8 s → 50 ms; with `content-visibility` no long tasks. A Playwright step that bounds long tasks |
+| R2-26-2 | Med | run | All 2000 messages of a log are in the DOM: 85 to 100 nodes and 10 listeners each, 170 to 210 k nodes and 93 to 114 MB heap; going back to such a channel freezes the tab 1.1 to 1.4 s | `content-visibility: auto` on `.msg` (measured; check scroll anchoring by hand); hold about 200 messages while at the newest end |
+| R2-26-3 | Med | run | `Members.svelte:21-34` sorts every member through `$state` proxies whenever any member changes, list closed or not: one login elsewhere costs 70 ms at 20 000 members, 240 ms at 60 000 (38 ms on plain objects) | Sort a plain snapshot keyed to what changes the order |
+| R2-26-4 | Med | run | The member list is not windowed: opening the guests at 20 000 members freezes 4 s (306 k nodes, 233 MB), at 60 000 27 s; the fold is remembered, so every later load pays | Window the list, or cap what is drawn |
+| R2-26-5 | Med | run | The `@` picker filters and sorts every member on each key: 250 to 300 ms a key at 60 000 (`Chat.svelte:204-223`) | Lower-case once; keep the best 8 in one pass |
+| R2-26-6 | Med | run | The server compresses no static file: a cold load moves 760 kB where gzip would move about 250 kB; 4.4 s to the first screen on 3G. `index.html` and `theme.js` have no `ETag` (= the bundle finding of round 2's earlier reports) | `.gz`/`.br` at build time served by `Accept-Encoding`, or `tower_http::compression` on the fallback; `ETag` from the embedded hash |
+| R2-26-7 | Low | run | `grow()` forces a layout of the whole page on every keystroke: 50 ms a key with 2000 rows, 17 ms with 50 (`Chat.svelte:445-449`) | `field-sizing: content` |
+| R2-26-8 | Low | run | The page-at-a-time trim in `insertLive` cannot run (= R2-22-5): at the cap every live message rewrites the array and drops the oldest row | One rule; a case in `hostile-server.check.mjs` |
+| R2-26-9 | Low | read | Checked thumbnail `blob:` URLs are never released, up to 1 MB each; no cap on the web (native has 256 MB); not under Known gaps | Count per hash and revoke at 0, or an LRU by bytes; list it |
+| R2-26-10 | Info | run | `ready` and first load by members: 250 kB / 2.5 MB / 7.4 MB at 2000 / 20 000 / 60 000; 0.34 / 0.63 / 1.35 s to the composer, 1.0 / 2.4 / 5.5 s at 4× CPU throttle | Gap 6 from the client's side |
+
+Held: no leak over 200 channel switches and 60 dialog rounds; the log caps
+hold; channels not in view are cheap; a live message in a short log arrives in
+18 ms.
+
+Ideas: split the bundle (both locales 110 kB, voice 51 kB, cases and games
+48 kB, dialogs 37 kB: about 200 kB off the first load); the harness as
+`e2e/perf.mjs`; `permessage-deflate` or a shorter member form for `ready`.
