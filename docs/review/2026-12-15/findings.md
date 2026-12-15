@@ -523,3 +523,35 @@ one `pw-dump --monitor` instead of 30 processes a minute.
 
 Seen in passing: `caseClock` (`server.svelte.ts:508-513`) wakes the page every
 second per connection, also in the tray and on servers without cases.
+
+## 29 Build, CI, release, dependencies, Docker
+
+No Docker daemon in the reviewer's container: the image was not built.
+
+| id | sev | how | finding | fix |
+|---|---|---|---|---|
+| R2-29-1 | **High** | run | serde_json 1.0.154 (root lock) and 1.0.145 (native lock), RUSTSEC-2026-0650: a `Value` whose key is the RawValue marker is parsed again with a fresh depth budget, so nesting overflows the stack, an abort and not a panic. `ServerInfo.desktop: Option<Value>` (`core/src/wire.rs:501`) rides in `challenge`, the first frame, parsed before `fits()` and before the server proved its key: a 52 KB frame aborts core and native on a 2 MiB stack (`native/src/net.rs:641`). The server holds only because client text that becomes a `Value` is capped at 4096 bytes (about 10× margin) | `cargo update -p serde_json --precise 1.0.157` in the root, `native/`, the fuzz and attack locks (within both MSRVs; tried in the root); a case in `hostile.rs` and `damaged.rs`; type `desktop`/`native` as structs |
+| R2-29-2 | Med | run | The weekly `audit.yml` has been red on `main` since 2026-12-07 and nobody hears it: Dependabot alerts are off, `main` is unprotected, PR audits run only when a lock changes | Owner: turn on Dependabot alerts and security updates, protect `main`; a step that opens an issue on a failed scheduled audit |
+| R2-29-3 | Med | run | CI's Rust floats with the runner: Rust 1.100 broke native clippy today with no code change (`mixer.rs:236`, a new lint; `fetch_update` deprecated at `net.rs:1122`, `3616`) | Pin the toolchain in CI and move it on purpose; fix the three places |
+| R2-29-4 | Med | run | Nothing builds `native/` on a pull request (`native.yml` runs by hand or on a tag), so a change in `core/`, `proto/` or `server/` can break it unseen (compare R2-19-2). A cold check takes 125 s | A `native` job in `ci.yml`: fmt and clippy |
+| R2-29-5 | Low | run | `e2e/hostile.mjs`, `render.mjs`, `voice-local.mjs` run in no workflow; together 18 s, all pass (= R2-22-4) | Three lines after `ci.yml:124` |
+| R2-29-6 | Low | run | The `--locked` checks of `fuzz/`, `fuzz-core/`, `fuzz-markup/rust`, `attack/` run in no workflow (2 min, pass); their locks carry 3 to 5 advisories and differ from the root in 11 to 13 shared crates | One CI job; a version guard like `native-lock` |
+| R2-29-7 | Low | run | The committed game `.wasm` files are never rebuilt in CI: a consistently swapped blob passes every check. Both rebuild byte for byte today (11 s, 14 s) | A job running `games/*/build.sh --check` |
+| R2-29-8 | Low | run | Electron locked at 44.11.6 (= R2-25-4); desktop `npm audit` grew from 6 to 11 moderate, build-time only | Bump; `.github/dependabot.yml` |
+| R2-29-9 | Info | run | ecdsa 0.17.0 is yanked with an advisory for P-521 only; no `p521` crate in any lock | Bump with serde_json |
+
+Measured: CI takes 5.6 minutes wall, 21 runner minutes, nothing cached; every
+Rust job compiles the whole tree cold, four times a run.
+
+Ideas: `Swatinem/rust-cache` pinned by SHA, saving on `main` only; a cache
+mount in the Dockerfile; one lock-hygiene job for all locks; publish the server
+image on a `server-v*` tag (the repository is public now; no release or tag
+exists); `audit` as part of `ci`.
+
+Held: actions pinned by SHA, permissions, no untrusted input in `run:`, MSRV
+steps, Dockerfile bases pinned by digest.
+
+Seen in passing: no fuzz dictionary holds the RawValue marker (area 30); the
+Windows `schatter-audio` test binary died without a summary in native run
+49520380482 (not chased); `Value` is also parsed at `core/src/verify.rs:169`,
+`ephemeral.rs:126`, `native/src/ui/chat.rs:559`.
