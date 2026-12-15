@@ -209,3 +209,44 @@ buffers the whole frame first (1.85× CPU, about 10× transient memory).
 Ideas: one `Seen` for both places; read the tag first, then the variant;
 build the TLS `ClientConfig` once so reconnects can resume; charge the queue
 by estimated heap.
+
+## 06 Server: budgets, limits, config
+
+| id | sev | how | finding | fix |
+|---|---|---|---|---|
+| R2-06-1 | Med | run | `storage_of` (`db.rs:553-563`) scans `files` on every `file_begin` (`ws.rs:1812-1817`), inside the turn and before the 4-ticket check: 203 ms at 100k files, 2.9 s at 1M (no index on `uploader`; the plan walks `files_hash`). Same as R2-04-4 | `INDEX files(uploader, hash)`, `uploads(user)` (0.33 ms / 6.6 ms); refuse a member with four tickets before either query |
+| R2-06-2 | Med | run | Same as R2-01-1: a refused stranger leaves a `Budgets` entry (+1473 B, 6200/s). Also: from the 21st try a stranger with no invite is told `rate_limited`, not `invite_required` | As R2-01-1; test 25 tries with one key |
+| R2-06-3 | Low | read | Same as R2-07-2: `/api/upload/*` is uncounted and an unknown ticket runs `tickets.expire` (`web.rs:118-120`, `:534-542`), since commit `73a7a1e` | As R2-07-2 |
+| R2-06-4 | Low | run | Same as R2-07-4, measured: 1 M /64s take 100 MB in `Arrivals` (`limits.rs:68-111`) and the sweep holds the lock 30 ms | Cap at 100 000; `retain` |
+| R2-06-5 | Low | run | Since R05-8, a clock stepped forward turns the daily text and upload counters into one total until that future date (`db.rs:571-581`, `:1903-1911`) | Keep the protection only for a step of a day |
+| R2-06-6 | Info | read | `fixes/01-server-access.md:114-133` (R05-1) does not match the code (1024 + 128/s vs 1200/min, the cap, what is counted); the warning for `--max-connects-per-minute 0` (`config.rs:323-329`) omits HTTP | Correct both |
+| R2-06-7 | Info | read | `0` for `--max-upload-mb`, `--storage-quota-gb` or `--upload-daily-mb` turns uploads off with a misleading answer; `--screen-max-mbit 0` and `--max-connections 0` are raised silently | Warn or refuse in `checked()` |
+
+Ideas: running counters for storage instead of sums; a smaller `Budgets`
+(about 200 B instead of 1.4 kB, one lock); a written rule that checks reading
+nothing come before checks reading the database, and the budget before both
+(`file_begin` and `DmOpen` break it).
+
+## 04 Server: database
+
+Measured on a 1.27 GB database built through the real `Db::open`: 10 000
+members, 500 channels, 2 M messages, 200 000 files, 500 000 audit entries.
+
+| id | sev | how | finding | fix |
+|---|---|---|---|---|
+| R2-04-1 | **High** | run | Round 1's `messages_live` index (migration 16) made the planner walk every unread live message for the `mention_all` count in `CHANNEL_COLUMNS` (`db.rs:2803`). `channels(user)` — every `ready`, every `resync` for every online member, every moderator `audit_get` — takes 1.8–2.3 s; 209 ms at schema 15; 4.4 ms with `INDEXED BY messages_mention_all`; 3.9 ms after `ANALYZE` | `INDEXED BY messages_mention_all` in that subquery; a plan test on the subquery and a step bound |
+| R2-04-2 | Med | run | `files_of` (`db.rs:631`) sorts every file of the channel: 184–243 ms at 100k files, 8 a second per member under `reads` | `INDEX files(channel_id)`: 2.3 ms |
+| R2-04-3 | Med | run | `unused_blobs` (`db.rs:2054`) scans all of `blobs` on each delete or edit of a message with a file, each file delete and purge batch: 62 ms at 200k blobs | Check only the hashes just dropped; full sweep hourly |
+| R2-04-4 | Low | run | Each upload ticket pays `storage_used` (10–16 ms) and `storage_of` (28 ms); an admin's `ready` pays `storage_used` | Indexes; a running total |
+| R2-04-5 | Low | run | `delete_channel` (`db.rs:2526`) is one transaction: 6.3 s of the turn for a 500k-message channel | Hide at once, delete in batches |
+| R2-04-6 | Low | run | Missing indexes: `invites(created_by)` (`invite_create` 11 ms, `invites` 110 ms), `read_state(channel)` (29 ms per dropped DM), `notify_prefs(scope)`, `channel_acl(subject)` (leave 24 ms); `drop_unused_files` scans `users` twice | One migration 17 |
+| R2-04-7 | Low | read | `--reset-owner` opens a second connection with no `busy_timeout`, and a newer binary run that way migrates the database under the running older server (`lib.rs:90`) | `busy_timeout`; refuse to migrate there |
+| R2-04-8 | Info | run | Nothing pins the planner's choice: no `ANALYZE` / `PRAGMA optimize`, and fix-05's plan test passes with the regression | See ideas |
+
+Other timings: `users()` 31 ms per `ready`; history pages 0.4 ms; `purge_more`
+74 ms per 1000; migration 15 → 16 took 7.0 s and needs as much free disk again.
+
+Ideas: `PRAGMA optimize` at open and hourly; a plan test over every statement
+that fails on `SCAN` of a table members can grow; `last_seq` per channel so
+`ready` stops computing counts; a read connection outside the turn; keep the
+seeding harness as an `#[ignore]` test.
