@@ -52,6 +52,55 @@ jobs:
           test -n "$v"
           rustup toolchain install "$v" --profile minimal
           cargo +"$v" check --workspace --all-targets --locked
+      - run: cargo test --workspace --locked
+        working-directory: native
+        env:
+          SCHATTER_AUDIO_EXPECT_NONE: 1
+      - run: ./e2e.sh "$RUNNER_TEMP/shots"
+        working-directory: native
+      # The sound of a shared screen, against a PipeWire made for the test.
+      - run: ./share-sound.sh
+        working-directory: native
+      # Sharing under Wayland: the portal and PipeWire, with a stand-in for
+      # the compositor's backend.
+      - run: ./wayland.sh
+        working-directory: native
+      # Several monitors and twice the scale, on Xorg's dummy driver.
+      - run: ./screens.sh
+        working-directory: native
+        env:
+          SUDO: sudo
+      - run: cargo build --release --locked
+        working-directory: native
+      - name: AppImage
+        run: |
+          v=$(sed -n 's/^version = "\(.*\)"$/\1/p' native/Cargo.toml | head -1)
+          curl -fsSL -o "$RUNNER_TEMP/appimagetool" \
+            https://github.com/AppImage/appimagetool/releases/download/1.9.0/appimagetool-x86_64.AppImage
+          echo "46fdd785094c7f6e545b61afcfb0f3d98d8eab243f644b4b17698c01d06083d1  $RUNNER_TEMP/appimagetool" | sha256sum -c
+          chmod +x "$RUNNER_TEMP/appimagetool"
+          mkdir out && cp native/target/release/schatter-native "out/schatter-native-$v-linux-x86_64"
+          native/packaging/appimage.sh "$RUNNER_TEMP/appimagetool" "$v" "$PWD/out"
+          (cd out && sha256sum -- * > SHA256SUMS)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-linux
+          path: out/*
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: e2e-screenshots
+          path: ${{ runner.temp }}/shots
+          if-no-files-found: ignore
+
+  windows:
+    if: github.event_name == 'push' || inputs.windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       # The screen first, so that what it finds is known whatever comes
       # after. Captured: a window painted one colour, the whole screen and
       # that window alone; it prints whether the graphics card handed the
