@@ -380,3 +380,24 @@ sandbox); the final stage was rebuilt on another base.
 
 Seen in passing: a plain start offers voice on loopback and the Docker bridge
 address to remote clients (area 05).
+
+## 08 Server: who may see what
+
+| id | sev | how | finding | fix |
+|---|---|---|---|---|
+| R2-08-1 | Low | run | A `read` past the newest message goes to all of the member's devices though the mark did not move (`ws.rs:1480-1494` drops `changed` from `set_read`); rule 5 | Send to all only when `changed` |
+| R2-08-2 | Low | read | `voice_kick` audit entries (`scope: None`) go to every moderator, which tells them someone sat in a voice channel they cannot see, what the R07-6 refusal hides (`ws.rs:2394-2407`, `3846`) | Write the entry with `audit.about(&channel)` |
+| R2-08-3 | Info | read | Group names and who is in each go to every member; a hidden channel's view list by group is thereby public; not documented | Say so in "Who may see what", or send `groups` only to the member and admins |
+| R2-08-4 | Info | read | A download begun before access was taken away streams to its end (2 GB: about 12 minutes after a kick or ban; `web.rs:342-456`) | A generation counter per member, looked at every N chunks |
+| R2-08-5 | Perf | run | `ready` for a plain member costs about 21 ms at 500 channels with lists (about 11 000 queries: 8 `can` per channel); reading `channel_acl` once gives the same bytes in about 8 ms. Gap 12's "7 ms a person" is 21 ms on such a server: a resync of 300 online is 6 s of the turn | One `Lists` value that `allowed()` and `ready_for` decide from (about 30 lines in the prototype) |
+| R2-08-6 | Perf | run | Every frame in a channel with a view list reads all members (`App::viewers`, `app.rs:838`): 2.9 ms a message against 0.9 ms in an open channel, at 1000 members, inside the turn | Cache `db.users()` or the viewer set; drop it on resync, admission, leaving, `close_user` |
+
+Everything else in fan-out, `ready`, refusals, voice, tables and audit held;
+round 1's R07 fixes hold.
+
+Ideas: a `channel` or `groups` frame instead of a resync for renames, topics,
+positions and colours; blocks that the blocked cannot tell (a product decision).
+
+Seen in passing: a second login of the owner took 365 ms in three of four runs
+(area 10, not chased); every historic `@everyone` counts as an unread mention
+for a new member (`db.rs:2809`).
