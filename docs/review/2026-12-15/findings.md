@@ -676,3 +676,32 @@ default theme; memory flat to the 2000-message cap (177 → 194 MB); the gate
 
 The reviewer writes that `native.yml` has never run; reviewer 29 lists runs of
 10 and 15 December. Reviewer 29's is from the run list.
+
+## 30 Fuzzing
+
+All fifteen targets run 5 to 30 minutes each on nightly with `cargo-fuzz`,
+three of them only after a local patch of the harness; about 4.5 CPU hours.
+No crash, hang or broken invariant in server, core or markup code.
+
+| id | sev | how | finding | fix |
+|---|---|---|---|---|
+| R2-30-1 | Med | run | The `http` target aborts on its first input since fix-01: its setup upload has no `ConnectInfo`, the new `counted` middleware answers 500 (`fuzz/fuzz_targets/http.rs:144-149`). All of `web.rs` and `files.rs` from the HTTP side went unfuzzed after round 1 | The two lines of `:299` in the setup loop (tried: 15 min, 532 000 requests, nothing) |
+| R2-30-2 | Med | run | `markup_parse` dies at the first link with a non-ASCII host since fix-09 shows punycode (`fuzz-markup/rust/src/lib.rs:110`, `122`); the differential reports every such link as a difference (4805 in 30 s) | Allow a link that is `markup::shown` of a written address; compare with the web's `linkLabel(href)` |
+| R2-30-3 | Med | run | `verify_sigs` dies after 6377 inputs since the R11 fix: its "an honest signature verifies" check ignores core's new field rules (`verify_sigs.rs:47-57`) | Assert it only when the rules hold, and the refusal when they do not |
+| R2-30-4 | Med | run | Native `markup::parse` is quadratic in a non-ASCII host label (`punycode`, `native/src/ui/markup.rs:274-338`, from the R23-3 fix): a 3990-character link costs 32.5 ms against 0.05 ms for ASCII, 220 ms at 9990, on the UI thread. A page of 50 such messages freezes the window about 1.6 s | Refuse a label over 63 characters in `host_ok`; the shape in the linear-cost test |
+| R2-30-5 | Low | run | Core `State` keeps a `ready`'s `me` and `file_key` without bounds (`state.rs:144`, `181`; `Ready::fits` is never called): a name of 100 kB and 5000 groups are kept (compare R2-13-7) | Refuse such a `ready` where `session.rs:260` checks the id; "everything kept fits" in `check_state` |
+| R2-30-6 | Low | run | No CI job builds or runs a fuzz crate (= R2-29-6); fix-14's proposed job was not adopted, which is how the three dead targets went unseen for two weeks | The stable check job, and a nightly run of 60 s a target that fails on any artifact |
+| R2-30-7 | Low | run | Server ephemeral file transfers, and fix-01's payment for them, are never reached by `session`: 0 of 5463 corpus inputs | One op that sends a signed `eph` with file `meta`, then its pieces |
+| R2-30-8 | Low | read | `voice_sdp` can only send UTF-8 datagrams: STUN, DTLS and RTP never arrive, so core's `stun_request` filter and str0m's input path go unfuzzed | Hex-encode the datagram parts; seed a STUN request |
+| R2-30-9 | Low | run | The `media` target does not call `media::picture` (WebP) or `mp4_sound_fits`; a scratch target over both found nothing in 15 min | Add the two calls and seeds |
+| R2-30-10 | Info | read | `check_state` knows none of fix-07's bounds; `proto_strings`' injectivity check predates `one_line` and misses the case it was added for; still no handshake or UDP media target | Bring the checks up to the rules |
+
+Ideas: commit the minimized corpora (about 1 MB); `#[cfg(fuzzing)]` re-exports
+of the private validators and the media plane; the targets call the rules
+(`markup::shown`, core's field predicates) instead of copying them; build the
+core targets without a sanitizer (`state_seq` runs 22 a second with ASan).
+
+Seen in passing: native shows a host other than the one a link opens
+(`ｅｘａｍｐｌｅ.com` shows as `xn--mi7chab1aes7c.com`, the browser opens
+`example.com`): UTS 46 mapping before punycode is missing; the web links
+`http:///a`, native does not; R2-12-1 confirmed by reading.
