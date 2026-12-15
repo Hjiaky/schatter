@@ -1120,12 +1120,15 @@ impl Worker {
             return false;
         };
         let outbox = conn.outbox.clone();
-        if outbox
+        // `fetch_update` is `try_update` from Rust 1.100 on; the old name is what
+        // the oldest Rust this builds with has.
+        #[allow(deprecated)]
+        let room = outbox
             .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
                 (n < OUTBOX).then_some(n + 1)
             })
-            .is_err()
-        {
+            .is_ok();
+        if !room {
             return false;
         }
         let sending = send(handle);
@@ -3616,12 +3619,12 @@ struct Decoding(Arc<AtomicUsize>);
 impl Decoding {
     /// A place among the [`MAX_DECODERS`], if one is free.
     fn begin(running: &Arc<AtomicUsize>) -> Option<Self> {
-        running
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
-                (n < MAX_DECODERS).then_some(n + 1)
-            })
-            .ok()
-            .map(|_| Self(running.clone()))
+        // The old name: see `Conn`'s outbox.
+        #[allow(deprecated)]
+        let place = running.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+            (n < MAX_DECODERS).then_some(n + 1)
+        });
+        place.ok().map(|_| Self(running.clone()))
     }
 }
 

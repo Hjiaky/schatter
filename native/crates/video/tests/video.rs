@@ -756,12 +756,35 @@ fn moving_then_still() -> Vec<Vec<u8>> {
     for step in [
         0, 1, 2, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 4, 5, 5, 5, 5, 5, 5, 5, 5,
     ] {
-        let frame = encoder.encode(&screen(width, height, step), false).unwrap();
+        let frame = encoder.encode(&flat(width, height, step), false).unwrap();
         if !frame.is_empty() {
             frames.push(frame);
         }
     }
     frames
+}
+
+/// [`screen`] on a ground of one colour. On the gradient of `screen` the
+/// encoder never leaves a still picture alone since every other picture
+/// of text is one nothing refers to (those are coded a little coarser, and
+/// the gradient shows it); on one colour it does at once.
+fn flat(width: u32, height: u32, step: u32) -> Picture {
+    let (w, h) = (width as usize, height as usize);
+    let mut picture = screen(width, height, step);
+    let (bx, by) = (
+        (step as usize * 7) % (w - w / 8),
+        (step as usize * 3) % (h - h / 8),
+    );
+    for y in 0..h {
+        for x in 0..w {
+            let window = x > w / 6 && x < w * 5 / 6 && y > h / 6 && y < h * 5 / 6;
+            let block = x >= bx && x < bx + w / 8 && y >= by && y < by + h / 8;
+            if !window && !block {
+                picture.bgra[(y * w + x) * 4..][..3].copy_from_slice(&[96, 110, 90]);
+            }
+        }
+    }
+    picture
 }
 
 #[test]
@@ -770,9 +793,14 @@ fn pixels_into_a_kept_buffer_are_those_of_decode() {
     let (mut plain, mut into) = (Decoder::new().unwrap(), Decoder::new().unwrap());
     let mut buffer = Vec::new();
     let (mut pictures, mut unchanged) = (0, 0);
+    // Pictures the encoder left exactly as the one before.
+    let mut same = 0;
+    let mut before: Option<Vec<u8>> = None;
     for frame in &frames {
         let want = plain.decode(frame).unwrap().unwrap();
         let rgba = red_first(&want.bgra);
+        same += usize::from(before.as_ref() == Some(&rgba));
+        before = Some(rgba.clone());
         match into.decode_into(frame, Order::Rgba, &mut buffer).unwrap() {
             Decoded::Picture { width, height } => {
                 assert_eq!((width, height), (want.width, want.height));
@@ -784,9 +812,10 @@ fn pixels_into_a_kept_buffer_are_those_of_decode() {
         }
         assert!(buffer == rgba);
     }
-    println!("{pictures} pictures, {unchanged} unchanged");
+    println!("{pictures} pictures, {unchanged} unchanged, {same} the same as the one before");
     // The still picture is seen to stand still (once the encoder has
     // refined it), and the picture after it is not missed.
+    assert!(unchanged <= same, "{unchanged} {same}");
     assert!(unchanged >= 4 && pictures >= 5, "{pictures} {unchanged}");
 
     // Blue first into a buffer of the wrong size and content: the same
