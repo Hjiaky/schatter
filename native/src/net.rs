@@ -3687,23 +3687,80 @@ fn decode_on_a_thread(
 
 /// Where a shared screen comes from.
 enum Screen {
+    /// X11, which keeps what it read and reads again only what was drawn.
+    #[cfg(target_os = "linux")]
     X11(Box<Capturer>),
+    /// Windows' screen, each look a picture of its own, compared here with
+    /// the one before.
+    #[cfg(windows)]
+    Windows(Box<Capturer>, schatter_video::Picture),
     #[cfg(target_os = "linux")]
     Portal(schatter_video::wayland::Portal),
 }
 
 impl Screen {
-    fn grab(&mut self) -> Result<schatter_video::Picture, String> {
+    fn new(capturer: Capturer) -> Self {
+        #[cfg(target_os = "linux")]
+        return Screen::X11(Box::new(capturer));
+        #[cfg(windows)]
+        return Screen::Windows(
+            Box::new(capturer),
+            schatter_video::Picture {
+                width: 0,
+                height: 0,
+                bgra: Vec::new(),
+            },
+        );
+    }
+
+    /// The screen now, and whether it changed since the last look.
+    fn look(&mut self) -> Result<(&schatter_video::Picture, bool), String> {
         match self {
-            Screen::X11(capturer) => capturer.grab(),
             #[cfg(target_os = "linux")]
-            Screen::Portal(portal) => portal.grab(),
+            Screen::X11(capturer) => capturer.look(),
+            #[cfg(windows)]
+            Screen::Windows(capturer, last) => {
+                let picture = capturer.grab()?;
+                let changed = picture != *last;
+                *last = picture;
+                Ok((&*last, changed))
+            }
+            #[cfg(target_os = "linux")]
+            Screen::Portal(portal) => portal.look(),
         }
     }
 }
 
 /// How often a screen that does not change is sent all the same.
 const STILL_EVERY: Duration = Duration::from_secs(1);
+
+/// When the looks at a shared screen are due: a whole number of pictures
+/// after the start, so that they leave at even intervals. A look that took
+/// too long is not made up for: the next one is due at the next whole
+/// picture from now, never at once, and there is no burst after it.
+struct Pace {
+    began: Instant,
+    /// Microseconds from one picture to the next.
+    per: u64,
+    n: u64,
+}
+
+impl Pace {
+    fn new(fps: u32, began: Instant) -> Self {
+        Self {
+            began,
+            per: 1_000_000 / u64::from(fps.max(1)),
+            n: 0,
+        }
+    }
+
+    /// When the next look is due, as of `now`.
+    fn next(&mut self, now: Instant) -> Instant {
+        let passed = now.saturating_duration_since(self.began).as_micros() as u64;
+        self.n = self.n.max(passed / self.per) + 1;
+        self.began + Duration::from_micros(self.n * self.per)
+    }
+}
 
 /// A thread that looks at the screen as often as the settings say and hands
 /// over each look that differs from the last as an encoded picture, until
@@ -3772,7 +3829,7 @@ fn share_on_a_thread(
                         if let Err(why) = capturer.aim(&options.target, options.pointer) {
                             return fail(why);
                         }
-                        Screen::X11(Box::new(capturer))
+                        Screen::new(capturer)
                     }
                     Err(why) => return fail(why),
                 }
@@ -3787,26 +3844,39 @@ fn share_on_a_thread(
             let live = AtomicBool::new(true);
             let mut previewed: Option<Instant> = None;
             let mut encoder: Option<ScreenEncoder> = None;
-            // What was encoded last, and when: a screen that has not changed
-            // is not encoded again, but once a second, so that whoever
-            // watches knows the share is alive.
-            let mut last: Option<(schatter_video::Picture, Instant)> = None;
-            let began = Instant::now();
-            let mut n = 0u32;
+            // When a picture was encoded last, and whether the screen changed
+            // since: a screen that has not changed is not encoded again, but
+            // once a second, so that whoever watches knows the share is
+            // alive.
+            let mut sent: Option<Instant> = None;
+            let mut owed = true;
+            let mut pace = Pace::new(fps, Instant::now());
             while !stop.load(Ordering::Relaxed) {
-                let picture = match screen.grab() {
-                    Ok(picture) => schatter_video::fit_owned(picture, options.max.0, options.max.1),
+                let (picture, changed) = match screen.look() {
+                    Ok(look) => look,
                     Err(why) => return fail(why),
                 };
+                owed |= changed;
                 let whole = keyframe.swap(false, Ordering::Relaxed);
-                let still = !whole
-                    && last
-                        .as_ref()
-                        .is_some_and(|(shown, at)| at.elapsed() < STILL_EVERY && *shown == picture);
-                if !still {
+                let due = whole || owed || sent.is_none_or(|at| at.elapsed() >= STILL_EVERY);
+                if due {
+                    // Made smaller where the settings say; a screen shared at
+                    // its own size is encoded where it lies, not copied.
+                    let (max_w, max_h) = (options.max.0.max(2), options.max.1.max(2));
+                    let fits = picture.width <= max_w
+                        && picture.height <= max_h
+                        && picture.width % 2 == 0
+                        && picture.height % 2 == 0;
+                    let smaller;
+                    let picture = if fits {
+                        picture
+                    } else {
+                        smaller = schatter_video::fit(picture, max_w, max_h);
+                        &smaller
+                    };
                     if previewed.is_none_or(|at| at.elapsed() > Duration::from_secs(1)) {
                         previewed = Some(Instant::now());
-                        stage.show(OWN_SCREEN, schatter_video::fit(&picture, 432, 320), &live);
+                        stage.show(OWN_SCREEN, schatter_video::fit(picture, 432, 320), &live);
                     }
                     let size = (picture.width, picture.height);
                     let mut whole = whole;
@@ -3823,27 +3893,23 @@ fn share_on_a_thread(
                         whole = true;
                     }
                     if let Some(encoder) = &mut encoder {
-                        match encoder.encode(&picture, whole) {
+                        match encoder.encode(picture, whole) {
                             Ok(frame) if !frame.is_empty() => {
                                 // A connection that cannot take them loses
                                 // pictures here, not sound.
                                 let _ = side.try_send(Side::Picture(frame));
-                                last = Some((picture, Instant::now()));
+                                sent = Some(Instant::now());
+                                owed = false;
                             }
                             // Left out to hold the bit rate: the next look
                             // at the screen is encoded, changed or not.
-                            Ok(_) => last = None,
+                            Ok(_) => owed = true,
                             Err(why) => return fail(why),
                         }
                     }
                 }
-                // The next look is due a whole number of pictures after the
-                // start; one that took too long is not made up for.
-                let per = 1_000_000 / u64::from(fps);
-                let passed = began.elapsed().as_micros() as u64;
-                n = n.max((passed / per) as u32) + 1;
-                let due = began + Duration::from_micros(u64::from(n) * per);
-                std::thread::sleep(due.saturating_duration_since(Instant::now()));
+                let next = pace.next(Instant::now());
+                std::thread::sleep(next.saturating_duration_since(Instant::now()));
             }
         }
     });
@@ -3913,6 +3979,49 @@ mod tests {
     use clap::Parser;
     use schatter_server::config::Config;
     use std::time::Duration;
+
+    #[test]
+    fn a_slow_look_at_the_screen_is_not_made_up_for() {
+        let began = Instant::now();
+        let at = |ms: u64| began + Duration::from_millis(ms);
+        let per = Duration::from_micros(1_000_000 / 60);
+        // On time: one picture after the other.
+        let mut pace = Pace::new(60, began);
+        assert_eq!(pace.next(at(2)), began + per);
+        assert_eq!(
+            pace.next(began + per + Duration::from_millis(2)),
+            began + per * 2
+        );
+        // Each look and its encoding take 20 ms, longer than a picture at 60
+        // a second: every look is due at a whole picture from the start,
+        // never in the past (no burst), and never less than a picture after
+        // the one before.
+        let mut pace = Pace::new(60, began);
+        let mut now = began;
+        let mut dues = Vec::new();
+        for _ in 0..30 {
+            now += Duration::from_millis(20);
+            let due = pace.next(now);
+            assert!(
+                due > now,
+                "{:?} is not after {:?}",
+                due - began,
+                now - began
+            );
+            assert_eq!((due - began).as_micros() % per.as_micros(), 0);
+            dues.push(due);
+            now = due;
+        }
+        for pair in dues.windows(2) {
+            assert_eq!(pair[1] - pair[0], per * 2, "evenly, every other picture");
+        }
+        // One look that took a whole second is followed by the next picture
+        // from then on, not by the sixty that were missed.
+        let mut pace = Pace::new(60, began);
+        let due = pace.next(at(1000));
+        assert!(due > at(1000) && due <= at(1000) + per);
+        assert!(pace.next(due) > due);
+    }
 
     #[test]
     fn a_server_cannot_make_a_download_endless() {

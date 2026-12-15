@@ -1234,13 +1234,20 @@ versions the server does not (`native/README.md`). It runs on Linux
   that a decoder sets anew and Rune draws again by itself; the window is
   woken only when a screen comes, goes or changes its size. Sharing captures the screen, a monitor or
   a window (X11, into memory the X server shares with the program where
-  it does, MIT-SHM; on Windows what the graphics card hands over of each
+  it does, MIT-SHM, and where the server says what was drawn since the
+  last look (Damage) only that is read, nothing on a screen that did not
+  change, and all of it once a second, in case the server left something
+  out; on Windows what the graphics card hands over of each
   monitor, Desktop Duplication, which gives a picture only when it
   changed, and GDI where the card does not or a monitor is turned; under
   Wayland what the desktop's portal hands over through PipeWire), at the size, rate and bit rate the
   settings give, the web client's table; a viewer's request makes the next
   picture a whole one. A look at the screen that shows what the last one
-  showed is not encoded, but once a second. A picture is cut into as many
+  showed is not encoded, but once a second. Looks are due a whole number
+  of pictures after the start; one that takes longer than a picture is
+  followed by the next one due, not by those it missed. What a look keeps
+  is used again by the next (X11, and the portal's three buffers), not
+  made anew for each. A picture is cut into as many
   slices as threads encode it (the cores there are, 4 at most, and none
   for less than 270 rows); on Windows the graphics card encodes where
   Media Foundation names an encoder of it that takes the pictures
@@ -1255,7 +1262,8 @@ versions the server does not (`native/README.md`). It runs on Linux
   averaging (a box filter), which keeps thin strokes and small text
   visible (`--example scale` measures it). What each step costs is measured by
   `cargo run --release -p schatter-video --example measure`
-  (`docs/testing.md` keeps what it printed). A stream the desktop ends (its own "stop sharing",
+  (`docs/testing.md` keeps what it printed), and a look at an X11 screen
+  that is still, changes a little or changes all over by `--example look`. A stream the desktop ends (its own "stop sharing",
   a closed window) ends the share; its last picture is not sent on. On
   Linux the screen's sound comes from a sink of its
   own that every other program is linked into (`pactl`, `pw-link`,
