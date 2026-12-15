@@ -274,3 +274,20 @@ seeding harness as an `#[ignore]` test.
 
 Seen in passing: one hostile viewer claiming only H.264 moves an honest share
 to H.264 (`onScreenCodecs` takes the intersection; area 24).
+
+## 23 Web client: rendering, markup, XSS, CSP
+
+| id | sev | how | finding | fix |
+|---|---|---|---|---|
+| R2-23-1 | Med | run | The web client has no limit on a picture's pixel size (`server.svelte.ts:2634-2672` check hash and type only). A 48 KB PNG of 20000×20000 costs about 2.1 GB of renderer and GPU memory and 2.3 s; ten take 12 s. Avatars and server icons are plain `<img>` and have the same hole. Native caps at 8192 px a side; not a Known gap | `pictureSize(bytes)` in `files.ts`, refuse over 8192 px a side in `checkedBlob`; fetch avatars as checked blobs or list the gap; a step in `e2e/render.mjs` |
+| R2-23-2 | Low | run | A link's userinfo is shown as typed: `https://accounts.google.com@evil.example/signin` shows Google and goes to evil.example (`markup.ts:132-146`) | Build the label from the parsed host when there is userinfo; same in native `ui/markup.rs` |
+| R2-23-3 | Low | read | A lying server's reaction "emoji" can be any 64 characters (`frames.ts:319`, `:511`); it is drawn in chips, the inbox and OS notification titles, the last two without direction isolation | `isEmoji` in `frames.ts`, the server's rule |
+
+No HTML sink anywhere; colours, link rules, CSP and `e2e/render.mjs` hold;
+90 s of markup fuzzing found nothing.
+
+Ideas: prefix notification tags with the server; one shared
+`MAX_PICTURE_SIDE` in `proto/` for server, native and web.
+
+Seen in passing: `frames.ts:122` lets a server raise the name limits to 1000
+characters (area 22).
