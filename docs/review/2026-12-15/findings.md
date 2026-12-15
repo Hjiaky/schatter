@@ -41,3 +41,23 @@ comment on migration 16 may not hold if `regular` shipped before v15.
 | R2-34-8 | Info | read | A file a moderator deleted is still named with size and hash in the message's signed `meta` | Note in gap 14 |
 
 Seen in passing: `presence_get` answers about a member who has blocked the asker (area 08).
+
+## 16 Security architecture: identity and keys
+
+| id | sev | how | finding | fix |
+|---|---|---|---|---|
+| R2-16-1 | Med | run | "Trust the new key" shows neither key and pins whatever key answers the next connection, not the one refused (web `server.svelte.ts:930-935`, `:1757-1762`; native `net.rs:1615-1623`). A third key was pinned silently in a scratch check | Keep the refused id with the error, show old and new fingerprints, and *set* the pin to that id |
+| R2-16-2 | Med | read | Importing an identity overwrites the key in use with no question and no copy (web `app.svelte.ts:1064-1082`, native `ui/settings.rs:241-273`); the key is the account and its ownerships | Keep the old identity aside, ask when the key differs |
+| R2-16-3 | Med | read | Names and pictures are the server's word and no client remembers which key bore which name: a hostile server can list its own key as "Alice" and its messages show as signed. Not under Known gaps | List it; a client-side key→names record, a mark on a name that changed key |
+| R2-16-4 | Low | read | `--reset-owner` (`db.rs:2296-2299`) leaves the old owner an admin: fine for a lost key, not for a stolen one | Document, or `--demote` |
+| R2-16-5 | Low | run | The web import (`identity.ts:88-105`) takes files the core refuses: `v` missing, `v: 2`, upper-case secret. A future hybrid `v: 2` file would be read as v1 | `if (data.v !== 1) throw`; same vectors in both tests |
+| R2-16-6 | Low | read | Two tabs, or two native instances, write one identity over the other; native Export reads from disk and can create and export a key that is not in use (`ui/settings.rs:214`) | A `storage` listener; export the in-memory identity; a lock file |
+| R2-16-7 | Low | read | No test reaches `identity_changed`, `trustNewIdentity` or `Retry { trust: true }` in either client | Add them |
+| R2-16-8 | Info | read | Docs overstate: the Encryption table for people using the operator's own page; Scatter layer 1 needs gap 17 closed and servers keyed by id, not address; "hybrid without breaking identities" ignores that the user id is an Ed25519 key everywhere; nothing documents key lifetime, loss, theft, rotation | Reword; write a keys document |
+| R2-16-9 | Perf | run | Web verify costs about 1.7 ms per signature; 0.78 ms of it is the torsion check on R. 1000 checks in a frame freeze the page 1.7 s | Cofactorless check (`R' = [s]B − [k]A`, compare bytes): about −45 % |
+
+Ideas: device keys signed by the identity key (non-extractable browser keys,
+revoking one device, one MLS leaf each); a signed succession from an old key
+to a new one, with a recovery key for loss; a passphrase on the export; a
+reminder to back up on claiming a server or receiving a role; key the server
+list by key, not address; a signed profile.
