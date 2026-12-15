@@ -630,3 +630,25 @@ hold; channels not in view are cheap; a live message in a short log arrives in
 Ideas: split the bundle (both locales 110 kB, voice 51 kB, cases and games
 48 kB, dialogs 37 kB: about 200 kB off the first load); the harness as
 `e2e/perf.mjs`; `permessage-deflate` or a shorter member form for `ready`.
+
+## 31 Live attack
+
+A release server on loopback, one fresh server a scenario; the whole
+`attack/run.sh`, then a scratch harness with voice peers that carry audio, a
+UDP flood, a restart cascade and raw HTTP probes.
+
+| id | sev | how | finding | fix |
+|---|---|---|---|---|
+| R2-31-1 | Med | run | The upload flood leaves the server four times bigger since the fix-04 merge `4fbec0a`: 50 uploaders 52 → 186 MB peak, 164 MB kept; 433 MB peak at 200. `off_the_runtime` (`files.rs:92`, `478`) uses `block_in_place`, which keeps replacing runtime workers; each new thread gets its own glibc arena and allocates 512 kB bodies there. With `MALLOC_ARENA_MAX=1` it mostly goes away. Nothing bounds pieces in flight across the server | `spawn_blocking(..).await` in `Tickets::put`; hand over the `Bytes` instead of `piece.to_vec()`; a server-wide semaphore on pieces; an RSS ceiling in the attack run |
+| R2-31-2 | Low | run | The R24-5 restart stagger does not hold: a restart's rejoin costs everyone else a line, so thresholds a few lines apart set each other off. 2 stayers restarted 0.35 s apart; of 12, 7 dropped out within 3 s. The fix's test checks only the hash; `ARCHITECTURE.md:1771` does not hold | A connection back from `renegotiate` comes on the tracks the others already have; or its rejoin within 10 s does not count; an engine test with thresholds k, k+1, k+2 |
+| R2-31-3 | Low | run | `PUT /api/upload/{unknown}?at=0` needs no login, is not counted per address (= R2-07-2), and runs `tickets.expire()` (a lock and a scan of every open ticket) each time: 174 000 a second from one address (`web.rs:111-114`, `538-541`) | Expire on `file_begin` and a timer only; count unknown tickets |
+| R2-31-4 | Info | run | UDP flood at the voice port (gaps 3, 13), with audio measured: a datagram costs 1.5 µs of engine time with 10 in voice, 2.8 µs with 30. At 30 people 400 000 a second (320 Mbit/s) fills the engine's core: audio 182 ms late, 12 % lost; recovers within 10 s | A map from source address to peer; put the number in gap 3 |
+| R2-31-5 | Info | run | `attack/results/2026-12-01.jsonl` cannot be fully reproduced from `attack/src`: "ping flood 3 s" is gone, and its `tables` row was measured with tables off | Note it, or restore the scenario |
+
+Against 2026-12-01 the pressure numbers are otherwise the same; gap 12's
+figures still describe the server. Held: HTTP/2 closed every way tried
+(R24-1); the no-ops tell nobody (R24-2 to -4); budgets across reconnects
+identical; nothing panicked and no attack added a log byte.
+
+Ideas: the media-carrying peer, `udpflood` and `cascade` into `attack/`; a
+six-minute `quick` mode of `run.sh` with pass or fail thresholds.
