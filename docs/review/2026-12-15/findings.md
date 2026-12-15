@@ -737,3 +737,37 @@ from `Frame` values; `cargo mutants` on `check` and `state.rs` before a release.
 Seen in passing (area 13): `State::apply(Frame::Read)` ignores conversations,
 lowers `read_seq` and clears mentions at any seq; a `channel_deleted` naming a
 conversation's id removes its log (`state.rs:340`).
+
+## 09 Server: tests and mutation testing
+
+cargo-mutants on `auth.rs`, `budget.rs`, `cases.rs`, `tables.rs`,
+`ephemeral.rs`, `limits.rs` in full (432 mutants); `ws.rs` in part (117 of
+190 mutants in `Conn::apply`, `eph_piece`, `table_send`, `check_subjects`,
+`may_change_ban`, `below`; the round was closed before the rest ran); 38 hand
+mutants in `ws.rs`, each removing one budget call or one `active()` check.
+Not mutated: `db.rs`, `app.rs`, `files.rs`, `voice.rs`, `media.rs`,
+`config.rs`, `web.rs`, `desktop.rs`, the rest of `ws.rs`. A finding marked
+run means the mutant passed the whole suite (127 unit, 173 protocol tests).
+
+| id | sev | how | finding | fix |
+|---|---|---|---|---|
+| R2-09-1 | Med | run | No test tries a role change on an equal or higher member, or a handover by a non-owner: `ws.rs:2200` `\|\|`→`&&` (an admin demotes the owner) and `:2206` (an admin makes someone owner) both pass | Mod on mod, admin on admin and owner, admin giving `owner`: all `forbidden` |
+| R2-09-2 | Med | run | A timeout is not shown to hold for ephemeral messages: `active(me)?` removed in `eph_send` (`ws.rs:3281`) and `eph_piece` (`:3424`) passes | `eph` and a piece in `fix14::a_timeout_holds_for_everything_that_takes_part` |
+| R2-09-3 | Med | run | The ends of ephemeral transfers are untested: `Relays::stale` → nothing, the idle, lifetime and rate rules, `go_on`, a transfer left with nobody, one recipient leaving ending it for all, `BEHIND`, the clock window. No test sees `eph_end` `stalled` or `behind`; gap 25's 4 kB/s promise is unchecked | Paused-clock unit tests of `Transfer::stale`; two recipients, one leaves; `ts` ± 9 and ± 11 min |
+| R2-09-4 | Med | run | 12 budget calls can be removed unseen: `uploads` on `file_begin` (round 1 marked it covered; the refusal seen is the four-ticket cap), `messages` on `edit`, `tables` on join and leave, `profile` on `set_card` and `set_icon`, `cases` on wear and drop, `actions` on the four `sound_*` | Add the frames to `fix14::every_budget_runs_out_…` |
+| R2-09-5 | Low | run | Timeout on `case_wear`, `case_drop`, `sound_slots` untested (`ws.rs:1103`, `1123`, `1228`) | The same loop |
+| R2-09-6 | Low | run | `limits.rs:266`: reading is never shown to reset the idle clock (a client that only sends could be cut after 10 s); `:101`: the address map could be cleared every 10 s unseen | Two paused-clock tests |
+| R2-09-7 | Low | run | Limits inside `apply` with no test at the edge: 100 ACL subjects, topic length and control characters, channel position range, invite code form, `max_uses`/`expires_in`/`max_bans` 0, the timeout boundary | A case each |
+| R2-09-8 | Low | run | The `member` frame of a removed member is asserted only for `gone`: dropping `avatar: None`, `card`, `role`, `muted_until`, `online` passes | Assert the whole frame |
+| R2-09-9 | Low | run | Invite code letters: `%`→`/` (`auth.rs:31`) leaves 9 letters, about 38 bits, and passes (compare R2-15-5) | 200 codes use all 31 letters |
+| R2-09-10 | Low | read | `Client::expect_none` (fix-02, 21 callers, `protocol.rs:10339`) is a 300 ms wait with no fence, as R08-13 was | The actor's fence, then `expect_no` |
+| R2-09-11 | Low | run | `table_send`'s take-off of a member who may no longer see the channel (`ws.rs:1762`): `&&`→`\|\|` takes every other player off and passes | Assert who is still seated |
+| R2-09-12 | Info | run | Equivalent survivors in `cases.rs`, `limits.rs`, `ephemeral.rs`, `ws.rs:1741` | `#[mutants::skip]` |
+
+Held: `auth.rs` 21 of 22; every `budget.rs` mutant that changes what is
+allowed; `tables.rs`; `may_change_ban`, `below`, ban and kick; round 1's hand
+mutants; every `ClientMsg` variant and `act` kind appears in `protocol.rs`.
+
+Ideas: a weekly mutants job on the six files (about 4 CPU hours) failing on a
+new survivor; budget and timeout checks as one table in `protocol.rs`, with a
+test that lists every `ClientMsg` variant; paused-clock tests for every timer.

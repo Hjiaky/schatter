@@ -5,8 +5,9 @@ The condensed reports are in `findings.md`; ids here point there. Every
 number and every "run" is the reviewer's own measurement in its own
 container; none was repeated by the coordinator.
 
-**State:** 35 of 36 reports are in. Still running: 09 (server tests,
-mutation testing). This file is updated when it lands.
+**State:** all 36 reports are in. Report 09's mutation run of the server is
+partial: six files in full, `ws.rs` in part, `db.rs`, `app.rs`, `files.rs`,
+`voice.rs` and `web.rs` not at all.
 
 Each finding is counted once. Where several reviewers found the same thing,
 the ids are listed together. The order within a group is the order to fix in.
@@ -123,7 +124,7 @@ freezes everything for half a minute and a restart is not survived.
 
 | G9 | Core's tests let much through: 30 of 124 mutants of `state.rs` survive (`ready` taking in no member, `channel_deleted` keeping only the deleted channel); `damaged.rs` never reaches `session::check` and its state never nears a bound; 19 of 47 frames have no hostile test | R2-14-2, -3, -4, -5, -8 | One table-driven test of every frame against `honest_state()`; a `Checker` the tests can call; a large-state fixture; a `match` with no wildcard so a frame without its damaged line does not build |
 
-Report 09 (mutation testing of the server) belongs here.
+| G10 | The server's tests let these through: role changes on equals and the owner handover; a timeout on ephemeral messages; every end of an ephemeral transfer; 12 budget calls; the whole `member` frame of a removed member; `expect_none` is a bare 300 ms wait | R2-09-1 to -11 | Frames added to the two `fix14` loops; paused-clock tests for `ephemeral.rs` and `limits.rs`; a weekly mutants job on the six small files |
 
 ## H. Web and native: what people meet
 
