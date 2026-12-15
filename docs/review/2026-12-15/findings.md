@@ -652,3 +652,27 @@ identical; nothing panicked and no attack added a log byte.
 
 Ideas: the media-carrying peer, `udpflood` and `cascade` into `attack/`; a
 six-minute `quick` mode of `run.sh` with pass or fail thresholds.
+
+## 20 Native: performance and packaging
+
+Release binary on Xvfb with a CPU Vulkan renderer against a real server on
+localhost; `/proc`, `perf`, and 10 core clients posting 19 messages a second.
+
+| id | sev | how | finding | fix |
+|---|---|---|---|---|
+| R2-20-1 | Med | run | The Linux release needs glibc ≥ 2.38 (`__isoc23_sscanf`, `__isoc23_strtol` from `aws-lc-sys`, built on Ubuntu 24.04): the AppImage will not start on Debian 12, Ubuntu 22.04 or RHEL 9. No minimum is documented. Shown by the symbol table; the start under an older libc could not be run | Build the release on `ubuntu-22.04` or in `debian:12`; an `objdump` gate on the highest strong `GLIBC_` symbol; name the floor in the README |
+| R2-20-2 | Low | run | `libpipewire-0.3.so.0` is a hard `NEEDED`: without it the program does not start at all, though it is used only for Wayland sharing | `dlopen` at the first share, or list it as needed |
+| R2-20-3 | Low | read | CI never starts the Linux release binary or the AppImage (only debug builds run); the Windows job does start its install | Start the AppImage 15 s under `xvfb-run`, expect `TRACE identity` |
+| R2-20-4 | Med | run | Every change to the open channel rebuilds every row (`chat.rs:463` `make_rows`): 3 ms a message at 200 messages, 21 ms at 1900, 41 % of a core at 19 messages a second. 12 % of samples are `Debug`-formatting parsed markup to hash it (`chat.rs:2056-2065`), 10 % cloning the whole log (`518-528`). Every `Member` frame and every second with an ephemeral message in view rebuild too. Native's mirror of R2-26-1 | Hash `Rc::as_ptr(&blocks)`; iterate by reference; keep finished rows per message id and rebuild only what changed; a test that bounds the 2001st message |
+| R2-20-5 | Low | run | In a call where nothing is played the echo canceller costs 7.8 % of a core (1.55 ms a frame; the docs say 0.3 ms): its delay search runs on silence | Skip it while the reference has been silent over 300 ms; correct the docs |
+| R2-20-6 | Low | run | The Liquid metal theme draws without a cap for as long as its window is in front, used or not: 240 to 254 % of a core on CPU Vulkan (0 % minimized or behind). Not measured on a real GPU | Cap at 30 fps; rest after 10 s without input |
+| R2-20-7 | Info | read | `build.rs` reruns on `.git/HEAD` only, so the build id in About goes stale after commits on one branch | Also the ref, or `.git/logs/HEAD` |
+| R2-20-8 | Info | run | Clean release build 6 min 38 s (3.8 GB peak); one touched file 2 min 16 s in release, 5.4 s in debug; `native.yml` builds four times with no cache | `Swatinem/rust-cache` (= R2-29's idea) |
+| R2-20-9 | Info | run | Binary 61.2 MB stripped, 25.9 MB gzipped; fat LTO with one codegen unit gives 52.5 MB at 12 minutes | A `[profile.dist]` for the tag build only |
+
+Held: window mapped in 50 ms, online in 20 ms; idle 0.2 % of a core in the
+default theme; memory flat to the 2000-message cap (177 → 194 MB); the gate
+119 µs a frame as documented.
+
+The reviewer writes that `native.yml` has never run; reviewer 29 lists runs of
+10 and 15 December. Reviewer 29's is from the run list.
