@@ -144,6 +144,17 @@ fn the_portal_hands_over_the_screen_it_was_given() {
         std::thread::sleep(std::time::Duration::from_millis(200));
     }
     let picture = last.unwrap();
+    // The stream sends the same colour ten times a second: a new picture
+    // that shows what the last one did is no change, and a look before
+    // the next one comes is none either.
+    for _ in 0..3 {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        let (again, changed) = portal.look().expect("a picture");
+        assert!(!changed, "the same screen again is no change");
+        assert_eq!(*again, picture);
+    }
+    let (_, changed) = portal.look().expect("a picture");
+    assert!(!changed);
     let painted = picture
         .bgra
         .as_chunks::<4>()
