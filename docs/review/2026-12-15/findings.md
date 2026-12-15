@@ -439,3 +439,30 @@ app ignores it (R2-03-11); Range and a byte budget per address for `/desktop/`
 
 Authority, ranks, no-ops (but the ban), input handling and the desktop
 download held; the protocol suite passes (173).
+
+## 27 Web client: usability, accessibility, languages, copy
+
+Driven in Playwright Chromium (desktop, phone, touch), German and English,
+light and dark, with axe-core.
+
+| id | sev | how | finding | fix |
+|---|---|---|---|---|
+| R2-27-1 | Med | run | Server error text is English and shown as it is in the German UI ("You are sending messages too quickly." under each refused message; invite, voice, poke, notice, login errors: about 137 sentences from `ws.rs`; `server.svelte.ts:1425-1498`). It also lets a server put its own words into the UI | A `core.err.<code>` table, the server's text as fallback; `i18n.check.mjs` lists the server's codes |
+| R2-27-2 | Med | run | Emoji names and search are English only: "herz", "lachen", "daumen" find nothing; screen readers announce English names (`emoji.json`, `EmojiPicker.svelte:38-56`) | CLDR annotations per locale in the picker's lazy chunk (60 to 80 KB a language) |
+| R2-27-3 | Med | run | A dialog opened from a menu gives focus to `<body>` when it closes (the menu item it remembered is gone; `Modal.svelte:42-46`); the emoji picker restores nothing (`actions.ts:19-24`) | Fall back to the menu's opener when `!previous.isConnected`; one e2e step |
+| R2-27-4 | Low | run | To a screen reader, follow-up messages in a group have no author and no time (`Chat.svelte:776-790`) | A visually hidden head on those rows |
+| R2-27-5 | Low | run | The emoji picker is about 1920 tab stops, no arrow keys; Enter in the search picks nothing | Enter picks the first match; one tab stop with roving `tabindex` |
+| R2-27-6 | Low | run | On touch every message carries its toolbar on its own row: 59 px a line instead of 27; icons at 2.96:1 (`Chat.svelte:1155-1169`) | Show the toolbar for the tapped message only |
+| R2-27-7 | Low | run | The composer's focus ring in dark mode is 1.38:1 (`Chat.svelte:1477-1479`) | `var(--accent)` |
+| R2-27-8 | Low | read | `role="menu"` popovers (server menu, file menu) do not take focus or arrow keys; only `PersonCard` does | One roving-focus action in `actions.ts`, or drop the roles |
+| R2-27-9 | Low | read | Connection state and "not sent" are in no live region (`ConnState.svelte:30-70`) | `role="status"` |
+| R2-27-10 | Low | run | Each message adds 4 to 5 tab stops (61 for 12 messages); nothing skips the log | One tab stop for the log, or F6 between regions |
+| R2-27-11 | Info | run | New servers start with English channel names (`lib.rs:180-181`) | A `--language` flag, or name them in the claim dialog |
+| R2-27-12 | Info | run | "Bild auswählen" beside "Kartenbild wählen"; no `main` on the welcome page; a second `banner` while a modal is open | One verb; `<main>`; a `<div>` for the modal's head |
+
+Held: axe finds no violation, contrast included, in the main views; 997 texts
+in both languages; no overflow in German at 390 px; the modal traps focus.
+
+Ideas: unread count and channel in the document title (5 lines); one "send the
+rest" after a refused burst; absolute time reachable by touch and keyboard.
+R2-36-2 confirmed.
