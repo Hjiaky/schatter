@@ -325,18 +325,27 @@ impl Client {
                             format!("{:.0} ms", r.clamp(0.0, 100_000.0))
                         }),
                     ));
-                    more.push((t("people.lossUp"), percent(v.loss_up)));
-                    more.push((t("people.lossDown"), percent(v.loss_down)));
+                    // As on the web: what goes up and what comes down
+                    // share a line.
+                    let both = |up: String, down: String| format!("↑ {up}  ↓ {down}");
                     more.push((
-                        t("people.sending"),
-                        format!("{}/s", super::chat::size(v.rate_up)),
+                        t("people.loss"),
+                        both(percent(v.loss_up), percent(v.loss_down)),
                     ));
                     more.push((
-                        t("people.receiving"),
-                        format!("{}/s", super::chat::size(v.rate_down)),
+                        t("people.rate"),
+                        both(
+                            format!("{}/s", super::chat::size(v.rate_up)),
+                            format!("{}/s", super::chat::size(v.rate_down)),
+                        ),
                     ));
-                    more.push((t("people.sentInAll"), super::chat::size(v.bytes_up)));
-                    more.push((t("people.receivedInAll"), super::chat::size(v.bytes_down)));
+                    more.push((
+                        t("people.total"),
+                        both(
+                            super::chat::size(v.bytes_up),
+                            super::chat::size(v.bytes_down),
+                        ),
+                    ));
                 }
                 out.push(fact_table(more, th));
             }
