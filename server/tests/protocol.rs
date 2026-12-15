@@ -27,13 +27,14 @@ struct TestServer {
 /// The servers this test binary runs, by data directory: a directory is
 /// one server's at a time, so a test that starts a second one in it stops
 /// the first ([`stop`]), as a restart does.
-static RUNNING: std::sync::Mutex<
-    Vec<(
-        std::path::PathBuf,
-        tokio::sync::oneshot::Sender<()>,
-        tokio::task::JoinHandle<()>,
-    )>,
-> = std::sync::Mutex::new(Vec::new());
+static RUNNING: std::sync::Mutex<Vec<Running>> = std::sync::Mutex::new(Vec::new());
+
+/// A data directory, what stops the server in it, and its task.
+type Running = (
+    std::path::PathBuf,
+    tokio::sync::oneshot::Sender<()>,
+    tokio::task::JoinHandle<()>,
+);
 
 /// Serves `server`, whose data directory is `dir`, until [`stop`].
 fn serving(server: Server, dir: &std::path::Path) {
@@ -9626,7 +9627,7 @@ async fn bound_in(
         claim: bound.claim_token.clone().unwrap_or_default(),
         dir: dir.to_owned(),
     };
-    serving(bound, dir.as_ref());
+    serving(bound, dir);
     (server, app)
 }
 
@@ -11220,6 +11221,68 @@ async fn a_sound_that_asks_a_decoder_for_too_much_is_refused() {
     let sounds = ready["soundboard"]["sounds"].as_array().unwrap();
     assert_eq!(sounds.len(), 1, "{sounds:?}");
     assert_eq!(sounds[0]["name"], "Fine");
+}
+
+/// R2-18-1: a WebM or a WAV that states lengths the file does not hold
+/// makes a reader that believes them ask for a terabyte, which ends the
+/// native client of everyone who presses the pad. Such a file is not taken
+/// as a sound; the honest ones are.
+#[tokio::test]
+async fn a_sound_that_states_more_than_it_holds_is_refused() {
+    let (_server, mut owner, _, mut others) = server_with(&["Mia"]).await;
+    let mut mia = others.pop().unwrap();
+    let add = |name: &str, file: &[u8]| json!({"t": "sound_add", "name": name, "color": "#aa3355", "role": "member", "data": b64(file)});
+
+    // A WebM: a segment of no stated length, in it a track list, an entry
+    // and a codec name that claim 2^42, 2^41 and 2^40 bytes.
+    let claiming = |id: &[u8], bits: u32, body: &[u8]| {
+        let mut out = id.to_vec();
+        out.push(0x01);
+        out.extend_from_slice(&(1u64 << bits).to_be_bytes()[1..]);
+        out.extend_from_slice(body);
+        out
+    };
+    let mut webm = vec![0x1a, 0x45, 0xdf, 0xa3, 0x87, 0x42, 0x82, 0x84];
+    webm.extend_from_slice(b"webm");
+    webm.extend_from_slice(&[0x18, 0x53, 0x80, 0x67, 0xff]);
+    webm.extend_from_slice(&claiming(
+        &[0x16, 0x54, 0xae, 0x6b],
+        42,
+        &claiming(&[0xae], 41, &claiming(&[0x86], 40, b"")),
+    ));
+    webm.resize(4096, 0);
+    owner.send(add("Webm", &webm)).await;
+    assert_eq!(owner.error().await.0, "bad_request");
+
+    // A WAV: a tag of four gigabytes in a list of twelve bytes.
+    let mut wav = b"RIFF\x40\0\0\0WAVEfmt \x10\0\0\0".to_vec();
+    wav.extend_from_slice(&[1, 0, 1, 0, 0x44, 0xac, 0, 0, 0x88, 0x58, 1, 0, 2, 0, 16, 0]);
+    let samples = b"data\x04\0\0\0\0\0\0\0";
+    let mut bomb = wav.clone();
+    bomb.extend_from_slice(b"LIST\x0c\0\0\0INFOINAM\xf0\xff\xff\xff");
+    bomb.extend_from_slice(samples);
+    owner.send(add("Wav", &bomb)).await;
+    assert_eq!(owner.error().await.0, "bad_request");
+
+    // The honest ones are taken: a WAV, and WebM as an encoder and as a
+    // recording write it.
+    wav.extend_from_slice(samples);
+    owner.send(add("Wav", &wav)).await;
+    owner
+        .send(add("Opus", include_bytes!("fixtures/tone-opus.webm")))
+        .await;
+    owner
+        .send(add("Live", include_bytes!("fixtures/tone-opus-live.webm")))
+        .await;
+    let ready = mia
+        .resynced(|r| r["soundboard"]["sounds"][2].is_object())
+        .await;
+    let sounds = ready["soundboard"]["sounds"].as_array().unwrap();
+    let names: Vec<&str> = sounds.iter().filter_map(|s| s["name"].as_str()).collect();
+    assert_eq!(names.len(), 3, "{names:?}");
+    for name in ["Wav", "Opus", "Live"] {
+        assert!(names.contains(&name), "{names:?}");
+    }
 }
 
 /// R06-6, R06-10: a download is saved under the name it was attached as

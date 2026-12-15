@@ -1290,7 +1290,15 @@ versions the server does not (`native/README.md`). It runs on Linux
   A panic is all it catches: an allocation that fails aborts. So what a
   file says a decoder allocates by is checked first (at most 2^18 frames
   a packet), and a file is read for at most 2^18 packets and 2^26
-  decoded samples. The 16 played last are kept decoded.
+  decoded samples. That holds for a decoder. A reader of a container
+  allocates too: symphonia's for Matroska and for WAV make room for an
+  element or a tag by the length it states, before reading it. So a WebM
+  is read here (Opus and Vorbis, from a slice, every length held to the
+  bytes that are there), of a WAV only the format and the samples are
+  handed on, and neither of the two readers is among those a file is
+  offered to. The server refuses such files as sounds too
+  (`media::webm_sound_fits`, `wav_sound_fits`), for the clients that
+  came before this. The 16 played last are kept decoded.
 - **The desktop** (`desktop.rs`). Notifications go over D-Bus from a
   thread of their own, at most 4 waiting; another thread listens for a
   click and knows the last 32. A tray (StatusNotifierItem) and keys that
@@ -1838,7 +1846,16 @@ What the rules above amount to today:
   made beforehand with other rights (it says so at start): the database
   and its journal, certificates, uploads, backups. It contains the server's
   private key. The copy made before a migration gets its name only when
-  it is complete.
+  it is complete. One data directory is one server's: a lock on
+  `schatter.lock` in it is taken before the database is opened (opening
+  migrates it), and a second server stops there. A database with no
+  server key next to stored files is not the database of that directory
+  (an empty file, a copy of `schatter.db` made without its journal while
+  the server ran): the server does not start on it, since it would be a
+  new server and the sweep of files no upload names would remove them
+  all. That sweep removes at most 16 files without asking how many are
+  stored; when more than that, and more than half of what is stored, are
+  named by no upload, none is removed and the log says so.
 - **Start.** Settings are checked before anything listens: an empty value
   counts as not given, a public URL has to be one, numbers are held to
   what can be counted. Where a setting switches a protection off (the
@@ -2240,8 +2257,10 @@ numbers:
     X11 and Windows a shared window is read from the screen where it
     stands, so whatever lies over it is shared too; the share menu says
     so. A screen the server takes away is known by a rule that was tested
-    alone, not through a call. With more than 400 pictures in a log the
-    oldest are fetched again in a circle; with more than 256 MB of
+    alone, not through a call. With more than 400 pictures in one
+    drawing (a member list of 401 faces) those beyond 400 show their
+    placeholder: nothing drawn in the last 5 s is let go of for another.
+    With more than 256 MB of
     thumbnails the oldest stay blank until half of that is free again.
     `verify_memory.sh`, which measures this, has not run since the cache
     was last changed. The lockfile holds no crate with an advisory that
