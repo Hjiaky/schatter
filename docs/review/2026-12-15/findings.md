@@ -91,3 +91,17 @@ Ideas: refuse blocked addresses before the upgrade; rejection sampling in
 
 Seen in passing: `LOGIN_TIMEOUT` does not cover the wait for `app.turn()`
 (area 11); `active_ban` runs a `DELETE` on every stranger's login (area 04).
+
+## 17 Native: networking, storage, fetching
+
+| id | sev | how | finding | fix |
+|---|---|---|---|---|
+| R2-17-1 | Med | run | Every queued upload holds its whole file in memory (`net.rs:2282-2318`, `fetch.rs:372-411`); only sending is limited to 2, and the size cap is the server's unbounded `limits.upload`. 12 queued 200 MB files: RSS 26 MB → 2429 MB | Prepare lazily in `begin_part`; clamp to a client constant (2 GiB). Better: streamed uploads |
+| R2-17-2 | Low | read | Ephemeral attachments are read with `std::fs::read` after a size check, awaited on the network task (`net.rs:2527-2546`): a FIFO stalls every server, `/dev/zero` allocates without end | `store::read_up_to` in both places |
+| R2-17-3 | Low | read | No single-instance guard: two processes rewrite `server.json` (a pin can be lost) and may both generate an identity on first start | A file lock in `Store::at`, hand-off to the running instance |
+| R2-17-4 | Low | read | `Cmd::Connect` to an online server (invite or claim) and `Cmd::Remove` skip `lost()`: ephemeral transfers keep their share of the 64 MB and 32 slots; after `Remove`, until restart | One `forget_connection(server)` for all three paths |
+| R2-17-5 | Low | read | Location stripping fails open: a JPEG with fill bytes, any WebP or MP4 is sent as is, and the person is not told (`fetch.rs:496-502`; same in the web client, see R2-34-2) | Skip fill bytes, strip WebP chunks, say when stripping failed |
+| R2-17-6 | Info | read | The 600 s download limit is for the whole body (`net.rs:2759`): 2 GB needs 3.6 MB/s, and a failure starts from 0 | Idle timeout plus floor rate when streaming lands |
+| R2-17-7 | Info | read | `save_beside` overwrites an existing `<to>.part`; `SaveBytes` writes in place; crashed `*.tmp` files are never cleaned | Small fixes |
+
+Seen in passing: thumbnails made by `prepare` ignore EXIF orientation (`fetch.rs:416`).
