@@ -174,44 +174,158 @@ impl Matrix {
     }
 }
 
-/// One row of luma with its row of chroma to one row of pixels.
+/// Which byte of a pixel holds which colour: what a screen and the encoder
+/// have (blue first), or what the window draws (red first).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Order {
+    Bgra,
+    Rgba,
+}
+
+// The arithmetic below is written with `wrapping_*`: the release build
+// checks for overflow, and a check in the loop keeps the compiler from
+// turning it into vector code, which makes it ten times slower. Nothing
+// wraps: from bytes and the numbers in `Matrix`, every value stays within
+// some 2^18.
+
+/// One pixel from its luma and chroma, as the four bytes it is stored in,
+/// read as a little-endian `u32`. Alpha is always 255: a screen has nothing
+/// behind it.
 #[inline(always)]
-fn row_to_bgra(y: &[u8], u: &[u8], v: &[u8], out: &mut [u8], m: Matrix) {
-    let chroma = u.iter().zip(v);
-    for ((ys, px), (&cu, &cv)) in y.chunks(2).zip(out.chunks_mut(8)).zip(chroma) {
-        let d = cu as i32 - 128;
-        let e = cv as i32 - 128;
-        let r_add = m.rv * e + 128;
-        let g_add = m.gu * d + m.gv * e + 128;
-        let b_add = m.bu * d + 128;
-        for (&luma, p) in ys.iter().zip(px.as_chunks_mut::<4>().0.iter_mut()) {
-            let c = m.scale * (luma as i32 - m.offset);
-            p[0] = ((c + b_add) >> 8).clamp(0, 255) as u8;
-            p[1] = ((c + g_add) >> 8).clamp(0, 255) as u8;
-            p[2] = ((c + r_add) >> 8).clamp(0, 255) as u8;
-            p[3] = 255;
+fn pixel<const RED_FIRST: bool>(luma: u8, cu: u8, cv: u8, m: Matrix) -> u32 {
+    let c = m.scale.wrapping_mul((luma as i32).wrapping_sub(m.offset));
+    let d = (cu as i32).wrapping_sub(128);
+    let e = (cv as i32).wrapping_sub(128);
+    let channel = |add: i32| (c.wrapping_add(add).wrapping_add(128) >> 8).clamp(0, 255) as u32;
+    let r = channel(m.rv.wrapping_mul(e));
+    let g = channel(m.gu.wrapping_mul(d).wrapping_add(m.gv.wrapping_mul(e)));
+    let b = channel(m.bu.wrapping_mul(d));
+    let (first, third) = if RED_FIRST { (r, b) } else { (b, r) };
+    first | g << 8 | third << 16 | 0xff00_0000
+}
+
+/// Pixels a block of [`row_to_pixels`] has: as many as the vector units
+/// take in a few steps.
+const BLOCK: usize = 16;
+
+/// One row of luma with its row of chroma to one row of pixels, red first
+/// if `RED_FIRST`: whole blocks of [`BLOCK`] pixels first, each with its
+/// chroma spread to every pixel before anything is computed (which is what
+/// lets the compiler use vectors), then what is left, pixel by pixel, with
+/// the same arithmetic.
+#[inline(always)]
+fn row_to_pixels<const RED_FIRST: bool>(y: &[u8], u: &[u8], v: &[u8], out: &mut [u8], m: Matrix) {
+    let (blocks, _) = y.as_chunks::<BLOCK>();
+    let (u_blocks, _) = u.as_chunks::<{ BLOCK / 2 }>();
+    let (v_blocks, _) = v.as_chunks::<{ BLOCK / 2 }>();
+    let (out_blocks, _) = out.as_chunks_mut::<{ BLOCK * 4 }>();
+    let mut done = 0;
+    for (((ys, us), vs), px) in blocks.iter().zip(u_blocks).zip(v_blocks).zip(out_blocks) {
+        let (mut cu, mut cv) = ([0u8; BLOCK], [0u8; BLOCK]);
+        for i in 0..BLOCK {
+            (cu[i], cv[i]) = (us[i / 2], vs[i / 2]);
         }
+        let mut word = [0u32; BLOCK];
+        for i in 0..BLOCK {
+            word[i] = pixel::<RED_FIRST>(ys[i], cu[i], cv[i], m);
+        }
+        for (bytes, word) in px.as_chunks_mut::<4>().0.iter_mut().zip(word) {
+            *bytes = word.to_le_bytes();
+        }
+        done += BLOCK;
+    }
+    let rest = y
+        .iter()
+        .zip(out.as_chunks_mut::<4>().0)
+        .enumerate()
+        .skip(done);
+    for (x, (&luma, px)) in rest {
+        let (Some(&cu), Some(&cv)) = (u.get(x / 2), v.get(x / 2)) else {
+            break;
+        };
+        *px = pixel::<RED_FIRST>(luma, cu, cv, m).to_le_bytes();
     }
 }
 
-/// The planes as they are handed in: each with the bytes a row takes.
+/// The planes of a picture, each with the bytes a row takes, checked to
+/// hold `w` by `h` pixels: nothing read from them is out of bounds.
 #[derive(Clone, Copy)]
-struct Planes<'a> {
+pub(crate) struct Planes<'a> {
     y: &'a [u8],
     u: &'a [u8],
     v: &'a [u8],
     strides: (usize, usize, usize),
     w: usize,
+    h: usize,
+}
+
+impl<'a> Planes<'a> {
+    /// `Err` when the size is empty or above [`crate::MAX_DIMENSION`], or
+    /// when a stride or a plane is too short for it.
+    pub(crate) fn new(
+        y: &'a [u8],
+        u: &'a [u8],
+        v: &'a [u8],
+        strides: (usize, usize, usize),
+        width: u32,
+        height: u32,
+    ) -> Result<Self, String> {
+        bgra_len(width, height)?;
+        let (w, h) = (width as usize, height as usize);
+        let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
+        let (sy, su, sv) = strides;
+        // The last row of a plane need not be padded to the stride.
+        let long_enough = |plane: &[u8], stride: usize, row: usize, rows: usize| {
+            stride >= row
+                && (rows - 1)
+                    .checked_mul(stride)
+                    .and_then(|n| n.checked_add(row))
+                    .is_some_and(|n| plane.len() >= n)
+        };
+        if !long_enough(y, sy, w, h) || !long_enough(u, su, cw, ch) || !long_enough(v, sv, cw, ch) {
+            return Err(format!("planes are too short for {width}x{height}"));
+        }
+        Ok(Planes {
+            y,
+            u,
+            v,
+            strides,
+            w,
+            h,
+        })
+    }
+
+    pub(crate) fn width(&self) -> u32 {
+        self.w as u32
+    }
+
+    pub(crate) fn height(&self) -> u32 {
+        self.h as u32
+    }
+
+    /// Every row of the three planes, without what pads them to their
+    /// strides: Y's, then U's, then V's.
+    pub(crate) fn rows(&self) -> impl Iterator<Item = &'a [u8]> {
+        let (sy, su, sv) = self.strides;
+        let (w, cw, ch) = (self.w, self.w.div_ceil(2), self.h.div_ceil(2));
+        let (y, u, v) = (self.y, self.u, self.v);
+        let rows = move |plane: &'a [u8], stride: usize, len: usize, n: usize| {
+            (0..n).map(move |i| &plane[i * stride..i * stride + len])
+        };
+        rows(y, sy, w, self.h)
+            .chain(rows(u, su, cw, ch))
+            .chain(rows(v, sv, cw, ch))
+    }
 }
 
 /// The rows from `first` on that `out` has room for.
 #[inline(always)]
-fn band_to_bgra(p: Planes, first: usize, out: &mut [u8], m: Matrix) {
+fn band_to_pixels<const RED_FIRST: bool>(p: Planes, first: usize, out: &mut [u8], m: Matrix) {
     let (sy, su, sv) = p.strides;
     let cw = p.w.div_ceil(2);
     for (i, out) in out.chunks_exact_mut(p.w * 4).enumerate() {
         let row = first + i;
-        row_to_bgra(
+        row_to_pixels::<RED_FIRST>(
             &p.y[row * sy..row * sy + p.w],
             &p.u[(row / 2) * su..(row / 2) * su + cw],
             &p.v[(row / 2) * sv..(row / 2) * sv + cw],
@@ -223,19 +337,87 @@ fn band_to_bgra(p: Planes, first: usize, out: &mut [u8], m: Matrix) {
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-fn band_to_bgra_avx2(p: Planes, first: usize, out: &mut [u8], m: Matrix) {
-    band_to_bgra(p, first, out, m);
+fn band_to_pixels_avx2<const RED_FIRST: bool>(p: Planes, first: usize, out: &mut [u8], m: Matrix) {
+    band_to_pixels::<RED_FIRST>(p, first, out, m);
 }
 
-/// I420 planes (with strides) → BGRA, read the way `colour` says; values
-/// outside the range are clamped. Chroma is not interpolated: each 2×2
-/// block takes its one chroma sample.
+/// One band, in the order asked for, by the fastest code this processor
+/// runs.
+fn band(p: Planes, first: usize, out: &mut [u8], m: Matrix, order: Order) {
+    #[cfg(target_arch = "x86_64")]
+    if std::arch::is_x86_feature_detected!("avx2") {
+        // SAFETY: the processor was just asked.
+        unsafe {
+            match order {
+                Order::Bgra => band_to_pixels_avx2::<false>(p, first, out, m),
+                Order::Rgba => band_to_pixels_avx2::<true>(p, first, out, m),
+            }
+        }
+        return;
+    }
+    match order {
+        Order::Bgra => band_to_pixels::<false>(p, first, out, m),
+        Order::Rgba => band_to_pixels::<true>(p, first, out, m),
+    }
+}
+
+/// Checked planes to pixels in `order`, into `out`, which is made
+/// `width * height * 4` bytes. A buffer that already has that length is
+/// written over as it is: nothing is allocated or cleared first.
+pub(crate) fn planes_to_pixels(p: Planes, colour: Colour, order: Order, out: &mut Vec<u8>) {
+    let (w, h) = (p.w, p.h);
+    // Every byte is written below; what `resize` fills in is only for the
+    // first picture of a size.
+    out.resize(w * h * 4, 0);
+    let m = Matrix::of(colour);
+    let n = bands(w * h).min(h);
+    let rows = h.div_ceil(n);
+    let mut work = out.chunks_mut(rows * w * 4).enumerate();
+    // The first band on this thread, which would only wait otherwise.
+    let Some((_, first)) = work.next() else {
+        return;
+    };
+    if n == 1 {
+        band(p, 0, first, m, order);
+    } else {
+        std::thread::scope(|scope| {
+            for (i, out) in work {
+                scope.spawn(move || band(p, i * rows, out, m, order));
+            }
+            band(p, 0, first, m, order);
+        });
+    }
+}
+
+/// I420 planes (with strides) → pixels in `order`, read the way `colour`
+/// says, into `out` (made `width * height * 4` bytes; one that has that
+/// length already is written over without being allocated or cleared);
+/// values outside the range are clamped. Chroma is not interpolated: each
+/// 2×2 block takes its one chroma sample.
 ///
 /// `strides` are the bytes per row of the Y, U and V plane. The size may be
 /// odd (the chroma planes then have `(width + 1) / 2` by `(height + 1) / 2`
 /// samples). `Err` when the size is empty or above
 /// [`crate::MAX_DIMENSION`], or when a stride or a plane is too short for
-/// it.
+/// it; `out` is left as it was then.
+#[allow(clippy::too_many_arguments)]
+pub fn i420_to_pixels_into(
+    y: &[u8],
+    u: &[u8],
+    v: &[u8],
+    strides: (usize, usize, usize),
+    width: u32,
+    height: u32,
+    colour: Colour,
+    order: Order,
+    out: &mut Vec<u8>,
+) -> Result<(), String> {
+    let planes = Planes::new(y, u, v, strides, width, height)?;
+    planes_to_pixels(planes, colour, order, out);
+    Ok(())
+}
+
+/// [`i420_to_pixels_into`], blue first, into a picture of its own.
 pub fn i420_to_bgra_as(
     y: &[u8],
     u: &[u8],
@@ -245,44 +427,18 @@ pub fn i420_to_bgra_as(
     height: u32,
     colour: Colour,
 ) -> Result<Picture, String> {
-    let len = bgra_len(width, height)?;
-    let (w, h) = (width as usize, height as usize);
-    let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
-    let (sy, su, sv) = strides;
-    // The last row of a plane need not be padded to the stride.
-    let long_enough = |plane: &[u8], stride: usize, row: usize, rows: usize| {
-        stride >= row
-            && (rows - 1)
-                .checked_mul(stride)
-                .and_then(|n| n.checked_add(row))
-                .is_some_and(|n| plane.len() >= n)
-    };
-    if !long_enough(y, sy, w, h) || !long_enough(u, su, cw, ch) || !long_enough(v, sv, cw, ch) {
-        return Err(format!("planes are too short for {width}x{height}"));
-    }
-    let m = Matrix::of(colour);
-    let planes = Planes {
+    let mut bgra = Vec::new();
+    i420_to_pixels_into(
         y,
         u,
         v,
         strides,
-        w,
-    };
-    let mut bgra = vec![0u8; len];
-    let n = bands(w * h).min(h);
-    let rows = h.div_ceil(n);
-    let one = |first: usize, out: &mut [u8]| {
-        fastest!(band_to_bgra, band_to_bgra_avx2, (planes, first, out, m));
-    };
-    if n == 1 {
-        one(0, &mut bgra);
-    } else {
-        std::thread::scope(|scope| {
-            for (i, out) in bgra.chunks_mut(rows * w * 4).enumerate() {
-                scope.spawn(move || one(i * rows, out));
-            }
-        });
-    }
+        width,
+        height,
+        colour,
+        Order::Bgra,
+        &mut bgra,
+    )?;
     Ok(Picture {
         width,
         height,
@@ -363,6 +519,74 @@ mod tests {
         }
     }
 
+    /// The code for processors without AVX2 is the same loop compiled
+    /// without it; on a machine with AVX2 the other tests take the vector
+    /// path, so this one runs the plain one by itself.
+    #[test]
+    fn the_plain_path_gives_what_the_vector_path_gives() {
+        let (w, h) = (1283usize, 37usize);
+        let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
+        let (y, u, v) = (noise(w * h, 4), noise(cw * ch, 5), noise(cw * ch, 6));
+        let planes = Planes::new(&y, &u, &v, (w, cw, cw), w as u32, h as u32).unwrap();
+        for colour in [
+            Colour::default(),
+            Colour {
+                full_range: true,
+                bt709: false,
+            },
+        ] {
+            let m = Matrix::of(colour);
+            for order in [Order::Bgra, Order::Rgba] {
+                let mut fast = Vec::new();
+                planes_to_pixels(planes, colour, order, &mut fast);
+                let mut plain = vec![0u8; w * h * 4];
+                match order {
+                    Order::Bgra => band_to_pixels::<false>(planes, 0, &mut plain, m),
+                    Order::Rgba => band_to_pixels::<true>(planes, 0, &mut plain, m),
+                }
+                assert!(plain == fast, "{order:?}");
+            }
+        }
+    }
+
+    /// What is too short for its size is refused, and the buffer is left
+    /// as it was.
+    #[test]
+    fn short_planes_leave_the_buffer_alone() {
+        let mut out = vec![7u8; 3];
+        let (y, c) = (vec![0u8; 16], vec![0u8; 4]);
+        for (strides, w, h) in [((4, 2, 2), 4, 5), ((3, 2, 2), 4, 4), ((4, 1, 2), 4, 4)] {
+            let r = i420_to_pixels_into(
+                &y,
+                &c,
+                &c,
+                strides,
+                w,
+                h,
+                Colour::default(),
+                Order::Rgba,
+                &mut out,
+            );
+            assert!(r.is_err());
+            assert_eq!(out, [7, 7, 7]);
+        }
+        for (w, h) in [(0, 4), (4, 0), (crate::MAX_DIMENSION + 1, 2)] {
+            let r = i420_to_pixels_into(
+                &y,
+                &c,
+                &c,
+                (4, 2, 2),
+                w,
+                h,
+                Colour::default(),
+                Order::Bgra,
+                &mut out,
+            );
+            assert!(r.is_err());
+        }
+        assert_eq!(out, [7, 7, 7]);
+    }
+
     /// Back to pixels: one band and several, odd sizes and strides wider
     /// than the rows, against the arithmetic done pixel by pixel.
     #[test]
@@ -385,6 +609,28 @@ mod tests {
             ] {
                 let fast =
                     i420_to_bgra_as(&y, &u, &v, (sy, sc, sc), w as u32, h as u32, colour).unwrap();
+                // Red first, into a buffer that held another picture of the
+                // same size and into one of another size: the same pixels
+                // with red and blue changing places.
+                for mut rgba in [noise(w * h * 4, 9), noise(5, 9)] {
+                    i420_to_pixels_into(
+                        &y,
+                        &u,
+                        &v,
+                        (sy, sc, sc),
+                        w as u32,
+                        h as u32,
+                        colour,
+                        Order::Rgba,
+                        &mut rgba,
+                    )
+                    .unwrap();
+                    let swapped = fast.bgra.as_chunks::<4>().0.iter();
+                    let ok = swapped
+                        .zip(rgba.as_chunks::<4>().0)
+                        .all(|(b, r)| *r == [b[2], b[1], b[0], b[3]]);
+                    assert!(ok && rgba.len() == fast.bgra.len(), "{w}x{h} red first");
+                }
                 let m = Matrix::of(colour);
                 for row in (0..h).step_by(h.div_ceil(97)) {
                     for x in 0..w {

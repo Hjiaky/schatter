@@ -1226,13 +1226,25 @@ versions the server does not (`native/README.md`). It runs on Linux
   no more of them (what was still queued for a track that ended is
   dropped, not decoded); frames it cannot keep up
   with are dropped before it, and a frame that does not decode asks the
-  sharer for a whole picture, once a second at most. Before OpenH264 sees
+  sharer for a whole picture, once a second at most. So does a frame that
+  was dropped or lost on the way, and the decoder is told of it with the
+  next frame: until the whole picture comes, nothing is drawn, rather than
+  pictures built on one that is not there. A decoder that is behind
+  decodes the frames that wait without turning them into pixels, and draws
+  the newest. Before OpenH264 sees
   a frame, its NAL units are checked and a stream that announces a picture
   larger than 4096 × 4096 is refused. Colours are read the way the stream
   says (a browser sends a screen in full range and BT.709; read otherwise,
   everything is darker). Each watched screen is one picture (`stage.rs`)
   that a decoder sets anew and Rune draws again by itself; the window is
-  woken only when a screen comes, goes or changes its size. Sharing captures the screen, a monitor or
+  woken only when a screen comes, goes or changes its size. The decoder
+  writes the pixels as Rune takes them (red first), into the buffer Rune
+  handed back for the picture before, so a picture is converted once and
+  nothing is allocated for it. A picture that is the same as the one up
+  is neither converted nor drawn again; that is looked for only after
+  frames of a bit a macroblock or less (a still screen, which is sent
+  once a second), by comparing the decoded planes with a copy of the last
+  ones, so moving pictures pay nothing for it. Sharing captures the screen, a monitor or
   a window (X11, into memory the X server shares with the program where
   it does, MIT-SHM, and where the server says what was drawn since the
   last look (Damage) only that is read, nothing on a screen that did not
@@ -1423,7 +1435,9 @@ It holds to the rules of the core, with these ends of its own:
 - **Threads:** the window's; `net` (tokio on that one thread); a `decode`
   thread per watched screen (4 at most, counted until they have ended,
   also after their track did), which cuts a large picture into bands and
-  turns them into pixels on up to 4 threads that end with the picture;
+  turns them into pixels on itself and up to 3 threads that end with the
+  picture; OpenH264 decodes on the `decode` thread alone (its own threads
+  are not used);
   `share` while sharing, which does the same the other way and has
   OpenH264's own threads under it (4 at most, one per slice), with `share-links`
   and `share-sound` on Linux, `share-sound` on Windows, and `portal` and
@@ -1462,7 +1476,9 @@ It holds to the rules of the core, with these ends of its own:
   and the connection (dropped when full). Commands from
   the window and asks from the desktop are not bounded, and only the
   person makes them.
-- **Pictures and media:** 8 screens on the stage, 400 pictures and 256 MB
+- **Pictures and media:** 8 screens on the stage (each decoder holds,
+  beside the picture up, a buffer for the next and, after small frames,
+  a copy of the last decoded planes), 400 pictures and 256 MB
   of them in the window, 48 layers of metal and lenses in a frame, 64 voices in the mixer, 10 s of sound of its own and 16 of a
   game's sounds playing at once, 300 ms of
   what was played for the echo canceller, 1 s of a screen's sound waiting

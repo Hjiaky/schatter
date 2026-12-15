@@ -6,7 +6,8 @@
 
 use schatter_video::capture::Capturer;
 use schatter_video::{
-    Content, Decoder, Encoder, Picture, bgra_to_i420, fit, fit_owned, i420_to_bgra, is_keyframe,
+    Content, Decoded, Decoder, Encoder, Order, Picture, bgra_to_i420, fit, fit_owned, i420_to_bgra,
+    is_keyframe,
 };
 
 /// A small generator of the same numbers every run (xorshift64*).
@@ -637,6 +638,161 @@ fn a_stream_joined_late_waits_for_a_keyframe() {
     }
 }
 
+/// Blue first to red first.
+fn red_first(bgra: &[u8]) -> Vec<u8> {
+    bgra.as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|p| [p[2], p[1], p[0], p[3]])
+        .collect()
+}
+
+/// Pictures that move, then one that stands still for a while (sent again
+/// and again, as a still screen is), then one that moves again. (At some
+/// sizes, and as moving pictures, the encoder never leaves a still picture
+/// alone: one block of it changes a little with every frame. At this one,
+/// as screen content, it settles after a few.)
+fn moving_then_still() -> Vec<Vec<u8>> {
+    let (width, height) = (640, 360);
+    let mut encoder = Encoder::with(width, height, 15.0, 2_000_000, Content::Sharp).unwrap();
+    let mut frames = Vec::new();
+    for step in [
+        0, 1, 2, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 4, 5, 5, 5, 5, 5, 5, 5, 5,
+    ] {
+        let frame = encoder.encode(&screen(width, height, step), false).unwrap();
+        if !frame.is_empty() {
+            frames.push(frame);
+        }
+    }
+    frames
+}
+
+#[test]
+fn pixels_into_a_kept_buffer_are_those_of_decode() {
+    let frames = moving_then_still();
+    let (mut plain, mut into) = (Decoder::new().unwrap(), Decoder::new().unwrap());
+    let mut buffer = Vec::new();
+    let (mut pictures, mut unchanged) = (0, 0);
+    for frame in &frames {
+        let want = plain.decode(frame).unwrap().unwrap();
+        let rgba = red_first(&want.bgra);
+        match into.decode_into(frame, Order::Rgba, &mut buffer).unwrap() {
+            Decoded::Picture { width, height } => {
+                assert_eq!((width, height), (want.width, want.height));
+                pictures += 1;
+            }
+            // Not touched, and still the right picture.
+            Decoded::Unchanged => unchanged += 1,
+            other => panic!("{other:?}"),
+        }
+        assert!(buffer == rgba);
+    }
+    println!("{pictures} pictures, {unchanged} unchanged");
+    // The still picture is seen to stand still (once the encoder has
+    // refined it), and the picture after it is not missed.
+    assert!(unchanged >= 4 && pictures >= 5, "{pictures} {unchanged}");
+
+    // Blue first into a buffer of the wrong size and content: the same
+    // bytes as `decode`.
+    let mut decoder = Decoder::new().unwrap();
+    let mut plain = Decoder::new().unwrap();
+    let mut buffer = vec![7u8; 13];
+    let first = decoder
+        .decode_into(&frames[0], Order::Bgra, &mut buffer)
+        .unwrap();
+    assert_eq!(
+        first,
+        Decoded::Picture {
+            width: 640,
+            height: 360
+        }
+    );
+    assert!(buffer == plain.decode(&frames[0]).unwrap().unwrap().bgra);
+
+    // A picture that was not shown after all comes again, unchanged or not.
+    let mut decoder = Decoder::new().unwrap();
+    let mut seen = Vec::new();
+    for frame in &frames {
+        seen.push(
+            decoder
+                .decode_into(frame, Order::Rgba, &mut buffer)
+                .unwrap(),
+        );
+        decoder.forget_shown();
+    }
+    assert!(seen.iter().all(|d| matches!(d, Decoded::Picture { .. })));
+}
+
+#[test]
+fn a_lost_frame_shows_nothing_until_a_keyframe() {
+    let frames = encoded(320, 180, 24, 12);
+    let key = frames
+        .iter()
+        .skip(1)
+        .position(|(_, f)| is_keyframe(f))
+        .unwrap()
+        + 1;
+    let mut decoder = Decoder::new().unwrap();
+    let mut buffer = Vec::new();
+    assert!(matches!(
+        decoder.decode_into(&frames[0].1, Order::Rgba, &mut buffer),
+        Ok(Decoded::Picture { .. })
+    ));
+    let shown = buffer.clone();
+    // Frame 1 is lost: 2 and the rest up to the keyframe are not shown,
+    // and the buffer keeps the last good picture.
+    decoder.lost();
+    for (_, frame) in &frames[2..key] {
+        assert!(
+            decoder
+                .decode_into(frame, Order::Rgba, &mut buffer)
+                .is_err()
+        );
+        assert!(decoder.decode_unseen(frame).is_err());
+    }
+    assert!(buffer == shown);
+    for (picture, frame) in &frames[key..] {
+        let decoded = decoder
+            .decode_into(frame, Order::Bgra, &mut buffer)
+            .unwrap();
+        assert!(matches!(decoded, Decoded::Picture { .. }));
+        let got = Picture {
+            width: 320,
+            height: 180,
+            bgra: buffer.clone(),
+        };
+        assert!(psnr(picture, &got) > 30.0);
+    }
+    // Told of a loss with a keyframe next: the keyframe is shown.
+    decoder.lost();
+    let mut fresh = Decoder::new().unwrap();
+    fresh.lost();
+    assert!(matches!(
+        fresh.decode_into(&frames[0].1, Order::Rgba, &mut buffer),
+        Ok(Decoded::Picture { .. })
+    ));
+}
+
+#[test]
+fn pictures_not_turned_into_pixels_are_built_on_all_the_same() {
+    let frames = encoded(320, 180, 12, 0);
+    let mut plain = Decoder::new().unwrap();
+    let mut skipping = Decoder::new().unwrap();
+    let mut buffer = Vec::new();
+    for (n, (_, frame)) in frames.iter().enumerate() {
+        let want = plain.decode(frame).unwrap().unwrap();
+        if n % 3 != 2 {
+            assert_eq!(skipping.decode_unseen(frame), Ok(Decoded::Unseen));
+        } else {
+            assert!(matches!(
+                skipping.decode_into(frame, Order::Bgra, &mut buffer),
+                Ok(Decoded::Picture { .. })
+            ));
+            assert!(buffer == want.bgra, "frame {n}");
+        }
+    }
+}
+
 /// A baseline sequence parameter set for pictures of this many macroblocks.
 fn sps(width_mbs: u32, height_mbs: u32) -> Vec<u8> {
     fn ue(bits: &mut Vec<bool>, value: u32) {
@@ -701,6 +857,38 @@ fn hostile_frames_do_not_panic() {
     let rounds = number("SCHATTER_VIDEO_ROUNDS").unwrap_or(4000);
     let mut rng = Rng(number("SCHATTER_VIDEO_SEED").unwrap_or(0x5c4a_77e2_0000_0001) | 1 << 40);
     let mut decoder = Decoder::new().unwrap();
+    // A second decoder is given the same, by the other ways in: into a
+    // buffer it keeps, red first or blue first, without pixels, and told
+    // now and then that a frame was lost.
+    let mut other = Decoder::new().unwrap();
+    let mut buffer = Vec::new();
+    let mut way = 0usize;
+    let mut other_way = |frame: &[u8]| {
+        way += 1;
+        if way.is_multiple_of(11) {
+            other.lost();
+        }
+        if way.is_multiple_of(13) {
+            other.forget_shown();
+        }
+        let before = buffer.len();
+        let outcome = match way % 3 {
+            0 => other.decode_unseen(frame),
+            1 => other.decode_into(frame, Order::Rgba, &mut buffer),
+            _ => other.decode_into(frame, Order::Bgra, &mut buffer),
+        };
+        match outcome {
+            Ok(Decoded::Picture { width, height }) => {
+                assert!(width <= 4096 && height <= 4096);
+                assert_eq!(buffer.len(), (width * height * 4) as usize);
+            }
+            Ok(_) => assert_eq!(buffer.len(), before),
+            Err(reason) => {
+                assert!(!reason.is_empty() && reason.len() < 200);
+                assert_eq!(buffer.len(), before);
+            }
+        }
+    };
     let (mut pictures, mut errors, mut nothing) = (0u32, 0u32, 0u32);
     let mut count = |outcome: Result<Option<Picture>, String>| match outcome {
         Ok(Some(picture)) => {
@@ -733,6 +921,7 @@ fn hostile_frames_do_not_panic() {
         &[0; 64],
     ] {
         count(decoder.decode(fixed));
+        other_way(fixed);
     }
 
     for round in 0..rounds {
@@ -742,6 +931,7 @@ fn hostile_frames_do_not_panic() {
             let from = if rng.below(2) == 0 { 0 } else { 6 };
             for frame in &real[from..from + 1 + rng.below(3)] {
                 count(decoder.decode(frame));
+                other_way(frame);
             }
         }
         let frame = real[rng.below(real.len())];
@@ -785,6 +975,7 @@ fn hostile_frames_do_not_panic() {
             }
         };
         count(decoder.decode(&bad));
+        other_way(&bad);
     }
 
     // After all that, a keyframe is still decoded properly.
