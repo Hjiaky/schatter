@@ -133,3 +133,23 @@ Ideas, in the reviewer's order of what blocks everyday use:
    pinned messages; a typing indicator last.
 6. `everyday-completeness.md` §14 should say what was built since and what
    comes next; the Roadmap has nothing for phones before "mobile apps".
+
+## 32 Changes since round 1, and do its fixes hold
+
+| id | sev | how | finding | fix |
+|---|---|---|---|---|
+| R2-32-1 | Low | run | Person card: the pointer's `.arrow` rule from #6 (`PersonCard.svelte:481`, `:711`) also styles the ↑/↓ glyphs of the connection details from #5 (`:499-510`, `:890`): they become 11 px absolutely placed, clipped triangles and the rows lose their up/down sign | Rename one class or select `.way .arrow` |
+| R2-32-2 | Info | run | `docs/review/fixes/` cites 8 test names that no longer exist (renamed, or main's test kept); `protocol.rs:10525`'s comment and `net.rs:4829`'s name say the opposite of what they assert | A line per name; rename the two |
+| R2-32-3 | Info | read | Voice #2: `out.stamp` records the timestamp as sent before the stream lookup that can fail (`voice.rs:1923`); harmless as written | Look the stream up first |
+
+Round 1's fixes hold: every check in `CLAUDE.md` passes (protocol 173, server
+lib 127, 0 failed, 0 ignored), no `#[ignore = "open: R…"]` test is left, and
+the fixes most at risk in the merge with main were each confirmed by name.
+
+Ideas: a CI check that every test name cited in `fixes/` exists; a style lint
+for one class with two rule blocks in one `.svelte` file; one shared
+`CARGO_TARGET_DIR` for the fuzz and attack crates in CI; the source link in
+the native About.
+
+Seen in passing: `icon::see_through()` opens an X11 connection synchronously
+before the window exists (area 20); `desktop/memory.mjs` has no check in CI.
