@@ -3,7 +3,7 @@
 //!
 //! - The display is cut into two monitors (`xrandr --setmonitor`): sharing
 //!   offers both and captures each at its own size and place.
-//! - The program drawn at twice the scale (`GPUI_X11_SCALE_FACTOR=2`, as
+//! - The program drawn at twice the scale (`WINIT_X11_SCALE_FACTOR=2`, as
 //!   `Xft.dpi` 192 sets it): its button covers four times the pixels it
 //!   covers at scale 1.
 
@@ -100,7 +100,7 @@ fn two_monitors_and_twice_the_scale() {
         let mut program = Command::new(env!("CARGO_BIN_EXE_schatter-native"))
             .env("SCHATTER_NATIVE_DIR", &dir)
             .env("SCHATTER_AUDIO", "null")
-            .env("GPUI_X11_SCALE_FACTOR", scale)
+            .env("WINIT_X11_SCALE_FACTOR", scale)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()

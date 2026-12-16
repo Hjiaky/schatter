@@ -13,3 +13,7 @@ cpal = "0.15"
 # WebRTC's echo canceller (AEC3), in Rust: what a browser does to the microphone.
 aec3 = { version = "0.4", default-features = false }
 log = "0.4"
+
+# One call into COM: see `host` in src/lib.rs.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Com"] }

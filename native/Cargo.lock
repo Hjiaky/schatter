@@ -5200,6 +5200,7 @@ dependencies = [
  "cpal",
  "log",
  "opus",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
