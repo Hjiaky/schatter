@@ -19,6 +19,7 @@
   import { limitOf, type Channel, type MetaFile } from '../lib/protocol';
   import { REACT_NAMES, type EphItem, type ServerConn, type ShownReaction, type UiMessage } from '../lib/server.svelte';
   import { parseMarkup, plainText } from '../lib/markup';
+  import { FORMATS, format, formatted, type Format } from '../lib/format';
   import { blocksText, formatCopy, selectedIn, type CopyPart } from '../lib/copy';
   import { t, tn } from '../lib/i18n.svelte';
   import { filesLabel } from '../lib/files';
@@ -628,6 +629,34 @@
     stick = true;
   }
 
+  // The formats there are, as a line above the composer: each button shows what to type for it,
+  // and types it around the selection when pressed.
+  function mark(kind: Format) {
+    const el = input;
+    if (!el) return;
+    const edit = format(el.value, el.selectionStart, el.selectionEnd, kind);
+    el.focus();
+    el.setSelectionRange(edit.from, edit.to);
+    // As typing would: the change is one step of the field's own undo. Where the browser
+    // will not, the text is set, and undo does not reach behind it.
+    if (!document.execCommand(edit.insert ? 'insertText' : 'delete', false, edit.insert)) el.setRangeText(edit.insert);
+    draft = el.value;
+    el.setSelectionRange(edit.start, edit.end);
+    suggest = null;
+  }
+
+  // With the line of formats open, a draft that has marks is shown above it as it will be read.
+  const drafted = $derived.by(() => {
+    if (app.settings.data.formatsFolded) return null;
+    const { content } = resolveMentions(draft.trim());
+    return formatted(content) ? content : null;
+  });
+
+  function toggleFormats() {
+    app.settings.data.formatsFolded = !app.settings.data.formatsFolded;
+    app.settings.save();
+  }
+
   function retry(m: UiMessage) {
     try {
       conn.retryMessage(channel.id, m.id);
@@ -1018,67 +1047,97 @@
     ondragover={(e) => canAttach && e.preventDefault()}
     ondrop={onDrop}
   >
-    {#if canAttach}
-      <button class="icon-btn" aria-label={t('chat.attach')} data-testid="attach" onclick={() => fileInput?.click()}>
-        <Icon name="clip" />
-      </button>
-      <input
-        bind:this={fileInput}
-        type="file"
-        multiple
-        hidden
-        data-testid="attach-file"
-        onchange={(e) => {
-          addFiles(e.currentTarget.files ?? []);
-          e.currentTarget.value = '';
-        }}
-      />
+    {#if !app.settings.data.formatsFolded}
+      <div class="above" id="formats">
+        {#if drafted !== null}
+          <div class="draft text scroll" role="status" aria-label={t('chat.formatPreview')} data-testid="format-preview">
+            <Rich content={drafted} {nameOf} me={conn.me?.id} />
+          </div>
+        {/if}
+        <div class="formats" role="toolbar" aria-label={t('chat.format')} data-testid="formats">
+          {#each FORMATS as f (f.id)}
+            <!-- The pointer does not take the focus: the selection in the composer stays. -->
+            <button data-testid="format-{f.id}" aria-label={t(`chat.format.${f.id}`)} onpointerdown={(e) => e.preventDefault()} onclick={() => mark(f.id)}>
+              <span class="mark">{f.open}</span><span class="word" data-format={f.id}>{t(`chat.format.${f.id}`)}</span><span class="mark">{f.close}</span>
+            </button>
+          {/each}
+        </div>
+      </div>
     {/if}
-    {#if canEph}
+    <div class="row">
+      {#if canAttach}
+        <button class="icon-btn" aria-label={t('chat.attach')} data-testid="attach" onclick={() => fileInput?.click()}>
+          <Icon name="clip" />
+        </button>
+        <input
+          bind:this={fileInput}
+          type="file"
+          multiple
+          hidden
+          data-testid="attach-file"
+          onchange={(e) => {
+            addFiles(e.currentTarget.files ?? []);
+            e.currentTarget.value = '';
+          }}
+        />
+      {/if}
+      {#if canEph}
+        <button
+          class="icon-btn"
+          class:active={eph}
+          aria-pressed={eph}
+          aria-label={t('chat.eph.toggle')}
+          title={t('chat.eph.toggle')}
+          data-testid="eph-toggle"
+          onclick={toggleEph}
+        >
+          <Icon name="timer" />
+        </button>
+      {/if}
       <button
         class="icon-btn"
-        class:active={eph}
-        aria-pressed={eph}
-        aria-label={t('chat.eph.toggle')}
-        title={t('chat.eph.toggle')}
-        data-testid="eph-toggle"
-        onclick={toggleEph}
+        aria-expanded={!app.settings.data.formatsFolded}
+        aria-controls="formats"
+        aria-label={t('chat.format')}
+        title={t('chat.format')}
+        data-testid="formats-toggle"
+        onclick={toggleFormats}
       >
-        <Icon name="timer" />
+        <Icon name="format" />
       </button>
-    {/if}
-    <textarea
-      onpaste={onPaste}
-      oninput={findSuggest}
-      onclick={findSuggest}
-      onkeyup={(e) => {
-        if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'Home' || e.key === 'End') findSuggest();
-      }}
-      onblur={() => (suggest = null)}
-      bind:this={input}
-      bind:value={draft}
-      data-testid="composer"
-      rows="1"
-      maxlength={maxContent}
-      placeholder={t(eph ? 'chat.eph.placeholder' : 'chat.composer.placeholder', { label })}
-      aria-label={t(eph ? 'chat.eph.placeholder' : 'chat.composer.placeholder', { label })}
-      onkeydown={onKey}
-    ></textarea>
-    {#if draft.length > maxContent - 400}
-      <span class="remaining hint">{maxContent - draft.length}</span>
-    {/if}
-    {#if draft.trim() || chips.length || (eph && ephChips.length)}
-      <button
-        class="icon-btn send"
-        aria-label={t('chat.send')}
-        data-testid="send"
-        disabled={waiting}
-        title={waiting ? t('chat.waitingFiles') : undefined}
-        onclick={send}
-      >
-        <Icon name="send" />
-      </button>
-    {/if}
+      <textarea
+        onpaste={onPaste}
+        oninput={findSuggest}
+        onclick={findSuggest}
+        onkeyup={(e) => {
+          if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'Home' || e.key === 'End') findSuggest();
+        }}
+        onblur={() => (suggest = null)}
+        bind:this={input}
+        bind:value={draft}
+        data-testid="composer"
+        rows="1"
+        maxlength={maxContent}
+        placeholder={t(eph ? 'chat.eph.placeholder' : 'chat.composer.placeholder', { label })}
+        aria-label={t(eph ? 'chat.eph.placeholder' : 'chat.composer.placeholder', { label })}
+        onkeydown={onKey}
+      ></textarea>
+      {#if draft.length > maxContent - 400}
+        <span class="remaining hint">{maxContent - draft.length}</span>
+      {/if}
+      {#if draft.trim() || chips.length || (eph && ephChips.length)}
+        <button
+          class="icon-btn send"
+          aria-label={t('chat.send')}
+          data-testid="send"
+          disabled={waiting}
+          title={waiting ? t('chat.waitingFiles') : undefined}
+          onclick={send}
+        >
+          <Icon name="send" />
+        </button>
+      {/if}
+    </div>
   </div>
 </footer>
 
@@ -1463,11 +1522,74 @@
     animation: settle var(--dur) var(--ease);
   }
 
-  .composer {
+  .row {
     display: flex;
     align-items: flex-end;
     gap: var(--s2);
     padding: var(--s2) var(--s2) var(--s2) var(--s4);
+  }
+
+  /* Inside the composer, above the writing and a step apart from it in tone: the draft as it
+     will be read, and the formats there are. */
+  .above {
+    padding: var(--s2) var(--s2) var(--s1);
+    background: var(--fill-hover);
+    animation: settle var(--dur) var(--ease);
+  }
+
+  /* What can be written, as it is written: a line of quiet buttons, each one its own example. */
+  .formats {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--s1);
+  }
+
+  .draft {
+    max-height: 9em;
+    padding: 0 var(--s2) var(--s2);
+  }
+
+  .formats button {
+    padding: 2px var(--s2);
+    border-radius: var(--radius-s);
+    font-size: var(--fs-s);
+    color: var(--text-2);
+    white-space: pre;
+    transition:
+      background var(--dur) var(--ease),
+      color var(--dur) var(--ease);
+  }
+
+  .formats button:hover {
+    background: var(--fill);
+    color: var(--text);
+  }
+
+  .mark {
+    font-family: var(--mono);
+    color: var(--text-3);
+  }
+
+  .word[data-format='bold'] {
+    font-weight: var(--w-strong);
+  }
+
+  .word[data-format='italic'] {
+    font-style: italic;
+  }
+
+  .word[data-format='spoiler'] {
+    padding: 0 3px;
+    border-radius: var(--radius-xs);
+    background: var(--fill);
+  }
+
+  .word:is([data-format='code'], [data-format='block']) {
+    font-family: var(--mono);
+  }
+
+  .composer {
+    overflow: hidden;
     border-radius: var(--radius);
     background: var(--fill);
     outline: 2px solid transparent;

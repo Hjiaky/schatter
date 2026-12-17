@@ -32,7 +32,7 @@ const SPACE = '\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u202
 const SPACE_RE = new RegExp(`[${SPACE}]`);
 const SPACES = new RegExp(`[${SPACE}]+`, 'g');
 /** One code unit (or none, at an end) is whitespace. Every whitespace character is one code unit. */
-const isSpace = (c: string | undefined) => c === undefined || SPACE_RE.test(c);
+export const isSpace = (c: string | undefined) => c === undefined || SPACE_RE.test(c);
 
 /**
  * Characters that change the direction text is drawn in. An address ends at one, so none is

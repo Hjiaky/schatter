@@ -368,6 +368,11 @@ Built 2026-11-17, not deployed. A program played a test tone; nobody has heard i
 - [ ] **Formatting.** `**bold**`, `*italic*`, `` `code` ``, a fenced code block, a `> quote`, a
   `||spoiler||`, a link. Each looks right; the spoiler shows its text when pressed; the link
   opens in a new tab. There are no lists: a line that starts with `-` stays as typed.
+- [ ] **The line of formats.** The "Formatting" button in the composer opens a line inside it, above the writing,
+  and folds it away again; a reload keeps it as it was left. Each button shows what to type.
+  Select words, press one: the marks stand around them and the words stay selected; pressed
+  again, the marks are gone. Ctrl+Z takes a press back. A draft with marks is shown above the
+  line as it will look; plain words are not.
 - [ ] **Jump to an old message.** Click the quoted line of a reply whose original is far up. The
   view jumps there and marks it; "jump to present" brings the newest messages back.
 - [ ] **Edit by keyboard.** Arrow up in an empty input box opens the last own message for editing;
