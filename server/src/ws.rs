@@ -3711,10 +3711,16 @@ fn check_sound(name: &str, color: Option<&str>, role: Role) -> Reply<(String, Ro
 // quota).
 fn check_sound_file(base64: &str) -> Reply<(String, &'static str, Vec<u8>)> {
     // An MP4 is looked into: what its tracks ask a decoder for is what
-    // every member's client is asked for when the pad is pressed.
+    // every member's client is asked for when the pad is pressed. So are a
+    // WebM and a WAV: what their elements and chunks state has to be there
+    // (R2-18-1).
     let sound = |data: &[u8]| {
-        crate::media::audio(data)
-            .filter(|mime| *mime != "audio/mp4" || crate::media::mp4_sound_fits(data))
+        crate::media::audio(data).filter(|mime| match *mime {
+            "audio/mp4" => crate::media::mp4_sound_fits(data),
+            "audio/webm" => crate::media::webm_sound_fits(data),
+            "audio/wav" => crate::media::wav_sound_fits(data),
+            _ => true,
+        })
     };
     check_inline_file(base64, sound, || {
         Reject::bad(format!(

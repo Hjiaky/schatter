@@ -49,6 +49,196 @@ pub fn mp4_sound_fits(data: &[u8]) -> bool {
     mp4_sound_check(data).is_some()
 }
 
+/// Whether a WAV sound may be handed to the clients: every chunk before
+/// the samples is inside the file, and every tag of a `LIST` chunk inside
+/// that chunk. A reader makes room for a tag by the length it states
+/// before it reads it (symphonia, in the native client: four gigabytes
+/// for a file of a hundred bytes, R2-18-1). The samples themselves may be
+/// cut short; what comes after them no reader looks at before it plays.
+pub fn wav_sound_fits(data: &[u8]) -> bool {
+    wav_sound_check(data).is_some()
+}
+
+/// A chunk at `at`: its name, its body, and where the next one starts.
+fn riff_chunk(data: &[u8], at: usize) -> Option<(&[u8], &[u8], usize)> {
+    let head = data.get(at..at.checked_add(8)?)?;
+    let size = u32::from_le_bytes(head.get(4..8)?.try_into().ok()?) as usize;
+    let body = at.checked_add(8)?;
+    let end = body.checked_add(size)?;
+    // Chunks start on even bytes.
+    Some((
+        head.get(..4)?,
+        data.get(body..end)?,
+        end.checked_add(size & 1)?,
+    ))
+}
+
+fn wav_sound_check(data: &[u8]) -> Option<()> {
+    let mut at = 12;
+    // As many chunks as fit in the file, which is an end.
+    while at < data.len() {
+        if data.get(at..at.checked_add(4)?)? == b"data" {
+            return Some(());
+        }
+        let (id, body, next) = riff_chunk(data, at)?;
+        if id == b"LIST" {
+            // What kind of list, then its tags.
+            let mut inner = 4;
+            body.get(..inner)?;
+            while inner < body.len() {
+                inner = riff_chunk(body, inner)?.2;
+            }
+        }
+        at = next;
+    }
+    // No samples: not a sound.
+    None
+}
+
+/// The elements of a WebM (Matroska) file that hold other elements, as
+/// symphonia's reader knows them: that reader is what this check stands
+/// before.
+const EBML_MASTERS: [u32; 30] = [
+    0x1a45_dfa3,
+    0x1853_8067,
+    0x114d_9b74,
+    0x4dbb,
+    0x1549_a966,
+    0x1f43_b675,
+    0xa0,
+    0x75a1,
+    0xa6,
+    0x1654_ae6b,
+    0xae,
+    0xe0,
+    0xe1,
+    0x6d80,
+    0x6240,
+    0x5035,
+    0x47e7,
+    0x55b0,
+    0x55d0,
+    0x1c53_bb6b,
+    0xbb,
+    0xb7,
+    0x1043_a770,
+    0x45b9,
+    0xb6,
+    0x80,
+    0x1254_c367,
+    0x7373,
+    0x63c0,
+    0x67c8,
+];
+const EBML_SEGMENT: u32 = 0x1853_8067;
+const EBML_CLUSTER: u32 = 0x1f43_b675;
+const EBML_SEEK_POSITION: u32 = 0x53ac;
+/// Elements looked at in one sound. A sound is at most 256 kB; one a
+/// second of Opus has a few thousand.
+const MAX_EBML_ELEMENTS: usize = 1 << 16;
+
+/// Whether a WebM sound may be handed to the clients: the whole file is
+/// elements that fit, each inside the one it is in, with a stated length
+/// (only the segment and its clusters may leave theirs open, as a
+/// recording does), and what its index of positions points at is the
+/// start of one of them. A reader makes room for an element by the length
+/// it states before it reads it (symphonia, in the native client: a file
+/// of 4 kB that claims a terabyte ends the program, R2-18-1), and it
+/// follows the index. A file that is not such a tree is not one a browser
+/// plays either.
+pub fn webm_sound_fits(data: &[u8]) -> bool {
+    let mut walk = EbmlWalk {
+        data,
+        starts: Vec::new(),
+        seeks: Vec::new(),
+        segment: None,
+    };
+    walk.elements(0, data.len(), 0).is_some()
+        && walk.segment.is_some_and(|segment| {
+            walk.seeks.iter().all(|to| {
+                usize::try_from(*to)
+                    .ok()
+                    .and_then(|to| to.checked_add(segment))
+                    .is_some_and(|at| walk.starts.binary_search(&at).is_ok())
+            })
+        })
+}
+
+struct EbmlWalk<'a> {
+    data: &'a [u8],
+    /// Where each element starts, in rising order.
+    starts: Vec<usize>,
+    /// The positions the file's index names, counted from where the
+    /// segment's elements start.
+    seeks: Vec<u64>,
+    segment: Option<usize>,
+}
+
+impl EbmlWalk<'_> {
+    /// A number of one to `most` bytes at `at`, its length said by the
+    /// zero bits it starts with. `keep`: whether those bits and the one
+    /// after them are part of it (an id) or not (a length).
+    fn vint(&self, at: usize, most: usize, keep: bool) -> Option<(u64, usize)> {
+        let first = *self.data.get(at)?;
+        let more = first.leading_zeros() as usize;
+        if more >= most {
+            return None;
+        }
+        let mask = match keep {
+            true => 0xff,
+            // Eight bytes: none of the first is part of the number.
+            false => 0xffu8.checked_shr(more as u32 + 1).unwrap_or(0),
+        };
+        let mut value = u64::from(first & mask);
+        for byte in self.data.get(at + 1..at + 1 + more)? {
+            value = value << 8 | u64::from(*byte);
+        }
+        Some((value, more + 1))
+    }
+
+    /// Walks the elements from `at` to `end`, which have to fill it.
+    fn elements(&mut self, mut at: usize, end: usize, depth: usize) -> Option<()> {
+        if depth > 8 {
+            return None;
+        }
+        while at < end {
+            if self.starts.len() >= MAX_EBML_ELEMENTS {
+                return None;
+            }
+            self.starts.push(at);
+            let (id, n) = self.vint(at, 4, true)?;
+            let id = id as u32;
+            let (size, m) = self.vint(at + n, 8, false)?;
+            let body = at + n + m;
+            let open = size == (1u64 << (7 * m)) - 1;
+            let master = EBML_MASTERS.contains(&id);
+            let body_end = if open {
+                // Only what a recording leaves open, and then to the end
+                // of what it is in.
+                if id != EBML_SEGMENT && id != EBML_CLUSTER {
+                    return None;
+                }
+                end
+            } else {
+                body.checked_add(usize::try_from(size).ok()?)
+                    .filter(|e| *e <= end)?
+            };
+            if id == EBML_SEGMENT && self.segment.is_none() {
+                self.segment = Some(body);
+            }
+            if master {
+                self.elements(body, body_end, depth + 1)?;
+            } else if id == EBML_SEEK_POSITION {
+                let bytes = self.data.get(body..body_end).filter(|b| b.len() <= 8)?;
+                self.seeks
+                    .push(bytes.iter().fold(0, |n, b| n << 8 | u64::from(*b)));
+            }
+            at = body_end;
+        }
+        (at == end).then_some(())
+    }
+}
+
 fn mp4_sound_check(data: &[u8]) -> Option<()> {
     for (kind, moov) in mp4_boxes(data)? {
         if &kind != b"moov" {
@@ -344,7 +534,7 @@ fn jpeg_size(data: &[u8]) -> Option<(u32, u32)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_GIF_FRAMES, audio, kind, picture, probe};
+    use super::{MAX_GIF_FRAMES, audio, kind, picture, probe, wav_sound_fits, webm_sound_fits};
 
     /// A GIF of 64 by 48 pixels with three pictures, as a library writes it.
     const GIF: &str = "4749463839614000300081000000000000000000000000000021f904000a0000002c000000004000300000085a0001081c48b0a0c18308132a5cc8b0a1c38710234a9c48b1a2c58b18336adcc8b1a3c78f20438a1c49b2a4c9932853aa5cc9b2a5cb973063ca9c49b3a6cd9b3873eadcc9b3a7cf9f40830a1d4ab4a8d1a348932a5dcab469d1800021f904010a0001002c000000004000300081280000000000000000000000085a0001081c48b0a0c18308132a5cc8b0a1c38710234a9c48b1a2c58b18336adcc8b1a3c78f20438a1c49b2a4c9932853aa5cc9b2a5cb973063ca9c49b3a6cd9b3873eadcc9b3a7cf9f40830a1d4ab4a8d1a348932a5dcab469d1800021f904010a0001002c000000004000300081500000000000000000000000085a0001081c48b0a0c18308132a5cc8b0a1c38710234a9c48b1a2c58b18336adcc8b1a3c78f20438a1c49b2a4c9932853aa5cc9b2a5cb973063ca9c49b3a6cd9b3873eadcc9b3a7cf9f40830a1d4ab4a8d1a348932a5dcab469d180003b";
@@ -416,6 +606,156 @@ mod tests {
             picture(b"GIF89a\x40\x00\x20\x00rest"),
             Some(("image/gif", 64, 32))
         );
+    }
+
+    /// An EBML element: its id, its length as eight bytes, its body.
+    fn element(id: &[u8], body: &[u8]) -> Vec<u8> {
+        let mut out = id.to_vec();
+        out.push(0x01);
+        out.extend_from_slice(&(body.len() as u64).to_be_bytes()[1..]);
+        out.extend_from_slice(body);
+        out
+    }
+
+    /// R2-18-1: what a WebM states has to be there.
+    #[test]
+    fn a_webm_sound_is_elements_that_fit_inside_each_other() {
+        // As ffmpeg writes them, and as a recording is written.
+        assert!(webm_sound_fits(include_bytes!(
+            "../tests/fixtures/tone-opus.webm"
+        )));
+        assert!(webm_sound_fits(include_bytes!(
+            "../tests/fixtures/tone-vorbis.webm"
+        )));
+        let live = include_bytes!("../tests/fixtures/tone-opus-live.webm");
+        assert!(webm_sound_fits(live));
+        // Cut short, it is not a tree any more.
+        assert!(!webm_sound_fits(&live[..live.len() - 1]));
+        assert!(!webm_sound_fits(&live[..40]));
+        assert!(!webm_sound_fits(b""));
+
+        let head = element(&[0x1a, 0x45, 0xdf, 0xa3], &element(&[0x42, 0x82], b"webm"));
+        let entry = |codec: &[u8]| {
+            [
+                element(&[0xd7], &[1]),
+                element(&[0x83], &[2]),
+                codec.to_vec(),
+            ]
+            .concat()
+        };
+        let file = |tracks: &[u8]| {
+            let mut file = head.clone();
+            file.extend_from_slice(&[0x18, 0x53, 0x80, 0x67, 0xff]);
+            file.extend_from_slice(tracks);
+            file
+        };
+        let tracks = |entry: &[u8]| element(&[0x16, 0x54, 0xae, 0x6b], &element(&[0xae], entry));
+        assert!(webm_sound_fits(&file(&tracks(&entry(&element(
+            &[0x86],
+            b"A_OPUS"
+        ))))));
+        // A codec name of a terabyte, in a track entry and a track list
+        // that claim more still: what ends the native client.
+        let claiming = |id: &[u8], bits: u32, body: &[u8]| {
+            let mut out = id.to_vec();
+            out.push(0x01);
+            out.extend_from_slice(&(1u64 << bits).to_be_bytes()[1..]);
+            out.extend_from_slice(body);
+            out
+        };
+        let name = claiming(&[0x86], 40, b"");
+        let bomb = file(&claiming(
+            &[0x16, 0x54, 0xae, 0x6b],
+            42,
+            &claiming(&[0xae], 41, &entry(&name)),
+        ));
+        assert!(!webm_sound_fits(&bomb));
+        // The same inside elements that fit: the name alone does not.
+        assert!(!webm_sound_fits(&file(&tracks(&entry(&name)))));
+        // A length left open where no recording leaves one.
+        let open = [&[0x86, 0xff][..], b"A_OPUS"].concat();
+        assert!(!webm_sound_fits(&file(&tracks(&entry(&open)))));
+        // An index that points into the middle of something.
+        let seek = |to: u8| {
+            element(
+                &[0x11, 0x4d, 0x9b, 0x74],
+                &element(&[0x4d, 0xbb], &element(&[0x53, 0xac], &[to])),
+            )
+        };
+        let honest = tracks(&entry(&element(&[0x86], b"A_OPUS")));
+        let at_tracks = seek(0).len() as u8;
+        assert!(webm_sound_fits(&file(
+            &[seek(at_tracks), honest.clone()].concat()
+        )));
+        assert!(!webm_sound_fits(&file(
+            &[seek(at_tracks + 1), honest.clone()].concat()
+        )));
+        assert!(!webm_sound_fits(&file(&[seek(250), honest].concat())));
+        // Bytes that start no element.
+        assert!(!webm_sound_fits(
+            &[head.clone(), vec![0x00, 0x81, 0x00]].concat()
+        ));
+        // No segment at all.
+        assert!(!webm_sound_fits(&head));
+        // Cut or damaged anywhere, the answer is yes or no.
+        for n in 0..live.len().min(600) {
+            let _ = webm_sound_fits(&live[..n]);
+        }
+        for i in 0..live.len() {
+            for byte in [0x00, 0x01, 0x80, 0xff] {
+                let mut damaged = live.to_vec();
+                damaged[i] = byte;
+                let _ = webm_sound_fits(&damaged);
+                let _ = wav_sound_fits(&damaged);
+            }
+        }
+    }
+
+    /// R2-18-1: what a WAV states before its samples has to be there.
+    #[test]
+    fn a_wav_sound_is_chunks_that_fit() {
+        let chunk =
+            |id: &[u8; 4], size: u32, body: &[u8]| [&id[..], &size.to_le_bytes(), body].concat();
+        let wav = |chunks: &[Vec<u8>]| [&b"RIFF\x10\0\0\0WAVE"[..], &chunks.concat()].concat();
+        let fmt = chunk(b"fmt ", 16, &[0; 16]);
+        let samples = chunk(b"data", 4, &[0; 4]);
+        assert!(wav_sound_fits(&wav(&[fmt.clone(), samples.clone()])));
+        // Samples cut short, or said to be more than there are.
+        assert!(wav_sound_fits(&wav(&[
+            fmt.clone(),
+            chunk(b"data", 4000, &[0; 4])
+        ])));
+        // A tag list, an odd chunk padded to an even length.
+        let tag = chunk(b"INAM", 3, b"abc\0");
+        let list = |tags: &[u8]| chunk(b"LIST", 4 + tags.len() as u32, &[b"INFO", tags].concat());
+        assert!(wav_sound_fits(&wav(&[
+            fmt.clone(),
+            list(&tag),
+            chunk(b"junk", 1, b"x\0"),
+            samples.clone()
+        ])));
+        // A tag of four gigabytes in a list of a few bytes.
+        let huge = chunk(b"INAM", 0xffff_fff0, b"");
+        assert!(!wav_sound_fits(&wav(&[
+            fmt.clone(),
+            list(&huge),
+            samples.clone()
+        ])));
+        // A chunk of four gigabytes, a list too short to say what it lists.
+        assert!(!wav_sound_fits(&wav(&[
+            fmt.clone(),
+            chunk(b"LIST", 0xffff_fff0, b"INFO"),
+            samples.clone()
+        ])));
+        assert!(!wav_sound_fits(&wav(&[
+            fmt.clone(),
+            chunk(b"LIST", 2, b"IN"),
+            samples.clone()
+        ])));
+        // No samples, nothing at all.
+        assert!(!wav_sound_fits(&wav(&[fmt])));
+        assert!(!wav_sound_fits(b"RIFF\x10\0\0\0WAVE"));
+        assert!(!wav_sound_fits(b""));
     }
 
     #[test]
