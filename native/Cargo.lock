@@ -5200,6 +5200,7 @@ dependencies = [
  "cpal",
  "log",
  "opus",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5325,11 +5326,14 @@ name = "schatter-video"
 version = "0.1.0"
 dependencies = [
  "ashpd",
+ "libc",
  "log",
  "openh264",
+ "openh264-sys2",
  "pipewire",
  "pollster 0.2.5",
  "serde_json",
+ "windows 0.62.2",
  "windows-sys 0.59.0",
  "x11rb",
  "zbus",

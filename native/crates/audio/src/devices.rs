@@ -473,7 +473,7 @@ fn card(
     mixer: Mixer,
     frames: Option<SyncSender<Vec<f32>>>,
 ) -> (Option<cpal::Stream>, Option<cpal::Stream>) {
-    let host = cpal::default_host();
+    let host = crate::host();
     let output = match open_output(&host, shared, mixer) {
         Ok((stream, name)) => {
             *lock(&shared.output) = Status::Ok(name);
@@ -909,7 +909,7 @@ pub fn names() -> (Vec<String>, Vec<String>) {
         k.looking = true;
         let known = known.clone();
         spawn("schatter-audio-names", move || {
-            let host = cpal::default_host();
+            let host = crate::host();
             let list = |devices: Option<Vec<cpal::Device>>| -> Vec<String> {
                 devices
                     .unwrap_or_default()

@@ -5,7 +5,10 @@
 //! says how it is run.
 
 use schatter_video::capture::Capturer;
-use schatter_video::{Decoder, Encoder, Picture, bgra_to_i420, fit, i420_to_bgra, is_keyframe};
+use schatter_video::{
+    Content, Decoded, Decoder, Encoder, Order, Picture, bgra_to_i420, fit, fit_owned, i420_to_bgra,
+    is_keyframe,
+};
 
 /// A small generator of the same numbers every run (xorshift64*).
 struct Rng(u64);
@@ -359,6 +362,103 @@ fn types(frame: &[u8]) -> Vec<u8> {
     found
 }
 
+/// Whether some picture may refer to this frame: the `nal_ref_idc` of its
+/// slices, which are all the same.
+fn referenced(frame: &[u8]) -> bool {
+    let mut refs = Vec::new();
+    let mut i = 0;
+    while i + 3 < frame.len() {
+        if frame[i..i + 3] == [0, 0, 1] {
+            if matches!(frame[i + 3] & 0x1f, 1 | 5) {
+                refs.push(frame[i + 3] >> 5 & 3 != 0);
+            }
+            i += 3;
+        } else {
+            i += 1;
+        }
+    }
+    assert!(!refs.is_empty() && refs.iter().all(|&r| r == refs[0]));
+    refs[0]
+}
+
+/// Text goes out with every other picture one that no other refers to,
+/// which spares the encoder half of its preparation for finding text that
+/// moved; games and video do not. Either way it is one stream that
+/// decodes: keyframes first and when asked for, a new bit rate without
+/// one.
+#[test]
+fn text_alternates_with_pictures_nothing_refers_to() {
+    for content in [Content::Sharp, Content::Motion] {
+        let mut encoder = Encoder::with(1280, 720, 30.0, 3_000_000, content).unwrap();
+        let mut decoder = Decoder::new().unwrap();
+        let (mut sent, mut loose, mut due) = (0, 0, false);
+        for step in 0..60 {
+            if step == 20 {
+                encoder.set_bitrate(1_500_000);
+            }
+            let ask = step == 40;
+            due |= ask;
+            let picture = screen(1280, 720, step);
+            let frame = encoder.encode(&picture, ask).unwrap();
+            if frame.is_empty() {
+                continue;
+            }
+            assert_eq!(is_keyframe(&frame), step == 0 || due, "{content:?} {step}");
+            due = false;
+            sent += 1;
+            if !referenced(&frame) {
+                loose += 1;
+            }
+            let shown = decoder
+                .decode(&frame)
+                .unwrap_or_else(|e| panic!("{content:?} step {step}: {e}"))
+                .expect("a picture");
+            let db = psnr(&picture, &shown);
+            assert!(db > 30.0, "{content:?} step {step}: {db:.1} dB");
+        }
+        assert!(sent > 40, "{content:?}: {sent} sent");
+        match content {
+            Content::Sharp => assert!(loose * 2 + 3 >= sent, "{loose} of {sent}"),
+            Content::Motion => assert_eq!(loose, 0),
+        }
+    }
+}
+
+/// Text, which alternates between two kinds of pictures, follows a new bit
+/// rate too, without a keyframe: fewer bytes or fewer pictures.
+#[test]
+fn text_follows_the_bit_rate() {
+    let mut rng = Rng(11);
+    let mut encoder = Encoder::with(640, 360, 30.0, 4_000_000, Content::Sharp).unwrap();
+    let mut decoder = Decoder::new().unwrap();
+    let mut picture = screen(640, 360, 0);
+    let mut sent = |encoder: &mut Encoder, decoder: &mut Decoder, first: bool| {
+        let mut bytes = 0;
+        for n in 0..60 {
+            // A band of noise that is new in every picture.
+            let fresh = rng.bytes(640 * 60 * 4);
+            picture.bgra[..fresh.len()].copy_from_slice(&fresh);
+            let frame = encoder.encode(&picture, false).unwrap();
+            if frame.is_empty() {
+                continue;
+            }
+            assert_eq!(is_keyframe(&frame), first && n == 0);
+            decoder.decode(&frame).unwrap();
+            if n >= 20 {
+                bytes += frame.len();
+            }
+        }
+        bytes
+    };
+    let high = sent(&mut encoder, &mut decoder, true);
+    encoder.set_bitrate(500_000);
+    let low = sent(&mut encoder, &mut decoder, false);
+    assert!(low * 3 < high, "{high} bytes at 4 Mbit/s, {low} at 0.5");
+    encoder.set_bitrate(4_000_000);
+    let again = sent(&mut encoder, &mut decoder, false);
+    assert!(again > low * 3, "{low} bytes at 0.5 Mbit/s, {again} at 4");
+}
+
 #[test]
 fn pictures_survive_the_codec() {
     let frames = encoded(640, 360, 30, 20);
@@ -403,6 +503,147 @@ fn pictures_survive_the_codec() {
         .unwrap();
     assert_eq!(first[sps + 4], 66, "profile_idc");
     assert_eq!(first[sps + 5] & 0x40, 0x40, "constraint_set1_flag");
+}
+
+/// A picture large enough to be cut into slices for several threads comes
+/// out of the decoder as it went in, in both kinds of content, and the
+/// stream is still one this client's own checks let through.
+#[test]
+fn a_picture_in_slices_survives_the_codec() {
+    for content in [Content::Sharp, Content::Motion] {
+        let mut encoder = Encoder::with(1920, 1080, 30.0, 6_000_000, content).unwrap();
+        let mut decoder = Decoder::new().unwrap();
+        for step in 0..6 {
+            let picture = screen(1920, 1080, step);
+            let frame = encoder.encode(&picture, false).unwrap();
+            if frame.is_empty() {
+                continue;
+            }
+            assert_eq!(is_keyframe(&frame), step == 0, "{content:?} step {step}");
+            let shown = decoder
+                .decode(&frame)
+                .unwrap_or_else(|e| panic!("{content:?} step {step}: {e}"))
+                .expect("a picture");
+            assert_eq!((shown.width, shown.height), (1920, 1080));
+            let db = psnr(&picture, &shown);
+            assert!(db > 30.0, "{content:?} step {step}: {db:.1} dB");
+        }
+    }
+}
+
+/// The bit rate follows what is asked for while the stream runs, without a
+/// keyframe and without a new stream: the same decoder goes on.
+#[test]
+fn the_bit_rate_changes_while_it_runs() {
+    let mut rng = Rng(7);
+    let mut encoder = Encoder::with(640, 360, 30.0, 4_000_000, Content::Motion).unwrap();
+    let mut decoder = Decoder::new().unwrap();
+    // Noise, a quarter of it new in every picture: it takes whatever bits
+    // it gets. (All of it new would be a change of scene to the encoder,
+    // which answers those with a keyframe of its own.)
+    let mut picture = Picture {
+        width: 640,
+        height: 360,
+        bgra: rng.bytes(640 * 360 * 4),
+    };
+    let mut sent = |encoder: &mut Encoder, decoder: &mut Decoder, first: bool| {
+        let mut bytes = 0;
+        for n in 0..45 {
+            let fresh = rng.bytes(640 * 90 * 4);
+            picture.bgra[..fresh.len()].copy_from_slice(&fresh);
+            let frame = encoder.encode(&picture, false).unwrap();
+            if frame.is_empty() {
+                continue;
+            }
+            assert_eq!(is_keyframe(&frame), first && n == 0);
+            decoder.decode(&frame).unwrap();
+            // The first pictures are the rate control finding its way.
+            if n >= 15 {
+                bytes += frame.len();
+            }
+        }
+        bytes
+    };
+    let high = sent(&mut encoder, &mut decoder, true);
+    encoder.set_bitrate(500_000);
+    assert_eq!(encoder.bitrate(), 500_000);
+    let low = sent(&mut encoder, &mut decoder, false);
+    assert!(low * 3 < high, "{high} bytes at 4 Mbit/s, {low} at 0.5");
+    encoder.set_bitrate(4_000_000);
+    let again = sent(&mut encoder, &mut decoder, false);
+    assert!(again > low * 3, "{low} bytes at 0.5 Mbit/s, {again} at 4");
+    // Out of range is held to the range: the least there is, and what the
+    // encoder was made with.
+    encoder.set_bitrate(0);
+    assert_eq!(encoder.bitrate(), schatter_video::BITRATE.0);
+    encoder.set_bitrate(u32::MAX);
+    assert_eq!(encoder.bitrate(), 4_000_000);
+}
+
+/// A picture that fits is handed back as it is; one that does not is made
+/// what `fit` makes of it.
+#[test]
+fn a_picture_that_fits_is_not_copied() {
+    let picture = screen(64, 48, 0);
+    let at = picture.bgra.as_ptr();
+    let same = fit_owned(picture, 64, 48);
+    assert_eq!(same.bgra.as_ptr(), at);
+    let smaller = fit_owned(same.clone(), 32, 32);
+    assert_eq!(smaller, fit(&same, 32, 32));
+    assert_eq!((smaller.width, smaller.height), (32, 24));
+}
+
+/// The sizes screens are shared at come out the size they did, and a line
+/// one pixel thin, across or down, is still there after scaling: each
+/// target pixel is the average of the source pixels under it, so none is
+/// skipped.
+#[test]
+fn thin_lines_survive_the_usual_sizes() {
+    for ((w, h), (mw, mh), want) in [
+        ((3840, 2160), (1920, 1080), (1920, 1080)),
+        ((2560, 1440), (1920, 1080), (1920, 1080)),
+        ((3440, 1440), (1920, 1080), (1920, 802)),
+        ((1920, 1200), (1920, 1080), (1728, 1080)),
+        ((1366, 768), (1280, 720), (1280, 718)),
+        ((3840, 2160), (1280, 720), (1280, 720)),
+    ] {
+        // White, with a black line every 7 pixels across and down.
+        let mut bgra = vec![255u8; w * h * 4];
+        for (y, row) in bgra.chunks_exact_mut(w * 4).enumerate() {
+            for (x, px) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                if x % 7 == 3 || y % 7 == 3 {
+                    *px = [0, 0, 0, 255];
+                }
+            }
+        }
+        let source = Picture {
+            width: w as u32,
+            height: h as u32,
+            bgra,
+        };
+        let small = fit(&source, mw, mh);
+        assert_eq!((small.width, small.height), want);
+        let (tw, th) = (want.0 as usize, want.1 as usize);
+        let at = |x: usize, y: usize| small.bgra[(y * tw + x) * 4];
+        // The darkest a line can be after scaling is when it shares its
+        // target pixel with the most white: one in three here.
+        let dark = 255 - 255 / w.div_ceil(tw).max(h.div_ceil(th)) as u8;
+        // The target column or row whose source columns or rows hold `line`.
+        let under = |line: usize, source: usize, target: usize| {
+            (0..target)
+                .rev()
+                .find(|&i| i * source / target <= line)
+                .unwrap()
+        };
+        for line in (3..w).step_by(7) {
+            let x = under(line, w, tw);
+            assert!((0..th).all(|y| at(x, y) <= dark), "{w}x{h}: column {line}");
+        }
+        for line in (3..h).step_by(7) {
+            let y = under(line, h, th);
+            assert!((0..tw).all(|x| at(x, y) <= dark), "{w}x{h}: row {line}");
+        }
+    }
 }
 
 #[test]
@@ -494,6 +735,190 @@ fn a_stream_joined_late_waits_for_a_keyframe() {
     }
 }
 
+/// Blue first to red first.
+fn red_first(bgra: &[u8]) -> Vec<u8> {
+    bgra.as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|p| [p[2], p[1], p[0], p[3]])
+        .collect()
+}
+
+/// Pictures that move, then one that stands still for a while (sent again
+/// and again, as a still screen is), then one that moves again. (At some
+/// sizes, and as moving pictures, the encoder never leaves a still picture
+/// alone: one block of it changes a little with every frame. At this one,
+/// as screen content, it settles after a few.)
+fn moving_then_still() -> Vec<Vec<u8>> {
+    let (width, height) = (640, 360);
+    let mut encoder = Encoder::with(width, height, 15.0, 2_000_000, Content::Sharp).unwrap();
+    let mut frames = Vec::new();
+    for step in [
+        0, 1, 2, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 4, 5, 5, 5, 5, 5, 5, 5, 5,
+    ] {
+        let frame = encoder.encode(&flat(width, height, step), false).unwrap();
+        if !frame.is_empty() {
+            frames.push(frame);
+        }
+    }
+    frames
+}
+
+/// [`screen`] on a ground of one colour. On the gradient of `screen` the
+/// encoder never leaves a still picture alone since every other picture
+/// of text is one nothing refers to (those are coded a little coarser, and
+/// the gradient shows it); on one colour it does at once.
+fn flat(width: u32, height: u32, step: u32) -> Picture {
+    let (w, h) = (width as usize, height as usize);
+    let mut picture = screen(width, height, step);
+    let (bx, by) = (
+        (step as usize * 7) % (w - w / 8),
+        (step as usize * 3) % (h - h / 8),
+    );
+    for y in 0..h {
+        for x in 0..w {
+            let window = x > w / 6 && x < w * 5 / 6 && y > h / 6 && y < h * 5 / 6;
+            let block = x >= bx && x < bx + w / 8 && y >= by && y < by + h / 8;
+            if !window && !block {
+                picture.bgra[(y * w + x) * 4..][..3].copy_from_slice(&[96, 110, 90]);
+            }
+        }
+    }
+    picture
+}
+
+#[test]
+fn pixels_into_a_kept_buffer_are_those_of_decode() {
+    let frames = moving_then_still();
+    let (mut plain, mut into) = (Decoder::new().unwrap(), Decoder::new().unwrap());
+    let mut buffer = Vec::new();
+    let (mut pictures, mut unchanged) = (0, 0);
+    // Pictures the encoder left exactly as the one before.
+    let mut same = 0;
+    let mut before: Option<Vec<u8>> = None;
+    for frame in &frames {
+        let want = plain.decode(frame).unwrap().unwrap();
+        let rgba = red_first(&want.bgra);
+        same += usize::from(before.as_ref() == Some(&rgba));
+        before = Some(rgba.clone());
+        match into.decode_into(frame, Order::Rgba, &mut buffer).unwrap() {
+            Decoded::Picture { width, height } => {
+                assert_eq!((width, height), (want.width, want.height));
+                pictures += 1;
+            }
+            // Not touched, and still the right picture.
+            Decoded::Unchanged => unchanged += 1,
+            other => panic!("{other:?}"),
+        }
+        assert!(buffer == rgba);
+    }
+    println!("{pictures} pictures, {unchanged} unchanged, {same} the same as the one before");
+    // The still picture is seen to stand still (once the encoder has
+    // refined it), and the picture after it is not missed.
+    assert!(unchanged <= same, "{unchanged} {same}");
+    assert!(unchanged >= 4 && pictures >= 5, "{pictures} {unchanged}");
+
+    // Blue first into a buffer of the wrong size and content: the same
+    // bytes as `decode`.
+    let mut decoder = Decoder::new().unwrap();
+    let mut plain = Decoder::new().unwrap();
+    let mut buffer = vec![7u8; 13];
+    let first = decoder
+        .decode_into(&frames[0], Order::Bgra, &mut buffer)
+        .unwrap();
+    assert_eq!(
+        first,
+        Decoded::Picture {
+            width: 640,
+            height: 360
+        }
+    );
+    assert!(buffer == plain.decode(&frames[0]).unwrap().unwrap().bgra);
+
+    // A picture that was not shown after all comes again, unchanged or not.
+    let mut decoder = Decoder::new().unwrap();
+    let mut seen = Vec::new();
+    for frame in &frames {
+        seen.push(
+            decoder
+                .decode_into(frame, Order::Rgba, &mut buffer)
+                .unwrap(),
+        );
+        decoder.forget_shown();
+    }
+    assert!(seen.iter().all(|d| matches!(d, Decoded::Picture { .. })));
+}
+
+#[test]
+fn a_lost_frame_shows_nothing_until_a_keyframe() {
+    let frames = encoded(320, 180, 24, 12);
+    let key = frames
+        .iter()
+        .skip(1)
+        .position(|(_, f)| is_keyframe(f))
+        .unwrap()
+        + 1;
+    let mut decoder = Decoder::new().unwrap();
+    let mut buffer = Vec::new();
+    assert!(matches!(
+        decoder.decode_into(&frames[0].1, Order::Rgba, &mut buffer),
+        Ok(Decoded::Picture { .. })
+    ));
+    let shown = buffer.clone();
+    // Frame 1 is lost: 2 and the rest up to the keyframe are not shown,
+    // and the buffer keeps the last good picture.
+    decoder.lost();
+    for (_, frame) in &frames[2..key] {
+        assert!(
+            decoder
+                .decode_into(frame, Order::Rgba, &mut buffer)
+                .is_err()
+        );
+        assert!(decoder.decode_unseen(frame).is_err());
+    }
+    assert!(buffer == shown);
+    for (picture, frame) in &frames[key..] {
+        let decoded = decoder
+            .decode_into(frame, Order::Bgra, &mut buffer)
+            .unwrap();
+        assert!(matches!(decoded, Decoded::Picture { .. }));
+        let got = Picture {
+            width: 320,
+            height: 180,
+            bgra: buffer.clone(),
+        };
+        assert!(psnr(picture, &got) > 30.0);
+    }
+    // Told of a loss with a keyframe next: the keyframe is shown.
+    decoder.lost();
+    let mut fresh = Decoder::new().unwrap();
+    fresh.lost();
+    assert!(matches!(
+        fresh.decode_into(&frames[0].1, Order::Rgba, &mut buffer),
+        Ok(Decoded::Picture { .. })
+    ));
+}
+
+#[test]
+fn pictures_not_turned_into_pixels_are_built_on_all_the_same() {
+    let frames = encoded(320, 180, 12, 0);
+    let mut plain = Decoder::new().unwrap();
+    let mut skipping = Decoder::new().unwrap();
+    let mut buffer = Vec::new();
+    for (n, (_, frame)) in frames.iter().enumerate() {
+        let want = plain.decode(frame).unwrap().unwrap();
+        if n % 3 != 2 {
+            assert_eq!(skipping.decode_unseen(frame), Ok(Decoded::Unseen));
+        } else {
+            assert!(matches!(
+                skipping.decode_into(frame, Order::Bgra, &mut buffer),
+                Ok(Decoded::Picture { .. })
+            ));
+            assert!(buffer == want.bgra, "frame {n}");
+        }
+    }
+}
+
 /// A baseline sequence parameter set for pictures of this many macroblocks.
 fn sps(width_mbs: u32, height_mbs: u32) -> Vec<u8> {
     fn ue(bits: &mut Vec<bool>, value: u32) {
@@ -558,6 +983,38 @@ fn hostile_frames_do_not_panic() {
     let rounds = number("SCHATTER_VIDEO_ROUNDS").unwrap_or(4000);
     let mut rng = Rng(number("SCHATTER_VIDEO_SEED").unwrap_or(0x5c4a_77e2_0000_0001) | 1 << 40);
     let mut decoder = Decoder::new().unwrap();
+    // A second decoder is given the same, by the other ways in: into a
+    // buffer it keeps, red first or blue first, without pixels, and told
+    // now and then that a frame was lost.
+    let mut other = Decoder::new().unwrap();
+    let mut buffer = Vec::new();
+    let mut way = 0usize;
+    let mut other_way = |frame: &[u8]| {
+        way += 1;
+        if way.is_multiple_of(11) {
+            other.lost();
+        }
+        if way.is_multiple_of(13) {
+            other.forget_shown();
+        }
+        let before = buffer.len();
+        let outcome = match way % 3 {
+            0 => other.decode_unseen(frame),
+            1 => other.decode_into(frame, Order::Rgba, &mut buffer),
+            _ => other.decode_into(frame, Order::Bgra, &mut buffer),
+        };
+        match outcome {
+            Ok(Decoded::Picture { width, height }) => {
+                assert!(width <= 4096 && height <= 4096);
+                assert_eq!(buffer.len(), (width * height * 4) as usize);
+            }
+            Ok(_) => assert_eq!(buffer.len(), before),
+            Err(reason) => {
+                assert!(!reason.is_empty() && reason.len() < 200);
+                assert_eq!(buffer.len(), before);
+            }
+        }
+    };
     let (mut pictures, mut errors, mut nothing) = (0u32, 0u32, 0u32);
     let mut count = |outcome: Result<Option<Picture>, String>| match outcome {
         Ok(Some(picture)) => {
@@ -590,6 +1047,7 @@ fn hostile_frames_do_not_panic() {
         &[0; 64],
     ] {
         count(decoder.decode(fixed));
+        other_way(fixed);
     }
 
     for round in 0..rounds {
@@ -599,6 +1057,7 @@ fn hostile_frames_do_not_panic() {
             let from = if rng.below(2) == 0 { 0 } else { 6 };
             for frame in &real[from..from + 1 + rng.below(3)] {
                 count(decoder.decode(frame));
+                other_way(frame);
             }
         }
         let frame = real[rng.below(real.len())];
@@ -642,6 +1101,7 @@ fn hostile_frames_do_not_panic() {
             }
         };
         count(decoder.decode(&bad));
+        other_way(&bad);
     }
 
     // After all that, a keyframe is still decoded properly.
@@ -674,6 +1134,20 @@ fn no_display_is_a_plain_error() {
     assert!(reason.contains("DISPLAY"), "{reason}");
 }
 
+/// The tests that paint the X display, one at a time. A connection is held
+/// open meanwhile: a server that `xvfb-run` starts resets when its last
+/// client leaves, and one that resets turns away whoever comes next.
+fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+    static X_DISPLAY: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    #[cfg(target_os = "linux")]
+    {
+        static KEPT: std::sync::OnceLock<Option<x11rb::rust_connection::RustConnection>> =
+            std::sync::OnceLock::new();
+        KEPT.get_or_init(|| x11rb::connect(None).ok().map(|(c, _)| c));
+    }
+    X_DISPLAY.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Needs an X display to paint on and read back, and `xsetroot`:
 ///
 /// ```text
@@ -682,6 +1156,7 @@ fn no_display_is_a_plain_error() {
 #[test]
 #[ignore = "needs an X display: xvfb-run -a -s \"-screen 0 1280x720x24\" cargo test -p schatter-video -- --ignored"]
 fn the_screen_is_captured() {
+    let _display = one_at_a_time();
     let mut capturer = Capturer::new().unwrap();
     let (width, height) = capturer.size();
     assert!(width >= 16 && height >= 16, "{width}x{height}");
@@ -721,6 +1196,143 @@ fn the_screen_is_captured() {
     let frame = encoder.encode(&picture, false).unwrap();
     let decoded = Decoder::new().unwrap().decode(&frame).unwrap().unwrap();
     assert!(psnr(&picture, &decoded) > 30.0);
+}
+
+/// A look reads only what the server says was drawn (Damage), and what it
+/// keeps is still what a look of its own sees: after a part of the screen
+/// is painted, a window comes, moves and goes, and the pointer moves. A
+/// screen that did not change is not a change. Needs an X display:
+///
+/// ```text
+/// xvfb-run -a -s "-screen 0 1280x720x24" cargo test -p schatter-video -- --ignored
+/// ```
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "needs an X display: xvfb-run -a -s \"-screen 0 1280x720x24\" cargo test -p schatter-video -- --ignored"]
+fn the_screen_is_captured_where_it_changes() {
+    use x11rb::connection::Connection;
+    use x11rb::protocol::xproto::{
+        ChangeGCAux, ConfigureWindowAux, ConnectionExt, CreateGCAux, CreateWindowAux, Rectangle,
+        SubwindowMode, WindowClass,
+    };
+
+    let _display = one_at_a_time();
+    let (painter, number) = x11rb::connect(None).unwrap();
+    let root = painter.setup().roots[number].root;
+    let gc = painter.generate_id().unwrap();
+    painter
+        .create_gc(
+            gc,
+            root,
+            &CreateGCAux::new().subwindow_mode(SubwindowMode::INCLUDE_INFERIORS),
+        )
+        .unwrap();
+    // Waits until the server has done what was asked, and a little for what
+    // it tells others about it.
+    let done = || {
+        painter.get_input_focus().unwrap().reply().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(30));
+    };
+    let paint = |on: u32, colour: u32, rect: Rectangle| {
+        painter
+            .change_gc(gc, &ChangeGCAux::new().foreground(colour))
+            .unwrap();
+        painter.poly_fill_rectangle(on, gc, &[rect]).unwrap();
+        done();
+    };
+    let rect = |x, y, width, height| Rectangle {
+        x,
+        y,
+        width,
+        height,
+    };
+    paint(root, 0x336699, rect(0, 0, 4000, 4000));
+
+    for pointer in [false, true] {
+        let mut capturer = Capturer::new().unwrap();
+        capturer.aim("screen", pointer).unwrap();
+        // What a capturer of its own sees now.
+        let fresh = || {
+            let mut capturer = Capturer::new().unwrap();
+            capturer.aim("screen", pointer).unwrap();
+            capturer.grab().unwrap()
+        };
+        let same = |what: &str, capturer: &mut Capturer, changed: bool| {
+            let (picture, differs) = capturer.look().unwrap();
+            let picture = picture.clone();
+            let fresh = fresh();
+            let wrong = picture
+                .bgra
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(fresh.bgra.as_chunks::<4>().0)
+                .filter(|(a, b)| a != b)
+                .count();
+            assert_eq!(picture.bgra.len(), fresh.bgra.len(), "{what}");
+            assert_eq!(wrong, 0, "{what} (pointer {pointer}): pixels differ");
+            assert_eq!(differs, changed, "{what} (pointer {pointer})");
+        };
+        capturer.look().unwrap();
+        same("a screen that did not change", &mut capturer, false);
+
+        paint(root, 0xe01020, rect(100, 80, 64, 64));
+        same("a small part painted", &mut capturer, true);
+        same("then nothing", &mut capturer, false);
+
+        let window = painter.generate_id().unwrap();
+        painter
+            .create_window(
+                0,
+                window,
+                root,
+                300,
+                200,
+                200,
+                100,
+                0,
+                WindowClass::INPUT_OUTPUT,
+                0,
+                &CreateWindowAux::new().background_pixel(0x20e010),
+            )
+            .unwrap();
+        painter.map_window(window).unwrap();
+        done();
+        same("a window mapped", &mut capturer, true);
+        paint(window, 0x101080, rect(10, 10, 20, 20));
+        same("drawn into the window", &mut capturer, true);
+        painter
+            .configure_window(window, &ConfigureWindowAux::new().x(40).y(30))
+            .unwrap();
+        done();
+        same("the window moved", &mut capturer, true);
+        painter.destroy_window(window).unwrap();
+        done();
+        same("the window gone", &mut capturer, true);
+
+        if pointer {
+            painter
+                .warp_pointer(x11rb::NONE, root, 0, 0, 0, 0, 120, 90)
+                .unwrap();
+            done();
+            same("the pointer moved", &mut capturer, true);
+            painter
+                .warp_pointer(x11rb::NONE, root, 0, 0, 0, 0, 120, 90)
+                .unwrap();
+            done();
+            same("the pointer moved where it was", &mut capturer, false);
+            painter
+                .warp_pointer(x11rb::NONE, root, 0, 0, 0, 0, 600, 400)
+                .unwrap();
+            done();
+            same(
+                "the pointer moved off what was painted",
+                &mut capturer,
+                true,
+            );
+        }
+        paint(root, 0x336699, rect(0, 0, 4000, 4000));
+    }
 }
 
 /// How long a 1280×720 frame takes. Only means something optimised:
@@ -846,10 +1458,24 @@ fn a_painted_window_is_captured() {
     let mut capturer = Capturer::new().unwrap();
     let screen = capturer.grab().unwrap();
     println!(
-        "the screen: {}x{}, {:.0} % painted",
+        "the screen: {}x{}, {:.0} % painted, read {}",
         screen.width,
         screen.height,
-        share(&screen) * 100.0
+        share(&screen) * 100.0,
+        if capturer.shared() {
+            "from the graphics card (Desktop Duplication)"
+        } else {
+            "with GDI"
+        }
+    );
+    // How long a look takes, so that the two ways can be told apart.
+    let at = std::time::Instant::now();
+    for _ in 0..30 {
+        capturer.grab().unwrap();
+    }
+    println!(
+        "a look: {:.1} ms",
+        at.elapsed().as_secs_f64() * 1000.0 / 30.0
     );
     assert!(share(&screen) > 0.9);
     // The window is offered by its title, and captured alone.
@@ -869,4 +1495,77 @@ fn a_painted_window_is_captured() {
     assert!(share(&alone) > 0.9);
     // SAFETY: the window made above.
     unsafe { DestroyWindow(window) };
+}
+
+/// Media Foundation's encoders, where Windows has them: the system's own,
+/// which needs no graphics card, and a card's if there is one. Each is
+/// held to what OpenH264's is held to: the first frame is a keyframe with
+/// its parameter sets, one asked for comes, and this client's own decoder
+/// shows what went in. Where there is none (Wine), it says so and passes.
+#[cfg(windows)]
+#[test]
+fn media_foundation_encodes_what_the_decoder_shows() {
+    use schatter_video::MfEncoder;
+    type Make = fn(u32, u32, f32, u32) -> Result<MfEncoder, String>;
+    let kinds: [(&str, Make); 2] = [
+        ("the system's encoder", MfEncoder::system),
+        ("a graphics card's encoder", MfEncoder::new),
+    ];
+    for (name, make) in kinds {
+        let mut encoder = match make(1280, 720, 30.0, 4_000_000) {
+            Ok(encoder) => encoder,
+            Err(why) => {
+                println!("{name}: not here ({why})");
+                continue;
+            }
+        };
+        let mut decoder = Decoder::new().unwrap();
+        let at = std::time::Instant::now();
+        let (mut frames, mut keyframes, mut worst, mut bytes) = (0, 0, f64::INFINITY, 0);
+        let mut sent = std::collections::VecDeque::new();
+        for step in 0..60 {
+            let picture = screen(1280, 720, step);
+            let frame = encoder.encode(&picture, step == 40).unwrap();
+            sent.push_back(picture);
+            if frame.is_empty() {
+                continue;
+            }
+            bytes += frame.len();
+            if is_keyframe(&frame) {
+                keyframes += 1;
+                assert!(
+                    types(&frame).contains(&7),
+                    "{name}: a keyframe without its sets"
+                );
+            }
+            assert_eq!(
+                frames == 0,
+                is_keyframe(&frame) && keyframes == 1,
+                "{name}: frame {frames}"
+            );
+            let shown = decoder
+                .decode(&frame)
+                .unwrap_or_else(|e| panic!("{name}: frame {frames}: {e}"))
+                .expect("a picture per frame");
+            assert_eq!((shown.width, shown.height), (1280, 720));
+            // Frames come in the order the pictures went in.
+            let was = sent.pop_front().unwrap();
+            worst = worst.min(psnr(&was, &shown));
+            frames += 1;
+        }
+        println!(
+            "{name}: {frames} frames of 60, {keyframes} keyframes, worst {worst:.1} dB, {} kbit/s, \
+             {:.1} ms a picture",
+            bytes * 8 / 2 / 1000,
+            at.elapsed().as_secs_f64() * 1000.0 / 60.0
+        );
+        assert!(frames >= 50, "{name}: {frames} frames of 60");
+        assert_eq!(
+            keyframes, 2,
+            "{name}: the first frame and the one asked for"
+        );
+        assert!(worst > 28.0, "{name}: worst {worst:.1} dB");
+        encoder.set_bitrate(1_000_000);
+        assert!(encoder.bitrate() <= 4_000_000);
+    }
 }

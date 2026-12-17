@@ -71,7 +71,7 @@ impl ShareSound {
 }
 
 fn open(frame: OnFrame) -> Result<cpal::Stream, String> {
-    let host = cpal::default_host();
+    let host = crate::host();
     let device = host
         .default_output_device()
         .ok_or_else(|| "no output device".to_string())?;

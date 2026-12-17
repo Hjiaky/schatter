@@ -6,6 +6,10 @@
 //! [`MAX_DIMENSION`], rows that are as long as they say, one of the four
 //! layouts of 32 bits a pixel that are asked for; anything else is left
 //! out, and only the newest picture is kept.
+//!
+//! The pictures go round three buffers: the one the share looks at, the
+//! newest the stream wrote, and one to write the next into. Nothing is
+//! copied while the other thread waits for it.
 
 use std::os::fd::OwnedFd;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -28,9 +32,45 @@ pub fn is_wayland() -> bool {
 /// The screen (or a window) as the portal shares it. Dropping it ends the
 /// stream and the portal's session.
 pub struct Portal {
-    latest: Arc<Mutex<Option<Picture>>>,
+    frames: Arc<Mutex<Frames>>,
     failed: Arc<Mutex<Option<String>>>,
     stop: Arc<AtomicBool>,
+    /// The picture of the last look; empty before the first.
+    picture: Picture,
+}
+
+/// What the stream's thread and the share pass each other.
+#[derive(Default)]
+struct Frames {
+    /// The newest picture of the stream, not looked at yet.
+    newest: Option<Picture>,
+    /// One the share is done with, to write the next into.
+    spare: Option<Picture>,
+}
+
+impl Frames {
+    /// A buffer to write the next picture into: the spare, or else the
+    /// newest, which the next picture takes the place of anyway.
+    fn take_buffer(frames: &Mutex<Frames>) -> Picture {
+        let mut frames = frames.lock().unwrap_or_else(|e| e.into_inner());
+        frames
+            .spare
+            .take()
+            .or_else(|| frames.newest.take())
+            .unwrap_or(Picture {
+                width: 0,
+                height: 0,
+                bgra: Vec::new(),
+            })
+    }
+
+    /// `picture` as the newest; the one it replaces, unseen, is the spare.
+    fn put_newest(frames: &Mutex<Frames>, picture: Picture) {
+        let mut frames = frames.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(unseen) = frames.newest.replace(picture) {
+            frames.spare = Some(unseen);
+        }
+    }
 }
 
 impl Drop for Portal {
@@ -149,14 +189,14 @@ impl Portal {
         let (fd, node) = chosen_rx
             .recv()
             .map_err(|_| "the desktop's portal did not answer".to_string())??;
-        let latest = Arc::new(Mutex::new(None));
+        let frames = Arc::new(Mutex::new(Frames::default()));
         let failed = Arc::new(Mutex::new(None));
         {
-            let (latest, failed, stop) = (latest.clone(), failed.clone(), stop.clone());
+            let (frames, failed, stop) = (frames.clone(), failed.clone(), stop.clone());
             std::thread::Builder::new()
                 .name("pipewire".into())
                 .spawn(move || {
-                    let result = stream(fd, node, &latest, &failed, &stop);
+                    let result = stream(fd, node, &frames, &failed, &stop);
                     if let Some(why) = after_stream(result, stop.load(Ordering::Relaxed)) {
                         let mut failed = failed.lock().unwrap_or_else(|e| e.into_inner());
                         failed.get_or_insert(why);
@@ -166,15 +206,20 @@ impl Portal {
         }
         guard.started();
         Ok(Self {
-            latest,
+            frames,
             failed,
             stop,
+            picture: Picture {
+                width: 0,
+                height: 0,
+                bgra: Vec::new(),
+            },
         })
     }
 
-    /// The newest picture; the first one is waited for, five seconds at
-    /// most.
-    pub fn grab(&mut self) -> Result<Picture, String> {
+    /// The newest picture, and whether it differs from the last look's;
+    /// the first one is waited for, five seconds at most.
+    pub fn look(&mut self) -> Result<(&Picture, bool), String> {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             if let Some(why) = self
@@ -185,13 +230,23 @@ impl Portal {
             {
                 return Err(why);
             }
-            if let Some(picture) = self
-                .latest
+            let newest = self
+                .frames
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .clone()
-            {
-                return Ok(picture);
+                .newest
+                .take();
+            if let Some(newest) = newest {
+                // A desktop may send the same screen again: that is no
+                // change.
+                let changed = newest != self.picture;
+                let done = std::mem::replace(&mut self.picture, newest);
+                let mut frames = self.frames.lock().unwrap_or_else(|e| e.into_inner());
+                frames.spare.get_or_insert(done);
+                return Ok((&self.picture, changed));
+            }
+            if !self.picture.bgra.is_empty() {
+                return Ok((&self.picture, false));
             }
             if Instant::now() > deadline {
                 return Err("the shared screen sends no pictures".into());
@@ -199,13 +254,18 @@ impl Portal {
             std::thread::sleep(Duration::from_millis(20));
         }
     }
+
+    /// The newest picture, as a picture of its own: see [`Portal::look`].
+    pub fn grab(&mut self) -> Result<Picture, String> {
+        self.look().map(|(picture, _)| picture.clone())
+    }
 }
 
-/// Reads the stream until `stop`, putting each picture into `latest`.
+/// Reads the stream until `stop`, putting each picture into `frames`.
 fn stream(
     fd: OwnedFd,
     node: u32,
-    latest: &Arc<Mutex<Option<Picture>>>,
+    frames: &Arc<Mutex<Frames>>,
     failed: &Arc<Mutex<Option<String>>>,
     stop: &Arc<AtomicBool>,
 ) -> Result<(), String> {
@@ -224,7 +284,7 @@ fn stream(
     )
     .map_err(|e| e.to_string())?;
     let format = Arc::new(Mutex::new(spa::param::video::VideoInfoRaw::default()));
-    let latest = latest.clone();
+    let frames = frames.clone();
     let failed = failed.clone();
     let quit = mainloop.downgrade();
     let _listener = stream
@@ -278,8 +338,11 @@ fn stream(
             };
             let info = *format.lock().unwrap_or_else(|e| e.into_inner());
             let Some(bytes) = data.data() else { return };
-            if let Some(picture) = picture(&info, bytes, offset, size, stride) {
-                *latest.lock().unwrap_or_else(|e| e.into_inner()) = Some(picture);
+            if let Some(frame) = Frame::new(&info, bytes, offset, size, stride) {
+                // Written into a buffer of the round, without a lock held.
+                let mut into = Frames::take_buffer(&frames);
+                frame.write(&mut into);
+                Frames::put_newest(&frames, into);
             }
         })
         .register()
@@ -372,7 +435,82 @@ fn stream(
     Ok(())
 }
 
-/// One frame of the stream as BGRA, if it is what it says it is.
+/// One frame of the stream, held to what it says it is.
+struct Frame<'a> {
+    width: u32,
+    height: u32,
+    /// R G B instead of B G R.
+    swap: bool,
+    stride: usize,
+    bytes: &'a [u8],
+}
+
+impl<'a> Frame<'a> {
+    /// `None` where the frame is not what its format says, or not one
+    /// that is read.
+    fn new(
+        info: &spa::param::video::VideoInfoRaw,
+        bytes: &'a [u8],
+        offset: usize,
+        size: usize,
+        stride: i32,
+    ) -> Option<Self> {
+        let (width, height) = (info.size().width, info.size().height);
+        if width == 0 || height == 0 || width > MAX_DIMENSION || height > MAX_DIMENSION {
+            return None;
+        }
+        let swap = match info.format() {
+            spa::param::video::VideoFormat::BGRx | spa::param::video::VideoFormat::BGRA => false,
+            spa::param::video::VideoFormat::RGBx | spa::param::video::VideoFormat::RGBA => true,
+            _ => return None,
+        };
+        let row = width as usize * 4;
+        let stride = usize::try_from(stride).ok().filter(|s| *s >= row)?;
+        let bytes = bytes.get(offset..offset.checked_add(size)?)?;
+        let needed = stride.checked_mul(height as usize - 1)?.checked_add(row)?;
+        (bytes.len() >= needed).then_some(Self {
+            width,
+            height,
+            swap,
+            stride,
+            bytes,
+        })
+    }
+
+    /// As B G R A into `into`, in one pass, its allocation kept where it
+    /// is large enough.
+    fn write(&self, into: &mut Picture) {
+        let row = self.width as usize * 4;
+        into.width = self.width;
+        into.height = self.height;
+        into.bgra.resize(row * self.height as usize, 0);
+        for (line, out) in self
+            .bytes
+            .chunks(self.stride)
+            .zip(into.bgra.chunks_exact_mut(row))
+        {
+            let Some(line) = line.get(..row) else { return };
+            let (from, to) = (line.as_chunks::<4>().0, out.as_chunks_mut::<4>().0);
+            if self.swap {
+                // R G B X, read as a number: X B G R from the top. Moved as
+                // words, which the compiler does many at a time.
+                for (s, d) in from.iter().zip(to) {
+                    let v = u32::from_le_bytes(*s);
+                    let bgra = 0xff00_0000 | (v & 0xff00) | ((v & 0xff) << 16) | ((v >> 16) & 0xff);
+                    *d = bgra.to_le_bytes();
+                }
+            } else {
+                for (s, d) in from.iter().zip(to) {
+                    *d = (u32::from_le_bytes(*s) | 0xff00_0000).to_le_bytes();
+                }
+            }
+        }
+    }
+}
+
+/// One frame of the stream as a picture of its own, if it is what it says
+/// it is.
+#[cfg(test)]
 fn picture(
     info: &spa::param::video::VideoInfoRaw,
     bytes: &[u8],
@@ -380,37 +518,13 @@ fn picture(
     size: usize,
     stride: i32,
 ) -> Option<Picture> {
-    let (width, height) = (info.size().width, info.size().height);
-    if width == 0 || height == 0 || width > MAX_DIMENSION || height > MAX_DIMENSION {
-        return None;
-    }
-    let swap = match info.format() {
-        spa::param::video::VideoFormat::BGRx | spa::param::video::VideoFormat::BGRA => false,
-        spa::param::video::VideoFormat::RGBx | spa::param::video::VideoFormat::RGBA => true,
-        _ => return None,
+    let mut into = Picture {
+        width: 0,
+        height: 0,
+        bgra: Vec::new(),
     };
-    let row = width as usize * 4;
-    let stride = usize::try_from(stride).ok().filter(|s| *s >= row)?;
-    let frame = bytes.get(offset..offset.checked_add(size)?)?;
-    if frame.len() < stride * (height as usize - 1) + row {
-        return None;
-    }
-    let mut bgra = Vec::with_capacity(row * height as usize);
-    for y in 0..height as usize {
-        let line = &frame[y * stride..y * stride + row];
-        for px in line.as_chunks::<4>().0 {
-            if swap {
-                bgra.extend_from_slice(&[px[2], px[1], px[0], 255]);
-            } else {
-                bgra.extend_from_slice(&[px[0], px[1], px[2], 255]);
-            }
-        }
-    }
-    Some(Picture {
-        width,
-        height,
-        bgra,
-    })
+    Frame::new(info, bytes, offset, size, stride)?.write(&mut into);
+    Some(into)
 }
 
 #[cfg(test)]
@@ -479,6 +593,42 @@ mod tests {
         )
         .unwrap();
         assert_eq!(&p.bgra[0..4], &[10, 20, 30, 255]);
+    }
+
+    #[test]
+    fn pictures_go_round_without_piling_up() {
+        let frames = Mutex::new(Frames::default());
+        let rgbx = spa::param::video::VideoFormat::RGBx;
+        // A stream that sends faster than the share looks: each picture is
+        // written over the last one not looked at, and no more than two
+        // buffers are ever on the stream's side.
+        let mut made = 0;
+        for n in 0..5u8 {
+            let mut into = Frames::take_buffer(&frames);
+            if into.bgra.capacity() == 0 {
+                made += 1;
+            }
+            let bytes = [n; 16];
+            Frame::new(&info(rgbx, 2, 2), &bytes, 0, 16, 8)
+                .unwrap()
+                .write(&mut into);
+            Frames::put_newest(&frames, into);
+        }
+        assert!(made <= 2, "{made} buffers made");
+        let newest = frames.lock().unwrap().newest.take().unwrap();
+        assert_eq!(&newest.bgra[..4], &[4, 4, 4, 255]);
+        // A smaller picture into a buffer that held a larger one is as
+        // long as it should be.
+        let mut into = Picture {
+            width: 4,
+            height: 4,
+            bgra: vec![7; 64],
+        };
+        Frame::new(&info(rgbx, 1, 2), &[1u8; 8], 0, 8, 4)
+            .unwrap()
+            .write(&mut into);
+        assert_eq!((into.width, into.height, into.bgra.len()), (1, 2, 8));
+        assert_eq!(into.bgra, [1, 1, 1, 255, 1, 1, 1, 255]);
     }
 
     #[test]

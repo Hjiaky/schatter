@@ -42,6 +42,34 @@ pub const FRAME: usize = 960;
 
 use std::sync::{Mutex, MutexGuard};
 
+/// The system's sound, as cpal has it. Whatever asks cpal for anything
+/// asks here first.
+///
+/// On Windows cpal keeps the system's list of devices (a COM object) for
+/// the life of the process, and makes it on whichever thread asks first,
+/// which is one of ours that ends soon. When that was the last thread of
+/// the process that had COM open, COM was taken down with it, and the next
+/// thread to ask read a list that was gone: an access violation, seen
+/// where nothing else in the process holds COM (the tests; the program's
+/// window does). So COM is held open for the life of the process, once,
+/// before cpal is first asked.
+pub(crate) fn host() -> cpal::Host {
+    #[cfg(windows)]
+    {
+        static HELD: std::sync::Once = std::sync::Once::new();
+        HELD.call_once(|| {
+            let mut cookie = std::ptr::null_mut();
+            // SAFETY: `cookie` is a place for the one pointer the call
+            // writes; it is never given back, which is the point.
+            let held = unsafe { windows_sys::Win32::System::Com::CoIncrementMTAUsage(&mut cookie) };
+            if held < 0 {
+                log::warn!("COM is not held open: {held:#x}");
+            }
+        });
+    }
+    cpal::default_host()
+}
+
 /// Locks a mutex and carries on after a panic elsewhere: what these
 /// mutexes guard stays usable, and sound must not stop for good because
 /// one thread died.

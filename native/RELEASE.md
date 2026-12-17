@@ -217,6 +217,33 @@ On Linux, with the real system services and no person:
   is for a real Windows. The Windows CI job is written to do the rest on a
   real Windows: start the program and read its window back, then install
   with the installer, start the installed program and uninstall.
+- **The screen from the graphics card, on Windows, beyond one monitor.**
+  Desktop Duplication (`crates/video/src/capture_dxgi.rs`) ran on GitHub's
+  Windows machine (the Windows job of `native.yml`, 2026-12-15): one
+  monitor of 1024 x 768 on a graphics card made of software, where it read
+  the painted window as the whole screen and alone. Not seen: a real
+  card, several monitors, one taken away or changed in size while
+  shared, the secure desktop coming and going, the pointer drawn into
+  it, and how long a look takes (the job builds for debugging). Under
+  Wine there is no duplication and GDI reads the screen, which
+  `windows.sh` tries.
+- **A graphics card's encoder, on Windows.** `crates/video/src/encoder_mf.rs`
+  never ran on a card: neither this machine nor GitHub's have one. What
+  a card's encoder and the system's own share (the types, the pictures
+  in, the frames out, a keyframe on request) ran on GitHub's Windows
+  machine with the system's encoder: 60 frames of 60, two keyframes, and
+  this client's decoder showed them
+  (`media_foundation_encodes_what_the_decoder_shows`). What only a
+  card's does (saying on its own time when it wants a picture and has a
+  frame) is not tried at all. Not seen either: what profile a card
+  really sends, and whether a browser and this client's decoder take
+  it. The pictures still go to the card from memory, not from the
+  captured texture. On Linux nothing asks a graphics card yet.
+- **The other crates' tests on Windows.** In that job the tests of
+  `schatter-audio`, of `schatter-game` (`hostile`, `pool`,
+  `schrottdrift`) and of the program itself ended in an access violation
+  (0xc0000005), in its first run ever and so before anything here was
+  changed for it. Nobody has looked into why.
 - **A real room and a real voice.** The echo canceller and the voice gate
   ran on sound played by programs, not on a person with speakers and a
   microphone. The gate was measured on made-up speech and noise and on

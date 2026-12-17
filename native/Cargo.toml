@@ -125,6 +125,12 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.wasmparser]
 opt-level = 3
+# The game host with it: built for Windows, an optimised wasmi that calls
+# into an unoptimised host hands it a wild pointer in place of the game
+# that called (the tests of `crates/game` died of it there, and only in
+# debug builds: a release optimises both).
+[profile.dev.package.schatter-game]
+opt-level = 3
 
 [dev-dependencies]
 schatter-server = { path = "../server" }

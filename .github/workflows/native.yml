@@ -38,7 +38,7 @@ jobs:
             libwayland-dev libvulkan-dev libfontconfig-dev libxcb1-dev libasound2-dev \
             libpipewire-0.3-dev clang dbus pipewire pipewire-pulse pipewire-alsa wireplumber pulseaudio-utils \
             xdg-desktop-portal gstreamer1.0-pipewire gstreamer1.0-plugins-base gstreamer1.0-tools \
-            sway grim xserver-xorg-core xserver-xorg-video-dummy x11-xserver-utils xvfb openbox xdotool imagemagick mesa-vulkan-drivers
+            sway grim xserver-xorg-core xserver-xorg-video-dummy x11-xserver-utils xvfb openbox xdotool xterm imagemagick mesa-vulkan-drivers
       - run: cargo fmt --all -- --check
         working-directory: native
       # --locked everywhere: Rune builds only with the versions in native/Cargo.lock.
@@ -101,14 +101,53 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: cargo test --workspace --locked
+      # The screen first, so that what it finds is known whatever comes
+      # after. Captured: a window painted one colour, the whole screen and
+      # that window alone; it prints whether the graphics card handed the
+      # picture over (Desktop Duplication) or GDI read it, and how long a
+      # look took. Encoded: by OpenH264, and by Media Foundation's
+      # encoders where the runner has them, which is printed too.
+      - run: cargo test -p schatter-video --locked -- --nocapture
+        working-directory: native
+      - run: cargo test -p schatter-video --test video --locked -- --ignored --nocapture a_painted_window
+        working-directory: native
+      # A program to run on a machine with a graphics card, which this
+      # one has not: it says how the screen is read there and whether the
+      # card encodes. Built with the C runtime inside, so that it starts
+      # on a Windows that has nothing installed.
+      - run: cargo build --release --locked -p schatter-video --example probe
+        working-directory: native
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+      - run: |
+          mkdir probe
+          cp native/target/release/examples/probe.exe probe/schatter-probe.exe
+          ./probe/schatter-probe.exe
+        shell: bash
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: schatter-probe
+          path: probe/schatter-probe.exe
+          if-no-files-found: error
+      # One at a time and aloud, so that a test that takes the process with
+      # it is named. (To be taken out once the audio tests hold here.)
+      - name: The audio tests, apart
+        working-directory: native
+        shell: bash
+        continue-on-error: true
+        env:
+          SCHATTER_AUDIO_EXPECT_NONE: 1
+        run: |
+          cargo test -p schatter-audio --lib --locked --no-run
+          for what in "--test-threads=1" the_system_without echo:: mixer:: stereo48:: devices:: codec:: ""; do
+            echo "::group::audio tests: $what"
+            cargo test -p schatter-audio --lib --locked -- --nocapture $what && echo "HELD: $what" || echo "DIED: $what"
+            echo "::endgroup::"
+          done
+      - run: cargo test --workspace --locked --no-fail-fast
         working-directory: native
         env:
           SCHATTER_AUDIO_EXPECT_NONE: 1
-      # The screen captured with GDI: a window painted one colour, the
-      # whole screen and that window alone.
-      - run: cargo test -p schatter-video --test video --locked -- --ignored a_painted_window
-        working-directory: native
       # The program draws its window (on the runner's WARP adapter).
       - run: cargo test --test windows_window --locked -- --ignored --nocapture
         working-directory: native
