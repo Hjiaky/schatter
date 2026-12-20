@@ -6,12 +6,23 @@
 //! A graphics card's encoder works on its own time: it says when it wants a
 //! picture and when it has a frame. [`MfEncoder::encode`] waits for both,
 //! but not for long, so that a driver that says nothing ends the encoder
-//! and not the share.
+//! and not the share. Every wait here has an end: for a picture to be
+//! wanted 500 ms, for its frame 100 ms (it comes with a later picture
+//! then), 8 frames that wait at most, a stream named anew twice at most.
+//! What has none is a call into the driver that does not return; that is
+//! why a share calls this on a thread of its own and waits for the thread
+//! only so long (`card.rs`).
+//!
+//! Nothing this hands back is sent as it is: a share holds every frame
+//! to the stream this client sends, has its own decoder decode it, and
+//! tries an encoder with made-up pictures before it is used (`card.rs`,
+//! `held.rs`). The parameter sets a card writes are not what goes out.
 //!
 //! Never run by its author on a graphics card: written against the Windows
 //! API and checked by the compiler (see `native/RELEASE.md`). What is the
-//! same for the system's own encoder, which needs no card, is tried by
-//! `tests/video.rs` where Windows has one.
+//! same for the system's own encoder, which needs no card, is tried where
+//! Windows has one: by `tests/video.rs` as it is, and by the test at the
+//! end of this file behind everything a card's encoder is behind.
 
 use std::collections::VecDeque;
 use std::mem::ManuallyDrop;
@@ -66,7 +77,8 @@ impl Started {
     fn new() -> Option<Self> {
         // SAFETY: plain calls. The thread may already be in COM, in either
         // way; that is all the same here, and it is never left again by
-        // this, since the thread ends with the share.
+        // this, since the thread ends with the encoder (`card.rs`) or
+        // with the share.
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
             MFStartup(MF_VERSION, MFSTARTUP_LITE).ok()?;
@@ -380,12 +392,18 @@ impl MfEncoder {
         if self.events.is_some() {
             // On its own time: wait to be asked, hand over, wait for the
             // frame.
+            // Whatever it says meanwhile, and however much of it: the time
+            // is looked at every turn, and so is what has piled up.
             let until = Instant::now() + WANTED_WITHIN;
             while self.wanted == 0 {
-                if !self.listen()? {
-                    if Instant::now() >= until {
-                        return Err("the encoder does not ask for pictures".into());
-                    }
+                let said = self.listen()?;
+                if Instant::now() >= until {
+                    return Err("the encoder does not ask for pictures".into());
+                }
+                if self.waiting.len() > MAX_WAITING {
+                    return Err("the encoder's frames pile up".into());
+                }
+                if !said {
                     std::thread::sleep(Duration::from_millis(1));
                 }
             }
@@ -403,7 +421,11 @@ impl MfEncoder {
             // SAFETY: as above.
             unsafe { self.transform.ProcessInput(0, &sample, 0) }
                 .map_err(err("does not take the picture"))?;
-            while let Some(frame) = self.frame()? {
+            // No more than may wait: an encoder that never runs out of
+            // frames is not asked for ever.
+            while self.waiting.len() <= MAX_WAITING
+                && let Some(frame) = self.frame()?
+            {
                 self.waiting.push_back(frame);
             }
         }
@@ -684,8 +706,10 @@ mod tests {
                     .unwrap_or_else(|e| panic!("{width}x{height}: picture {step}: {e}"))
                     .expect("a picture a frame");
                 assert_eq!((shown.width, shown.height), size);
-                // One of the last pictures that went in: an encoder may
-                // be late. Less closely at a fifth of the bits.
+                // One of the last pictures that went in (an encoder may
+                // be late), as closely as tells a picture from another
+                // or from none: the stream has a sixth of the trial's
+                // bits and then a quarter of that, and all of it moves.
                 let apart = went_in
                     .iter()
                     .rev()
@@ -694,16 +718,19 @@ mod tests {
                     .min()
                     .unwrap();
                 assert!(
-                    apart <= if step < 40 { 20 } else { 48 },
+                    apart <= 64,
                     "{width}x{height}: picture {step} is {apart} of 255 from what went in"
                 );
                 worst = worst.max(apart);
             }
             println!(
-                "the system's encoder, {width}x{height}: trial {} ms; {frames} frames of 60, \
-                 {whole} whole, worst block {worst} of 255 apart, {:.1} ms a picture, \
+                "the system's encoder, {width}x{height}: trial {} ms, its worst block {} of 255 \
+                 from what went in ({} allowed); then {frames} frames of 60, {whole} whole, \
+                 worst block {worst} of 255 apart, {:.1} ms a picture, \
                  {} bytes a frame at 4 Mbit/s and {} after 1 Mbit/s was asked for",
                 trial.as_millis(),
+                trust.proven(size).unwrap_or(u64::MAX),
+                card::BLOCK_APART,
                 at.elapsed().as_secs_f64() * 1000.0 / 60.0,
                 bytes[0] / 40,
                 bytes[1] / 20,

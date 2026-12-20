@@ -906,4 +906,83 @@ mod tests {
             let _ = held.checked(&bytes);
         }
     }
+
+    /// A real stream (OpenH264's, as the stand-in for a card hands it
+    /// back), damaged the ways a driver or its memory might: bytes
+    /// changed, cut off, put in, frames out of their order. Nothing
+    /// panics, nothing that comes out is larger than a frame may be, and
+    /// what comes out is handed to this client's decoder, which a share
+    /// does too. More rounds for a longer search:
+    /// `SCHATTER_VIDEO_ROUNDS=200000 cargo test -p schatter-video --lib damaged`.
+    #[test]
+    fn a_real_stream_damaged_makes_nothing_panic() {
+        let (width, height) = (322u32, 182u32);
+        let stream = Stream { width, height };
+        let mut frames = Vec::new();
+        for content in [crate::Content::Sharp, crate::Content::Motion] {
+            let mut encoder = crate::Encoder::with(width, height, 30.0, 800_000, content).unwrap();
+            for step in 0..8 {
+                let picture = crate::card::pattern(width, height, step / 2);
+                let frame = encoder.encode(&picture, step == 5).unwrap();
+                if !frame.is_empty() {
+                    frames.push(frame);
+                }
+            }
+        }
+        let rounds = std::env::var("SCHATTER_VIDEO_ROUNDS")
+            .ok()
+            .and_then(|v| v.parse::<u32>().ok())
+            .unwrap_or(3000);
+        let mut seed = 0x9e37_79b9u32;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed as usize
+        };
+        let mut held = Held::new(stream);
+        let mut decoder = crate::Decoder::new().unwrap();
+        let mut passed = 0;
+        for round in 0..rounds {
+            let mut bytes = frames[next() % frames.len()].clone();
+            match next() % 6 {
+                0 => {
+                    for _ in 0..1 + next() % 4 {
+                        let at = next() % bytes.len();
+                        bytes[at] = next() as u8;
+                    }
+                }
+                1 => bytes.truncate(next() % bytes.len()),
+                2 => {
+                    let at = next() % bytes.len();
+                    let put: Vec<u8> = (0..next() % 40).map(|_| next() as u8).collect();
+                    bytes.splice(at..at, put);
+                }
+                3 => {
+                    // A start code and a header of any kind, anywhere.
+                    let at = next() % bytes.len();
+                    bytes.splice(at..at, [0, 0, 1, next() as u8]);
+                }
+                4 => {
+                    // Two frames as one.
+                    let other = &frames[next() % frames.len()];
+                    bytes.extend_from_slice(other);
+                }
+                _ => {}
+            }
+            if round % 97 == 0 {
+                held = Held::new(stream);
+            }
+            if let Ok(frame) = held.checked(&bytes) {
+                assert!(frame.bytes.len() <= MAX_FRAME_BYTES);
+                assert_eq!(frame.keyframe, nal::is_keyframe(&frame.bytes));
+                if let Ok(Some(shown)) = decoder.decode(&frame.bytes) {
+                    assert_eq!((shown.width, shown.height), (width, height));
+                    passed += 1;
+                }
+            }
+        }
+        // The search reaches past the check: some of it is a stream.
+        assert!(passed > rounds / 20, "{passed} of {rounds} were pictures");
+    }
 }

@@ -337,7 +337,9 @@ pub(crate) struct Trust(Mutex<Known>);
 
 struct Known {
     left: Option<String>,
-    proven: VecDeque<(u32, u32)>,
+    /// A size, and how far from what went in the worst block of its
+    /// trial was shown ([`apart`]).
+    proven: VecDeque<((u32, u32), u64)>,
 }
 
 /// Sizes remembered as proven; past these the oldest is tried again when
@@ -377,17 +379,21 @@ impl Trust {
         }
     }
 
-    fn is_proven(&self, size: (u32, u32)) -> bool {
-        self.known().proven.contains(&size)
+    /// Whether the card proved itself at this size, and how closely
+    /// (the worst block of its trial, of 255).
+    pub fn proven(&self, size: (u32, u32)) -> Option<u64> {
+        let known = self.known();
+        let found = known.proven.iter().find(|(proven, _)| *proven == size);
+        found.map(|(_, worst)| *worst)
     }
 
-    fn proved(&self, size: (u32, u32)) {
+    fn proved(&self, size: (u32, u32), worst: u64) {
         let mut known = self.known();
-        if !known.proven.contains(&size) {
+        if !known.proven.iter().any(|(proven, _)| *proven == size) {
             if known.proven.len() >= MAX_PROVEN {
                 known.proven.pop_front();
             }
-            known.proven.push_back(size);
+            known.proven.push_back((size, worst));
         }
     }
 }
@@ -413,13 +419,14 @@ pub(crate) fn begin(
         format!("the graphics card's encoder was left ({why})")
     };
     let (width, height) = size;
-    if !trust.is_proven(size) {
+    if trust.proven(size).is_none() {
         let at = Instant::now();
         match prove(maker, size, fps, limits) {
-            Ok(()) => {
-                trust.proved(size);
+            Ok(worst) => {
+                trust.proved(size, worst);
                 log::info!(
-                    "the graphics card's encoder proved itself at {width}x{height} in {} ms",
+                    "the graphics card's encoder proved itself at {width}x{height} in {} ms \
+                     (its worst block {worst} of 255 from what went in, {BLOCK_APART} allowed)",
                     at.elapsed().as_millis()
                 );
             }
@@ -445,12 +452,13 @@ const TRIAL_WHOLE_AT: u32 = 2;
 const TRIAL_PICTURES: u32 = 12;
 
 /// The bit rate of a trial: enough that a working encoder shows the
-/// trial's pictures closely, whatever the share was asked for.
+/// trial's pictures closely, whatever the share was asked for (12 bits a
+/// second for each pixel: 25 Mbit/s at 1920 by 1080).
 fn trial_bitrate(width: u32, height: u32) -> u32 {
     width
         .saturating_mul(height)
-        .saturating_mul(4)
-        .clamp(1_000_000, 20_000_000)
+        .saturating_mul(12)
+        .clamp(2_000_000, crate::BITRATE.1)
 }
 
 /// The trial: an encoder of the card's, made for it alone, is handed
@@ -459,12 +467,13 @@ fn trial_bitrate(width: u32, height: u32) -> u32 {
 /// frame passes ([`Guarded`]), and what this client's decoder shows of it
 /// has to be one of the pictures handed over and not yet shown, in their
 /// order ([`close`]). The encoder is let go afterwards, with whatever it
-/// had not handed back: the stream begins with a fresh one.
-fn prove(maker: &Maker, size: (u32, u32), fps: f32, limits: Limits) -> Result<(), Refused> {
+/// had not handed back: the stream begins with a fresh one. `Ok`: how far
+/// from what went in the worst block was shown.
+fn prove(maker: &Maker, size: (u32, u32), fps: f32, limits: Limits) -> Result<u64, Refused> {
     let (width, height) = size;
     let mut card = Guarded::start(maker, size, fps, trial_bitrate(width, height), limits)?;
     let mut waiting: VecDeque<u32> = VecDeque::new();
-    let mut proven = 0;
+    let (mut proven, mut worst) = (0, 0);
     for step in 0..TRIAL_PICTURES {
         let picture = pattern(width, height, step);
         let mut shown = None;
@@ -488,7 +497,8 @@ fn prove(maker: &Maker, size: (u32, u32), fps: f32, limits: Limits) -> Result<()
             } else {
                 Some(pattern(width, height, was))
             };
-            if close(went_in.as_ref().unwrap_or(&picture), &shown) {
+            if let Some(block) = close(went_in.as_ref().unwrap_or(&picture), &shown) {
+                worst = worst.max(block);
                 found = true;
                 break;
             }
@@ -500,7 +510,7 @@ fn prove(maker: &Maker, size: (u32, u32), fps: f32, limits: Limits) -> Result<()
         }
         proven += 1;
         if proven >= TRIAL_FRAMES && step > TRIAL_WHOLE_AT && !card.owes() {
-            return Ok(());
+            return Ok(worst);
         }
     }
     Err(Refused::Left(if card.owes() {
@@ -548,12 +558,14 @@ pub(crate) fn pattern(width: u32, height: u32, step: u32) -> Picture {
 /// The most the colours of a block of 16 by 16 pixels may differ, on
 /// average and of 255, between what went in and what is shown; and the
 /// most they may over the whole picture. A working encoder stays far
-/// below both on [`pattern`] (`stand_in.rs` prints what OpenH264 does:
-/// 3 at its worst block), and one whose picture is another, is shifted,
-/// has its colours swapped or rows of something else at an edge is far
-/// above the first.
-const BLOCK_APART: u64 = 20;
-const PICTURE_APART: u64 = 8;
+/// below both on [`pattern`] at a trial's bit rate: OpenH264 is 4 from it
+/// at its worst block (`stand_in.rs` prints it), and what Media
+/// Foundation's own encoder is, the test in `encoder_mf.rs` prints
+/// (`docs/testing.md` keeps both). An encoder whose picture is another,
+/// the one before, upside down, has its colours swapped or rows of
+/// something else at an edge is some 60 to 110 from it there.
+pub(crate) const BLOCK_APART: u64 = 32;
+const PICTURE_APART: u64 = 10;
 
 /// The worst block of 16 by 16 and the whole picture: how far the
 /// colours of `shown` are from those of `went_in`, on average, of 255.
@@ -617,8 +629,9 @@ pub(crate) fn apart(went_in: &Picture, shown: &Picture) -> Option<(u64, u64)> {
     Some((worst, all / (w as u64 * h as u64 * 3)))
 }
 
-/// Whether `shown` is `went_in`, as closely as a working encoder shows it.
-fn close(went_in: &Picture, shown: &Picture) -> bool {
-    apart(went_in, shown)
-        .is_some_and(|(block, picture)| block <= BLOCK_APART && picture <= PICTURE_APART)
+/// Whether `shown` is `went_in`, as closely as a working encoder shows
+/// it: then how far its worst block is from it.
+fn close(went_in: &Picture, shown: &Picture) -> Option<u64> {
+    let (block, picture) = apart(went_in, shown)?;
+    (block <= BLOCK_APART && picture <= PICTURE_APART).then_some(block)
 }

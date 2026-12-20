@@ -110,29 +110,35 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # PROBE (to be replaced by what it finds): whether Media Foundation's
-      # H.264 encoder can be had on this machine without a restart.
+      # GitHub's Windows machines are Windows Servers, where Media
+      # Foundation is a feature that is not installed, and without it
+      # Windows names no H.264 encoder at all. It installs without a
+      # restart, in about a minute (Windows Server 2025, 2026-12-20), and
+      # the system's own encoder, which needs no graphics card, is there
+      # from then on. Where it would take a restart, this fails, rather
+      # than the tests below passing without an encoder.
       - name: Media Foundation
         shell: pwsh
-        continue-on-error: true
         run: |
           (Get-CimInstance Win32_OperatingSystem).Caption
-          Get-Item "$env:windir\System32\mfplat.dll", "$env:windir\System32\mfh264enc.dll", "$env:windir\System32\msmpeg2vdec.dll" -ErrorAction SilentlyContinue | Format-Table Name, Length
-          Get-WindowsFeature Server-Media-Foundation | Format-List Name, InstallState
-          $at = Get-Date
           $r = Install-WindowsFeature Server-Media-Foundation
           $r | Format-List Success, RestartNeeded, ExitCode
-          "took $([int]((Get-Date) - $at).TotalSeconds) s"
-          Get-WindowsFeature Server-Media-Foundation | Format-List Name, InstallState
-          Get-Item "$env:windir\System32\mfplat.dll", "$env:windir\System32\mfh264enc.dll", "$env:windir\System32\msmpeg2vdec.dll" -ErrorAction SilentlyContinue | Format-Table Name, Length
+          if (-not $r.Success -or "$($r.RestartNeeded)" -ne 'No') { throw 'Media Foundation is not to be had here without a restart' }
       # The screen first, so that what it finds is known whatever comes
       # after. Captured: a window painted one colour, the whole screen and
       # that window alone; it prints whether the graphics card handed the
       # picture over (Desktop Duplication) or GDI read it, and how long a
-      # look took. Encoded: by OpenH264, and by Media Foundation's
-      # encoders where the runner has them, which is printed too.
+      # look took. Encoded: by OpenH264, and by Media Foundation's own
+      # encoder, as it is and behind everything a graphics card's encoder
+      # is behind in a share (the trial, the check of every frame, this
+      # client's decoder; crates/video/src/card.rs): pictures in, frames
+      # out, a whole picture on request, another bit rate. What a card
+      # may do wrong is done by a stand-in (src/stand_in.rs), here as on
+      # Linux. A card's own encoder the runner has not.
       - run: cargo test -p schatter-video --locked -- --nocapture
         working-directory: native
+        env:
+          SCHATTER_MF_MUST_RUN: 1
       - run: cargo test -p schatter-video --test video --locked -- --ignored --nocapture a_painted_window
         working-directory: native
       # A share from end to end, as in the Linux job, on this desktop: read
@@ -179,6 +185,7 @@ jobs:
         working-directory: native
         env:
           SCHATTER_AUDIO_EXPECT_NONE: 1
+          SCHATTER_MF_MUST_RUN: 1
       # The program draws its window (on the runner's WARP adapter).
       - run: cargo test --test windows_window --locked -- --ignored --nocapture
         working-directory: native
