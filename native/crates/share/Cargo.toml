@@ -1,0 +1,32 @@
+[package]
+name = "schatter-share"
+description = "A screen shared: looked at, encoded as H.264, with its sound; how it travels is the caller's"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+schatter-video = { path = "../video" }
+log = "0.4"
+
+# The screen's sound on Linux: what `pw-dump` prints is JSON.
+[target.'cfg(target_os = "linux")'.dependencies]
+serde_json = "1"
+
+# The screen's sound on Windows: WASAPI's loopback, through cpal, and one
+# call into COM (see `host` in src/sound_windows.rs).
+[target.'cfg(windows)'.dependencies]
+cpal = "0.15"
+windows-sys = { version = "0.61", features = ["Win32_System_Com"] }
+
+# The tests paint a window and share it.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+x11rb = "0.13"
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_System_LibraryLoader"] }
+# tests/loopback.rs plays its tone through the audio crate's sound card.
+schatter-audio = { path = "../audio" }

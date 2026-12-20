@@ -4,7 +4,8 @@
 //! on in frames of 20 ms, stereo, at 48 kHz. As there, it is everything the
 //! device plays, this program's own sound included.
 //!
-//! Tested by `tests/loopback.rs`, under Wine (`native/windows.sh`).
+//! Tested by `tests/loopback.rs`, on a real Windows: Wine refuses the
+//! loopback (`native/windows.sh` says how).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -70,8 +71,29 @@ impl ShareSound {
     }
 }
 
+/// The system's sound, as cpal has it, with COM held open for the life of
+/// the process before cpal is first asked: cpal keeps the system's list of
+/// devices (a COM object) for as long, and makes it on whichever thread
+/// asks first. When that thread was the last of the process that had COM
+/// open, COM went down with it, and the next thread to ask read a list
+/// that was gone. (The audio crate does the same for the sound card;
+/// holding it twice does no harm.)
+fn host() -> cpal::Host {
+    static HELD: std::sync::Once = std::sync::Once::new();
+    HELD.call_once(|| {
+        let mut cookie = std::ptr::null_mut();
+        // SAFETY: `cookie` is a place for the one pointer the call
+        // writes; it is never given back, which is the point.
+        let held = unsafe { windows_sys::Win32::System::Com::CoIncrementMTAUsage(&mut cookie) };
+        if held < 0 {
+            log::warn!("COM is not held open: {held:#x}");
+        }
+    });
+    cpal::default_host()
+}
+
 fn open(frame: OnFrame) -> Result<cpal::Stream, String> {
-    let host = crate::host();
+    let host = host();
     let device = host
         .default_output_device()
         .ok_or_else(|| "no output device".to_string())?;

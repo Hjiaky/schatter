@@ -35,8 +35,7 @@ use schatter_core::{Closed, Error, Event, Handle, Identity, Options, Session};
 use schatter_game::sound::{Bank, Sound};
 use schatter_game::{GameHandle, Inlet, Link, Setup};
 use schatter_gate::{Gate, Settings};
-use schatter_video::capture::Capturer;
-use schatter_video::{Content, Decoded, Decoder, Order, ScreenEncoder};
+use schatter_video::{Decoded, Decoder, Order};
 use tokio::sync::mpsc;
 
 use crate::fetch::{self, Fetcher, MetaFile, Progress, Upload, Wanted};
@@ -755,17 +754,21 @@ struct Track {
     budget: AudioBudget,
 }
 
+/// This screen while it is shared. Dropping it stops the share.
 struct Share {
-    stop: Arc<AtomicBool>,
-    keyframe: Arc<AtomicBool>,
-    /// The screen's sound, while it is shared with it.
-    #[cfg(any(target_os = "linux", windows))]
-    sound: Option<crate::share_sound::ShareSound>,
+    /// Which share this is: a failure names the one it is of.
+    of: Arc<()>,
+    /// The share itself (`None` when its thread did not start, until the
+    /// failure that says so is read).
+    running: Option<schatter_share::Share>,
 }
 
-impl Drop for Share {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
+impl Share {
+    /// The next picture is to be a whole one.
+    fn whole_picture(&self) {
+        if let Some(running) = &self.running {
+            running.whole_picture();
+        }
     }
 }
 
@@ -790,11 +793,11 @@ enum Side {
     /// An encoded picture of this screen.
     Picture(Vec<u8>),
     /// An encoded frame of the screen's sound (20 ms, stereo).
-    #[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
     ScreenSound(Vec<u8>),
-    /// A share ended with an error; which one is told by its `stop`, so
-    /// that one stopped before does not end the next.
-    ShareFailed(Arc<AtomicBool>, String),
+    /// A share ended with an error; which one is told by what its
+    /// [`Share`] holds too, so that one stopped before does not end the
+    /// next.
+    ShareFailed(Arc<()>, String),
     /// A picture of this track did not decode.
     NeedKeyframe(TrackId),
     /// An upload is ready to be begun: its file read and hashed.
@@ -3300,7 +3303,7 @@ impl Worker {
             }
             Some(VoiceEvent::KeyframeWanted) => {
                 if let Some(share) = &call.share {
-                    share.keyframe.store(true, Ordering::Relaxed);
+                    share.whole_picture();
                 }
             }
             Some(VoiceEvent::Closed(why)) => {
@@ -3428,11 +3431,7 @@ impl Worker {
                 }
             }
             Side::ShareFailed(of, why) => {
-                if !call
-                    .share
-                    .as_ref()
-                    .is_some_and(|s| Arc::ptr_eq(&s.stop, &of))
-                {
+                if !call.share.as_ref().is_some_and(|s| Arc::ptr_eq(&s.of, &of)) {
                     return;
                 }
                 call.share = None;
@@ -3772,238 +3771,86 @@ fn decode_on_a_thread(
     Some(tx)
 }
 
-/// Where a shared screen comes from.
-enum Screen {
-    /// X11, which keeps what it read and reads again only what was drawn.
-    #[cfg(target_os = "linux")]
-    X11(Box<Capturer>),
-    /// Windows' screen, each look a picture of its own, compared here with
-    /// the one before.
-    #[cfg(windows)]
-    Windows(Box<Capturer>, schatter_video::Picture),
-    #[cfg(target_os = "linux")]
-    Portal(schatter_video::wayland::Portal),
+/// What a share hands over, passed on to the thread with the connections.
+struct ShareTaker {
+    side: mpsc::Sender<Side>,
+    /// Which share this is, for [`Side::ShareFailed`].
+    of: Arc<()>,
+    stage: Stage,
+    live: AtomicBool,
 }
 
-impl Screen {
-    fn new(capturer: Capturer) -> Self {
-        #[cfg(target_os = "linux")]
-        return Screen::X11(Box::new(capturer));
-        #[cfg(windows)]
-        return Screen::Windows(
-            Box::new(capturer),
-            schatter_video::Picture {
-                width: 0,
-                height: 0,
-                bgra: Vec::new(),
-            },
-        );
+impl schatter_share::Taker for ShareTaker {
+    fn picture(&mut self, h264: Vec<u8>, _whole: bool) {
+        // A connection that cannot take them loses pictures here, not
+        // sound.
+        let _ = self.side.try_send(Side::Picture(h264));
     }
 
-    /// The screen now, and whether it changed since the last look.
-    fn look(&mut self) -> Result<(&schatter_video::Picture, bool), String> {
-        match self {
-            #[cfg(target_os = "linux")]
-            Screen::X11(capturer) => capturer.look(),
-            #[cfg(windows)]
-            Screen::Windows(capturer, last) => {
-                let picture = capturer.grab()?;
-                let changed = picture != *last;
-                *last = picture;
-                Ok((&*last, changed))
-            }
-            #[cfg(target_os = "linux")]
-            Screen::Portal(portal) => portal.look(),
-        }
+    fn preview(&mut self, picture: schatter_video::Picture) {
+        self.stage.show(OWN_SCREEN, picture, &self.live);
+    }
+
+    fn failed(&mut self, why: String) {
+        let _ = self
+            .side
+            .blocking_send(Side::ShareFailed(self.of.clone(), why));
     }
 }
 
-/// How often a screen that does not change is sent all the same.
-const STILL_EVERY: Duration = Duration::from_secs(1);
-
-/// When the looks at a shared screen are due: a whole number of pictures
-/// after the start, so that they leave at even intervals. A look that took
-/// too long is not made up for: the next one is due at the next whole
-/// picture from now, never at once, and there is no burst after it.
-struct Pace {
-    began: Instant,
-    /// Microseconds from one picture to the next.
-    per: u64,
-    n: u64,
-}
-
-impl Pace {
-    fn new(fps: u32, began: Instant) -> Self {
-        Self {
-            began,
-            per: 1_000_000 / u64::from(fps.max(1)),
-            n: 0,
-        }
-    }
-
-    /// When the next look is due, as of `now`.
-    fn next(&mut self, now: Instant) -> Instant {
-        let passed = now.saturating_duration_since(self.began).as_micros() as u64;
-        self.n = self.n.max(passed / self.per) + 1;
-        self.began + Duration::from_micros(self.n * self.per)
-    }
-}
-
-/// A thread that looks at the screen as often as the settings say and hands
-/// over each look that differs from the last as an encoded picture, until
-/// its [`Share`] is dropped.
+/// Starts a share (`schatter-share`: a thread that looks at the screen as
+/// often as the settings say and hands over each look that differs from
+/// the last as an encoded picture) which runs until its [`Share`] is
+/// dropped.
 fn share_on_a_thread(
     side: mpsc::Sender<Side>,
     bitrate: u32,
     options: ShareOptions,
     stage: Stage,
 ) -> Share {
-    let stop = Arc::new(AtomicBool::new(false));
-    // The first picture has to be a whole one.
-    let keyframe = Arc::new(AtomicBool::new(true));
-    #[allow(unused_mut)]
-    let mut share = Share {
-        stop: stop.clone(),
-        keyframe: keyframe.clone(),
-        #[cfg(any(target_os = "linux", windows))]
-        sound: None,
-    };
+    let of = Arc::new(());
     // The sound of the screen, encoded where it is read: stereo Opus.
-    #[cfg(any(target_os = "linux", windows))]
-    if options.sound {
-        let to = side.clone();
-        let encoder = opus::Encoder::new(48_000, opus::Channels::Stereo, opus::Application::Audio);
-        if let Ok(mut encoder) = encoder {
-            let _ = encoder.set_bitrate(opus::Bitrate::Bits(128_000));
-            let mut out = vec![0u8; 4000];
-            let started = crate::share_sound::ShareSound::start(move |pcm| {
-                if let Ok(n) = encoder.encode_float(pcm, &mut out) {
-                    let _ = to.try_send(Side::ScreenSound(out[..n].to_vec()));
-                }
-            });
-            match started {
-                Ok(sound) => share.sound = Some(sound),
-                Err(why) => log::info!("the screen is shared without its sound: {why}"),
-            }
-        }
+    let mut encoder = options
+        .sound
+        .then(|| opus::Encoder::new(48_000, opus::Channels::Stereo, opus::Application::Audio).ok())
+        .flatten();
+    if let Some(encoder) = &mut encoder {
+        let _ = encoder.set_bitrate(opus::Bitrate::Bits(128_000));
     }
-    let spawned = std::thread::Builder::new().name("share".into()).spawn({
-        let side = side.clone();
-        move || {
-            let fail = |why: String| {
-                let _ = side.blocking_send(Side::ShareFailed(stop.clone(), why));
-            };
-            // Under Wayland (or when asked for) the desktop's portal lets
-            // the person choose; elsewhere the X11 screen, a monitor or a
-            // window, as the settings say.
-            #[cfg(target_os = "linux")]
-            let wayland = options.target == "portal" || schatter_video::wayland::is_wayland();
-            #[cfg(not(target_os = "linux"))]
-            let wayland = false;
-            let mut screen = if wayland {
-                #[cfg(target_os = "linux")]
-                match schatter_video::wayland::Portal::start(options.pointer) {
-                    Ok(portal) => Screen::Portal(portal),
-                    Err(why) => return fail(why),
-                }
-                #[cfg(not(target_os = "linux"))]
-                unreachable!("no portal here")
-            } else {
-                match Capturer::new() {
-                    Ok(mut capturer) => {
-                        // What was chosen and is gone fails the share; it is
-                        // never the whole screen in its place.
-                        if let Err(why) = capturer.aim(&options.target, options.pointer) {
-                            return fail(why);
-                        }
-                        Screen::new(capturer)
-                    }
-                    Err(why) => return fail(why),
-                }
-            };
-            let fps = options.fps.clamp(1, 60);
-            let content = if options.motion {
-                Content::Motion
-            } else {
-                Content::Sharp
-            };
-            // A small picture of what is shared, for the window, once a second.
-            let live = AtomicBool::new(true);
-            let mut previewed: Option<Instant> = None;
-            let mut encoder: Option<ScreenEncoder> = None;
-            // When a picture was encoded last, and whether the screen changed
-            // since: a screen that has not changed is not encoded again, but
-            // once a second, so that whoever watches knows the share is
-            // alive.
-            let mut sent: Option<Instant> = None;
-            let mut owed = true;
-            let mut pace = Pace::new(fps, Instant::now());
-            while !stop.load(Ordering::Relaxed) {
-                let (picture, changed) = match screen.look() {
-                    Ok(look) => look,
-                    Err(why) => return fail(why),
-                };
-                owed |= changed;
-                let whole = keyframe.swap(false, Ordering::Relaxed);
-                let due = whole || owed || sent.is_none_or(|at| at.elapsed() >= STILL_EVERY);
-                if due {
-                    // Made smaller where the settings say; a screen shared at
-                    // its own size is encoded where it lies, not copied.
-                    let (max_w, max_h) = (options.max.0.max(2), options.max.1.max(2));
-                    let fits = picture.width <= max_w
-                        && picture.height <= max_h
-                        && picture.width % 2 == 0
-                        && picture.height % 2 == 0;
-                    let smaller;
-                    let picture = if fits {
-                        picture
-                    } else {
-                        smaller = schatter_video::fit(picture, max_w, max_h);
-                        &smaller
-                    };
-                    if previewed.is_none_or(|at| at.elapsed() > Duration::from_secs(1)) {
-                        previewed = Some(Instant::now());
-                        stage.show(OWN_SCREEN, schatter_video::fit(picture, 432, 320), &live);
-                    }
-                    let size = (picture.width, picture.height);
-                    let mut whole = whole;
-                    if encoder.as_ref().map(ScreenEncoder::size) != Some(size) {
-                        // The screen changed its size: a new encoder, which
-                        // starts with a whole picture. The graphics card's
-                        // where it has one, the processor otherwise.
-                        encoder =
-                            match ScreenEncoder::with(size.0, size.1, fps as f32, bitrate, content)
-                            {
-                                Ok(encoder) => Some(encoder),
-                                Err(why) => return fail(why),
-                            };
-                        whole = true;
-                    }
-                    if let Some(encoder) = &mut encoder {
-                        match encoder.encode(picture, whole) {
-                            Ok(frame) if !frame.is_empty() => {
-                                // A connection that cannot take them loses
-                                // pictures here, not sound.
-                                let _ = side.try_send(Side::Picture(frame));
-                                sent = Some(Instant::now());
-                                owed = false;
-                            }
-                            // Left out to hold the bit rate: the next look
-                            // at the screen is encoded, changed or not.
-                            Ok(_) => owed = true,
-                            Err(why) => return fail(why),
-                        }
-                    }
-                }
-                let next = pace.next(Instant::now());
-                std::thread::sleep(next.saturating_duration_since(Instant::now()));
-            }
+    let asked = schatter_share::Options {
+        target: options.target,
+        pointer: options.pointer,
+        fps: options.fps,
+        max: options.max,
+        bitrate,
+        motion: options.motion,
+        sound: encoder.is_some(),
+        // A small picture of what is shared, for the window.
+        preview: Some((432, 320)),
+    };
+    let taker = ShareTaker {
+        side: side.clone(),
+        of: of.clone(),
+        stage,
+        live: AtomicBool::new(true),
+    };
+    let to = side.clone();
+    let mut out = vec![0u8; 4000];
+    let started = schatter_share::Share::start(asked, taker, move |pcm| {
+        if let Some(encoder) = &mut encoder
+            && let Ok(n) = encoder.encode_float(pcm, &mut out)
+        {
+            let _ = to.try_send(Side::ScreenSound(out[..n].to_vec()));
         }
     });
-    if let Err(e) = spawned {
-        let _ = side.try_send(Side::ShareFailed(share.stop.clone(), e.to_string()));
-    }
-    share
+    let running = match started {
+        Ok(running) => Some(running),
+        Err(why) => {
+            let _ = side.try_send(Side::ShareFailed(of.clone(), why));
+            None
+        }
+    };
+    Share { of, running }
 }
 
 /// How much of a file is read: what the server takes in an upload, at
@@ -4066,49 +3913,6 @@ mod tests {
     use clap::Parser;
     use schatter_server::config::Config;
     use std::time::Duration;
-
-    #[test]
-    fn a_slow_look_at_the_screen_is_not_made_up_for() {
-        let began = Instant::now();
-        let at = |ms: u64| began + Duration::from_millis(ms);
-        let per = Duration::from_micros(1_000_000 / 60);
-        // On time: one picture after the other.
-        let mut pace = Pace::new(60, began);
-        assert_eq!(pace.next(at(2)), began + per);
-        assert_eq!(
-            pace.next(began + per + Duration::from_millis(2)),
-            began + per * 2
-        );
-        // Each look and its encoding take 20 ms, longer than a picture at 60
-        // a second: every look is due at a whole picture from the start,
-        // never in the past (no burst), and never less than a picture after
-        // the one before.
-        let mut pace = Pace::new(60, began);
-        let mut now = began;
-        let mut dues = Vec::new();
-        for _ in 0..30 {
-            now += Duration::from_millis(20);
-            let due = pace.next(now);
-            assert!(
-                due > now,
-                "{:?} is not after {:?}",
-                due - began,
-                now - began
-            );
-            assert_eq!((due - began).as_micros() % per.as_micros(), 0);
-            dues.push(due);
-            now = due;
-        }
-        for pair in dues.windows(2) {
-            assert_eq!(pair[1] - pair[0], per * 2, "evenly, every other picture");
-        }
-        // One look that took a whole second is followed by the next picture
-        // from then on, not by the sixty that were missed.
-        let mut pace = Pace::new(60, began);
-        let due = pace.next(at(1000));
-        assert!(due > at(1000) && due <= at(1000) + per);
-        assert!(pace.next(due) > due);
-    }
 
     #[test]
     fn a_server_cannot_make_a_download_endless() {

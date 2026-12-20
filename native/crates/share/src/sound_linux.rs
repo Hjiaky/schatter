@@ -289,7 +289,7 @@ mod tests {
     /// With a PipeWire session (`share-sound.sh` makes one): a tone played
     /// by another program arrives through the sink.
     #[test]
-    #[ignore = "needs a PipeWire session with pactl, pw-link, parec and pw-play"]
+    #[ignore = "needs a PipeWire session with pactl, pw-link, parec and pw-play: native/share-sound.sh"]
     fn another_programs_sound_arrives() {
         let frames = Arc::new(std::sync::Mutex::new(Vec::<f32>::new()));
         let got = frames.clone();

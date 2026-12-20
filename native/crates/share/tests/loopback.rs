@@ -1,13 +1,14 @@
 //! The screen's sound on Windows: what is played comes back by WASAPI's
 //! loopback. The program plays a tone itself (its own sound is in the
-//! loopback, as in the desktop app's). Run under Wine by
-//! `native/windows.sh`, or on Windows.
+//! loopback, as in the desktop app's). For a real Windows: Wine refuses
+//! the loopback (`native/windows.sh` says how).
 #![cfg(windows)]
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use schatter_audio::{Backend, Devices, Mixer, ShareSound};
+use schatter_audio::{Backend, Devices, Mixer};
+use schatter_share::ShareSound;
 
 #[test]
 #[ignore = "needs a sound device to play on and read back"]

@@ -18,13 +18,6 @@ mod icon;
 mod net;
 mod offer;
 mod play;
-#[cfg(target_os = "linux")]
-mod share_sound;
-#[cfg(windows)]
-mod share_sound {
-    //! The screen's sound on Windows: WASAPI's loopback, in the audio crate.
-    pub use schatter_audio::ShareSound;
-}
 mod sounds;
 mod stage;
 mod store;
