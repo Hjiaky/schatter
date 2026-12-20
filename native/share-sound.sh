@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # The sound of a shared screen, against a real PipeWire session made here
 # for the test: another program plays a tone, which has to come out of the
-# sink the share reads; then the whole program shares its screen with the
-# sound of another program, and the other participant of e2e.rs has to hear
+# sink the share reads (crates/share); then the whole program shares its
+# screen with the sound of another program, and the other participant of
+# e2e.rs has to hear
 # that tone. Last, a room: the speakers play into the microphone (a virtual
 # sink and its monitor, through ALSA as a sound card is), and echo
 # cancellation has to take that out and keep a voice in the room. Needs
@@ -10,7 +11,7 @@
 # dbus, and what e2e.sh needs.
 set -euo pipefail
 cd "$(dirname "$0")"
-cargo test --bin schatter-native --no-run
+cargo test -p schatter-share --lib --no-run
 cargo build
 cargo test --test e2e --no-run
 cargo test -p schatter-audio --release --test room --no-run
@@ -26,7 +27,7 @@ dbus-run-session -- bash -c '
   pipewire-pulse >/dev/null 2>&1 &
   wireplumber >/dev/null 2>&1 &
   sleep 2
-  cargo test --bin schatter-native another_programs_sound_arrives -- --ignored --nocapture
+  cargo test -p schatter-share --lib another_programs_sound_arrives -- --ignored --nocapture
   # The whole program sharing its screen with that sound, to a second
   # participant, on a virtual display.
   SCHATTER_E2E_SOUND=1 xvfb-run -a -s "-screen 0 1600x1000x24" bash -c "

@@ -5,6 +5,9 @@
 //! behind start codes), one access unit per frame. [`Decoder`] turns such
 //! frames into [`Picture`]s the GUI can draw, [`capture::Capturer`] reads the
 //! X11 screen and [`Encoder`] turns pictures into frames.
+//! The loop that shares a screen with them (when it is looked at, what is
+//! encoded, which encoder) is `schatter-share` (`native/crates/share`), and
+//! so is the screen's sound.
 //!
 //! What a [`Decoder`] is fed comes from the network and is hostile: no input
 //! may panic, and none may make it allocate without end (see

@@ -10,7 +10,7 @@ talks to the same servers. Version **0.1.0**. What it does and does not do yet i
 ![The native client watching a screen shared from a browser](screenshot.png)
 
 It is a window (drawn with [Rune](https://github.com/anomalyco/rune)) on
-[`schatter-core`](../core), which does the talking to the server, and four
+[`schatter-core`](../core), which does the talking to the server, and five
 small crates of its own. The words come
 from the web client (`client/src/locales`, read at build time, with
 `locales/` for what only this program says), and so do the icons and the
@@ -18,9 +18,10 @@ emoji list.
 
 | | |
 |---|---|
-| `src/` | the program: `ui.rs` and `ui/` the window (one file per part of the web client: rail, sidebar, chat, members, screens, dialogs, settings, soundboard, emoji), `net.rs` the thread with the connections, the call and the media, `fetch.rs` pictures, files and uploads, `sounds.rs` the soundboard's sounds, `store.rs` what is kept between runs, `stage.rs` the pictures of watched screens, `desktop.rs` notifications, tray and keys outside the window, `play.rs` a game's panel and invitations (`ui/game.rs` where they are shown), `share_sound.rs` the sound of a shared screen (Linux), `effects.rs` what the Liquid metal and Clear glass themes draw beyond Rune (`ui/material.rs` marks where), `offer.rs` a newer version a server offers (shown as a link, never downloaded here), `icon.rs` the program's icon and its desktop entry, `main.rs` the arguments and the window |
+| `src/` | the program: `ui.rs` and `ui/` the window (one file per part of the web client: rail, sidebar, chat, members, screens, dialogs, settings, soundboard, emoji), `net.rs` the thread with the connections, the call and the media (a share's pictures and sound come from `crates/share` and are sent from here), `fetch.rs` pictures, files and uploads, `sounds.rs` the soundboard's sounds, `store.rs` what is kept between runs, `stage.rs` the pictures of watched screens, `desktop.rs` notifications, tray and keys outside the window, `play.rs` a game's panel and invitations (`ui/game.rs` where they are shown), `effects.rs` what the Liquid metal and Clear glass themes draw beyond Rune (`ui/material.rs` marks where), `offer.rs` a newer version a server offers (shown as a link, never downloaded here), `icon.rs` the program's icon and its desktop entry, `main.rs` the arguments and the window |
 | `crates/audio` | Opus, a mixer with a queue per voice and sound of its own (one after another, or a game's, over each other), echo cancellation (WebRTC's AEC3), the sound card (or none) and the choice of device |
 | `crates/video` | H.264 in and out (OpenH264; out on several threads, at a bit rate that can change while it runs; out of the graphics card on Windows where it has an encoder, `encoder_mf.rs`), a decoder guarded against hostile streams, the colour conversions both need (`convert.rs`), screen capture: X11 (screen, monitor, window, pointer; through shared memory), Wayland (the desktop's portal and PipeWire), Windows (Desktop Duplication, `capture_dxgi.rs`, or GDI where that is not to be had); `--example measure` times each step |
+| `crates/share` | a screen shared, for any program: it knows nothing of Schatter. Asked for a share (what, with the pointer or not, how often, how large, at what bit rate, sharp or moving, with sound or not), it looks at the screen at an even pace on a thread of its own and hands back H.264 pictures (and says which are whole ones), the screen's sound in frames of 20 ms (Linux: a PipeWire sink of its own, `sound_linux.rs`; Windows: WASAPI's loopback, `sound_windows.rs`), a small picture of what is shared, and the one failure that ends it; a whole picture can be asked for, the bit rate changed, the share stopped. It queues nothing: `Share::start` calls the caller, `Share::queued` fills queues with an end and drops what finds them full. Capture, encoding and the list of what can be shared (`targets`) stay in `crates/video`, which it builds on and hands `targets` on from |
 | `crates/gate` | what of the microphone is sent: a high-pass, noise suppression (RNNoise, compiled in), a voice gate and a level control; and the made-up sounds it is measured with |
 | `crates/game` | the game host: a game module (WebAssembly) in wasmi on a thread of its own, with fuel, a memory limit and the ends of `docs/design/games-proposal.md` §5.4; signing what a game sends and checking what arrives; the few sounds a game may ask for, made here (`cargo run -p schatter-game --example hear -- pool.wav` writes what a break sounds like); pool and Schrottdrift, built from `../games/pool` and `../games/schrottdrift`, included as `modules/*.wasm`. Over the server it is wired to a table (`src/net.rs`), at one window to a loopback |
 
@@ -158,7 +159,20 @@ cargo test --workspace          # crates and store; no display needed
 ./screens.sh                    # several monitors and twice the scale, on Xorg's dummy driver
 ./verify_memory.sh              # the picture cache's memory, measured in the window
 xvfb-run -a -s "-screen 0 1280x720x24" cargo test -p schatter-video --test share_target
+xvfb-run -a -s "-screen 0 1280x720x24" cargo test -p schatter-share --test share
 ```
+
+`share` (`crates/share/tests/share.rs`) is a share from end to end without
+a server and without the program: it paints a window in known colours,
+shares the screen, decodes the pictures and looks for the colours where
+they were painted; then it asks for a whole picture, counts the pictures
+of a screen that does not change (one a second), shares a target that is
+not there (which fails), stops, and takes nothing for a while (pictures
+are dropped, nothing grows). On Windows it runs on the desktop
+(`native.yml`, and under Wine in `windows.sh`). Without a display, or
+under Wayland, it says "not run" and passes, unless
+`SCHATTER_SHARE_MUST_RUN` is set; on a desktop it covers the screen for
+some twenty seconds.
 
 `share_target` checks that a window or monitor that is not there is never
 shared as the whole screen; without a display it says "not run" and

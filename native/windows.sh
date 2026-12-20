@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The Windows build, run here under Wine: every crate's tests and the
 # program's own, the screen captured with GDI (a window painted one colour,
-# the whole screen and that window alone), and the sound devices through
+# the whole screen and that window alone), a share of a painted window from
+# end to end (crates/share), and the sound devices through
 # WASAPI in a PipeWire room whose speakers play into its microphone, with
 # echo cancellation.
 #
@@ -13,7 +14,8 @@
 # What Wine 9 cannot do, and so is not here: draw the program's window
 # (not tried since it is drawn with Rune; GPUI's was a stub in Wine), and
 # the screen's sound (Wine refuses WASAPI's loopback with
-# AUDCLNT_E_WRONG_ENDPOINT_TYPE; tests/loopback.rs is for a real Windows).
+# AUDCLNT_E_WRONG_ENDPOINT_TYPE; crates/share/tests/loopback.rs is for a real
+# Windows).
 set -euo pipefail
 cd "$(dirname "$0")"
 target=x86_64-pc-windows-gnu
@@ -46,10 +48,16 @@ wine wineboot --init >/dev/null 2>&1 || true
 
 failed=0
 run() { echo "== $*"; "$@" || failed=1; }
-for name in schatter_audio schatter_video schatter_gate schatter-native hostile video; do
+for name in schatter_audio schatter_video schatter_share schatter_gate schatter-native hostile video; do
   run wine "$(exe $name)"
 done
+# A Wine that was started without a display stays without one for as long
+# as its server runs, and one started on a display keeps to that display:
+# each of these begins with a server of its own.
+wineserver -k 2>/dev/null || true
 run xvfb-run -a -s "-screen 0 1280x720x24" wine "$(exe video)" --ignored --nocapture a_painted_window
+wineserver -k 2>/dev/null || true
+SCHATTER_SHARE_MUST_RUN=1 run xvfb-run -a -s "-screen 0 1280x720x24" wine "$(exe share)" --nocapture
 
 room=$(exe room)
 export XDG_CONFIG_HOME=$(mktemp -d)

@@ -400,7 +400,7 @@ fn a_painted_window_is_shared_and_its_colours_arrive() {
         first.h264.len()
     );
     assert!(picture.width <= 1920 && picture.height <= 1080);
-    assert!(picture.width % 2 == 0 && picture.height % 2 == 0);
+    assert!(picture.width.is_multiple_of(2) && picture.height.is_multiple_of(2));
     let seen = |picture: &Picture, rect| colour_at(picture, desk.size, rect);
     assert!(is(seen(&picture, GROUND_AT), GROUND), "the ground");
     assert!(is(seen(&picture, PATCH_AT), PATCH), "the patch");
@@ -534,10 +534,20 @@ fn a_target_that_is_not_there_fails_and_is_never_the_screen() {
             64,
         )
         .unwrap();
-        let why = taken
-            .failed
-            .recv_timeout(Duration::from_secs(5))
-            .unwrap_or_else(|_| panic!("{key} is not there and the share did not fail"));
+        // Waited for with the window's messages read: on Windows, listing
+        // what can be shared asks every window for its title, this
+        // thread's too.
+        let until = Instant::now() + Duration::from_secs(5);
+        let why = loop {
+            if let Ok(why) = taken.failed.try_recv() {
+                break why;
+            }
+            assert!(
+                Instant::now() < until,
+                "{key} is not there and the share did not fail"
+            );
+            desk.settle(5);
+        };
         println!("{key}: {why}");
         // The failure ended it, and not one picture was made.
         let until = Instant::now() + Duration::from_secs(2);

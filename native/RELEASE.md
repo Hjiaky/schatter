@@ -213,7 +213,7 @@ On Linux, with the real system services and no person:
 - **Windows itself.** The window as Rune draws it was not built for
   Windows nor started under Wine since the rewrite (the GPUI window was
   not drawn there). The
-  screen's sound (WASAPI's loopback) is refused by Wine; `tests/loopback.rs`
+  screen's sound (WASAPI's loopback) is refused by Wine; `crates/share/tests/loopback.rs`
   is for a real Windows. The Windows CI job is written to do the rest on a
   real Windows: start the program and read its window back, then install
   with the installer, start the installed program and uninstall.

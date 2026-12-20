@@ -79,10 +79,13 @@ names the version. They also need the client and the server built (`pnpm --dir c
   (`.github/scripts/packaged-start.mjs`); the packaged app ignores `--auto`, so its own checks
   run only unpacked.
 - `.github/workflows/native.yml`, by hand or on a tag `native-v*`: the native block of
-  `CLAUDE.md` but `interop.sh` (fmt, clippy, the MSRV 1.95, `cargo test`, `e2e.sh`), and
+  `CLAUDE.md` but `interop.sh` (fmt, clippy, the MSRV 1.95, `cargo test`, a share from end to
+  end without a server under Xvfb (`crates/share/tests/share.rs`), `e2e.sh`), and
   `share-sound.sh`, `wayland.sh` and `screens.sh`, then the AppImage; on Windows (on a tag, or
-  when asked) its tests, a window captured with GDI, the program drawing its window, and the
-  installer installed, started and removed.
+  when asked) its tests, a window captured with GDI, the same share from end to end on the
+  runner's desktop (read through Desktop Duplication, encoded on the processor, without
+  sound: the runner has no graphics card's encoder and no sound device), the program drawing
+  its window, and the installer installed, started and removed.
 
 Not in CI: `e2e/hostile.mjs`, `render.mjs` and `voice-local.mjs`; `desktop/check.mjs
 --packaged`; `native/interop.sh`; the fuzz and attack crates below.
@@ -591,7 +594,16 @@ refuse modules and messages that break the rules, with no panic and no hang (an 
 loop, what an import costs goes by what it handles, a closed game ends its thread within a call),
 and `src/play.rs` that an invitation counts only in its own channel. The share-target tests do
 something only with a display: `xvfb-run -a -s "-screen 0 1280x720x24" cargo test -p
-schatter-video --test share_target`; without one they say "not run". By hand, on a real
+schatter-video --test share_target`; without one they say "not run". So does a share from end
+to end, without a server and without the program (`crates/share/tests/share.rs`, `xvfb-run -a
+-s "-screen 0 1280x720x24" cargo test -p schatter-share --test share`): a window painted in
+known colours is shared, the pictures decoded and the colours found where they were painted; a
+whole picture comes when asked for; a screen that does not change is one picture a second; a
+target that is not there fails the share; stopping ends its thread (within a second at one
+look a second); and a caller that takes nothing loses pictures while nothing grows. It does
+not test the screen's sound (`share-sound.sh` does, on Linux; `crates/share/tests/loopback.rs`
+is for a real Windows with a sound device), the portal (`wayland.sh`), a monitor or a
+graphics card's encoder. By hand, on a real
 desktop:
 
 - [ ] **It starts.** `cargo run --release` in `native/`: the form appears; name, address and invite

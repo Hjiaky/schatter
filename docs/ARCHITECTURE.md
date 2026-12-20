@@ -1127,7 +1127,7 @@ versions the server does not (`native/README.md`). It runs on Linux
      │  Opus frames ▲        │ H.264 frames ▲      │ HTTP
      ▼              │        ▼              │      ▼
   audio: Mixer → sound card  "decode" → stage → window   fetch: pictures, files, uploads
-         sound card → gate → Opus   "share": capture → H.264 (+ "share-sound" on Linux)
+         sound card → gate → Opus   crates/share: "share": capture → H.264, "share-sound"
   desktop.rs: "notify", "notify-clicks", tray, "keys"
 
   play.rs    a game's panel: input in, newest picture out    (the window's thread)
@@ -1255,7 +1255,12 @@ versions the server does not (`native/README.md`). It runs on Linux
   is neither converted nor drawn again; that is looked for only after
   frames of a bit a macroblock or less (a still screen, which is sent
   once a second), by comparing the decoded planes with a copy of the last
-  ones, so moving pictures pay nothing for it. Sharing captures the screen, a monitor or
+  ones, so moving pictures pay nothing for it. Sharing is a crate of its own,
+  `native/crates/share`, which knows nothing of Schatter: `net.rs` asks it
+  for a share and passes on what it hands over (an encoded picture is
+  offered to the queue of 16 that `net` reads, and dropped when that is
+  full; the crate itself queues nothing, and a failure names its own
+  share, so that a late one of an old share ends no newer one). It captures the screen, a monitor or
   a window (X11, into memory the X server shares with the program where
   it does, MIT-SHM, and where the server says what was drawn since the
   last look (Damage) only that is read, nothing on a screen that did not
@@ -1293,7 +1298,9 @@ versions the server does not (`native/README.md`). It runs on Linux
   Linux the screen's sound comes from a sink of its
   own that every other program is linked into (`pactl`, `pw-link`,
   `parec`, and `pw-dump`, of which at most 64 MB is read), on Windows from WASAPI's loopback of the output device, as the
-  desktop app does on each, made 48 kHz stereo and sent as stereo Opus.
+  desktop app does on each, made 48 kHz stereo (in the same crate,
+  `sound_linux.rs` and `sound_windows.rs`, which hands out 20 ms of
+  samples at a time) and sent as stereo Opus, encoded in `net.rs`.
 - **Messages** (`ui/markup.rs`) are read as the web client reads them. A
   message is parsed once for its id and text, not on every rebuild, and
   the parse is linear in the text; at most 100 formatted pieces a
@@ -1459,7 +1466,7 @@ It holds to the rules of the core, with these ends of its own:
   turns them into pixels on itself and up to 3 threads that end with the
   picture; OpenH264 decodes on the `decode` thread alone (its own threads
   are not used);
-  `share` while sharing, which does the same the other way and has
+  `share` while sharing (in `native/crates/share`, as the next three), which does the same the other way and has
   OpenH264's own threads under it (4 at most, one per slice), with `share-links`
   and `share-sound` on Linux, `share-sound` on Windows, and `portal` and
   `pipewire` under Wayland; while the sound card is open (a call, a test
