@@ -82,7 +82,23 @@ fn stream(name: &str, mut encode: impl FnMut(&Picture, bool) -> Result<Vec<u8>, 
     );
 }
 
+/// Prints what the crate logs: which encoder a share is encoded on, and
+/// why not the graphics card's.
+struct Said;
+
+impl log::Log for Said {
+    fn enabled(&self, m: &log::Metadata) -> bool {
+        m.level() <= log::Level::Info
+    }
+    fn log(&self, r: &log::Record) {
+        println!("  log: {}", r.args());
+    }
+    fn flush(&self) {}
+}
+
 fn main() {
+    log::set_logger(&Said).ok();
+    log::set_max_level(log::LevelFilter::Info);
     println!(
         "schatter probe {}, {} cores",
         env!("CARGO_PKG_VERSION"),
@@ -114,10 +130,30 @@ fn main() {
         }
         Err(why) => println!("screen: cannot be read: {why}"),
     }
+    // What the card's encoder hands back, as it is.
     #[cfg(windows)]
     match schatter_video::MfEncoder::new(1920, 1080, 30.0, 6_000_000) {
-        Ok(mut card) => stream("graphics card", |p, k| card.encode(p, k)),
+        Ok(mut card) => stream("graphics card, as it is", |p, k| card.encode(p, k)),
         Err(why) => println!("graphics card: no encoder ({why})"),
+    }
+    // And as a share uses it: tried first, every frame checked, left for
+    // the processor at the first thing wrong. The lines in between are
+    // what the program's log would say of it.
+    match schatter_video::ScreenEncoder::with(1920, 1080, 30.0, 6_000_000, Content::Sharp) {
+        Ok(mut shared) => {
+            let began = shared.hardware();
+            stream("as a share encodes", |p, k| shared.encode(p, k));
+            println!(
+                "a share: began on the {}, ended on the {}",
+                if began { "graphics card" } else { "processor" },
+                if shared.hardware() {
+                    "graphics card"
+                } else {
+                    "processor"
+                }
+            );
+        }
+        Err(why) => println!("a share: no encoder ({why})"),
     }
     for (name, content) in [
         ("processor, text", Content::Sharp),

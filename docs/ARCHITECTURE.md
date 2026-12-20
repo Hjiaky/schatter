@@ -1279,9 +1279,40 @@ versions the server does not (`native/README.md`). It runs on Linux
   slices as threads encode it (the cores there are, 4 at most, and none
   for less than 270 rows); on Windows the graphics card encodes where
   Media Foundation names an encoder of it that takes the pictures
-  (`encoder_mf.rs`; not with `SCHATTER_ENCODER=software`), and when it
-  fails or says nothing for half a second OpenH264 goes on from that
-  picture, with a keyframe. *Text and code* is encoded as screen content,
+  (`encoder_mf.rs`; not with `SCHATTER_ENCODER=software`) and that
+  encoder has proved itself. A card's encoder is a driver, and what it
+  hands back is trusted as little as what a server sends
+  (`crates/video/src/card.rs`, `held.rs`): it is made and called on a
+  thread of its own, which the share waits for only so long (3 s to be
+  made, 1 s for a picture); before it encodes a size for the first time
+  while the program runs, an encoder of it made for that alone is handed
+  made-up pictures, and what this client's decoder shows of its frames
+  has to be those pictures (no block of 16 by 16 more than 32 of 255
+  from what went in, on average); every frame after that is held to the
+  stream this client sends before it goes out (Annex B; only parameter
+  sets and slices are passed on; the baseline profile with CAVLC, one
+  slice group, no weighted prediction, no redundant pictures, frames
+  only, slices that are I or P, from the top and in their order, pictures
+  shown in the order they are coded, at most `MAX_FRAME_BYTES`; a whole
+  picture first and within 10 frames of being asked for, with the
+  parameter sets in front of each) and decoded by this client's decoder
+  (what it makes no picture of is not sent). The sequence parameter set
+  a card writes is not what goes out: it is written again here, saying
+  constrained baseline, the lowest level from 3.1 on that holds the size
+  at 60 pictures a second, the size and its cropping, and BT.601 in
+  limited range, which is what the pictures were converted with; only
+  what the card's slices are read with is kept from its own. That is the
+  stream the call offers (`42e01f`, the only H.264 `core/src/voice.rs`
+  takes) and OpenH264 makes here, so whoever takes the one takes the
+  other. A card that fails any of this, hands back no frame for 5
+  pictures in a row (or for 2 s), or does not come back from a call, is
+  left: OpenH264 goes on from that picture, with a keyframe, and the
+  card is not asked again until the program is started anew, so that a
+  share does not go to and fro. Which encodes, and why a card does not,
+  is logged ("the screen is encoded on the graphics card", "on the
+  processor: …", "the graphics card's encoder is left for the processor:
+  …"). What this does not notice is a card that passed its trial and
+  later shows a picture that is a valid stream and not the screen. *Text and code* is encoded as screen content,
   *games and video* as moving pictures, which costs a third of the time
   and three times the bits. Of text and code every other picture is one
   no picture refers to (two temporal layers, still constrained baseline),
@@ -1467,7 +1498,12 @@ It holds to the rules of the core, with these ends of its own:
   picture; OpenH264 decodes on the `decode` thread alone (its own threads
   are not used);
   `share` while sharing (in `native/crates/share`, as the next three), which does the same the other way and has
-  OpenH264's own threads under it (4 at most, one per slice), with `share-links`
+  OpenH264's own threads under it (4 at most, one per slice), and, where a
+  graphics card encodes (Windows), `share-card`, on which the card's encoder is
+  made, called and let go (it ends when its encoder is let go, which nobody
+  waits for; one that does not come back from the driver stays, and since
+  the card is not asked again after that, one such thread is the most
+  there are); with `share-links`
   and `share-sound` on Linux, `share-sound` on Windows, and `portal` and
   `pipewire` under Wayland; while the sound card is open (a call, a test
   of the microphone, a tone or a game's sound),
@@ -1491,7 +1527,9 @@ It holds to the rules of the core, with these ends of its own:
   in; past those, 256 updates of the network thread's own while the
   window takes nothing, in which levels go at once and the oldest notices
   go first, while statuses, upload results and pictures are kept, 1024
-  at most; 64 sends waiting for each server; 16 frames from the media
+  at most; 64 sends waiting for each server; one picture to the
+  `share-card` thread and one answer back, each waited for before the
+  next; 16 frames from the media
   threads, 64 from the network tasks; 8 frames before each decoder; 4
   notifications; 4 pokes shown for a server (8 drawn in all), the ids of
   200 that came and of 16 on their way, and a tone or notification for one
@@ -1506,7 +1544,9 @@ It holds to the rules of the core, with these ends of its own:
   person makes them.
 - **Pictures and media:** 8 screens on the stage (each decoder holds,
   beside the picture up, a buffer for the next and, after small frames,
-  a copy of the last decoded planes), 400 pictures and 256 MB
+  a copy of the last decoded planes), beside a graphics card's encoder
+  one decoder and one copy of the picture it is handed (and 32 sizes
+  remembered as proven), 400 pictures and 256 MB
   of them in the window, 48 layers of metal and lenses in a frame, 64 voices in the mixer, 10 s of sound of its own and 16 of a
   game's sounds playing at once, 300 ms of
   what was played for the echo canceller, 1 s of a screen's sound waiting

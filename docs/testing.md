@@ -85,7 +85,15 @@ names the version. They also need the client and the server built (`pnpm --dir c
   when asked) its tests, a window captured with GDI, the same share from end to end on the
   runner's desktop (read through Desktop Duplication, encoded on the processor, without
   sound: the runner has no graphics card's encoder and no sound device), the program drawing
-  its window, and the installer installed, started and removed.
+  its window, and the installer installed, started and removed. The Windows job first installs
+  the feature "Media Foundation" (`Install-WindowsFeature Server-Media-Foundation`; no restart
+  needed, about a minute), without which a Windows Server names no H.264 encoder; from then on
+  the system's own encoder is there, and `SCHATTER_MF_MUST_RUN` makes its absence a failure. It
+  is run as it is (`media_foundation_encodes_what_the_decoder_shows`) and in the place of a
+  graphics card's encoder, behind the trial and the checks
+  (`the_systems_encoder_passes_what_a_cards_has_to`, at four sizes: pictures in, frames out, a
+  whole picture on request, another bit rate). What a card's encoder may do wrong is done by a
+  stand-in on both systems (`crates/video/src/stand_in.rs`).
 
 Not in CI: `e2e/hostile.mjs`, `render.mjs` and `voice-local.mjs`; `desktop/check.mjs
 --packaged`; `native/interop.sh`; the fuzz and attack crates below.
@@ -603,7 +611,32 @@ target that is not there fails the share; stopping ends its thread (within a sec
 look a second); and a caller that takes nothing loses pictures while nothing grows. It does
 not test the screen's sound (`share-sound.sh` does, on Linux; `crates/share/tests/loopback.rs`
 is for a real Windows with a sound device), the portal (`wayland.sh`), a monitor or a
-graphics card's encoder. By hand, on a real
+graphics card's encoder. What a graphics card's encoder may do wrong is tried without one, among
+`cargo test -p schatter-video`: `src/stand_in.rs` puts OpenH264 where a card's encoder goes and
+has it fail, say nothing, not come back, panic, and hand back what is not this client's stream
+or not the picture; each time whoever watches is shown only pictures that went in and is at
+most 5 pictures without a new one. `src/held.rs` holds the check of a card's frames against
+made-up and damaged streams (`SCHATTER_VIDEO_ROUNDS` for a longer search). What the trial of a
+card's encoder and the checks around every frame cost, 2026-12-20 (`cargo test --release -p
+schatter-video --lib -- --nocapture the_trial_passes what_the_guard`; OpenH264 in the card's
+place, four virtual cores of a Xeon at 2.1 GHz):
+
+| milliseconds | 1280 × 720 | 1920 × 1080 | 2560 × 1440 | 3840 × 2160 |
+| --- | --- | --- | --- | --- |
+| the trial, once per size while the program runs (with the four pictures encoded on the processor) | 54 to 85 | 160 to 208 | 274 to 333 | 687 to 743 |
+| the copy of a picture for the card's thread, every picture | 0.3 | 0.8 to 1.2 | 2.0 to 2.2 | |
+| the check of a frame | 0.01 | 0.01 to 0.03 | 0.02 to 0.03 | |
+| this client's decoder on a frame, from a still screen to one that moves all over | 1.2 to 2.3 | 3.2 to 4.9 | 6.4 to 9.0 | |
+
+OpenH264's worst block of the trial's pictures is 4 of 255 from what went in, and Media
+Foundation's own encoder's 3 (GitHub's Windows machine, at four sizes), where 32 are
+allowed; a picture that is another, or the one before, is 60 to 110 from it. So a card's
+encoder that takes 4 ms a picture at 1920 × 1080 costs the processor 8 to 10 ms with the copy
+and the decoding, where OpenH264 takes 15 to 18 for text and code and 6 to 8 for games and
+video (the table further down): until decoding every frame is given up, a card saves time for
+text and none for video. On a card itself none of this was measured.
+
+By hand, on a real
 desktop:
 
 - [ ] **It starts.** `cargo run --release` in `native/`: the form appears; name, address and invite
@@ -676,6 +709,34 @@ desktop:
   video and for 45 as text and code, where it had time for 23; and a screen that does not
   change costs a look and a comparison (4 ms), not an encoded picture. Encoded in software
   on both systems: no graphics card was asked, and none was there to ask.
+- [ ] **A graphics card's encoder, on Windows.** Nobody has done this yet, and it is the
+  first time `encoder_mf.rs` meets a driver. On a Windows machine with an NVIDIA, Intel or AMD
+  card, first run `schatter-probe.exe` (an artifact of `native.yml`'s Windows job) in a
+  terminal and keep what it prints: "graphics card, as it is" is what the driver hands back
+  (its profile, frames of 120, whether this client's decoder shows them), "as a share encodes"
+  the same through the trial and the checks, with the log lines in between. Then start the
+  program from `cmd` with its log kept (`schatter-native.exe 2> share.log`), share the screen
+  to B in a browser and to a second native client, text first, then a video, 1920 x 1080 and
+  the screen's own size, for ten minutes each, and resize a shared window. Look for:
+  - in the log, once per size: "the graphics card's encoder proved itself at 1920x1080 in N ms
+    (its worst block X of 255 from what went in, 32 allowed)", then "the screen is encoded on
+    the graphics card (1920x1080)". Note N and X: X near 32 means the bound is too tight for
+    that card.
+  - or "the screen is encoded on the processor: …" with the reason. "no H.264 encoder of Media
+    Foundation's: …" is a machine without one, or one that does not take the size; "the
+    graphics card's encoder was left (…)" is a card that failed its trial or a check: the
+    share goes on, and the reason is what to report, with the card and its driver's version.
+  - "the graphics card's encoder is left for the processor: …" in the middle of a share: B
+    sees a short pause at worst and then the screen again. Report the reason likewise.
+  - B's picture: the right colours (compare a red, a green and a blue patch with the screen),
+    sharp text, nothing torn, green or shifted, no rows of something else at the bottom, and
+    it follows the screen without falling behind. B joins late, and reloads: the picture is
+    there within a second each time.
+  - the Task Manager: the graphics card's "Video Encode" moves while sharing, and the
+    program's processor time is lower than with `SCHATTER_ENCODER=software` set (it may not
+    be for games and video: every frame of a card is still decoded here).
+  - stopping the share and sharing again, twenty times: it stops at once each time, and the
+    program's threads do not grow.
 - [ ] **The screen's sound.** On Linux with PipeWire, share with sound while a video plays: B
   hears the video and not A's voice twice; A's own soundboard is not in it. Then
   `native/share-sound.sh` on that machine.

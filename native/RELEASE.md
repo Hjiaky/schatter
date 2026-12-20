@@ -161,6 +161,39 @@ Nothing the web client does is missing. Where they differ:
 - **Real Main or High profile H.264 with CABAC** (a hardware encoder) was
   never decoded here: Chromium announces Main and sends constrained
   baseline.
+- **A graphics card's encoder (Windows) has still never met a graphics
+  card.** The first time `crates/video/src/encoder_mf.rs` meets a real
+  driver is on someone's machine. What now stands between that driver
+  and the person watching (`crates/video/src/card.rs`, `held.rs`):
+  - it runs on a thread of its own, waited for 3 s to be made and 1 s a
+    picture;
+  - before it encodes a size for the first time while the program runs,
+    it is tried with made-up pictures, and this client's decoder has to
+    show them (which delays the first picture of a share by the trial:
+    0.2 s at 1920 x 1080 and 0.75 s at 3840 x 2160 with OpenH264 in the
+    card's place, unknown on a card);
+  - every frame is held to the stream this client sends, its sequence
+    parameter set written again here (constrained baseline, a level for
+    the size, BT.601), and decoded by this client's decoder before it
+    goes out;
+  - a card that fails any of that, hands back no frame for 5 pictures
+    in a row, or no whole picture within 10 frames of being asked, is
+    left for OpenH264 from that picture on, with a whole picture, and is
+    not asked again until the program is started anew.
+
+  What that does not catch: a card that passes its trial and later
+  hands back a valid stream of something that is not the screen (only
+  the trial compares pictures). And what it costs: the copy and the
+  decoding of every frame (4 to 6 ms at 1920 x 1080 on four cores of a
+  Xeon at 2.1 GHz; `docs/testing.md` has the table), so
+  that a card saves the processor time for text and code and hardly any
+  for games and video. That price is paid until cards have been seen to
+  work; then decoding every frame can go.
+- **A card that writes another profile than baseline is not used.**
+  Media Foundation is asked for constrained baseline; a card that writes
+  Main or High all the same (some may) is left at its trial, although
+  browsers and this client's decoder would likely take its stream: it is
+  not what the call offers, and it was never decoded here.
 
 ## How it was tried
 
@@ -199,6 +232,33 @@ On Linux, with the real system services and no person:
     portal a screen.
   - its window is drawn as a native Wayland client (no X) into a headless
     Sway, read back with grim.
+- A stand-in for a graphics card's encoder, since no machine here has a
+  card (`crates/video/src/stand_in.rs`, among `cargo test`, on Linux,
+  under Wine and on GitHub's Windows machine): OpenH264 behind the place
+  a card's encoder has, told what to do wrong. It fails when it is made,
+  at its first picture, in the middle of a stream; says nothing for
+  ever, for a while, or does not come back from a call; panics; hands
+  back bytes that are no H.264, frames cut off, a frame too large, a
+  stream of another size, of Main or High profile, whole pictures
+  without parameter sets, never a whole picture when asked, and a
+  correct stream of another picture. Each time someone watching with
+  this client's decoder is shown only pictures that went in, is at most
+  5 pictures without a new one, and the stand-in is not asked again. One
+  that works, is two pictures late or leaves a few out is used and not
+  left.
+- Media Foundation's own H.264 encoder, which needs no graphics card, in
+  the place of a card's on GitHub's Windows machine (the Windows job of
+  `native.yml`, Windows Server 2025, 2026-12-20; the feature "Media
+  Foundation" installs there without a restart). At 1280 x 720,
+  1920 x 1080, 1366 x 768 and 322 x 182 it passed its trial (its worst
+  block 2 to 3 of 255 from what went in, where 32 are allowed), handed
+  back 60 frames for 60 pictures, a whole picture first and when asked,
+  fewer bytes once a lower bit rate was asked for (at 1280 x 720, 16 kB
+  a frame at 4 Mbit/s and 9 kB after 1 Mbit/s was asked for), and this
+  client's decoder showed what went in, every frame. That is Media
+  Foundation's path run against a real encoder for the first time, as
+  far as an encoder goes that answers at once and is no driver. The
+  build is one for debugging, so its times say nothing.
 - `windows.sh`: the Windows build under Wine.
   - Every crate's tests and the program's own pass.
   - GDI captures a painted window as the whole screen and as that window.
@@ -228,17 +288,21 @@ On Linux, with the real system services and no person:
   Wine there is no duplication and GDI reads the screen, which
   `windows.sh` tries.
 - **A graphics card's encoder, on Windows.** `crates/video/src/encoder_mf.rs`
-  never ran on a card: neither this machine nor GitHub's have one. What
-  a card's encoder and the system's own share (the types, the pictures
-  in, the frames out, a keyframe on request) ran on GitHub's Windows
-  machine with the system's encoder: 60 frames of 60, two keyframes, and
-  this client's decoder showed them
-  (`media_foundation_encodes_what_the_decoder_shows`). What only a
-  card's does (saying on its own time when it wants a picture and has a
-  frame) is not tried at all. Not seen either: what profile a card
-  really sends, and whether a browser and this client's decoder take
-  it. The pictures still go to the card from memory, not from the
-  captured texture. On Linux nothing asks a graphics card yet.
+  never ran on a card: neither this machine nor GitHub's have one, and
+  none was rented. Everything a card's encoder and the system's own
+  share (the types, the pictures in, the frames out, a whole picture on
+  request, another bit rate) runs in CI with the system's encoder, as it
+  is and behind the trial and the checks (see "How it was tried"). What
+  only a card's does was never run: saying on its own time when it wants
+  a picture and has a frame (the waits for that have ends, which no test
+  reaches), and being a driver. Not seen either: what profile, level and
+  parameter sets a card really writes, whether its stream passes the
+  check (a card that works and is left for a reason that should not
+  count is a loss of speed, and would show in the log), how long its
+  trial takes, and whether it is faster at all once every frame is
+  decoded here. The pictures still go to the card from memory, not from
+  the captured texture. On Linux nothing asks a graphics card yet.
+  `docs/testing.md` says what to look for on a machine that has one.
 - **The other crates' tests on Windows.** In that job the tests of
   `schatter-audio`, of `schatter-game` (`hostile`, `pool`,
   `schrottdrift`) and of the program itself ended in an access violation
