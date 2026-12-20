@@ -16,6 +16,7 @@ pub mod icons;
 pub mod markup;
 pub mod material;
 pub mod members;
+pub mod menus;
 pub mod parts;
 pub mod rail;
 pub mod rich;
@@ -632,6 +633,21 @@ pub enum MenuKind {
     Volume(String),
     /// What a share shows: a right click on the button that starts one.
     Share,
+    /// A message's menu, on a right click of it (or the Menu key): what
+    /// its toolbar does, its text to copy, and what was selected, the
+    /// link or the picture it was opened on.
+    Message(Box<menus::MessageMenu>),
+    /// A channel's menu, on a right click of its row in the sidebar.
+    Channel {
+        server: Key,
+        channel: String,
+    },
+    /// Selected text outside the messages (the topic, a card's name):
+    /// Copy, and Select all of the text keyed `all`.
+    Selection {
+        text: String,
+        all: String,
+    },
 }
 
 /// A file chosen to go with the next message.
@@ -729,6 +745,18 @@ pub struct Client {
 
     dialog: Option<Dialog>,
     menu: Option<Menu>,
+    /// Whether the menu that is open was seen by `poll`: one that opens
+    /// is given the keys.
+    menu_seen: bool,
+    /// Where the open menu stands, as `poll` saw it: another place is
+    /// another menu, which took the place of the one before.
+    menu_at_seen: Option<(f32, f32)>,
+    /// The menu was closed by a press outside it: the keys stay where
+    /// that press put them, and do not go back to what opened it.
+    menu_pressed_away: bool,
+    /// What had the keys when the open menu opened, to have them back
+    /// when it closes (a web menu's trigger).
+    menu_opener: Option<String>,
     /// A member's card shows the details of their connection.
     card_details: bool,
     /// The line of the poke being written in the card of this member.
@@ -754,6 +782,12 @@ pub struct Client {
     /// Whether the line to write in was given the focus since a channel
     /// came into view.
     focused: bool,
+    /// Where the last press of a mouse button was, in window points, and
+    /// where the last one that landed on text to select was
+    /// ([`parts::keeps_selection`]): a press there starts a selection,
+    /// which the line to write in taking the keys back would clear.
+    last_press: (f32, f32),
+    text_press: Option<(f32, f32)>,
     welcome: TextEdit,
     /// The invite typed where a server asks for one.
     join: TextEdit,
@@ -901,12 +935,18 @@ impl Client {
             stage_focus: None,
             dialog: None,
             menu: None,
+            menu_seen: false,
+            menu_at_seen: None,
+            menu_pressed_away: false,
+            menu_opener: None,
             card_details: false,
             card_poke: None,
             poke_rang: None,
             term_hover: None,
             notice: None,
             focused: false,
+            last_press: (f32::NAN, f32::NAN),
+            text_press: None,
             window_active: true,
             board_open: false,
             title_count: 0,
@@ -2548,8 +2588,9 @@ pub fn view(s: &Client, cx: &mut Cx<Client>) -> El {
         .on_key_up(|s: &mut Client, e: &KeyEvent, tx| s.key_up(e, tx))
         .on_any_press(|s: &mut Client, _button, p, _tx| {
             s.trace(|| format!("click {} {}", p.window_x, p.window_y));
+            s.last_press = (p.window_x, p.window_y);
             // Where the click takes the keys from the line to write in
-            // and gives them to nothing, they go back to it.
+            // and gives them to nothing, they go back to it (`poll`).
             s.focused = false;
         });
     if s.my_name.trim().is_empty() {
@@ -2664,6 +2705,8 @@ impl Client {
             }
         }
 
+        self.menu_keys(tx);
+
         // The keys go to the line to write in once when a channel comes
         // into view, and once again after a click or after something else
         // held them (a click on something that takes no keys leaves them
@@ -2683,7 +2726,14 @@ impl Client {
             || !self.active_server().is_some_and(|s| s.state.is_some());
         if self.dialog.is_some() || writing_elsewhere || no_line {
             self.focused = false;
-        } else if !self.focused && !self.composer.focused {
+        } else if !self.focused
+            && !self.composer.focused
+            // Not after a press on text to select, nor while some is
+            // selected: the selection is for copying, as on the web, where
+            // such a press takes the keys from the line too.
+            && self.text_press != Some(self.last_press)
+            && tx.text_selection().is_none()
+        {
             self.composer.focused = true;
             self.focused = true;
             changed = true;
@@ -2711,6 +2761,63 @@ impl Client {
         }
         changed |= self.play_tick(tx);
         changed
+    }
+
+    /// A menu that opens takes the keys: Up and Down move in it, Return
+    /// presses, Escape closes it. Its first entry is ringed only where the
+    /// keyboard opened it. The line to write in does not take them back
+    /// while it is open; once it closes they go back to what opened it.
+    fn menu_keys(&mut self, tx: &mut Tx) {
+        let menu_open = self.menu.is_some();
+        if menu_open {
+            self.menu_pressed_away = false;
+        }
+        let menu_at = self.menu.as_ref().and_then(|m| m.at);
+        // A menu that took the place of another (a right click elsewhere
+        // while one was open): what had the keys before is the first
+        // one's opener, not this one's; the keys in the first one go
+        // nowhere when it closes.
+        if menu_open && self.menu_seen && menu_at != self.menu_at_seen {
+            self.trace(|| "menu opened".into());
+            if tx.focus_within("menu") || tx.focused() == Some("menu") {
+                self.menu_opener = None;
+            } else {
+                self.menu_opener = tx.focused().map(str::to_owned);
+            }
+            tx.focus_when_shown("menu", tx.focus_visible());
+        }
+        self.menu_at_seen = menu_at;
+        if menu_open && !self.menu_seen {
+            self.trace(|| "menu opened".into());
+            self.menu_opener = tx.focused().map(str::to_owned);
+            tx.focus_when_shown("menu", tx.focus_visible());
+            self.focused = true;
+        }
+        // Closed again: the keys go back to what opened it, unless a
+        // dialog opened from it has them or a press elsewhere closed it
+        // (as a web menu's restore leaves focus that moved out). Where
+        // the keys are now is no sign of that: when the menu goes, Rune
+        // hands them on to whatever follows it.
+        if !menu_open && self.menu_seen {
+            let left = std::mem::take(&mut self.menu_pressed_away);
+            self.trace(|| {
+                format!(
+                    "menu closed keys={}",
+                    match (&self.menu_opener, left) {
+                        (_, true) => "stay",
+                        (Some(_), false) if self.dialog.is_none() => "back",
+                        _ => "line",
+                    }
+                )
+            });
+            match self.menu_opener.take() {
+                Some(opener) if self.dialog.is_none() && !left => {
+                    tx.focus_when_shown(opener, tx.focus_visible());
+                }
+                _ => self.focused = false,
+            }
+        }
+        self.menu_seen = menu_open;
     }
 
     /// The window came to the front, or left it.

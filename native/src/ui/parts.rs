@@ -209,9 +209,19 @@ pub fn toolbar(th: &Theme) -> El {
     })
 }
 
-/// `.popover`: a menu.
+/// `.popover`: a menu. Up and Down move among what it holds, Home and End
+/// go to its ends, and Tab goes past it.
 pub fn popover(th: &Theme) -> El {
-    float(false, th).role("menu").min_w(208.0).padding(S2)
+    float(false, th)
+        .role("menu")
+        .focus_group()
+        .min_w(208.0)
+        .padding(S2)
+}
+
+/// A line between two groups of a menu's entries.
+pub fn menu_line(th: &Theme) -> El {
+    el().h(1.0).mx(S2).my(S1).fill(th.ring)
 }
 
 /// `.menu-item`.
@@ -228,6 +238,12 @@ pub fn menu_item(
         .key(key)
         .role("menuitem")
         .focusable(true)
+        .press_on_return()
+        // The entry that has the keys has a ring in the accent inside its
+        // edge as well as the ground, so that it is told from the one the
+        // pointer lights: Return presses the ringed one.
+        .focus_fill(th.fill_hover)
+        .focus_ring(2.0, -2.0, th.accent)
         .center_y()
         .gap(S3)
         .w_full()
@@ -241,6 +257,50 @@ pub fn menu_item(
         item = item.child(icon_hover(name, 18.0, rest, lit));
     }
     item.child(text(label).font(TEXT_M).color(rest).group_color(lit))
+}
+
+/// Text to select and copy (the web's `.selectable`): `.selectable(true)`
+/// with its highlight, and a note of a press on it, so that the line to
+/// write in does not take the keys back from the selection that press
+/// starts (`Client::poll`). A press anywhere is heard (`on_any_press`);
+/// only one inside this text counts.
+pub fn keeps_selection(e: El, th: &Theme) -> El {
+    e.selectable(true)
+        .selection_color(th.accent_soft)
+        .on_any_press(|s: &mut super::Client, _, p, _| {
+            if (0.0..=p.w).contains(&p.x) && (0.0..=p.h).contains(&p.y) {
+                s.text_press = Some((p.window_x, p.window_y));
+            }
+        })
+}
+
+/// [`keeps_selection`], keyed `key`, with a menu on a right click while
+/// some of it is selected: Copy, and Select all. Without it Rune's own
+/// menu would offer Copy alone; macOS draws that one as the system's, and
+/// keeps it.
+pub fn selection_with_menu(e: El, key: &str, th: &Theme) -> El {
+    let e = keeps_selection(e.key(key), th);
+    if cfg!(target_os = "macos") {
+        return e;
+    }
+    let all = key.to_owned();
+    e.on_secondary_press(move |s: &mut super::Client, p, tx| {
+        let Some(text) = tx
+            .text_selection()
+            .map(|sel| sel.text().to_owned())
+            .filter(|t| !t.is_empty())
+        else {
+            return;
+        };
+        s.trace(|| "selection menu".into());
+        s.menu = Some(super::Menu {
+            at: Some((p.x, p.y)),
+            kind: super::MenuKind::Selection {
+                text,
+                all: all.clone(),
+            },
+        });
+    })
 }
 
 /// `.count`: unread mentions.

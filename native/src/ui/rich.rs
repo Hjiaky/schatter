@@ -13,6 +13,7 @@ use super::chat::{MsgRow, size};
 use super::i18n::{t, tp};
 use super::icons::icon;
 use super::markup::{Block, Inline};
+use super::menus::MessageMenu;
 use super::parts::{self, Named};
 use super::theme::*;
 use super::{Client, Dialog};
@@ -213,18 +214,19 @@ fn paragraph(id: String, nodes: &[Inline], m: &MsgRow, prefix: &str, th: &Theme)
         spans.push(span);
     }
     let pressable = !links.is_empty();
-    let mut out = rich(runs.text, spans)
-        .key(id)
-        .font(TEXT_M.lh(LINE_M))
-        .color(th.text)
-        .w_full()
-        .selectable(true)
-        .selection_color(th.accent_soft)
-        .span_boxes(
-            boxes
-                .into_iter()
-                .map(|(range, colour, _)| (range, SpanBox::new().bg(colour).radius(RADIUS_XS))),
-        );
+    let mut out = parts::keeps_selection(
+        rich(runs.text, spans)
+            .key(id)
+            .font(TEXT_M.lh(LINE_M))
+            .color(th.text)
+            .w_full(),
+        th,
+    )
+    .span_boxes(
+        boxes
+            .into_iter()
+            .map(|(range, colour, _)| (range, SpanBox::new().bg(colour).radius(RADIUS_XS))),
+    );
     for range in covered.into_iter().chain(runs.unwritten) {
         // What is covered is not handed out by copying either.
         out = out.uncopied(range);
@@ -246,6 +248,24 @@ fn paragraph(id: String, nodes: &[Inline], m: &MsgRow, prefix: &str, th: &Theme)
                 _ => {}
             },
         );
+        // A link's menu is its message's, with the link's entries; a
+        // covered spoiler's is its message's alone.
+        let message = m.id.clone();
+        out = out.on_link_secondary(move |s: &mut Client, id: &str, p, tx| {
+            let link = match id.split_at_checked(1) {
+                Some(("o", url)) => Some(url.to_owned()),
+                _ => None,
+            };
+            s.open_message_menu(
+                MessageMenu {
+                    id: message.clone(),
+                    link,
+                    ..MessageMenu::default()
+                },
+                (p.x, p.y),
+                tx,
+            );
+        });
     }
     out
 }
@@ -376,7 +396,11 @@ fn marked(text: &str) -> (String, Range<usize>) {
 
 /// The text of a message.
 pub fn blocks(m: &MsgRow, th: &Theme) -> El {
-    let mut out = col().w_full().selection_group(true);
+    // Keyed, for its menu's Select all.
+    let mut out = col()
+        .key(format!("msg-text-{}", m.id))
+        .w_full()
+        .selection_group(true);
     for (i, block) in m.blocks.iter().enumerate() {
         let id = format!("p-{}-{i}", m.id);
         match block {
@@ -404,12 +428,13 @@ pub fn blocks(m: &MsgRow, th: &Theme) -> El {
                         .fill(th.fill)
                         .child(
                             // `0.92em` of the text, with its line height.
-                            text(code.clone())
-                                .font(text_of(14.0).mono().lh(23.0))
-                                .color(th.text)
-                                .wrap()
-                                .selectable(true)
-                                .selection_color(th.accent_soft),
+                            parts::keeps_selection(
+                                text(code.clone())
+                                    .font(text_of(14.0).mono().lh(23.0))
+                                    .color(th.text)
+                                    .wrap(),
+                                th,
+                            ),
                         )
                         .child(
                             el().key(format!("copy-{}-{i}", m.id))
@@ -481,6 +506,21 @@ pub fn files(m: &MsgRow, th: &Theme) -> El {
                         .fill(th.media_scrim)
                         .child(parts::small(t("chat.spoiler.reveal"), th.on_media)),
                 );
+            }
+            if !covered {
+                // Its menu is its message's, with the picture's entries.
+                let id = m.id.clone();
+                tile = tile.on_secondary_press(move |s: &mut Client, p, tx| {
+                    s.open_message_menu(
+                        MessageMenu {
+                            id: id.clone(),
+                            picture: Some(i),
+                            ..MessageMenu::default()
+                        },
+                        (p.x, p.y),
+                        tx,
+                    )
+                });
             }
             out = out.child(tile.on_press_tx(move |s: &mut Client, tx| {
                 if covered {

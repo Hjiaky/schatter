@@ -35,4 +35,12 @@ export default {
   'native.game.noteHere': 'You are at this table.',
   'native.game.noGame': 'No game to join in this channel.',
   'native.audit.serverWord': 'not signed: only the server says so',
+  'native.menu.selectAll': 'Select all',
+  'native.menu.copyText': 'Copy text',
+  'native.menu.openLink': 'Open link',
+  'native.menu.copyLink': 'Copy link',
+  'native.menu.openPicture': 'Open picture',
+  'native.menu.savePicture': 'Save picture',
+  'native.menu.markRead': 'Mark as read',
+  'native.menu.copyName': 'Copy name',
 };

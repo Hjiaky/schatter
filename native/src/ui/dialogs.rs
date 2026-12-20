@@ -945,6 +945,9 @@ impl Client {
             MenuKind::Volume(user) => self.volume_menu(user, cx),
             MenuKind::Games(key) => self.games_menu(key, cx),
             MenuKind::Share => self.share_menu(cx),
+            MenuKind::Message(menu) => self.message_menu(menu),
+            MenuKind::Channel { server, channel } => self.channel_menu(server, channel),
+            MenuKind::Selection { text, all } => self.selection_menu(text, all),
         }
     }
 
@@ -962,6 +965,7 @@ impl Client {
                 |s: &mut Client, _: PointerButton, p: PointerEvent, _: &mut Tx| {
                     if p.x < 0.0 || p.y < 0.0 || p.x > p.w || p.y > p.h {
                         s.menu = None;
+                        s.menu_pressed_away = true;
                     }
                 },
             )

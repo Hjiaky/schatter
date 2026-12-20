@@ -228,6 +228,22 @@ async fn the_window_with_something_in_it() {
     tokio::time::sleep(Duration::from_secs(2)).await;
     screenshot("look-1-chat");
 
+    // The menu of a message on a right click, here on its link: the
+    // link's entries, a line, then what its toolbar does.
+    xdotool(&["mousemove", "800", "655"]);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    xdotool(&["click", "3"]);
+    app.expect("the link's menu", |l| {
+        l.starts_with("TRACE message menu ") && l.ends_with(" link")
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    screenshot("look-1b-link-menu");
+    xdotool(&["key", "Escape"]);
+    app.expect("the menu closed", |l| l.starts_with("TRACE menu closed"))
+        .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
     // Typed, with formatting.
     xdotool(&["type", "--delay", "15", "thanks, **this** looks *good*"]);
     xdotool(&["key", "Return"]);

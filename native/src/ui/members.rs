@@ -191,31 +191,50 @@ impl Client {
                     // The press that closes the card decides here too: on
                     // release it would find it closed and open it again.
                     .press_on_down()
-                    .on_press(move |s: &mut Client| {
-                        if expanded {
-                            s.menu = None;
-                            return;
+                    .on_press({
+                        let (k, u) = (k.clone(), u.clone());
+                        move |s: &mut Client| {
+                            if expanded {
+                                s.menu = None;
+                            } else {
+                                s.open_member_menu(&k, &u);
+                            }
                         }
-                        s.menu = Some(Menu {
-                            at: None,
-                            kind: MenuKind::Member {
-                                server: k.clone(),
-                                user: u.clone(),
-                            },
-                        });
-                        s.card_details = false;
-                        s.card_poke = None;
-                        if s.server(&k).is_some_and(|sv| sv.has("presence")) {
-                            s.send(Cmd::Request {
-                                server: k.clone(),
-                                request: Request::PresenceGet { user: u.clone() },
-                            });
+                    })
+                    // A right click (or the Menu key) opens it too, and
+                    // leaves it open.
+                    .on_secondary_press(move |s: &mut Client, _p, _tx| {
+                        if !expanded {
+                            s.open_member_menu(&k, &u);
                         }
                     });
                 column = column.child(col().child(line).children(card));
             }
         }
         column
+    }
+
+    /// Opens the menu of member `user` of server `key` under their row:
+    /// their card, with what one may do about them.
+    fn open_member_menu(&mut self, key: &str, user: &str) {
+        self.trace(|| format!("member menu {user}"));
+        self.menu = Some(Menu {
+            at: None,
+            kind: MenuKind::Member {
+                server: key.to_owned(),
+                user: user.to_owned(),
+            },
+        });
+        self.card_details = false;
+        self.card_poke = None;
+        if self.server(key).is_some_and(|sv| sv.has("presence")) {
+            self.send(Cmd::Request {
+                server: key.to_owned(),
+                request: Request::PresenceGet {
+                    user: user.to_owned(),
+                },
+            });
+        }
     }
 
     /// A member's card: who they are, how they are connected, and what one

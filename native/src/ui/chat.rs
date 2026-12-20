@@ -1436,7 +1436,8 @@ impl Client {
                     ),
             )
             .child(
-                parts::small(topic, th.text_3)
+                // Selectable, to be copied (`.selectable` on the web).
+                parts::selection_with_menu(parts::small(topic, th.text_3), "chat-topic", th)
                     .truncate()
                     .grow(1.0)
                     .min_w(0.0)
@@ -2621,8 +2622,20 @@ fn underlined(label: impl Into<String>, colour: Color) -> El {
 fn message(m: Rc<MsgRow>, th: &Theme) -> El {
     // The row is a hover group: the toolbar and the time in the gutter
     // show while it is pointed at.
+    let menu_id = m.id.clone();
     let mut line = row()
         .key(format!("chat-row-{}", m.id))
+        // Its menu, at the pointer: what the toolbar does, and more.
+        .on_secondary_press(move |s: &mut Client, p, tx| {
+            s.open_message_menu(
+                super::menus::MessageMenu {
+                    id: menu_id.clone(),
+                    ..Default::default()
+                },
+                (p.x, p.y),
+                tx,
+            )
+        })
         .hover_group()
         .w_full()
         .gap(S4)
@@ -2830,12 +2843,7 @@ fn message(m: Rc<MsgRow>, th: &Theme) -> El {
         tools = tools.child(
             parts::icon_btn(format!("chat-t-reply-{}", m.id), "reply", false, th)
                 .named(t("chat.reply"))
-                .on_press_tx(move |s: &mut Client, tx| {
-                    s.editing = None;
-                    s.replying = Some((id.clone(), true));
-                    s.eph_off(tx);
-                    s.composer.focused = true;
-                }),
+                .on_press_tx(move |s: &mut Client, tx| s.reply_to(id.clone(), tx)),
         );
     }
     if m.can_edit {
@@ -2853,27 +2861,7 @@ fn message(m: Rc<MsgRow>, th: &Theme) -> El {
         tools = tools.child(
             parts::icon_btn(format!("chat-t-del-{}", m.id), "trash", false, th)
                 .named(t("chat.deleteMessage"))
-                .on_press_tx(move |s: &mut Client, tx| {
-                    let Some((key, channel)) = s.rows_for.clone() else {
-                        return;
-                    };
-                    let confirm = super::dialogs::Confirm {
-                        title: t("chat.delete.title"),
-                        body: if mine {
-                            t("chat.delete.own")
-                        } else {
-                            t("chat.delete.other")
-                        },
-                        action: t("common.delete"),
-                        danger: true,
-                        then: super::dialogs::Then::DeleteMessage {
-                            server: key,
-                            channel,
-                            id: id.clone(),
-                        },
-                    };
-                    s.open(super::Dialog::Confirm(confirm), tx);
-                }),
+                .on_press_tx(move |s: &mut Client, tx| s.ask_delete_message(id.clone(), mine, tx)),
         );
     }
     line = line.child(gutter).child(body);
@@ -2904,7 +2892,39 @@ impl Client {
         });
     }
 
-    fn pick_reaction(&mut self, id: String, tx: &mut Tx) {
+    /// Answers message `id`: what was being edited is let go of, not sent
+    /// as new.
+    pub(super) fn reply_to(&mut self, id: String, tx: &mut Tx) {
+        self.editing = None;
+        self.replying = Some((id, true));
+        self.eph_off(tx);
+        self.composer.focused = true;
+    }
+
+    /// Asks whether message `id` (one's own where `mine`) is to go.
+    pub(super) fn ask_delete_message(&mut self, id: String, mine: bool, tx: &mut Tx) {
+        let Some((key, channel)) = self.rows_for.clone() else {
+            return;
+        };
+        let confirm = super::dialogs::Confirm {
+            title: t("chat.delete.title"),
+            body: if mine {
+                t("chat.delete.own")
+            } else {
+                t("chat.delete.other")
+            },
+            action: t("common.delete"),
+            danger: true,
+            then: super::dialogs::Then::DeleteMessage {
+                server: key,
+                channel,
+                id,
+            },
+        };
+        self.open(super::Dialog::Confirm(confirm), tx);
+    }
+
+    pub(super) fn pick_reaction(&mut self, id: String, tx: &mut Tx) {
         let Some((key, channel)) = self.rows_for.clone() else {
             return;
         };

@@ -675,6 +675,7 @@ async fn the_program_from_the_outside() {
     })
     .await;
     screenshot("2-text");
+    menus(&mut app, &mut bot, &mo, &typed).await;
 
     // ---- pool for two at this window: two games on the game thread, in
     // lockstep, each saying the hash of its table after every shot
@@ -1622,4 +1623,207 @@ async fn pool_at_a_table(app: &mut App, bot: &mut Bot, olivia: &Identity, mo: &s
     bot.session.table_leave(&table).await.unwrap();
     bot.game = None;
     bot.table = None;
+}
+
+/// What is pasted into the line to write in and sent: the message the
+/// bot then sees from Mo.
+async fn paste_and_send(bot: &mut Bot, mo: &str, what: &str) -> Message {
+    click(800, 887);
+    std::thread::sleep(Duration::from_millis(300));
+    xdotool(&["key", "ctrl+v"]);
+    std::thread::sleep(Duration::from_millis(300));
+    xdotool(&["key", "Return"]);
+    bot.wait(what, |f| match f {
+        Frame::Message { m } if m.author == mo => Some(m.clone()),
+        _ => None,
+    })
+    .await
+}
+
+/// Menus on a right click: a message's text, a part of it and a channel's
+/// name copied through them, a link's menu, a member's card; and the keys:
+/// the Menu key on what has them, Escape giving them back to it, Shift+F10.
+async fn menus(app: &mut App, bot: &mut Bot, mo: &str, typed: &Message) {
+    // A right click on a message opens its menu at the pointer (above it,
+    // at the foot of the window); its "Copy text" takes what it says, sent
+    // here again.
+    std::thread::sleep(Duration::from_millis(1500));
+    xdotool(&["mousemove", "560", "827"]);
+    std::thread::sleep(Duration::from_millis(200));
+    xdotool(&["click", "3"]);
+    let menu = format!("TRACE message menu {}", typed.id);
+    app.expect(bot, "the message's menu", |l| l == menu).await;
+    std::thread::sleep(Duration::from_millis(400));
+    screenshot("2-menu-message");
+    click(610, 729);
+    app.expect(bot, "the message's text copied", |l| {
+        l == "TRACE copied message"
+    })
+    .await;
+    let again = paste_and_send(bot, mo, "the message's text sent again").await;
+    assert_eq!(again.content, typed.content);
+
+    // Selected, its menu copies what is selected.
+    std::thread::sleep(Duration::from_millis(1500));
+    xdotool(&["mousemove", "497", "838"]);
+    std::thread::sleep(Duration::from_millis(200));
+    xdotool(&["mousedown", "1"]);
+    for x in (505..=545).step_by(10) {
+        xdotool(&["mousemove", &x.to_string(), "838"]);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    xdotool(&["mouseup", "1"]);
+    std::thread::sleep(Duration::from_millis(300));
+    xdotool(&["click", "3"]);
+    let menu = format!("TRACE message menu {} selection", again.id);
+    app.expect(bot, "the selection's menu", |l| l == menu).await;
+    std::thread::sleep(Duration::from_millis(400));
+    screenshot("2-menu-selection");
+    click(575, 588);
+    app.expect(bot, "the selection copied", |l| {
+        l == "TRACE copied selection"
+    })
+    .await;
+    let part = paste_and_send(bot, mo, "the selection sent").await;
+    assert!(
+        part.content.starts_with("hel") && part.content.len() < again.content.len(),
+        "a part of {:?} copied as {:?}",
+        again.content,
+        part.content
+    );
+
+    // A channel's row has its own.
+    std::thread::sleep(Duration::from_millis(300));
+    app.forget();
+    xdotool(&["mousemove", "230", "191"]);
+    std::thread::sleep(Duration::from_millis(200));
+    xdotool(&["click", "3"]);
+    app.expect(bot, "the channel's menu", |l| {
+        l.starts_with("TRACE channel menu ")
+    })
+    .await;
+    std::thread::sleep(Duration::from_millis(400));
+    screenshot("2-menu-channel");
+    click(286, 217);
+    app.expect(bot, "the channel's name copied", |l| {
+        l == "TRACE copied name"
+    })
+    .await;
+    let named = paste_and_send(bot, mo, "the channel's name sent").await;
+    assert_eq!(named.content, "#general");
+
+    // On a link, the menu has the link's entries first.
+    std::thread::sleep(Duration::from_millis(300));
+    xdotool(&["type", "--delay", "20", "see https://example.org"]);
+    xdotool(&["key", "Return"]);
+    let linked: Message = bot
+        .wait("the link sent", |f| match f {
+            Frame::Message { m } if m.author == mo => Some(m.clone()),
+            _ => None,
+        })
+        .await;
+    std::thread::sleep(Duration::from_millis(1500));
+    xdotool(&["mousemove", "590", "838"]);
+    std::thread::sleep(Duration::from_millis(200));
+    app.forget();
+    xdotool(&["click", "3"]);
+    let menu = format!("TRACE message menu {} link", linked.id);
+    app.expect(bot, "the link's menu", |l| l == menu).await;
+    std::thread::sleep(Duration::from_millis(400));
+    screenshot("2-menu-link");
+    xdotool(&["key", "Escape"]);
+    app.expect(bot, "the link's menu closed", |l| {
+        l.starts_with("TRACE menu closed")
+    })
+    .await;
+
+    // A member's row opens their card on a right click too.
+    std::thread::sleep(Duration::from_millis(300));
+    app.forget();
+    xdotool(&["mousemove", "1351", "141"]);
+    std::thread::sleep(Duration::from_millis(200));
+    xdotool(&["click", "3"]);
+    app.expect(bot, "a member's card on a right click", |l| {
+        l.starts_with("TRACE member menu ")
+    })
+    .await;
+    std::thread::sleep(Duration::from_millis(400));
+    screenshot("2-menu-member");
+    xdotool(&["key", "Escape"]);
+    app.expect(bot, "the card closed", |l| {
+        l.starts_with("TRACE menu closed")
+    })
+    .await;
+
+    // The keys open them too: the Menu key on what has them. From the
+    // line to write in, Tab goes to the buttons of a message.
+    click(800, 887);
+    std::thread::sleep(Duration::from_millis(300));
+    app.forget();
+    let mut opened = None;
+    for _ in 0..12 {
+        xdotool(&["key", "Tab"]);
+        std::thread::sleep(Duration::from_millis(100));
+        xdotool(&["key", "Menu"]);
+        bot.run(Duration::from_millis(400)).await;
+        let said = app.take();
+        for l in said.iter().filter(|l| !l.starts_with("TRACE drawn")) {
+            println!("  app (keys): {l}");
+        }
+        opened = said
+            .into_iter()
+            .find(|l| l.starts_with("TRACE message menu "));
+        if opened.is_some() {
+            break;
+        }
+    }
+    let opened = opened.expect("a message's menu by the Menu key");
+    let id = opened
+        .trim_start_matches("TRACE message menu ")
+        .split(' ')
+        .next()
+        .unwrap()
+        .to_owned();
+    std::thread::sleep(Duration::from_millis(400));
+    screenshot("2-menu-keys");
+    xdotool(&["key", "Escape"]);
+    app.expect(bot, "the menu closed, the keys back on its opener", |l| {
+        l == "TRACE menu closed keys=back"
+    })
+    .await;
+    // Closed, the keys are back where they were: Shift+F10 opens it again.
+    bot.run(Duration::from_millis(500)).await;
+    let again = format!("TRACE message menu {id}");
+    xdotool(&["key", "shift+F10"]);
+    bot.run(Duration::from_millis(1500)).await;
+    if app.saw(|l| l == again).is_none() {
+        // Said apart: whether the keys came back, or Shift+F10 did not
+        // come as such.
+        xdotool(&["key", "Menu"]);
+        bot.run(Duration::from_millis(1500)).await;
+        let menu = app.saw(|l| l == again).is_some();
+        panic!("Shift+F10 opened no message's menu; the Menu key then did: {menu}");
+    }
+    // The first entry has the keys; Down goes on through them, Return
+    // picks one: Reply, Add reaction, Copy text.
+    for _ in 0..2 {
+        xdotool(&["key", "Down"]);
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    screenshot("2-menu-keys-down");
+    xdotool(&["key", "Return"]);
+    app.expect(bot, "the message's text copied by the keys", |l| {
+        l == "TRACE copied message"
+    })
+    .await;
+    app.expect(bot, "the menu closed, the keys back again", |l| {
+        l == "TRACE menu closed keys=back"
+    })
+    .await;
+    std::thread::sleep(Duration::from_millis(300));
+    screenshot("2-menu-keys-picked");
+    // The line to write in has the keys again after a click.
+    click(800, 887);
+    std::thread::sleep(Duration::from_millis(300));
 }

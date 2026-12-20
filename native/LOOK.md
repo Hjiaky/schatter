@@ -130,6 +130,17 @@ or does something the web client cannot:
 - **Where the identity file is kept**, to carry it by hand, is said when
   "Export to a file" in Settings → Profile is pointed at.
 - **The rail's menu** on a right click exists only here.
+- **Menus on a right click** (or the Menu key, or Shift+F10), drawn as the
+  rail's: a message's has Reply, Add reaction, Copy text, Edit and Delete
+  as its toolbar allows, and a channel's row Mark as read (where it is
+  unread), Copy name, Files, Settings and Delete where its row's buttons
+  are, in the web client's words and order; a member's row opens their
+  card as a left click does. Where the web leaves the browser's own menu
+  (over a selection, a link or a picture), the message's menu has Copy and
+  Select all, Open link and Copy link, or Open picture and Save picture
+  first, above a line; the topic has Copy and Select all over a selection.
+  A menu takes the keys as it opens (Up and Down move, Return picks) and
+  gives them back to what opened it when Escape or an entry closes it.
 
 ## What still differs
 

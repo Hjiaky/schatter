@@ -296,6 +296,10 @@ impl Client {
                 tools = tools.child(self.delete_channel_btn(key, &id, &name, false, cx));
             }
             row = row.child(tools);
+            let (k, c) = (key.to_owned(), id.clone());
+            row = row.on_secondary_press(move |s: &mut Client, p, _tx| {
+                s.open_channel_menu(&k, &c, (p.x, p.y))
+            });
             if mentions > 0 {
                 row = row.child(parts::count(mentions, th));
             } else if unread && !active {
@@ -344,6 +348,10 @@ impl Client {
                 .on_press(move |s: &mut Client| {
                     s.toggle_voice(Some((k.clone(), c.clone())));
                 });
+            let (k, c) = (key.to_owned(), id.clone());
+            row = row.on_secondary_press(move |s: &mut Client, p, _tx| {
+                s.open_channel_menu(&k, &c, (p.x, p.y))
+            });
             if can_manage {
                 row = row.child(
                     el().group_opacity(0.0, 1.0)
@@ -389,21 +397,7 @@ impl Client {
             .h(H_SMALL)
             .named(tp("sidebar.channel.delete", &[("name", name)]))
             .on_press_tx(move |s: &mut Client, tx| {
-                let confirm = Confirm {
-                    title: tp("sidebar.confirm.deleteTitle", &[("name", &n)]),
-                    body: if voice {
-                        t("sidebar.confirm.deleteVoiceBody")
-                    } else {
-                        t("sidebar.confirm.deleteTextBody")
-                    },
-                    action: t("common.delete"),
-                    danger: true,
-                    then: Then::DeleteChannel {
-                        server: k.clone(),
-                        channel: c.clone(),
-                    },
-                };
-                s.open(Dialog::Confirm(confirm), tx);
+                s.ask_delete_channel(k.clone(), c.clone(), &n, voice, tx)
             })
     }
 

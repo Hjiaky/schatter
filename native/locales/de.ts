@@ -34,4 +34,12 @@ export default {
   'native.game.noteHere': 'Du sitzt an diesem Tisch.',
   'native.game.noGame': 'In diesem Kanal gibt es kein Spiel zum Mitspielen.',
   'native.audit.serverWord': 'nicht signiert: nur der Server sagt das',
+  'native.menu.selectAll': 'Alles auswählen',
+  'native.menu.copyText': 'Text kopieren',
+  'native.menu.openLink': 'Link öffnen',
+  'native.menu.copyLink': 'Link kopieren',
+  'native.menu.openPicture': 'Bild öffnen',
+  'native.menu.savePicture': 'Bild speichern',
+  'native.menu.markRead': 'Als gelesen markieren',
+  'native.menu.copyName': 'Namen kopieren',
 };
