@@ -74,6 +74,27 @@ fn threads_for(height: u32) -> usize {
     cores.min(MAX_THREADS).min((height as usize / 270).max(1))
 }
 
+/// Whether an [`Encoder`] can be made for such pictures at such a rate,
+/// or why not. A graphics card's encoder is asked for nothing else, so
+/// that OpenH264 can go on wherever a card stops.
+pub(crate) fn takes(width: u32, height: u32, fps: f32) -> Result<(), String> {
+    if width == 0 || height == 0 || !width.is_multiple_of(2) || !height.is_multiple_of(2) {
+        return Err(format!("cannot encode {width}x{height}: not even"));
+    }
+    if width > MAX_DIMENSION || height > MAX_DIMENSION {
+        return Err(format!("cannot encode {width}x{height}: too large"));
+    }
+    if width.max(height) > 3840 || width.min(height) > 2160 {
+        return Err(format!(
+            "cannot encode {width}x{height}: the encoder stops at 3840x2160"
+        ));
+    }
+    if !fps.is_finite() {
+        return Err("frame rate is not a number".into());
+    }
+    Ok(())
+}
+
 impl Encoder {
     /// For pictures of exactly this size, sharp. See [`Encoder::with`].
     pub fn new(width: u32, height: u32, fps: f32, bitrate_bps: u32) -> Result<Self, String> {
@@ -95,20 +116,33 @@ impl Encoder {
         bitrate_bps: u32,
         content: Content,
     ) -> Result<Self, String> {
-        if width == 0 || height == 0 || !width.is_multiple_of(2) || !height.is_multiple_of(2) {
-            return Err(format!("cannot encode {width}x{height}: not even"));
-        }
-        if width > MAX_DIMENSION || height > MAX_DIMENSION {
-            return Err(format!("cannot encode {width}x{height}: too large"));
-        }
-        if width.max(height) > 3840 || width.min(height) > 2160 {
-            return Err(format!(
-                "cannot encode {width}x{height}: the encoder stops at 3840x2160"
-            ));
-        }
-        if !fps.is_finite() {
-            return Err("frame rate is not a number".into());
-        }
+        Self::make(width, height, fps, bitrate_bps, content, true)
+    }
+
+    /// [`Encoder::with`], but a whole picture comes only first and when
+    /// asked for, never because the picture changed all over: for the
+    /// tests' stand-in of a graphics card, which has to be able to make
+    /// none.
+    #[cfg(test)]
+    pub(crate) fn steady(
+        width: u32,
+        height: u32,
+        fps: f32,
+        bitrate_bps: u32,
+        content: Content,
+    ) -> Result<Self, String> {
+        Self::make(width, height, fps, bitrate_bps, content, false)
+    }
+
+    fn make(
+        width: u32,
+        height: u32,
+        fps: f32,
+        bitrate_bps: u32,
+        content: Content,
+        scene_changes: bool,
+    ) -> Result<Self, String> {
+        takes(width, height, fps)?;
         let fps = fps.clamp(1.0, 60.0);
         let bitrate = bitrate_bps.clamp(BITRATE.0, BITRATE.1);
         let threads = threads_for(height);
@@ -165,7 +199,7 @@ impl Encoder {
             // OpenH264 print a warning.
             p.bEnableAdaptiveQuant = false;
             p.bEnableBackgroundDetection = false;
-            p.bEnableSceneChangeDetect = true;
+            p.bEnableSceneChangeDetect = scene_changes;
             p.bEnableLongTermReference = false;
             p.eSpsPpsIdStrategy = sys::CONSTANT_ID;
             p.uiIntraPeriod = 0;

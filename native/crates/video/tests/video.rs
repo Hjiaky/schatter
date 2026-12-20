@@ -1515,6 +1515,13 @@ fn media_foundation_encodes_what_the_decoder_shows() {
         let mut encoder = match make(1280, 720, 30.0, 4_000_000) {
             Ok(encoder) => encoder,
             Err(why) => {
+                // In CI the system's encoder has to be there
+                // (`native.yml` installs Media Foundation for it).
+                assert!(
+                    name != "the system's encoder"
+                        || std::env::var_os("SCHATTER_MF_MUST_RUN").is_none(),
+                    "{name}: not here ({why})"
+                );
                 println!("{name}: not here ({why})");
                 continue;
             }

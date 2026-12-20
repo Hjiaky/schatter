@@ -581,3 +581,136 @@ fn activates(flags: MFT_ENUM_FLAG) -> Vec<IMFActivate> {
         all.into_iter().take(MAX_TRIED).collect()
     }
 }
+
+impl crate::card::Card for MfEncoder {
+    fn encode(&mut self, picture: &Picture, keyframe: bool) -> Result<Vec<u8>, String> {
+        MfEncoder::encode(self, picture, keyframe)
+    }
+
+    fn set_bitrate(&mut self, bitrate_bps: u32) {
+        MfEncoder::set_bitrate(self, bitrate_bps);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use super::MfEncoder;
+    use crate::card::{self, Card, Limits, Maker, Trust};
+    use crate::{Content, Decoder, ScreenEncoder, nal};
+
+    /// The system's own encoder, which needs no graphics card, put where
+    /// a card's is: behind the trial, the check of every frame and this
+    /// client's decoder (`card.rs`), on a real Media Foundation. It has
+    /// to prove itself at each size, stay in use for a whole stream, make
+    /// a whole picture when asked, take another bit rate, and whoever
+    /// watches has to be shown what went in.
+    ///
+    /// Where Windows has no such encoder (Wine, a Windows Server without
+    /// the Media Foundation feature) this says so and passes; with
+    /// `SCHATTER_MF_MUST_RUN` set, as in CI, that is a failure instead.
+    #[test]
+    fn the_systems_encoder_passes_what_a_cards_has_to() {
+        if let Err(why) = MfEncoder::system(1280, 720, 30.0, 4_000_000) {
+            assert!(
+                std::env::var_os("SCHATTER_MF_MUST_RUN").is_none(),
+                "the system's encoder is not here: {why}"
+            );
+            println!("not run: the system's encoder is not here ({why})");
+            return;
+        }
+        let cards: Maker = Arc::new(|width, height, fps, bitrate| {
+            MfEncoder::system(width, height, fps, bitrate)
+                .map(|encoder| Box::new(encoder) as Box<dyn Card>)
+        });
+        // A build for debugging on a machine that does other things:
+        // longer than a share waits.
+        let patient = Limits {
+            made_within: Duration::from_secs(20),
+            answer_within: Duration::from_secs(10),
+            silent_for: Duration::from_secs(10),
+        };
+        let trust = Arc::new(Trust::new());
+        for size in [(1280u32, 720u32), (1920, 1080), (1366, 768), (322, 182)] {
+            let (width, height) = size;
+            let at = Instant::now();
+            let mut encoder = ScreenEncoder::with_cards(
+                size,
+                30.0,
+                4_000_000,
+                Content::Sharp,
+                Some(cards.clone()),
+                trust.clone(),
+                patient,
+            )
+            .unwrap();
+            let trial = at.elapsed();
+            assert!(
+                encoder.hardware(),
+                "{width}x{height}: left at its trial: {:?}",
+                trust.left()
+            );
+            let mut watcher = Decoder::new().unwrap();
+            let mut went_in = std::collections::VecDeque::new();
+            let (mut frames, mut whole, mut worst) = (0u32, 0u32, 0u64);
+            // Bytes before and after the bit rate is brought down.
+            let mut bytes = [0usize; 2];
+            let at = Instant::now();
+            for step in 0..60u32 {
+                if step == 40 {
+                    encoder.set_bitrate(1_000_000);
+                }
+                let picture = card::pattern(width, height, 500 + step);
+                let frame = encoder.encode(&picture, step == 0 || step == 20).unwrap();
+                assert!(
+                    encoder.hardware(),
+                    "{width}x{height}: left at picture {step}: {:?}",
+                    trust.left()
+                );
+                went_in.push_back(picture);
+                if went_in.len() > 10 {
+                    went_in.pop_front();
+                }
+                if frame.is_empty() {
+                    continue;
+                }
+                frames += 1;
+                bytes[usize::from(step >= 40)] += frame.len();
+                whole += u32::from(nal::is_keyframe(&frame));
+                let shown = watcher
+                    .decode(&frame)
+                    .unwrap_or_else(|e| panic!("{width}x{height}: picture {step}: {e}"))
+                    .expect("a picture a frame");
+                assert_eq!((shown.width, shown.height), size);
+                // One of the last pictures that went in: an encoder may
+                // be late. Less closely at a fifth of the bits.
+                let apart = went_in
+                    .iter()
+                    .rev()
+                    .filter_map(|was| card::apart(was, &shown))
+                    .map(|(block, _)| block)
+                    .min()
+                    .unwrap();
+                assert!(
+                    apart <= if step < 40 { 20 } else { 48 },
+                    "{width}x{height}: picture {step} is {apart} of 255 from what went in"
+                );
+                worst = worst.max(apart);
+            }
+            println!(
+                "the system's encoder, {width}x{height}: trial {} ms; {frames} frames of 60, \
+                 {whole} whole, worst block {worst} of 255 apart, {:.1} ms a picture, \
+                 {} bytes a frame at 4 Mbit/s and {} after 1 Mbit/s was asked for",
+                trial.as_millis(),
+                at.elapsed().as_secs_f64() * 1000.0 / 60.0,
+                bytes[0] / 40,
+                bytes[1] / 20,
+            );
+            assert!(frames >= 50, "{width}x{height}: {frames} frames of 60");
+            assert!(whole >= 2, "{width}x{height}: {whole} whole pictures");
+        }
+        assert_eq!(trust.left(), None);
+    }
+}

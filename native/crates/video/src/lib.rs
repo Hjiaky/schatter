@@ -22,14 +22,18 @@ pub mod capture;
 #[cfg(windows)]
 #[path = "capture_windows.rs"]
 pub mod capture;
+mod card;
 mod codec;
 mod convert;
 mod encoder;
 #[cfg(windows)]
 mod encoder_mf;
+mod held;
 mod nal;
 mod scale;
 mod screen_encoder;
+#[cfg(test)]
+mod stand_in;
 #[cfg(target_os = "linux")]
 pub mod wayland;
 

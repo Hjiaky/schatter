@@ -110,6 +110,21 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # PROBE (to be replaced by what it finds): whether Media Foundation's
+      # H.264 encoder can be had on this machine without a restart.
+      - name: Media Foundation
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          (Get-CimInstance Win32_OperatingSystem).Caption
+          Get-Item "$env:windir\System32\mfplat.dll", "$env:windir\System32\mfh264enc.dll", "$env:windir\System32\msmpeg2vdec.dll" -ErrorAction SilentlyContinue | Format-Table Name, Length
+          Get-WindowsFeature Server-Media-Foundation | Format-List Name, InstallState
+          $at = Get-Date
+          $r = Install-WindowsFeature Server-Media-Foundation
+          $r | Format-List Success, RestartNeeded, ExitCode
+          "took $([int]((Get-Date) - $at).TotalSeconds) s"
+          Get-WindowsFeature Server-Media-Foundation | Format-List Name, InstallState
+          Get-Item "$env:windir\System32\mfplat.dll", "$env:windir\System32\mfh264enc.dll", "$env:windir\System32\msmpeg2vdec.dll" -ErrorAction SilentlyContinue | Format-Table Name, Length
       # The screen first, so that what it finds is known whatever comes
       # after. Captured: a window painted one colour, the whole screen and
       # that window alone; it prints whether the graphics card handed the

@@ -205,12 +205,17 @@ fn share(options: &Options, told: &Told, taker: &mut impl Taker) -> Result<(), S
                     owed = true;
                 } else {
                     // The encoder may have made a whole picture unasked
-                    // (a graphics card's that failed is followed by one):
-                    // what is said of the picture is what its bytes are.
+                    // (a graphics card's that was left is followed by
+                    // one), or not yet the one asked for: what is said
+                    // of the picture is what its bytes are.
                     let whole = schatter_video::is_keyframe(&frame);
                     taker.picture(frame, whole);
                     sent = Some(Instant::now());
-                    owed = false;
+                    // A graphics card's encoder may still owe the whole
+                    // picture that was asked for (it comes a few frames
+                    // later, or the card is left): then the next look is
+                    // encoded too. The processor's never owes one.
+                    owed = encoder.owes_whole();
                 }
             }
         }
