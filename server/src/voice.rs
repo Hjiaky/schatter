@@ -319,6 +319,9 @@ struct Peer {
     user: String,
     channel: String,
     rtc: Rtc,
+    /// Addresses it sent an authenticated STUN request from; see
+    /// [`MAX_SOURCES`].
+    sources: Vec<SocketAddr>,
     /// A server offer the client has not answered yet, and since when.
     pending: Option<(SdpPendingOffer, Instant)>,
     joined: Instant,
@@ -421,6 +424,13 @@ const MAX_RTP_PAYLOAD: usize = 1400;
 const MAX_SDP_STREAMS: usize = 2 * MAX_LINES + 16;
 const MAX_SDP_CANDIDATES: usize = 256;
 
+/// Addresses one connection may send from. The library keeps every address
+/// an authenticated STUN request came from for as long as the connection
+/// lasts, and goes through them at each step: a member who sends their
+/// client's request from one port after the other would slow voice for
+/// everyone. A client has one, and another each time its network changes.
+const MAX_SOURCES: usize = 32;
+
 /// Whether a client's description names no more streams and candidates
 /// than a client has ([`MAX_SDP_STREAMS`], [`MAX_SDP_CANDIDATES`]). Counted
 /// on the text, before it is parsed: each spelling counts as its own, so
@@ -484,6 +494,11 @@ fn weight(kind: MediaKind) -> usize {
         MediaKind::Video => 4,
         MediaKind::Audio => 1,
     }
+}
+
+/// STUN messages start with two zero bits, and their first byte is 0 or 1.
+fn is_stun(data: &[u8]) -> bool {
+    data.first().is_some_and(|b| *b < 4)
 }
 
 /// The stream id (SSRC) of a datagram if it is RTP: version 2, and not one
@@ -611,6 +626,9 @@ struct TrackOut {
     seq_base: Option<u64>,
     /// The highest number of the sender that was forwarded.
     seq_last: Option<u64>,
+    /// Where forwarding went on after the last pause: what is older and
+    /// comes late would go out under numbers already used.
+    seq_floor: u64,
     /// How this viewer's own keyframe requests are rationed (video).
     asks: Asks,
     /// The sharer was told that this viewer cannot take its codec.
@@ -646,6 +664,10 @@ impl TrackOut {
         {
             base = base.saturating_add(jump - 1);
             self.seq_base = Some(base);
+            self.seq_floor = seq_in;
+        }
+        if seq_in < self.seq_floor {
+            return None;
         }
         // Older than the first packet we forwarded, or than the pause.
         let offset = seq_in.checked_sub(base)?;
@@ -697,6 +719,7 @@ impl TrackOut {
         self.carry = self.sent_last.unwrap_or(self.carry);
         self.seq_base = None;
         self.seq_last = None;
+        self.seq_floor = 0;
         self.pt = None;
         self.told = false;
         self.resumed = true;
@@ -817,7 +840,7 @@ impl Engine {
         let mut buf = vec![0u8; 2000];
         loop {
             let deadline = self
-                .guarded(|engine| engine.drive())
+                .guarded(|engine| engine.settle())
                 .unwrap_or_else(Instant::now);
             let sleep = tokio::time::sleep_until(deadline.into());
             tokio::select! {
@@ -850,13 +873,30 @@ impl Engine {
             // not anything of its own is due. The way up is to keep the
             // deadline each connection names when it is polled and to tell
             // only those whose time has come.
-            self.guarded(|engine| {
-                let now = Instant::now();
-                for peer in &mut engine.peers {
-                    contain(peer, |peer| peer.input(Input::Timeout(now)));
-                }
-            });
+            self.guarded(|engine| engine.tell_time());
         }
+    }
+
+    fn tell_time(&mut self) {
+        let now = Instant::now();
+        for peer in &mut self.peers {
+            contain(peer, |peer| peer.input(Input::Timeout(now)));
+        }
+    }
+
+    /// [`Engine::drive`], and what that left due at once. A packet written
+    /// to a receiver goes out only when that connection is next told the
+    /// time, and a timer set for now fires a millisecond later: slept on,
+    /// it would hold back every packet passed on by that much. Once and no
+    /// more: a connection that is always due must not keep the engine from
+    /// its socket.
+    fn settle(&mut self) -> Instant {
+        let deadline = self.drive();
+        if deadline > Instant::now() {
+            return deadline;
+        }
+        self.tell_time();
+        self.drive()
     }
 
     /// Runs a step of the engine. The engine parses whatever clients and the
@@ -993,8 +1033,12 @@ impl Engine {
                     let screen = &mut peer.screen;
                     // A new capture always gets fresh slots; those who
                     // watch keep theirs.
-                    screen.restart = screen.state != InState::Off;
-                    screen.carried = screen.restart;
+                    // Slots that are being taken away already are followed
+                    // by fresh ones as it is.
+                    if screen.state != InState::Stopping {
+                        screen.restart = screen.state != InState::Off;
+                        screen.carried = screen.restart;
+                    }
                     screen.want = true;
                     screen.audio = audio;
                     self.dirty = true;
@@ -1074,6 +1118,7 @@ impl Engine {
             user,
             channel,
             rtc,
+            sources: Vec::new(),
             pending: None,
             joined: Instant::now(),
             connected: false,
@@ -1162,6 +1207,12 @@ impl Engine {
             return;
         };
         let peer = &mut self.peers[at];
+        if is_stun(data) && !peer.sources.contains(&source) {
+            if peer.sources.len() >= MAX_SOURCES {
+                return;
+            }
+            peer.sources.push(source);
+        }
         let (socket, queue) = (&self.socket, &mut self.queue);
         let polled = contain(peer, |peer| {
             let fresh = peer.takes_stream(data, Instant::now())?;
@@ -1403,6 +1454,7 @@ impl TrackOut {
             pt: None,
             seq_base: None,
             seq_last: None,
+            seq_floor: 0,
             asks: Asks::default(),
             told: false,
             carry: 0,
@@ -1886,6 +1938,11 @@ impl Peer {
         packet: &RtpPacket,
         now: Instant,
     ) -> Option<Mid> {
+        // Whoever stopped watching is sent nothing more, also while the
+        // offer that takes the track away has to wait for an answer.
+        if kind != Kind::Voice && !self.watching.contains(&origin) {
+            return None;
+        }
         let out = self
             .outs
             .iter_mut()
@@ -1986,6 +2043,10 @@ fn video_pt(rtc: &Rtc, mid: Mid, params: PayloadParams) -> Option<Pt> {
     let pt = rtc.codec_config().match_params(params)?.pt();
     rtc.media(mid)?.remote_pts().contains(&pt).then_some(pt)
 }
+
+#[cfg(test)]
+#[path = "voice_clients.rs"]
+mod clients;
 
 #[cfg(test)]
 mod tests {
