@@ -169,6 +169,14 @@ pub enum Role {
 }
 
 impl Role {
+    pub const ALL: [Role; 5] = [
+        Role::Member,
+        Role::Regular,
+        Role::Mod,
+        Role::Admin,
+        Role::Owner,
+    ];
+
     pub fn as_str(self) -> &'static str {
         match self {
             Role::Member => "member",
@@ -1220,7 +1228,9 @@ pub enum ServerMsg {
         me: Member,
         server: ServerInfo,
         channels: Vec<Channel>,
-        members: Vec<Member>,
+        /// `Vec<Member>`, the same for everyone, so written out once
+        /// however many are told.
+        members: Box<serde_json::value::RawValue>,
         voice: Vec<VoiceState>,
         /// The user's notification settings by scope.
         prefs: std::collections::BTreeMap<String, String>,

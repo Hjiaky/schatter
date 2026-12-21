@@ -1,6 +1,6 @@
 //! SQLite persistence. One file, no external database to run.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -309,6 +309,24 @@ CREATE INDEX channels_listed ON channels (position, created_at) WHERE kind != 'd
 "#,
 ];
 
+/// Access lists as they stood when they were read ([`Db::lists`]), by
+/// channel and permission. For one request, never kept beyond it: what
+/// someone may do is what the database says now.
+#[derive(Debug, Default)]
+pub struct Lists(HashMap<String, HashMap<String, Vec<String>>>);
+
+impl Lists {
+    /// The subjects that may do `perm` in `channel`: the channel's own
+    /// list, else the server's default list (channel `""`). Empty: neither
+    /// is set, the built-in default applies.
+    pub fn subjects(&self, channel: &str, perm: &str) -> &[String] {
+        [channel, ""]
+            .iter()
+            .find_map(|scope| self.0.get(*scope)?.get(perm))
+            .map_or(&[], Vec::as_slice)
+    }
+}
+
 /// What became of a `case_drop` that found its row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Dropped {
@@ -531,6 +549,9 @@ impl Db {
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         migrate(&mut conn, path, MIGRATIONS)?;
+        // Every statement of a request, a login and a resync at once. The
+        // default is 16, and one login alone runs more different ones.
+        conn.set_prepared_statement_cache_capacity(128);
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -699,7 +720,8 @@ impl Db {
     pub fn meta(&self, key: &str) -> Result<Option<String>> {
         Ok(self
             .conn()
-            .query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
+            .prepare_cached("SELECT value FROM meta WHERE key = ?1")?
+            .query_row([key], |r| r.get(0))
             .optional()?)
     }
 
@@ -718,11 +740,10 @@ impl Db {
     pub fn user(&self, id: &str) -> Result<Option<Member>> {
         Ok(self
             .conn()
-            .query_row(
-                &format!("SELECT {MEMBER_COLUMNS} FROM users WHERE id = ?1 AND status = 'member'"),
-                [id],
-                row_to_member,
-            )
+            .prepare_cached(&format!(
+                "SELECT {MEMBER_COLUMNS} FROM users WHERE id = ?1 AND status = 'member'"
+            ))?
+            .query_row([id], row_to_member)
             .optional()?)
     }
 
@@ -740,7 +761,7 @@ impl Db {
     /// Names for ids, including people who are gone: their messages stay.
     pub fn user_names(&self, ids: &[String]) -> Result<Vec<MemberName>> {
         let conn = self.conn();
-        let mut stmt = conn.prepare("SELECT name, status FROM users WHERE id = ?1")?;
+        let mut stmt = conn.prepare_cached("SELECT name, status FROM users WHERE id = ?1")?;
         let mut out = Vec::new();
         for id in ids {
             let row = stmt
@@ -759,10 +780,32 @@ impl Db {
 
     pub fn users(&self) -> Result<Vec<Member>> {
         let conn = self.conn();
-        let mut stmt = conn.prepare(&format!(
+        let mut stmt = conn.prepare_cached(&format!(
             "SELECT {MEMBER_COLUMNS} FROM users WHERE status = 'member' ORDER BY joined_at"
         ))?;
         let rows = stmt.query_map([], row_to_member)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The ids of the members who have one of `roles`, are in one of
+    /// `groups` or are one of `people`: whom an access list names. One read
+    /// of their ids and roles, whatever else is kept about them.
+    pub fn members_among(
+        &self,
+        roles: &[&str],
+        groups: &[&str],
+        people: &[&str],
+    ) -> Result<HashSet<String>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare_cached(
+            "SELECT id FROM users WHERE status = 'member' AND (
+                 role IN (SELECT value FROM json_each(?1))
+                 OR id IN (SELECT user FROM group_members
+                           WHERE grp IN (SELECT value FROM json_each(?2)))
+                 OR id IN (SELECT value FROM json_each(?3)))",
+        )?;
+        let list = |of: &[&str]| serde_json::to_string(of);
+        let rows = stmt.query_map([list(roles)?, list(groups)?, list(people)?], |r| r.get(0))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -882,7 +925,7 @@ impl Db {
     /// today. One read of their rows, at most [`crate::cases::MAX_ITEMS`].
     pub fn case_state(&self, user: &str, day: i64) -> Result<CaseState> {
         let conn = self.conn();
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT id, tier, seed, heat FROM items WHERE user = ?1 ORDER BY rowid LIMIT ?2",
         )?;
         let rows = stmt.query_map(params![user, crate::cases::MAX_ITEMS as i64], item_columns)?;
@@ -1041,7 +1084,7 @@ impl Db {
     pub fn sounds(&self) -> Result<Vec<Sound>> {
         let conn = self.conn();
         let mut stmt =
-            conn.prepare("SELECT id, name, color, role, file FROM sounds ORDER BY pos")?;
+            conn.prepare_cached("SELECT id, name, color, role, file FROM sounds ORDER BY pos")?;
         let rows = stmt.query_map([], |r| {
             let role: String = r.get(3)?;
             Ok(Sound {
@@ -1263,7 +1306,7 @@ impl Db {
     /// how many unread messages ping them.
     pub fn channels(&self, user: &str) -> Result<Vec<Channel>> {
         let conn = self.conn();
-        let mut stmt = conn.prepare(&format!(
+        let mut stmt = conn.prepare_cached(&format!(
             "SELECT {CHANNEL_COLUMNS} FROM channels c
              LEFT JOIN read_state rs ON rs.user = ?1 AND rs.channel = c.id
              WHERE c.kind != 'dm' ORDER BY c.position, c.created_at"
@@ -1449,9 +1492,8 @@ impl Db {
     pub fn dm_open(&self, user: &str) -> Result<bool> {
         let policy: Option<String> = self
             .conn()
-            .query_row("SELECT dm_policy FROM users WHERE id = ?1", [user], |r| {
-                r.get(0)
-            })
+            .prepare_cached("SELECT dm_policy FROM users WHERE id = ?1")?
+            .query_row([user], |r| r.get(0))
             .optional()?;
         Ok(policy.as_deref() != Some("nobody"))
     }
@@ -1482,6 +1524,23 @@ impl Db {
             }
         }
         Ok(Vec::new())
+    }
+
+    /// Every access list, in one read: `channel`'s own and the defaults, or
+    /// with `None` those of all channels.
+    pub fn lists(&self, channel: Option<&str>) -> Result<Lists> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare_cached(match channel {
+            Some(_) => "SELECT channel, perm, subject FROM channel_acl WHERE channel IN (?1, '')",
+            None => "SELECT channel, perm, subject FROM channel_acl WHERE ?1 IS NULL",
+        })?;
+        let mut rows = stmt.query([channel])?;
+        let mut lists = Lists::default();
+        while let Some(r) = rows.next()? {
+            let of = lists.0.entry(r.get(0)?).or_default();
+            of.entry(r.get(1)?).or_default().push(r.get(2)?);
+        }
+        Ok(lists)
     }
 
     /// The lists that are set for a channel (`""`: the defaults), by
@@ -1531,7 +1590,7 @@ impl Db {
 
     pub fn groups(&self) -> Result<Vec<Group>> {
         let conn = self.conn();
-        let mut stmt = conn.prepare("SELECT id, name, color FROM groups ORDER BY name")?;
+        let mut stmt = conn.prepare_cached("SELECT id, name, color FROM groups ORDER BY name")?;
         let rows = stmt.query_map([], |r| {
             Ok(Group {
                 id: r.get(0)?,
@@ -1546,11 +1605,8 @@ impl Db {
     pub fn read_seq(&self, user: &str, channel: &str) -> Result<Option<i64>> {
         Ok(self
             .conn()
-            .query_row(
-                "SELECT seq FROM read_state WHERE user = ?1 AND channel = ?2",
-                [user, channel],
-                |r| r.get(0),
-            )
+            .prepare_cached("SELECT seq FROM read_state WHERE user = ?1 AND channel = ?2")?
+            .query_row([user, channel], |r| r.get(0))
             .optional()?)
     }
 
@@ -1561,19 +1617,18 @@ impl Db {
     pub fn set_read(&self, user: &str, channel: &str, seq: i64) -> Result<(i64, bool)> {
         let conn = self.conn();
         // Nothing is written where the mark would not move.
-        let changed = conn.execute(
-            "INSERT INTO read_state (user, channel, seq)
+        let changed = conn
+            .prepare_cached(
+                "INSERT INTO read_state (user, channel, seq)
              VALUES (?1, ?2, MIN(?3, (SELECT COALESCE(MAX(seq), 0) FROM messages
                                       WHERE channel_id = ?2)))
              ON CONFLICT (user, channel) DO UPDATE SET seq = excluded.seq
                  WHERE excluded.seq > seq",
-            params![user, channel, seq.max(0)],
-        )?;
-        let now = conn.query_row(
-            "SELECT seq FROM read_state WHERE user = ?1 AND channel = ?2",
-            [user, channel],
-            |r| r.get(0),
-        )?;
+            )?
+            .execute(params![user, channel, seq.max(0)])?;
+        let now = conn
+            .prepare_cached("SELECT seq FROM read_state WHERE user = ?1 AND channel = ?2")?
+            .query_row([user, channel], |r| r.get(0))?;
         Ok((now, changed > 0))
     }
 
@@ -1598,7 +1653,8 @@ impl Db {
 
     pub fn notify_prefs(&self, user: &str) -> Result<std::collections::BTreeMap<String, String>> {
         let conn = self.conn();
-        let mut stmt = conn.prepare("SELECT scope, level FROM notify_prefs WHERE user = ?1")?;
+        let mut stmt =
+            conn.prepare_cached("SELECT scope, level FROM notify_prefs WHERE user = ?1")?;
         let rows = stmt.query_map([user], |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
@@ -1611,11 +1667,13 @@ impl Db {
         let at = now_ms();
         let mut conn = self.conn();
         let tx = conn.transaction()?;
-        let res = tx.execute(
-            "INSERT INTO messages
+        let res = tx
+            .prepare_cached(
+                "INSERT INTO messages
                  (id, channel_id, author, content, ts, at, sig, meta, reply_to, mention_all)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-            params![
+            )?
+            .execute(params![
                 new.id,
                 new.channel,
                 new.author,
@@ -1626,8 +1684,7 @@ impl Db {
                 new.meta,
                 new.reply_to,
                 new.mention_all
-            ],
-        );
+            ]);
         match res {
             Ok(_) => {}
             Err(rusqlite::Error::SqliteFailure(e, _))
@@ -1640,11 +1697,11 @@ impl Db {
         let seq = tx.last_insert_rowid();
         for user in new.mentions {
             // Whoever blocked the author is not pinged by them.
-            tx.execute(
+            tx.prepare_cached(
                 "INSERT OR IGNORE INTO mentions (user, channel, seq) SELECT ?1, ?2, ?3
                  WHERE NOT EXISTS (SELECT 1 FROM blocks WHERE user = ?1 AND blocked = ?4)",
-                params![user, new.channel, seq, new.author],
-            )?;
+            )?
+            .execute(params![user, new.channel, seq, new.author])?;
         }
         if !add_files(&tx, new.files, new.author)? {
             return Ok(InsertMessage::UploadUsed);
@@ -1761,21 +1818,20 @@ impl Db {
     pub fn message_ref(&self, id: &str) -> Result<Option<MessageRef>> {
         Ok(self
             .conn()
-            .query_row(
+            .prepare_cached(
                 "SELECT seq, channel_id, author, edit_ts, reply_to, meta FROM messages
                  WHERE id = ?1 AND del_ts IS NULL",
-                [id],
-                |r| {
-                    Ok(MessageRef {
-                        seq: r.get(0)?,
-                        channel: r.get(1)?,
-                        author: r.get(2)?,
-                        edit_ts: r.get(3)?,
-                        reply_to: r.get(4)?,
-                        meta: r.get(5)?,
-                    })
-                },
-            )
+            )?
+            .query_row([id], |r| {
+                Ok(MessageRef {
+                    seq: r.get(0)?,
+                    channel: r.get(1)?,
+                    author: r.get(2)?,
+                    edit_ts: r.get(3)?,
+                    reply_to: r.get(4)?,
+                    meta: r.get(5)?,
+                })
+            })
             .optional()?)
     }
 
@@ -1951,14 +2007,15 @@ impl Db {
 /// changed, if that would pass `max`. Takes the connection, so that it can
 /// be counted inside the transaction of what it is counted for.
 pub fn count_text(conn: &Connection, user: &str, day: i64, bytes: i64, max: i64) -> Result<bool> {
-    let n = conn.execute(
-        "UPDATE users SET
+    let n = conn
+        .prepare_cached(
+            "UPDATE users SET
            text_bytes = (CASE WHEN text_day >= ?2 THEN text_bytes ELSE 0 END) + ?3,
            text_day = MAX(text_day, ?2)
          WHERE id = ?1
            AND (CASE WHEN text_day >= ?2 THEN text_bytes ELSE 0 END) + ?3 <= ?4",
-        params![user, day, bytes, max],
-    )?;
+        )?
+        .execute(params![user, day, bytes, max])?;
     Ok(n > 0)
 }
 
@@ -2782,11 +2839,8 @@ fn item_columns(r: &rusqlite::Row) -> rusqlite::Result<Option<Item>> {
 /// key, however many they hold.
 fn item_of(conn: &Connection, user: &str, id: &str) -> Result<Option<Item>> {
     Ok(conn
-        .query_row(
-            "SELECT id, tier, seed, heat FROM items WHERE id = ?1 AND user = ?2",
-            [id, user],
-            item_columns,
-        )
+        .prepare_cached("SELECT id, tier, seed, heat FROM items WHERE id = ?1 AND user = ?2")?
+        .query_row([id, user], item_columns)
         .optional()?
         .flatten())
 }
@@ -2797,7 +2851,8 @@ fn item_of(conn: &Connection, user: &str, id: &str) -> Result<Option<Item>> {
 // (`open_case`), so what is worn is always among the items they were told.
 fn worn_of(conn: &Connection, user: &str) -> Result<Option<String>> {
     let worn: Option<String> = conn
-        .query_row("SELECT worn FROM users WHERE id = ?1", [user], |r| r.get(0))
+        .prepare_cached("SELECT worn FROM users WHERE id = ?1")?
+        .query_row([user], |r| r.get(0))
         .optional()?
         .flatten();
     Ok(match worn {
@@ -2809,18 +2864,15 @@ fn worn_of(conn: &Connection, user: &str) -> Result<Option<String>> {
 /// See [`Db::case_counts`].
 fn case_counts(conn: &Connection, user: &str, day: i64) -> Result<CaseCounts> {
     let row = conn
-        .query_row(
-            "SELECT cases, case_ms, case_day, case_today FROM users WHERE id = ?1",
-            [user],
-            |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, i64>(1)?,
-                    r.get::<_, i64>(2)?,
-                    r.get::<_, i64>(3)?,
-                ))
-            },
-        )
+        .prepare_cached("SELECT cases, case_ms, case_day, case_today FROM users WHERE id = ?1")?
+        .query_row([user], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, i64>(3)?,
+            ))
+        })
         .optional()?;
     let (cases, ms, case_day, today) = row.unwrap_or((0, 0, 0, 0));
     let small = |n: i64| u32::try_from(n.max(0)).unwrap_or(u32::MAX);

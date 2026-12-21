@@ -11,7 +11,7 @@ use futures_util::{SinkExt, StreamExt};
 use schatter_proto::valid_id;
 use tokio::sync::mpsc;
 
-use crate::app::{App, CaseChange, Out, Outbox, Perm};
+use crate::app::{App, CaseChange, Out, Outbox, Perm, all_listed};
 use crate::auth;
 use crate::budget::{Budgets, TokenBucket};
 use crate::db::{self, Audit, InsertMessage, NewMessage, Page};
@@ -204,8 +204,9 @@ fn enter(
     };
     me.online = true;
     let greeted = (|| -> Result<()> {
-        app.send_to(session, &ready_for(app, &me)?);
-        if let Some(names) = dm_peer_names(app, &me)? {
+        let (ready, names) = ready_for(app, &Common::read(app)?, &me)?;
+        app.send_to(session, &ready);
+        if let Some(names) = names {
             app.send_to(session, &names);
         }
         Ok(())
@@ -612,19 +613,55 @@ fn admit(app: &App, asking: &Asking, ip: Option<IpAddr>) -> Reply<Admitted> {
     })
 }
 
-/// Everything a client needs to show the server, as `me` may see it.
-fn ready_for(app: &App, me: &Member) -> Result<ServerMsg> {
-    let mut channels = app.db.channels(&me.id)?;
-    channels.retain(|c| app.can(me, Perm::View, c));
-    for c in &mut channels {
-        c.can = Perm::ALL
-            .into_iter()
-            .filter(|perm| app.can(me, *perm, c))
-            .map(Perm::as_str)
-            .collect();
-        c.restricted = app.restricted(&c.id);
+/// What a `ready` says that does not depend on whom it is for, read once
+/// and told to as many as there are. Lives for one operation inside the
+/// turn, so nothing can change under it.
+struct Common {
+    lists: db::Lists,
+    members: Vec<Member>,
+    /// `members` as JSON.
+    json: Box<serde_json::value::RawValue>,
+    server: ServerInfo,
+    groups: Vec<Group>,
+    slots: SoundSlots,
+    sounds: Vec<Sound>,
+    cases_group: Option<String>,
+}
+
+impl Common {
+    fn read(app: &App) -> Result<Self> {
+        let members = app.members()?;
+        Ok(Self {
+            json: serde_json::value::to_raw_value(&members)?,
+            members,
+            lists: app.db.lists(None)?,
+            server: app.server_info(),
+            groups: app.db.groups()?,
+            slots: sound_slots(app)?,
+            sounds: app.db.sounds()?,
+            cases_group: app.cases_group()?,
+        })
     }
-    Ok(ServerMsg::Ready {
+}
+
+/// Everything a client needs to show the server, as `me` may see it, and
+/// the names of the people `me` has a conversation with who are not members
+/// anymore. `ready` lists members only, so without these the conversation
+/// would show a bare key. Only these peers are named, never all former
+/// members.
+fn ready_for(app: &App, all: &Common, me: &Member) -> Result<(ServerMsg, Option<ServerMsg>)> {
+    let mut channels = app.db.channels(&me.id)?;
+    for c in &mut channels {
+        c.can = all_listed(&all.lists, me, &c.id);
+        c.restricted = !all.lists.subjects(&c.id, Perm::View.as_str()).is_empty();
+    }
+    channels.retain(|c| !c.can.is_empty());
+    let dms = app.db.dms(&me.id)?;
+    let peers: Vec<String> = dms.iter().map(|dm| dm.peer.clone()).collect();
+    let mut members = app.db.user_names(&peers)?;
+    members.retain(|m| m.gone);
+    let names = (!members.is_empty()).then_some(ServerMsg::Members { members });
+    let ready = ServerMsg::Ready {
         file_key: app.file_key(&me.id),
         storage: if me.role >= Role::Admin {
             Some(Storage {
@@ -637,26 +674,28 @@ fn ready_for(app: &App, me: &Member) -> Result<ServerMsg> {
             None
         },
         me: me.clone(),
-        server: app.server_info(),
+        server: all.server.clone(),
         channels,
-        members: app.members()?,
-        voice: app.voice_states(me),
+        members: all.json.clone(),
+        voice: app.voice_states(me, &all.lists),
         prefs: app.db.notify_prefs(&me.id)?,
-        groups: app.db.groups()?,
-        dms: app.db.dms(&me.id)?,
+        groups: all.groups.clone(),
+        dms,
         blocked: app.db.blocked_by(&me.id)?,
         dm_open: app.db.dm_open(&me.id)?,
         soundboard: Soundboard {
-            slots: sound_slots(app)?,
-            sounds: {
-                let mut sounds = app.db.sounds()?;
-                sounds.retain(|s| s.role <= me.role);
-                sounds
-            },
+            slots: all.slots,
+            sounds: all
+                .sounds
+                .iter()
+                .filter(|s| s.role <= me.role)
+                .cloned()
+                .collect(),
         },
         cases: app.db.case_state(&me.id, today())?,
-        cases_group: app.cases_group()?,
-    })
+        cases_group: all.cases_group.clone(),
+    };
+    Ok((ready, names))
 }
 
 /// What someone may see or do has changed (a role, a group, an access
@@ -665,42 +704,32 @@ fn ready_for(app: &App, me: &Member) -> Result<ServerMsg> {
 // ponytail: a whole `ready` to every online session per change; send a
 // diff if a server ever has thousands online.
 fn resync(app: &App, user: Option<&str>) -> Result<()> {
-    let users = match user {
-        Some(user) => vec![user.to_owned()],
-        None => app.online_users().into_iter().collect(),
-    };
     // One user whose `ready` cannot be read must not keep the others from
     // theirs, nor voice and tables from what the database now says (R04-7):
     // the first error is returned after all that.
     let mut failed = None;
-    for user in users {
-        let told = (|| -> Result<()> {
-            if let Some(mut member) = app.db.user(&user)? {
-                member.online = app.is_online(&user);
-                app.send_to_user(&user, &ready_for(app, &member)?);
-                if let Some(names) = dm_peer_names(app, &member)? {
-                    app.send_to_user(&user, &names);
+    match Common::read(app) {
+        Ok(all) => {
+            let told = |m: &&Member| m.online && user.is_none_or(|user| user == m.id);
+            for me in all.members.iter().filter(told) {
+                match ready_for(app, &all, me) {
+                    Ok((ready, names)) => {
+                        app.send_to_user(&me.id, &ready);
+                        if let Some(names) = names {
+                            app.send_to_user(&me.id, &names);
+                        }
+                    }
+                    Err(e) => {
+                        failed.get_or_insert(e);
+                    }
                 }
             }
-            Ok(())
-        })();
-        if let Err(e) = told {
-            failed.get_or_insert(e);
         }
+        Err(e) => failed = Some(e),
     }
     app.voice_reconcile();
     app.tables_reconcile();
     failed.map_or(Ok(()), Err)
-}
-
-/// Names of the people `me` has a conversation with who are not members
-/// anymore. `ready` lists members only, so without this the conversation
-/// would show a bare key. Only these peers are named, never all former members.
-fn dm_peer_names(app: &App, me: &Member) -> Result<Option<ServerMsg>> {
-    let ids: Vec<String> = app.db.dms(&me.id)?.into_iter().map(|dm| dm.peer).collect();
-    let mut members = app.db.user_names(&ids)?;
-    members.retain(|m| m.gone);
-    Ok((!members.is_empty()).then_some(ServerMsg::Members { members }))
 }
 
 struct Conn {
@@ -3214,12 +3243,7 @@ impl Conn {
         let mut mentions = self.check_mentions(me, channel, &info)?;
         if info.here {
             // Everyone online now, which is who would see a ping "here".
-            mentions.extend(app.online_users());
-            let seeing = |user: &String| {
-                let member = app.db.user(user).ok().flatten();
-                member.is_some_and(|m| app.allowed(&m, Perm::View, channel))
-            };
-            mentions.retain(seeing);
+            mentions.extend(app.sessions_of(&app.audience(channel)).into_values());
         }
         mentions.retain(|user| user != &me.id);
         mentions.sort();
@@ -4337,6 +4361,10 @@ fn is_deceptive(c: char) -> bool {
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
+
+#[cfg(test)]
+#[path = "fanout_bench.rs"]
+mod fanout_bench;
 
 #[cfg(test)]
 mod tests {

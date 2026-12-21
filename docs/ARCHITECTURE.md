@@ -2029,10 +2029,13 @@ numbers:
     was refused, since the members' budgets together are more than one
     turn can serve. A budget for the whole server, or reading outside the
     turn, would bound that.
-    What changes what people may see sends everyone everything at once,
-    about 7 ms for each person online: an admin's burst of thirty such
-    changes holds up chat, logins and voice signalling for a minute at 300
-    online (not voice itself). Unsent data is capped per connection, but a
+    What changes what people may see sends everyone everything at once.
+    What does not depend on the reader is read and written out once for
+    all; the rest is read for each. Measured with half the members online:
+    about 50 ms at 300 members and 250 ms at 1000 (it was 500 ms and 3.2 s
+    when all of it was read for each), so an admin's burst of thirty such
+    changes still holds up chat, logins and voice signalling for some
+    seconds on a large server (not voice itself). Unsent data is capped per connection, but a
     frame that goes to many is held once and counted for each, so a
     connection that reads nothing holds about 60 kB of it, and is closed
     after 60 seconds of taking nothing. Kept for one alone are what it
