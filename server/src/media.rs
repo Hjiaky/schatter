@@ -132,6 +132,20 @@ const EBML_MASTERS: [u32; 30] = [
 ];
 const EBML_SEGMENT: u32 = 0x1853_8067;
 const EBML_CLUSTER: u32 = 0x1f43_b675;
+/// What stands next to a cluster in a segment: where one of these starts, a
+/// cluster that states no length is over. (Clusters, the index of
+/// positions, the list of tracks, cues, chapters, tags, attachments and what
+/// is said about the segment.)
+const EBML_BESIDE_CLUSTERS: [u32; 8] = [
+    EBML_CLUSTER,
+    0x114d_9b74,
+    0x1654_ae6b,
+    0x1c53_bb6b,
+    0x1043_a770,
+    0x1254_c367,
+    0x1941_a469,
+    0x1549_a966,
+];
 const EBML_SEEK_POSITION: u32 = 0x53ac;
 /// Elements looked at in one sound. A sound is at most 256 kB; one a
 /// second of Opus has a few thousand.
@@ -153,7 +167,7 @@ pub fn webm_sound_fits(data: &[u8]) -> bool {
         seeks: Vec::new(),
         segment: None,
     };
-    walk.elements(0, data.len(), 0).is_some()
+    walk.elements(0, data.len(), 0, false).is_some()
         && walk.segment.is_some_and(|segment| {
             walk.seeks.iter().all(|to| {
                 usize::try_from(*to)
@@ -196,8 +210,17 @@ impl EbmlWalk<'_> {
         Some((value, more + 1))
     }
 
-    /// Walks the elements from `at` to `end`, which have to fill it.
-    fn elements(&mut self, mut at: usize, end: usize, depth: usize) -> Option<()> {
+    /// Walks the elements from `at` to `end`, which have to fill it, and
+    /// returns where they ended: at `end`, or before it where they are in a
+    /// cluster of no stated length (`in_open_cluster`) and what follows is
+    /// not part of it.
+    fn elements(
+        &mut self,
+        mut at: usize,
+        end: usize,
+        depth: usize,
+        in_open_cluster: bool,
+    ) -> Option<usize> {
         if depth > 8 {
             return None;
         }
@@ -205,16 +228,19 @@ impl EbmlWalk<'_> {
             if self.starts.len() >= MAX_EBML_ELEMENTS {
                 return None;
             }
-            self.starts.push(at);
             let (id, n) = self.vint(at, 4, true)?;
             let id = id as u32;
+            if in_open_cluster && EBML_BESIDE_CLUSTERS.contains(&id) {
+                return Some(at);
+            }
+            self.starts.push(at);
             let (size, m) = self.vint(at + n, 8, false)?;
             let body = at + n + m;
             let open = size == (1u64 << (7 * m)) - 1;
             let master = EBML_MASTERS.contains(&id);
             let body_end = if open {
-                // Only what a recording leaves open, and then to the end
-                // of what it is in.
+                // Only what a recording leaves open: to the end of what it
+                // is in, a cluster also to where the next one starts.
                 if id != EBML_SEGMENT && id != EBML_CLUSTER {
                     return None;
                 }
@@ -227,15 +253,18 @@ impl EbmlWalk<'_> {
                 self.segment = Some(body);
             }
             if master {
-                self.elements(body, body_end, depth + 1)?;
-            } else if id == EBML_SEEK_POSITION {
+                let in_open_cluster = open && id == EBML_CLUSTER;
+                at = self.elements(body, body_end, depth + 1, in_open_cluster)?;
+                continue;
+            }
+            if id == EBML_SEEK_POSITION {
                 let bytes = self.data.get(body..body_end).filter(|b| b.len() <= 8)?;
                 self.seeks
                     .push(bytes.iter().fold(0, |n, b| n << 8 | u64::from(*b)));
             }
             at = body_end;
         }
-        (at == end).then_some(())
+        (at == end).then_some(at)
     }
 }
 
@@ -516,6 +545,10 @@ fn jpeg_size(data: &[u8]) -> Option<(u32, u32)> {
             // Padding, and markers that stand alone.
             0xff => at += 1,
             0x01 | 0xd0..=0xd8 => at += 2,
+            // No marker of a JPEG. A decoder steps over these two bytes as
+            // strays and reads on behind them; taken for a segment with a
+            // length, they would hide the real size behind another.
+            0x00 | 0x02..=0xbf => return None,
             // Start of frame (all kinds; C4, C8 and CC are other things).
             0xc0..=0xcf if !matches!(marker, 0xc4 | 0xc8 | 0xcc) => {
                 let h = u16::from_be_bytes(data.get(at + 5..at + 7)?.try_into().ok()?);
@@ -900,5 +933,37 @@ mod tests {
         v2[9] = 0;
         assert!(mp4_sound_fits(&sound(&v2)));
         assert!(mp4_sound_fits(&sound(&v2[..28])));
+    }
+
+    /// Two bytes that are no marker do not hide the real size behind a
+    /// made-up one: a decoder steps over them and reads what they cover.
+    #[test]
+    fn stray_bytes_do_not_hide_the_size_of_a_jpeg() {
+        let frame = |side: u8| [0xff, 0xc0, 0, 11, 8, side, 0, side, 0, 1, 1, 0x11, 0];
+        let honest = [&[0xff, 0xd8][..], &frame(1)].concat();
+        assert_eq!(picture(&honest), Some(("image/jpeg", 256, 256)));
+        for stray in [0x00, 0x02, 0xbf] {
+            let hidden = frame(0xff);
+            let covered = [0xff, stray, 0, 2 + hidden.len() as u8];
+            let file = [&[0xff, 0xd8][..], &covered, &hidden, &frame(1)].concat();
+            assert_eq!(picture(&file), None, "{stray:#x}");
+        }
+    }
+
+    /// A recording leaves the length of each cluster open; the next one
+    /// starts beside it, not in it.
+    #[test]
+    fn a_long_recording_has_any_number_of_open_clusters() {
+        let cluster = [0x1f, 0x43, 0xb6, 0x75, 0xff, 0xe7, 0x81, 0x00];
+        for n in [1, 8, 200] {
+            let mut file = vec![0x1a, 0x45, 0xdf, 0xa3, 0x80, 0x18, 0x53, 0x80, 0x67, 0xff];
+            file.extend(cluster.repeat(n));
+            // Cues at the end are beside the clusters too.
+            file.extend([0x1c, 0x53, 0xbb, 0x6b, 0x80]);
+            assert!(webm_sound_fits(&file), "{n}");
+            // What does not fit in one of them still does not.
+            file.extend([0x1f, 0x43, 0xb6, 0x75, 0xff, 0xa3, 0x90, 0x00]);
+            assert!(!webm_sound_fits(&file), "{n}");
+        }
     }
 }

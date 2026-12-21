@@ -623,6 +623,18 @@ impl Db {
             .optional()?)
     }
 
+    /// Like [`Self::uploaded`], for a thumbnail: also one that a file of
+    /// theirs is attached with.
+    pub fn thumbnail(&self, user: &str, hash: &str) -> Result<Option<(i64, String)>> {
+        if let Some(uploaded) = self.uploaded(user, hash)? {
+            return Ok(Some(uploaded));
+        }
+        if !is_thumbnail_of(&self.conn(), user, hash)? {
+            return Ok(None);
+        }
+        self.blob(hash)
+    }
+
     pub fn live_files(&self, msg_ids: &[&str]) -> Result<HashMap<String, Vec<FileRef>>> {
         live_files(&self.conn(), msg_ids)
     }
@@ -1057,6 +1069,9 @@ impl Db {
 
     /// Makes `id` the owner with the claim token, which is used up.
     /// Returns false if someone else used it a moment earlier.
+    ///
+    /// Taking the server from an owner is written to the audit log,
+    /// unsigned: a login says no more than who they are.
     pub fn claim_ownership(&self, id: &str, token: &str) -> Result<bool> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
@@ -1067,7 +1082,29 @@ impl Db {
         if used == 0 {
             return Ok(false);
         }
+        let replaces: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM users WHERE role = 'owner' AND id != ?1)",
+            [id],
+            |r| r.get(0),
+        )?;
         set_owner(&tx, id)?;
+        if !replaces {
+            tx.commit()?;
+            return Ok(true);
+        }
+        let act = serde_json::json!({"k": "role", "user": id, "role": "owner"}).to_string();
+        insert_audit(
+            &tx,
+            &Audit {
+                id: &crate::auth::random_hex::<16>(),
+                actor: id,
+                ts: now_ms(),
+                act: &act,
+                sig: None,
+                scope: None,
+                free: true,
+            },
+        )?;
         tx.commit()?;
         Ok(true)
     }
@@ -1077,9 +1114,16 @@ impl Db {
         Ok(self
             .conn()
             .query_row(
-                "SELECT u.id, u.name, u.status, u.joined_at, u.invite, i.created_by
+                // A ban that ran out is one no longer: the person is where
+                // lifting it would have left them.
+                "SELECT u.id, u.name,
+                        CASE WHEN u.status = 'banned' AND NOT EXISTS
+                                 (SELECT 1 FROM bans b WHERE b.user = u.id
+                                  AND (b.until IS NULL OR b.until > ?2))
+                             THEN 'kicked' ELSE u.status END,
+                        u.joined_at, u.invite, i.created_by
                  FROM users u LEFT JOIN invites i ON i.code = u.invite WHERE u.id = ?1",
-                [id],
+                params![id, now_ms()],
                 |r| {
                     Ok(MemberInfo {
                         user: r.get(0)?,
@@ -1195,20 +1239,7 @@ impl Db {
     ) -> Result<Option<T>> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
-        let inserted = tx.execute(
-            "INSERT OR IGNORE INTO audit_log (id, actor, ts, at, act, sig, scope)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![
-                entry.id,
-                entry.actor,
-                entry.ts,
-                now_ms(),
-                entry.act,
-                entry.sig,
-                entry.scope
-            ],
-        )?;
-        if inserted == 0 {
+        if !insert_audit(&tx, entry)? {
             return Ok(None);
         }
         let out = apply(&tx)?;
@@ -1248,6 +1279,15 @@ impl Db {
             "SELECT EXISTS (SELECT 1 FROM channels
                             WHERE position = ?2 AND id != ?1 AND kind != 'dm')",
             params![id, position],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// The place of the last channel in the list.
+    pub fn last_position(&self) -> Result<i64> {
+        Ok(self.conn().query_row(
+            "SELECT COALESCE(MAX(position), 0) FROM channels WHERE kind != 'dm'",
+            [],
             |r| r.get(0),
         )?)
     }
@@ -1599,9 +1639,11 @@ impl Db {
         }
         let seq = tx.last_insert_rowid();
         for user in new.mentions {
+            // Whoever blocked the author is not pinged by them.
             tx.execute(
-                "INSERT OR IGNORE INTO mentions (user, channel, seq) VALUES (?1, ?2, ?3)",
-                params![user, new.channel, seq],
+                "INSERT OR IGNORE INTO mentions (user, channel, seq) SELECT ?1, ?2, ?3
+                 WHERE NOT EXISTS (SELECT 1 FROM blocks WHERE user = ?1 AND blocked = ?4)",
+                params![user, new.channel, seq, new.author],
             )?;
         }
         if !add_files(&tx, new.files, new.author)? {
@@ -1848,28 +1890,36 @@ impl Db {
         Ok(purge)
     }
 
-    /// Whether there is an invite with this code, used up or not.
-    pub fn invite_exists(&self, code: &str) -> Result<bool> {
+    /// Who made the invite with this code, used up or not; `None` if there
+    /// is none.
+    pub fn invite_maker(&self, code: &str) -> Result<Option<String>> {
         Ok(self
             .conn()
-            .query_row("SELECT 1 FROM invites WHERE code = ?1", [code], |_| Ok(()))
-            .optional()?
-            .is_some())
+            .query_row(
+                "SELECT created_by FROM invites WHERE code = ?1",
+                [code],
+                |r| r.get(0),
+            )
+            .optional()?)
     }
 
     /// The invites: those that still work first, then newest first; at most
-    /// [`crate::proto::MAX_LIST`].
-    pub fn invites(&self) -> Result<Vec<InviteInfo>> {
+    /// [`crate::proto::MAX_LIST`]. `by`: only those this member made. One
+    /// that was revoked (see [`revoke_invite`]) is not listed.
+    pub fn invites(&self, by: Option<&str>) -> Result<Vec<InviteInfo>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
             "SELECT code, created_by, created_at, max_uses, uses, expires_at
              FROM invites
+             WHERE (?3 IS NULL OR created_by = ?3)
+               AND expires_at IS NOT 0
              ORDER BY ((max_uses IS NULL OR uses < max_uses)
                        AND (expires_at IS NULL OR expires_at > ?2)) DESC,
                       created_at DESC
              LIMIT ?1",
         )?;
-        let rows = stmt.query_map(params![crate::proto::MAX_LIST as i64, now_ms()], |r| {
+        let most = crate::proto::MAX_LIST as i64;
+        let rows = stmt.query_map(params![most, now_ms(), by], |r| {
             Ok(InviteInfo {
                 code: r.get(0)?,
                 created_by: r.get(1)?,
@@ -1965,6 +2015,15 @@ fn drop_unused_files(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// Whether `user` has a file attached that has this thumbnail.
+fn is_thumbnail_of(conn: &Connection, user: &str, hash: &str) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM files WHERE thumb = ?2 AND uploader = ?1)",
+        [user, hash],
+        |r| r.get(0),
+    )?)
+}
+
 /// Stores the attachments of a message and drops the uploads they came from.
 /// `false`: an upload was used by another message first; nothing is stored
 /// for good until the caller commits, so it must not.
@@ -1977,7 +2036,9 @@ pub fn add_files(tx: &Connection, rows: &[FileRow], user: &str) -> Result<bool> 
                 "DELETE FROM uploads WHERE user = ?1 AND hash = ?2",
                 [user, hash],
             )?;
-            if n != 1 {
+            // Two pictures can have the same thumbnail (two blank pages):
+            // one they attached before is theirs to show again.
+            if n != 1 && !(f.thumb == Some(hash) && is_thumbnail_of(tx, user, hash)?) {
                 return Ok(false);
             }
         }
@@ -2288,13 +2349,43 @@ pub fn update_channel(
             "UPDATE channels SET position = ?2 WHERE id = ?1",
             params![id, position],
         )?;
+        // Counted anew from 0: places would otherwise only ever grow, past
+        // what a request may name.
+        conn.execute(
+            "UPDATE channels SET position = n.place FROM
+                 (SELECT id, ROW_NUMBER() OVER (ORDER BY position, created_at) - 1 AS place
+                  FROM channels WHERE kind != 'dm') AS n
+             WHERE channels.id = n.id AND channels.position != n.place",
+            [],
+        )?;
     }
     Ok(())
 }
 
-/// A new owner; whoever was owner before becomes an admin.
+/// Writes an entry of the audit log; `false` if there is one with this id.
+fn insert_audit(conn: &Connection, entry: &Audit<'_>) -> Result<bool> {
+    let n = conn.execute(
+        "INSERT OR IGNORE INTO audit_log (id, actor, ts, at, act, sig, scope)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            entry.id,
+            entry.actor,
+            entry.ts,
+            now_ms(),
+            entry.act,
+            entry.sig,
+            entry.scope
+        ],
+    )?;
+    Ok(n > 0)
+}
+
+/// A new owner; whoever was owner before becomes an admin. A timeout or a
+/// mute in voice of the new owner ends: nobody is above them to lift it.
 pub fn set_owner(conn: &Connection, id: &str) -> Result<()> {
     conn.execute("UPDATE users SET role = 'admin' WHERE role = 'owner'", [])?;
+    set_muted_until(conn, id, None)?;
+    set_voice_muted(conn, id, false)?;
     set_user_role(conn, id, Role::Owner)
 }
 
@@ -2482,10 +2573,17 @@ pub fn drop_dead_invites(conn: &Connection, user: &str) -> Result<()> {
     Ok(())
 }
 
-/// Fails with [`Gone`] if there is none (any more): two who revoke the same
-/// invite at once must not both log having done it.
-pub fn delete_invite(conn: &Connection, code: &str) -> Result<()> {
-    if conn.execute("DELETE FROM invites WHERE code = ?1", [code])? == 0 {
+/// Ends an invite. One that brought someone in is kept, because it says how
+/// they got here, as run out at time 0, which no other is. Fails with
+/// [`Gone`] if there is none (any more): two who revoke the same invite at
+/// once must not both log having done it.
+pub fn revoke_invite(conn: &Connection, code: &str) -> Result<()> {
+    let deleted = conn.execute("DELETE FROM invites WHERE code = ?1 AND uses = 0", [code])?;
+    let ended = conn.execute(
+        "UPDATE invites SET expires_at = 0 WHERE code = ?1 AND expires_at IS NOT 0",
+        [code],
+    )?;
+    if deleted + ended == 0 {
         return Err(Gone("Invite").into());
     }
     Ok(())
@@ -2810,7 +2908,8 @@ const CHANNEL_COLUMNS: &str = "c.id, c.name, c.kind, c.position,
       WHERE mn.user = ?1 AND mn.channel = c.id AND mn.seq > COALESCE(rs.seq, 0))
     + (SELECT COUNT(*) FROM messages m INDEXED BY messages_mention_all
         WHERE m.channel_id = c.id AND m.mention_all = 1 AND m.del_ts IS NULL
-          AND m.author != ?1 AND m.seq > COALESCE(rs.seq, 0)),
+          AND m.author != ?1 AND m.seq > COALESCE(rs.seq, 0)
+          AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user = ?1 AND b.blocked = m.author)),
     c.topic";
 
 fn row_to_channel(r: &rusqlite::Row<'_>) -> rusqlite::Result<Channel> {
@@ -3266,9 +3365,9 @@ mod tests {
         })
         .unwrap();
         // Both looked before either deleted: the second finds nothing.
-        let first = db.audited(&audit_entry("r1"), |tx| delete_invite(tx, "code"));
+        let first = db.audited(&audit_entry("r1"), |tx| revoke_invite(tx, "code"));
         assert!(first.unwrap().is_some());
-        let second = db.audited(&audit_entry("r2"), |tx| delete_invite(tx, "code"));
+        let second = db.audited(&audit_entry("r2"), |tx| revoke_invite(tx, "code"));
         assert!(second.unwrap_err().is::<Gone>());
         assert_eq!(db.audit_entry("r2").unwrap(), None);
     }

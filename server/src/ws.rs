@@ -184,7 +184,11 @@ fn enter(
     outbox: &Outbox,
     ip: Option<IpAddr>,
 ) -> Reply<(SessionId, String, Arc<Budgets>)> {
-    let (mut me, counted) = admit(app, &asking, ip)?;
+    let Admitted {
+        member: mut me,
+        counted,
+        claimed,
+    } = admit(app, &asking, ip)?;
     // Coming and going is told to everyone and each arrival is sent the
     // whole server, so a member can only connect so often. Counted in
     // `admit` already where the member was known.
@@ -213,6 +217,15 @@ fn enter(
     let user = me.id.clone();
     if came_online {
         app.broadcast(&ServerMsg::Member { member: me });
+    }
+    // Who was owner is an admin now, and the new one may be here already on
+    // other connections; on an empty server there is nobody to tell.
+    if claimed && (!came_online || app.online_users().len() > 1) {
+        // No mute of a moderator's holds for an owner (`db::set_owner`).
+        app.voice_gag(&user, false);
+        if let Err(e) = resync(app, None) {
+            tracing::error!("telling everyone of the new owner: {e:#}");
+        }
     }
     Ok((session, user, budgets))
 }
@@ -427,10 +440,19 @@ fn connecting_too_often() -> Reject {
     )
 }
 
-/// Who may come in. Also says whether a login was counted against the
-/// member's `logins` already, which is done before the database is asked
-/// where the server knows their budgets.
-fn admit(app: &App, asking: &Asking, ip: Option<IpAddr>) -> Reply<(Member, bool)> {
+/// Someone who may come in.
+struct Admitted {
+    member: Member,
+    /// Whether this login was counted against the member's `logins`
+    /// already, which is done before the database is asked where the
+    /// server knows their budgets.
+    counted: bool,
+    /// Whether this login made them the owner.
+    claimed: bool,
+}
+
+/// Who may come in.
+fn admit(app: &App, asking: &Asking, ip: Option<IpAddr>) -> Reply<Admitted> {
     let Asking {
         server_nonce,
         user,
@@ -577,10 +599,17 @@ fn admit(app: &App, asking: &Asking, ip: Option<IpAddr>) -> Reply<(Member, bool)
                 "This claim link is not valid (anymore).",
             ));
         }
-        member.role = Role::Owner;
+        member = app
+            .db
+            .user(user)?
+            .ok_or_else(|| anyhow::anyhow!("the new owner is not there"))?;
         tracing::info!("{} ({}) claimed ownership", member.name, &member.id[..8]);
     }
-    Ok((member, counted))
+    Ok(Admitted {
+        member,
+        counted,
+        claimed: claims_ownership,
+    })
 }
 
 /// Everything a client needs to show the server, as `me` may see it.
@@ -955,10 +984,11 @@ impl Conn {
                 .delete_message(&me, &channel, &id, ts, &sig)
                 .map_err(|r| r.with_ref(&id)),
 
+            // Moderators see all of them, everyone else those they made.
             ClientMsg::InviteList => {
-                require(&me, Role::Mod)?;
                 self.read()?;
-                let invites = app.db.invites()?;
+                let by = (me.role < Role::Mod).then_some(&*me.id);
+                let invites = app.db.invites(by)?;
                 app.send_to(self.session, &ServerMsg::Invites { invites });
                 Ok(())
             }
@@ -2207,6 +2237,8 @@ impl Conn {
                         return Err(Reject::forbidden());
                     }
                     if self.commit(audit, |tx| db::set_owner(tx, &user))?.is_some() {
+                        // No mute of a moderator's holds for an owner.
+                        app.voice_gag(&user, false);
                         self.broadcast_member(&me.id)?;
                         self.broadcast_member(&user)?;
                         resync(app, Some(&me.id))?;
@@ -2432,8 +2464,12 @@ impl Conn {
                     MAX_INVITES_PER_MEMBER
                 };
                 if app.db.live_invites_by(&me.id)? >= most {
+                    let help = match me.role >= Role::Mod {
+                        true => "Revoke some first.",
+                        false => "Revoke some, or ask a moderator to.",
+                    };
                     return Err(Reject::bad(format!(
-                        "You have {most} invites that still work. Revoke some first."
+                        "You have {most} invites that still work. {help}"
                     )));
                 }
                 // A retried action gets no second code: the client asks again
@@ -2450,11 +2486,16 @@ impl Conn {
             }
 
             Action::InviteRevoke { code } => {
-                require(me, Role::Mod)?;
-                if !auth::is_code(&code) || !app.db.invite_exists(&code)? {
+                let maker = match auth::is_code(&code) {
+                    true => app.db.invite_maker(&code)?,
+                    false => None,
+                };
+                // Moderators end any of them, everyone else those they made:
+                // someone else's is refused like one that is not there.
+                if maker.is_none_or(|maker| me.role < Role::Mod && maker != me.id) {
                     return Err(Reject::not_found("Invite"));
                 }
-                self.commit(audit, |tx| db::delete_invite(tx, &code))?;
+                self.commit(audit, |tx| db::revoke_invite(tx, &code))?;
             }
 
             Action::ChannelCreate { name, kind, view } => {
@@ -2521,7 +2562,10 @@ impl Conn {
                         "Topics are one line of at most 200 characters.",
                     ));
                 }
-                if position.is_some_and(|p| !(0..=100_000).contains(&p)) {
+                // Up to one behind the last, which can stand further back than
+                // that on a server from before places were counted anew.
+                let most = app.db.last_position()?.saturating_add(1).max(100_000);
+                if position.is_some_and(|p| !(0..=most).contains(&p)) {
                     return Err(Reject::bad("Invalid position."));
                 }
                 // Moving a channel to where it is, ahead of none that
@@ -2935,7 +2979,20 @@ impl Conn {
         // Checked like a new message, but an edit pings nobody. After the
         // signature (fix-05, R07-5): an unsigned probe learns nothing of
         // who may see the channel.
-        self.check_mentions(me, channel, &info)?;
+        // Only what the edit adds: whoever the message named already could be
+        // named then, and may have left since.
+        let added = MetaInfo {
+            at: info
+                .at
+                .iter()
+                .filter(|user| !before.at.contains(user))
+                .cloned()
+                .collect(),
+            all: info.all && !before.all,
+            here: info.here && !before.here,
+            ..MetaInfo::default()
+        };
+        self.check_mentions(me, channel, &added)?;
         self.count_text(content, meta, 0)?;
         let keep: Vec<&str> = info.files.iter().map(|f| f.h.as_str()).collect();
         let gone = app.db.edit_message(id, content, meta, ts, sig, &keep)?;
@@ -3218,11 +3275,17 @@ impl Conn {
         })? {
             InsertMessage::Inserted(m) => {
                 // The first message is how the other side learns that the
-                // conversation exists.
-                if let Some(peer) = peer.filter(|_| target.last_seq == 0)
-                    && let Some(dm) = app.db.dm(channel, &peer)?
-                {
-                    app.send_to_user(&peer, &ServerMsg::Dm { dm });
+                // conversation exists, and so do the author's other devices:
+                // `dm_open` was answered to the one connection that asked.
+                if let Some(peer) = peer.filter(|_| target.last_seq == 0) {
+                    if let Some(dm) = app.db.dm(channel, &peer)? {
+                        app.send_to_user(&peer, &ServerMsg::Dm { dm });
+                    }
+                    if let Some(dm) = app.db.dm(channel, &me.id)? {
+                        let mut mine = app.sessions_of(&Some([me.id.clone()].into()));
+                        mine.remove(&self.session);
+                        app.send_to_sessions(mine.keys(), &ServerMsg::Dm { dm });
+                    }
                 }
                 app.broadcast_channel(channel, &ServerMsg::Message { m: *m });
                 Ok(())
@@ -3619,8 +3682,13 @@ impl Conn {
         if info.dir != "/" && !app.can(me, Perm::ManageMessages, channel) {
             return Err(Reject::forbidden());
         }
-        // One `uploads` row backs one attachment, so no hash twice.
+        // One `uploads` row backs one attachment, so no file twice. Two
+        // different pictures can look the same in small, though.
         let mut seen = std::collections::HashSet::new();
+        let twice = || Reject::bad("A file can be attached once only.");
+        if !info.files.iter().all(|f| seen.insert(&f.h)) {
+            return Err(twice());
+        }
         let missing = || Reject::bad("A file of this message was not uploaded by you.");
         for f in &info.files {
             let Some((size, _)) = app.db.uploaded(&me.id, &f.h)? else {
@@ -3630,7 +3698,10 @@ impl Conn {
                 return Err(Reject::bad("The size of a file is not what was uploaded."));
             }
             if let Some(t) = &f.t {
-                let (size, mime) = app.db.uploaded(&me.id, t)?.ok_or_else(missing)?;
+                if seen.contains(t) {
+                    return Err(twice());
+                }
+                let (size, mime) = app.db.thumbnail(&me.id, t)?.ok_or_else(missing)?;
                 let small = || {
                     Reject::bad(format!(
                         "A thumbnail is a PNG, JPEG, GIF or WebP of at most 64 KB and \
@@ -3652,12 +3723,6 @@ impl Conn {
                 if !fits {
                     return Err(small());
                 }
-            }
-            if std::iter::once(&f.h)
-                .chain(f.t.as_ref())
-                .any(|h| !seen.insert(h))
-            {
-                return Err(Reject::bad("A file can be attached once only."));
             }
         }
         Ok(())

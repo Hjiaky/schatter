@@ -236,8 +236,8 @@ impl Server {
             }
         };
         let name = match db.meta("server_name")? {
-            Some(name) => name,
-            None => {
+            Some(name) if !name.is_empty() => name,
+            _ => {
                 let name = cfg.name.clone().unwrap_or_else(|| "Schatter".to_owned());
                 db.set_meta("server_name", &name)?;
                 name
