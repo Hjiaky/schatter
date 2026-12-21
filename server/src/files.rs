@@ -119,12 +119,60 @@ impl Store {
     /// dropping a blob and unlinking its file. Nothing counts them and
     /// nothing else would ever remove them. Only names the store itself
     /// gives (64 hex digits, in the directory of their first two) are
-    /// touched. Returns how many went, and how many bytes they held.
-    pub fn sweep(&self, db: &Db) -> io::Result<(usize, u64)> {
+    /// touched.
+    ///
+    /// A crash leaves a few such files. When most of what is stored is
+    /// named by no blob, the database is not the one these files belong
+    /// to (a copy made without its journal, another server's, one put
+    /// back from before the uploads): then nothing is removed
+    /// ([`Swept::NotOurs`], R2-33-1).
+    pub fn sweep(&self, db: &Db) -> io::Result<Swept> {
         let _held = locked(&self.lock);
-        let mut gone = (0, 0);
+        let (unnamed, stored) = self.unnamed(db)?;
+        if unnamed.len() > SWEEP_AT_MOST && unnamed.len() > stored / 2 {
+            return Ok(Swept::NotOurs {
+                unnamed: unnamed.len(),
+                stored,
+            });
+        }
+        let mut bytes = 0;
+        for (path, len) in &unnamed {
+            std::fs::remove_file(path)?;
+            bytes += len;
+        }
+        Ok(Swept::Removed(unnamed.len(), bytes))
+    }
+
+    /// Whether anything is stored at all, under a name the store gives.
+    pub fn holds_files(&self) -> io::Result<bool> {
+        let mut any = false;
+        self.each(|_, _, _| {
+            any = true;
+            Ok(false)
+        })?;
+        Ok(any)
+    }
+
+    /// The stored files no blob row names, with their sizes, and how many
+    /// files are stored.
+    fn unnamed(&self, db: &Db) -> io::Result<(Vec<(PathBuf, u64)>, usize)> {
+        let (mut unnamed, mut stored) = (Vec::new(), 0);
+        self.each(|hash, path, len| {
+            stored += 1;
+            // A database that cannot be asked keeps every file.
+            if db.blob(hash).map_err(io::Error::other)?.is_none() {
+                unnamed.push((path, len));
+            }
+            Ok(true)
+        })?;
+        Ok((unnamed, stored))
+    }
+
+    /// Calls `seen` with the hash, path and size of each stored file,
+    /// until it says to stop.
+    fn each(&self, mut seen: impl FnMut(&str, PathBuf, u64) -> io::Result<bool>) -> io::Result<()> {
         let dirs = match std::fs::read_dir(&self.root) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(gone),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
             dirs => dirs?,
         };
         for dir in dirs {
@@ -149,18 +197,28 @@ impl Store {
                 if !meta.is_file() {
                     continue;
                 }
-                // A database that cannot be asked keeps every file.
-                let named = db.blob(hash).map_err(io::Error::other)?.is_some();
-                if !named {
-                    std::fs::remove_file(file.path())?;
-                    gone.0 += 1;
-                    gone.1 += meta.len();
+                if !seen(hash, file.path(), meta.len())? {
+                    return Ok(());
                 }
             }
         }
-        Ok(gone)
+        Ok(())
     }
 }
+
+/// What [`Store::sweep`] did.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Swept {
+    /// So many files, of so many bytes, went.
+    Removed(usize, u64),
+    /// Nothing went: `unnamed` of the `stored` files are named by no blob,
+    /// which is no crash's leftovers.
+    NotOurs { unnamed: usize, stored: usize },
+}
+
+/// Files a sweep removes without asking how many are stored: more than a
+/// crash leaves, far fewer than a server's uploads.
+pub const SWEEP_AT_MOST: usize = 16;
 
 /// Runs `work`, which waits on the disk, the database or the store's lock,
 /// so that the runtime's other tasks are not held up by it: on a runtime
@@ -515,7 +573,7 @@ impl Tickets {
 
 #[cfg(test)]
 mod tests {
-    use super::{Store, Tickets};
+    use super::{SWEEP_AT_MOST, Store, Swept, Tickets};
 
     #[test]
     fn the_quota_counts_open_tickets_and_four_is_the_most() {
@@ -690,13 +748,54 @@ mod tests {
         let misplaced = dir.join("files/ab").join(&elsewhere);
         std::fs::copy(store.path(&elsewhere), &misplaced).unwrap();
         std::fs::write(dir.join("files/ab/notes"), b"x").unwrap();
-        assert_eq!(store.sweep(&db).unwrap(), (2, 8));
+        assert!(store.holds_files().unwrap());
+        assert_eq!(store.sweep(&db).unwrap(), Swept::Removed(2, 8));
         assert!(store.path(&named).exists());
         assert!(!store.path(&orphan).exists());
         assert!(!store.path(&elsewhere).exists());
         assert!(misplaced.exists());
         assert!(dir.join("files/ab/notes").exists());
-        assert_eq!(store.sweep(&db).unwrap(), (0, 0));
+        assert_eq!(store.sweep(&db).unwrap(), Swept::Removed(0, 0));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// R2-33-1: a database that names almost none of the stored files is
+    /// not the one they belong to, and the sweep leaves them all.
+    #[test]
+    fn the_sweep_leaves_files_of_another_database() {
+        let dir =
+            std::env::temp_dir().join(format!("schatter-files-{}", crate::auth::random_hex::<8>()));
+        let store = Store::open(&dir).unwrap();
+        assert!(!store.holds_files().unwrap());
+        let db = crate::db::Db::in_memory().unwrap();
+        let hash = |n: usize| format!("{n:064x}");
+        let stored = 3 * SWEEP_AT_MOST;
+        for n in 0..stored {
+            std::fs::write(store.tmp("t"), b"four").unwrap();
+            store.keep("t", &hash(n)).unwrap();
+        }
+        // An empty database, and one that names a few.
+        for named in [0, 5] {
+            for n in 0..named {
+                db.finish_upload(&hash(n), 4, "x/y", "u", 1).unwrap();
+            }
+            assert_eq!(
+                store.sweep(&db).unwrap(),
+                Swept::NotOurs {
+                    unnamed: stored - named,
+                    stored
+                }
+            );
+            assert!((0..stored).all(|n| store.path(&hash(n)).exists()));
+        }
+        // One that names most of them: the rest are a crash's, and go.
+        for n in 5..stored - SWEEP_AT_MOST - 1 {
+            db.finish_upload(&hash(n), 4, "x/y", "u", 1).unwrap();
+        }
+        assert_eq!(
+            store.sweep(&db).unwrap(),
+            Swept::Removed(SWEEP_AT_MOST + 1, 4 * (SWEEP_AT_MOST as u64 + 1))
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

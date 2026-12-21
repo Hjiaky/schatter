@@ -197,6 +197,10 @@ fn too_large() -> Vec<String> {
             r##"{{"t":"file_changed","channel":"c1","msg":"m","files":[{}]}}"##,
             vec![r##"{"id":"f","h":"h","n":"n"}"##; 100].join(",")
         ),
+        format!(r##"{{"t":"deleted","channel":"c1","id":"m","by":"{big}","ts":5,"sig":"{sig}"}}"##),
+        format!(
+            r##"{{"t":"deleted","channel":"c1","id":"m","by":"{user}","ts":5,"sig":"{big}"}}"##
+        ),
         format!(
             r##"{{"t":"ready","me":{{"id":"{user}","name":"x","role":"member"}},"server":{{"id":"{user}","name":"S"}},"groups":[{}]}}"##,
             vec![r##"{"id":"g","name":"n"}"##; 2000].join(",")
@@ -271,6 +275,10 @@ fn within_bounds(state: &State) {
         };
         assert!(log.messages.len() <= state::MAX_LOG);
         assert!(log.removed.len() <= state::MAX_REMOVED);
+        for r in &log.removed {
+            assert!(r.id.len() <= MAX_ID && r.author.len() <= MAX_ID);
+            assert!(r.by.as_ref().is_none_or(|by| by.len() <= MAX_ID));
+        }
         let bytes: usize = log.messages.iter().map(state::weigh).sum();
         assert!(bytes <= state::MAX_LOG_BYTES);
         total += bytes;
@@ -971,4 +979,53 @@ fn fix07_a_stun_request_from_where_the_server_is_not_is_dropped() {
     let server: SocketAddr = "127.0.0.1:50000".parse().unwrap();
     voice.receive(Instant::now(), server, &request);
     assert!(sends_to(&mut voice, server));
+}
+
+/// JSON that asks serde_json to read a string inside it as JSON again, and
+/// that again `rounds` times, each round `deep` lists down. Read as a
+/// `Value`, versions before 1.0.157 gave each round a new allowance of
+/// depth and ran out of stack (RUSTSEC-2026-0650).
+fn read_again(rounds: usize, deep: usize) -> String {
+    let mut text = "1".to_owned();
+    for _ in 0..rounds {
+        let inner = serde_json::to_string(&text).unwrap();
+        text = format!(
+            r#"{}{{"$serde_json::private::RawValue":{inner}}}{}"#,
+            "[".repeat(deep),
+            "]".repeat(deep)
+        );
+    }
+    text
+}
+
+#[test]
+fn r2_29_a_value_that_asks_to_be_read_again_is_not_followed_down() {
+    // The first frame a server sends, before it has proved anything, on a
+    // stack no larger than the one a client reads frames on.
+    let user = Identity::generate("x").unwrap().id().to_owned();
+    for (rounds, deep) in [(1, 1), (6, 100), (11, 120), (14, 120)] {
+        let nested = read_again(rounds, deep);
+        let frames = [
+            format!(
+                r##"{{"t":"challenge","v":1,"server":{{"id":"{user}","name":"S","open":false,"desktop":{nested}}},"nonce":"ab","sig":"00"}}"##
+            ),
+            format!(
+                r##"{{"t":"challenge","v":1,"server":{{"id":"{user}","name":"S","open":false,"native":{nested}}},"nonce":"ab","sig":"00"}}"##
+            ),
+            format!(
+                r##"{{"t":"server","server":{{"id":"{user}","name":"S","open":false,"desktop":{nested}}}}}"##
+            ),
+        ];
+        for text in frames {
+            std::thread::Builder::new()
+                .stack_size(2 * 1024 * 1024)
+                .spawn(move || {
+                    // Read or refused: either will do. It must come back.
+                    let _ = Frame::parse(&text);
+                })
+                .unwrap()
+                .join()
+                .unwrap();
+        }
+    }
 }

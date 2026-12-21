@@ -2799,14 +2799,16 @@ const CHANNEL_ONE: &str = "SELECT c.id, c.name, c.kind, c.position,
  FROM channels c WHERE c.id = ?1";
 
 /// For a query over `channels c` left-joined with `read_state rs` of the
-/// reader `?1`.
+/// reader `?1`. The count of unread `@everyone` names its index: without
+/// statistics the planner takes `messages_live` for it as readily, and
+/// then walks every unread message of every channel (R2-04-1).
 const CHANNEL_COLUMNS: &str = "c.id, c.name, c.kind, c.position,
     COALESCE((SELECT MAX(seq) FROM messages m
               WHERE m.channel_id = c.id AND m.del_ts IS NULL), 0),
     rs.seq,
     (SELECT COUNT(*) FROM mentions mn
       WHERE mn.user = ?1 AND mn.channel = c.id AND mn.seq > COALESCE(rs.seq, 0))
-    + (SELECT COUNT(*) FROM messages m
+    + (SELECT COUNT(*) FROM messages m INDEXED BY messages_mention_all
         WHERE m.channel_id = c.id AND m.mention_all = 1 AND m.del_ts IS NULL
           AND m.author != ?1 AND m.seq > COALESCE(rs.seq, 0)),
     c.topic";
@@ -3452,6 +3454,45 @@ mod tests {
         drop(conn);
         let page = db.history("c", Page::Newest, 50, "a").unwrap();
         assert_eq!((page.0.len(), page.1, page.2), (1, false, false));
+    }
+
+    /// R2-04-1: `messages_live` (migration 16) fits the count of unread
+    /// `@everyone` as well as `messages_mention_all` does in the planner's
+    /// eyes, and walks every unread message that is not deleted. The count
+    /// names its index, and listing channels costs the same with 5000
+    /// unread messages as with none.
+    #[test]
+    fn unread_messages_are_not_walked_to_count_who_pinged_everyone() {
+        let db = Db::in_memory().unwrap();
+        db.insert_channel("c", "c", ChannelKind::Text).unwrap();
+        let conn = db.conn();
+        let sql = format!(
+            "SELECT {CHANNEL_COLUMNS} FROM channels c LEFT JOIN read_state rs ON rs.user = ?1 AND rs.channel = c.id WHERE c.kind != 'dm'"
+        );
+        let cost = |conn: &Connection| {
+            let mut stmt = conn.prepare(&sql).unwrap();
+            let mentions: Vec<i64> = stmt
+                .query_map(["reader"], |r| r.get(6))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            (mentions, stmt.get_status(rusqlite::StatementStatus::VmStep))
+        };
+        many(&conn, "c", "a", 1, 1, false);
+        conn.execute("UPDATE messages SET mention_all = 1", [])
+            .unwrap();
+        let (mentions, few) = cost(&conn);
+        assert_eq!(mentions, [1]);
+        many(&conn, "c", "a", 5000, 2, false);
+        let (mentions, many_steps) = cost(&conn);
+        assert_eq!(mentions, [1]);
+        assert!(
+            many_steps < few + 200,
+            "{many_steps} steps with 5000 unread messages, {few} with one"
+        );
+        let list = plan(&conn, &sql);
+        assert!(list.contains("messages_mention_all"), "{list}");
+        assert!(list.contains("messages_live"), "{list}");
     }
 
     /// R03-11: listing and moving channels walk the channels, not every

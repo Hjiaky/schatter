@@ -271,6 +271,17 @@ so a direction override cannot turn it around, and shows a host that is
 not plain ASCII as the browser goes to it (`xn--…`). Colours a server
 gives (groups, sounds) go into a style only as `#rrggbb`.
 
+The composer has a line of formats inside it, above the writing and a step
+apart from it in tone (`--fill-hover`), folded away until its button is
+pressed (the settings keep that). It holds one button for each format there
+is and no other: bold, italic, spoiler, code, a code block, a quote. A button
+shows what to type for its format, and types it around the selection when
+pressed, or takes it away where it already stands (`lib/format.ts`). It
+changes the text in the composer and nothing else: what is sent is what a
+person could have typed. While the line is open, a draft with marks in it is
+shown above it as it will be read, by the component that draws messages;
+a draft of plain words is not shown twice.
+
 ### Ephemeral messages
 
 An ephemeral message (feature `eph`) goes to whoever may see the channel and
@@ -1442,7 +1453,12 @@ browser draws them (`third_party/resvg/SCHATTER.md`; see Cases below).
   codec starts that codec's decoder afresh and asks for a whole picture.
   Frames it cannot keep up
   with are dropped before it, and a frame that does not decode asks the
-  sharer for a whole picture, once a second at most. Before OpenH264 sees
+  sharer for a whole picture, once a second at most. So does a frame that
+  was dropped or lost on the way, and the decoder is told of it with the
+  next frame: until the whole picture comes, nothing is drawn, rather than
+  pictures built on one that is not there. A decoder that is behind
+  decodes the frames that wait without turning them into pixels, and draws
+  the newest. Before OpenH264 sees
   a frame, its NAL units are checked and a stream that announces a picture
   larger than 4096 × 4096 is refused; before the VP8 decoder sees one,
   its header is read and a keyframe larger than that is refused, as is a
@@ -2184,7 +2200,12 @@ It holds to the rules of the core, with these ends of its own:
 
 - **Threads:** the window's; `net` (tokio on that one thread); a `decode`
   thread per watched screen (4 at most, counted until they have ended,
-  also after their track did); `share` while sharing, with `share-links`
+  also after their track did), which cuts a large picture into bands and
+  turns them into pixels on itself and up to 3 threads that end with the
+  picture; OpenH264 decodes on the `decode` thread alone (its own threads
+  are not used);
+  `share` while sharing, which does the same the other way and has
+  OpenH264's own threads under it (4 at most, one per slice), with `share-links`
   and `share-sound` on Linux, `share-sound` on Windows, and `portal` and
   a single `portal` under Wayland (the portal's questions, the stream and the session's closing, in that order; on Windows, the system's own threads under
   Windows.Graphics.Capture and the process loopback, which call into
@@ -2682,7 +2703,16 @@ What the rules above amount to today:
   made beforehand with other rights (it says so at start): the database
   and its journal, certificates, uploads, backups. It contains the server's
   private key. The copy made before a migration gets its name only when
-  it is complete.
+  it is complete. One data directory is one server's: a lock on
+  `schatter.lock` in it is taken before the database is opened (opening
+  migrates it), and a second server stops there. A database with no
+  server key next to stored files is not the database of that directory
+  (an empty file, a copy of `schatter.db` made without its journal while
+  the server ran): the server does not start on it, since it would be a
+  new server and the sweep of files no upload names would remove them
+  all. That sweep removes at most 16 files without asking how many are
+  stored; when more than that, and more than half of what is stored, are
+  named by no upload, none is removed and the log says so.
 - **Start.** Settings are checked before anything listens: an empty value
   counts as not given, a public URL has to be one, numbers are held to
   what can be counted. Where a setting switches a protection off (the

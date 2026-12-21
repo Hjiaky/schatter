@@ -735,6 +735,8 @@ enum Pic {
 struct Pictures {
     known: HashMap<Wanted, Pic>,
     used: VecDeque<Wanted>,
+    /// When each of `used` was last drawn.
+    drawn: HashMap<Wanted, Instant>,
     /// While the rows are made, newest first ([`Client::newest_first`]):
     /// where in `used` the pictures they asked for begin. Each one asked
     /// for after is put before them, as drawn longer ago, so that where
@@ -778,12 +780,43 @@ impl Pictures {
     /// The picture `wanted`, if it is here, and whether it has to be
     /// fetched. It is the one drawn last from now on.
     fn want(&mut self, wanted: &Wanted) -> (Option<Pixels>, bool) {
+        self.want_at(wanted, Instant::now())
+    }
+
+    /// [`Pictures::want`] at `now`. Beside the rows (which keep an order of
+    /// their own, `pass`), nothing drawn within [`PICTURE_KEPT`] is let go
+    /// of to make room: one drawing with more pictures than may be kept (a
+    /// member list of 401 faces) would otherwise push its own pictures out
+    /// and fetch every one of them again at each drawing, without end
+    /// (R2-19-1). The picture there is no room for shows its placeholder
+    /// and is not asked for; a later drawing asks again.
+    fn want_at(&mut self, wanted: &Wanted, now: Instant) -> (Option<Pixels>, bool) {
         if self.as_they_are {
             return match self.known.get(wanted) {
                 Some(Pic::Ready(p)) => (Some(p.pixels.clone()), false),
                 _ => (None, false),
             };
         }
+        if self.pass.is_none()
+            && !self.known.contains_key(wanted)
+            && self.known.len() >= MAX_PICTURES
+        {
+            let fresh = |at: &Instant| now.saturating_duration_since(*at) < PICTURE_KEPT;
+            if self
+                .used
+                .front()
+                .and_then(|oldest| self.drawn.get(oldest))
+                .is_some_and(fresh)
+            {
+                return (None, false);
+            }
+        }
+        // Those that went are let go of here, whichever way they went.
+        if self.drawn.len() >= 2 * MAX_PICTURES {
+            let known = &self.known;
+            self.drawn.retain(|w, _| known.contains_key(w));
+        }
+        self.drawn.insert(wanted.clone(), now);
         if let Some(at) = self.used.iter().position(|w| w == wanted) {
             self.used.remove(at);
             if let Some(pass) = &mut self.pass
@@ -968,6 +1001,10 @@ pub const MAX_WATCHED: usize = 6;
 
 /// Pictures kept at once. Beyond that the one not drawn longest goes.
 const MAX_PICTURES: usize = 400;
+
+/// A picture drawn within this long is not let go of for another
+/// ([`Pictures::want_at`]).
+const PICTURE_KEPT: Duration = Duration::from_secs(5);
 
 /// How large the pictures kept may be together, decoded (see
 /// [`Pictures::arrived`]).
@@ -6195,6 +6232,41 @@ mod tests {
             whole: false,
         };
         assert!(pictures.want(&eph).1);
+    }
+
+    #[test]
+    fn r2_19_one_drawing_does_not_push_its_own_pictures_out() {
+        let face = |n: usize| Wanted::Avatar {
+            server: "s".into(),
+            hash: format!("{n:064x}"),
+        };
+        let mut pictures = Pictures::default();
+        let start = Instant::now();
+        // A member list of more faces than are kept, drawn three times.
+        let mut fetched = 0;
+        for drawing in 0..3u32 {
+            let now = start + Duration::from_millis(100) * drawing;
+            for n in 0..MAX_PICTURES + 50 {
+                let (_, fetch) = pictures.want_at(&face(n), now);
+                if fetch {
+                    fetched += 1;
+                    pictures.arrived(&face(n), large(160));
+                }
+            }
+            assert!(pictures.known.len() <= MAX_PICTURES);
+            assert!(pictures.used.len() <= MAX_PICTURES);
+            assert!(pictures.drawn.len() <= MAX_PICTURES);
+        }
+        // Each that has room is fetched once; the rest show a placeholder.
+        assert_eq!(fetched, MAX_PICTURES);
+        assert!(pictures.want_at(&face(0), start).0.is_some());
+        let (placeholder, fetch) = pictures.want_at(&face(MAX_PICTURES), start);
+        assert!(placeholder.is_none() && !fetch);
+        // Once that drawing is a while ago, another picture takes the place
+        // of the one drawn longest ago, as before.
+        let later = start + PICTURE_KEPT + Duration::from_secs(1);
+        assert!(pictures.want_at(&face(MAX_PICTURES), later).1);
+        assert_eq!(pictures.known.len(), MAX_PICTURES);
     }
 
     #[test]

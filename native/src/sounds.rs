@@ -1566,4 +1566,101 @@ mod tests {
             }
         }
     }
+
+    fn element(id: &[u8], body: &[u8]) -> Vec<u8> {
+        let mut out = id.to_vec();
+        out.push(0x01);
+        out.extend_from_slice(&(body.len() as u64).to_be_bytes()[1..]);
+        out.extend_from_slice(body);
+        out
+    }
+
+    fn webm_that_claims_a_terabyte() -> Vec<u8> {
+        let mut codec = vec![0x86, 0x01];
+        codec.extend_from_slice(&(1u64 << 40).to_be_bytes()[1..]);
+        let entry = [element(&[0xd7], &[1]), element(&[0x83], &[2]), codec].concat();
+        // The elements around it claim more still: the reader holds an
+        // element to the end of the one it is in.
+        let claiming = |id: &[u8], bits: u32, body: &[u8]| {
+            let mut out = id.to_vec();
+            out.push(0x01);
+            out.extend_from_slice(&(1u64 << bits).to_be_bytes()[1..]);
+            out.extend_from_slice(body);
+            out
+        };
+        let tracks = claiming(
+            &[0x16, 0x54, 0xae, 0x6b],
+            42,
+            &claiming(&[0xae], 41, &entry),
+        );
+        let mut file = element(&[0x1a, 0x45, 0xdf, 0xa3], &element(&[0x42, 0x82], b"webm"));
+        // The segment, of no stated length.
+        file.extend_from_slice(&[0x18, 0x53, 0x80, 0x67, 0xff]);
+        file.extend_from_slice(&tracks);
+        file.resize(4096, 0);
+        file
+    }
+
+    #[test]
+    fn r2_18_a_webm_that_claims_a_terabyte_is_refused_and_nothing_aborts() {
+        const CHILD: &str = "SCHATTER_R2_18_1_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            assert!(decode(&webm_that_claims_a_terabyte()).is_err());
+            // Nor behind bytes that look like the start of an MP3, which is
+            // all a server asks of a sound.
+            let mut behind = vec![0xff, 0xfb, 0x90, 0x00];
+            behind.extend_from_slice(&webm_that_claims_a_terabyte());
+            let _ = decode(&behind);
+            return;
+        }
+        let exe = std::env::current_exe().unwrap();
+        let out = std::process::Command::new(exe)
+            .args([
+                "--exact",
+                "sounds::tests::r2_18_a_webm_that_claims_a_terabyte_is_refused_and_nothing_aborts",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{:?}: {said}", out.status);
+        assert!(String::from_utf8_lossy(&out.stdout).contains("1 passed"));
+    }
+
+    #[test]
+    fn r2_18_an_honest_webm_still_plays() {
+        for (name, file) in [
+            (
+                "opus",
+                &include_bytes!("../tests/sounds/tone-opus.webm")[..],
+            ),
+            ("vorbis", include_bytes!("../tests/sounds/tone-vorbis.webm")),
+            (
+                "live",
+                include_bytes!("../tests/sounds/tone-opus-live.webm"),
+            ),
+        ] {
+            let sound = decode(file).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert!(
+                (46_000..=50_000).contains(&sound.len()),
+                "{name}: {}",
+                sound.len()
+            );
+            let peak = sound.iter().fold(0f32, |m, s| m.max(s.abs()));
+            assert!(peak > 0.05 && peak <= 1.0, "{name}: {peak}");
+            // Cut anywhere or damaged anywhere, it ends and nothing panics.
+            for n in (0..file.len()).step_by(23) {
+                let _ = decode(&file[..n]);
+            }
+            for i in (0..file.len().min(700)).chain((700..file.len()).step_by(61)) {
+                let mut damaged = file.to_vec();
+                damaged[i] = damaged[i].wrapping_mul(31).wrapping_add(7);
+                let _ = decode(&damaged);
+                damaged[i] = 0xff;
+                let _ = decode(&damaged);
+            }
+        }
+    }
 }

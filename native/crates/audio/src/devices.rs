@@ -755,7 +755,7 @@ impl Card {
             *lock(&shared.input) = Status::Missing("no thread for the capture".into());
             return;
         }
-        let host = cpal::default_host();
+        let host = crate::host();
         let chosen = chosen(&host, input);
         let slot = if input {
             &mut self.input
@@ -1233,7 +1233,7 @@ pub fn names() -> (Vec<String>, Vec<String>) {
         k.looking = true;
         let known = known.clone();
         spawn("schatter-audio-names", move || {
-            let host = cpal::default_host();
+            let host = crate::host();
             let list = |devices: Option<Vec<cpal::Device>>| -> Vec<String> {
                 devices
                     .unwrap_or_default()

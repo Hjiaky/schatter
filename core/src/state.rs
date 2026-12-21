@@ -556,8 +556,14 @@ impl State {
                 if let Some(log) = self.logs.get_mut(channel)
                     && let Some(at) = log.messages.iter().position(|m| m.id == *id)
                 {
+                    // The message goes whoever the server names: that is
+                    // the server's to do. Who took it out is kept, 64 times
+                    // a log, so a name no key has is not (R2-13-1).
                     let m = log.messages.remove(at);
-                    removed(log, &m, Some(by), *verified);
+                    match crate::wire::id_fits(by) {
+                        true => removed(log, &m, Some(by), *verified),
+                        false => removed(log, &m, None, false),
+                    }
                     self.settle(channel);
                     changed.messages = true;
                 }

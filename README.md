@@ -194,6 +194,23 @@ a `--health-cmd` of its own, or `--no-healthcheck`. Under `--domain` it is
 unhealthy until the first certificate is there. The base images are pinned
 by digest; the Dockerfile says how to move them.
 
+### Back up and restore
+
+Everything a server is lives in its data directory: `schatter.db` (the
+server's key, every message), SQLite's journal beside it (`schatter.db-wal`,
+`schatter.db-shm`) and `files/` (what people attached).
+
+- Stop the server, then copy the whole directory. That is the back-up.
+- Do not copy `schatter.db` alone while the server runs: what was written
+  last is in `schatter.db-wal`, and the copy can be an empty database.
+- To restore, put the whole directory back and start the server.
+
+The server looks after two mistakes here. One data directory is one
+server's: a second one started on it stops with a message, before it touches
+the database. And a server that finds an empty database next to stored files
+does not start: it would be a new server, with a new key, and the files
+would belong to nothing. It says so and removes nothing.
+
 ## Desktop app: releases
 
 The desktop app (`desktop/`) is released as an AppImage and a Windows

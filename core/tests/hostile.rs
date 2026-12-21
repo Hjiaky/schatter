@@ -2541,6 +2541,34 @@ mod fix07 {
     }
 
     #[test]
+    fn r2_13_who_took_a_message_out_is_kept_only_as_long_as_a_key() {
+        // `by` of a `deleted` is kept with the removal, 64 a log. A server
+        // that fills it with megabytes got them kept, log after log.
+        let mut state = state(1, 0);
+        let huge = "z".repeat(1_000_000);
+        for seq in 1..=200 {
+            state.apply(&parse(json!({"t": "message", "m": message("c0", seq)})));
+            let frame = parse(json!({"t": "deleted", "channel": "c0",
+                "id": format!("msg{seq:017}"), "by": huge, "ts": 1, "sig": "ab"}));
+            assert!(!frame.fits());
+            state.apply(&frame);
+        }
+        let log = state.log("c0").unwrap();
+        // The messages are gone all the same: that is the server's to do.
+        assert!(log.messages.is_empty());
+        assert!(!log.removed.is_empty());
+        assert!(log.removed.iter().all(|r| r.by.is_none() && !r.signed));
+        // One that names a key is kept as before.
+        state.apply(&parse(json!({"t": "message", "m": message("c0", 300)})));
+        let frame = parse(json!({"t": "deleted", "channel": "c0",
+            "id": format!("msg{:017}", 300), "by": USER, "ts": 1, "sig": "ab"}));
+        assert!(frame.fits());
+        state.apply(&frame);
+        let last = state.log("c0").unwrap().removed.last().unwrap();
+        assert_eq!(last.by.as_deref(), Some(USER));
+    }
+
+    #[test]
     fn a_message_larger_than_any_server_sends_is_not_kept() {
         // As it comes from a server: refused when read, or left out by the
         // session's checks and the state it is handed to (main's way, one
@@ -4238,4 +4266,34 @@ async fn a_challenge_after_the_login_is_not_believed() {
         next(&mut session).await,
         Event::Closed(Closed::Remote(_))
     ));
+}
+
+#[tokio::test]
+async fn r2_29_a_first_frame_that_nests_without_end_ends_the_connection_only() {
+    // `desktop` and `native` are read as whatever JSON a server sends, in
+    // the first frame, before the server has proved its key. JSON that asks
+    // to be read again from a string inside it, round after round, ran
+    // serde_json out of stack before 1.0.157: an abort, not an error.
+    for field in ["desktop", "native"] {
+        let options = server(move |mut ws| async move {
+            hear(&mut ws).await;
+            let mut nested = "1".to_owned();
+            for _ in 0..14 {
+                let inner = serde_json::to_string(&nested).unwrap();
+                nested = format!(
+                    r#"{}{{"$serde_json::private::RawValue":{inner}}}{}"#,
+                    "[".repeat(120),
+                    "]".repeat(120)
+                );
+            }
+            let id = me().id().to_owned();
+            let text = format!(
+                r##"{{"t":"challenge","v":1,"server":{{"id":"{id}","name":"Trap","open":true,"{field}":{nested}}},"nonce":"ab","sig":"00"}}"##
+            );
+            let _ = ws.send(Message::Text(text.into())).await;
+            park(ws).await;
+        })
+        .await;
+        assert!(connect(&options).await.is_err(), "{field}");
+    }
 }

@@ -24,6 +24,50 @@ struct TestServer {
     dir: std::path::PathBuf,
 }
 
+/// The servers this test binary runs, by data directory: a directory is
+/// one server's at a time, so a test that starts a second one in it stops
+/// the first ([`stop`]), as a restart does.
+static RUNNING: std::sync::Mutex<Vec<Running>> = std::sync::Mutex::new(Vec::new());
+
+/// A data directory, what stops the server in it, and its task.
+type Running = (
+    std::path::PathBuf,
+    tokio::sync::oneshot::Sender<()>,
+    tokio::task::JoinHandle<()>,
+);
+
+/// Serves `server`, whose data directory is `dir`, until [`stop`].
+fn serving(server: Server, dir: &std::path::Path) {
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let task = tokio::spawn(async move {
+        let _ = server
+            .serve(async move {
+                // Dropped without a word (the test ended): serve on.
+                if stopped.await.is_err() {
+                    std::future::pending::<()>().await;
+                }
+            })
+            .await;
+    });
+    RUNNING.lock().unwrap().push((dir.to_owned(), stop, task));
+}
+
+/// Stops the server running in `dir`, if this test started one, and waits
+/// until it has let go of the directory.
+async fn stop(dir: &std::path::Path) {
+    let found = {
+        let mut running = RUNNING.lock().unwrap();
+        running
+            .iter()
+            .position(|(d, _, _)| d == dir)
+            .map(|at| running.swap_remove(at))
+    };
+    if let Some((_, stop, task)) = found {
+        let _ = stop.send(());
+        let _ = task.await;
+    }
+}
+
 impl Drop for TestServer {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.dir);
@@ -47,7 +91,7 @@ async fn start_in(dir: std::path::PathBuf, extra_args: &[&str]) -> TestServer {
     let server = Server::bind(Config::parse_from(args)).await.unwrap();
     let addr = server.addr;
     let claim = server.claim_token.clone().unwrap();
-    tokio::spawn(server.serve(std::future::pending()));
+    serving(server, dir.as_ref());
     TestServer { addr, claim, dir }
 }
 
@@ -1887,9 +1931,9 @@ async fn what_is_said_in_a_channel_goes_to_exactly_those_who_may_view_it() {
     let server = TestServer {
         addr: bound.addr,
         claim: bound.claim_token.clone().unwrap(),
-        dir,
+        dir: dir.clone(),
     };
-    tokio::spawn(bound.serve(std::future::pending()));
+    serving(bound, &dir);
 
     let (mut owner, ready) = Client::connect(
         &server,
@@ -6337,7 +6381,7 @@ async fn the_voice_port_answers_no_stranger() {
         let server = Server::bind(Config::parse_from(args)).await.unwrap();
         let addr = server.addr;
         let claim = server.claim_token.clone().unwrap();
-        tokio::spawn(server.serve(std::future::pending()));
+        serving(server, dir.as_ref());
         TestServer { addr, claim, dir }
     };
     let join = Join {
@@ -7078,6 +7122,7 @@ async fn a_claim_link_nobody_used_is_not_made_anew_while_there_is_an_owner() {
         .unwrap();
 
     // The next start offers the server to nobody.
+    stop(&dir).await;
     let again = Server::bind(args(&dir)).await.unwrap();
     assert_eq!(again.claim_token, None);
     let left: i64 = database(&server)
@@ -8004,9 +8049,10 @@ async fn restart_in(dir: &std::path::Path, extra_args: &[&str]) -> TestServer {
         format!("--data-dir={}", dir.display()),
     ];
     args.extend(extra_args.iter().map(|s| (*s).to_owned()));
+    stop(dir).await;
     let server = Server::bind(Config::parse_from(args)).await.unwrap();
     let addr = server.addr;
-    tokio::spawn(server.serve(std::future::pending()));
+    serving(server, dir);
     TestServer {
         addr,
         claim: String::new(),
@@ -8442,7 +8488,7 @@ async fn a_connection_that_does_not_read_misses_table_data_and_stays() {
     let app = server.app.clone();
     let addr = server.addr;
     let claim = server.claim_token.clone().unwrap();
-    tokio::spawn(server.serve(std::future::pending()));
+    serving(server, dir.as_ref());
     let server = TestServer { addr, claim, dir };
     let join = Join {
         name: "Olivia",
@@ -9565,6 +9611,7 @@ async fn cases_are_switched_and_their_group_named_by_the_owner_alone() {
 async fn bound_in(
     dir: &std::path::Path,
 ) -> (TestServer, std::sync::Arc<schatter_server::app::App>) {
+    stop(dir).await;
     let bound = Server::bind(Config::parse_from([
         "schatter".to_owned(),
         "--listen=127.0.0.1:0".to_owned(),
@@ -9580,7 +9627,7 @@ async fn bound_in(
         claim: bound.claim_token.clone().unwrap_or_default(),
         dir: dir.to_owned(),
     };
-    tokio::spawn(bound.serve(std::future::pending()));
+    serving(bound, dir);
     (server, app)
 }
 
@@ -11176,6 +11223,68 @@ async fn a_sound_that_asks_a_decoder_for_too_much_is_refused() {
     assert_eq!(sounds[0]["name"], "Fine");
 }
 
+/// R2-18-1: a WebM or a WAV that states lengths the file does not hold
+/// makes a reader that believes them ask for a terabyte, which ends the
+/// native client of everyone who presses the pad. Such a file is not taken
+/// as a sound; the honest ones are.
+#[tokio::test]
+async fn a_sound_that_states_more_than_it_holds_is_refused() {
+    let (_server, mut owner, _, mut others) = server_with(&["Mia"]).await;
+    let mut mia = others.pop().unwrap();
+    let add = |name: &str, file: &[u8]| json!({"t": "sound_add", "name": name, "color": "#aa3355", "role": "member", "data": b64(file)});
+
+    // A WebM: a segment of no stated length, in it a track list, an entry
+    // and a codec name that claim 2^42, 2^41 and 2^40 bytes.
+    let claiming = |id: &[u8], bits: u32, body: &[u8]| {
+        let mut out = id.to_vec();
+        out.push(0x01);
+        out.extend_from_slice(&(1u64 << bits).to_be_bytes()[1..]);
+        out.extend_from_slice(body);
+        out
+    };
+    let mut webm = vec![0x1a, 0x45, 0xdf, 0xa3, 0x87, 0x42, 0x82, 0x84];
+    webm.extend_from_slice(b"webm");
+    webm.extend_from_slice(&[0x18, 0x53, 0x80, 0x67, 0xff]);
+    webm.extend_from_slice(&claiming(
+        &[0x16, 0x54, 0xae, 0x6b],
+        42,
+        &claiming(&[0xae], 41, &claiming(&[0x86], 40, b"")),
+    ));
+    webm.resize(4096, 0);
+    owner.send(add("Webm", &webm)).await;
+    assert_eq!(owner.error().await.0, "bad_request");
+
+    // A WAV: a tag of four gigabytes in a list of twelve bytes.
+    let mut wav = b"RIFF\x40\0\0\0WAVEfmt \x10\0\0\0".to_vec();
+    wav.extend_from_slice(&[1, 0, 1, 0, 0x44, 0xac, 0, 0, 0x88, 0x58, 1, 0, 2, 0, 16, 0]);
+    let samples = b"data\x04\0\0\0\0\0\0\0";
+    let mut bomb = wav.clone();
+    bomb.extend_from_slice(b"LIST\x0c\0\0\0INFOINAM\xf0\xff\xff\xff");
+    bomb.extend_from_slice(samples);
+    owner.send(add("Wav", &bomb)).await;
+    assert_eq!(owner.error().await.0, "bad_request");
+
+    // The honest ones are taken: a WAV, and WebM as an encoder and as a
+    // recording write it.
+    wav.extend_from_slice(samples);
+    owner.send(add("Wav", &wav)).await;
+    owner
+        .send(add("Opus", include_bytes!("fixtures/tone-opus.webm")))
+        .await;
+    owner
+        .send(add("Live", include_bytes!("fixtures/tone-opus-live.webm")))
+        .await;
+    let ready = mia
+        .resynced(|r| r["soundboard"]["sounds"][2].is_object())
+        .await;
+    let sounds = ready["soundboard"]["sounds"].as_array().unwrap();
+    let names: Vec<&str> = sounds.iter().filter_map(|s| s["name"].as_str()).collect();
+    assert_eq!(names.len(), 3, "{names:?}");
+    for name in ["Wav", "Opus", "Live"] {
+        assert!(names.contains(&name), "{names:?}");
+    }
+}
+
 /// R06-6, R06-10: a download is saved under the name it was attached as
 /// in a channel the member may see, not the one in the address, and a
 /// browser keeps it for minutes, not a year.
@@ -11395,10 +11504,99 @@ async fn files_no_upload_names_are_swept_at_start() {
     std::fs::write(&foreign, b"mine").unwrap();
     assert!(at(&kept).exists());
 
+    stop(&dir).await;
     let _server = start_in(dir.clone(), &["--open"]).await;
     assert!(!at(&orphan).exists());
     assert!(at(&kept).exists());
     assert!(foreign.exists());
+}
+
+/// R2-33-1: a database that is empty next to stored files is not the one
+/// of this data directory (an empty file, a copy made while the server ran
+/// and without its journal). The server does not start on it: it would
+/// make itself a new key and sweep every upload away as named by nothing.
+#[tokio::test]
+async fn an_empty_database_beside_uploads_starts_no_server() {
+    let dir = std::env::temp_dir().join(format!("schatter-test-{}", auth::random_hex::<8>()));
+    let (key, kept) = {
+        let server = start_in(dir.clone(), &["--open"]).await;
+        let (mut mia, ready) = Client::connect(
+            &server,
+            new_key(),
+            Join {
+                name: "Mia",
+                ..Default::default()
+            },
+        )
+        .await;
+        let text = channel_id(&ready, "text");
+        let h = mia.upload(&server, &text, &blob(2000)).await;
+        // Kept alive past the drop below, which would remove the directory.
+        std::mem::forget(server);
+        (mia.server_id.clone(), h)
+    };
+    let at = dir.join("files").join(&kept[..2]).join(&kept);
+    assert!(at.exists());
+    let args = || {
+        Config::parse_from([
+            "schatter".to_owned(),
+            "--listen=127.0.0.1:0".to_owned(),
+            "--voice-port=0".to_owned(),
+            "--voice-ip=127.0.0.1".to_owned(),
+            "--open".to_owned(),
+            format!("--data-dir={}", dir.display()),
+        ])
+    };
+
+    // While it runs, the directory is its alone (R2-33-3): a second server
+    // would migrate the database under it and sweep what it is storing.
+    let second = Server::bind(args()).await.err().expect("a second server");
+    assert!(
+        second.to_string().contains("another Schatter server"),
+        "{second}"
+    );
+    stop(&dir).await;
+
+    // The database is put aside, journal and all, and an empty file takes
+    // its place, as a copy of `schatter.db` alone is while the data is in
+    // the journal.
+    let names = ["schatter.db", "schatter.db-wal", "schatter.db-shm"];
+    let aside = dir.join("aside");
+    std::fs::create_dir(&aside).unwrap();
+    for name in names {
+        let _ = std::fs::rename(dir.join(name), aside.join(name));
+    }
+    let clear = || {
+        for name in names {
+            let _ = std::fs::remove_file(dir.join(name));
+        }
+    };
+    std::fs::write(dir.join("schatter.db"), b"").unwrap();
+    let refused = Server::bind(args()).await.err().expect("no server");
+    assert!(refused.to_string().contains("is empty"), "{refused}");
+    assert!(at.exists(), "the upload went with the refusal");
+    // With no database at all it is the same.
+    clear();
+    assert!(Server::bind(args()).await.is_err());
+    assert!(at.exists());
+
+    // The right database back: the same server, and the file is there.
+    clear();
+    for name in names {
+        let _ = std::fs::rename(aside.join(name), dir.join(name));
+    }
+    let again = restart_in(&dir, &["--open"]).await;
+    let (mia, _) = Client::connect(
+        &again,
+        new_key(),
+        Join {
+            name: "Mia2",
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(mia.server_id, key);
+    assert!(at.exists());
 }
 
 // fix-05: database costs, tables, small leaks
