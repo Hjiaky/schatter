@@ -47,7 +47,9 @@ See the [roadmap](docs/ARCHITECTURE.md#roadmap).
 - **Screen sharing** inside voice channels, with the screen's sound in stereo
   where the browser can capture it. Share as text (kept sharp) or as a game
   (kept smooth, 60 fps); resolution, frame rate and bitrate are your choice.
-  Nobody receives a stream they did not click on.
+  Nobody receives a stream they did not click on. A share can say what it
+  shows ("Oxo is showing: Factorio"): the desktop app offers the window's
+  title, which you see, change or remove, or switch off for good.
 - **Text channels** with history, unread markers that follow you to your
   other devices, and signed messages: every message carries its author's
   signature, so a server cannot forge them. Edit and delete, reply, react

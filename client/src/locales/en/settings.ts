@@ -107,6 +107,9 @@ export default {
   'settings.screen.auto': 'Automatic',
   'settings.screen.upTo': 'With these choices: up to {mbit} Mbit/s.',
   'settings.screen.now': 'Sending now: {detail}',
+  'settings.screen.title': 'Send the window title when sharing',
+  'settings.screen.titleHint':
+    'A share of a window starts with the title of that window, for everyone who sees the channel and for the server to read. It stands under your preview, where you can change it or take it away. Switched off, a share starts without a title.',
   'settings.screen.gpu': 'Encode shares on the graphics card',
   'settings.screen.gpuHint':
     'Leaves the processor to the game. On Linux this is experimental and works with AMD and Intel graphics; if a share stays black, switch it off again.',

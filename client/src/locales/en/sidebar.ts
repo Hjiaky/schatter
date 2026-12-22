@@ -91,6 +91,9 @@ export default {
 
   // The user panel at the bottom.
   'sidebar.user.settings': 'Settings',
+  'sidebar.user.menu': 'More',
+  'sidebar.user.dnd': 'Do not disturb',
+  'sidebar.user.dndOn': 'Do not disturb: no notifications and no sounds',
 
   // The server rail.
   'sidebar.rail.servers': 'Servers',

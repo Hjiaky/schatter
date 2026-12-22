@@ -8,10 +8,10 @@ use anyhow::Result;
 use axum::extract::ws::{Message as WsMessage, WebSocket};
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
-use schatter_proto::valid_id;
+use schatter_proto::{is_invisible, valid_id};
 use tokio::sync::mpsc;
 
-use crate::app::{App, CaseChange, Out, Outbox, Perm};
+use crate::app::{App, CaseChange, Out, Outbox, Perm, all_listed};
 use crate::auth;
 use crate::budget::{Budgets, TokenBucket};
 use crate::db::{self, Audit, InsertMessage, NewMessage, Page};
@@ -184,7 +184,21 @@ fn enter(
     outbox: &Outbox,
     ip: Option<IpAddr>,
 ) -> Reply<(SessionId, String, Arc<Budgets>)> {
-    let (mut me, counted) = admit(app, &asking, ip)?;
+    let Admitted {
+        member: mut me,
+        counted,
+        claimed,
+    } = admit(app, &asking, ip)?;
+    // Who was owner is an admin now, and the new one may be here already on
+    // other connections. Told before anything below can turn this one away:
+    // the server has changed hands either way.
+    if claimed {
+        // No mute of a moderator's holds for an owner (`db::set_owner`).
+        app.voice_gag(&me.id, false);
+        if let Err(e) = resync(app, None) {
+            tracing::error!("telling everyone of the new owner: {e:#}");
+        }
+    }
     // Coming and going is told to everyone and each arrival is sent the
     // whole server, so a member can only connect so often. Counted in
     // `admit` already where the member was known.
@@ -200,8 +214,9 @@ fn enter(
     };
     me.online = true;
     let greeted = (|| -> Result<()> {
-        app.send_to(session, &ready_for(app, &me)?);
-        if let Some(names) = dm_peer_names(app, &me)? {
+        let (ready, names) = ready_for(app, &Common::read(app)?, &me)?;
+        app.send_to(session, &ready);
+        if let Some(names) = names {
             app.send_to(session, &names);
         }
         Ok(())
@@ -427,10 +442,19 @@ fn connecting_too_often() -> Reject {
     )
 }
 
-/// Who may come in. Also says whether a login was counted against the
-/// member's `logins` already, which is done before the database is asked
-/// where the server knows their budgets.
-fn admit(app: &App, asking: &Asking, ip: Option<IpAddr>) -> Reply<(Member, bool)> {
+/// Someone who may come in.
+struct Admitted {
+    member: Member,
+    /// Whether this login was counted against the member's `logins`
+    /// already, which is done before the database is asked where the
+    /// server knows their budgets.
+    counted: bool,
+    /// Whether this login made them the owner.
+    claimed: bool,
+}
+
+/// Who may come in.
+fn admit(app: &App, asking: &Asking, ip: Option<IpAddr>) -> Reply<Admitted> {
     let Asking {
         server_nonce,
         user,
@@ -577,25 +601,68 @@ fn admit(app: &App, asking: &Asking, ip: Option<IpAddr>) -> Reply<(Member, bool)
                 "This claim link is not valid (anymore).",
             ));
         }
-        member.role = Role::Owner;
+        member = app
+            .db
+            .user(user)?
+            .ok_or_else(|| anyhow::anyhow!("the new owner is not there"))?;
         tracing::info!("{} ({}) claimed ownership", member.name, &member.id[..8]);
     }
-    Ok((member, counted))
+    Ok(Admitted {
+        member,
+        counted,
+        claimed: claims_ownership,
+    })
 }
 
-/// Everything a client needs to show the server, as `me` may see it.
-fn ready_for(app: &App, me: &Member) -> Result<ServerMsg> {
-    let mut channels = app.db.channels(&me.id)?;
-    channels.retain(|c| app.can(me, Perm::View, c));
-    for c in &mut channels {
-        c.can = Perm::ALL
-            .into_iter()
-            .filter(|perm| app.can(me, *perm, c))
-            .map(Perm::as_str)
-            .collect();
-        c.restricted = app.restricted(&c.id);
+/// What a `ready` says that does not depend on whom it is for, read once
+/// and told to as many as there are. Lives for one operation inside the
+/// turn, so nothing can change under it.
+struct Common {
+    lists: db::Lists,
+    members: Vec<Member>,
+    /// `members` as JSON.
+    json: Box<serde_json::value::RawValue>,
+    server: ServerInfo,
+    groups: Vec<Group>,
+    slots: SoundSlots,
+    sounds: Vec<Sound>,
+    cases_group: Option<String>,
+}
+
+impl Common {
+    fn read(app: &App) -> Result<Self> {
+        let members = app.members()?;
+        Ok(Self {
+            json: serde_json::value::to_raw_value(&members)?,
+            members,
+            lists: app.db.lists(None)?,
+            server: app.server_info(),
+            groups: app.db.groups()?,
+            slots: sound_slots(app)?,
+            sounds: app.db.sounds()?,
+            cases_group: app.cases_group()?,
+        })
     }
-    Ok(ServerMsg::Ready {
+}
+
+/// Everything a client needs to show the server, as `me` may see it, and
+/// the names of the people `me` has a conversation with who are not members
+/// anymore. `ready` lists members only, so without these the conversation
+/// would show a bare key. Only these peers are named, never all former
+/// members.
+fn ready_for(app: &App, all: &Common, me: &Member) -> Result<(ServerMsg, Option<ServerMsg>)> {
+    let mut channels = app.db.channels(&me.id)?;
+    for c in &mut channels {
+        c.can = all_listed(&all.lists, me, &c.id);
+        c.restricted = !all.lists.subjects(&c.id, Perm::View.as_str()).is_empty();
+    }
+    channels.retain(|c| !c.can.is_empty());
+    let dms = app.db.dms(&me.id)?;
+    let peers: Vec<String> = dms.iter().map(|dm| dm.peer.clone()).collect();
+    let mut members = app.db.user_names(&peers)?;
+    members.retain(|m| m.gone);
+    let names = (!members.is_empty()).then_some(ServerMsg::Members { members });
+    let ready = ServerMsg::Ready {
         file_key: app.file_key(&me.id),
         storage: if me.role >= Role::Admin {
             Some(Storage {
@@ -608,26 +675,28 @@ fn ready_for(app: &App, me: &Member) -> Result<ServerMsg> {
             None
         },
         me: me.clone(),
-        server: app.server_info(),
+        server: all.server.clone(),
         channels,
-        members: app.members()?,
-        voice: app.voice_states(me),
+        members: all.json.clone(),
+        voice: app.voice_states(me, &all.lists),
         prefs: app.db.notify_prefs(&me.id)?,
-        groups: app.db.groups()?,
-        dms: app.db.dms(&me.id)?,
+        groups: all.groups.clone(),
+        dms,
         blocked: app.db.blocked_by(&me.id)?,
         dm_open: app.db.dm_open(&me.id)?,
         soundboard: Soundboard {
-            slots: sound_slots(app)?,
-            sounds: {
-                let mut sounds = app.db.sounds()?;
-                sounds.retain(|s| s.role <= me.role);
-                sounds
-            },
+            slots: all.slots,
+            sounds: all
+                .sounds
+                .iter()
+                .filter(|s| s.role <= me.role)
+                .cloned()
+                .collect(),
         },
         cases: app.db.case_state(&me.id, today())?,
-        cases_group: app.cases_group()?,
-    })
+        cases_group: all.cases_group.clone(),
+    };
+    Ok((ready, names))
 }
 
 /// What someone may see or do has changed (a role, a group, an access
@@ -636,42 +705,32 @@ fn ready_for(app: &App, me: &Member) -> Result<ServerMsg> {
 // ponytail: a whole `ready` to every online session per change; send a
 // diff if a server ever has thousands online.
 fn resync(app: &App, user: Option<&str>) -> Result<()> {
-    let users = match user {
-        Some(user) => vec![user.to_owned()],
-        None => app.online_users().into_iter().collect(),
-    };
     // One user whose `ready` cannot be read must not keep the others from
     // theirs, nor voice and tables from what the database now says (R04-7):
     // the first error is returned after all that.
     let mut failed = None;
-    for user in users {
-        let told = (|| -> Result<()> {
-            if let Some(mut member) = app.db.user(&user)? {
-                member.online = app.is_online(&user);
-                app.send_to_user(&user, &ready_for(app, &member)?);
-                if let Some(names) = dm_peer_names(app, &member)? {
-                    app.send_to_user(&user, &names);
+    match Common::read(app) {
+        Ok(all) => {
+            let told = |m: &&Member| m.online && user.is_none_or(|user| user == m.id);
+            for me in all.members.iter().filter(told) {
+                match ready_for(app, &all, me) {
+                    Ok((ready, names)) => {
+                        app.send_to_user(&me.id, &ready);
+                        if let Some(names) = names {
+                            app.send_to_user(&me.id, &names);
+                        }
+                    }
+                    Err(e) => {
+                        failed.get_or_insert(e);
+                    }
                 }
             }
-            Ok(())
-        })();
-        if let Err(e) = told {
-            failed.get_or_insert(e);
         }
+        Err(e) => failed = Some(e),
     }
     app.voice_reconcile();
     app.tables_reconcile();
     failed.map_or(Ok(()), Err)
-}
-
-/// Names of the people `me` has a conversation with who are not members
-/// anymore. `ready` lists members only, so without this the conversation
-/// would show a bare key. Only these peers are named, never all former members.
-fn dm_peer_names(app: &App, me: &Member) -> Result<Option<ServerMsg>> {
-    let ids: Vec<String> = app.db.dms(&me.id)?.into_iter().map(|dm| dm.peer).collect();
-    let mut members = app.db.user_names(&ids)?;
-    members.retain(|m| m.gone);
-    Ok((!members.is_empty()).then_some(ServerMsg::Members { members }))
 }
 
 struct Conn {
@@ -955,10 +1014,11 @@ impl Conn {
                 .delete_message(&me, &channel, &id, ts, &sig)
                 .map_err(|r| r.with_ref(&id)),
 
+            // Moderators see all of them, everyone else those they made.
             ClientMsg::InviteList => {
-                require(&me, Role::Mod)?;
                 self.read()?;
-                let invites = app.db.invites()?;
+                let by = (me.role < Role::Mod).then_some(&*me.id);
+                let invites = app.db.invites(by)?;
                 app.send_to(self.session, &ServerMsg::Invites { invites });
                 Ok(())
             }
@@ -1617,9 +1677,10 @@ impl Conn {
                 Ok(())
             }
 
-            ClientMsg::ScreenStart { audio } => (|| {
+            ClientMsg::ScreenStart { audio, title } => (|| {
                 self.limit(&self.budgets.voice)?;
                 active(&me)?;
+                let title = clean_screen_title(title.as_deref())?;
                 // Nothing a silenced member sends is passed on: their share
                 // would be announced to everyone and shown to nobody.
                 if let Some(channel) = app.voice_channel_of(&self.user)
@@ -1629,7 +1690,7 @@ impl Conn {
                 {
                     return Err(Reject::forbidden());
                 }
-                if !app.screen_share(self.session, true, audio) {
+                if !app.screen_share(self.session, true, audio, title) {
                     return Err(Reject::bad("Join a voice channel first."));
                 }
                 Ok(())
@@ -1637,9 +1698,31 @@ impl Conn {
             .map_err(|r: Reject| r.with_ref("screen_start")),
 
             ClientMsg::ScreenStop => {
-                app.screen_share(self.session, false, false);
+                app.screen_share(self.session, false, false, None);
                 Ok(())
             }
+
+            ClientMsg::ScreenTitle { title } => (|| {
+                self.limit(&self.budgets.screen_title)?;
+                active(&me)?;
+                let title = clean_screen_title(title.as_deref())?;
+                // Whoever may not share here now names no share either,
+                // whatever was so when theirs started.
+                if let Some(channel) = app.voice_channel_of(&self.user)
+                    && (!app.allowed(&me, Perm::Share, &channel)
+                        || !app.allowed(&me, Perm::Speak, &channel)
+                        || app.voice_silenced(&self.user))
+                {
+                    return Err(Reject::forbidden());
+                }
+                // The share is this connection's: another device of the
+                // same member, or someone who shares nothing, has none.
+                if !app.screen_title(self.session, title) {
+                    return Err(Reject::bad("Share a screen first."));
+                }
+                Ok(())
+            })()
+            .map_err(|r: Reject| r.with_ref("screen_title")),
 
             ClientMsg::ScreenWatch { user, watch } => {
                 self.limit(&self.budgets.voice_signal)?;
@@ -2207,6 +2290,8 @@ impl Conn {
                         return Err(Reject::forbidden());
                     }
                     if self.commit(audit, |tx| db::set_owner(tx, &user))?.is_some() {
+                        // No mute of a moderator's holds for an owner.
+                        app.voice_gag(&user, false);
                         self.broadcast_member(&me.id)?;
                         self.broadcast_member(&user)?;
                         resync(app, Some(&me.id))?;
@@ -2432,8 +2517,12 @@ impl Conn {
                     MAX_INVITES_PER_MEMBER
                 };
                 if app.db.live_invites_by(&me.id)? >= most {
+                    let help = match me.role >= Role::Mod {
+                        true => "Revoke some first.",
+                        false => "Revoke some, or ask a moderator to.",
+                    };
                     return Err(Reject::bad(format!(
-                        "You have {most} invites that still work. Revoke some first."
+                        "You have {most} invites that still work. {help}"
                     )));
                 }
                 // A retried action gets no second code: the client asks again
@@ -2450,11 +2539,16 @@ impl Conn {
             }
 
             Action::InviteRevoke { code } => {
-                require(me, Role::Mod)?;
-                if !auth::is_code(&code) || !app.db.invite_exists(&code)? {
+                let maker = match auth::is_code(&code) {
+                    true => app.db.invite_maker(&code)?,
+                    false => None,
+                };
+                // Moderators end any of them, everyone else those they made:
+                // someone else's is refused like one that is not there.
+                if maker.is_none_or(|maker| me.role < Role::Mod && maker != me.id) {
                     return Err(Reject::not_found("Invite"));
                 }
-                self.commit(audit, |tx| db::delete_invite(tx, &code))?;
+                self.commit(audit, |tx| db::revoke_invite(tx, &code))?;
             }
 
             Action::ChannelCreate { name, kind, view } => {
@@ -2521,7 +2615,10 @@ impl Conn {
                         "Topics are one line of at most 200 characters.",
                     ));
                 }
-                if position.is_some_and(|p| !(0..=100_000).contains(&p)) {
+                // Up to one behind the last, which can stand further back than
+                // that on a server from before places were counted anew.
+                let most = app.db.last_position()?.saturating_add(1).max(100_000);
+                if position.is_some_and(|p| !(0..=most).contains(&p)) {
                     return Err(Reject::bad("Invalid position."));
                 }
                 // Moving a channel to where it is, ahead of none that
@@ -2935,7 +3032,20 @@ impl Conn {
         // Checked like a new message, but an edit pings nobody. After the
         // signature (fix-05, R07-5): an unsigned probe learns nothing of
         // who may see the channel.
-        self.check_mentions(me, channel, &info)?;
+        // Only what the edit adds: whoever the message named already could be
+        // named then, and may have left since.
+        let added = MetaInfo {
+            at: info
+                .at
+                .iter()
+                .filter(|user| !before.at.contains(user))
+                .cloned()
+                .collect(),
+            all: info.all && !before.all,
+            here: info.here && !before.here,
+            ..MetaInfo::default()
+        };
+        self.check_mentions(me, channel, &added)?;
         self.count_text(content, meta, 0)?;
         let keep: Vec<&str> = info.files.iter().map(|f| f.h.as_str()).collect();
         let gone = app.db.edit_message(id, content, meta, ts, sig, &keep)?;
@@ -3157,12 +3267,7 @@ impl Conn {
         let mut mentions = self.check_mentions(me, channel, &info)?;
         if info.here {
             // Everyone online now, which is who would see a ping "here".
-            mentions.extend(app.online_users());
-            let seeing = |user: &String| {
-                let member = app.db.user(user).ok().flatten();
-                member.is_some_and(|m| app.allowed(&m, Perm::View, channel))
-            };
-            mentions.retain(seeing);
+            mentions.extend(app.sessions_of(&app.audience(channel)).into_values());
         }
         mentions.retain(|user| user != &me.id);
         mentions.sort();
@@ -3218,11 +3323,17 @@ impl Conn {
         })? {
             InsertMessage::Inserted(m) => {
                 // The first message is how the other side learns that the
-                // conversation exists.
-                if let Some(peer) = peer.filter(|_| target.last_seq == 0)
-                    && let Some(dm) = app.db.dm(channel, &peer)?
-                {
-                    app.send_to_user(&peer, &ServerMsg::Dm { dm });
+                // conversation exists, and so do the author's other devices:
+                // `dm_open` was answered to the one connection that asked.
+                if let Some(peer) = peer.filter(|_| target.last_seq == 0) {
+                    if let Some(dm) = app.db.dm(channel, &peer)? {
+                        app.send_to_user(&peer, &ServerMsg::Dm { dm });
+                    }
+                    if let Some(dm) = app.db.dm(channel, &me.id)? {
+                        let mut mine = app.sessions_of(&Some([me.id.clone()].into()));
+                        mine.remove(&self.session);
+                        app.send_to_sessions(mine.keys(), &ServerMsg::Dm { dm });
+                    }
                 }
                 app.broadcast_channel(channel, &ServerMsg::Message { m: *m });
                 Ok(())
@@ -3619,8 +3730,13 @@ impl Conn {
         if info.dir != "/" && !app.can(me, Perm::ManageMessages, channel) {
             return Err(Reject::forbidden());
         }
-        // One `uploads` row backs one attachment, so no hash twice.
+        // One `uploads` row backs one attachment, so no file twice. Two
+        // different pictures can look the same in small, though.
         let mut seen = std::collections::HashSet::new();
+        let twice = || Reject::bad("A file can be attached once only.");
+        if !info.files.iter().all(|f| seen.insert(&f.h)) {
+            return Err(twice());
+        }
         let missing = || Reject::bad("A file of this message was not uploaded by you.");
         for f in &info.files {
             let Some((size, _)) = app.db.uploaded(&me.id, &f.h)? else {
@@ -3630,7 +3746,10 @@ impl Conn {
                 return Err(Reject::bad("The size of a file is not what was uploaded."));
             }
             if let Some(t) = &f.t {
-                let (size, mime) = app.db.uploaded(&me.id, t)?.ok_or_else(missing)?;
+                if seen.contains(t) {
+                    return Err(twice());
+                }
+                let (size, mime) = app.db.thumbnail(&me.id, t)?.ok_or_else(missing)?;
                 let small = || {
                     Reject::bad(format!(
                         "A thumbnail is a PNG, JPEG, GIF or WebP of at most 64 KB and \
@@ -3652,12 +3771,6 @@ impl Conn {
                 if !fits {
                     return Err(small());
                 }
-            }
-            if std::iter::once(&f.h)
-                .chain(f.t.as_ref())
-                .any(|h| !seen.insert(h))
-            {
-                return Err(Reject::bad("A file can be attached once only."));
             }
         }
         Ok(())
@@ -3932,6 +4045,37 @@ fn check_poke_text(text: &str) -> Reply {
         )));
     }
     Ok(())
+}
+
+/// What a sharer says their screen shows, as it is passed on: trimmed, and
+/// none when nothing is left. It stands beside their name for everyone who
+/// sees the channel, so it is one line of at most [`MAX_SCREEN_TITLE`]
+/// characters with nothing that turns it around and something in it to read
+/// ([`schatter_proto::screen_title_ok`]). As sent it is at most four bytes for each
+/// character it may have, white space included.
+fn clean_screen_title(title: Option<&str>) -> Result<Option<String>, Reject> {
+    let Some(title) = title else {
+        return Ok(None);
+    };
+    let refused = || {
+        Reject::bad(format!(
+            "A share's title is one line of at most {MAX_SCREEN_TITLE} characters."
+        ))
+    };
+    if title.len() > MAX_SCREEN_TITLE.saturating_mul(4) {
+        return Err(refused());
+    }
+    let title = title.trim();
+    if title.is_empty() {
+        return Ok(None);
+    }
+    if title.chars().all(|c| c.is_whitespace() || is_invisible(c)) {
+        return Err(Reject::bad("A share's title needs something to read."));
+    }
+    if !schatter_proto::screen_title_ok(title) {
+        return Err(refused());
+    }
+    Ok(Some(title.to_owned()))
 }
 
 /// A time a client names (unix ms): the author's clock in what they sign,
@@ -4237,24 +4381,6 @@ fn clean_name(name: &str, max: usize) -> Option<String> {
     Some(name.to_owned())
 }
 
-/// Characters that change how text is displayed without being visible:
-/// direction overrides, zero-width characters and blank fillers. They let
-/// one name be rendered as another, or as nothing, so they are not allowed
-/// in the names of people, channels, groups and sounds.
-fn is_invisible(c: char) -> bool {
-    matches!(c,
-        '\u{00AD}' | '\u{061C}' | '\u{180E}' | '\u{200B}'..='\u{200F}'
-        | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}'
-        // Line and paragraph separators, which are no control characters.
-        | '\u{2028}' | '\u{2029}'
-        // Fillers that are letters to Unicode and blank to the eye: a name
-        // made of them is no name.
-        | '\u{115F}' | '\u{1160}' | '\u{2800}' | '\u{3164}' | '\u{FFA0}'
-        // Tags, variation selectors beyond the emoji one, and what is
-        // nobody's to assign.
-        | '\u{E0000}'..='\u{E0FFF}' | '\u{FFF9}'..='\u{FFFB}')
-}
-
 /// Characters that make text read as something else: overrides and
 /// isolates of the writing direction, and separators that break a line
 /// without being a control character. Kept out of everything shown on one
@@ -4272,6 +4398,10 @@ fn is_deceptive(c: char) -> bool {
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
+
+#[cfg(test)]
+#[path = "fanout_bench.rs"]
+mod fanout_bench;
 
 #[cfg(test)]
 mod tests {
@@ -4311,6 +4441,66 @@ mod tests {
         // The reason is shown to whoever was removed.
         assert!(check_reason(Some("spam")).is_ok());
         assert!(check_reason(Some("spam\u{202E}")).is_err());
+    }
+
+    #[test]
+    fn a_share_s_title_is_trimmed_and_held_to_one_short_line() {
+        let clean = |t: &str| clean_screen_title(Some(t)).map_err(|_| ());
+        assert_eq!(clean_screen_title(None).map_err(|_| ()), Ok(None));
+        // Nothing, and nothing but white space, is no title.
+        for none in ["", " ", "\u{3000} \u{a0}"] {
+            assert_eq!(clean(none), Ok(None), "{none:?}");
+        }
+        assert_eq!(clean("  Factorio \u{3000}"), Ok(Some("Factorio".into())));
+        // What belongs to writing stays, as in a topic.
+        for fine in [
+            "می\u{200C}خواهم",
+            "👨\u{200D}👩\u{200D}👧 zu Hause",
+            "Notizen \u{2013} Editor",
+            "שלום\u{200F}!",
+        ] {
+            assert_eq!(clean(fine), Ok(Some(fine.to_owned())), "{fine:?}");
+        }
+        // Sixty-four characters, whatever their bytes; not one more.
+        assert!(matches!(clean(&"x".repeat(64)), Ok(Some(_))));
+        assert!(matches!(clean(&"🦀".repeat(64)), Ok(Some(_))));
+        assert_eq!(clean(&"x".repeat(65)), Err(()));
+        assert_eq!(clean(&"🦀".repeat(65)), Err(()));
+        // As sent, 256 bytes: white space around it counts.
+        assert!(matches!(
+            clean(&format!("{}x", " ".repeat(255))),
+            Ok(Some(_))
+        ));
+        assert_eq!(clean(&format!("{}x", " ".repeat(256))), Err(()));
+        assert_eq!(clean(&" ".repeat(257)), Err(()));
+        for bad in [
+            // More than one line, or what a terminal would act on.
+            "two\nlines",
+            "a\rb",
+            "a\tb",
+            "a\0b",
+            "a\u{1b}[2Jb",
+            "a\u{7f}b",
+            "a\u{85}b",
+            "a\u{2028}b",
+            "a\u{2029}b",
+            // What turns the line around: `Mia is showing: exe.jpg`.
+            "gpj.\u{202E}exe",
+            "a\u{202A}b",
+            "a\u{202B}b",
+            "a\u{202C}b",
+            "a\u{202D}b",
+            "a\u{2066}b",
+            "a\u{2067}b",
+            "a\u{2068}b",
+            "a\u{2069}b",
+            // What shows nothing: "is showing:" and then nothing.
+            "\u{200B}",
+            "\u{2800}\u{3164}",
+            "\u{200D} \u{FEFF}",
+        ] {
+            assert_eq!(clean(bad), Err(()), "{bad:?}");
+        }
     }
 
     #[test]

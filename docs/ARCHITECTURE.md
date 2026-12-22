@@ -159,7 +159,9 @@ client                                   server
   so a rogue server cannot relay a login to another one.
 - New identities need an invite code unless the server is `--open`. On first
   start the server prints a one-time claim link; whoever opens it becomes the
-  owner (TeamSpeak's privilege key, as a link).
+  owner (TeamSpeak's privilege key, as a link). Where that takes the server
+  from an owner (`--reset-owner`), everyone online is told, and it is in the
+  audit log on the server's word alone (`role`, `sig: null`).
 
 ### Messages
 
@@ -390,7 +392,8 @@ the server's word alone), under whoever sent the frame and with no channel,
 so admins see it and moderators do not; the kinds are `icon`,
 `sound_slots`, `sound_add`, `sound_update` and `sound_delete`, none of them
 an action a signed `act` can name. What changes nothing writes nothing.
-Apart from these, a connection alone, however it was come by, carries no
+The other entry without a signature is a claim link taking the server from
+its owner. Apart from these, a connection alone, however it was come by, carries no
 authority over the server: that takes the key (see Known gaps 10).
 
 ### Who may see what
@@ -750,7 +753,7 @@ files from `app://schatter/` (with the server's CSP) and runs the page with
 `nodeIntegration` off, `contextIsolation` on and the sandbox on. The page's
 only way out is `window.schatterDesktop`: `version`, `setVoiceState`,
 `setUnread`, `setBackground`, `setKeys`, `setWords`, `notify`, `flash`, `onKey`, `onOpen`,
-`gpuEncoding` and `setGpuEncoding`, the share's sound below, and for the app updating
+`gpuEncoding` and `setGpuEncoding`, the share's sound and title below, and for the app updating
 itself `canUpdate`, `update`, `restartToUpdate`, `onUpdateProgress` (`desktop/preload.js`).
 Main takes a message only from the main frame of its window at `app://schatter`, and
 treats every argument as untrusted: states and keys are checked against fixed sets, text is
@@ -805,6 +808,17 @@ programs are told apart by the name they gave the sound system, so one that star
 again is found again. On Windows the app hands over the sound of the whole system and Chromium
 leaves the app's own out (`restrictOwnAudio`); sound by program there waits for Electron to
 offer it (electron/electron#54628).
+
+What a shared window is called goes to the page the same way (`shareTitle`). Main picks the
+source for the page's own request (a request from any other frame gets no source at all), and
+keeps the name of what was picked only if it is a window and the session is not Wayland: a
+screen is "Screen 1", and the portal's word for a stream is no title (on Wayland the page is
+not given `shareTitle` at all). The name is cut to 128
+characters and handed to the page once, when it asks; it is then forgotten, as it is when the
+next request for a screen begins. The page asks after every pick, also when the setting or the
+server says no title is sent, so that nothing stays behind. A window is named by whatever
+program or web page owns it, so the page treats the name as a stranger's text and makes a
+title of it (see [Screen sharing](#screen-sharing)); the server checks it again.
 
 ### Voice
 
@@ -863,7 +877,9 @@ screen included: `screen_start` is refused, and a share that is running ends.
 A moderator's mute is kept in the database (`users.voice_muted`), like a
 timeout: it outlasts leaving voice, a restart and leaving the server. A
 member's own mute (`voice_state` with `muted`) is held to as well: their
-microphone is not passed on, while a share of theirs still is.
+microphone is not passed on, while a share of theirs still is. Whoever
+becomes the owner is freed of a moderator's mute and of a timeout: nobody
+would be above them to lift it.
 
 Moving to another voice channel is a leave for those who see only the old
 one; joining the same channel again as one was, or starting a running share
@@ -919,6 +935,28 @@ these differences:
   watching stood still, until they watched anew. So on each viewer's track
   the first packet of the new capture goes out as long after the last one
   sent as it came after it, and the rest keep their distance to that.
+- **What it is called.** A share may have a title (feature `screen_title`):
+  a short line its sharer gives it, which the sharer's `voice_state`
+  carries as `title` to everyone who sees the channel, whether they watch
+  or not. `screen_start` may bring one, and `screen_title { title }`
+  changes it while the share runs; an empty one, or none, takes it away.
+  The server takes a title of at most 64 characters (and of at most 256
+  bytes as it comes, before anything of it is read), trimmed, with no control character in it, no
+  line or paragraph separator and no direction override or isolate
+  (U+202A to U+202E, U+2066 to U+2069, the ones that make a line read
+  other than it was written), and with something to read: one made of
+  blanks and characters that show nothing is refused. Joiners and
+  direction marks are part of writing and stay. The rule is
+  `proto::screen_title_ok`, so that server and core cannot differ. Only
+  the sharer sets it, and only while sharing: the request names no one,
+  the server looks up whose session asks and whether they share, at every
+  request, and holds it to what `screen_start` is held to (the `share` and
+  `speak` permissions, nobody silenced). A title is gone with its share: on
+  `screen_stop`, on leaving the call or the server, when the connection
+  ends and when the share is taken away. A share started again while it
+  runs keeps the title it has, and what that `screen_start` brings is not
+  looked at beyond its form. It is kept in memory only: not in the
+  database, not in the audit log, not in the server's own log.
 
 Negotiation stays server-driven: `screen_start` makes the server offer empty
 slots, which the client fills with its capture. Which codec is sent follows
@@ -942,6 +980,29 @@ coarse steps; either way it stays below what the server passes on
 (`limits.screen_mbit`). The sharer's browser adapts its bitrate to its own
 uplink. A viewer on a weak downlink gets the same stream as everyone else:
 the remedy today is a lower step for all; simulcast layers are **planned**.
+
+Where a title comes from: the desktop app offers the title of the window
+that was picked, read once when the share starts; it does not follow the
+window afterwards. A whole screen has no title, a share from a browser has
+none (a page is not told what it captures), and under Wayland the app
+offers none either, nor the setting for it, because what the portal hands
+over is not a window's title. The title is text all the way: the client makes a window's name fit
+the rule before it is sent (what a title may not hold becomes a space, what
+is too long is cut and ends in `…`), the server holds it to the rule, and
+whoever shows it sets it into the sentence "{name} is showing: {title}"
+as letters, never as markup, set apart from the words around it (U+2068,
+U+2069, which no title can hold) so that one written from right to left
+moves nothing. It stands on the tile of the share and under the name in
+the channel's list, cut where there is no room, whole on hover.
+
+A window's title can say more than was meant ("bank statement – Firefox"),
+and the server reads it like everything that is not end-to-end encrypted.
+So the sharer is shown the title for as long as the share runs, in the
+small picture of their own share, with a field to change it and a button
+to take it away, and a line that says who reads it; a change reaches
+everyone at once. And the desktop app has a setting, "send the window's
+title when sharing", on at first: off, a share starts with no title, and
+one can still be typed.
 
 Why through the server rather than peer-to-peer: the sharer uploads once
 regardless of audience, nobody's IP address is exposed to other members, and
@@ -1003,7 +1064,12 @@ It holds the server to what the server holds clients to:
    an id 64 bytes, a name 512, a topic 4 kB, a text 128 kB, `meta` 64 kB, a
    list 256 entries), and a message at most 64 kinds of reaction, however
    they come. A member, channel, voice state, message or edit larger than
-   that is left out, one by one; the rest of its frame is read. Only a
+   that is left out, one by one; the rest of its frame is read. What a
+   screen share is called is held to the rule the server holds a sharer
+   to (`proto::screen_title_ok`): a title that is too long, more than a
+   line, turned around or padded, or that comes with someone who shares
+   nothing, is taken out (`VoiceState::mend`), in `ready` and in
+   `voice_state`, and the state is passed on without it. Only a
    server that describes itself larger than any server does (in
    `challenge`, `ready` or `server`) is not read at all, since a client
    keeps that description. What a server says in an error is quoted in a
@@ -1294,6 +1360,12 @@ versions the server does not (`native/README.md`). It runs on Linux
   own that every other program is linked into (`pactl`, `pw-link`,
   `parec`, and `pw-dump`, of which at most 64 MB is read), on Windows from WASAPI's loopback of the output device, as the
   desktop app does on each, made 48 kHz stereo and sent as stereo Opus.
+  What a share is called (see [Screen sharing](#screen-sharing)) is shown
+  where the share is: on its picture as "{name} is showing: {title}", and
+  as a second line under the name in the channel's list, both cut to
+  their place and whole on hover. It is the core's, held to the rule
+  already, and cut to 64 characters again before it is laid out. This
+  client gives its own shares no title yet (Known gaps).
 - **Messages** (`ui/markup.rs`) are read as the web client reads them. A
   message is parsed once for its id and text, not on every rebuild, and
   the parse is linear in the text; at most 100 formatted pieces a
@@ -1547,7 +1619,12 @@ them.
   cases away, and can hand the server over.
 
 Who creates invites is a setting of the server: moderators and above, or
-every member. What a member may do in one channel is not a role but a list
+every member. Members who may invite see and revoke the invites they made
+themselves; someone else's is to them like one that is not there. (The web
+client has no page for that yet: it lists invites to moderators only.) An
+invite that brought someone in is not deleted when it is revoked, but ends
+there and then and is no longer listed, so that `member_info` can still say
+who let them in. What a member may do in one channel is not a role but a list
 for that channel, with eight things that can be listed: `view`, `send`,
 `react`, `attach`, `mention_everyone`, `manage_messages`, `speak`, `share`.
 See [Who may see what](#who-may-see-what). A plain member whom a channel's
@@ -1635,7 +1712,9 @@ The web client holds a server to what the Rust core does (see
   lower-case hex of at most 64, message ids as `proto::valid_id` has them,
   times in range, no line break in a field of a signed string but its
   last, names by the server's rules (else the short id is shown), colours
-  `#rrggbb` or none, and every list to an end. A frame that does not read
+  `#rrggbb` or none, a share's title by the server's rule for one and only
+  for someone who shares (else the share is shown without a title), and
+  every list to an end. A frame that does not read
   is dropped whole; a frame of more than 16 Mi characters is not read.
 - Signatures are checked by the rule `proto::verify` uses
   (`client/src/lib/verify.ts`): lower-case hex, canonical key and R, and
@@ -1694,7 +1773,8 @@ What the rules above amount to today:
   the server stops reading from them, so a flood backs up into the sender's
   own buffers. Stricter budgets apply to what is stored or fans out to
   everyone: messages, reactions, renames, voice joins, muting, actions, new
-  conversations, pokes (three, then one every twenty seconds); and to what is large to put together: pages of history,
+  conversations, pokes (three, then one every twenty seconds), what a screen share is called
+  (five changes, then one every five seconds); and to what is large to put together: pages of history,
   messages by id, lists, the audit log, the files of a channel, who
   reacted, who is who (`members_get`), presence, member details, access
   lists, read marks. The budgets are the member's (`budget.rs`): their
@@ -1724,12 +1804,17 @@ What the rules above amount to today:
   1000 people and holds at most 50 invites that still work (a moderator
   1000); the lists of invites and of bans show the newest 1000. A server has
   at most 500 channels and 250 groups, a member is in at most 50 groups, a
-  voice channel holds 50 people. A member is part of at most 100
+  voice channel holds 50 people. The places of the channels are counted
+  anew from 0 whenever one is moved, so they never outgrow what a request
+  may name. A connection in voice may send from 32 addresses in its life:
+  the media library keeps each one, and goes through them at every step. A
+  member is part of at most 100
   conversations in which nothing was ever written; opening one more lets
   the oldest of them go, which loses nobody anything. The list of who reacted to a message
   shows 2000 and says when there are more (`more`, which no client here
   reads yet). A thumbnail is at most 64 kB
-  and 1024 pixels a side, as its file states it (PNG, JPEG, GIF, WebP;
+  and 1024 pixels a side, as its file states it (one thumbnail may stand
+  for several of the author's files, a file is attached once; PNG, JPEG, GIF, WebP;
   one that states no size is none), since everyone who sees the message
   is shown it unasked; of a GIF, as a picture or a card too, every
   picture in the file is held to the screen its header names, a thousand
@@ -1816,7 +1901,9 @@ What the rules above amount to today:
   someone at or above the rank of who made it. A
   moderator reads in the audit log what was done to people and what was
   done in channels they can see; each entry records which channel it is
-  about. A block holds for edits and reactions as for messages. An action
+  about. A block holds for edits and reactions as for messages, and a mention by
+  someone blocked is not counted. An edit is held to the rules for mentions
+  only in what it adds. An action
   id stands for one action: used again for another, it is refused, and
   said again in the same words it is confirmed again. A timeout also
   covers the soundboard and the server's picture; a moderator cannot
@@ -1870,7 +1957,14 @@ What the rules above amount to today:
   something a participant sends make the code that handles it panic (with
   overflow checks on, a number running over does), that participant is
   disconnected and joins again, and nobody else notices. A refusal to join
-  or to share names what it refuses, so a client stops waiting.
+  or to share names what it refuses, so a client stops waiting. What a
+  share is called (see [Screen sharing](#screen-sharing)) is one line of
+  at most 64 characters, held to its rule before anything else is looked
+  at, and changing it has a budget of its own, because every change is
+  told to everyone who sees the channel; a title that is the one already
+  shown tells nobody, and neither does a request from someone who shares
+  nothing, which is refused. It is the sharer's only, decided from who
+  shares now, never from what the frame says.
 - **Ephemeral messages.** They cost what a message costs from the budget
   for messages. What they send out is paid for besides, from a budget of
   the bytes that go out, base64 and frame included, counted once for each
@@ -2012,10 +2106,13 @@ numbers:
     was refused, since the members' budgets together are more than one
     turn can serve. A budget for the whole server, or reading outside the
     turn, would bound that.
-    What changes what people may see sends everyone everything at once,
-    about 7 ms for each person online: an admin's burst of thirty such
-    changes holds up chat, logins and voice signalling for a minute at 300
-    online (not voice itself). Unsent data is capped per connection, but a
+    What changes what people may see sends everyone everything at once.
+    What does not depend on the reader is read and written out once for
+    all; the rest is read for each. Measured with half the members online:
+    about 50 ms at 300 members and 250 ms at 1000 (it was 500 ms and 3.2 s
+    when all of it was read for each), so an admin's burst of thirty such
+    changes still holds up chat, logins and voice signalling for some
+    seconds on a large server (not voice itself). Unsent data is capped per connection, but a
     frame that goes to many is held once and counted for each, so a
     connection that reads nothing holds about 60 kB of it, and is closed
     after 60 seconds of taking nothing. Kept for one alone are what it
@@ -2070,7 +2167,9 @@ numbers:
     entry it was shown. Whoever presents a claim link in the very instant `--reset-owner`
     replaces it is refused as the owner, but was written down as a member
     first and stays one without an invite; they held a link that would
-    have made them the owner.
+    have made them the owner. A moderator may lift a timeout or a mute in
+    voice whoever gave it, the owner included, unlike a ban: the server
+    does not write down who gave one.
 16. Names may still be made of stacked combining marks, the emoji check
     lets through a few sequences that look alike or like nothing, and
     `meta` carries whatever else a client puts in it, up to its 4 kB.
@@ -2290,6 +2389,15 @@ numbers:
     is used instead; a picture or sound from another host tells that host
     the user's address when it is shown.
 
+    What a screen share is called is its sharer's word as the server
+    passes it on: it is not signed, so a server can make one up or change
+    one, as it can everything else `voice_state` says. Under Wayland the
+    desktop app offers no title at all;
+    what name the portal's source carries there was not looked at. The
+    title is read once when the share starts and does not follow the
+    window, so it can come to say something the window no longer shows.
+    Whoever sees the channel reads it, not only who watches.
+
     In the desktop app: the check of the packed archive does nothing on
     Linux (the fuses, the refusal of remote debugging and of the check
     switches in a packaged app are checked by `node desktop/check.mjs
@@ -2322,7 +2430,11 @@ numbers:
     With more than 256 MB of
     thumbnails the oldest stay blank until half of that is free again.
     `verify_memory.sh`, which measures this, has not run since the cache
-    was last changed. The lockfile holds no crate with an advisory that
+    was last changed. It shows what a share is called and sets none for
+    its own: neither the window's title nor one that is typed. The title
+    stands in its sentence as it came, not set apart from it as in the web
+    client, so one written from right to left may move the words before
+    it. The lockfile holds no crate with an advisory that
     the root lock has closed, but keeps `wasmi` 2.0.2 and `spin` 0.9.8,
     which were yanked.
 

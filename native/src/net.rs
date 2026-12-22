@@ -4139,6 +4139,11 @@ mod tests {
 
     /// Something that takes every upload piece whole, and counts the
     /// connections that brought one.
+    ///
+    /// It reads the whole request before it answers. The client writes the
+    /// head and the piece apart, and a socket closed with the piece unread
+    /// resets the connection on Windows: the answer is lost, the client
+    /// tries the piece again, and one upload is counted two or three times.
     async fn taker() -> (String, Arc<AtomicUsize>) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -4149,8 +4154,22 @@ mod tests {
             while let Ok((mut stream, _)) = listener.accept().await {
                 count.fetch_add(1, Ordering::Relaxed);
                 tokio::spawn(async move {
-                    let mut request = [0u8; 4096];
-                    let _ = stream.read(&mut request).await;
+                    let mut head = Vec::new();
+                    let mut byte = [0u8; 1];
+                    while !head.ends_with(b"\r\n\r\n") && head.len() < 16 * 1024 {
+                        if stream.read(&mut byte).await.unwrap_or(0) == 0 {
+                            return;
+                        }
+                        head.push(byte[0]);
+                    }
+                    let length = String::from_utf8_lossy(&head)
+                        .to_ascii_lowercase()
+                        .lines()
+                        .find_map(|l| l.strip_prefix("content-length:").map(str::to_owned))
+                        .and_then(|v| v.trim().parse::<usize>().ok())
+                        .unwrap_or(0);
+                    let mut piece = vec![0u8; length.min(1 << 20)];
+                    let _ = stream.read_exact(&mut piece).await;
                     let _ = stream
                         .write_all(
                             b"HTTP/1.1 201 Created\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",

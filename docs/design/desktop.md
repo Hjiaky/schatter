@@ -52,7 +52,8 @@ Main to renderer:
   for a while (section 14). The page does not see it.
 
 Besides these, the bridge carries `version`; the screen share's sound on Linux (`shareAudio`,
-`shareSources`, `sharePick`); whether video is encoded on the graphics card (`gpuEncoding`,
+`shareSources`, `sharePick`); what the window picked for a share is called, told once
+(`shareTitle`); whether video is encoded on the graphics card (`gpuEncoding`,
 `setGpuEncoding`); and the app updating itself (`canUpdate`, `update`, `restartToUpdate`,
 `onUpdateProgress`). The preload script (`desktop/preload.js`) exposes these and nothing else
 with `contextBridge`, and main takes a message only from the main frame of the app's window at

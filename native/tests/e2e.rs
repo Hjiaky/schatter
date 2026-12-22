@@ -1081,6 +1081,18 @@ async fn the_program_from_the_outside() {
         l.starts_with("TRACE voicestate Olivia in=true screen=true")
     })
     .await;
+    // What she calls it is shown with her name; this client sets none itself.
+    bot.call
+        .as_ref()
+        .unwrap()
+        .set_screen_title("Factorio")
+        .await
+        .unwrap();
+    app.expect(&mut bot, "what Olivia's share is called", |l| {
+        l.starts_with("TRACE voicestate Olivia in=true screen=true")
+            && l.ends_with("title=Some(\"Factorio\")")
+    })
+    .await;
     app.forget();
     xdotool(&["key", "ctrl+shift+w"]);
     let line = app

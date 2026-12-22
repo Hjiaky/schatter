@@ -164,6 +164,39 @@ fn names(subject: &str, member: &Member) -> bool {
     }
 }
 
+/// What the access lists let `user` do in `channel`, which is not a
+/// conversation: the one rule behind [`App::allowed`], for whoever asks
+/// about many channels at once and has read the lists for it.
+pub fn listed(lists: &db::Lists, user: &Member, perm: Perm, channel: &str) -> bool {
+    // Nothing can be done in a channel one cannot see, whatever the list
+    // for that other thing says.
+    (perm == Perm::View || granted(lists, user, Perm::View, channel))
+        && granted(lists, user, perm, channel)
+}
+
+/// All that `user` may do in `channel`, by the rule of [`listed`]; empty
+/// if they may not see it.
+pub fn all_listed(lists: &db::Lists, user: &Member, channel: &str) -> Vec<&'static str> {
+    if !granted(lists, user, Perm::View, channel) {
+        return Vec::new();
+    }
+    let may = Perm::ALL
+        .into_iter()
+        .filter(|perm| *perm == Perm::View || granted(lists, user, *perm, channel));
+    may.map(Perm::as_str).collect()
+}
+
+/// What the list for `perm` alone says, seen or not.
+fn granted(lists: &db::Lists, user: &Member, perm: Perm, channel: &str) -> bool {
+    if user.role >= Role::Admin {
+        return true;
+    }
+    match lists.subjects(channel, perm.as_str()) {
+        [] => perm.by_default(user.role),
+        list => list.iter().any(|s| names(s, user)),
+    }
+}
+
 struct Session {
     user: String,
     out: Outbox,
@@ -214,6 +247,9 @@ struct VoicePresence {
     listen_only: bool,
     /// Who chose to watch this screen, by user id.
     viewers: BTreeSet<String>,
+    /// What the sharer says their screen shows. Only while `screen`, and
+    /// only here: never written to the database or to the log.
+    title: Option<String>,
     /// The engine sent an offer that has not been answered: the one answer
     /// that is passed on (fix-03, R04-5).
     asked: bool,
@@ -228,6 +264,7 @@ impl VoicePresence {
     /// Ends their screen share. Returns whether one was running.
     fn end_share(&mut self) -> bool {
         self.viewers.clear();
+        self.title = None;
         std::mem::take(&mut self.screen)
     }
 
@@ -241,6 +278,7 @@ impl VoicePresence {
             gagged: self.gagged,
             listen_only: self.listen_only,
             viewers: self.viewers.iter().cloned().collect(),
+            title: self.title.clone(),
         }
     }
 }
@@ -786,9 +824,9 @@ impl App {
     /// All members with their live online flag.
     pub fn members(&self) -> Result<Vec<Member>> {
         let mut members = self.db.users()?;
-        let hub = self.hub();
+        let online = self.online_users();
         for m in &mut members {
-            m.online = hub.here(&m.id);
+            m.online = online.contains(&m.id);
         }
         Ok(members)
     }
@@ -826,15 +864,11 @@ impl App {
     /// Who may view a channel; `None` if everyone may.
     ///
     /// This is the rule of [`App::allowed`] for viewing, written a second
-    /// time: `allowed` asked of each member in turn would read the channel's
-    /// list again for every one of them, at every frame. Here it is read
-    /// once and held against all members. Whoever changes one changes the
-    /// other; the test
+    /// time: `allowed` asked of each member in turn would read every member
+    /// and the channel's list at every frame. Here the database is asked
+    /// whom the list names. Whoever changes one changes the other; the test
     /// `what_is_said_in_a_channel_goes_to_exactly_those_who_may_view_it`
     /// in `tests/protocol.rs` fails if they come apart.
-    // ponytail: two queries over all members per frame of a restricted
-    // channel; cache per channel, dropped on resync, if a server has
-    // thousands of members.
     fn viewers(&self, channel: &str) -> Option<HashSet<String>> {
         match self.db.dm_members(channel) {
             Ok(two) if !two.is_empty() => return Some(two.into_iter().collect()),
@@ -851,27 +885,33 @@ impl App {
         }
         match self.db.acl_subjects(channel, Perm::View.as_str()) {
             Ok(list) if list.is_empty() => None,
-            Ok(list) => Some(
-                self.db
-                    .users()
-                    .unwrap_or_default()
+            Ok(list) => {
+                // The subjects as `names` reads them.
+                let of = |kind: &str| -> Vec<&str> {
+                    let subjects = list.iter().filter_map(|s| s.split_once(':'));
+                    subjects
+                        .filter(|(k, _)| *k == kind)
+                        .map(|(_, s)| s)
+                        .collect()
+                };
+                let least = of("r").into_iter().filter_map(Role::parse).min();
+                let least = least.unwrap_or(Role::Admin).min(Role::Admin);
+                let roles: Vec<&str> = Role::ALL
                     .into_iter()
-                    .filter(|m| m.role >= Role::Admin || list.iter().any(|s| names(s, m)))
-                    .map(|m| m.id)
-                    .collect(),
-            ),
+                    .filter(|role| *role >= least)
+                    .map(Role::as_str)
+                    .collect();
+                let viewers = self.db.members_among(&roles, &of("g"), &of("u"));
+                Some(viewers.unwrap_or_else(|e| {
+                    tracing::error!("reading who may view {channel}: {e:#}");
+                    HashSet::new()
+                }))
+            }
             Err(e) => {
                 tracing::error!("reading the access list of {channel}: {e:#}");
                 Some(HashSet::new())
             }
         }
-    }
-
-    /// Whether a channel has a list of who may view it.
-    pub fn restricted(&self, channel: &str) -> bool {
-        self.db
-            .acl_subjects(channel, Perm::View.as_str())
-            .is_ok_and(|list| !list.is_empty())
     }
 
     /// The one place that decides what a member may do in a channel: its
@@ -881,12 +921,6 @@ impl App {
     ///
     /// A direct-message conversation belongs to its two members and nobody
     /// else, whatever their role, and there is nothing to moderate in it.
-    // ponytail: every call reads the lists again: one query for an admin,
-    // two to six for anyone else. `ready` asks about every permission in
-    // every channel, thirty to fifty queries a channel for a plain member:
-    // with the 500 channels a server may have, some 20 000 for one `ready`.
-    // The way up is to read a channel's lists once and decide all of its
-    // permissions from them.
     pub fn allowed(&self, user: &Member, perm: Perm, channel: &str) -> bool {
         match self.db.dm_members(channel) {
             Ok(two) if !two.is_empty() => {
@@ -902,16 +936,10 @@ impl App {
         if user.role >= Role::Admin {
             return true;
         }
-        // Nothing can be done in a channel one cannot see, whatever the
-        // list for that other thing says.
-        if perm != Perm::View && !self.allowed(user, Perm::View, channel) {
-            return false;
-        }
-        match self.db.acl_subjects(channel, perm.as_str()) {
-            Ok(list) if list.is_empty() => perm.by_default(user.role),
-            Ok(list) => list.iter().any(|s| names(s, user)),
+        match self.db.lists(Some(channel)) {
+            Ok(lists) => listed(&lists, user, perm, channel),
             Err(e) => {
-                tracing::error!("reading the access list of {channel}: {e:#}");
+                tracing::error!("reading the access lists of {channel}: {e:#}");
                 false
             }
         }
@@ -1048,20 +1076,13 @@ impl App {
     }
 
     /// Who is in which voice channel, as far as `reader` may see them.
-    pub fn voice_states(&self, reader: &Member) -> Vec<VoiceState> {
-        let states: Vec<VoiceState> = self
-            .hub()
+    /// Nobody is in voice in a conversation, so the lists decide.
+    pub fn voice_states(&self, reader: &Member, lists: &db::Lists) -> Vec<VoiceState> {
+        self.hub()
             .voice
             .iter()
+            .filter(|(_, p)| listed(lists, reader, Perm::View, &p.channel))
             .map(|(user, p)| p.state(user))
-            .collect();
-        states
-            .into_iter()
-            .filter(|s| {
-                s.channel
-                    .as_deref()
-                    .is_some_and(|c| self.allowed(reader, Perm::View, c))
-            })
             .collect()
     }
 
@@ -1113,7 +1134,7 @@ impl App {
                 continue;
             };
             if sharing && !self.allowed(&member, Perm::Share, &channel) {
-                self.screen_share(session, false, false);
+                self.screen_share(session, false, false, None);
             }
             let listen_only = !self.allowed(&member, Perm::Speak, &channel);
             if listen_only == was_listen_only {
@@ -1167,6 +1188,7 @@ impl App {
                     gagged: by_moderator,
                     listen_only,
                     viewers: BTreeSet::new(),
+                    title: None,
                     asked: false,
                 },
             );
@@ -1238,6 +1260,7 @@ impl App {
                     gagged: by_moderator,
                     listen_only,
                     viewers: Vec::new(),
+                    title: None,
                 },
             },
         );
@@ -1267,6 +1290,7 @@ impl App {
                     gagged: false,
                     listen_only: false,
                     viewers: Vec::new(),
+                    title: None,
                 },
             },
         );
@@ -1343,6 +1367,7 @@ impl App {
                     gagged: false,
                     listen_only: false,
                     viewers: Vec::new(),
+                    title: None,
                 },
             },
         );
@@ -1388,8 +1413,15 @@ impl App {
     }
 
     /// Starts or stops this session's screen share. Returns whether the
-    /// session is in a voice channel at all.
-    pub fn screen_share(&self, session: SessionId, share: bool, audio: bool) -> bool {
+    /// session is in a voice channel at all. `title` is what a share that
+    /// starts is called, already held to its form by whoever calls.
+    pub fn screen_share(
+        &self,
+        session: SessionId,
+        share: bool,
+        audio: bool,
+        title: Option<String>,
+    ) -> bool {
         let state = {
             let mut hub = self.hub();
             let Some((user, p)) = hub.voice.iter_mut().find(|(_, p)| p.session == session) else {
@@ -1399,12 +1431,16 @@ impl App {
             if !share && !p.screen {
                 return true;
             }
-            // A share that starts again (another codec) keeps who watches,
-            // and looks the same to everyone: they are not told again.
+            // A share that starts again (another codec) keeps who watches
+            // and what it is called, and looks the same to everyone: they
+            // are not told again.
             let changed = p.screen != share;
             p.screen = share;
             if !share {
                 p.viewers.clear();
+                p.title = None;
+            } else if changed {
+                p.title = title;
             }
             changed.then(|| p.state(user))
         };
@@ -1422,6 +1458,31 @@ impl App {
                     state: state.clone(),
                 },
             );
+        }
+        true
+    }
+
+    /// Says what this session's running share shows, or with `None` takes
+    /// the title away. Returns whether the session shares a screen. A title
+    /// that stands already is told to nobody.
+    pub fn screen_title(&self, session: SessionId, title: Option<String>) -> bool {
+        let state = {
+            let mut hub = self.hub();
+            let Some((user, p)) = hub
+                .voice
+                .iter_mut()
+                .find(|(_, p)| p.session == session && p.screen)
+            else {
+                return false;
+            };
+            if p.title == title {
+                return true;
+            }
+            p.title = title;
+            p.state(user)
+        };
+        if let Some(channel) = state.channel.clone() {
+            self.broadcast_channel(&channel, &ServerMsg::VoiceState { state });
         }
         true
     }
@@ -1778,6 +1839,33 @@ impl App {
         );
     }
 
+    /// Everyone in voice, whoever asks.
+    #[cfg(test)]
+    pub fn voice_of_all(&self) -> Vec<VoiceState> {
+        let hub = self.hub();
+        hub.voice.iter().map(|(user, p)| p.state(user)).collect()
+    }
+
+    /// Puts someone in a voice channel without the engine.
+    #[cfg(test)]
+    pub fn seat_in_voice(&self, session: SessionId, user: &str, channel: &str) {
+        let presence = VoicePresence {
+            since: 0,
+            session,
+            tag: 0,
+            channel: channel.to_owned(),
+            muted: false,
+            deafened: false,
+            screen: false,
+            gagged: false,
+            listen_only: false,
+            viewers: BTreeSet::new(),
+            asked: false,
+            title: None,
+        };
+        self.hub().voice.insert(user.to_owned(), presence);
+    }
+
     pub fn shutdown(&self) {
         for s in self.hub().sessions.values() {
             let _ = s.out.tx.send(Out::Close);
@@ -1809,6 +1897,7 @@ mod tests {
                     gagged: false,
                     listen_only: false,
                     viewers: BTreeSet::new(),
+                    title: None,
                     asked: false,
                 },
             )]),
@@ -1837,6 +1926,7 @@ mod tests {
             gagged: false,
             listen_only: false,
             viewers: BTreeSet::new(),
+            title: None,
             asked: false,
         };
         let mut hub = Hub {

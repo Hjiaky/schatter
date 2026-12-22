@@ -62,6 +62,9 @@ node e2e/hostile.mjs   # the client against a server that lies; same needs
 node e2e/render.mjs   # what a hostile server can make the page draw; same needs
 node e2e/voice-local.mjs   # what the browser's voice keeps running; same needs
 
+# after a change to what the client draws or keeps moving: note what it costs (docs/testing.md → "What the client costs")
+node e2e/perf.mjs && node e2e/perf.mjs --desktop   # same needs, and `npm ci` in desktop/; commit the lines added to docs/perf/runs.jsonl
+
 # after a change under native/, core/ or proto/ (needs the libraries in native/README.md):
 (cd native && cargo fmt --all && cargo clippy --workspace --all-targets && cargo test --workspace && ./e2e.sh && ./interop.sh)
 

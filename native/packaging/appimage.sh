@@ -3,6 +3,8 @@
 #   packaging/appimage.sh <appimagetool> <version> <out-dir>
 # Only the program goes in; the libraries it needs (Vulkan, xkbcommon,
 # ALSA, PipeWire) are the desktop's own, see README.md.
+# appimagetool checks the desktop entry with `desktop-file-validate`
+# (desktop-file-utils) and stops without it.
 set -eu
 cd "$(dirname "$0")/.."
 tool=$1 version=$2 out=$3

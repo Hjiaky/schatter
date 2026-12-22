@@ -484,7 +484,7 @@ try {
     await olivia.getByTestId('screen-share').click();
     await olivia.getByTestId('screen-share-detail').click();
     await olivia.locator('[data-testid="screen-share"][aria-pressed="true"]').waitFor({ timeout: 10000 });
-    await trace.wait('that Olivia shares', /^voicestate Olivia in=true screen=true viewers=0$/, { from });
+    await trace.wait('that Olivia shares', /^voicestate Olivia in=true screen=true viewers=0 title=None$/, { from });
     const first = await waitFor('the share to be sent', async () => {
       const out = await outbound(olivia);
       return out?.codec ? out : null;
@@ -498,7 +498,7 @@ try {
     const startedWatching = Date.now();
     key('ctrl+shift+w');
     const watched = await check('4b. the program asks to watch; everyone is told that Mo watches', async () => {
-      await trace.wait('that Mo watches', /^voicestate Olivia in=true screen=true viewers=1$/, { from });
+      await trace.wait('that Mo watches', /^voicestate Olivia in=true screen=true viewers=1 title=None$/, { from });
       const badge = olivia.getByTestId(`viewers-${oliviaId}`);
       await badge.waitFor({ timeout: 10000 });
       const label = await badge.getAttribute('aria-label');
@@ -601,13 +601,13 @@ try {
       for (let round = 1; round <= rewatches; round++) {
         let at = trace.mark();
         key('ctrl+shift+w');
-        await trace.wait(`that nobody watches (round ${round})`, /^voicestate Olivia in=true screen=true viewers=0$/, { from: at });
+        await trace.wait(`that nobody watches (round ${round})`, /^voicestate Olivia in=true screen=true viewers=0 title=None$/, { from: at });
         // What the thread that decodes still had to say is said by now.
         await sleep(500);
         at = trace.mark();
         const pressed = Date.now();
         key('ctrl+shift+w');
-        await trace.wait(`that Mo watches (round ${round})`, /^voicestate Olivia in=true screen=true viewers=1$/, { from: at });
+        await trace.wait(`that Mo watches (round ${round})`, /^voicestate Olivia in=true screen=true viewers=1 title=None$/, { from: at });
         await waitFor(`pictures again after watching again (round ${round})`, () => {
           if (trace.exited !== null) throw new Gone(`the program has ended (${trace.exited})`);
           const seen = trace.since(at, picture).map(count);
@@ -622,14 +622,14 @@ try {
     await check('4g. the program stops watching; the browser stops sharing; both are told', async () => {
       let at = trace.mark();
       key('ctrl+shift+w');
-      await trace.wait('that nobody watches', /^voicestate Olivia in=true screen=true viewers=0$/, { from: at });
+      await trace.wait('that nobody watches', /^voicestate Olivia in=true screen=true viewers=0 title=None$/, { from: at });
       await olivia.getByTestId(`viewers-${oliviaId}`).waitFor({ state: 'detached', timeout: 10000 }).catch(async () => {
         const text = (await olivia.getByTestId(`viewers-${oliviaId}`).textContent()).trim();
         if (!text.startsWith('0')) throw new Error(`the browser still counts viewers: "${text}"`);
       });
       at = trace.mark();
       await olivia.getByTestId('screen-share').click();
-      await trace.wait('that the share ended', /^voicestate Olivia in=true screen=false viewers=0$/, { from: at });
+      await trace.wait('that the share ended', /^voicestate Olivia in=true screen=false viewers=0 title=None$/, { from: at });
     });
   }
 
@@ -692,7 +692,7 @@ try {
       if (decoded < 5 || moved < 1.5) throw new Error(`the picture stands still\n${report}`);
       if (!/h264/i.test(after.stats?.codec ?? '')) throw new Error(`not H.264\n${report}`);
       if (after.video.colours < 3) throw new Error(`the picture is one colour\n${report}`);
-      const viewers = trace.since(from, /^voicestate Mo in=true screen=true viewers=1$/);
+      const viewers = trace.since(from, /^voicestate Mo in=true screen=true viewers=1 title=None$/);
       if (!viewers.length) throw new Error(`the program was not told that someone watches\n${report}`);
       return report;
     });

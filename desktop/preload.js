@@ -19,6 +19,8 @@ contextBridge.exposeInMainWorld('schatterDesktop', {
   shareAudio: (on, pick) => ipcRenderer.invoke('share-audio', on, pick),
   shareSources: () => ipcRenderer.invoke('share-sources').catch(() => null),
   sharePick: (pick) => ipcRenderer.invoke('share-pick', pick),
+  // Absent where the system names no window: the page offers no setting for it then.
+  ...(ipcRenderer.sendSync('share-title-can') ? { shareTitle: () => ipcRenderer.invoke('share-title').catch(() => null) } : {}),
   gpuEncoding: () => ipcRenderer.sendSync('gpu-encoding'),
   setGpuEncoding: (on) => ipcRenderer.invoke('gpu-encoding-set', on),
   canUpdate: ipcRenderer.sendSync('update-can'),

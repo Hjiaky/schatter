@@ -1831,11 +1831,12 @@ impl Client {
             }
             Frame::VoiceState { state: v } if trace => {
                 println!(
-                    "TRACE voicestate {} in={} screen={} viewers={}",
+                    "TRACE voicestate {} in={} screen={} viewers={} title={:?}",
                     state.name_of(&v.user),
                     v.channel.is_some(),
                     v.screen,
-                    v.viewers.len()
+                    v.viewers.len(),
+                    v.title.as_deref().map(|title| cut(title, 64))
                 );
             }
             Frame::Error {
@@ -2518,6 +2519,14 @@ pub fn cut(text: &str, max: usize) -> String {
         Some((at, _)) => format!("{}…", &text[..at]),
         None => text.to_owned(),
     }
+}
+
+/// `text` set apart from the sentence it is put into (first-strong isolate
+/// … pop isolate), so that one written right to left moves nothing around
+/// it, as in the web client. For what holds no isolate of its own
+/// (`screen_title_ok`), which could end this one early.
+pub fn isolated(text: &str) -> String {
+    format!("\u{2068}{text}\u{2069}")
 }
 
 /// The first characters of an id a server gave, for `--trace`.

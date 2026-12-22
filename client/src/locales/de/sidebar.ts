@@ -92,6 +92,9 @@ const de: Record<keyof typeof en, string> = {
 
   // The user panel at the bottom.
   'sidebar.user.settings': 'Einstellungen',
+  'sidebar.user.menu': 'Mehr',
+  'sidebar.user.dnd': 'Nicht stören',
+  'sidebar.user.dndOn': 'Nicht stören: keine Benachrichtigungen und keine Töne',
 
   // The server rail.
   'sidebar.rail.servers': 'Server',

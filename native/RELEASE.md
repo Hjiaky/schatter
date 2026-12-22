@@ -98,7 +98,9 @@ tried", and that list is what stands between this and 0.1.0.
   Linux without one's own (PipeWire), on Windows all that is played
   (WASAPI's loopback), as the desktop app does on each. One's own share
   is shown small in the voice panel. Up to four screens are watched at
-  once, one large or side by side, full screen. Each shows who watches. A screen's sound has a volume
+  once, one large or side by side, full screen. Each shows who watches and,
+  where its sharer said, what it is called ("Olivia is showing: Factorio"),
+  as does the channel's list. A screen's sound has a volume
   and can be muted. H.264 in both directions.
 - **The desktop.** A tray icon (show, mute, deafen, leave, quit) that the
   window can be closed into. Keys that mute and deafen while another
@@ -137,6 +139,8 @@ Nothing the web client does is missing. Where they differ:
 - A channel is held 2000 messages at a time: scrolling back past that
   lets the newest go and pages them in again on the way down, where the
   web client keeps all it loaded. Both reach the first message.
+- A screen share of its own has no title: it shows what others call
+  theirs, and neither offers the window's title nor takes a typed one.
 - Neither updates itself. As the desktop app does, it says when a server
   it is on hands out a newer release of it (servers list the native
   client's packages beside the desktop app's), and the link opens in the

@@ -66,6 +66,8 @@ export interface SettingsData {
   attention: AttentionPrefs;
   /** Also a system notification when someone reacts to a message of ours; the bell lists them either way. */
   notifyReactions: boolean;
+  /** Do not disturb: no system notifications, no tones, no blinking, whatever else is switched on. */
+  dnd: boolean;
   /** The microphone is muted on joining a voice channel. */
   joinMuted: boolean;
   /** Per-user playback volume 0..`MAX_VOLUME`, keyed by user id. */
@@ -84,6 +86,11 @@ export interface SettingsData {
    * program, none for a silent share.
    */
   shareSound: string[] | null;
+  /**
+   * Desktop app: a share starts with the title of the window it shows, for everyone in the
+   * channel to read. Off, it starts without a title.
+   */
+  sendWindowTitle: boolean;
   /** Playback volume 0..`MAX_VOLUME` of each user's screen audio. */
   screenVolumes: Record<string, number>;
   /** Photos lose the places they remember (GPS, camera) before they are uploaded. */
@@ -122,6 +129,7 @@ const defaults: SettingsData = {
   notifyPreview: true,
   attention: { ...ATTENTION_DEFAULTS },
   notifyReactions: false,
+  dnd: false,
   joinMuted: false,
   volumes: {},
   screenRes: '1080',
@@ -130,6 +138,7 @@ const defaults: SettingsData = {
   screenHint: 'detail',
   screenMbit: 0,
   shareSound: null,
+  sendWindowTitle: true,
   screenVolumes: {},
   stripLocation: true,
   desktopNoticed: {},
@@ -188,8 +197,11 @@ function load(): SettingsData {
     ),
   ) as Record<string, string>;
   data.attention = attentionPrefs(stored.attention);
+  data.dnd = data.dnd === true;
   const sound = data.shareSound as unknown;
   data.shareSound = Array.isArray(sound) ? sound.filter((n): n is string => typeof n === 'string').slice(0, 64) : null;
+  // Only a clear no switches it off.
+  data.sendWindowTitle = (stored.sendWindowTitle as unknown) !== false;
   // A theme this version does not have (a newer one was here before): the system decides.
   if (!THEMES.some((t) => t.id === data.theme)) data.theme = 'system';
   // An accent written by hand or by another version: brought onto the circle and into range, or none.
