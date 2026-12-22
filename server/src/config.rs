@@ -156,6 +156,7 @@ pub struct Config {
 }
 
 /// A public URL as it is used: scheme and host in lower case, the port
+/// an IPv6 address in its short form, the port
 /// left out where it is the scheme's own (a browser leaves it out of the
 /// host it signs a login for, and the two have to be equal), no trailing
 /// dot or slash. `None` for what is no such URL.
@@ -174,7 +175,8 @@ fn public_url(url: &str) -> Option<String> {
     let (host, port) = if let Some(inner) = authority.strip_prefix('[') {
         // An IPv6 address in brackets.
         let (address, after) = inner.split_once(']')?;
-        address.parse::<std::net::Ipv6Addr>().ok()?;
+        // As a browser writes it, however it was typed: the two are compared.
+        let address: std::net::Ipv6Addr = address.parse().ok()?;
         (format!("[{address}]"), after.strip_prefix(':'))
             .into_some_if(after.is_empty() || after.starts_with(':'))?
     } else {
@@ -228,6 +230,10 @@ impl Config {
             .public_url
             .map(|url| url.trim().trim_end_matches('/').to_owned())
             .filter(|url| !url.is_empty());
+        self.name = self
+            .name
+            .map(|name| name.trim().to_owned())
+            .filter(|name| !name.is_empty());
         self.domain = self
             .domain
             .iter()
@@ -761,5 +767,25 @@ mod tests {
         assert!(!cfg.is_own_host("[::1]"));
         cfg.public_url = None;
         assert!(!cfg.is_own_host("anything"));
+    }
+
+    #[test]
+    fn an_ipv6_public_url_is_the_one_a_browser_signs_for() {
+        let typed = "--public-url=https://[2001:0DB8:0:0::1]:8443";
+        let cfg = Config::parse_from(["schatter", typed]).checked().unwrap();
+        assert_eq!(cfg.public_host(), Some("[2001:db8::1]:8443"));
+        assert!(cfg.is_own_host("[2001:db8::1]:8443"));
+    }
+
+    #[test]
+    fn an_empty_name_is_none() {
+        for (given, name) in [
+            ("--name=", None),
+            ("--name=  ", None),
+            ("--name= A ", Some("A")),
+        ] {
+            let cfg = Config::parse_from(["schatter", given]).checked().unwrap();
+            assert_eq!(cfg.name.as_deref(), name);
+        }
     }
 }

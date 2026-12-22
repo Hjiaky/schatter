@@ -108,15 +108,23 @@ struct Join<'a> {
     invite: Option<&'a str>,
     claim: Option<&'a str>,
     host: Option<&'a str>,
+    /// What the connection carries as X-Forwarded-For.
+    forwarded: Option<&'a [u8]>,
 }
 
 impl Client {
     /// Runs the handshake. Returns the client and the server's verdict
     /// (`ready` or `error`).
     async fn connect(server: &TestServer, key: SigningKey, join: Join<'_>) -> (Client, Value) {
-        let (ws, _) = tokio_tungstenite::connect_async(format!("ws://{}/ws", server.addr))
-            .await
-            .unwrap();
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
+        use tokio_tungstenite::tungstenite::http::HeaderValue;
+        let url = format!("ws://{}/ws", server.addr);
+        let mut request = url.into_client_request().unwrap();
+        if let Some(forwarded) = join.forwarded {
+            let value = HeaderValue::from_bytes(forwarded).unwrap();
+            request.headers_mut().insert("x-forwarded-for", value);
+        }
+        let (ws, _) = tokio_tungstenite::connect_async(request).await.unwrap();
         let id = hex::encode(key.verifying_key().to_bytes());
         let mut client = Client {
             ws,
@@ -2207,7 +2215,7 @@ impl Client {
     /// now, which a member is refused: whatever was asked before has been
     /// dealt with by then.
     async fn told_no_dm(&mut self) {
-        self.send(json!({"t": "invite_list"})).await;
+        self.send(json!({"t": "bans_get"})).await;
         loop {
             let frame = self.recv().await;
             assert_ne!(frame["t"], "dm", "{frame}");
@@ -2352,7 +2360,7 @@ async fn a_conversation_is_put_away_by_one_of_the_two_until_more_is_written() {
     for n in 0..25 {
         phone.send(archive(&dm, n % 2 == 1)).await;
     }
-    phone.send(json!({"t": "invite_list"})).await;
+    phone.send(json!({"t": "bans_get"})).await;
     let mut refused = 0;
     loop {
         let frame = phone.recv().await;
@@ -4116,13 +4124,13 @@ async fn budgets_belong_to_the_member_not_to_the_connection() {
     for n in 0..8 {
         second.say(&general, &format!("second{n:010}"), "hi").await;
     }
-    second.send(json!({"t": "invite_list"})).await;
+    second.send(json!({"t": "bans_get"})).await;
     loop {
         let frame = second.recv().await;
         if frame["t"] == "error" && frame["code"] == "rate_limited" {
             refused += 1;
         } else if frame["t"] == "error" {
-            // The answer to `invite_list`, which a member may not ask for:
+            // The answer to `bans_get`, which a member may not ask for:
             // everything before it has been answered.
             break;
         }
@@ -4138,7 +4146,7 @@ async fn budgets_belong_to_the_member_not_to_the_connection() {
     for n in 0..8 {
         third.say(&general, &format!("third{n:011}"), "hi").await;
     }
-    third.send(json!({"t": "invite_list"})).await;
+    third.send(json!({"t": "bans_get"})).await;
     loop {
         let frame = third.recv().await;
         if frame["t"] == "error" && frame["code"] == "rate_limited" {
@@ -12840,4 +12848,462 @@ async fn meta_with_a_carriage_return_is_not_taken() {
             .await;
         assert_eq!(owner.recv_t("error").await["code"], "bad_request");
     }
+}
+
+// Review 3: what the requests of a member leave behind.
+impl Client {
+    async fn say_meta(&mut self, channel: &str, id: &str, meta: &str, content: &str) {
+        let ts = 1_700_000_000_000i64;
+        let sig = self.sign(&auth::message_payload_v2(
+            &self.server_id,
+            channel,
+            id,
+            ts,
+            meta,
+            content,
+        ));
+        self.send(json!({"t": "send", "channel": channel, "id": id, "ts": ts,
+            "content": content, "meta": meta, "sig": sig}))
+            .await;
+    }
+    async fn edit_meta(&mut self, channel: &str, id: &str, meta: &str, content: &str, ts: i64) {
+        let sig = self.sign(&auth::edit_payload(
+            &self.server_id,
+            channel,
+            id,
+            ts,
+            meta,
+            content,
+        ));
+        self.send(json!({"t": "edit", "channel": channel, "id": id, "ts": ts,
+            "content": content, "meta": meta, "sig": sig}))
+            .await;
+    }
+    /// Every frame that comes in within a moment.
+    async fn frames(&mut self) -> Vec<Value> {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        self.send(json!({"t": "fence"})).await;
+        let mut out = Vec::new();
+        loop {
+            let f = self.recv().await;
+            if f["t"] == "error"
+                && f["message"]
+                    .as_str()
+                    .is_some_and(|m| m.starts_with("Malformed"))
+            {
+                return out;
+            }
+            out.push(f);
+        }
+    }
+}
+
+#[tokio::test]
+async fn r3_own_other_device_learns_of_a_new_conversation() {
+    let (server, _owner, _, mut others) = server_with(&["Mia", "Max"]).await;
+    let mut max = others.pop().unwrap();
+    let mut mia = others.pop().unwrap();
+    let key = mia.key.clone();
+    let (mut laptop, _) = again(&server, &key, "Mia").await;
+    mia.send(json!({"t": "dm_open", "user": max.id})).await;
+    let dm = mia.recv_t("dm").await["dm"]["channel"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    mia.say(&dm, "firstfirstfirst1", "hello").await;
+    max.recv_t("dm").await;
+    max.recv_t("message").await;
+    max.say(&dm, "replyreplyreply1", "hi back").await;
+    mia.recv_t("message").await;
+    mia.recv_t("message").await;
+    let got = laptop.frames().await;
+    let kinds: Vec<&str> = got.iter().map(|f| f["t"].as_str().unwrap()).collect();
+    let first_msg = kinds.iter().position(|k| *k == "message").unwrap();
+    assert!(kinds[..first_msg].contains(&"dm"), "{kinds:?}");
+    // Told once, and the device that opened it not again.
+    assert_eq!(kinds.iter().filter(|k| **k == "dm").count(), 1);
+    assert!(mia.frames().await.iter().all(|f| f["t"] != "dm"));
+}
+
+#[tokio::test]
+async fn r3_claiming_with_a_member_online_is_told() {
+    let (server, mut owner, _, mut others) = server_with(&["Mia"]).await;
+    let mut mia = others.pop().unwrap();
+    let cfg = Config::parse_from([
+        "schatter".to_owned(),
+        format!("--data-dir={}", server.dir.display()),
+    ]);
+    let token = schatter_server::reset_owner(&cfg).unwrap();
+    owner.frames().await;
+    mia.frames().await;
+    let (_second, verdict) = Client::connect(
+        &server,
+        mia.key.clone(),
+        Join {
+            name: "Mia",
+            claim: Some(&token),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(verdict["me"]["role"], "owner");
+    let a = owner.frames().await;
+    let b = mia.frames().await;
+    // Who was owner, and the new one's first device, are told everything
+    // again: with the roles as they are now.
+    for (frames, role) in [(a, "admin"), (b, "owner")] {
+        let ready = frames.iter().find(|f| f["t"] == "ready").unwrap();
+        assert_eq!(ready["me"]["role"], role);
+    }
+    // It is in the log, on the server's word.
+    owner.send(json!({"t": "audit_get"})).await;
+    let entry = owner.recv_t("audit").await["entries"][0].clone();
+    assert_eq!(entry["actor"], mia.id.as_str());
+    assert!(entry["sig"].is_null());
+    let act: Value = serde_json::from_str(entry["act"].as_str().unwrap()).unwrap();
+    assert_eq!(act, json!({"k": "role", "user": mia.id, "role": "owner"}));
+}
+
+#[tokio::test]
+async fn r3_an_edit_that_keeps_an_old_mention_is_taken() {
+    let (_server, mut owner, ready, mut others) = server_with(&["Mia", "Max"]).await;
+    let text = channel_id(&ready, "text");
+    let max = others.pop().unwrap();
+    let mut mia = others.pop().unwrap();
+    let meta = format!(r#"{{"at":["{}"]}}"#, max.id);
+    mia.say_meta(&text, "mentionmention01", &meta, "my password is hunter2")
+        .await;
+    mia.recv_t("message").await;
+    mia.edit_meta(
+        &text,
+        "mentionmention01",
+        &meta,
+        "redacted",
+        1_700_000_000_001,
+    )
+    .await;
+    assert_eq!(mia.recv_t("edited").await["content"], "redacted");
+    owner
+        .acted(json!({"k": "kick", "user": max.id, "reason": null}))
+        .await;
+    mia.edit_meta(
+        &text,
+        "mentionmention01",
+        &meta,
+        "redacted again",
+        1_700_000_000_002,
+    )
+    .await;
+    let got = mia.frames().await;
+    assert!(got.iter().any(|f| f["t"] == "edited"));
+}
+
+#[tokio::test]
+async fn r3_an_edit_by_a_former_moderator_keeps_everyone() {
+    let (_server, mut owner, ready, mut others) = server_with(&["Mia"]).await;
+    let text = channel_id(&ready, "text");
+    let mut mia = others.pop().unwrap();
+    owner
+        .acted(json!({"k": "role", "user": mia.id, "role": "mod"}))
+        .await;
+    mia.say_meta(&text, "everyoneeveryone", r#"{"all":true}"#, "typo")
+        .await;
+    mia.recv_t("message").await;
+    owner
+        .acted(json!({"k": "role", "user": mia.id, "role": "member"}))
+        .await;
+    mia.edit_meta(
+        &text,
+        "everyoneeveryone",
+        r#"{"all":true}"#,
+        "fixed",
+        1_700_000_000_002,
+    )
+    .await;
+    let got = mia.frames().await;
+    assert!(got.iter().any(|f| f["t"] == "edited"));
+    // What an edit adds is checked as ever.
+    mia.say(&text, "nobodynobody0001", "hi").await;
+    mia.edit_meta(
+        &text,
+        "nobodynobody0001",
+        r#"{"all":true}"#,
+        "hi",
+        1_700_000_000_002,
+    )
+    .await;
+    assert_eq!(mia.recv_t("error").await["code"], "forbidden");
+    let stranger = format!(r#"{{"at":["{}"]}}"#, "ab".repeat(32));
+    mia.edit_meta(
+        &text,
+        "nobodynobody0001",
+        &stranger,
+        "hi",
+        1_700_000_000_003,
+    )
+    .await;
+    assert_eq!(mia.recv_t("error").await["code"], "bad_request");
+}
+
+#[tokio::test]
+async fn r3_a_blocked_persons_mention_is_not_counted() {
+    let (server, mut owner, ready, mut others) = server_with(&["Mia", "Max"]).await;
+    let text = channel_id(&ready, "text");
+    let mut max = others.pop().unwrap();
+    let mut mia = others.pop().unwrap();
+    mia.send(json!({"t": "read", "channel": text, "seq": 0}))
+        .await;
+    mia.recv_t("read").await;
+    mia.send(json!({"t": "block", "user": max.id, "on": true}))
+        .await;
+    mia.recv_t("dm_settings").await;
+    let meta = format!(r#"{{"at":["{}"]}}"#, mia.id);
+    max.say_meta(&text, "blockedblocked01", &meta, "hey").await;
+    max.recv_t("message").await;
+    let (_m, ready) = again(&server, &mia.key.clone(), "Mia").await;
+    let c = ready["channels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == text.as_str())
+        .unwrap()
+        .clone();
+    assert_eq!(c["mentions"], 0);
+    // Nor is their @everyone.
+    owner
+        .acted(json!({"k": "role", "user": max.id, "role": "mod"}))
+        .await;
+    max.say_meta(&text, "blockedblocked02", r#"{"all":true}"#, "all of you")
+        .await;
+    max.recv_t("message").await;
+    let (_m, ready) = again(&server, &mia.key.clone(), "Mia").await;
+    assert_eq!(channel_named(&ready, "general").unwrap()["mentions"], 0);
+}
+
+#[tokio::test]
+async fn r3_two_pictures_with_one_thumbnail() {
+    let (server, mut owner, ready, mut others) = server_with(&["Mia"]).await;
+    let text = channel_id(&ready, "text");
+    let mut mia = others.pop().unwrap();
+    let small = png(64, 64);
+    let thumb = sha256(&small);
+    let mut hashes = Vec::new();
+    // As the web client uploads them: each picture's thumbnail before it.
+    for size in 1000..1003 {
+        mia.upload(&server, &text, &small).await;
+        hashes.push(mia.upload(&server, &text, &blob(size)).await);
+    }
+    let file = |n: usize| {
+        json!({"h": hashes[n], "n": "a.png", "s": 1000 + n, "m": "image/png",
+               "w": 64, "ht": 64, "t": thumb})
+    };
+    // Two in one message, and one in the next.
+    let two = json!({"files": [file(0), file(1)]});
+    let got = mia.send_meta(&text, "samethumbsametb1", "", &two).await;
+    assert_eq!(got["t"], "message", "{got}");
+    let one = json!({"files": [file(2)]});
+    let got = mia.send_meta(&text, "samethumbsametb2", "", &one).await;
+    assert_eq!(got["t"], "message", "{got}");
+    // The same file twice is still refused, and so is a thumbnail that is
+    // one of the files.
+    let a = mia.upload(&server, &text, &blob(900)).await;
+    let f = |t: Option<&str>| json!({"h": a, "n": "b", "s": 900, "m": "image/png", "t": t});
+    for files in [json!([f(None), f(None)]), json!([f(Some(&a))])] {
+        let got = mia
+            .send_meta(&text, "samethumbsametb3", "", &json!({"files": files}))
+            .await;
+        assert_eq!(got["code"], "bad_request", "{got}");
+    }
+    // Someone else's thumbnail is not theirs to attach.
+    let mine = owner.upload(&server, &text, &blob(800)).await;
+    let theft = json!({"files": [{"h": mine, "n": "c", "s": 800, "m": "image/png", "t": thumb}]});
+    let got = owner.send_meta(&text, "samethumbsametb4", "", &theft).await;
+    assert_eq!(got["code"], "bad_request", "{got}");
+}
+
+/// A byte that is no text in what the client wrote of X-Forwarded-For does
+/// not hide what the proxy added behind it.
+#[tokio::test]
+async fn r3_a_client_cannot_hide_its_address_from_the_proxys_word() {
+    let server = start(&["--trust-proxy", "--open", "--public-url=http://chat.test"]).await;
+    let mut verdicts = Vec::new();
+    for n in 0..4 {
+        let name = format!("someone{n}");
+        let join = Join {
+            name: &name,
+            host: Some("chat.test"),
+            forwarded: Some(b"\xff, 198.51.100.9"),
+            ..Default::default()
+        };
+        verdicts.push(Client::connect(&server, new_key(), join).await.1);
+    }
+    assert!(verdicts[..3].iter().all(|v| v["t"] == "ready"));
+    assert_eq!(verdicts[3]["code"], "rate_limited");
+}
+
+/// Revoking an invite that brought someone in ends it and keeps who they
+/// came through.
+#[tokio::test]
+async fn r3_a_revoked_invite_still_says_who_invited() {
+    let (server, mut owner, _, mut others) = server_with(&["Mo"]).await;
+    let mut mo = others.pop().unwrap();
+    owner
+        .acted(json!({"k": "role", "user": mo.id, "role": "mod"}))
+        .await;
+    mo.act(json!({"k": "invite_create"})).await;
+    let code = mo.recv_t("invite").await["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let join = |name| Join {
+        name,
+        invite: Some(&code),
+        ..Default::default()
+    };
+    let (troll, verdict) = Client::connect(&server, new_key(), join("Troll")).await;
+    assert_eq!(verdict["t"], "ready");
+    mo.acted(json!({"k": "invite_revoke", "code": code})).await;
+    // It lets nobody in, and is not revoked a second time.
+    let (_, verdict) = Client::connect(&server, new_key(), join("Another")).await;
+    assert_eq!(verdict["code"], "invite_required");
+    assert_eq!(
+        mo.refused(json!({"k": "invite_revoke", "code": code}))
+            .await,
+        "not_found"
+    );
+    // Nor listed, as nothing is left to revoke.
+    mo.send(json!({"t": "invite_list"})).await;
+    let listed = mo.recv_t("invites").await["invites"].clone();
+    let listed = listed.as_array().unwrap();
+    assert!(listed.iter().all(|i| i["code"] != code.as_str()));
+    owner
+        .send(json!({"t": "member_info", "user": troll.id}))
+        .await;
+    let info = owner.recv_t("member_info").await["info"].clone();
+    assert_eq!(info["invited_by"], mo.id.as_str());
+}
+
+/// Whoever may invite can see and end their own invites, and no others.
+#[tokio::test]
+async fn r3_a_member_ends_their_own_invites_only() {
+    let (_server, mut owner, _, mut others) = server_with(&["Mia", "Max"]).await;
+    let mut max = others.pop().unwrap();
+    let mut mia = others.pop().unwrap();
+    owner
+        .acted(json!({"k": "server_update", "invites_by": "member"}))
+        .await;
+    let mut codes = Vec::new();
+    for who in [&mut mia, &mut max] {
+        who.act(json!({"k": "invite_create"})).await;
+        codes.push(
+            who.recv_t("invite").await["code"]
+                .as_str()
+                .unwrap()
+                .to_owned(),
+        );
+    }
+    mia.send(json!({"t": "invite_list"})).await;
+    let listed = mia.recv_t("invites").await["invites"].clone();
+    assert_eq!(listed.as_array().unwrap().len(), 1);
+    assert_eq!(listed[0]["code"], codes[0].as_str());
+    // Someone else's looks like one that is not there.
+    for code in [codes[1].as_str(), "abcdefghjkmn"] {
+        let revoke = json!({"k": "invite_revoke", "code": code});
+        assert_eq!(mia.refused(revoke).await, "not_found");
+    }
+    mia.acted(json!({"k": "invite_revoke", "code": codes[0]}))
+        .await;
+    mia.send(json!({"t": "invite_list"})).await;
+    assert_eq!(mia.recv_t("invites").await["invites"], json!([]));
+}
+
+/// Nobody could lift a mute or a timeout from an owner.
+#[tokio::test]
+async fn r3_a_new_owner_is_not_muted() {
+    let (_server, mut owner, ready, mut others) = server_with(&["Mia"]).await;
+    let mut mia = others.pop().unwrap();
+    let lounge = channel_id(&ready, "voice");
+    let offer = include_str!("fixtures/chrome_offer.sdp");
+    mia.send(json!({"t": "voice_join", "channel": lounge, "sdp": offer}))
+        .await;
+    owner.voice_state_of(&mia.id).await;
+    owner
+        .acted(json!({"k": "voice_mute", "user": mia.id, "on": true}))
+        .await;
+    let until = now_ms() + 3_600_000;
+    owner
+        .acted(json!({"k": "timeout", "user": mia.id, "until": until}))
+        .await;
+    mia.frames().await;
+    owner
+        .acted(json!({"k": "role", "user": mia.id, "role": "owner"}))
+        .await;
+    let frames = mia.frames().await;
+    let me = &frames.iter().rfind(|f| f["t"] == "ready").unwrap()["me"];
+    assert_eq!(me["role"], "owner");
+    assert!(me["muted_until"].is_null(), "{me}");
+    // What the server holds them to in voice, too.
+    if let Some(state) = frames.iter().rfind(|f| f["t"] == "voice_state") {
+        assert_ne!(state["state"]["gagged"], true, "{state}");
+    }
+    mia.send(json!({"t": "voice_leave"})).await;
+    mia.send(json!({"t": "voice_join", "channel": lounge, "sdp": offer}))
+        .await;
+    loop {
+        let state = owner.voice_state_of(&mia.id).await;
+        if state["channel"].is_string() {
+            assert_ne!(state["gagged"], true, "{state}");
+            break;
+        }
+    }
+}
+
+/// A ban that ran out is not told as one.
+#[tokio::test]
+async fn r3_a_ban_that_ran_out_is_over() {
+    let (_server, mut owner, _, mut others) = server_with(&["Mia"]).await;
+    let mia = others.pop().unwrap();
+    let status = async |owner: &mut Client| {
+        owner
+            .send(json!({"t": "member_info", "user": mia.id}))
+            .await;
+        owner.recv_t("member_info").await["info"]["status"].clone()
+    };
+    let until = now_ms() + 1_000;
+    owner
+        .acted(json!({"k": "ban", "user": mia.id, "until": until}))
+        .await;
+    assert_eq!(status(&mut owner).await, "banned");
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    assert_eq!(status(&mut owner).await, "kicked");
+}
+
+/// However far back an admin's client puts a channel, the others can still
+/// be put behind it.
+#[tokio::test]
+async fn r3_channel_places_do_not_run_out() {
+    let (_server, mut owner, ready, _others) = server_with(&[]).await;
+    let first = channel_id(&ready, "text");
+    let place =
+        |id: &str, position: i64| json!({"k": "channel_update", "id": id, "position": position});
+    owner.acted(place(&first, 100_000)).await;
+    owner
+        .acted(json!({"k": "channel_create", "name": "late", "kind": "text"}))
+        .await;
+    let frames = owner.frames().await;
+    let ready = frames.iter().rfind(|f| f["t"] == "ready");
+    let late = channel_named(ready.unwrap(), "late").unwrap().clone();
+    assert_eq!(late["position"], 2);
+    owner.acted(place(&first, 3)).await;
+    let frames = owner.frames().await;
+    let ready = frames.iter().rfind(|f| f["t"] == "ready").unwrap();
+    let order: Vec<&str> = ready["channels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(order, ["Lounge", "late", "general"]);
+    assert_eq!(owner.refused(place(&first, 100_001)).await, "bad_request");
+    assert_eq!(owner.refused(place(&first, -1)).await, "bad_request");
 }

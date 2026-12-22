@@ -159,7 +159,9 @@ client                                   server
   so a rogue server cannot relay a login to another one.
 - New identities need an invite code unless the server is `--open`. On first
   start the server prints a one-time claim link; whoever opens it becomes the
-  owner (TeamSpeak's privilege key, as a link).
+  owner (TeamSpeak's privilege key, as a link). Where that takes the server
+  from an owner (`--reset-owner`), everyone online is told, and it is in the
+  audit log on the server's word alone (`role`, `sig: null`).
 
 ### Messages
 
@@ -390,7 +392,8 @@ the server's word alone), under whoever sent the frame and with no channel,
 so admins see it and moderators do not; the kinds are `icon`,
 `sound_slots`, `sound_add`, `sound_update` and `sound_delete`, none of them
 an action a signed `act` can name. What changes nothing writes nothing.
-Apart from these, a connection alone, however it was come by, carries no
+The other entry without a signature is a claim link taking the server from
+its owner. Apart from these, a connection alone, however it was come by, carries no
 authority over the server: that takes the key (see Known gaps 10).
 
 ### Who may see what
@@ -863,7 +866,9 @@ screen included: `screen_start` is refused, and a share that is running ends.
 A moderator's mute is kept in the database (`users.voice_muted`), like a
 timeout: it outlasts leaving voice, a restart and leaving the server. A
 member's own mute (`voice_state` with `muted`) is held to as well: their
-microphone is not passed on, while a share of theirs still is.
+microphone is not passed on, while a share of theirs still is. Whoever
+becomes the owner is freed of a moderator's mute and of a timeout: nobody
+would be above them to lift it.
 
 Moving to another voice channel is a leave for those who see only the old
 one; joining the same channel again as one was, or starting a running share
@@ -1547,7 +1552,12 @@ them.
   cases away, and can hand the server over.
 
 Who creates invites is a setting of the server: moderators and above, or
-every member. What a member may do in one channel is not a role but a list
+every member. Members who may invite see and revoke the invites they made
+themselves; someone else's is to them like one that is not there. (The web
+client has no page for that yet: it lists invites to moderators only.) An
+invite that brought someone in is not deleted when it is revoked, but ends
+there and then and is no longer listed, so that `member_info` can still say
+who let them in. What a member may do in one channel is not a role but a list
 for that channel, with eight things that can be listed: `view`, `send`,
 `react`, `attach`, `mention_everyone`, `manage_messages`, `speak`, `share`.
 See [Who may see what](#who-may-see-what). A plain member whom a channel's
@@ -1724,12 +1734,17 @@ What the rules above amount to today:
   1000 people and holds at most 50 invites that still work (a moderator
   1000); the lists of invites and of bans show the newest 1000. A server has
   at most 500 channels and 250 groups, a member is in at most 50 groups, a
-  voice channel holds 50 people. A member is part of at most 100
+  voice channel holds 50 people. The places of the channels are counted
+  anew from 0 whenever one is moved, so they never outgrow what a request
+  may name. A connection in voice may send from 32 addresses in its life:
+  the media library keeps each one, and goes through them at every step. A
+  member is part of at most 100
   conversations in which nothing was ever written; opening one more lets
   the oldest of them go, which loses nobody anything. The list of who reacted to a message
   shows 2000 and says when there are more (`more`, which no client here
   reads yet). A thumbnail is at most 64 kB
-  and 1024 pixels a side, as its file states it (PNG, JPEG, GIF, WebP;
+  and 1024 pixels a side, as its file states it (one thumbnail may stand
+  for several of the author's files, a file is attached once; PNG, JPEG, GIF, WebP;
   one that states no size is none), since everyone who sees the message
   is shown it unasked; of a GIF, as a picture or a card too, every
   picture in the file is held to the screen its header names, a thousand
@@ -1816,7 +1831,9 @@ What the rules above amount to today:
   someone at or above the rank of who made it. A
   moderator reads in the audit log what was done to people and what was
   done in channels they can see; each entry records which channel it is
-  about. A block holds for edits and reactions as for messages. An action
+  about. A block holds for edits and reactions as for messages, and a mention by
+  someone blocked is not counted. An edit is held to the rules for mentions
+  only in what it adds. An action
   id stands for one action: used again for another, it is refused, and
   said again in the same words it is confirmed again. A timeout also
   covers the soundboard and the server's picture; a moderator cannot
@@ -2012,10 +2029,13 @@ numbers:
     was refused, since the members' budgets together are more than one
     turn can serve. A budget for the whole server, or reading outside the
     turn, would bound that.
-    What changes what people may see sends everyone everything at once,
-    about 7 ms for each person online: an admin's burst of thirty such
-    changes holds up chat, logins and voice signalling for a minute at 300
-    online (not voice itself). Unsent data is capped per connection, but a
+    What changes what people may see sends everyone everything at once.
+    What does not depend on the reader is read and written out once for
+    all; the rest is read for each. Measured with half the members online:
+    about 50 ms at 300 members and 250 ms at 1000 (it was 500 ms and 3.2 s
+    when all of it was read for each), so an admin's burst of thirty such
+    changes still holds up chat, logins and voice signalling for some
+    seconds on a large server (not voice itself). Unsent data is capped per connection, but a
     frame that goes to many is held once and counted for each, so a
     connection that reads nothing holds about 60 kB of it, and is closed
     after 60 seconds of taking nothing. Kept for one alone are what it
@@ -2070,7 +2090,9 @@ numbers:
     entry it was shown. Whoever presents a claim link in the very instant `--reset-owner`
     replaces it is refused as the owner, but was written down as a member
     first and stays one without an invite; they held a link that would
-    have made them the owner.
+    have made them the owner. A moderator may lift a timeout or a mute in
+    voice whoever gave it, the owner included, unlike a ban: the server
+    does not write down who gave one.
 16. Names may still be made of stacked combining marks, the emoji check
     lets through a few sequences that look alike or like nothing, and
     `meta` carries whatever else a client puts in it, up to its 4 kB.

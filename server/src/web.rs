@@ -142,7 +142,10 @@ async fn counted(
 /// before it are whatever the client sent.
 fn forwarded_ip(headers: &HeaderMap) -> Option<IpAddr> {
     let last = headers.get_all("x-forwarded-for").iter().next_back()?;
-    let entry = last.to_str().ok()?.rsplit(',').next()?.trim();
+    // Only the last entry is read as text: a byte that is none in front of
+    // it is the client's doing, and must not hide what the proxy wrote.
+    let entry = last.as_bytes().rsplit(|b| *b == b',').next()?;
+    let entry = std::str::from_utf8(entry).ok()?.trim();
     // Some proxies add the port: `203.0.113.7:4711`, `[2001:db8::1]:4711`.
     let ip = entry
         .parse::<IpAddr>()
