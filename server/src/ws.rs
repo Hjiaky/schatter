@@ -8,7 +8,7 @@ use anyhow::Result;
 use axum::extract::ws::{Message as WsMessage, WebSocket};
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
-use schatter_proto::valid_id;
+use schatter_proto::{is_invisible, valid_id};
 use tokio::sync::mpsc;
 
 use crate::app::{App, CaseChange, Out, Outbox, Perm, all_listed};
@@ -4050,10 +4050,8 @@ fn check_poke_text(text: &str) -> Reply {
 /// What a sharer says their screen shows, as it is passed on: trimmed, and
 /// none when nothing is left. It stands beside their name for everyone who
 /// sees the channel, so it is one line of at most [`MAX_SCREEN_TITLE`]
-/// characters with nothing that turns it around
-/// ([`schatter_proto::screen_title_ok`]), and has something in it to read:
-/// a title of zero-width characters or blank fillers would say "is
-/// showing:" and then nothing. As sent it is at most four bytes for each
+/// characters with nothing that turns it around and something in it to read
+/// ([`schatter_proto::screen_title_ok`]). As sent it is at most four bytes for each
 /// character it may have, white space included.
 fn clean_screen_title(title: Option<&str>) -> Result<Option<String>, Reject> {
     let Some(title) = title else {
@@ -4071,11 +4069,11 @@ fn clean_screen_title(title: Option<&str>) -> Result<Option<String>, Reject> {
     if title.is_empty() {
         return Ok(None);
     }
-    if !schatter_proto::screen_title_ok(title) {
-        return Err(refused());
-    }
     if title.chars().all(|c| c.is_whitespace() || is_invisible(c)) {
         return Err(Reject::bad("A share's title needs something to read."));
+    }
+    if !schatter_proto::screen_title_ok(title) {
+        return Err(refused());
     }
     Ok(Some(title.to_owned()))
 }
@@ -4381,24 +4379,6 @@ fn clean_name(name: &str, max: usize) -> Option<String> {
         return None;
     }
     Some(name.to_owned())
-}
-
-/// Characters that change how text is displayed without being visible:
-/// direction overrides, zero-width characters and blank fillers. They let
-/// one name be rendered as another, or as nothing, so they are not allowed
-/// in the names of people, channels, groups and sounds.
-fn is_invisible(c: char) -> bool {
-    matches!(c,
-        '\u{00AD}' | '\u{061C}' | '\u{180E}' | '\u{200B}'..='\u{200F}'
-        | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}'
-        // Line and paragraph separators, which are no control characters.
-        | '\u{2028}' | '\u{2029}'
-        // Fillers that are letters to Unicode and blank to the eye: a name
-        // made of them is no name.
-        | '\u{115F}' | '\u{1160}' | '\u{2800}' | '\u{3164}' | '\u{FFA0}'
-        // Tags, variation selectors beyond the emoji one, and what is
-        // nobody's to assign.
-        | '\u{E0000}'..='\u{E0FFF}' | '\u{FFF9}'..='\u{FFFB}')
 }
 
 /// Characters that make text read as something else: overrides and

@@ -10,7 +10,7 @@ use super::i18n::{t, tp};
 use super::icons::icon;
 use super::parts::{self, Face, Named, small};
 use super::theme::*;
-use super::{Client, Dialog, Menu, MenuKind, cut};
+use super::{Client, Dialog, Menu, MenuKind, cut, isolated};
 use crate::fetch::Wanted;
 use crate::net::{Cmd, ConnStatus};
 
@@ -437,7 +437,7 @@ impl Client {
                 .title
                 .as_deref()
                 .filter(|_| v.screen)
-                .map(|title| cut(title, 64));
+                .map(|title| isolated(&cut(title, 64)));
             let who = small(name.clone(), th.text_2).truncate();
             let who = match &showing {
                 Some(title) => col()

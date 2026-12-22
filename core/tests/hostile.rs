@@ -1361,6 +1361,8 @@ async fn a_share_s_title_a_server_makes_up_is_not_passed_on() {
             json!("a\u{2066}b"),
             json!(" padded"),
             json!("padded\u{3000}"),
+            json!("\u{200B}\u{200D}"),
+            json!("\u{2800}\u{3164}"),
             json!(""),
             json!("t".repeat(4 * 1024 * 1024)),
         ]

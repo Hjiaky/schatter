@@ -812,7 +812,8 @@ offer it (electron/electron#54628).
 What a shared window is called goes to the page the same way (`shareTitle`). Main picks the
 source for the page's own request (a request from any other frame gets no source at all), and
 keeps the name of what was picked only if it is a window and the session is not Wayland: a
-screen is "Screen 1", and the portal's word for a stream is no title. The name is cut to 128
+screen is "Screen 1", and the portal's word for a stream is no title (on Wayland the page is
+not given `shareTitle` at all). The name is cut to 128
 characters and handed to the page once, when it asks; it is then forgotten, as it is when the
 next request for a screen begins. The page asks after every pick, also when the setting or the
 server says no title is sent, so that nothing stays behind. A window is named by whatever
@@ -984,8 +985,8 @@ Where a title comes from: the desktop app offers the title of the window
 that was picked, read once when the share starts; it does not follow the
 window afterwards. A whole screen has no title, a share from a browser has
 none (a page is not told what it captures), and under Wayland the app
-offers none either, because what the portal hands over is not a window's
-title. The title is text all the way: the client makes a window's name fit
+offers none either, nor the setting for it, because what the portal hands
+over is not a window's title. The title is text all the way: the client makes a window's name fit
 the rule before it is sent (what a title may not hold becomes a space, what
 is too long is cut and ends in `…`), the server holds it to the rule, and
 whoever shows it sets it into the sentence "{name} is showing: {title}"
@@ -2390,10 +2391,8 @@ numbers:
 
     What a screen share is called is its sharer's word as the server
     passes it on: it is not signed, so a server can make one up or change
-    one, as it can everything else `voice_state` says. The core and the
-    web client hold a title to its form, not to having something to read:
-    one a server sends that is made of joiners alone is shown as nothing
-    after the colon. Under Wayland the desktop app offers no title at all;
+    one, as it can everything else `voice_state` says. Under Wayland the
+    desktop app offers no title at all;
     what name the portal's source carries there was not looked at. The
     title is read once when the share starts and does not follow the
     window, so it can come to say something the window no longer shows.

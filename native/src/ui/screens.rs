@@ -12,7 +12,7 @@ use super::i18n::{t, tp};
 use super::icons::icon;
 use super::parts::{self, Named, small};
 use super::theme::*;
-use super::{Client, cut};
+use super::{Client, cut, isolated};
 use crate::net::Cmd;
 
 impl Client {
@@ -45,7 +45,7 @@ impl Client {
             .map(|title| {
                 tp(
                     "voice.title.showing",
-                    &[("name", &name), ("title", &cut(title, 64))],
+                    &[("name", &name), ("title", &isolated(&cut(title, 64)))],
                 )
             });
         let viewers: Vec<String> = state

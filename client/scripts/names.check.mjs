@@ -119,6 +119,7 @@ for (const good of ['Factorio', 'x', 'Baldur’s Gate 3 – Akt 2', `می${c(0x2
 for (const bad of [
   '', ' ', ' Factorio', 'Factorio ', `Factorio${c(0x3000)}`, 'two\nlines', 'a\tb', `a${c(0)}b`, `a${c(0x7f)}b`, `a${c(0x85)}b`,
   `gpj.${c(0x202e)}exe`, `a${c(0x202a)}b`, `a${c(0x2066)}b`, `a${c(0x2069)}b`, `a${c(0x2028)}b`, `a${c(0x2029)}b`,
+  c(0x200b), c(0x2800, 0x3164), `${c(0x200d)} ${c(0xfeff)}`,
   'x'.repeat(65), c(0x1f980).repeat(65), `half${String.fromCharCode(0xd83e)}`, 5, null, undefined, ['x'], {},
 ]) {
   assert.ok(!screenTitleOk(bad), JSON.stringify(bad));
@@ -135,7 +136,7 @@ assert.equal(cleanScreenTitle(`${'x'.repeat(62)} yz and more`), `${'x'.repeat(62
 assert.equal([...cleanScreenTitle(c(0x1f980).repeat(500))].length, 64);
 assert.ok(screenTitleOk(cleanScreenTitle('y'.repeat(100_000))));
 // Nothing to read is no title: the server refuses one that shows nothing.
-for (const blank of ['', '   ', c(0x200b), c(0x2800, 0x3164), `${c(0x200d)} ${c(0xfeff)}`, '\n\t', 7, null]) {
+for (const blank of ['', '   ', c(0x200b), c(0x2800, 0x3164), `${c(0x200d)} ${c(0xfeff)}`, `${c(0x200b).repeat(63)}Factorio`, '\n\t', 7, null]) {
   assert.equal(cleanScreenTitle(blank), '', JSON.stringify(blank));
 }
 // Set apart in the sentence it is put into, and unable to end that early.

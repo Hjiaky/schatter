@@ -662,8 +662,8 @@ export class Voice {
     if (!conn || !this.sharing || !conn.has('screen_title')) return;
     const title = cleanScreenTitle(raw);
     if (title === this.shareTitle) return;
-    this.shareTitle = title;
-    conn.send({ t: 'screen_title', title });
+    // Not sent, it is not what the others read, and nothing would come back to say so.
+    if (conn.send({ t: 'screen_title', title })) this.shareTitle = title;
   }
 
   /** Start or stop watching someone's screen. Nothing is received unasked. */

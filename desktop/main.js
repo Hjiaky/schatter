@@ -553,6 +553,7 @@ function start() {
         cb({});
       }
     });
+    ipc.sync('share-title-can', () => !wayland);
     // Asked by the page once its share has a stream; what is not taken is gone with the next pick.
     ipc.handle('share-title', () => {
       const title = shareTitle;
@@ -835,6 +836,9 @@ async function runChecks(win) {
     ];
     const wrong = cases.findIndex(([video, wayland, want]) => sourceTitle(video, wayland) !== want);
     if (wrong >= 0) return `case ${wrong} is ${JSON.stringify(sourceTitle(cases[wrong][0], cases[wrong][1]))?.slice(0, 40)}`;
+    // Where windows have no names the page has nothing to ask, and shows no setting for it.
+    if (process.platform === 'linux' && process.env.XDG_SESSION_TYPE === 'wayland')
+      return (await run(`typeof schatterDesktop.shareTitle`)) === 'undefined' ? '' : 'offered on Wayland';
     // Handed to the page once, and then forgotten.
     shareTitle = 'bank statement – Firefox';
     const taken = [await run(`schatterDesktop.shareTitle()`), await run(`schatterDesktop.shareTitle()`)];

@@ -2521,6 +2521,14 @@ pub fn cut(text: &str, max: usize) -> String {
     }
 }
 
+/// `text` set apart from the sentence it is put into (first-strong isolate
+/// … pop isolate), so that one written right to left moves nothing around
+/// it, as in the web client. For what holds no isolate of its own
+/// (`screen_title_ok`), which could end this one early.
+pub fn isolated(text: &str) -> String {
+    format!("\u{2068}{text}\u{2069}")
+}
+
 /// The first characters of an id a server gave, for `--trace`.
 pub fn cut_id(id: &str) -> String {
     id.chars().take(8).collect()

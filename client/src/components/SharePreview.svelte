@@ -29,6 +29,21 @@
     draft = null;
   }
 
+  /**
+   * No more than a title holds, counted as the server counts: in characters, where `maxlength`
+   * counts an emoji twice and the white space a pasted line begins with.
+   */
+  function onInput(e: Event & { currentTarget: HTMLInputElement }) {
+    const el = e.currentTarget;
+    // What an input method is still composing is left alone; `commit` cuts it.
+    if (!(e instanceof InputEvent && e.isComposing) && [...el.value].length > MAX_SCREEN_TITLE) {
+      const at = el.selectionStart;
+      el.value = [...el.value.trimStart()].slice(0, MAX_SCREEN_TITLE).join('');
+      el.setSelectionRange(at, at);
+    }
+    draft = el.value;
+  }
+
   function onKey(e: KeyboardEvent) {
     if (e.key === 'Enter') {
       commit();
@@ -103,7 +118,6 @@
       class="input"
       type="text"
       bind:this={field}
-      maxlength={MAX_SCREEN_TITLE}
       autocomplete="off"
       spellcheck="false"
       dir="auto"
@@ -112,7 +126,7 @@
       placeholder={t('voice.title.placeholder')}
       title={voice.shareTitle || t('voice.title.label')}
       value={draft ?? voice.shareTitle}
-      oninput={(e) => (draft = e.currentTarget.value)}
+      oninput={onInput}
       onblur={commit}
       onkeydown={onKey}
     />
@@ -123,6 +137,7 @@
         data-testid="share-title-remove"
         aria-label={t('voice.title.remove')}
         title={t('voice.title.remove')}
+        onmousedown={(e) => e.preventDefault() /* or the field loses the focus and sends its draft first */}
         onclick={() => {
           draft = null;
           voice.setShareTitle('');

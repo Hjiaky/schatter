@@ -392,7 +392,7 @@ try {
     assert.equal(c.conn.voice[MALLORY.pub].title, undefined);
     assert.equal(c.conn.voice[ME.pub].title, undefined);
     const bad = [
-      5, null, ['Factorio'], { title: 'x' }, true, '', ' ', ' padded', 'padded ', `padded${u(0x3000)}`,
+      5, null, ['Factorio'], { title: 'x' }, true, '', ' ', u(0x200b), u(0x2800, 0x3164), ' padded', 'padded ', `padded${u(0x3000)}`,
       'two\nlines', 'a\rb', 'a\tb', `a${u(0)}b`, `a${u(0x7f)}b`, `a${u(0x85)}b`, `a${u(0x2028)}b`, `a${u(0x2029)}b`,
       `exe.${u(0x202e)}gpj`, `a${u(0x202a)}b`, `a${u(0x2066)}b`, `a${u(0x2069)}b`,
       'x'.repeat(65), u(0x1f980).repeat(65), 't'.repeat(1 << 20), `half${String.fromCharCode(0xd83e)}`,

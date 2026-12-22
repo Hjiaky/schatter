@@ -746,8 +746,8 @@ const codePoints = (s: string) => [...s].map((c) => c.codePointAt(0) ?? 0);
 
 /**
  * Whether `title` is what a screen share may be called, as a server passes it on
- * (`proto::screen_title_ok`): 1 to 64 characters on one line, no white space at either end, and
- * nothing of `NOT_IN_TITLES`. It is shown beside the sharer's name, so a server is held to it.
+ * (`proto::screen_title_ok`): 1 to 64 characters on one line, no white space at either end, nothing
+ * of `NOT_IN_TITLES`, and something to read. It is shown beside the sharer's name, so a server is held to it.
  */
 export function screenTitleOk(title: unknown): title is string {
   // Two UTF-16 units are the most one character takes.
@@ -755,8 +755,11 @@ export function screenTitleOk(title: unknown): title is string {
   const chars = codePoints(title);
   if (chars.length === 0 || chars.length > MAX_SCREEN_TITLE) return false;
   if (within(NAME_SPACE, chars[0]) || within(NAME_SPACE, chars[chars.length - 1])) return false;
-  return !chars.some((c) => within(NOT_IN_TITLES, c));
+  return !chars.some((c) => within(NOT_IN_TITLES, c)) && !blank(chars);
 }
+
+/** Whether nothing of a title can be read: gaps, zero-width characters and blank fillers alone. */
+const blank = (chars: number[]) => chars.every((c) => within(NAME_SPACE, c) || within(NOT_IN_NAMES, c));
 
 /**
  * A title out of what someone typed or a window is called, as a server takes it: what it would
@@ -773,12 +776,14 @@ export function cleanScreenTitle(raw: unknown): string {
     else if (out.length > 0 && out[out.length - 1] !== 0x20) out.push(0x20);
   }
   if (out[out.length - 1] === 0x20) out.pop();
-  if (out.every((c) => c === 0x20 || within(NOT_IN_NAMES, c))) return '';
-  if (out.length > MAX_SCREEN_TITLE) {
+  const long = out.length > MAX_SCREEN_TITLE;
+  if (long) {
     out.length = MAX_SCREEN_TITLE - 1;
     if (out[out.length - 1] === 0x20) out.pop();
-    out.push(0x2026);
   }
+  // Of what is kept: something to read behind the cut is not in the title.
+  if (blank(out)) return '';
+  if (long) out.push(0x2026);
   return String.fromCodePoint(...out);
 }
 
@@ -951,8 +956,8 @@ export interface DesktopBridge {
   sharePick?(pick: string[] | null): Promise<boolean>;
   /**
    * What the window is called that the last capture this page asked for shows; null for a whole
-   * screen and where the system names none. Told once, then forgotten. Absent in an app older
-   * than titles.
+   * screen. Told once, then forgotten. Absent where the system names none (Wayland) and in an app
+   * older than titles.
    */
   shareTitle?(): Promise<string | null>;
   /**

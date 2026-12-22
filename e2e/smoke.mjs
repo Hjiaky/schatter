@@ -2269,6 +2269,11 @@ try {
   // The field takes no more than a title holds; a window's name comes as long as it likes.
   await titleField.fill(longTitle);
   if ((await titleField.inputValue()).length !== 64) throw new Error('the field for a title takes more than a title holds');
+  // Counted in characters, without the white space a pasted line begins with.
+  await titleField.fill('🦀'.repeat(70));
+  if ((await titleField.inputValue()) !== '🦀'.repeat(64)) throw new Error('the field for a title counts an emoji as more than one character');
+  await titleField.fill(`${' '.repeat(70)}Factorio`);
+  if ((await titleField.inputValue()) !== 'Factorio') throw new Error('the field for a title keeps the white space of a pasted line and loses the rest');
   await titleField.press('Escape');
   await olivia.evaluate((title) => window.__schatter.voice.setShareTitle(title), longTitle);
   const shortened = `${[...longTitle].slice(0, 63).join('').trimEnd()}…`;
@@ -2287,6 +2292,18 @@ try {
   await titleField.fill('Not this');
   await titleField.press('Escape');
   if ((await titleField.inputValue()) !== shortened) throw new Error('Escape did not put back the title that is shown');
+  // Without a connection nothing is sent, and the sharer goes on seeing what the others read.
+  const unsent = await olivia.evaluate(() => {
+    const { active: conn, voice } = window.__schatter;
+    const send = conn.send;
+    conn.send = () => false;
+    voice.setShareTitle('Never sent');
+    conn.send = send;
+    return voice.shareTitle;
+  });
+  if (unsent !== shortened) throw new Error(`a title that was not sent is shown to the sharer: ${JSON.stringify(unsent)}`);
+  // Pressed while something new stands in the field, the cross does not send that first (counted below).
+  await titleField.fill('Not this either');
   await olivia.getByTestId('share-title-remove').click();
   for (const page of [gus, mei]) await called(page, oliviaId, null);
   await listedAs(mei, oliviaId).waitFor({ state: 'detached' });
