@@ -1,6 +1,7 @@
 <script lang="ts">
   import { app } from '../lib/app.svelte';
   import { t } from '../lib/i18n.svelte';
+  import { isolated } from '../lib/protocol';
   import type { ServerConn } from '../lib/server.svelte';
   import { MAX_VOLUME } from '../lib/settings.svelte';
   import Icon from './Icon.svelte';
@@ -24,6 +25,9 @@
   const hasAudio = $derived(!!voice.screenHasAudio[user]);
   const percent = $derived(Math.round(app.settings.screenVolumeOf(user) * 100));
   const name = $derived(conn.memberName(user));
+  /** What they say the screen shows: text of theirs, never markup. */
+  const title = $derived(conn.voice[user]?.title);
+  const caption = $derived(title ? t('voice.title.showing', { name, title: isolated(title) }) : name);
 
   let tile = $state<HTMLElement>();
   let video = $state<HTMLVideoElement>();
@@ -83,7 +87,7 @@
   {/if}
   <Viewers {user} {conn} />
   <figcaption>
-    <span class="truncate">{name}</span>
+    <span class="truncate" data-testid="screen-caption-{user}" title={title ? caption : undefined}>{caption}</span>
     <span class="controls">
       {#if hasAudio}
         <span class="percent" aria-hidden="true">{t('voice.tile.percent', { percent })}</span>

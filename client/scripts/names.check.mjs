@@ -4,7 +4,7 @@
 // of its own tests are repeated here, so that the two are seen to agree. Characters that
 // cannot be seen are written as numbers.
 import assert from 'node:assert/strict';
-import { limitOf, nameKey, nameProblem, sharedNames } from '../src/lib/protocol.ts';
+import { MAX_SCREEN_TITLE, cleanScreenTitle, isolated, limitOf, nameKey, nameProblem, screenTitleOk, sharedNames } from '../src/lib/protocol.ts';
 
 const c = (...points) => String.fromCodePoint(...points);
 const ok = (name, max = 32) => assert.equal(nameProblem(name, max), null, JSON.stringify(name));
@@ -107,5 +107,39 @@ assert.deepEqual(shared(['a', 'Alice'], ['s', 'ALICE'], ['t', 'alice'], ['b', 'B
 // One person listed twice bears their own name once; what is no name is nobody's.
 assert.deepEqual(shared(['a', 'Alice'], ['a', 'alice']), []);
 assert.deepEqual(shared(['a', undefined], ['b', undefined], ['c', 7], ['d', 7]), []);
+
+// What a screen share is called. The rule is `proto::screen_title_ok` and the server's
+// `clean_screen_title`; the cases of their tests are repeated here.
+assert.equal(MAX_SCREEN_TITLE, 64);
+for (const good of ['Factorio', 'x', 'Baldur’s Gate 3 – Akt 2', `می${c(0x200c)}خواهم`, `${c(0x1f468, 0x200d, 0x1f469)} at home`, 'é'.repeat(64), c(0x1f980).repeat(64)]) {
+  assert.ok(screenTitleOk(good), JSON.stringify(good));
+  // What a server takes is sent as it is.
+  assert.equal(cleanScreenTitle(good), good);
+}
+for (const bad of [
+  '', ' ', ' Factorio', 'Factorio ', `Factorio${c(0x3000)}`, 'two\nlines', 'a\tb', `a${c(0)}b`, `a${c(0x7f)}b`, `a${c(0x85)}b`,
+  `gpj.${c(0x202e)}exe`, `a${c(0x202a)}b`, `a${c(0x2066)}b`, `a${c(0x2069)}b`, `a${c(0x2028)}b`, `a${c(0x2029)}b`,
+  'x'.repeat(65), c(0x1f980).repeat(65), `half${String.fromCharCode(0xd83e)}`, 5, null, undefined, ['x'], {},
+]) {
+  assert.ok(!screenTitleOk(bad), JSON.stringify(bad));
+  // Whatever a window is called or someone types: what comes out is a title, or none.
+  const cleaned = cleanScreenTitle(bad);
+  assert.ok(cleaned === '' || screenTitleOk(cleaned), `${JSON.stringify(bad)} became ${JSON.stringify(cleaned)}`);
+}
+assert.equal(cleanScreenTitle('  Factorio  '), 'Factorio');
+assert.equal(cleanScreenTitle('bank\tstatement\n–  Firefox'), 'bank statement – Firefox');
+assert.equal(cleanScreenTitle(`photo${c(0x202e)}gpj.exe`), 'photo gpj.exe');
+// Longer than a title: cut, and said so.
+assert.equal(cleanScreenTitle('x'.repeat(200)), `${'x'.repeat(63)}…`);
+assert.equal(cleanScreenTitle(`${'x'.repeat(62)} yz and more`), `${'x'.repeat(62)}…`);
+assert.equal([...cleanScreenTitle(c(0x1f980).repeat(500))].length, 64);
+assert.ok(screenTitleOk(cleanScreenTitle('y'.repeat(100_000))));
+// Nothing to read is no title: the server refuses one that shows nothing.
+for (const blank of ['', '   ', c(0x200b), c(0x2800, 0x3164), `${c(0x200d)} ${c(0xfeff)}`, '\n\t', 7, null]) {
+  assert.equal(cleanScreenTitle(blank), '', JSON.stringify(blank));
+}
+// Set apart in the sentence it is put into, and unable to end that early.
+assert.equal(isolated('Factorio'), `${c(0x2068)}Factorio${c(0x2069)}`);
+assert.ok(!screenTitleOk(`a${c(0x2069)}b`) && !screenTitleOk(`a${c(0x2068)}b`));
 
 console.log('names: ok');

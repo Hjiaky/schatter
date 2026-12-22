@@ -112,6 +112,9 @@ const de: Record<keyof typeof en, string> = {
   'settings.screen.auto': 'Automatisch',
   'settings.screen.upTo': 'Mit diesen Einstellungen: bis zu {mbit} Mbit/s.',
   'settings.screen.now': 'Wird gerade gesendet: {detail}',
+  'settings.screen.title': 'Fenstertitel beim Teilen mitsenden',
+  'settings.screen.titleHint':
+    'Teilst du ein Fenster, beginnt die Übertragung mit dessen Titel. Alle, die den Kanal sehen, und der Server können ihn lesen. Er steht unter deiner Vorschau; dort kannst du ihn ändern oder entfernen. Ausgeschaltet beginnt eine Übertragung ohne Titel.',
   'settings.screen.gpu': 'Übertragungen über die Grafikkarte kodieren',
   'settings.screen.gpuHint':
     'Überlässt den Prozessor dem Spiel. Unter Linux ist das experimentell und funktioniert mit Grafik von AMD und Intel; bleibt eine Übertragung schwarz, schalte es wieder aus.',

@@ -121,7 +121,7 @@ async fn run(fx: &Fixture, ops: &[Op]) {
             op.frame,
             // Only what is always answered: an answer to nothing and a
             // watch of nobody are, rightly, met with silence.
-            Frame::VoiceJoin(..) | Frame::ScreenStart(_)
+            Frame::VoiceJoin(..) | Frame::ScreenStart(..)
         ) {
             let _ = tokio::time::timeout(
                 Duration::from_secs(1),

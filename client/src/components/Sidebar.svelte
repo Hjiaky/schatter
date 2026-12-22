@@ -3,7 +3,7 @@
   import { t, tn } from '../lib/i18n.svelte';
   import { dismissable } from '../lib/actions';
   import { person } from '../lib/people.svelte';
-  import type { Channel } from '../lib/protocol';
+  import { isolated, type Channel } from '../lib/protocol';
   import type { ServerConn } from '../lib/server.svelte';
   import type { ScreenHint } from '../lib/settings.svelte';
   import { shareDetail, shareLine } from '../lib/voice.svelte';
@@ -493,7 +493,21 @@
                       src={conn.avatarOf(o.user)}
                       speaking={here && !!voice.speaking[o.user]}
                     />
-                    <span class="truncate">{conn.memberName(o.user)}</span>
+                    {#if o.screen && o.title}
+                      <!-- What they say their screen shows: text of theirs, never markup. Cut where the row ends, whole on hover. -->
+                      <span class="who">
+                        <span class="truncate">{conn.memberName(o.user)}</span>
+                        <span
+                          class="truncate showing"
+                          data-testid="screen-title-{o.user}"
+                          title={t('voice.title.showing', { name: conn.memberName(o.user), title: isolated(o.title) })}
+                        >
+                          {t('voice.title.short', { title: isolated(o.title) })}
+                        </span>
+                      </span>
+                    {:else}
+                      <span class="truncate">{conn.memberName(o.user)}</span>
+                    {/if}
                     {#if quiet}
                       <span class="state" title={t(QUIET[quiet])}><Icon name="mic-off" size={14} /></span>
                     {:else if o.deafened}
@@ -1030,6 +1044,24 @@
     border-radius: var(--radius-s);
     font-size: var(--fs-s);
     color: var(--text-2);
+  }
+
+  /* A name with what its screen shows under it: the row grows by that line. */
+  .occupant:has(.who) {
+    height: auto;
+    min-height: var(--h-control);
+    padding-block: var(--s1);
+  }
+
+  .who {
+    display: grid;
+    min-width: 0;
+    text-align: left;
+    line-height: 1.25;
+  }
+
+  .showing {
+    color: var(--text-3);
   }
 
   .state {

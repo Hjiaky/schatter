@@ -156,6 +156,30 @@ pub fn one_line(field: &str) -> bool {
     !field.contains(['\n', '\r'])
 }
 
+/// Characters the title of a screen share has at most.
+pub const MAX_SCREEN_TITLE: usize = 64;
+
+/// Whether `title` is what a screen share may be called, as a server
+/// passes it on (`title` in a `voice_state`): 1 to [`MAX_SCREEN_TITLE`]
+/// characters on one line, with no white space at either end, no control
+/// character and nothing that turns the line around or breaks it
+/// (overrides, embeddings and isolates of the writing direction, the line
+/// and the paragraph separator). Every client that sees the channel shows
+/// it beside the sharer's name, so a server holds the sharer to this and a
+/// client holds the server to it. Joiners and direction marks stay: they
+/// belong to writing.
+pub fn screen_title_ok(title: &str) -> bool {
+    // Four bytes are the most one character takes.
+    !title.is_empty()
+        && title.len() <= MAX_SCREEN_TITLE * 4
+        && title.trim().len() == title.len()
+        && title.chars().count() <= MAX_SCREEN_TITLE
+        && !title.chars().any(|c| {
+            c.is_control()
+                || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{2028}' | '\u{2029}')
+        })
+}
+
 /// Verify `sig_hex` over `payload` by the key `pubkey_hex`.
 pub fn verify(pubkey_hex: &str, payload: &str, sig_hex: &str) -> bool {
     if !is_hex(pubkey_hex, 64) || !is_hex(sig_hex, 128) {
@@ -258,6 +282,43 @@ mod tests {
         for n in 0..=255u8 {
             let user = hex::encode([n; 32]);
             assert_eq!(screen_stream_user(&screen_stream_id(&user)), Some(user));
+        }
+    }
+
+    #[test]
+    fn a_screen_title_is_one_short_line_that_reads_as_written() {
+        for good in [
+            "Factorio",
+            "x",
+            "Baldur's Gate 3 – Akt 2",
+            "دوستان می\u{200C}خواهند",
+            "👨\u{200D}👩\u{200D}👧 at home",
+            &"é".repeat(64),
+            &"🦀".repeat(64),
+        ] {
+            assert!(screen_title_ok(good), "{good:?}");
+        }
+        for bad in [
+            "",
+            " ",
+            " Factorio",
+            "Factorio ",
+            "Factorio\u{3000}",
+            "two\nlines",
+            "a\tb",
+            "a\0b",
+            "a\u{7f}b",
+            "a\u{85}b",
+            "gpj.\u{202E}exe",
+            "a\u{202A}b",
+            "a\u{2066}b",
+            "a\u{2069}b",
+            "a\u{2028}b",
+            "a\u{2029}b",
+            &"x".repeat(65),
+            &"🦀".repeat(65),
+        ] {
+            assert!(!screen_title_ok(bad), "{bad:?}");
         }
     }
 

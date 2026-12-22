@@ -377,6 +377,19 @@ app.on('before-quit', () => (quitting = true));
 // Screens first, then windows.
 const orderSources = (sources) => [...sources.filter((s) => s.id.startsWith('screen:')), ...sources.filter((s) => !s.id.startsWith('screen:'))];
 
+// What the window that was just picked is called, for the page to offer as the share's title.
+// Only a window has a name that says what is shown: a screen is "Screen 1", and what the portal
+// hands over on Wayland is the portal's word for a stream, not a title, so there is none.
+// A window's title is whatever a program or a web page set: text, cut short here, and held to
+// the rule for a title by the page and then by the server.
+const TITLE_MAX = 128;
+function sourceTitle(video, wayland) {
+  if (wayland || typeof video?.id !== 'string' || !video.id.startsWith('window:') || typeof video.name !== 'string') return null;
+  return [...video.name.slice(0, TITLE_MAX * 2)].slice(0, TITLE_MAX).join('').trim() || null;
+}
+// Kept from the pick until the page takes it, once; the next request for a screen forgets it.
+let shareTitle = null;
+
 // A native menu of the sources; undefined when it closes without a choice.
 function choose(win, sources) {
   return new Promise((resolve) => {
@@ -523,6 +536,7 @@ function start() {
     const wayland = process.platform === 'linux' && process.env.XDG_SESSION_TYPE === 'wayland';
     ses.setDisplayMediaRequestHandler(async (req, cb) => {
       if (!isOurs(req.frame?.url)) return cb({});
+      shareTitle = null;
       try {
         // On Wayland this call shows the portal's picker, so the first source is the one picked.
         const found = await desktopCapturer.getSources({ types: ['screen', 'window'], thumbnailSize: { width: 0, height: 0 } });
@@ -533,10 +547,17 @@ function start() {
         // sound out of it (`restrictOwnAudio`), or the people watching would hear themselves;
         // Electron passes that on since 44. Linux has `shareAudio` above instead.
         const audio = process.platform === 'win32' && req.audioRequested ? { audio: 'loopback' } : {};
+        shareTitle = video ? sourceTitle(video, wayland) : null;
         cb(video ? { video, ...audio } : {});
       } catch {
         cb({});
       }
+    });
+    // Asked by the page once its share has a stream; what is not taken is gone with the next pick.
+    ipc.handle('share-title', () => {
+      const title = shareTitle;
+      shareTitle = null;
+      return title;
     });
     // Later tasks fill these in; until then the page's messages are dropped.
     ipc.sync('version', () => app.getVersion());
@@ -797,6 +818,27 @@ async function runChecks(win) {
   await check('sources', () => {
     const ids = orderSources([{ id: 'window:1' }, { id: 'screen:0' }, { id: 'window:2' }, { id: 'screen:1' }]).map((s) => s.id);
     return ids.join() === 'screen:0,screen:1,window:1,window:2' ? '' : `order ${ids}`;
+  });
+  await check('share-title', async () => {
+    // A window's own name and nothing else: no screen, nothing of the portal's, nothing that is not text.
+    const cases = [
+      [{ id: 'window:7:0', name: '  Factorio  ' }, false, 'Factorio'],
+      [{ id: 'screen:0:0', name: 'Screen 1' }, false, null],
+      [{ id: 'window:7:0', name: 'Factorio' }, true, null],
+      [{ id: 'window:7:0', name: '   ' }, false, null],
+      [{ id: 'window:7:0', name: 7 }, false, null],
+      [{ id: 'window:7:0' }, false, null],
+      [{ name: 'Factorio' }, false, null],
+      [undefined, false, null],
+      [{ id: 'window:7:0', name: 'x'.repeat(1 << 20) }, false, 'x'.repeat(TITLE_MAX)],
+      [{ id: 'window:7:0', name: '\u{1f980}'.repeat(500) }, false, '\u{1f980}'.repeat(TITLE_MAX)],
+    ];
+    const wrong = cases.findIndex(([video, wayland, want]) => sourceTitle(video, wayland) !== want);
+    if (wrong >= 0) return `case ${wrong} is ${JSON.stringify(sourceTitle(cases[wrong][0], cases[wrong][1]))?.slice(0, 40)}`;
+    // Handed to the page once, and then forgotten.
+    shareTitle = 'bank statement – Firefox';
+    const taken = [await run(`schatterDesktop.shareTitle()`), await run(`schatterDesktop.shareTitle()`)];
+    return taken[0] === 'bank statement – Firefox' && taken[1] === null && shareTitle === null ? '' : `taken ${JSON.stringify(taken)}, kept ${shareTitle}`;
   });
   await check('share-audio', async () => {
     // Which ports get linked: ours left out, mono to both sides, left to left.

@@ -1130,8 +1130,9 @@ pub enum Frame {
     VoiceSdp(Sdp),
     VoiceLeave,
     VoiceState(V<bool>, V<bool>),
-    ScreenStart(Option<V<bool>>),
+    ScreenStart(Option<V<bool>>, Option<V<Str>>),
     ScreenStop,
+    ScreenTitle(Option<V<Str>>),
     ScreenWatch(V<Str>, V<bool>),
     TableJoin(V<Str>, V<Str>),
     TableLeave(V<Str>),
@@ -1503,13 +1504,22 @@ impl Frame {
                 o.b("muted", m, c);
                 o.b("deafened", d, c);
             }
-            ScreenStart(a) => {
+            ScreenStart(a, title) => {
                 o = Obj::new("screen_start");
                 if let Some(v) = a {
                     o.b("audio", v, c);
                 }
+                if let Some(t) = title {
+                    o.s("title", t, c);
+                }
             }
             ScreenStop => o = Obj::new("screen_stop"),
+            ScreenTitle(title) => {
+                o = Obj::new("screen_title");
+                if let Some(t) = title {
+                    o.s("title", t, c);
+                }
+            }
             ScreenWatch(u, w) => {
                 o = Obj::new("screen_watch");
                 o.s("user", u, c);

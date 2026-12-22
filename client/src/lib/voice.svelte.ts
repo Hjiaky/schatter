@@ -1,4 +1,4 @@
-import type { ScreenSlots, VoiceState } from './protocol';
+import { cleanScreenTitle, type ClientMsg, type ScreenSlots, type VoiceState } from './protocol';
 import type { ServerConn } from './server.svelte';
 import { MAX_VOLUME, type ScreenHint, type ScreenProfile, type Settings } from './settings.svelte';
 import { formatNumber, t, type Key } from './i18n.svelte';
@@ -294,6 +294,11 @@ export class Voice {
   notice = $state<string | null>(null);
   /** What our share sends, measured every two seconds; null when not sharing or not yet known. */
   shareStats = $state<ShareStats | null>(null);
+  /**
+   * What our share is called for everyone who sees the channel; empty for no title. What we
+   * asked for until the server says what it told the others, then that.
+   */
+  shareTitle = $state('');
 
   private settings: Settings;
   private pc: RTCPeerConnection | null = null;
@@ -394,6 +399,11 @@ export class Voice {
   get silenced(): 'channel' | 'moderator' | null {
     const st = this.conn?.voice[this.conn.me?.id ?? ''];
     return this.conn && st && st.channel === this.channelId ? this.conn.silenced(st) : null;
+  }
+
+  /** The server of this call passes on what a share is called. */
+  get canTitle(): boolean {
+    return !!this.conn?.has('screen_title');
   }
 
   /** The channel lets us share a screen, and what we send is passed on. */
@@ -515,6 +525,7 @@ export class Voice {
       // The capture prompt has to be opened synchronously inside the click.
       const capturing = this.captureDisplay().then((s) => (stream = s));
       const [, codec] = await Promise.all([capturing, this.pickScreenCodec()]);
+      const title = await this.windowTitle(conn);
       const video = stream!.getVideoTracks()[0];
       if (gen !== this.gen || !this.pc || this.status !== 'connected' || !video) return;
       stream = stream!;
@@ -529,9 +540,10 @@ export class Voice {
       this.screenCodec = codec;
       this.shareConfirmed = false;
       this.sharing = true;
+      this.shareTitle = title;
       this.statsBefore = null;
       this.statsTimer = setInterval(() => void this.measureShare(), 2000);
-      if (!conn.send({ t: 'screen_start', audio: !!audio })) this.stopShare(false);
+      if (!conn.send(this.screenStart(conn, stream))) this.stopShare(false);
     } catch (err) {
       if (!isCancel(err)) this.notice = t('voice.share.failed');
     } finally {
@@ -551,6 +563,7 @@ export class Voice {
     this.capture = null;
     this.sharing = false;
     this.shareConfirmed = false;
+    this.shareTitle = '';
     if (this.statsTimer) clearInterval(this.statsTimer);
     this.statsTimer = null;
     this.shareStats = null;
@@ -611,12 +624,46 @@ export class Voice {
     // Ended meanwhile, by the browser's own "stop sharing".
     if (stream.getVideoTracks()[0]?.readyState !== 'live') {
       stream.getTracks().forEach((t) => t.stop());
+      this.shareTitle = '';
       return;
     }
     this.capture = stream;
     this.shareConfirmed = false;
     this.sharing = true;
-    if (!conn.send({ t: 'screen_start', audio: stream.getAudioTracks().length > 0 })) this.stopShare(false);
+    // The title it had: to the server this is a new share.
+    if (!conn.send(this.screenStart(conn, stream))) this.stopShare(false);
+  }
+
+  /**
+   * The request that starts our share, or starts it again. It carries what the share is called
+   * only for a server that lists titles; one that does not is sent what it was always sent.
+   */
+  private screenStart(conn: ServerConn, capture: MediaStream): ClientMsg {
+    const audio = capture.getAudioTracks().length > 0;
+    return conn.has('screen_title') && this.shareTitle ? { t: 'screen_start', audio, title: this.shareTitle } : { t: 'screen_start', audio };
+  }
+
+  /**
+   * The desktop app: what the window just picked is called, as a title a server takes; empty
+   * for a whole screen, in a browser, where the system names none, and where the setting or the
+   * server says no. The app is asked either way: it forgets the name once it has told it.
+   */
+  private async windowTitle(conn: ServerConn): Promise<string> {
+    const named = await window.schatterDesktop?.shareTitle?.().catch(() => null);
+    return this.settings.data.sendWindowTitle && conn.has('screen_title') ? cleanScreenTitle(named) : '';
+  }
+
+  /**
+   * Says what our running share shows, or with nothing left of `raw` takes the title away. It
+   * goes to everyone who sees the channel at once.
+   */
+  setShareTitle(raw: string): void {
+    const conn = this.conn;
+    if (!conn || !this.sharing || !conn.has('screen_title')) return;
+    const title = cleanScreenTitle(raw);
+    if (title === this.shareTitle) return;
+    this.shareTitle = title;
+    conn.send({ t: 'screen_title', title });
   }
 
   /** Start or stop watching someone's screen. Nothing is received unasked. */
@@ -998,7 +1045,7 @@ export class Voice {
     // browser can send: that viewer cannot be helped, and the others keep their picture.
     if ((before && now.size === before.size) || this.screenOrder(now).length === 0) return;
     this.screenAccepts = now;
-    conn.send({ t: 'screen_start', audio: capture.getAudioTracks().length > 0 });
+    conn.send(this.screenStart(conn, capture));
   }
 
   onClosed(conn: ServerConn, reason: string): void {
@@ -1026,8 +1073,15 @@ export class Voice {
    * too often) or to sharing (not allowed here, too often). Said at once
    * and in the server's words.
    */
-  onRefused(conn: ServerConn, what: 'join' | 'share', message: string): void {
+  onRefused(conn: ServerConn, what: 'join' | 'share' | 'title', message: string): void {
     if (conn !== this.conn) return;
+    if (what === 'title') {
+      // The others still read what the server last told them: so do we.
+      const st = conn.voice[conn.me?.id ?? ''];
+      if (this.sharing) this.shareTitle = (st?.screen && st.title) || '';
+      this.notice = message;
+      return;
+    }
     if (what === 'share') {
       // A share the server never announced reaches nobody: end the capture.
       if (this.sharing && !this.shareConfirmed) this.stopShare(false);
@@ -1049,8 +1103,11 @@ export class Voice {
     const here = state.channel === this.channelId;
     if (state.user === me) {
       // The server ended our share (it only counts once it had announced it).
-      if (here && state.screen) this.shareConfirmed = true;
-      else if (this.sharing && this.shareConfirmed) this.stopShare(false);
+      if (here && state.screen) {
+        this.shareConfirmed = true;
+        // What the others were told our share is called is what we show ourselves.
+        if (this.sharing) this.shareTitle = state.title ?? '';
+      } else if (this.sharing && this.shareConfirmed) this.stopShare(false);
       // Silenced, or heard again: the microphone follows, and a sound nobody hears ends.
       if (this.silenced) this.stopSound();
       else this.applyGate();
@@ -1245,6 +1302,8 @@ export class Voice {
     else {
       this.stopShare(false);
       this.dropParked();
+      // Also of a share that was only set aside.
+      this.shareTitle = '';
     }
     this.sharePending = false;
     this.watching = {};

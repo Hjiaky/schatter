@@ -751,6 +751,13 @@
             <p class="hint" data-testid="screen-stats">{t('settings.screen.now', { detail: shareDetail(voice.shareStats) })}</p>
           {/if}
           <ShareSound />
+          {#if window.schatterDesktop?.shareTitle}
+            <label class="check">
+              <input type="checkbox" data-testid="send-window-title" bind:checked={s.sendWindowTitle} onchange={() => changed(false)} />
+              <span>{t('settings.screen.title')}</span>
+            </label>
+            <p class="hint">{t('settings.screen.titleHint')}</p>
+          {/if}
           {#if gpu}
             <label class="check">
               <input type="checkbox" data-testid="gpu-encoding" checked={gpu.on} onchange={(e) => void setGpu(e.currentTarget.checked)} />

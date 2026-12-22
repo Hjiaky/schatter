@@ -438,6 +438,11 @@ export interface VoiceState {
   listen_only?: boolean;
   /** Who chose to watch this user's screen, by user id. Absent when nobody does. */
   viewers?: string[];
+  /**
+   * What they say their screen shows (feature `screen_title`): always `screenTitleOk`, and only
+   * while `screen`. Their word and the server's that it is theirs; nobody signs it.
+   */
+  title?: string;
 }
 
 /** Mids of the m-lines in a `voice_offer` that wait for our screen capture. */
@@ -502,8 +507,11 @@ export type ClientMsg =
   | { t: 'voice_sdp'; sdp: string }
   | { t: 'voice_leave' }
   | { t: 'voice_state'; muted: boolean; deafened: boolean }
-  | { t: 'screen_start'; audio: boolean }
+  /** `title` (feature `screen_title`): what the share shows, taken when a share starts. */
+  | { t: 'screen_start'; audio: boolean; title?: string }
   | { t: 'screen_stop' }
+  /** What the running share shows (feature `screen_title`); empty for nothing any more. */
+  | { t: 'screen_title'; title: string }
   | { t: 'screen_watch'; user: string; watch: boolean }
   /** Sit down at a table (feature `table`), making it if there is none, bound to `channel`. */
   | { t: 'table_join'; id: string; channel: string }
@@ -716,6 +724,71 @@ const NOT_IN_NAMES: Ranges = [
   [0xd800, 0xdfff],
 ];
 
+/** Characters the title of a screen share has at most: `proto::MAX_SCREEN_TITLE`. */
+export const MAX_SCREEN_TITLE = 64;
+
+/**
+ * What no title holds: control characters, what turns a line around (overrides, embeddings and
+ * isolates of the writing direction) or breaks it (the line and the paragraph separator), and
+ * half a surrogate pair. Less than `NOT_IN_NAMES`, as for a topic: joiners and direction marks
+ * belong to writing.
+ */
+const NOT_IN_TITLES: Ranges = [
+  [0x00, 0x1f],
+  [0x7f, 0x9f],
+  [0x202a, 0x202e],
+  [0x2066, 0x2069],
+  [0x2028, 0x2029],
+  [0xd800, 0xdfff],
+];
+
+const codePoints = (s: string) => [...s].map((c) => c.codePointAt(0) ?? 0);
+
+/**
+ * Whether `title` is what a screen share may be called, as a server passes it on
+ * (`proto::screen_title_ok`): 1 to 64 characters on one line, no white space at either end, and
+ * nothing of `NOT_IN_TITLES`. It is shown beside the sharer's name, so a server is held to it.
+ */
+export function screenTitleOk(title: unknown): title is string {
+  // Two UTF-16 units are the most one character takes.
+  if (typeof title !== 'string' || title.length > 2 * MAX_SCREEN_TITLE) return false;
+  const chars = codePoints(title);
+  if (chars.length === 0 || chars.length > MAX_SCREEN_TITLE) return false;
+  if (within(NAME_SPACE, chars[0]) || within(NAME_SPACE, chars[chars.length - 1])) return false;
+  return !chars.some((c) => within(NOT_IN_TITLES, c));
+}
+
+/**
+ * A title out of what someone typed or a window is called, as a server takes it: what it would
+ * refuse becomes a gap, gaps become one space, the ends are trimmed, and what is longer than a
+ * title is cut with an ellipsis. Empty where nothing is left to read (the server takes no
+ * title that shows nothing).
+ */
+export function cleanScreenTitle(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const out: number[] = [];
+  // A window can be called anything: no more of it is looked at than a title could keep.
+  for (const c of codePoints(raw.slice(0, 16 * MAX_SCREEN_TITLE))) {
+    if (!within(NOT_IN_TITLES, c) && !within(NAME_SPACE, c)) out.push(c);
+    else if (out.length > 0 && out[out.length - 1] !== 0x20) out.push(0x20);
+  }
+  if (out[out.length - 1] === 0x20) out.pop();
+  if (out.every((c) => c === 0x20 || within(NOT_IN_NAMES, c))) return '';
+  if (out.length > MAX_SCREEN_TITLE) {
+    out.length = MAX_SCREEN_TITLE - 1;
+    if (out[out.length - 1] === 0x20) out.pop();
+    out.push(0x2026);
+  }
+  return String.fromCodePoint(...out);
+}
+
+/**
+ * `text` set apart from the sentence it is put into (first-strong isolate … pop isolate), so
+ * that a title written right to left reads as itself and moves nothing around it. No title
+ * holds an isolate of its own (`NOT_IN_TITLES`), so it cannot end this one early.
+ */
+export const isolated = (text: string) => `\u2068${text}\u2069`;
+
 /** Why a server that allows `max` characters refuses this name, or null where it takes it. */
 export function nameProblem(name: string, max: number): NameProblem | null {
   // Characters as the server counts them: an emoji outside the basic plane is one, not two.
@@ -876,6 +949,12 @@ export interface DesktopBridge {
   shareSources?(): Promise<{ name: string; title: string }[] | null>;
   /** Which of them a running share carries; null for all. Takes effect at once. */
   sharePick?(pick: string[] | null): Promise<boolean>;
+  /**
+   * What the window is called that the last capture this page asked for shows; null for a whole
+   * screen and where the system names none. Told once, then forgotten. Absent in an app older
+   * than titles.
+   */
+  shareTitle?(): Promise<string | null>;
   /**
    * Linux: whether video is encoded on the graphics card, as asked for (`on`, in effect from the
    * next start) and as the app runs now. Null where the system does that without being asked;

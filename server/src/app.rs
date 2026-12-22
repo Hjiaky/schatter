@@ -247,6 +247,9 @@ struct VoicePresence {
     listen_only: bool,
     /// Who chose to watch this screen, by user id.
     viewers: BTreeSet<String>,
+    /// What the sharer says their screen shows. Only while `screen`, and
+    /// only here: never written to the database or to the log.
+    title: Option<String>,
     /// The engine sent an offer that has not been answered: the one answer
     /// that is passed on (fix-03, R04-5).
     asked: bool,
@@ -261,6 +264,7 @@ impl VoicePresence {
     /// Ends their screen share. Returns whether one was running.
     fn end_share(&mut self) -> bool {
         self.viewers.clear();
+        self.title = None;
         std::mem::take(&mut self.screen)
     }
 
@@ -274,6 +278,7 @@ impl VoicePresence {
             gagged: self.gagged,
             listen_only: self.listen_only,
             viewers: self.viewers.iter().cloned().collect(),
+            title: self.title.clone(),
         }
     }
 }
@@ -1129,7 +1134,7 @@ impl App {
                 continue;
             };
             if sharing && !self.allowed(&member, Perm::Share, &channel) {
-                self.screen_share(session, false, false);
+                self.screen_share(session, false, false, None);
             }
             let listen_only = !self.allowed(&member, Perm::Speak, &channel);
             if listen_only == was_listen_only {
@@ -1183,6 +1188,7 @@ impl App {
                     gagged: by_moderator,
                     listen_only,
                     viewers: BTreeSet::new(),
+                    title: None,
                     asked: false,
                 },
             );
@@ -1254,6 +1260,7 @@ impl App {
                     gagged: by_moderator,
                     listen_only,
                     viewers: Vec::new(),
+                    title: None,
                 },
             },
         );
@@ -1283,6 +1290,7 @@ impl App {
                     gagged: false,
                     listen_only: false,
                     viewers: Vec::new(),
+                    title: None,
                 },
             },
         );
@@ -1359,6 +1367,7 @@ impl App {
                     gagged: false,
                     listen_only: false,
                     viewers: Vec::new(),
+                    title: None,
                 },
             },
         );
@@ -1404,8 +1413,15 @@ impl App {
     }
 
     /// Starts or stops this session's screen share. Returns whether the
-    /// session is in a voice channel at all.
-    pub fn screen_share(&self, session: SessionId, share: bool, audio: bool) -> bool {
+    /// session is in a voice channel at all. `title` is what a share that
+    /// starts is called, already held to its form by whoever calls.
+    pub fn screen_share(
+        &self,
+        session: SessionId,
+        share: bool,
+        audio: bool,
+        title: Option<String>,
+    ) -> bool {
         let state = {
             let mut hub = self.hub();
             let Some((user, p)) = hub.voice.iter_mut().find(|(_, p)| p.session == session) else {
@@ -1415,12 +1431,16 @@ impl App {
             if !share && !p.screen {
                 return true;
             }
-            // A share that starts again (another codec) keeps who watches,
-            // and looks the same to everyone: they are not told again.
+            // A share that starts again (another codec) keeps who watches
+            // and what it is called, and looks the same to everyone: they
+            // are not told again.
             let changed = p.screen != share;
             p.screen = share;
             if !share {
                 p.viewers.clear();
+                p.title = None;
+            } else if changed {
+                p.title = title;
             }
             changed.then(|| p.state(user))
         };
@@ -1438,6 +1458,31 @@ impl App {
                     state: state.clone(),
                 },
             );
+        }
+        true
+    }
+
+    /// Says what this session's running share shows, or with `None` takes
+    /// the title away. Returns whether the session shares a screen. A title
+    /// that stands already is told to nobody.
+    pub fn screen_title(&self, session: SessionId, title: Option<String>) -> bool {
+        let state = {
+            let mut hub = self.hub();
+            let Some((user, p)) = hub
+                .voice
+                .iter_mut()
+                .find(|(_, p)| p.session == session && p.screen)
+            else {
+                return false;
+            };
+            if p.title == title {
+                return true;
+            }
+            p.title = title;
+            p.state(user)
+        };
+        if let Some(channel) = state.channel.clone() {
+            self.broadcast_channel(&channel, &ServerMsg::VoiceState { state });
         }
         true
     }
@@ -1816,6 +1861,7 @@ impl App {
             listen_only: false,
             viewers: BTreeSet::new(),
             asked: false,
+            title: None,
         };
         self.hub().voice.insert(user.to_owned(), presence);
     }
@@ -1851,6 +1897,7 @@ mod tests {
                     gagged: false,
                     listen_only: false,
                     viewers: BTreeSet::new(),
+                    title: None,
                     asked: false,
                 },
             )]),
@@ -1879,6 +1926,7 @@ mod tests {
             gagged: false,
             listen_only: false,
             viewers: BTreeSet::new(),
+            title: None,
             asked: false,
         };
         let mut hub = Hub {

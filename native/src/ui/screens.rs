@@ -37,6 +37,17 @@ impl Client {
         let th = &self.th;
         let state = self.voice_server_state();
         let name = state.map(|s| cut(&s.name_of(user), 64)).unwrap_or_default();
+        // What the share is called, if its sharer said: words of theirs, as
+        // text, in the sentence the web client puts them into.
+        let caption = state
+            .and_then(|s| s.voice.get(user))
+            .and_then(|v| v.title.as_deref())
+            .map(|title| {
+                tp(
+                    "voice.title.showing",
+                    &[("name", &name), ("title", &cut(title, 64))],
+                )
+            });
         let viewers: Vec<String> = state
             .and_then(|s| s.voice.get(user).map(|v| (s, v)))
             .map(|(s, v)| {
@@ -114,7 +125,13 @@ impl Client {
             .child(screen)
             .child(
                 el().pin(Some(S3), None, None, Some(S3))
-                    .child(badge(format!("name-{user}")).child(small(name, th.on_media))),
+                    .child(match caption {
+                        // Cut where it would run over the picture, whole on hover.
+                        Some(caption) => badge(format!("name-{user}"))
+                            .help(caption.clone())
+                            .child(small(caption, th.on_media).truncate().max_w(360.0)),
+                        None => badge(format!("name-{user}")).child(small(name, th.on_media)),
+                    }),
             )
             .children(sound.map(|s| el().pin(None, None, Some(S3), Some(S3)).child(s)))
             .child(
