@@ -15,20 +15,146 @@ mod contract;
 use contract::*;
 
 use schatter_video::{
-    Decoder, Encode, Encoder, I420, encode_or_fall_back, encoder, hardware_encoder, is_keyframe,
+    Content, Decoder, Encode, Encoder, I420, encode_or_fall_back, encoder, hardware_encoder,
+    is_keyframe,
 };
 
 #[test]
 fn the_software_encoder_holds_the_contract() {
     holds_the_contract(
         &|width, height, fps, bitrate| {
-            let encoder = encoder(width, height, fps, bitrate, false).unwrap();
+            let encoder = encoder(width, height, fps, bitrate, false, Content::Sharp).unwrap();
             assert!(!encoder.hardware());
             assert_eq!(encoder.name(), "OpenH264");
             encoder
         },
         true,
     );
+}
+
+/// Whether some picture may refer to this frame: the `nal_ref_idc` of its
+/// slices, which are all the same.
+fn referenced(frame: &[u8]) -> bool {
+    let mut refs = Vec::new();
+    let mut i = 0;
+    while i + 3 < frame.len() {
+        if frame[i..i + 3] == [0, 0, 1] {
+            if matches!(frame[i + 3] & 0x1f, 1 | 5) {
+                refs.push(frame[i + 3] >> 5 & 3 != 0);
+            }
+            i += 3;
+        } else {
+            i += 1;
+        }
+    }
+    assert!(!refs.is_empty() && refs.iter().all(|&r| r == refs[0]));
+    refs[0]
+}
+
+/// Text goes out with every other picture one that no other refers to,
+/// which spares the encoder half of its preparation for finding text that
+/// moved; games and video do not. Either way it is one stream that
+/// decodes: keyframes first and when asked for, a new bit rate without
+/// one.
+#[test]
+fn text_alternates_with_pictures_nothing_refers_to() {
+    for content in [Content::Sharp, Content::Motion] {
+        let mut encoder = Encoder::with(1280, 720, 30.0, 3_000_000, content).unwrap();
+        let mut decoder = Decoder::new().unwrap();
+        let (mut sent, mut loose, mut due) = (0, 0, false);
+        for step in 0..60 {
+            if step == 20 {
+                encoder.set_bitrate(1_500_000).unwrap();
+            }
+            let ask = step == 40;
+            due |= ask;
+            let picture = screen(1280, 720, step);
+            let frame = encoder.encode(&picture, ask).unwrap();
+            if frame.is_empty() {
+                continue;
+            }
+            assert_eq!(is_keyframe(&frame), step == 0 || due, "{content:?} {step}");
+            due = false;
+            sent += 1;
+            if !referenced(&frame) {
+                loose += 1;
+            }
+            let shown = decoder
+                .decode(&frame)
+                .unwrap_or_else(|e| panic!("{content:?} step {step}: {e}"))
+                .expect("a picture");
+            let db = psnr(&picture, &shown);
+            assert!(db > 30.0, "{content:?} step {step}: {db:.1} dB");
+        }
+        assert!(sent > 40, "{content:?}: {sent} sent");
+        match content {
+            Content::Sharp => assert!(loose * 2 + 3 >= sent, "{loose} of {sent}"),
+            Content::Motion => assert_eq!(loose, 0),
+        }
+    }
+}
+
+/// A picture large enough to be cut into slices for several threads comes
+/// out of the decoder as it went in, in both kinds of content, and the
+/// stream is still one this client's own checks let through.
+#[test]
+fn a_picture_in_slices_survives_the_codec() {
+    for content in [Content::Sharp, Content::Motion] {
+        let mut encoder = Encoder::with(1920, 1080, 30.0, 6_000_000, content).unwrap();
+        let mut decoder = Decoder::new().unwrap();
+        for step in 0..6 {
+            let picture = screen(1920, 1080, step);
+            let frame = encoder.encode(&picture, false).unwrap();
+            if frame.is_empty() {
+                continue;
+            }
+            // As many as threads encode it, all slices of one picture.
+            let slices = types(&frame).iter().filter(|&&k| k == 1 || k == 5).count();
+            let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+            assert_eq!(slices, cores.min(4), "{content:?} step {step}");
+            assert_eq!(is_keyframe(&frame), step == 0, "{content:?} step {step}");
+            let shown = decoder
+                .decode(&frame)
+                .unwrap_or_else(|e| panic!("{content:?} step {step}: {e}"))
+                .expect("a picture");
+            assert_eq!((shown.width, shown.height), (1920, 1080));
+            let db = psnr(&picture, &shown);
+            assert!(db > 30.0, "{content:?} step {step}: {db:.1} dB");
+        }
+    }
+}
+
+/// The bit rate rises above the one an encoder was made with, as it has to
+/// where a share began on a slow connection: without a keyframe, in both
+/// kinds of content.
+#[test]
+fn the_bit_rate_rises_above_the_one_it_was_made_with() {
+    for content in [Content::Sharp, Content::Motion] {
+        let mut encoder = Encoder::with(640, 360, 30.0, 300_000, content).unwrap();
+        let mut decoder = Decoder::new().unwrap();
+        let mut run = |encoder: &mut Encoder, from: u32| {
+            let mut bytes = 0;
+            for step in from..from + 45 {
+                let frame = encoder.encode(&busy(step), false).unwrap();
+                if frame.is_empty() {
+                    continue;
+                }
+                assert_eq!(is_keyframe(&frame), step == 0, "picture {step}");
+                decoder.decode(&frame).unwrap().unwrap();
+                if step >= from + 20 {
+                    bytes += frame.len();
+                }
+            }
+            bytes
+        };
+        let low = run(&mut encoder, 0);
+        encoder.set_bitrate(3_000_000).unwrap();
+        let high = run(&mut encoder, 45);
+        assert!(
+            low * 2 < high,
+            "{low} bytes at 300 kbit/s, {high} at 3 Mbit/s"
+        );
+    }
 }
 
 /// On a machine with a graphics card that encodes; elsewhere it says that
@@ -55,7 +181,7 @@ fn the_graphics_card_holds_the_contract() {
 /// no encoder takes are refused either way.
 #[test]
 fn asking_for_the_card_always_gives_an_encoder() {
-    let mut encoder = encoder(320, 240, 30.0, 1_000_000, true).unwrap();
+    let mut encoder = encoder(320, 240, 30.0, 1_000_000, true, Content::Sharp).unwrap();
     println!("asked for the card, got {}", encoder.name());
     let frame = encoder.encode(&screen(320, 240, 0), false).unwrap();
     is_a_frame_of_the_stream(&frame);
@@ -70,11 +196,14 @@ fn asking_for_the_card_always_gives_an_encoder() {
         (2162, 2162),
     ] {
         for card in [false, true] {
-            assert!(schatter_video::encoder(width, height, 30.0, 1_000_000, card).is_err());
+            assert!(
+                schatter_video::encoder(width, height, 30.0, 1_000_000, card, Content::Sharp)
+                    .is_err()
+            );
         }
         assert!(hardware_encoder(width, height, 30.0, 1_000_000).is_err());
     }
-    assert!(schatter_video::encoder(320, 240, f32::NAN, 1_000_000, true).is_err());
+    assert!(schatter_video::encoder(320, 240, f32::NAN, 1_000_000, true, Content::Sharp).is_err());
     assert!(hardware_encoder(320, 240, f32::NAN, 1_000_000).is_err());
 }
 
@@ -131,7 +260,8 @@ fn a_card_that_stops_in_a_share_is_replaced_by_software() {
     let mut decoder = Decoder::new().unwrap();
     for step in 0..12 {
         let picture = screen(320, 240, step);
-        let frame = encode_or_fall_back(&mut encoder, &i420(&picture), false).unwrap();
+        let frame =
+            encode_or_fall_back(&mut encoder, &i420(&picture), false, Content::Sharp).unwrap();
         assert!(!frame.is_empty(), "picture {step}");
         // The picture the card failed at comes all the same, whole.
         assert_eq!(
@@ -153,10 +283,10 @@ fn a_card_that_stops_in_a_share_is_replaced_by_software() {
     // What the software encoder refuses is an error as before, and it
     // stays the encoder.
     let wrong = i420(&screen(64, 64, 0));
-    assert!(encode_or_fall_back(&mut encoder, &wrong, false).is_err());
+    assert!(encode_or_fall_back(&mut encoder, &wrong, false, Content::Sharp).is_err());
     assert_eq!(encoder.name(), "OpenH264");
     let picture = screen(320, 240, 12);
-    let frame = encode_or_fall_back(&mut encoder, &i420(&picture), false).unwrap();
+    let frame = encode_or_fall_back(&mut encoder, &i420(&picture), false, Content::Sharp).unwrap();
     assert!(decoder.decode(&frame).unwrap().is_some());
 }
 
@@ -223,7 +353,8 @@ mod media_foundation {
             for step in 0..10 {
                 let picture = screen(320, 240, step);
                 let ask = script == "no-keyframes" && step >= 2;
-                let frame = encode_or_fall_back(&mut encoder, &i420(&picture), ask).unwrap();
+                let frame = encode_or_fall_back(&mut encoder, &i420(&picture), ask, Content::Sharp)
+                    .unwrap();
                 if !encoder.hardware() && fell_back.is_none() {
                     fell_back = Some(step);
                     assert!(
@@ -359,7 +490,9 @@ mod stand_in {
                 let mut decoder = Decoder::new().unwrap();
                 for step in 0..8 {
                     let picture = screen(320, 240, step);
-                    let frame = encode_or_fall_back(&mut encoder, &i420(&picture), false).unwrap();
+                    let frame =
+                        encode_or_fall_back(&mut encoder, &i420(&picture), false, Content::Sharp)
+                            .unwrap();
                     assert_eq!(
                         is_keyframe(&frame),
                         step == 0 || step == 3,
@@ -385,7 +518,8 @@ mod stand_in {
                 let picture = i420(&screen(width, height, 0));
                 let why = encoder.encode_i420(&picture, false).unwrap_err();
                 assert!(why.contains(word), "{why}");
-                let frame = encode_or_fall_back(&mut encoder, &picture, false).unwrap();
+                let frame =
+                    encode_or_fall_back(&mut encoder, &picture, false, Content::Sharp).unwrap();
                 assert!(!encoder.hardware());
                 is_a_frame_of_the_stream(&frame);
             }

@@ -1512,10 +1512,25 @@ browser draws them (`third_party/resvg/SCHATTER.md`; see Cases below).
   it gives up pictures, and it is let go after ten seconds with half its
   bit rate or more, 30 s after it was held at the earliest and twice as
   long each time it fell again (four minutes at most). Who encodes is
-  behind one interface (`crates/video/src/encode.rs`): OpenH264 on one
-  thread, or the graphics card where the settings ask for it (off unless
+  behind one interface (`crates/video/src/encode.rs`): OpenH264
+  (`encoder.rs`), or the graphics card where the settings ask for it (off unless
   switched on, as in the desktop app; a share that runs follows the
-  switch). On Linux that is VA-API, on Intel's and AMD's cards
+  switch). OpenH264 cuts a picture into as many slices as threads encode
+  it (the cores there are, 4 at most, and none for less than 270 rows).
+  *Text and code* it encodes as screen content, *games and video* as
+  moving pictures, which takes some two thirds of the time and spends
+  more bits; a share that runs and is changed from one to the other gets a
+  new encoder. Of text and code every other picture is one no picture
+  refers to (two temporal layers, still constrained baseline), which
+  takes a quarter off the time a picture takes. The colours a screen has
+  are turned into the encoder's, and a picture that arrives into the
+  window's, in whole numbers, in vector code where the processor has AVX2
+  (`simd.rs`), so every machine makes the same bytes of the same picture.
+  What each step costs is measured by `cargo run --release -p
+  schatter-video --example measure` (`scale` for a screen made smaller,
+  `decode` for a screen watched, `probe` for what a machine can do at
+  all; `docs/testing.md` keeps what they printed). On Linux the card is
+  asked by VA-API, on Intel's and AMD's cards
   (`vaapi.rs`); on Windows Media Foundation (`mf.rs`, below). libva is not linked: it is opened
   when a share asks for the card (`libva.so.2`, `libva-drm.so.2`, on a
   render node, so neither X11 nor Wayland has a part in it), and without
@@ -3231,8 +3246,9 @@ numbers:
     20, 15, 10, 5 a second); it gets them back, and then its size, after
     ten seconds in which the work took half the time the next step has,
     twice as long each time it fell again. This was tried with numbers
-    (`rate.rs`), not on a slow machine. OpenH264 is one thread, and that
-    is 1080p at sixty a second on a fast processor and no more.
+    (`rate.rs`), not on a slow machine. OpenH264 works on four threads at
+    most, and 1080p of text takes them some 8 to 13 ms a picture on four
+    cores at 2 GHz: sixty a second there, and no more.
     What a watched screen receives is not shown, only what a share sends.
 32. Moving from the desktop app to the native client
     (`native/src/migrate.rs`) takes over what the desktop app keeps in

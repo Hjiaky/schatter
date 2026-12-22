@@ -3,7 +3,8 @@
 //! that is used again. What comes out is what [`crate::fit`] and then
 //! [`crate::bgra_to_i420`] make of the same picture, byte for byte.
 
-use crate::{MAX_DIMENSION, Picture, clamp_u8};
+use crate::simd::fastest;
+use crate::{MAX_DIMENSION, Picture};
 
 /// A picture in I420 (BT.601, limited range): the Y plane (`width * height`
 /// bytes), then U, then V (`width/2 * height/2` each), without padding.
@@ -118,32 +119,15 @@ pub fn to_i420(
         .zip(u_plane.chunks_mut(band * cw))
         .zip(v_plane.chunks_mut(band * cw))
         .enumerate();
+    let source = Source {
+        bgra: &picture.bgra,
+        w,
+        tw,
+        columns: &columns,
+        rows: &rows,
+    };
     let work = |at: usize, y: &mut [u8], u: &mut [u8], v: &mut [u8]| {
-        let first = at * band * 2;
-        // Two rows of the picture at its new size, B G R.
-        let mut pair = vec![0u8; if scaled { tw * 6 } else { 0 }];
-        let mut sums = vec![[0u32; 3]; if scaled { tw } else { 0 }];
-        let mut tall = vec![0u16; if scaled { w * 4 } else { 0 }];
-        let pairs = y
-            .chunks_exact_mut(tw * 2)
-            .zip(u.chunks_exact_mut(cw).zip(v.chunks_exact_mut(cw)));
-        for (n, (y_rows, (u_row, v_row))) in pairs.enumerate() {
-            let row = first + n * 2;
-            let (y_top, y_bottom) = y_rows.split_at_mut(tw);
-            if scaled {
-                for (half, out) in pair.chunks_exact_mut(tw * 3).enumerate() {
-                    let (y0, y1) = rows[row + half];
-                    let lines = &picture.bgra[y0 * w * 4..y1 * w * 4];
-                    shrink(lines, w, &columns, &mut tall, &mut sums, out);
-                }
-                let (top, bottom) = pair.split_at(tw * 3);
-                colours::<3>(top, bottom, y_top, y_bottom, u_row, v_row);
-            } else {
-                let top = &picture.bgra[row * w * 4..(row + 1) * w * 4];
-                let bottom = &picture.bgra[(row + 1) * w * 4..(row + 2) * w * 4];
-                colours::<4>(top, bottom, y_top, y_bottom, u_row, v_row);
-            }
-        }
+        fastest!(convert, convert_avx2, (source, at * band * 2, y, u, v));
     };
     if threads == 1 {
         for (at, ((y, u), v)) in bands {
@@ -160,10 +144,61 @@ pub fn to_i420(
     Ok(())
 }
 
+/// What a band is made from: the whole picture, `w` pixels wide, and the
+/// source columns and rows of each target one ([`spans`]; both empty when
+/// the picture keeps its size), `tw` columns wide.
+#[derive(Clone, Copy)]
+struct Source<'a> {
+    bgra: &'a [u8],
+    w: usize,
+    tw: usize,
+    columns: &'a [(usize, usize)],
+    rows: &'a [(usize, usize)],
+}
+
+/// The band of the target from its row `first` on that `y`, `u` and `v`
+/// have room for.
+#[inline(always)]
+fn convert(s: Source, first: usize, y: &mut [u8], u: &mut [u8], v: &mut [u8]) {
+    let (w, tw, cw) = (s.w, s.tw, s.tw / 2);
+    let scaled = !s.columns.is_empty();
+    // Two rows of the picture at its new size, B G R and a byte unused.
+    let mut pair = vec![0u8; if scaled { tw * 8 } else { 0 }];
+    let mut sums = vec![[0u32; 3]; if scaled { tw } else { 0 }];
+    let mut tall = vec![0u16; if scaled { w * 4 } else { 0 }];
+    let pairs = y
+        .chunks_exact_mut(tw * 2)
+        .zip(u.chunks_exact_mut(cw).zip(v.chunks_exact_mut(cw)));
+    for (n, (y_rows, (u_row, v_row))) in pairs.enumerate() {
+        let row = first + n * 2;
+        let (y_top, y_bottom) = y_rows.split_at_mut(tw);
+        if scaled {
+            for (half, out) in pair.chunks_exact_mut(tw * 4).enumerate() {
+                let (y0, y1) = s.rows[row + half];
+                let lines = &s.bgra[y0 * w * 4..y1 * w * 4];
+                shrink(lines, w, s.columns, &mut tall, &mut sums, out);
+            }
+            let (top, bottom) = pair.split_at(tw * 4);
+            colours(top, bottom, y_top, y_bottom, u_row, v_row);
+        } else {
+            let top = &s.bgra[row * w * 4..(row + 1) * w * 4];
+            let bottom = &s.bgra[(row + 1) * w * 4..(row + 2) * w * 4];
+            colours(top, bottom, y_top, y_bottom, u_row, v_row);
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+fn convert_avx2(s: Source, first: usize, y: &mut [u8], u: &mut [u8], v: &mut [u8]) {
+    convert(s, first, y, u, v);
+}
+
 /// Some rows of a picture `w` wide, one under the other, as one row of the
 /// picture at its new width: each pixel the mean of those it stands for,
-/// B G R into `out`. `tall` (`w * 4`) and `sums` (a pixel of `out` each)
+/// B G R and 0 into `out`. `tall` (`w * 4`) and `sums` (a pixel of `out` each)
 /// are room to work in.
+#[inline(always)]
 fn shrink(
     lines: &[u8],
     w: usize,
@@ -179,25 +214,41 @@ fn shrink(
         tall.fill(0);
         for line in lines.chunks_exact(w * 4) {
             for (sum, &byte) in tall.iter_mut().zip(line) {
-                *sum += u16::from(byte);
+                // 256 bytes at most: within sixteen bits.
+                *sum = sum.wrapping_add(u16::from(byte));
             }
+        }
+        let halves = columns.len().checked_mul(2) == Some(w);
+        if let (true, Some(&times)) = (halves, MEAN_TIMES.get(2 * high)) {
+            // Two columns to one, as for a 4K screen sent at 1080p: the
+            // same means, in a loop the compiler turns into vector code.
+            let half = high as u32;
+            let pixels = tall.as_chunks::<8>().0.iter();
+            for (pair, px) in pixels.zip(out.as_chunks_mut::<4>().0) {
+                for i in 0..4 {
+                    let sum = u32::from(pair[i]).wrapping_add(u32::from(pair[i + 4]));
+                    px[i] = (sum.wrapping_add(half).wrapping_mul(times) >> 24) as u8;
+                }
+            }
+            return;
         }
         for ((&(x0, x1), sum), px) in columns
             .iter()
             .zip(sums.iter_mut())
-            .zip(out.as_chunks_mut::<3>().0.iter_mut())
+            .zip(out.as_chunks_mut::<4>().0.iter_mut())
         {
             *sum = [0; 3];
             for part in tall[x0 * 4..x1 * 4].as_chunks::<4>().0 {
-                sum[0] += u32::from(part[0]);
-                sum[1] += u32::from(part[1]);
-                sum[2] += u32::from(part[2]);
+                sum[0] = sum[0].wrapping_add(u32::from(part[0]));
+                sum[1] = sum[1].wrapping_add(u32::from(part[1]));
+                sum[2] = sum[2].wrapping_add(u32::from(part[2]));
             }
             let count = ((x1 - x0) * high) as u32;
             *px = [
                 mean(sum[0], count),
                 mean(sum[1], count),
                 mean(sum[2], count),
+                0,
             ];
         }
         return;
@@ -207,22 +258,23 @@ fn shrink(
     for line in lines.chunks_exact(w * 4) {
         for (&(x0, x1), sum) in columns.iter().zip(sums.iter_mut()) {
             for px in line[x0 * 4..x1 * 4].as_chunks::<4>().0 {
-                sum[0] += px[0] as u32;
-                sum[1] += px[1] as u32;
-                sum[2] += px[2] as u32;
+                sum[0] = sum[0].wrapping_add(px[0] as u32);
+                sum[1] = sum[1].wrapping_add(px[1] as u32);
+                sum[2] = sum[2].wrapping_add(px[2] as u32);
             }
         }
     }
     for ((&(x0, x1), sum), px) in columns
         .iter()
         .zip(sums.iter())
-        .zip(out.as_chunks_mut::<3>().0.iter_mut())
+        .zip(out.as_chunks_mut::<4>().0.iter_mut())
     {
         let count = ((x1 - x0) * high) as u32;
         *px = [
             mean(sum[0], count),
             mean(sum[1], count),
             mean(sum[2], count),
+            0,
         ];
     }
 }
@@ -230,10 +282,12 @@ fn shrink(
 /// `sum` of `count` bytes, as their rounded mean: `(sum + count / 2) /
 /// count`, without dividing where few were summed (which is every size a
 /// screen is brought to; the test goes through all of them).
-#[inline]
+#[inline(always)]
 fn mean(sum: u32, count: u32) -> u8 {
     match MEAN_TIMES.get(count as usize) {
-        Some(&times) if count > 0 => (((sum + count / 2) * times) >> 24) as u8,
+        Some(&times) if count > 0 => {
+            ((sum.wrapping_add(count / 2)).wrapping_mul(times) >> 24) as u8
+        }
         _ => ((sum + count / 2) / count.max(1)) as u8,
     }
 }
@@ -251,10 +305,13 @@ const MEAN_TIMES: [u32; MEAN_UP_TO + 1] = {
     table
 };
 
-/// Two rows of pixels of `N` bytes each (B G R first) to two rows of Y and
-/// one of U and V, as [`crate::bgra_to_i420`] does it.
-#[inline]
-fn colours<const N: usize>(
+/// Two rows of pixels (four bytes each, B G R first) to two rows of Y and
+/// one of U and V, as [`crate::bgra_to_i420`] does it. The arithmetic is
+/// written wrapping, which the release build does not check at every step
+/// (it checks overflow), so that the compiler turns it into vector code;
+/// nothing wraps, as every value stays within its sixteen bits.
+#[inline(always)]
+fn colours(
     top: &[u8],
     bottom: &[u8],
     y_top: &mut [u8],
@@ -262,28 +319,41 @@ fn colours<const N: usize>(
     u_row: &mut [u8],
     v_row: &mut [u8],
 ) {
-    let luma = |px: &[u8; N]| {
-        let (b, g, r) = (px[0] as i32, px[1] as i32, px[2] as i32);
-        (((66 * r + 129 * g + 25 * b + 128) >> 8) + 16) as u8
-    };
-    for (px, y) in top.as_chunks::<N>().0.iter().zip(y_top.iter_mut()) {
-        *y = luma(px);
+    #[inline(always)]
+    fn luma(row: &[u8], out: &mut [u8]) {
+        for (px, y) in row.as_chunks::<4>().0.iter().zip(out) {
+            let part = |i: usize, times: u16| u16::from(px[i]).wrapping_mul(times);
+            // At most 220 * 255 + 128.
+            let sum = part(2, 66)
+                .wrapping_add(part(1, 129))
+                .wrapping_add(part(0, 25))
+                .wrapping_add(128);
+            *y = ((sum >> 8) as u8).wrapping_add(16);
+        }
     }
-    for (px, y) in bottom.as_chunks::<N>().0.iter().zip(y_bottom.iter_mut()) {
-        *y = luma(px);
-    }
-    let blocks = top
-        .as_chunks::<N>()
-        .0
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .zip(bottom.as_chunks::<N>().0.as_chunks::<2>().0.iter());
-    for (([a, b], [c, d]), (u, v)) in blocks.zip(u_row.iter_mut().zip(v_row.iter_mut())) {
-        let mean = |i: usize| (a[i] as i32 + b[i] as i32 + c[i] as i32 + d[i] as i32 + 2) >> 2;
+    luma(top, y_top);
+    luma(bottom, y_bottom);
+    let blocks = top.as_chunks::<8>().0.iter().zip(bottom.as_chunks::<8>().0);
+    for ((t, b), (u, v)) in blocks.zip(u_row.iter_mut().zip(v_row)) {
+        let mean = |i: usize| {
+            let sum = u16::from(t[i])
+                .wrapping_add(u16::from(t[i + 4]))
+                .wrapping_add(u16::from(b[i]))
+                .wrapping_add(u16::from(b[i + 4]));
+            (sum.wrapping_add(2) >> 2) as i16
+        };
         let (b, g, r) = (mean(0), mean(1), mean(2));
-        *u = clamp_u8(((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128);
-        *v = clamp_u8(((112 * r - 94 * g - 18 * b + 128) >> 8) + 128);
+        // Between -112 and 112 after the shift: no clamp is needed.
+        let chroma = |by_b: i16, by_g: i16, by_r: i16| {
+            let sum = b
+                .wrapping_mul(by_b)
+                .wrapping_add(g.wrapping_mul(by_g))
+                .wrapping_add(r.wrapping_mul(by_r))
+                .wrapping_add(128);
+            (sum >> 8).wrapping_add(128) as u8
+        };
+        *u = chroma(112, -74, -38);
+        *v = chroma(-18, -94, 112);
     }
 }
 
@@ -350,6 +420,40 @@ mod tests {
                 assert_eq!((out.width, out.height), (tw, th));
                 assert!(out.data == want, "{w}x{h} to {tw}x{th} on {threads}");
             }
+        }
+    }
+
+    /// The loops as they are and compiled for AVX2 give the same bytes
+    /// (each machine runs only one of them in a share).
+    #[test]
+    #[cfg(target_arch = "x86_64")]
+    fn vector_code_gives_the_same_bytes() {
+        if !std::arch::is_x86_feature_detected!("avx2") {
+            println!("SKIPPED: this processor has no AVX2");
+            return;
+        }
+        for (w, tw, th) in [(66, 66, 6), (130, 98, 4), (500, 250, 4), (77, 34, 2)] {
+            let h = if w == tw { th } else { th * 2 + 1 };
+            let picture = noise(w as u32, h as u32, 77);
+            let (columns, rows) = if w == tw {
+                (Vec::new(), Vec::new())
+            } else {
+                (spans(w, tw), spans(h, th))
+            };
+            let source = Source {
+                bgra: &picture.bgra,
+                w,
+                tw,
+                columns: &columns,
+                rows: &rows,
+            };
+            let planes = || (vec![0; tw * th], vec![0; tw * th / 4], vec![0; tw * th / 4]);
+            let (mut a, mut b) = (planes(), planes());
+            convert(source, 0, &mut a.0, &mut a.1, &mut a.2);
+            // SAFETY: the processor was asked above.
+            unsafe { convert_avx2(source, 0, &mut b.0, &mut b.1, &mut b.2) };
+            assert!(a == b, "{w} to {tw}");
+            assert!(a.0.iter().any(|&y| y != 0));
         }
     }
 

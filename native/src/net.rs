@@ -36,7 +36,7 @@ use schatter_game::sound::{Bank, Sound};
 use schatter_game::{GameHandle, Inlet, Link, Setup};
 use schatter_gate::{Gate, Settings};
 use schatter_video::capture::Capturer;
-use schatter_video::{Decoder, Encode};
+use schatter_video::{Content, Decoder, Encode};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::fetch::{self, Fetcher, MetaFile, Progress, Upload, Wanted};
@@ -1143,6 +1143,9 @@ struct Share {
     gpu: Arc<AtomicBool>,
     /// Whether it is sent in VP8, not H.264, where its thread reads that.
     vp8: Arc<AtomicBool>,
+    /// Whether it is games and video, not text and code, where its thread
+    /// reads that.
+    motion: Arc<AtomicBool>,
     /// What it looks at, and how: what a share has to be made again for.
     options: ShareOptions,
     /// The screen's sound, while it is shared with it.
@@ -1169,6 +1172,7 @@ impl Share {
         self.fps = options.fps.clamp(1, 60);
         self.size.store(pack_size(options.max), Ordering::Relaxed);
         self.gpu.store(options.gpu, Ordering::Relaxed);
+        self.motion.store(options.motion, Ordering::Relaxed);
         self.steer.set(self.rate.tick(Instant::now()));
         self.hear(options);
         self.options = options.clone();
@@ -5672,6 +5676,7 @@ fn share_on_a_thread(
     let paused = Arc::new(AtomicBool::new(false));
     let gpu = Arc::new(AtomicBool::new(options.gpu));
     let vp8 = Arc::new(AtomicBool::new(codec == VideoCodec::Vp8));
+    let motion = Arc::new(AtomicBool::new(options.motion));
     #[allow(unused_mut)]
     let mut share = Share {
         stop: stop.clone(),
@@ -5684,6 +5689,7 @@ fn share_on_a_thread(
         paused: paused.clone(),
         gpu: gpu.clone(),
         vp8: vp8.clone(),
+        motion: motion.clone(),
         options: options.clone(),
         #[cfg(any(target_os = "linux", windows))]
         sound: None,
@@ -5764,6 +5770,8 @@ fn share_on_a_thread(
             let live = AtomicBool::new(true);
             let mut previewed: Option<Instant> = None;
             let mut encoder: Option<Box<dyn Encode + Send>> = None;
+            // What the encoder was made for.
+            let mut made_for = Content::default();
             // The graphics card is asked while the settings say so, and
             // not again once it had no encoder or stopped encoding: not
             // in this share, unless the person asks anew.
@@ -5820,8 +5828,16 @@ fn share_on_a_thread(
                 // the processor encodes: the card's encoders make H.264.
                 let in_vp8 = vp8.load(Ordering::Relaxed);
                 let card = card_wanted && !card_gave_up && !in_vp8;
+                let content = if motion.load(Ordering::Relaxed) {
+                    Content::Motion
+                } else {
+                    Content::Sharp
+                };
                 if encoder.as_ref().is_none_or(|e| {
-                    e.size() != size || e.hardware() != card || (e.name() == "VP8") != in_vp8
+                    e.size() != size
+                        || e.hardware() != card
+                        || (e.name() == "VP8") != in_vp8
+                        || made_for != content
                 }) {
                     // The screen changed its size, the share is held or
                     // let go, who encodes was chosen otherwise, or the
@@ -5837,7 +5853,14 @@ fn share_on_a_thread(
                         )
                         .map(|e| Box::new(e) as Box<dyn Encode + Send>)
                     } else {
-                        schatter_video::encoder(size.0, size.1, plan.fps as f32, plan.bitrate, card)
+                        schatter_video::encoder(
+                            size.0,
+                            size.1,
+                            plan.fps as f32,
+                            plan.bitrate,
+                            card,
+                            content,
+                        )
                     };
                     let made = match made {
                         Ok(encoder) => encoder,
@@ -5845,6 +5868,7 @@ fn share_on_a_thread(
                     };
                     card_gave_up |= card && !made.hardware();
                     encoder = Some(made);
+                    made_for = content;
                     keyframe.store(true, Ordering::Relaxed);
                 }
                 if let Some(encoder) = &mut encoder {
@@ -5869,6 +5893,7 @@ fn share_on_a_thread(
                         encoder,
                         &picture,
                         keyframe.swap(false, Ordering::Relaxed),
+                        content,
                     );
                     card_gave_up |= on_card && !encoder.hardware();
                     sent.hardware = encoder.hardware();

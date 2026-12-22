@@ -886,7 +886,9 @@ mod tests {
             };
             let raw = encoder.encode_i420(&frame, step == 6).unwrap();
             let out = foreign.checked(&raw).unwrap();
-            assert_eq!(out.keyframe, step == 0 || step == 6, "picture {step}");
+            // It adds one of its own where most of the picture changed.
+            assert_eq!(out.keyframe, crate::is_keyframe(&raw), "picture {step}");
+            assert!(out.keyframe || (step != 0 && step != 6), "picture {step}");
             let picture = decoder.decode(&out.bytes).unwrap().unwrap();
             assert_eq!((picture.width, picture.height), (322, 182));
         }

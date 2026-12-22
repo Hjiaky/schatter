@@ -4,7 +4,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::{Encoder, I420, Picture, bgra_to_i420};
+use crate::{Content, Encoder, I420, Picture, bgra_to_i420};
 
 /// Encodes pictures of one size into an H.264 stream ([`crate::Vp8Encoder`]:
 /// into a VP8 one, to which what follows holds where it is not H.264's).
@@ -146,13 +146,15 @@ pub fn hardware_encoder(
 /// An encoder for pictures of exactly this size: on the graphics card if
 /// that is asked for and there is one, in software otherwise. Why the
 /// card does not encode is said in the log, once while the program runs
-/// (and after that where only someone looking for it reads).
+/// (and after that where only someone looking for it reads). `content` is
+/// for the software one; a card is not told.
 pub fn encoder(
     width: u32,
     height: u32,
     fps: f32,
     bitrate_bps: u32,
     prefer_hardware: bool,
+    content: Content,
 ) -> Result<Box<dyn Encode + Send>, String> {
     if prefer_hardware {
         match hardware_encoder(width, height, fps, bitrate_bps) {
@@ -162,13 +164,19 @@ pub fn encoder(
             )),
         }
     }
-    Ok(Box::new(Encoder::new(width, height, fps, bitrate_bps)?))
+    Ok(Box::new(Encoder::with(
+        width,
+        height,
+        fps,
+        bitrate_bps,
+        content,
+    )?))
 }
 
 /// Encodes with `encoder`. One on the graphics card that fails is
-/// replaced by one in software for the same size and rates, which goes on
-/// with this picture as a keyframe: a driver that stops is not the end of
-/// a share. `Err` only when the software encoder fails, or cannot be made.
+/// replaced by one in software for `content`, of the same size and rates,
+/// which goes on with this picture as a keyframe: a driver that stops is
+/// not the end of a share. `Err` only when the software encoder fails, or cannot be made.
 ///
 /// Whoever calls sees by [`Encode::hardware`] that this happened, and
 /// does not ask for the card again.
@@ -176,6 +184,7 @@ pub fn encode_or_fall_back(
     encoder: &mut Box<dyn Encode + Send>,
     frame: &I420,
     keyframe: bool,
+    content: Content,
 ) -> Result<Vec<u8>, String> {
     let why = match encoder.encode_i420(frame, keyframe) {
         Err(why) if encoder.hardware() => why,
@@ -186,7 +195,7 @@ pub fn encode_or_fall_back(
         encoder.name()
     );
     let (width, height) = encoder.size();
-    let software = Encoder::new(width, height, encoder.fps(), encoder.bitrate())?;
+    let software = Encoder::with(width, height, encoder.fps(), encoder.bitrate(), content)?;
     *encoder = Box::new(software);
     encoder.encode_i420(frame, true)
 }

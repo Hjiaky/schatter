@@ -16,7 +16,8 @@
 use std::time::{Duration, Instant};
 
 use schatter_video::{
-    Decoder, Encode, encode_or_fall_back, hardware_encoder, is_keyframe, media_foundation_encoders,
+    Content, Decoder, Encode, encode_or_fall_back, hardware_encoder, is_keyframe,
+    media_foundation_encoders,
 };
 
 mod contract;
@@ -86,8 +87,13 @@ fn a_share_of_1080p_at_60() {
     let (mut total, mut worst, mut made, mut bytes) = (Duration::ZERO, Duration::ZERO, 0, 0);
     for step in 0..240u32 {
         let began = Instant::now();
-        let frame =
-            encode_or_fall_back(&mut encoder, &pictures[step as usize % 8], step == 120).unwrap();
+        let frame = encode_or_fall_back(
+            &mut encoder,
+            &pictures[step as usize % 8],
+            step == 120,
+            Content::Sharp,
+        )
+        .unwrap();
         let took = began.elapsed();
         assert!(encoder.hardware(), "the card gave up at picture {step}");
         if step >= 10 {

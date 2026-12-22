@@ -26,6 +26,7 @@ pub mod capture;
 pub mod capture;
 mod codec;
 mod encode;
+mod encoder;
 mod film;
 #[cfg(any(target_os = "linux", windows))]
 mod foreign;
@@ -47,6 +48,7 @@ mod nal;
 #[cfg(any(windows, test))]
 mod pixels;
 mod shown;
+mod simd;
 #[cfg(target_os = "linux")]
 mod vaapi;
 mod vp8;
@@ -54,8 +56,9 @@ mod vp9;
 #[cfg(target_os = "linux")]
 pub mod wayland;
 
-pub use codec::{Decoder, Encoder};
+pub use codec::Decoder;
 pub use encode::{Encode, encode_or_fall_back, encoder, hardware_encoder};
+pub use encoder::{Content, Encoder};
 pub use film::{FilmCodec, FilmDecoder, FilmPicture, MAX_FILM_PIXELS};
 pub use frame::{I420, fitted_size, threads_for, to_i420};
 pub use nal::is_keyframe;

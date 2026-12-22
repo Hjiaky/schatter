@@ -1,5 +1,17 @@
 # Not released yet
 
+- **A share starts slow and no longer stays so.** The bit rate of a share
+  that began on a slow connection could not rise above what it began
+  with: OpenH264 refused every rate above the first, and the refusal was
+  only a line in the log. The rate now rises with the connection
+  (`crates/video/tests/encoders.rs`).
+- **Sharing costs less time.** The processor's encoder works on up to
+  four threads, and what reads and draws pictures uses AVX2 where there
+  is one. On four cores at 2 GHz, before and now, milliseconds a picture:
+  encoding 1080p 10.7 and 7.5; a 4K screen made 1080p 12.9 and 4.4; the
+  colours of 1080p 3.6 and 1.3. *Games and video* is encoded as moving
+  pictures now, not as text.
+
 - **On Windows itself, for the first time** (GitHub's Windows runner):
   the program's tests pass there, toasts, the tray and the identity among
   them. Three faults that Wine had not shown were found and mended. A

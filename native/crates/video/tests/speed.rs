@@ -196,7 +196,7 @@ fn h264_and_vp8_at_30() {
             }
             let decoded = ms(began.elapsed(), stream.len() as u32);
             println!(
-                "{width}x{height} at 30, {mbit} Mbit/s: {} {each:.1} ms a picture (slowest {:.1} ms; {:.0} pictures a second on one thread), {:.2} Mbit/s out, {skipped} skipped; decoded in {decoded:.1} ms",
+                "{width}x{height} at 30, {mbit} Mbit/s: {} {each:.1} ms a picture (slowest {:.1} ms; {:.0} pictures a second), {:.2} Mbit/s out, {skipped} skipped; decoded in {decoded:.1} ms",
                 encoder.name(),
                 slowest.as_secs_f64() * 1000.0,
                 1000.0 / each,
