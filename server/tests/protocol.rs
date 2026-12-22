@@ -13377,6 +13377,21 @@ async fn r3_a_blocked_persons_mention_is_not_counted() {
         .unwrap()
         .clone();
     assert_eq!(c["mentions"], 0);
+    // One from before the block goes and comes with it.
+    let author = max.id.clone();
+    let count = async |mia: &mut Client, on: bool| {
+        mia.send(json!({"t": "block", "user": author, "on": on}))
+            .await;
+        mia.recv_t("dm_settings").await;
+        let (_, ready) = again(&server, &mia.key, "Mia").await;
+        channel_named(&ready, "general").unwrap()["mentions"].clone()
+    };
+    assert_eq!(count(&mut mia, false).await, 0);
+    max.say_meta(&text, "beforetheblock01", &meta, "hey").await;
+    max.recv_t("message").await;
+    assert_eq!(count(&mut mia, true).await, 0);
+    assert_eq!(count(&mut mia, false).await, 1);
+    assert_eq!(count(&mut mia, true).await, 0);
     // Nor is their @everyone.
     owner
         .acted(json!({"k": "role", "user": max.id, "role": "mod"}))
@@ -13447,6 +13462,37 @@ async fn r3_a_client_cannot_hide_its_address_from_the_proxys_word() {
     }
     assert!(verdicts[..3].iter().all(|v| v["t"] == "ready"));
     assert_eq!(verdicts[3]["code"], "rate_limited");
+}
+
+/// A claim counts even where the connection that made it is turned away:
+/// everyone is told all the same.
+#[tokio::test]
+async fn r3_a_claim_from_one_place_too_many_is_told() {
+    let (server, mut owner, _, mut others) = server_with(&["Mia"]).await;
+    let mut mia = others.pop().unwrap();
+    let mut places = Vec::new();
+    for _ in 1..8 {
+        places.push(again(&server, &mia.key, "Mia").await);
+    }
+    let cfg = Config::parse_from([
+        "schatter".to_owned(),
+        format!("--data-dir={}", server.dir.display()),
+    ]);
+    let token = schatter_server::reset_owner(&cfg).unwrap();
+    owner.frames().await;
+    mia.frames().await;
+    let join = Join {
+        name: "Mia",
+        claim: Some(&token),
+        ..Default::default()
+    };
+    let (_, verdict) = Client::connect(&server, mia.key.clone(), join).await;
+    assert_eq!(verdict["code"], "rate_limited", "{verdict}");
+    for (who, role) in [(&mut owner, "admin"), (&mut mia, "owner")] {
+        let frames = who.frames().await;
+        let ready = frames.iter().find(|f| f["t"] == "ready").unwrap();
+        assert_eq!(ready["me"]["role"], role);
+    }
 }
 
 /// Revoking an invite that brought someone in ends it and keeps who they

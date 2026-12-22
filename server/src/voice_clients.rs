@@ -233,6 +233,14 @@ async fn one_stun_request_from_many_ports_is_not_kept_for_each() {
     let stun = b.clients[1].stun.clone();
     let known = b.peer(2).sources.len();
     assert_eq!(known, 1, "a client has one address");
+    // One the client did not sign takes no place: anyone who saw a request
+    // go by could use them up otherwise.
+    let mut forged = stun.clone();
+    let id = &mut forged[8];
+    *id = !*id;
+    b.engine
+        .handle_datagram(SocketAddr::from(([192, 0, 2, 1], 9)), &forged);
+    assert_eq!(b.peer(2).sources.len(), known);
     let sockets: Vec<Std> = (0..MAX_SOURCES + 20)
         .map(|_| Std::bind((Ipv4Addr::LOCALHOST, 0)).unwrap())
         .collect();
