@@ -2957,7 +2957,9 @@ const CHANNEL_COLUMNS: &str = "c.id, c.name, c.kind, c.position,
               WHERE m.channel_id = c.id AND m.del_ts IS NULL), 0),
     rs.seq,
     (SELECT COUNT(*) FROM mentions mn
-      WHERE mn.user = ?1 AND mn.channel = c.id AND mn.seq > COALESCE(rs.seq, 0))
+      WHERE mn.user = ?1 AND mn.channel = c.id AND mn.seq > COALESCE(rs.seq, 0)
+        AND NOT EXISTS (SELECT 1 FROM messages m JOIN blocks b ON b.blocked = m.author
+                        WHERE m.seq = mn.seq AND b.user = ?1))
     + (SELECT COUNT(*) FROM messages m INDEXED BY messages_mention_all
         WHERE m.channel_id = c.id AND m.mention_all = 1 AND m.del_ts IS NULL
           AND m.author != ?1 AND m.seq > COALESCE(rs.seq, 0)

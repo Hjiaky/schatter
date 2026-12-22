@@ -189,6 +189,16 @@ fn enter(
         counted,
         claimed,
     } = admit(app, &asking, ip)?;
+    // Who was owner is an admin now, and the new one may be here already on
+    // other connections. Told before anything below can turn this one away:
+    // the server has changed hands either way.
+    if claimed {
+        // No mute of a moderator's holds for an owner (`db::set_owner`).
+        app.voice_gag(&me.id, false);
+        if let Err(e) = resync(app, None) {
+            tracing::error!("telling everyone of the new owner: {e:#}");
+        }
+    }
     // Coming and going is told to everyone and each arrival is sent the
     // whole server, so a member can only connect so often. Counted in
     // `admit` already where the member was known.
@@ -218,15 +228,6 @@ fn enter(
     let user = me.id.clone();
     if came_online {
         app.broadcast(&ServerMsg::Member { member: me });
-    }
-    // Who was owner is an admin now, and the new one may be here already on
-    // other connections; on an empty server there is nobody to tell.
-    if claimed && (!came_online || app.online_users().len() > 1) {
-        // No mute of a moderator's holds for an owner (`db::set_owner`).
-        app.voice_gag(&user, false);
-        if let Err(e) = resync(app, None) {
-            tracing::error!("telling everyone of the new owner: {e:#}");
-        }
     }
     Ok((session, user, budgets))
 }
