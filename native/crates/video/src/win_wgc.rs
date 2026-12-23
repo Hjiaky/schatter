@@ -324,14 +324,14 @@ impl Capture {
         newest
     }
 
-    /// Copies `frame` of part `i` into the picture.
-    fn take(&mut self, i: usize, frame: Direct3D11CaptureFrame) -> Result<(), Fault> {
+    /// Copies `frame` of part `i` into the picture: whether that changed it.
+    fn take(&mut self, i: usize, frame: Direct3D11CaptureFrame) -> Result<bool, Fault> {
         let copied = self.copy(i, &frame);
         let _ = frame.Close();
         copied
     }
 
-    fn copy(&mut self, i: usize, frame: &Direct3D11CaptureFrame) -> Result<(), Fault> {
+    fn copy(&mut self, i: usize, frame: &Direct3D11CaptureFrame) -> Result<bool, Fault> {
         let content = frame.ContentSize().map_err(Fault::lost)?;
         let surface = frame.Surface().map_err(Fault::lost)?;
         let access: IDirect3DDxgiInterfaceAccess = surface.cast().map_err(Fault::lost)?;
@@ -350,14 +350,16 @@ impl Capture {
                 desc.Width, desc.Height
             )));
         }
+        let mut resized = false;
         if self.window && size_ok(content) {
             let (w, h) = (content.Width as u32, content.Height as u32);
             if (w, h) != (self.canvas.width, self.canvas.height) {
                 self.canvas = blank(w, h).map_err(Fault::Lost)?;
+                resized = true;
             }
         }
         let Some(part) = self.parts.get_mut(i) else {
-            return Ok(());
+            return Ok(false);
         };
         if !self.window && (content.Width != part.size.Width || content.Height != part.size.Height)
         {
@@ -420,7 +422,7 @@ impl Capture {
         };
         // SAFETY: mapped just above.
         unsafe { context.Unmap(&staging, 0) };
-        copied.map_err(Fault::Lost)?;
+        let changed = copied.map_err(Fault::Lost)?;
         // A window that changed its size: the pool follows it.
         if self.window
             && size_ok(content)
@@ -431,12 +433,13 @@ impl Capture {
                 .map_err(Fault::lost)?;
             part.size = content;
         }
-        Ok(())
+        Ok(resized || changed)
     }
 
-    /// Takes the newest frames: whether there were any, which the
-    /// compositor makes when something was drawn (or the pointer moved,
-    /// where it is shared).
+    /// Takes the newest frames: whether they changed the picture. The
+    /// compositor makes one when something was drawn (or the pointer moved,
+    /// where it is shared), also where nobody sees it: a cursor blinking in
+    /// a covered window is a frame that shows what the last one showed.
     pub fn look(&mut self) -> Result<bool, Fault> {
         let mut changed = false;
         // SAFETY: a plain question to the device.
@@ -452,8 +455,7 @@ impl Capture {
                 });
             }
             if let Some(frame) = self.newest(i) {
-                self.take(i, frame)?;
-                changed = true;
+                changed |= self.take(i, frame)?;
             }
         }
         Ok(changed)

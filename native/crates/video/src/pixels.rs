@@ -39,9 +39,10 @@ pub fn blank(width: u32, height: u32) -> Result<Picture, String> {
 
 /// Copies `width` × `height` pixels of BGRA, whose rows start `pitch`
 /// bytes apart in `src`, into `dst` with their top left at `(x, y)`. What
-/// falls outside `dst` is cut off; alpha is made 255. A `src` too short
-/// for what it is said to hold, or a pitch shorter than a row, is an
-/// `Err`, and nothing is copied.
+/// falls outside `dst` is cut off; alpha is made 255. Says whether a pixel
+/// of `dst` is another than it was. A `src` too short for what it is said
+/// to hold, or a pitch shorter than a row, is an `Err`, and nothing is
+/// copied.
 pub fn copy_rows(
     src: &[u8],
     pitch: usize,
@@ -50,9 +51,9 @@ pub fn copy_rows(
     dst: &mut Picture,
     x: i32,
     y: i32,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     if width == 0 || height == 0 {
-        return Ok(());
+        return Ok(false);
     }
     let row = (width as usize).checked_mul(4).ok_or("a row too long")?;
     if pitch < row {
@@ -76,12 +77,13 @@ pub fn copy_rows(
     let x1 = (x + i64::from(width)).min(dw);
     let y1 = (y + i64::from(height)).min(dh);
     if x0 >= x1 || y0 >= y1 {
-        return Ok(());
+        return Ok(false);
     }
     let skip_x = (x0 - x) as usize;
     let skip_y = (y0 - y) as usize;
     let cols = (x1 - x0) as usize;
     let dst_row = dst.width as usize * 4;
+    let mut other = 0u32;
     for r in 0..(y1 - y0) as usize {
         let from = (skip_y + r) * pitch + skip_x * 4;
         let to = (y0 as usize + r) * dst_row + x0 as usize * 4;
@@ -91,12 +93,20 @@ pub fn copy_rows(
         ) else {
             return Err("a row outside its surface".into());
         };
-        out.copy_from_slice(src);
-        for pixel in out.as_chunks_mut::<4>().0 {
-            pixel[3] = 255;
+        // Compared as it is written, without a branch, so that the compiler
+        // makes vector code of it.
+        for (out, src) in out
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(src.as_chunks::<4>().0)
+        {
+            let new = [src[0], src[1], src[2], 255];
+            other |= u32::from_ne_bytes(*out) ^ u32::from_ne_bytes(new);
+            *out = new;
         }
     }
-    Ok(())
+    Ok(other != 0)
 }
 
 /// The rectangle around `parts` (monitors, in desktop coordinates), and
@@ -397,6 +407,25 @@ mod tests {
         let src = surface(w, h, 20, 3);
         copy_rows(&src, 20, w, h, &mut dst, 0, 0).unwrap();
         assert_eq!(&dst.bgra[..4], &[3, 0, 3, 255]);
+    }
+
+    #[test]
+    fn rows_say_whether_they_changed_a_pixel() {
+        let mut dst = blank(6, 6).unwrap();
+        let mut src = surface(4, 4, 32, 50);
+        assert!(copy_rows(&src, 32, 4, 4, &mut dst, 1, 1).unwrap());
+        // The same again, whatever its alpha and its padding hold.
+        assert!(!copy_rows(&src, 32, 4, 4, &mut dst, 1, 1).unwrap());
+        src[3] = 77;
+        src[16] ^= 0xff;
+        assert!(!copy_rows(&src, 32, 4, 4, &mut dst, 1, 1).unwrap());
+        // One step of one colour of the last pixel.
+        src[3 * 32 + 3 * 4 + 2] ^= 1;
+        assert!(copy_rows(&src, 32, 4, 4, &mut dst, 1, 1).unwrap());
+        assert!(!copy_rows(&src, 32, 4, 4, &mut dst, 1, 1).unwrap());
+        // What is cut off changes nothing.
+        src[0] ^= 0xff;
+        assert!(!copy_rows(&src, 32, 4, 4, &mut dst, 6, 6).unwrap());
     }
 
     #[test]

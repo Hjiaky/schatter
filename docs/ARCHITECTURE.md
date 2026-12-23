@@ -1673,9 +1673,10 @@ draw the pictures out of cases as Chromium does
   processor needs is measured on the pictures that were encoded. (X11 says
   what was drawn since the last look, Damage, and only that is read,
   nothing where nothing was, and all of it once a second in case the server
-  left something out; Windows' two capture ways and the portal hand over a
-  picture when something was drawn; what GDI reads is compared with the
-  picture before.) OpenH264 cuts a picture into as many slices as threads encode
+  left something out; the portal hands over a picture when something was
+  drawn, and so do Windows' two capture ways, also when what was drawn is
+  covered, so theirs is compared with the picture before as it is copied,
+  as what GDI reads is.) OpenH264 cuts a picture into as many slices as threads encode
   it (the cores there are, 4 at most, and none for less than 270 rows).
   *Text and code* it encodes as screen content, *games and video* as
   moving pictures, which takes some two thirds of the time and spends

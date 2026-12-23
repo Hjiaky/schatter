@@ -189,8 +189,8 @@ impl Capture {
         for i in 0..capture.parts.len() {
             let mut failed = None;
             let got = poll_until(FIRST, Duration::ZERO, || match capture.next(i, 100) {
-                Ok(true) => Some(()),
-                Ok(false) => None,
+                Ok(Some(_)) => Some(()),
+                Ok(None) => None,
                 Err(fault) => {
                     failed = Some(fault);
                     Some(())
@@ -207,10 +207,11 @@ impl Capture {
     }
 
     /// Takes the next frame of part `i`, if one comes within `wait` ms:
-    /// `Ok(true)` when the picture changed.
-    fn next(&mut self, i: usize, wait: u32) -> Result<bool, Fault> {
+    /// whether it changed the picture, or `None` where none came that has
+    /// one (the pointer alone moved).
+    fn next(&mut self, i: usize, wait: u32) -> Result<Option<bool>, Fault> {
         let Some(part) = self.parts.get_mut(i) else {
-            return Ok(false);
+            return Ok(None);
         };
         let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
         let mut resource: Option<IDXGIResource> = None;
@@ -220,7 +221,7 @@ impl Capture {
                 .AcquireNextFrame(wait, &mut info, &mut resource)
         } {
             Ok(()) => {}
-            Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(false),
+            Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(None),
             Err(e) => return Err(Fault::lost(e)),
         }
         let held = Held(part.duplication.clone());
@@ -257,27 +258,28 @@ impl Capture {
                 pointer.pitch = shape.Pitch;
             }
         }
-        let changed = info.LastPresentTime != 0 || info.AccumulatedFrames > 0;
-        if changed {
+        let mut changed = None;
+        if info.LastPresentTime != 0 || info.AccumulatedFrames > 0 {
             let resource = resource.ok_or_else(|| Fault::lost("a frame without a picture"))?;
             let texture: ID3D11Texture2D = resource.cast().map_err(Fault::lost)?;
-            copy(part, &texture, &mut self.canvas)?;
+            changed = Some(copy(part, &texture, &mut self.canvas)?);
         }
         drop(held);
         Ok(changed)
     }
 
-    /// Looks again: whether anything was drawn, or the pointer moved
-    /// where it is shared.
+    /// Looks again: whether the picture is another, or the pointer moved
+    /// where it is shared. A frame may show what the last one showed (what
+    /// was drawn is covered), and then it is not.
     pub fn look(&mut self) -> Result<bool, Fault> {
         let mut changed = false;
         for i in 0..self.parts.len() {
             // Every frame that is waiting, up to a few: the newest counts.
             for _ in 0..4 {
-                if !self.next(i, 0)? {
+                let Some(other) = self.next(i, 0)? else {
                     break;
-                }
-                changed = true;
+                };
+                changed |= other;
             }
         }
         let Some(p) = &mut self.pointer else {
@@ -322,8 +324,9 @@ impl Capture {
     }
 }
 
-/// Copies the desktop's texture of `part` into its place in `canvas`.
-fn copy(part: &mut Part, texture: &ID3D11Texture2D, canvas: &mut Picture) -> Result<(), Fault> {
+/// Copies the desktop's texture of `part` into its place in `canvas`:
+/// whether that changed a pixel.
+fn copy(part: &mut Part, texture: &ID3D11Texture2D, canvas: &mut Picture) -> Result<bool, Fault> {
     let mut desc = D3D11_TEXTURE2D_DESC::default();
     // SAFETY: fills the description of a texture this program holds.
     unsafe { texture.GetDesc(&mut desc) };

@@ -501,20 +501,55 @@ fn a_whole_picture_asked_for_comes() {
     assert!(!after.whole, "the picture after it is not a whole one");
 }
 
+/// Where two pictures plainly differ, in words.
+fn difference(a: &Picture, b: &Picture) -> String {
+    if (a.width, a.height) != (b.width, b.height) {
+        return "another size".into();
+    }
+    let (mut n, mut from, mut to) = (0, (u32::MAX, u32::MAX), (0, 0));
+    let pixels = a
+        .bgra
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(b.bgra.as_chunks::<4>().0);
+    for (i, (p, q)) in pixels.enumerate() {
+        if p.iter().zip(q).any(|(p, q)| p.abs_diff(*q) > 32) {
+            let at = (i as u32 % a.width, i as u32 / a.width);
+            n += 1;
+            from = (from.0.min(at.0), from.1.min(at.1));
+            to = (to.0.max(at.0), to.1.max(at.1));
+        }
+    }
+    match n {
+        0 => "nothing to be seen".into(),
+        _ => format!("{n} pixels between {from:?} and {to:?}"),
+    }
+}
+
 #[test]
 fn a_still_screen_is_a_picture_a_second() {
     let Some((_alone, desk)) = desk() else { return };
     let (_share, taken) = Share::queued(options(), how(), 64).unwrap();
-    next(&desk, &taken, Duration::from_secs(10)).expect("a first picture");
+    let first = next(&desk, &taken, Duration::from_secs(10)).expect("a first picture");
+    let mut decoder = Decoder::new().unwrap();
+    let mut shown = decoder.decode(&first.frame).unwrap().expect("a picture");
     // What the start itself may still have drawn is let pass.
     desk.settle(1500);
-    while taken.pictures.try_recv().is_ok() {}
+    while let Ok(coded) = taken.pictures.try_recv() {
+        shown = decoder.decode(&coded.frame).unwrap().unwrap_or(shown);
+    }
     let began = Instant::now();
     let mut at = Vec::new();
     while began.elapsed() < Duration::from_millis(4500) {
         if let Some(coded) = next(&desk, &taken, Duration::from_millis(100)) {
             assert!(!coded.whole, "nobody asked for a whole picture");
             at.push(began.elapsed());
+            // Where one differs, should there be too many of them.
+            if let Some(now) = decoder.decode(&coded.frame).unwrap() {
+                println!("at {:?}: {}", began.elapsed(), difference(&shown, &now));
+                shown = now;
+            }
         }
     }
     println!("a still screen at 30 looks a second: pictures at {at:?}");
