@@ -73,6 +73,7 @@ pub const FEATURES: &[&str] = &[
     "cases_switch",
     "regular",
     "screen_title",
+    "guests",
 ];
 
 pub const MAX_TOPIC_LEN: usize = 200;
@@ -214,6 +215,10 @@ pub struct ServerInfo {
     pub limits: Limits,
     /// Whether every member may create invites, not only moderators.
     pub member_invites: bool,
+    /// Whether guest mode is on: a `member` is a guest, who sees only what
+    /// is open to guests. Absent where the feature is not listed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub guests: Option<bool>,
     /// The server's picture: `/api/avatar/{icon}`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
@@ -341,6 +346,10 @@ pub struct Member {
     /// Timed out until then (unix ms): may read, may not take part.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub muted_until: Option<i64>,
+    /// `seq` of the newest message there was when they joined. To a guest,
+    /// what is not after it does not exist. Never sent.
+    #[serde(skip)]
+    pub join_seq: i64,
     /// Ids of the groups the member is in.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub groups: Vec<String>,
@@ -583,9 +592,14 @@ pub struct Channel {
     pub topic: String,
     /// What the receiving user may do here, see [`crate::app::Perm`].
     pub can: Vec<&'static str>,
-    /// Whether not everyone can see this channel.
+    /// Whether there are members who cannot see this channel (in guest
+    /// mode: apart from guests, who see none that is not opened to them).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub restricted: bool,
+    /// Whether the channel's own list opens it to everyone, guests
+    /// included.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub guests: bool,
 }
 
 /// An attachment of a message that still exists, under its current name.
@@ -1176,6 +1190,16 @@ pub enum Action {
     /// refused while the operator keeps them off (`--no-tables`).
     Tables {
         on: bool,
+    },
+    /// Guest mode on or off. The owner's. Switching it on can make everyone
+    /// who is here a regular (`promote`) and open a lobby, a voice channel
+    /// of that name which guests see (`lobby`), all in one step.
+    Guests {
+        on: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        promote: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lobby: Option<String>,
     },
     /// Cases: switches them on or off (`on`), and names the group whose
     /// members earn them (`group`; `""` for none). The owner's.

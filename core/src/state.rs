@@ -141,6 +141,7 @@ impl State {
     /// Each channel and conversation is taken once, the first time it is
     /// listed; what does not fit the bounds of [`crate::wire`] not at all.
     fn ready(&mut self, ready: Ready) {
+        let was_guest = self.is_guest();
         self.me = ready.me;
         self.server = ready.server;
         let mut seen = HashSet::new();
@@ -186,6 +187,27 @@ impl State {
             .chain(self.dms.iter().map(|d| d.channel.as_str()))
             .collect();
         self.logs.retain(|id, _| known.contains(id.as_str()));
+        self.guest_changed(was_guest);
+    }
+
+    /// Whether whoever this is, is a guest here ([`ServerInfo::is_guest`]).
+    pub fn is_guest(&self) -> bool {
+        self.server.is_guest(self.me.role)
+    }
+
+    /// Whoever stopped being a guest sees older messages than before, and
+    /// whoever became one fewer: what is held of the channels says neither
+    /// ("nothing older" is no longer true), so it goes and is read again.
+    /// Conversations are the same to a guest and stay. Says whether any
+    /// of it went.
+    fn guest_changed(&mut self, was_guest: bool) -> bool {
+        if was_guest == self.is_guest() {
+            return false;
+        }
+        let dms: HashSet<&str> = self.dms.iter().map(|d| d.channel.as_str()).collect();
+        let held = self.logs.len();
+        self.logs.retain(|id, _| dms.contains(id.as_str()));
+        self.logs.len() != held
     }
 
     /// Takes in a member, or one again, within [`MAX_MEMBERS_BYTES`].
@@ -290,8 +312,10 @@ impl State {
                 // A server is its key; one that changes it in passing is
                 // not believed.
                 if server.id == self.server.id {
+                    let was_guest = self.is_guest();
                     self.server = server.clone();
                     changed.server = true;
+                    changed.messages = self.guest_changed(was_guest);
                 }
             }
             Frame::Member { member } if !member.fits() => {}
@@ -304,7 +328,9 @@ impl State {
                 } else if self.members.len() < MAX_MEMBERS || self.members.contains_key(&member.id)
                 {
                     if member.id == self.me.id {
+                        let was_guest = self.is_guest();
                         self.me = member.clone();
+                        changed.messages = self.guest_changed(was_guest);
                     }
                     self.put_member(member.clone());
                 }
@@ -810,6 +836,7 @@ mod tests {
             topic: String::new(),
             can: vec!["view".into(), "send".into()],
             restricted: false,
+            guests: false,
         }
     }
 
@@ -890,6 +917,67 @@ mod tests {
         });
         assert_eq!(state.log("general").unwrap().messages.len(), 5);
         assert!(state.log("elsewhere").is_none());
+    }
+
+    #[test]
+    fn who_stops_being_a_guest_reads_the_channels_again() {
+        let me = Identity::generate("Mia").unwrap();
+        let mut first = ready(&me);
+        first.me.role = Role::Member;
+        first.server.features = vec!["guests".into()];
+        first.server.guests = true;
+        first.members = vec![first.me.clone()];
+        first.dms = vec![Dm {
+            channel: "dm".into(),
+            peer: "p".into(),
+            last_seq: 1,
+            read_seq: None,
+        }];
+        let mut state = State::new(first.clone());
+        assert!(state.is_guest());
+        // What a guest is told is all there is: nothing older.
+        let hold = |state: &mut State| {
+            for id in ["general", "dm"] {
+                state.apply(&Frame::History {
+                    channel: id.into(),
+                    messages: vec![message(&me, id, 7, "x")],
+                    more: false,
+                    more_after: false,
+                });
+            }
+        };
+        hold(&mut state);
+        // The same `ready` again changes nothing about that.
+        state.apply(&Frame::Ready(Box::new(first.clone())));
+        assert!(state.log("general").is_some());
+
+        let mut regular = first.me.clone();
+        regular.role = Role::Regular;
+        let changed = state.apply(&Frame::Member {
+            member: regular.clone(),
+        });
+        assert!(changed.messages && !state.is_guest());
+        assert!(state.log("general").is_none(), "stale: it says none older");
+        assert!(state.log("dm").is_some(), "a conversation is no channel");
+
+        // Back again, by a `ready` alone, as after a lost connection.
+        hold(&mut state);
+        state.apply(&Frame::Ready(Box::new(first.clone())));
+        assert!(state.is_guest() && state.log("general").is_none());
+
+        // The mode switched off for everyone.
+        hold(&mut state);
+        let mut off = first.server.clone();
+        off.guests = false;
+        assert!(state.apply(&Frame::Server { server: off }).messages);
+        assert!(!state.is_guest() && state.log("general").is_none());
+
+        // Nobody is a guest on a server that does not have them, whatever
+        // else it says.
+        let mut older = first.server.clone();
+        older.features.clear();
+        state.apply(&Frame::Server { server: older });
+        assert!(!state.is_guest());
     }
 
     #[test]

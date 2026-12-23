@@ -41,7 +41,7 @@ const waitFor = async (fn, t = 30000) => {
 
 const port = 20000 + Math.floor(Math.random() * 20000);
 const dataDir = mkdtempSync(join(tmpdir(), 'compare-'));
-const server = spawn(serverBin, ['--listen', `127.0.0.1:${port}`, '--data-dir', dataDir, '--name', 'Harbour'], { stdio: ['ignore', 'pipe', 'pipe'] });
+const server = spawn(serverBin, ['--listen', `127.0.0.1:${port}`, '--data-dir', dataDir, '--name', 'Harbour', '--guest-mode', 'off'], { stdio: ['ignore', 'pipe', 'pipe'] });
 let log = '';
 server.stdout.on('data', (d) => (log += d));
 server.stderr.on('data', (d) => (log += d));

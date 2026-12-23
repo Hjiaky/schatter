@@ -25,6 +25,7 @@ export default {
   'games.switchOn': 'Switch tables on',
   'games.join': 'Join the game',
   'games.note.off': 'Games are switched off on this server.',
+  'games.note.guest': 'Only members can join a game.',
   'games.note.missing': 'This version of Schatter does not have that game.',
   'games.note.mine': 'Your invitation.',
   'games.note.here': 'You are at this table.',

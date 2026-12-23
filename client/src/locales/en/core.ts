@@ -86,6 +86,9 @@ export default {
   // Who an access list entry stands for
   'core.acl.deletedGroup': 'a deleted group',
   'core.acl.everyone': 'Everyone',
+  'core.acl.guestsUp': 'Everyone, guests included',
+  'core.acl.membersUp': 'Members and up',
+  'core.guest.refused': 'Guests cannot do that here. A moderator can make you a member.',
   'core.acl.modsUp': 'Moderators and up',
   'core.acl.admins': 'Admins',
   'core.acl.owner': 'The owner',

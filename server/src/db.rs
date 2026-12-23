@@ -307,22 +307,46 @@ CREATE INDEX messages_live ON messages (channel_id, seq) WHERE del_ts IS NULL;
 CREATE INDEX messages_by_author ON messages (author, seq);
 CREATE INDEX channels_listed ON channels (position, created_at) WHERE kind != 'dm';
 "#,
+    // 17: guest mode (`meta.guests`). `join_seq` is the newest message
+    // there was when someone joined; for those who are here it is found
+    // from the times, through an index made for that and dropped again. A
+    // binary from before would show guests everything: it knows fewer
+    // migrations, and refuses this.
+    r#"
+ALTER TABLE users ADD COLUMN join_seq INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX messages_at ON messages (at, seq);
+UPDATE users SET join_seq = COALESCE(
+    (SELECT seq FROM messages WHERE at < users.joined_at ORDER BY at DESC, seq DESC LIMIT 1), 0);
+DROP INDEX messages_at;
+"#,
 ];
 
 /// Access lists as they stood when they were read ([`Db::lists`]), by
 /// channel and permission. For one request, never kept beyond it: what
 /// someone may do is what the database says now.
 #[derive(Debug, Default)]
-pub struct Lists(HashMap<String, HashMap<String, Vec<String>>>);
+pub struct Lists {
+    by_channel: HashMap<String, HashMap<String, Vec<String>>>,
+    /// Whether guest mode is on, read together with the lists.
+    pub guests: bool,
+}
 
 impl Lists {
+    /// The channel's own list for `perm`, without the server's default.
+    pub fn own(&self, channel: &str, perm: &str) -> &[String] {
+        self.by_channel
+            .get(channel)
+            .and_then(|of| of.get(perm))
+            .map_or(&[], Vec::as_slice)
+    }
+
     /// The subjects that may do `perm` in `channel`: the channel's own
     /// list, else the server's default list (channel `""`). Empty: neither
     /// is set, the built-in default applies.
     pub fn subjects(&self, channel: &str, perm: &str) -> &[String] {
         [channel, ""]
             .iter()
-            .find_map(|scope| self.0.get(*scope)?.get(perm))
+            .find_map(|scope| self.by_channel.get(*scope)?.get(perm))
             .map_or(&[], Vec::as_slice)
     }
 }
@@ -382,6 +406,7 @@ pub struct NewMessage<'a> {
 }
 
 /// Which page of a channel's history is asked for.
+#[derive(Clone, Copy)]
 pub enum Page {
     Newest,
     /// Older than this `seq`.
@@ -702,18 +727,21 @@ impl Db {
     }
 
     /// The attachments that name `hash` in a channel that exists, newest
-    /// first: their channel, and their name where `hash` is the file
-    /// itself (`None` where it is the file's thumbnail).
-    pub fn attachments_of_blob(&self, hash: &str) -> Result<Vec<(String, Option<String>)>> {
+    /// first: their channel, the `seq` of their message, and their name
+    /// where `hash` is the file itself (`None` where it is the file's
+    /// thumbnail).
+    pub fn attachments_of_blob(&self, hash: &str) -> Result<Vec<(String, i64, Option<String>)>> {
         let conn = self.conn();
         let mut stmt = conn.prepare_cached(
-            "SELECT f.channel_id, CASE WHEN f.hash = ?1 THEN f.name END
+            "SELECT f.channel_id,
+                    COALESCE((SELECT m.seq FROM messages m WHERE m.id = f.msg_id), 0),
+                    CASE WHEN f.hash = ?1 THEN f.name END
              FROM files f JOIN channels c ON c.id = f.channel_id
              WHERE f.hash = ?1 OR f.thumb = ?1
              ORDER BY f.ts DESC, f.id",
         )?;
         Ok(stmt
-            .query_map([hash], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .query_map([hash], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
             .collect::<Result<_, _>>()?)
     }
 
@@ -789,23 +817,39 @@ impl Db {
 
     /// The ids of the members who have one of `roles`, are in one of
     /// `groups` or are one of `people`: whom an access list names. One read
-    /// of their ids and roles, whatever else is kept about them.
+    /// of their ids and roles, whatever else is kept about them. Without
+    /// `guests`, none who has the role `member`.
     pub fn members_among(
         &self,
         roles: &[&str],
         groups: &[&str],
         people: &[&str],
+        guests: bool,
     ) -> Result<HashSet<String>> {
         let conn = self.conn();
         let mut stmt = conn.prepare_cached(
-            "SELECT id FROM users WHERE status = 'member' AND (
+            "SELECT id FROM users WHERE status = 'member' AND (?4 OR role != 'member') AND (
                  role IN (SELECT value FROM json_each(?1))
                  OR id IN (SELECT user FROM group_members
                            WHERE grp IN (SELECT value FROM json_each(?2)))
                  OR id IN (SELECT value FROM json_each(?3)))",
         )?;
         let list = |of: &[&str]| serde_json::to_string(of);
-        let rows = stmt.query_map([list(roles)?, list(groups)?, list(people)?], |r| r.get(0))?;
+        let rows = stmt.query_map(
+            params![list(roles)?, list(groups)?, list(people)?, guests],
+            |r| r.get(0),
+        )?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Those with the role `member` who joined when the message `seq` was
+    /// there already: in guest mode it does not exist for them.
+    pub fn guests_after(&self, seq: i64) -> Result<HashSet<String>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare_cached(
+            "SELECT id FROM users WHERE status = 'member' AND role = 'member' AND join_seq >= ?1",
+        )?;
+        let rows = stmt.query_map([seq], |r| r.get(0))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -1303,16 +1347,21 @@ impl Db {
     }
 
     /// The channels as `user` sees them: with how far they have read and
-    /// how many unread messages ping them.
-    pub fn channels(&self, user: &str) -> Result<Vec<Channel>> {
+    /// how many unread messages ping them. `floor`: what is not after this
+    /// `seq` does not exist for them (0 for all but guests).
+    pub fn channels(&self, user: &str, floor: i64) -> Result<Vec<Channel>> {
         let conn = self.conn();
         let mut stmt = conn.prepare_cached(&format!(
             "SELECT {CHANNEL_COLUMNS} FROM channels c
              LEFT JOIN read_state rs ON rs.user = ?1 AND rs.channel = c.id
              WHERE c.kind != 'dm' ORDER BY c.position, c.created_at"
         ))?;
-        let rows = stmt.query_map([user], row_to_channel)?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        let rows = stmt.query_map(params![user, floor], row_to_channel)?;
+        let mut channels: Vec<Channel> = rows.collect::<rusqlite::Result<_>>()?;
+        for c in channels.iter_mut().filter(|c| c.last_seq <= floor) {
+            c.last_seq = 0;
+        }
+        Ok(channels)
     }
 
     /// Whether a channel other than `id`, not a conversation, stands at
@@ -1396,6 +1445,14 @@ impl Db {
     /// One conversation as `user` sees it, if they are part of it.
     pub fn dm(&self, channel: &str, user: &str) -> Result<Option<Dm>> {
         Ok(self.dms_where(user, Some(channel))?.pop())
+    }
+
+    /// Whether anything was ever written in `channel`, deleted or not.
+    pub fn written_in(&self, channel: &str) -> Result<bool> {
+        Ok(self
+            .conn()
+            .prepare_cached("SELECT 1 FROM messages WHERE channel_id = ?1 LIMIT 1")?
+            .exists([channel])?)
     }
 
     /// The conversations of `user` that have messages.
@@ -1526,18 +1583,34 @@ impl Db {
         Ok(Vec::new())
     }
 
+    /// The list `channel` has itself for `perm`, whatever the default is.
+    pub fn acl_own(&self, channel: &str, perm: &str) -> Result<Vec<String>> {
+        let conn = self.conn();
+        let mut stmt = conn
+            .prepare_cached("SELECT subject FROM channel_acl WHERE channel = ?1 AND perm = ?2")?;
+        let rows = stmt.query_map([channel, perm], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Every access list, in one read: `channel`'s own and the defaults, or
     /// with `None` those of all channels.
     pub fn lists(&self, channel: Option<&str>) -> Result<Lists> {
         let conn = self.conn();
+        let guests: Option<String> = conn
+            .prepare_cached("SELECT value FROM meta WHERE key = ?1")?
+            .query_row([crate::app::GUESTS_SETTING], |r| r.get(0))
+            .optional()?;
         let mut stmt = conn.prepare_cached(match channel {
             Some(_) => "SELECT channel, perm, subject FROM channel_acl WHERE channel IN (?1, '')",
             None => "SELECT channel, perm, subject FROM channel_acl WHERE ?1 IS NULL",
         })?;
         let mut rows = stmt.query([channel])?;
-        let mut lists = Lists::default();
+        let mut lists = Lists {
+            guests: guests.as_deref() == Some("on"),
+            ..Lists::default()
+        };
         while let Some(r) = rows.next()? {
-            let of = lists.0.entry(r.get(0)?).or_default();
+            let of = lists.by_channel.entry(r.get(0)?).or_default();
             of.entry(r.get(1)?).or_default().push(r.get(2)?);
         }
         Ok(lists)
@@ -1663,6 +1736,24 @@ impl Db {
         insert_channel(&self.conn(), id, name, kind)
     }
 
+    /// Makes a new server of an empty database, all of it or nothing: its
+    /// key, whether it is in guest mode, and its first channels.
+    pub fn found_server(&self, key: &str, guests: bool) -> Result<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let id = crate::auth::random_hex::<12>;
+        set_meta(&tx, "server_key", key)?;
+        let mode = if guests { "on" } else { "off" };
+        set_meta(&tx, crate::app::GUESTS_SETTING, mode)?;
+        insert_channel(&tx, &id(), "general", ChannelKind::Text)?;
+        insert_channel(&tx, &id(), "Lounge", ChannelKind::Voice)?;
+        if guests {
+            insert_lobby(&tx, &id(), "Lobby")?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn insert_message(&self, new: &NewMessage<'_>) -> Result<InsertMessage> {
         let at = now_ms();
         let mut conn = self.conn();
@@ -1734,13 +1825,15 @@ impl Db {
 
     /// Up to `limit` messages of a channel in ascending order, with their
     /// reactions as `me` sees them, plus whether older and whether newer
-    /// messages exist beyond the page.
+    /// messages exist beyond the page. Nothing up to `floor` exists for
+    /// whoever asks (0 for all but guests).
     pub fn history(
         &self,
         channel: &str,
         page: Page,
         limit: u32,
         me: &str,
+        floor: i64,
     ) -> Result<(Vec<Message>, bool, bool)> {
         let conn = self.conn();
         // `newest`: whether the rows come back newest first.
@@ -1748,10 +1841,10 @@ impl Db {
             let order = if newest { "DESC" } else { "ASC" };
             let mut stmt = conn.prepare_cached(&format!(
                 "SELECT {MESSAGE_COLUMNS} FROM messages
-                 WHERE channel_id = ?1 AND seq {cmp} ?2 AND del_ts IS NULL
+                 WHERE channel_id = ?1 AND seq {cmp} ?2 AND seq > ?4 AND del_ts IS NULL
                  ORDER BY seq {order} LIMIT ?3"
             ))?;
-            let rows = stmt.query_map(params![channel, seq, limit], row_to_message)?;
+            let rows = stmt.query_map(params![channel, seq, limit, floor], row_to_message)?;
             let mut out: Vec<Message> = rows.collect::<rusqlite::Result<_>>()?;
             if newest {
                 out.reverse();
@@ -1761,7 +1854,10 @@ impl Db {
         let mut messages = match page {
             Page::Newest => fetch("<", true, i64::MAX, limit)?,
             Page::Before(seq) => fetch("<", true, seq, limit)?,
-            Page::After(seq) => fetch(">", false, seq, limit)?,
+            // From the later of the two: of two lower bounds the index
+            // takes the first, and every message up to the second would be
+            // walked past, for one small frame of a guest.
+            Page::After(seq) => fetch(">", false, seq.max(floor), limit)?,
             Page::Around(seq) => {
                 let mut out = fetch("<=", true, seq, limit / 2 + 1)?;
                 out.extend(fetch(">", false, seq, limit / 2)?);
@@ -1772,9 +1868,9 @@ impl Db {
             Ok(conn.query_row(
                 &format!(
                     "SELECT EXISTS (SELECT 1 FROM messages
-                     WHERE channel_id = ?1 AND seq {cmp} ?2 AND del_ts IS NULL)"
+                     WHERE channel_id = ?1 AND seq {cmp} ?2 AND seq > ?3 AND del_ts IS NULL)"
                 ),
-                params![channel, seq],
+                params![channel, seq, floor],
                 |r| r.get(0),
             )?)
         };
@@ -1787,23 +1883,24 @@ impl Db {
     }
 
     /// The messages with these ids in `channel`, and which of the ids name
-    /// nothing there (deleted, or never existed).
+    /// nothing there (deleted, never existed, or not after `floor`).
     pub fn messages_by_ids(
         &self,
         channel: &str,
         ids: &[String],
         me: &str,
+        floor: i64,
     ) -> Result<(Vec<Message>, Vec<String>)> {
         let conn = self.conn();
         let mut stmt = conn.prepare_cached(&format!(
             "SELECT {MESSAGE_COLUMNS} FROM messages
-             WHERE id = ?1 AND channel_id = ?2 AND del_ts IS NULL"
+             WHERE id = ?1 AND channel_id = ?2 AND seq > ?3 AND del_ts IS NULL"
         ))?;
         let mut found = Vec::new();
         let mut gone = Vec::new();
         for id in ids {
             match stmt
-                .query_row([id.as_str(), channel], row_to_message)
+                .query_row(params![id, channel, floor], row_to_message)
                 .optional()?
             {
                 Some(m) => found.push(m),
@@ -2022,12 +2119,13 @@ pub fn count_text(conn: &Connection, user: &str, day: i64, bytes: i64, max: i64)
 /// Makes `id` a member, for the first time or again; see [`Db::admit_user`].
 fn admit_user(conn: &Connection, id: &str, name: &str, invite: Option<&str>) -> Result<()> {
     conn.execute(
-        "INSERT INTO users (id, name, role, joined_at, invite)
-         VALUES (?1, ?2, 'member', ?3, ?4)
+        "INSERT INTO users (id, name, role, joined_at, invite, join_seq)
+         VALUES (?1, ?2, 'member', ?3, ?4, (SELECT COALESCE(MAX(seq), 0) FROM messages))
          ON CONFLICT (id) DO UPDATE SET
              name = excluded.name, role = 'member', status = 'member',
              muted_until = CASE WHEN muted_until > ?3 THEN muted_until END,
-             joined_at = excluded.joined_at, invite = excluded.invite",
+             joined_at = excluded.joined_at, invite = excluded.invite,
+             join_seq = excluded.join_seq",
         params![id, name, now_ms(), invite],
     )?;
     Ok(())
@@ -2037,7 +2135,8 @@ fn admit_user(conn: &Connection, id: &str, name: &str, invite: Option<&str>) -> 
 /// up, not expired, and made by someone who may make invites now. An
 /// invite stands for its maker, so it lets in only while they could make
 /// it again: a member and not timed out, and a moderator or above unless
-/// the server lets members invite. Taking that right away shuts the
+/// the server lets members invite; a guest, in guest mode, may not even
+/// then. Taking that right away shuts the
 /// doors they opened; giving it back opens them again.
 fn redeem_invite(conn: &Connection, code: &str) -> Result<bool> {
     let n = conn.execute(
@@ -2051,8 +2150,10 @@ fn redeem_invite(conn: &Connection, code: &str) -> Result<bool> {
                  AND u.status = 'member'
                  AND (u.muted_until IS NULL OR u.muted_until <= ?2)
                  AND (u.role IN ('mod', 'admin', 'owner')
-                      OR (SELECT value FROM meta WHERE key = 'invites_by') = 'member'))",
-        params![code, now_ms()],
+                      OR ((SELECT value FROM meta WHERE key = 'invites_by') = 'member'
+                          AND (u.role != 'member'
+                               OR (SELECT value FROM meta WHERE key = ?3) IS NOT 'on'))))",
+        params![code, now_ms(), crate::app::GUESTS_SETTING],
     )?;
     Ok(n > 0)
 }
@@ -2196,6 +2297,23 @@ pub fn set_user_role(conn: &Connection, id: &str, role: Role) -> Result<()> {
         [id, role.as_str()],
     )?;
     Ok(())
+}
+
+/// Makes everyone who is here as a `member` a regular.
+pub fn promote_members(conn: &Connection) -> Result<()> {
+    conn.execute(
+        "UPDATE users SET role = 'regular' WHERE role = 'member' AND status = 'member'",
+        [],
+    )?;
+    Ok(())
+}
+
+/// A voice channel (which is written in like any other) that everyone
+/// sees, guests included.
+pub fn insert_lobby(conn: &Connection, id: &str, name: &str) -> Result<()> {
+    insert_channel(conn, id, name, ChannelKind::Voice)?;
+    let everyone = [format!("r:{}", Role::Member.as_str())];
+    set_acl(conn, id, crate::app::Perm::View.as_str(), Some(&everyone))
 }
 
 /// Marks a member as gone (`left`, later `kicked` or `banned`). The row
@@ -2673,6 +2791,7 @@ pub fn insert_channel(
         topic: String::new(),
         can: Vec::new(),
         restricted: false,
+        guests: false,
     })
 }
 
@@ -2798,7 +2917,7 @@ fn row_to_ban(r: &rusqlite::Row<'_>) -> rusqlite::Result<Ban> {
 const MEMBER_COLUMNS: &str = "id, name, role, muted_until,
     (SELECT group_concat(grp) FROM group_members WHERE user = users.id), avatar, card,
     (SELECT tier || ',' || seed || ',' || heat FROM items
-      WHERE items.id = users.worn AND items.user = users.id)";
+      WHERE items.id = users.worn AND items.user = users.id), join_seq";
 
 /// An item's tier, seed and heat as the database holds them, if they are
 /// what an item can be. Anything else is no item: nobody is sent it.
@@ -2937,6 +3056,7 @@ fn row_to_member(r: &rusqlite::Row<'_>) -> rusqlite::Result<Member> {
             .get::<_, Option<String>>(7)?
             .as_deref()
             .and_then(skin_from),
+        join_seq: r.get(8)?,
     })
 }
 
@@ -2949,7 +3069,7 @@ const CHANNEL_ONE: &str = "SELECT c.id, c.name, c.kind, c.position,
  FROM channels c WHERE c.id = ?1";
 
 /// For a query over `channels c` left-joined with `read_state rs` of the
-/// reader `?1`. The count of unread `@everyone` names its index: without
+/// reader `?1`, for whom nothing up to `?2` exists. The count of unread `@everyone` names its index: without
 /// statistics the planner takes `messages_live` for it as readily, and
 /// then walks every unread message of every channel (R2-04-1).
 const CHANNEL_COLUMNS: &str = "c.id, c.name, c.kind, c.position,
@@ -2957,12 +3077,12 @@ const CHANNEL_COLUMNS: &str = "c.id, c.name, c.kind, c.position,
               WHERE m.channel_id = c.id AND m.del_ts IS NULL), 0),
     rs.seq,
     (SELECT COUNT(*) FROM mentions mn
-      WHERE mn.user = ?1 AND mn.channel = c.id AND mn.seq > COALESCE(rs.seq, 0)
+      WHERE mn.user = ?1 AND mn.channel = c.id AND mn.seq > MAX(COALESCE(rs.seq, 0), ?2)
         AND NOT EXISTS (SELECT 1 FROM messages m JOIN blocks b ON b.blocked = m.author
                         WHERE m.seq = mn.seq AND b.user = ?1))
     + (SELECT COUNT(*) FROM messages m INDEXED BY messages_mention_all
         WHERE m.channel_id = c.id AND m.mention_all = 1 AND m.del_ts IS NULL
-          AND m.author != ?1 AND m.seq > COALESCE(rs.seq, 0)
+          AND m.author != ?1 AND m.seq > MAX(COALESCE(rs.seq, 0), ?2)
           AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user = ?1 AND b.blocked = m.author)),
     c.topic";
 
@@ -2979,6 +3099,7 @@ fn row_to_channel(r: &rusqlite::Row<'_>) -> rusqlite::Result<Channel> {
         topic: r.get(7)?,
         can: Vec::new(),
         restricted: false,
+        guests: false,
     })
 }
 
@@ -3020,19 +3141,19 @@ mod tests {
         })
         .unwrap();
         let of = |user: &str| {
-            let c = db.channels(user).unwrap().remove(0);
+            let c = db.channels(user, 0).unwrap().remove(0);
             (c.read_seq, c.mentions)
         };
         // Never read: no position yet. The author is not pinged by their own @all.
         assert_eq!(of("v"), (None, 2));
         assert_eq!(of("u"), (None, 0));
         assert_eq!(of("w"), (None, 1));
-        let (page, _, _) = db.history("c", Page::Newest, 10, "v").unwrap();
+        let (page, _, _) = db.history("c", Page::Newest, 10, "v", 0).unwrap();
         assert_eq!(
             page.iter().map(|m| m.ping).collect::<Vec<_>>(),
             [false, true, true]
         );
-        let (page, _, _) = db.history("c", Page::Newest, 10, "u").unwrap();
+        let (page, _, _) = db.history("c", Page::Newest, 10, "u", 0).unwrap();
         assert!(page.iter().all(|m| !m.ping));
 
         // Reading moves forward only, and not past what exists.
@@ -3064,22 +3185,26 @@ mod tests {
             let r = db.insert_message(&new_message(&id, &content)).unwrap();
             assert!(matches!(r, InsertMessage::Inserted(_)));
         }
-        let (page, more, newer) = db.history("c", Page::Newest, 3, "u").unwrap();
+        let (page, more, newer) = db.history("c", Page::Newest, 3, "u", 0).unwrap();
         assert!(more && !newer);
         assert_eq!(
             page.iter().map(|m| m.content.as_str()).collect::<Vec<_>>(),
             ["m4", "m5", "m6"]
         );
-        let (page, more, newer) = db.history("c", Page::Before(page[0].seq), 10, "u").unwrap();
+        let (page, more, newer) = db
+            .history("c", Page::Before(page[0].seq), 10, "u", 0)
+            .unwrap();
         assert!(!more && newer);
         assert_eq!(page.len(), 4);
         assert_eq!(page[0].content, "m0");
         // Around the fourth message, and on from there.
-        let (page, more, newer) = db.history("c", Page::Around(4), 4, "u").unwrap();
+        let (page, more, newer) = db.history("c", Page::Around(4), 4, "u", 0).unwrap();
         let texts = |page: &[Message]| page.iter().map(|m| m.content.clone()).collect::<Vec<_>>();
         assert_eq!(texts(&page), ["m1", "m2", "m3", "m4", "m5"]);
         assert!(more && newer);
-        let (page, _, newer) = db.history("c", Page::After(page[4].seq), 10, "u").unwrap();
+        let (page, _, newer) = db
+            .history("c", Page::After(page[4].seq), 10, "u", 0)
+            .unwrap();
         assert_eq!(texts(&page), ["m6"]);
         assert!(!newer);
 
@@ -3104,7 +3229,7 @@ mod tests {
             db.set_reaction("id6", "v", "🔥", true, 4, "s", 2).unwrap(),
             None
         );
-        let (page, _, _) = db.history("c", Page::Newest, 1, "u").unwrap();
+        let (page, _, _) = db.history("c", Page::Newest, 1, "u", 0).unwrap();
         let seen: Vec<_> = page[0]
             .reactions
             .iter()
@@ -3149,6 +3274,51 @@ mod tests {
         drop(conn);
         drop(db);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn migration_17_finds_what_was_there_when_someone_joined() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        migrate(&mut conn, None, &MIGRATIONS[..16]).unwrap();
+        conn.execute_batch(
+            "INSERT INTO messages (seq, id, channel_id, author, content, ts, at, sig) VALUES
+                 (3, 'a', 'c', 'first', 'x', 1, 100, 's'),
+                 (7, 'b', 'c', 'first', 'x', 1, 200, 's'),
+                 (8, 'd', 'c', 'first', 'x', 1, 300, 's');
+             INSERT INTO users (id, name, role, joined_at) VALUES
+                 ('first', 'Ada', 'owner', 50), ('between', 'Mo', 'member', 250),
+                 ('same', 'Mia', 'member', 200), ('last', 'Lu', 'member', 900);",
+        )
+        .unwrap();
+        migrate(&mut conn, None, MIGRATIONS).unwrap();
+        let of = |id: &str| -> i64 {
+            conn.query_row("SELECT join_seq FROM users WHERE id = ?1", [id], |r| {
+                r.get(0)
+            })
+            .unwrap()
+        };
+        assert_eq!(
+            [of("first"), of("between"), of("same"), of("last")],
+            [0, 7, 3, 8]
+        );
+        // The index was only for this, and guest mode is off.
+        let left: i64 = conn
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM sqlite_master WHERE name = 'messages_at')
+                      + (SELECT COUNT(*) FROM meta WHERE key = 'guests')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(left, 0);
+        // Coming back is joining anew.
+        admit_user(&conn, "between", "Mo", None).unwrap();
+        let back: i64 = conn
+            .query_row("SELECT join_seq FROM users WHERE id = 'between'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(back, 8);
     }
 
     #[test]
@@ -3605,7 +3775,7 @@ mod tests {
         assert!(steps < 200, "{steps} steps for one channel");
         drop(stmt);
         drop(conn);
-        let page = db.history("c", Page::Newest, 50, "a").unwrap();
+        let page = db.history("c", Page::Newest, 50, "a", 0).unwrap();
         assert_eq!((page.0.len(), page.1, page.2), (1, false, false));
     }
 
@@ -3625,7 +3795,7 @@ mod tests {
         let cost = |conn: &Connection| {
             let mut stmt = conn.prepare(&sql).unwrap();
             let mentions: Vec<i64> = stmt
-                .query_map(["reader"], |r| r.get(6))
+                .query_map(params!["reader", 0], |r| r.get(6))
                 .unwrap()
                 .map(Result::unwrap)
                 .collect();
@@ -3646,6 +3816,32 @@ mod tests {
         let list = plan(&conn, &sql);
         assert!(list.contains("messages_mention_all"), "{list}");
         assert!(list.contains("messages_live"), "{list}");
+    }
+
+    /// A guest who asks for what is after 0 is not made to walk past what
+    /// was there before they came.
+    #[test]
+    fn what_a_guest_does_not_see_is_not_walked_past() {
+        let db = Db::in_memory().unwrap();
+        db.insert_channel("c", "c", ChannelKind::Text).unwrap();
+        many(&db.conn(), "c", "a", 200_000, 1, false);
+        let floor = 199_990;
+        let quick = |page| {
+            let at = std::time::Instant::now();
+            for _ in 0..200 {
+                let (messages, more, after) = db.history("c", page, 5, "g", floor).unwrap();
+                assert_eq!(messages.len(), 5);
+                assert!(messages.iter().all(|m| m.seq > floor));
+                assert!(more || after);
+            }
+            at.elapsed()
+        };
+        let newest = quick(Page::Newest);
+        let after = quick(Page::After(0));
+        assert!(
+            after < newest * 10 + std::time::Duration::from_millis(200),
+            "{after:?} after 0, {newest:?} for the newest"
+        );
     }
 
     /// R03-11: listing and moving channels walk the channels, not every

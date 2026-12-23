@@ -56,7 +56,11 @@
     <p>{t('sidebar.conn.offline', { name: conn.name, tries: conn.failures + 1, limit: conn.retryLimit })}</p>
     <button class="btn" data-testid="conn-retry" onclick={() => conn.reconnect()}>{t('sidebar.conn.tryNow')}</button>
   {:else if conn.status === 'ready'}
-    <p>{t('sidebar.conn.noChannels')}</p>
+    {#if conn.isGuest}
+      <p data-testid="guest-wait">{t('sidebar.conn.guestWait')}</p>
+    {:else}
+      <p>{t('sidebar.conn.noChannels')}</p>
+    {/if}
   {:else}
     <span class="breath" aria-hidden="true"></span>
     <p>{t('sidebar.conn.connecting', { name: conn.name })}</p>

@@ -265,6 +265,8 @@ export interface ConnHooks {
   identity(): Identity;
   isViewing(conn: ServerConn, channelId: string): boolean;
   onReady(conn: ServerConn): void;
+  /** We were a guest here and are a member now, on a connection that stayed. */
+  onAdmitted(conn: ServerConn): void;
   /**
    * The connection broke, or it gave up. It tries again by itself unless its `status` is
    * `error` or `needs_invite` by now: then nothing more comes of it until the user acts.
@@ -691,17 +693,38 @@ export class ServerConn {
     const mine = rankOf(this.me?.role ?? 'member');
     // A former member counts as lowest.
     const theirs = rankOf(this.members[uploader]?.role ?? 'member');
-    return theirs < mine || (mine < 1 && theirs === 0);
+    return theirs < mine || (mine < rankOf('mod') && theirs === mine);
   }
 
   get canModerate(): boolean {
-    return !!this.me && rankOf(this.me.role) >= 1 && this.has('mod');
+    return !!this.me && rankOf(this.me.role) >= rankOf('mod') && this.has('mod');
   }
 
   get canInvite(): boolean {
     if (!this.me) return false;
     if (!this.has('mod')) return this.canManage;
-    return rankOf(this.me.role) >= 1 || (!!this.info?.member_invites && !this.timedOutUntil);
+    if (this.isGuest) return false;
+    return rankOf(this.me.role) >= rankOf('mod') || (!!this.info?.member_invites && !this.timedOutUntil);
+  }
+
+  /** Whether guest mode is on: whoever only joined is a guest, until a moderator makes them a member. */
+  get guestMode(): boolean {
+    return this.has('guests') && this.info?.guests === true;
+  }
+
+  /** Whether we are a guest here: we see what is open to guests, since we joined, and may do less. */
+  get isGuest(): boolean {
+    return this.guestMode && this.me?.role === 'member';
+  }
+
+  /** Whether we may switch guest mode on and off here: the owner. */
+  get canSwitchGuests(): boolean {
+    return this.me?.role === 'owner' && this.has('guests');
+  }
+
+  /** Whether we may write to `user` alone or poke them: a guest only whom they have a conversation with. */
+  canReach(user: string): boolean {
+    return !this.isGuest || this.channels.some((c) => c.kind === 'dm' && c.peer === user);
   }
 
   /** When our own timeout ends, or null if we are not timed out. */
@@ -725,7 +748,7 @@ export class ServerConn {
     // who does not outrank them.
     const mine = rankOf(this.me?.role ?? 'member');
     const theirs = rankOf(this.members[m.author]?.role ?? 'member');
-    return this.can(m.channel, 'manage_messages') && (theirs < mine || (mine < 1 && theirs === 0));
+    return this.can(m.channel, 'manage_messages') && (theirs < mine || (mine < rankOf('mod') && theirs === mine));
   }
 
   /** Whether we may do `perm` in a channel. */
@@ -1421,6 +1444,8 @@ export class ServerConn {
         this.hooks.onVoiceClosed(this, msg.reason);
         break;
       case 'error':
+        // Said in the reader's language, wherever it ends up being shown.
+        if (msg.code === 'guest') msg.message = t('core.guest.refused');
         if (msg.ref && this.ephWaits.has(msg.ref)) {
           this.ephWaits.get(msg.ref)!.fail(new Error(msg.message || msg.code));
           break;
@@ -1576,7 +1601,7 @@ export class ServerConn {
 
   /** `picture` is a `data:` URL of a wide band, or null to remove the picture. */
   setCard(picture: string | null): boolean {
-    if (!this.has('card')) return false;
+    if (!this.has('card') || (picture && this.isGuest)) return false;
     return this.send({ t: 'set_card', data: picture?.split(',')[1] });
   }
 
@@ -1632,7 +1657,7 @@ export class ServerConn {
    * nothing.
    */
   tableJoin(id: string, channel: string): boolean {
-    if (!this.has('table')) return false;
+    if (!this.has('table') || this.isGuest) return false;
     if (this.tables.size >= MAX_TABLES && !this.tables.has(id)) return false;
     if (!this.tables.has(id)) this.tables.set(id, []);
     return this.send({ t: 'table_join', id, channel });
@@ -1806,6 +1831,7 @@ export class ServerConn {
       // The connection never dropped, so what is loaded is still complete:
       // only channels we no longer see are let go.
       for (const id of Object.keys(this.logs)) if (!this.channel(id)) delete this.logs[id];
+      if (this.listedAsGuest !== this.isGuest) this.forgetLogs();
     } else {
       // History is refetched on demand after a (re)connect.
       this.logs = {};
@@ -1869,7 +1895,8 @@ export class ServerConn {
     if (this.has('archive')) this.moveArchive(proven);
 
     if (!this.hasChat(this.channel(this.activeChannel))) {
-      this.activeChannel = this.textChannels[0]?.id ?? null;
+      // Without a text channel, as for a guest who sees the lobby alone: what is written in a voice channel.
+      this.activeChannel = (this.textChannels[0] ?? this.voiceChannels.find((c) => this.hasChat(c)))?.id ?? null;
     }
     this.status = 'ready';
     if (this.activeChannel) {
@@ -1877,7 +1904,34 @@ export class ServerConn {
       if (this.hooks.isViewing(this, this.activeChannel)) this.markRead(this.activeChannel);
     }
     this.hooks.onInfo(this);
+    const admitted = this.listedAsGuest && !this.isGuest;
+    this.listedAsGuest = this.isGuest;
     if (!resync) this.hooks.onReady(this);
+    else if (admitted) this.hooks.onAdmitted(this);
+  }
+
+  /** Whether we were a guest when the server last listed what we see. Our role arrives before that does. */
+  private listedAsGuest = false;
+
+  /**
+   * A guest is shown what was written since they joined, a member all of it: what was loaded as
+   * the one is not what the other sees, and that a log goes no further back holds no longer.
+   * What is on its way to the server stays where it was written.
+   */
+  private forgetLogs(): void {
+    for (const [id, log] of Object.entries(this.logs)) {
+      if (this.channel(id)?.kind === 'dm') continue;
+      log.items = log.items.filter((m) => m.pending || m.failed);
+      log.more = log.moreAfter = log.loaded = log.loading = false;
+      this.historyCursor.delete(id);
+      this.buffered.delete(id);
+    }
+    // What a reply points at may have been refused, or may be refused from now on.
+    this.askedPreviews.clear();
+    this.previewQueue.clear();
+    this.previewChecks = [];
+    this.previews = {};
+    this.jumpTarget = null;
   }
 
   /**
@@ -3150,7 +3204,7 @@ export class ServerConn {
 
   /** `picture` is a `data:` URL, or null to remove the picture. */
   setAvatar(picture: string | null): void {
-    if (this.has('avatar')) this.send({ t: 'set_avatar', data: picture?.split(',')[1] });
+    if (this.has('avatar') && !(picture && this.isGuest)) this.send({ t: 'set_avatar', data: picture?.split(',')[1] });
   }
 
   setIcon(picture: string | null): void {
@@ -3181,6 +3235,8 @@ export class ServerConn {
   }
 
   loadPresence(user: string): void {
+    // How others are connected is not told to a guest.
+    if (this.isGuest && user !== this.me?.id) return;
     if (this.has('presence') && this.send({ t: 'presence_get', user })) ServerConn.ask(this.presenceAsked, user);
   }
 
@@ -3208,8 +3264,18 @@ export class ServerConn {
     return this.send({ t: 'act', id, ts, act, sig }) ? id : null;
   }
 
-  createChannel(name: string, kind: ChannelKind): void {
-    this.act({ k: 'channel_create', name, kind }, { t: 'channel_create', name, kind });
+  /** `view`: who sees it from the start, where the server knows guest mode; without it, the default. */
+  createChannel(name: string, kind: ChannelKind, view?: string[] | null): void {
+    this.act({ k: 'channel_create', name, kind, ...(view?.length ? { view } : {}) }, { t: 'channel_create', name, kind });
+  }
+
+  /** Guest mode on or off. Going on, it can make the guests there are members, and open a lobby. */
+  setGuests(on: boolean, opts: { promote?: boolean; lobby?: string } = {}): void {
+    if (!this.canSwitchGuests) return;
+    const action: Action = { k: 'guests', on };
+    if (on && opts.promote) action.promote = true;
+    if (on && opts.lobby) action.lobby = opts.lobby;
+    this.act(action);
   }
 
   deleteChannel(id: string): void {
@@ -3368,6 +3434,7 @@ export class ServerConn {
       this.select(existing.id);
       return;
     }
+    if (!this.canReach(user)) return;
     this.pendingDm = user;
     this.send({ t: 'dm_open', user });
   }
@@ -3380,7 +3447,7 @@ export class ServerConn {
 
   /** Asks `user` for their attention, with a line that may be empty. */
   poke(user: string, text: string): void {
-    if (!this.info || !this.has('poke')) return;
+    if (!this.info || !this.has('poke') || !this.canReach(user)) return;
     const line = [...text.trim()].slice(0, MAX_POKE_LEN).join('');
     // What the server would refuse is said here, in the reader's language.
     if (!POKE_TEXT_OK.test(line)) {
@@ -3475,7 +3542,8 @@ export class ServerConn {
     if (kind === 'g') return this.groups.find((g) => g.id === id)?.name ?? t('core.acl.deletedGroup');
     return (
       {
-        member: t('core.acl.everyone'),
+        member: this.has('guests') ? t('core.acl.guestsUp') : t('core.acl.everyone'),
+        regular: t('core.acl.membersUp'),
         mod: t('core.acl.modsUp'),
         admin: t('core.acl.admins'),
         owner: t('core.acl.owner'),

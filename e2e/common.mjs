@@ -25,13 +25,15 @@ export const askForHandle = (context) =>
   });
 
 // A server of its own on a port of its own, with a new and empty data directory. `log` is what
-// it has written so far; `stop` ends it and removes what it kept.
+// it has written so far; `stop` ends it and removes what it kept. A new server starts in guest
+// mode, in which whoever joins sees next to nothing; the tests here are about everything else, so
+// it is off unless `args` say otherwise (e2e/guests.mjs).
 export function startServer(args) {
   const port = 20000 + Math.floor(Math.random() * 20000);
   const dataDir = mkdtempSync(join(tmpdir(), 'schatter-e2e-'));
   const server = spawn(
     binary,
-    ['--listen', `127.0.0.1:${port}`, '--data-dir', dataDir, ...args],
+    ['--listen', `127.0.0.1:${port}`, '--data-dir', dataDir, ...(args.includes('--guest-mode') ? [] : ['--guest-mode', 'off']), ...args],
     { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, NO_COLOR: '1' } },
   );
   let serverLog = '';

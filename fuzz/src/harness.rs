@@ -223,6 +223,11 @@ impl Fixture {
             "--upload-daily-mb=1000000".to_owned(),
             "--text-daily-kb=0".to_owned(),
         ];
+        // A new server starts in guest mode, in which the member would see
+        // next to nothing.
+        if !extra.iter().any(|a| a.starts_with("--guest-mode")) {
+            args.push("--guest-mode=off".to_owned());
+        }
         args.extend(extra.iter().map(|s| (*s).to_owned()));
         let (addr, claim, app) = rt.block_on(async {
             let server = Server::bind(Config::parse_from(args)).await.unwrap();

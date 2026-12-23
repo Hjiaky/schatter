@@ -47,6 +47,8 @@ pub async fn start_with(extra: &[&str]) -> TestServer {
         "--voice-port=0".to_owned(),
         "--voice-ip=127.0.0.1".to_owned(),
         format!("--data-dir={}", dir.display()),
+        // Whoever joins sees the channels; a test about guests says so.
+        "--guest-mode=off".to_owned(),
     ]
     .into_iter()
     .chain(extra.iter().map(|s| (*s).to_owned()));

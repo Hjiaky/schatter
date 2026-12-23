@@ -138,6 +138,7 @@ export function readServerInfo(v: unknown): ServerInfo | undefined {
   if (features) info.features = features;
   if (isObj(v.limits)) info.limits = limits as unknown as ServerInfo['limits'];
   if (typeof v.member_invites === 'boolean') info.member_invites = v.member_invites;
+  if (typeof v.guests === 'boolean') info.guests = v.guests;
   const icon = id(v.icon, HASH);
   if (icon) info.icon = icon;
   // Read further where it is used (`desktopOffer`).
@@ -196,6 +197,7 @@ export function readChannel(v: unknown, limits: NameLimits = NAME_LIMITS): Chann
     c.can = can;
   }
   if (v.restricted === true) c.restricted = true;
+  if (v.guests === true) c.guests = true;
   const peer = userId(v.peer);
   if (peer) c.peer = peer;
   const archived = int(v.archived);

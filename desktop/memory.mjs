@@ -55,7 +55,7 @@ const binary = ['release', 'debug'].map((p) => join(here, '../target', p, 'schat
 if (!binary) throw new Error('No server binary found. Run `cargo build` first.');
 
 function startServer(dataDir) {
-  const child = spawn(binary, ['--listen', `127.0.0.1:${PORT}`, '--data-dir', dataDir, '--name', 'Still Water'], {
+  const child = spawn(binary, ['--listen', `127.0.0.1:${PORT}`, '--data-dir', dataDir, '--name', 'Still Water', '--guest-mode', 'off'], {
     stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...process.env, NO_COLOR: '1' },
   });

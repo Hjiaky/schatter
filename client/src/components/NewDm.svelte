@@ -18,7 +18,7 @@
     for (const conn of app.servers) {
       if (conn.status !== 'ready' || !conn.has('dm')) continue;
       const members = Object.values(conn.members)
-        .filter((m) => !m.gone && m.id !== conn.me?.id && (!q || m.name.toLowerCase().includes(q)))
+        .filter((m) => !m.gone && m.id !== conn.me?.id && conn.canReach(m.id) && (!q || m.name.toLowerCase().includes(q)))
         .sort((a, b) => Number(b.online) - Number(a.online) || a.name.localeCompare(b.name));
       if (members.length) out.push({ conn, members });
     }

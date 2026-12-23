@@ -317,7 +317,34 @@ impl Server {
         let Some(state) = &self.state else {
             return false;
         };
-        state.me.role >= Role::Mod || (state.server.member_invites && !self.timed_out())
+        state.me.role >= Role::Mod
+            || (state.server.member_invites && !self.timed_out() && !self.is_guest())
+    }
+
+    /// Whether this person is a guest here: the server lets them do little
+    /// and shows them less, so what it would refuse is not offered.
+    pub fn is_guest(&self) -> bool {
+        self.state.as_ref().is_some_and(State::is_guest)
+    }
+
+    /// Whether channels are marked that guests are let into: for those who
+    /// are none, while there can be guests.
+    pub fn marks_guests(&self) -> bool {
+        let mode = |s: &State| s.server.guests && s.server.has("guests");
+        self.state.as_ref().is_some_and(mode) && !self.is_guest()
+    }
+
+    /// Whether `user` can be written to directly: a guest only answers
+    /// where a conversation is already.
+    pub fn may_reach(&self, user: &str) -> bool {
+        let talking = |s: &State| s.dms.iter().any(|d| d.peer == user);
+        !self.is_guest() || self.state.as_ref().is_some_and(talking)
+    }
+
+    /// Whether the server tells this person about `user`'s connection.
+    pub fn may_ask_presence(&self, user: &str) -> bool {
+        let me = |s: &State| s.me.id == user;
+        self.has("presence") && (!self.is_guest() || self.state.as_ref().is_some_and(me))
     }
 
     /// How a channel notifies: `all`, `mentions` or `none`.
@@ -583,6 +610,7 @@ pub enum Dialog {
     Groups(dialogs::Groups),
     ChannelSettings(dialogs::ChannelSettings),
     ServerSettings(dialogs::ServerSettings),
+    GuestMode(dialogs::GuestMode),
     Files(dialogs::FileBrowser),
     Picture(Wanted),
     Settings(settings::SettingsDialog),
@@ -603,6 +631,7 @@ impl Dialog {
             Dialog::Groups(_) => "groups",
             Dialog::ChannelSettings(_) => "channel-settings",
             Dialog::ServerSettings(_) => "server-settings",
+            Dialog::GuestMode(_) => "guest-mode",
             Dialog::Files(_) => "files",
             Dialog::Picture(_) => "picture",
             Dialog::Settings(_) => "settings",
@@ -1442,8 +1471,12 @@ impl Client {
             state.channel(id).is_some() || state.dms.iter().any(|d| d.channel == *id)
         });
         if !still_there {
+            // Without a text channel, what is written in a voice channel:
+            // a guest's lobby. Its voice is joined by who presses for it.
+            let chats = state.server.has("voice_text");
             s.selected = state
                 .channels_of(ChannelKind::Text)
+                .chain(state.channels_of(ChannelKind::Voice).filter(|_| chats))
                 .next()
                 .map(|c| c.id.clone());
         }
@@ -2042,6 +2075,13 @@ impl Client {
             return;
         }
         if !self.voice.sharing {
+            // Before anything is asked of the desktop: the server would
+            // refuse it.
+            let guest = self.voice_server_state().is_some_and(State::is_guest);
+            if guest {
+                self.say_notice(t("native.guests.refused"));
+                return;
+            }
             let Some(target) = self.share_target() else {
                 self.trace(|| "share target gone".into());
                 self.say_notice(t("native.share.gone"));
@@ -2150,7 +2190,9 @@ impl Client {
             ..
         }) = &self.menu
             && time::now_ms() / 1000 % 4 == 0
-            && self.server(server).is_some_and(|s| s.has("presence"))
+            && self
+                .server(server)
+                .is_some_and(|s| s.may_ask_presence(user))
         {
             self.send(Cmd::Request {
                 server: server.clone(),

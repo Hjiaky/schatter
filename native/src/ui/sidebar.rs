@@ -164,6 +164,18 @@ impl Client {
         let can_manage = s.can_manage();
         let acl = s.has("acl");
         let files = s.has("files");
+        // What is written in a voice channel, where the server has that.
+        let chats = s.has("voice_text");
+        let marks = s.marks_guests();
+        if s.is_guest() {
+            list = list.child(
+                col()
+                    .key("guest-note")
+                    .px(S2)
+                    .py(S1)
+                    .child(small(t("native.guests.youAre"), th.text_3).wrap()),
+            );
+        }
         let me = state.me.id.clone();
 
         // Conversations between two, newest first.
@@ -192,13 +204,25 @@ impl Client {
                     (c.read_seq.is_none_or(|r| r < c.last_seq) && c.last_seq > 0)
                         || s.eph_unseen.contains_key(&c.id),
                     c.can("manage_messages"),
+                    marks && c.guests,
                 )
             })
             .collect();
         let voice: Vec<_> = state
             .channels_of(ChannelKind::Voice)
             .take(200)
-            .map(|c| (c.id.clone(), cut(&c.name, 64)))
+            .map(|c| {
+                let unread = chats
+                    && ((c.read_seq.is_none_or(|r| r < c.last_seq) && c.last_seq > 0)
+                        || s.eph_unseen.contains_key(&c.id));
+                (
+                    c.id.clone(),
+                    cut(&c.name, 64),
+                    marks && c.guests,
+                    unread,
+                    c.mentions,
+                )
+            })
             .collect();
         let names: Vec<(String, String)> = dm_rows
             .iter()
@@ -238,22 +262,26 @@ impl Client {
         }
 
         let add_key = key.to_owned();
-        list = list.child(section_with_add(
-            t("sidebar.section.text"),
-            can_manage.then(|| {
-                parts::icon_btn("new-text", "plus", false, th)
-                    .w(28.0)
-                    .h(H_SMALL)
-                    .named(t("sidebar.channel.newText"))
-                    .on_press_tx(move |s: &mut Client, tx| {
-                        let d = CreateChannel::new(add_key.clone(), ChannelKind::Text);
-                        s.open(Dialog::CreateChannel(d), tx);
-                    })
-            }),
-            !no_dms,
-            th,
-        ));
-        for (id, name, restricted, mentions, unread, managed) in text {
+        // To a guest, nothing under a heading is only a riddle.
+        let some_text = !text.is_empty() || !s.is_guest();
+        list = list.children(some_text.then(|| {
+            section_with_add(
+                t("sidebar.section.text"),
+                can_manage.then(|| {
+                    parts::icon_btn("new-text", "plus", false, th)
+                        .w(28.0)
+                        .h(H_SMALL)
+                        .named(t("sidebar.channel.newText"))
+                        .on_press_tx(move |s: &mut Client, tx| {
+                            let d = CreateChannel::new(add_key.clone(), ChannelKind::Text);
+                            s.open(Dialog::CreateChannel(d), tx);
+                        })
+                }),
+                !no_dms,
+                th,
+            )
+        }));
+        for (id, name, restricted, mentions, unread, managed, open) in text {
             let active = selected.as_deref() == Some(id.as_str());
             let mut row = self
                 .channel_row(&id, active, cx)
@@ -263,7 +291,8 @@ impl Client {
                     16.0,
                     th.text_3,
                 ))
-                .child(row_name(name.clone(), active || unread, th));
+                .child(row_name(name.clone(), active || unread, th))
+                .children(open.then(|| guests_mark(th)));
             // Controls that appear when the row is pointed at (L5).
             let mut tools = rune::row().group_opacity(0.0, 1.0);
             if files && managed {
@@ -317,10 +346,10 @@ impl Client {
                         s.open(Dialog::CreateChannel(d), tx);
                     })
             }),
-            true,
+            some_text || !no_dms,
             th,
         ));
-        for (id, name) in voice {
+        for (id, name, open, unread, mentions) in voice {
             let here = self.voice.server.as_deref() == Some(key)
                 && self.voice.channel.as_deref() == Some(id.as_str());
             let (k, c) = (key.to_owned(), id.clone());
@@ -341,14 +370,50 @@ impl Client {
             row = row
                 .child(icon("speaker", 16.0, th.text_3))
                 .child(row_name(name.clone(), here, th))
+                .children(open.then(|| guests_mark(th)))
                 .on_press(move |s: &mut Client| {
                     s.toggle_voice(Some((k.clone(), c.clone())));
                 });
-            if can_manage {
-                row = row.child(
-                    el().group_opacity(0.0, 1.0)
-                        .child(self.delete_channel_btn(key, &id, &name, true, cx)),
+            // The row joins; these are beside that, shown while it is
+            // pointed at. The chat's stays while it is what is open.
+            let mut tools = rune::row().group_opacity(0.0, 1.0);
+            if can_manage && acl {
+                let (k, c) = (key.to_owned(), id.clone());
+                tools = tools.child(
+                    parts::icon_btn(format!("set-{id}"), "sliders", false, th)
+                        .w(28.0)
+                        .h(H_SMALL)
+                        .named(tp("sidebar.channel.settings", &[("name", &name)]))
+                        .on_press_tx(move |s: &mut Client, tx| {
+                            let d = ChannelSettings::new(s, k.clone(), c.clone());
+                            s.open(Dialog::ChannelSettings(d), tx);
+                        }),
                 );
+            }
+            if can_manage {
+                tools = tools.child(self.delete_channel_btn(key, &id, &name, true, cx));
+            }
+            row = row.child(tools);
+            if chats {
+                let active = selected.as_deref() == Some(id.as_str());
+                let c = id.clone();
+                row = row.child(
+                    parts::icon_btn_c(
+                        format!("chat-{id}"),
+                        "hash",
+                        if active { th.accent } else { th.text_3 },
+                        th,
+                    )
+                    .w(28.0)
+                    .h(H_SMALL)
+                    .named(tp("native.voice.chat", &[("name", &name)]))
+                    .on_press_tx(move |s: &mut Client, tx| s.open_channel(c.clone(), tx)),
+                );
+                if mentions > 0 {
+                    row = row.child(parts::count(mentions, th));
+                } else if unread && !active {
+                    row = row.child(parts::dot(th));
+                }
             }
             list = list.child(row);
             list = list.children(self.occupants(key, &id, here, &me, cx));
@@ -611,6 +676,7 @@ impl Client {
         let deafened = self.deafened;
         let board = self.server(&server).is_some_and(|s| s.has("sound"));
         let sharing = self.voice.sharing;
+        let guest = self.server(&server).is_some_and(|s| s.is_guest());
         let mut buttons = row()
             .justify_between()
             .child(
@@ -648,8 +714,9 @@ impl Client {
                     .on_press(|s: &mut Client| s.board_open = !s.board_open),
             );
         }
-        buttons = buttons
-            .child(
+        // A guest shares nothing, and is not offered to.
+        if !guest {
+            buttons = buttons.child(
                 parts::icon_btn_c(
                     "share",
                     "screen",
@@ -674,12 +741,13 @@ impl Client {
                 })
                 // As the key for it does (`ui.rs`).
                 .on_press(|s: &mut Client| s.toggle_share()),
-            )
-            .child(
-                parts::icon_btn("leave", "hangup", false, th)
-                    .named(t("sidebar.voice.leave"))
-                    .on_press(|s: &mut Client| s.send(Cmd::LeaveVoice)),
             );
+        }
+        buttons = buttons.child(
+            parts::icon_btn("leave", "hangup", false, th)
+                .named(t("sidebar.voice.leave"))
+                .on_press(|s: &mut Client| s.send(Cmd::LeaveVoice)),
+        );
         let mut panel = col()
             .mx(S2)
             .pt(S3)
@@ -914,6 +982,13 @@ impl Client {
         );
         items
     }
+}
+
+/// What marks a channel that guests are let into, for those who are none.
+fn guests_mark(th: &Theme) -> El {
+    small(t("native.guests.mark"), th.text_3)
+        .nowrap()
+        .help(t("native.guests.markHint"))
 }
 
 fn row_name(name: String, strong: bool, th: &Theme) -> El {

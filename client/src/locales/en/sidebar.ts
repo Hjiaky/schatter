@@ -46,6 +46,7 @@ export default {
   'sidebar.channel.files': 'Files of {name}',
   'sidebar.channel.settings': 'Settings of {name}',
   'sidebar.channel.delete': 'Delete {name}',
+  'sidebar.channel.guestsHint': 'Guests can read and listen here too.',
   'sidebar.unread': 'Unread',
   'sidebar.mentions_one': '{count} mention',
   'sidebar.mentions_other': '{count} mentions',
@@ -111,6 +112,7 @@ export default {
   'sidebar.conn.offline': '{name} cannot be reached. Trying again (attempt {tries} of {limit}).',
   'sidebar.conn.tryNow': 'Try now',
   'sidebar.conn.noChannels': 'No text channels here yet.',
+  'sidebar.conn.guestWait': 'You are a guest here, and no channel is open to guests yet. A moderator has to make you a member.',
   'sidebar.conn.connecting': 'Connecting to {name}',
 
   // The first-run screen.

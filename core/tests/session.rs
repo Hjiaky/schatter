@@ -6,9 +6,9 @@
 
 mod common;
 
-use common::{channel, join, start, start_with, wait, with_owner};
+use common::{Client, channel, join, start, start_with, wait, with_owner};
 use schatter_core::wire::{Action, ChannelKind, Frame, Request, Role};
-use schatter_core::{Error, Event, Identity, Options, Session, verify};
+use schatter_core::{Error, Event, Identity, Options, Session, State, verify};
 
 #[tokio::test]
 async fn logging_in_and_being_refused() {
@@ -939,4 +939,83 @@ async fn tls_older_than_1_3_is_refused() {
         "{refused:?}"
     );
     assert!(!agreed.await.unwrap(), "a TLS 1.2 connection came up");
+}
+
+/// Guest mode from the core's side: who joins sees the lobby and what is
+/// said from then on; once a member, the rest, and what was held of the
+/// lobby as a guest is not taken for all there is.
+#[tokio::test]
+async fn a_guest_sees_the_lobby_from_when_they_came_until_they_are_a_member() {
+    let server = start_with(&["--open"]).await;
+    let olivia = Identity::generate("Olivia").unwrap();
+    let mut options = server.options();
+    options.claim = Some(server.claim.clone());
+    let (session, first) = Session::connect(&olivia, &options).await.unwrap();
+    let mut owner = Client::from(session);
+    assert!(first.server.has("guests") && !first.server.guests);
+    let general = first.channels[0].id.clone();
+    owner
+        .act(&Action::Guests {
+            on: true,
+            promote: true,
+            lobby: Some("Lobby".into()),
+        })
+        .await
+        .unwrap();
+    let lobby = wait(&mut owner, |f| match f {
+        Frame::Ready(r) if r.server.guests => {
+            r.channels.iter().find(|c| c.guests).map(|c| c.id.clone())
+        }
+        _ => None,
+    })
+    .await;
+    let old = owner.say(&lobby, "before you came", None).await.unwrap();
+    wait(&mut owner, |f| match f {
+        Frame::Message { m } if m.id == old => Some(()),
+        _ => None,
+    })
+    .await;
+
+    let mia = Identity::generate("Mia").unwrap();
+    let (session, first) = Session::connect(&mia, &server.options()).await.unwrap();
+    let mut guest = Client::from(session);
+    let mut state = State::new(first);
+    assert!(state.is_guest());
+    let ids: Vec<&str> = state.channels.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(ids, [lobby.as_str()]);
+    assert!(!state.channels[0].can("attach") && state.channels[0].can("send"));
+    let ask = || Request::History {
+        channel: lobby.clone(),
+        before: None,
+        after: None,
+        around: None,
+        limit: None,
+    };
+    let page = |f: &Frame| match f {
+        Frame::History { .. } => Some(f.clone()),
+        _ => None,
+    };
+    guest.request(ask()).await.unwrap();
+    state.apply(&wait(&mut guest, page).await);
+    let log = state.log(&lobby).unwrap();
+    assert!(log.messages.is_empty() && !log.more_before);
+
+    owner
+        .act(&Action::Role {
+            user: mia.id().into(),
+            role: Role::Regular,
+        })
+        .await
+        .unwrap();
+    let all = wait(&mut guest, |f| match f {
+        Frame::Ready(_) => Some(f.clone()),
+        _ => None,
+    })
+    .await;
+    state.apply(&all);
+    assert!(!state.is_guest() && state.channel(&general).is_some());
+    assert!(state.log(&lobby).is_none(), "read as a guest, and stale");
+    guest.request(ask()).await.unwrap();
+    state.apply(&wait(&mut guest, page).await);
+    assert_eq!(state.log(&lobby).unwrap().messages[0].id, old);
 }

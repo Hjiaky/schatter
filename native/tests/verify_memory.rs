@@ -238,6 +238,7 @@ async fn serve(
         "--voice-port=0".to_owned(),
         "--voice-ip=127.0.0.1".to_owned(),
         format!("--data-dir={}", data.display()),
+        "--guest-mode=off".to_owned(),
     ];
     if !limits {
         args.push("--max-connects-per-minute=0".into());

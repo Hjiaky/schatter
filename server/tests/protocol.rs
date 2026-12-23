@@ -87,6 +87,11 @@ async fn start_in(dir: std::path::PathBuf, extra_args: &[&str]) -> TestServer {
         "--voice-ip=127.0.0.1".to_owned(),
         format!("--data-dir={}", dir.display()),
     ];
+    // Guest mode is what a new server starts with; most tests are about a
+    // server on which whoever joins sees the channels.
+    if !extra_args.iter().any(|a| a.starts_with("--guest-mode")) {
+        args.push("--guest-mode=off".to_owned());
+    }
     args.extend(extra_args.iter().map(|s| (*s).to_owned()));
     let server = Server::bind(Config::parse_from(args)).await.unwrap();
     let addr = server.addr;
@@ -1929,6 +1934,7 @@ async fn what_is_said_in_a_channel_goes_to_exactly_those_who_may_view_it() {
     let bound = Server::bind(Config::parse_from([
         "schatter".to_owned(),
         "--listen=127.0.0.1:0".to_owned(),
+        "--guest-mode=off".to_owned(),
         "--voice-port=0".to_owned(),
         "--voice-ip=127.0.0.1".to_owned(),
         format!("--data-dir={}", dir.display()),
@@ -2012,7 +2018,7 @@ async fn what_is_said_in_a_channel_goes_to_exactly_those_who_may_view_it() {
         assert_eq!(members.len(), 6);
         let mut channels: Vec<String> = app
             .db
-            .channels(&olivia)
+            .channels(&olivia, 0)
             .unwrap()
             .into_iter()
             .map(|c| c.id)
@@ -4834,6 +4840,8 @@ fn some_action(rng: &mut Rng, known: &Known) -> Value {
                 json!({"k": "cases", "on": on}),
                 json!({"k": "cases", "group": known.group}),
                 json!({"k": "case_gift", "user": user, "n": n}),
+                json!({"k": "guests", "on": on}),
+                json!({"k": "guests", "on": true, "promote": n < 6, "lobby": "Lobby"}),
             ])
             .clone()
         }
@@ -6385,6 +6393,7 @@ async fn the_voice_port_answers_no_stranger() {
         let args = [
             "schatter".to_owned(),
             "--listen=127.0.0.1:0".to_owned(),
+            "--guest-mode=off".to_owned(),
             format!("--voice-port={port}"),
             "--voice-ip=127.0.0.1".to_owned(),
             format!("--data-dir={}", dir.display()),
@@ -8490,6 +8499,7 @@ async fn a_connection_that_does_not_read_misses_table_data_and_stays() {
     let server = Server::bind(Config::parse_from([
         "schatter".to_owned(),
         "--listen=127.0.0.1:0".to_owned(),
+        "--guest-mode=off".to_owned(),
         "--voice-port=0".to_owned(),
         "--voice-ip=127.0.0.1".to_owned(),
         format!("--data-dir={}", dir.display()),
@@ -9626,6 +9636,7 @@ async fn bound_in(
     let bound = Server::bind(Config::parse_from([
         "schatter".to_owned(),
         "--listen=127.0.0.1:0".to_owned(),
+        "--guest-mode=off".to_owned(),
         "--voice-port=0".to_owned(),
         "--voice-ip=127.0.0.1".to_owned(),
         format!("--data-dir={}", dir.display()),
@@ -11850,6 +11861,7 @@ async fn an_empty_database_beside_uploads_starts_no_server() {
         Config::parse_from([
             "schatter".to_owned(),
             "--listen=127.0.0.1:0".to_owned(),
+            "--guest-mode=off".to_owned(),
             "--voice-port=0".to_owned(),
             "--voice-ip=127.0.0.1".to_owned(),
             "--open".to_owned(),
@@ -13660,4 +13672,1390 @@ async fn r3_channel_places_do_not_run_out() {
     assert_eq!(order, ["Lounge", "late", "general"]);
     assert_eq!(owner.refused(place(&first, 100_001)).await, "bad_request");
     assert_eq!(owner.refused(place(&first, -1)).await, "bad_request");
+}
+
+// Guest mode: who only joined sees what is opened to them, from the day
+// they came, and may do little. Every rule is tried by a client that asks
+// for what the official one never would.
+
+/// The names of the channels in a `ready`, in its order.
+fn channel_names(ready: &Value) -> Vec<&str> {
+    let channels = ready["channels"].as_array().unwrap();
+    channels
+        .iter()
+        .map(|c| c["name"].as_str().unwrap())
+        .collect()
+}
+
+fn id_named(ready: &Value, name: &str) -> String {
+    let channel = channel_named(ready, name).unwrap_or_else(|| panic!("no {name}: {ready}"));
+    channel["id"].as_str().unwrap().to_owned()
+}
+
+fn view(channel: &str, subjects: Value) -> Value {
+    json!({"k": "acl_set", "channel": channel, "perm": "view", "subjects": subjects})
+}
+
+fn role(user: &str, role: &str) -> Value {
+    json!({"k": "role", "user": user, "role": role})
+}
+
+/// A server in guest mode, its owner, their `ready`, and `guests`.
+async fn guest_house(guests: &[&str]) -> (TestServer, Client, Value, Vec<Client>) {
+    server_with_args(&["--guest-mode=on"], guests).await
+}
+
+/// Lets `name` in through a new invite.
+async fn let_in(server: &TestServer, owner: &mut Client, name: &str) -> (Client, Value) {
+    let code = invite_by(owner).await;
+    let join = Join {
+        name,
+        invite: Some(&code),
+        ..Default::default()
+    };
+    let (client, ready) = Client::connect(server, new_key(), join).await;
+    assert_eq!(ready["t"], "ready", "{ready}");
+    assert_eq!(ready["me"]["role"], "member");
+    (client, ready)
+}
+
+/// The last `ready` among what came in within a moment.
+async fn settled(client: &mut Client) -> Value {
+    let frames = client.frames().await;
+    let ready = frames.into_iter().rfind(|f| f["t"] == "ready");
+    ready.expect("a ready")
+}
+
+impl Client {
+    async fn code_for(&mut self, frame: Value) -> String {
+        self.refusal_of(frame).await["code"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    /// Made a member by `owner`, and told so.
+    async fn vouched(&mut self, owner: &mut Client) -> Value {
+        owner.acted(role(&self.id, "regular")).await;
+        self.resynced(|r| r["me"]["role"] == "regular").await
+    }
+
+    /// The ids of what `history` with these fields holds, and `more`,
+    /// `more_after`.
+    async fn log(&mut self, channel: &str, page: Value) -> (Vec<String>, bool, bool) {
+        let mut frame = json!({"t": "history", "channel": channel});
+        for (key, value) in page.as_object().unwrap() {
+            frame[key] = value.clone();
+        }
+        self.send(frame).await;
+        let page = loop {
+            let frame = self.recv().await;
+            assert_ne!(frame["t"], "error", "{frame}");
+            if frame["t"] == "history" {
+                break frame;
+            }
+        };
+        let ids = page["messages"].as_array().unwrap().iter();
+        (
+            ids.map(|m| m["id"].as_str().unwrap().to_owned()).collect(),
+            page["more"].as_bool().unwrap(),
+            page["more_after"].as_bool().unwrap_or(false),
+        )
+    }
+}
+
+const OLD: &str = "guestoldmessage1";
+const NEW: &str = "guestnewmessage1";
+
+/// Frames about a message that is there already.
+const ABOUT: [&str; 4] = ["edited", "deleted", "reaction", "file_changed"];
+
+#[tokio::test]
+async fn a_new_server_starts_with_a_lobby_and_its_guests_see_nothing_else() {
+    // Started as it is without any flag, which `start` does not do.
+    let dir = std::env::temp_dir().join(format!("schatter-test-{}", auth::random_hex::<8>()));
+    let bound = Server::bind(Config::parse_from([
+        "schatter".to_owned(),
+        "--listen=127.0.0.1:0".to_owned(),
+        "--voice-port=0".to_owned(),
+        "--voice-ip=127.0.0.1".to_owned(),
+        format!("--data-dir={}", dir.display()),
+    ]))
+    .await
+    .unwrap();
+    let server = TestServer {
+        addr: bound.addr,
+        claim: bound.claim_token.clone().unwrap(),
+        dir: dir.clone(),
+    };
+    serving(bound, &dir);
+    let join = Join {
+        name: "Olivia",
+        claim: Some(&server.claim),
+        ..Default::default()
+    };
+    let (mut owner, ready) = Client::connect(&server, new_key(), join).await;
+    assert_eq!(ready["server"]["guests"], true, "{ready}");
+    assert!(lists(&ready["server"], "guests"));
+    assert_eq!(channel_names(&ready), ["general", "Lounge", "Lobby"]);
+    for name in ["general", "Lounge", "Lobby"] {
+        let c = channel_named(&ready, name).unwrap();
+        // Every member sees all three: none is marked as closed.
+        assert_eq!(c["restricted"], Value::Null, "{c}");
+        let open = if name == "Lobby" {
+            json!(true)
+        } else {
+            Value::Null
+        };
+        assert_eq!(c["guests"], open, "{c}");
+    }
+    let lobby = channel_named(&ready, "Lobby").unwrap();
+    assert_eq!(lobby["kind"], "voice");
+    let (general, lounge) = (id_named(&ready, "general"), id_named(&ready, "Lounge"));
+    let lobby = id_named(&ready, "Lobby");
+
+    owner.in_voice(&lounge).await;
+    let (mut gus, ready) = let_in(&server, &mut owner, "Gus").await;
+    assert_eq!(channel_names(&ready), ["Lobby"]);
+    assert_eq!(ready["voice"], json!([]), "{ready}");
+    let mut can: Vec<&str> = ready["channels"][0]["can"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p.as_str().unwrap())
+        .collect();
+    can.sort_unstable();
+    assert_eq!(can, ["react", "send", "speak", "view"]);
+
+    // What is not open to him is refused like what is not there.
+    let offer = include_str!("fixtures/chrome_offer.sdp");
+    let nowhere = "ab".repeat(12);
+    for channel in [&general, &lounge, &nowhere] {
+        for frame in [
+            json!({"t": "history", "channel": channel}),
+            json!({"t": "messages_get", "channel": channel, "ids": [OLD]}),
+            json!({"t": "read", "channel": channel, "seq": 1}),
+            json!({"t": "notify_set", "scope": channel, "level": "all"}),
+            json!({"t": "voice_join", "channel": channel, "sdp": offer}),
+            json!({"t": "file_begin", "id": "fileidfileidfile1", "channel": channel,
+                   "size": 10, "sha256": "ab".repeat(32)}),
+        ] {
+            let refused = gus.refusal_of(frame.clone()).await;
+            assert_eq!(refused["code"], "not_found", "{frame}: {refused}");
+        }
+        gus.say(channel, "intruderintruder", "hello?").await;
+        assert_eq!(gus.error_code().await, "not_found");
+        gus.eph(channel, "psst", None).await;
+        assert_eq!(gus.error_code().await, "not_found");
+    }
+
+    // Nor is he told what happens there: words, voice, a new channel, one
+    // that is renamed, one that goes.
+    gus.quiet().await;
+    owner.say(&general, OLD, "among members").await;
+    owner.eph(&general, "among members", None).await;
+    owner.send(json!({"t": "voice_leave"})).await;
+    owner
+        .acted(json!({"k": "channel_create", "name": "plans", "kind": "text"}))
+        .await;
+    owner
+        .acted(json!({"k": "channel_update", "id": general, "topic": "secret topic"}))
+        .await;
+    owner
+        .acted(json!({"k": "channel_delete", "id": lounge}))
+        .await;
+    for frame in gus.frames().await {
+        let said = frame.to_string();
+        for hidden in [
+            &*general,
+            &*lounge,
+            "plans",
+            "secret topic",
+            "among members",
+        ] {
+            assert!(!said.contains(hidden), "{hidden} in {frame}");
+        }
+    }
+
+    // In the lobby he takes part; who becomes a member sees the rest.
+    gus.say(&lobby, NEW, "hello").await;
+    assert_eq!(owner.recv_t("message").await["m"]["content"], "hello");
+    let ready = gus.vouched(&mut owner).await;
+    assert_eq!(channel_names(&ready), ["general", "Lobby", "plans"]);
+    // The mode is the database's from here on, not the flag's.
+    let server_id = gus.server_id.clone();
+    let owner_key = owner.key.clone();
+    let server2 = restart_in(&dir, &["--guest-mode=off"]).await;
+    let (_owner, ready) = again(&server2, &owner_key, "Olivia").await;
+    assert_eq!(ready["server"]["id"], server_id.as_str());
+    assert_eq!(ready["server"]["guests"], true);
+}
+
+#[tokio::test]
+async fn a_server_that_is_there_already_keeps_guest_mode_off() {
+    let dir = std::env::temp_dir().join(format!("schatter-test-{}", auth::random_hex::<8>()));
+    let server = start_in(dir.clone(), &[]).await;
+    let join = Join {
+        name: "Olivia",
+        claim: Some(&server.claim),
+        ..Default::default()
+    };
+    let (owner, ready) = Client::connect(&server, new_key(), join).await;
+    assert_eq!(ready["server"]["guests"], false, "{ready}");
+    assert!(lists(&ready["server"], "guests"));
+    assert_eq!(channel_names(&ready), ["general", "Lounge"]);
+
+    let setting: String = database(&server)
+        .query_row("SELECT value FROM meta WHERE key = 'guests'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(setting, "off");
+
+    // Neither the flag nor its absence changes it, nor a database from
+    // before there was a setting.
+    for (round, args) in [&["--guest-mode=on"][..], &[], &[]].into_iter().enumerate() {
+        if round == 2 {
+            stop(&dir).await;
+            database(&server)
+                .execute("DELETE FROM meta WHERE key = 'guests'", [])
+                .unwrap();
+        }
+        let server = std::mem::ManuallyDrop::new(restart_in(&dir, args).await);
+        let (_owner, ready) = again(&server, &owner.key, "Olivia").await;
+        assert_eq!(ready["server"]["guests"], false, "round {round}");
+        assert_eq!(channel_names(&ready), ["general", "Lounge"]);
+    }
+}
+
+/// Who a channel's list shows it to and who is sent what is said there are
+/// the same people, for every kind of list, the server's defaults included.
+#[tokio::test]
+async fn only_a_channel_s_own_list_lets_a_guest_in() {
+    let (_server, mut owner, ready, mut others) = guest_house(&["Gus", "Greta", "Mia", "Mo"]).await;
+    let general = id_named(&ready, "general");
+    let mut mo = others.pop().unwrap();
+    let mut mia = others.pop().unwrap();
+    let mut greta = others.pop().unwrap();
+    let mut gus = others.pop().unwrap();
+    mia.vouched(&mut owner).await;
+    owner.acted(role(&mo.id, "mod")).await;
+    owner
+        .acted(json!({"k": "group_create", "name": "friends"}))
+        .await;
+    let ready = settled(&mut owner).await;
+    let group = ready["groups"][0]["id"].as_str().unwrap().to_owned();
+    // Both a guest and a member are in the group.
+    for user in [&greta.id, &mia.id] {
+        owner
+            .acted(json!({"k": "group_member", "group": group, "user": user, "on": true}))
+            .await;
+    }
+    let him = format!("u:{}", gus.id);
+    let friends = format!("g:{group}");
+    // The server's default list, the channel's own, and who sees it then:
+    // Gus, Greta (guests), Mia (member), Mo (moderator).
+    let none = Value::Null;
+    let cases = [
+        (none.clone(), none.clone(), [false, false, true, true]),
+        (
+            json!(["r:member"]),
+            none.clone(),
+            [false, false, true, true],
+        ),
+        (
+            json!([him, friends]),
+            none.clone(),
+            [false, false, true, false],
+        ),
+        (json!(["r:mod"]), none.clone(), [false, false, false, true]),
+        (none.clone(), json!(["r:member"]), [true, true, true, true]),
+        (
+            none.clone(),
+            json!(["r:regular"]),
+            [false, false, true, true],
+        ),
+        (none.clone(), json!(["r:mod"]), [false, false, false, true]),
+        (none.clone(), json!([him]), [true, false, false, false]),
+        (none.clone(), json!([friends]), [false, true, true, false]),
+        (
+            none.clone(),
+            json!([him, "r:mod"]),
+            [true, false, false, true],
+        ),
+        (
+            json!(["r:mod"]),
+            json!(["r:member"]),
+            [true, true, true, true],
+        ),
+        (
+            json!(["r:member"]),
+            json!(["r:mod"]),
+            [false, false, false, true],
+        ),
+    ];
+    for (n, (defaults, own, seen)) in cases.into_iter().enumerate() {
+        owner.acted(view("", defaults.clone())).await;
+        owner.acted(view(&general, own.clone())).await;
+        owner.quiet().await;
+        for client in [&mut gus, &mut greta, &mut mia, &mut mo] {
+            client.quiet().await;
+        }
+        let id = format!("guestlistmsg{n:04}");
+        owner.say(&general, &id, "who hears this").await;
+        for (client, seen) in [&mut gus, &mut greta, &mut mia, &mut mo]
+            .into_iter()
+            .zip(seen)
+        {
+            let what = format!("defaults {defaults}, own {own}, {}", client.id);
+            let frames = client.frames().await;
+            let told = frames.iter().any(|f| f["t"] == "message");
+            assert_eq!(told, seen, "told: {what}");
+            client
+                .send(json!({"t": "messages_get", "channel": general, "ids": [id]}))
+                .await;
+            let answer = loop {
+                let f = client.recv().await;
+                if f["t"] == "messages" || f["t"] == "error" {
+                    break f;
+                }
+            };
+            assert_eq!(answer["t"] == "messages", seen, "reads: {what}: {answer}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_guest_does_what_guests_may_even_where_a_list_names_them_for_more() {
+    let (server, mut owner, ready, mut others) = guest_house(&["Gus", "Mia"]).await;
+    let lobby = id_named(&ready, "Lobby");
+    let mut mia = others.pop().unwrap();
+    let mut gus = others.pop().unwrap();
+    // A file uploaded as a member and attached as a guest is not taken.
+    gus.vouched(&mut owner).await;
+    let file = blob(1000);
+    let hash = gus.upload(&server, &lobby, &file).await;
+    owner.acted(role(&gus.id, "member")).await;
+    for perm in ["attach", "share", "manage_messages", "mention_everyone"] {
+        for channel in [&*lobby, ""] {
+            owner
+                .acted(json!({"k": "acl_set", "channel": channel, "perm": perm,
+                              "subjects": [format!("u:{}", gus.id), "r:member"]}))
+                .await;
+        }
+    }
+    let ready = settled(&mut gus).await;
+    let can = ready["channels"][0]["can"].as_array().unwrap();
+    for perm in ["attach", "share", "manage_messages", "mention_everyone"] {
+        assert!(!can.contains(&json!(perm)), "{can:?}");
+    }
+    let refused = gus
+        .send_meta(&lobby, "guestfileguest01", "", &file_meta(&hash, 1000))
+        .await;
+    assert_eq!(refused["code"], "forbidden", "{refused}");
+    let refused = gus.begin_with(&lobby, &blob(500)).await;
+    assert_eq!(refused["code"], "forbidden", "{refused}");
+    for meta in [json!({"all": true}), json!({"here": true})] {
+        let refused = gus
+            .send_meta(&lobby, "guestpingguest01", "all!", &meta)
+            .await;
+        assert_eq!(refused["code"], "forbidden", "{meta}: {refused}");
+    }
+    let refused = gus
+        .refusal_of(json!({"t": "files_list", "channel": lobby}))
+        .await;
+    assert_eq!(refused["code"], "forbidden", "{refused}");
+    mia.say(&lobby, NEW, "mine").await;
+    gus.recv_t("message").await;
+    gus.delete(&lobby, NEW).await;
+    assert_eq!(gus.error_code().await, "forbidden");
+
+    // Heard, and shown the screens of others, but sharing none.
+    owner.in_voice(&lobby).await;
+    gus.in_voice(&lobby).await;
+    let state = owner.voice_state_of(&gus.id).await;
+    assert_eq!(state["listen_only"], Value::Null, "{state}");
+    assert_eq!(gus.share_refused().await["code"], "forbidden");
+    owner
+        .send(json!({"t": "screen_start", "audio": false}))
+        .await;
+    assert_eq!(gus.voice_state_of(&owner.id).await["screen"], true);
+    gus.send(json!({"t": "screen_watch", "user": owner.id, "watch": true}))
+        .await;
+    let state = gus.voice_state_of(&owner.id).await;
+    assert_eq!(state["viewers"], json!([gus.id]), "{state}");
+
+    // What the lists say of writing and speaking still holds for him.
+    owner
+        .acted(json!({"k": "acl_set", "channel": lobby, "perm": "send", "subjects": ["r:regular"]}))
+        .await;
+    gus.say(&lobby, "guestguestguest1", "may I?").await;
+    assert_eq!(gus.error_code().await, "not_found");
+    owner
+        .acted(
+            json!({"k": "acl_set", "channel": lobby, "perm": "speak", "subjects": ["r:regular"]}),
+        )
+        .await;
+    let state = owner.voice_state_of(&gus.id).await;
+    assert_eq!(state["listen_only"], true, "{state}");
+}
+
+#[tokio::test]
+async fn what_was_said_before_a_guest_came_is_not_there_for_them() {
+    let (server, mut owner, ready, mut others) = guest_house(&["Mia"]).await;
+    let mut mia = others.pop().unwrap();
+    let lobby = id_named(&ready, "Lobby");
+    mia.vouched(&mut owner).await;
+    // Before: a message with a file that pings everyone, and a reaction.
+    let file = blob(1000);
+    let hash = owner.upload(&server, &lobby, &file).await;
+    let mut meta = file_meta(&hash, 1000);
+    meta["files"][0]["n"] = json!("before.bin");
+    meta["all"] = json!(true);
+    let old = owner.send_meta(&lobby, OLD, "before", &meta).await["m"].clone();
+    let old_file = old["files"][0]["id"].as_str().unwrap().to_owned();
+    let second = "guestoldmessage2";
+    owner.say(&lobby, second, "also before").await;
+    owner.recv_t("message").await;
+    mia.react_to(&lobby, OLD, "👍", true, 1).await;
+    owner.recv_t("reaction").await;
+
+    let (mut gus, ready) = let_in(&server, &mut owner, "Gus").await;
+    let key = ready["file_key"].as_str().unwrap().to_owned();
+    assert_eq!(ready["channels"][0]["last_seq"], 0, "{ready}");
+    assert_eq!(ready["channels"][0]["mentions"], 0, "{ready}");
+    let old_seq = old["seq"].as_i64().unwrap();
+    let nothing = (Vec::<String>::new(), false, false);
+    for page in [
+        json!({}),
+        json!({"before": i64::MAX}),
+        json!({"before": old_seq + 1}),
+        json!({"after": 0}),
+        json!({"after": -5}),
+        json!({"after": old_seq - 1, "limit": 1}),
+    ] {
+        assert_eq!(gus.log(&lobby, page.clone()).await, nothing, "{page}");
+    }
+    let refused = gus
+        .code_for(json!({"t": "history", "channel": lobby, "around": OLD}))
+        .await;
+    assert_eq!(refused, "not_found");
+    gus.send(json!({"t": "messages_get", "channel": lobby, "ids": [OLD, second]}))
+        .await;
+    let got = gus.recv_t("messages").await;
+    assert_eq!(got["messages"], json!([]), "{got}");
+    assert_eq!(got["gone"], json!([OLD, second]), "{got}");
+    assert_eq!(
+        gus.code_for(json!({"t": "reactions_get", "id": OLD})).await,
+        "not_found"
+    );
+    gus.react_to(&lobby, OLD, "👀", true, 1).await;
+    assert_eq!(gus.error_code().await, "not_found");
+    // Not "forbidden", which would say that there is one.
+    gus.edit_to(&lobby, OLD, "mine now", 1_700_000_000_005)
+        .await;
+    assert_eq!(gus.error_code().await, "not_found");
+    gus.delete(&lobby, OLD).await;
+    assert_eq!(gus.error_code().await, "not_found");
+    let reply = gus
+        .send_meta(&lobby, "guestreplyguest1", "what?", &json!({"re": OLD}))
+        .await;
+    assert_eq!(reply["code"], "not_found", "{reply}");
+    let path = get_file(&hash, "before.bin", &key);
+    assert_eq!(http(&server, "GET", &path, b"").await.0, 404);
+    assert_eq!(http(&server, "HEAD", &path, b"").await.0, 404);
+
+    // After: he reads it, and only it, and nothing says there is more.
+    // The same file attached again, now where he sees it, is his to load.
+    let again_hash = owner.upload(&server, &lobby, &file).await;
+    assert_eq!(again_hash, hash);
+    let mut meta = file_meta(&hash, 1000);
+    meta["files"][0]["n"] = json!("after.bin");
+    meta["all"] = json!(true);
+    let new = owner.send_meta(&lobby, NEW, "after", &meta).await["m"].clone();
+    let (new_seq, new_file) = (
+        new["seq"].as_i64().unwrap(),
+        new["files"][0]["id"].as_str().unwrap().to_owned(),
+    );
+    assert_eq!(gus.recv_t("message").await["m"]["content"], "after");
+    let only = (vec![NEW.to_owned()], false, false);
+    for page in [
+        json!({}),
+        json!({"after": 0}),
+        json!({"after": old_seq - 1}),
+        json!({"around": NEW}),
+        json!({"limit": 1}),
+    ] {
+        assert_eq!(gus.log(&lobby, page.clone()).await, only, "{page}");
+    }
+    assert_eq!(gus.log(&lobby, json!({"before": new_seq})).await, nothing);
+    let (status, head, body) = http(&server, "GET", &path, b"").await;
+    assert_eq!((status, body), (200, file.clone()));
+    assert!(
+        head.contains("after.bin") && !head.contains("before.bin"),
+        "{head}"
+    );
+    let (_too, ready) = again(&server, &gus.key, "Gus").await;
+    assert_eq!(ready["channels"][0]["last_seq"], new_seq);
+    assert_eq!(ready["channels"][0]["mentions"], 1);
+
+    // What happens to the old ones is no news to him: an edit would carry
+    // their text. What happens to the new one is.
+    gus.quiet().await;
+    mia.quiet().await;
+    mia.react_to(&lobby, OLD, "🎉", true, 2).await;
+    owner
+        .edit_to(&lobby, second, "rewritten", 1_700_000_000_005)
+        .await;
+    owner
+        .acted(json!({"k": "file_delete", "file": old_file, "name": "/before.bin"}))
+        .await;
+    owner.delete(&lobby, OLD).await;
+    // A purge or an edit that drops a file is told by the same frames.
+    let told = |frames: &[Value]| -> Vec<String> {
+        let about = frames.iter().map(|f| f["t"].as_str().unwrap().to_owned());
+        let mut about: Vec<String> = about.filter(|t| ABOUT.contains(&t.as_str())).collect();
+        about.sort();
+        about
+    };
+    let heard = gus.frames().await;
+    assert_eq!(told(&heard), Vec::<String>::new(), "{heard:?}");
+    let heard = mia.frames().await;
+    let mut all = ABOUT.map(str::to_owned).to_vec();
+    all.sort();
+    assert_eq!(told(&heard), all, "{heard:?}");
+
+    mia.react_to(&lobby, NEW, "🎉", true, 2).await;
+    owner
+        .edit_to(&lobby, NEW, "rewritten", 1_700_000_000_005)
+        .await;
+    let _ = new_file;
+    owner.delete(&lobby, NEW).await;
+    let heard = gus.frames().await;
+    // The edit dropped the file as well.
+    assert_eq!(told(&heard), all, "{heard:?}");
+}
+
+/// Coming back is coming anew: neither what was said meanwhile nor what
+/// they had read, or written, before they left is there.
+#[tokio::test]
+async fn a_guest_who_comes_back_starts_anew_and_keeps_their_conversations() {
+    let (server, mut owner, ready, mut others) = guest_house(&["Gus"]).await;
+    let lobby = id_named(&ready, "Lobby");
+    let mut gus = others.pop().unwrap();
+    gus.say(&lobby, OLD, "I was here").await;
+    owner.recv_t("message").await;
+    owner.send(json!({"t": "dm_open", "user": gus.id})).await;
+    let dm = owner.recv_t("dm").await["dm"]["channel"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    owner.say(&dm, "guestdmguestdm01", "welcome").await;
+    gus.recv_t("message").await;
+    let key = gus.key.clone();
+    gus.act(json!({"k": "leave"})).await;
+    gus.closed_with().await;
+    owner.say(&lobby, "guestmeanwhile01", "he is gone").await;
+    owner.recv_t("message").await;
+
+    let code = invite_by(&mut owner).await;
+    let join = Join {
+        name: "Gus",
+        invite: Some(&code),
+        ..Default::default()
+    };
+    let (mut gus, ready) = Client::connect(&server, key, join).await;
+    assert_eq!(ready["t"], "ready", "{ready}");
+    assert_eq!(ready["channels"][0]["last_seq"], 0, "{ready}");
+    assert_eq!(gus.log(&lobby, json!({})).await.0, Vec::<String>::new());
+    gus.edit_to(&lobby, OLD, "I was not", 1_700_000_000_005)
+        .await;
+    assert_eq!(gus.error_code().await, "not_found");
+    // What he wrote he may take away all the same, and hears of it.
+    gus.delete(&lobby, OLD).await;
+    assert_eq!(gus.recv_t("deleted").await["id"], OLD);
+    gus.delete(&lobby, "guestmeanwhile01").await;
+    assert_eq!(gus.error_code().await, "not_found");
+    // A conversation is its two people's, whenever they came.
+    assert_eq!(gus.log(&dm, json!({})).await.0, ["guestdmguestdm01"]);
+}
+
+#[tokio::test]
+async fn a_guest_answers_people_and_does_not_seek_them_out() {
+    let (_server, mut owner, ready, mut others) = guest_house(&["Gus", "Greta", "Mia"]).await;
+    let lobby = id_named(&ready, "Lobby");
+    let mut mia = others.pop().unwrap();
+    let greta = others.pop().unwrap();
+    let mut gus = others.pop().unwrap();
+    mia.vouched(&mut owner).await;
+    for them in [&owner.id, &mia.id, &greta.id] {
+        let refused = gus.code_for(json!({"t": "dm_open", "user": them})).await;
+        assert_eq!(refused, "guest");
+        let refused = gus
+            .refusal_of(json!({"t": "presence_get", "user": them}))
+            .await;
+        assert_eq!(refused["code"], "guest", "{refused}");
+        for told in ["joined", "devices", "active"] {
+            assert!(!refused.to_string().contains(told), "{refused}");
+        }
+    }
+    // One attempt: a poke that is refused is paid for all the same.
+    let poke = gus.poke(&mia.id, "hey").await;
+    assert_eq!(gus.refusal(&poke).await, "guest");
+    let him = gus.id.clone();
+    gus.send(json!({"t": "presence_get", "user": him})).await;
+    assert_eq!(gus.recv_t("presence").await["presence"]["user"], *him);
+    // The channel of a conversation nobody opened is guessed easily, and
+    // is not there all the same.
+    let dm = auth::dm_channel_id(&gus.server_id, &gus.id, &mia.id);
+    gus.say(&dm, "guestdmguestdm00", "found you").await;
+    assert_eq!(gus.error_code().await, "not_found");
+    mia.expect_no("poke").await;
+
+    // Mia opens one and writes nothing: to him it is not there, though he
+    // can work out its id.
+    mia.send(json!({"t": "dm_open", "user": gus.id})).await;
+    mia.recv_t("dm").await;
+    let refused = gus.code_for(json!({"t": "dm_open", "user": mia.id})).await;
+    assert_eq!(refused, "guest");
+    let poke = gus.poke(&mia.id, "hey").await;
+    assert_eq!(gus.refusal(&poke).await, "guest");
+    gus.say(&dm, "guestdmguestdm00", "found you").await;
+    assert_eq!(gus.error_code().await, "not_found");
+    gus.eph(&dm, "found you", None).await;
+    assert_eq!(gus.error_code().await, "not_found");
+    for frame in [
+        json!({"t": "history", "channel": dm}),
+        json!({"t": "read", "channel": dm, "seq": 1}),
+        json!({"t": "dm_archive", "channel": dm, "on": true}),
+    ] {
+        assert_eq!(gus.code_for(frame.clone()).await, "not_found", "{frame}");
+    }
+    for told in mia.frames().await {
+        assert!(!told.to_string().contains("found you"), "{told}");
+        assert_ne!(told["t"], "poke", "{told}");
+    }
+
+    // Mia writes first: now he answers, pokes back and opens it again.
+    mia.say(&dm, "guestdmguestdm01", "hi Gus").await;
+    assert_eq!(gus.recv_t("message").await["m"]["content"], "hi Gus");
+    gus.say(&dm, "guestdmguestdm02", "hi Mia").await;
+    mia.recv_t("message").await;
+    assert_eq!(mia.recv_t("message").await["m"]["content"], "hi Mia");
+    gus.react_to(&dm, "guestdmguestdm01", "👍", true, 1).await;
+    mia.recv_t("reaction").await;
+    gus.send(json!({"t": "dm_open", "user": mia.id})).await;
+    assert_eq!(gus.recv_t("dm").await["dm"]["channel"], dm.as_str());
+    let poke = gus.poke(&mia.id, "hey").await;
+    assert_eq!(gus.recv_t("poked").await["id"], poke.as_str());
+    mia.recv_t("poke").await;
+    // Fleeting words pass, fleeting files do not: not in the conversation,
+    // which has no list, and not in the lobby.
+    gus.eph(&dm, "psst", None).await;
+    assert_eq!(mia.recv_t("eph").await["e"]["content"], "psst");
+    let meta = eph_meta(&[b"a file"]);
+    gus.quiet().await;
+    for channel in [&dm, &lobby] {
+        gus.eph(channel, "look", Some(&meta)).await;
+        assert_eq!(gus.error_code().await, "guest", "{channel}");
+    }
+    mia.expect_no("eph").await;
+    // Mia sends him one.
+    mia.eph(&dm, "look", Some(&meta)).await;
+    gus.recv_t("eph").await;
+}
+
+#[tokio::test]
+async fn a_guest_may_answer_what_was_taken_back_and_is_told_guest_before_anything_else() {
+    let (_server, mut owner, _, mut others) = guest_house(&["Gus", "Greta"]).await;
+    let greta = others.pop().unwrap();
+    let mut gus = others.pop().unwrap();
+    // Neither that someone is away nor that they blocked him is said to
+    // someone who may not poke them at all.
+    let away = greta.id.clone();
+    drop(greta);
+    owner.went_offline(&away).await;
+    owner
+        .send(json!({"t": "block", "user": gus.id, "on": true}))
+        .await;
+    owner.recv_t("dm_settings").await;
+    for them in [&away, &owner.id] {
+        let poke = gus.poke(them, "hey").await;
+        assert_eq!(gus.refusal(&poke).await, "guest");
+    }
+    owner
+        .send(json!({"t": "block", "user": gus.id, "on": false}))
+        .await;
+    owner.recv_t("dm_settings").await;
+
+    // Written to and taken back is written to.
+    owner.send(json!({"t": "dm_open", "user": gus.id})).await;
+    let dm = owner.recv_t("dm").await["dm"]["channel"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    owner.say(&dm, "guestdmguestdm01", "oops").await;
+    owner.recv_t("message").await;
+    owner.delete(&dm, "guestdmguestdm01").await;
+    owner.recv_t("deleted").await;
+    gus.say(&dm, "guestdmguestdm02", "what was that?").await;
+    let m = owner.recv_t("message").await["m"].clone();
+    assert_eq!(m["content"], "what was that?");
+}
+
+#[tokio::test]
+async fn an_answer_to_someone_who_no_longer_sees_the_channel_is_taken_and_pings_nobody() {
+    let (server, mut owner, ready, mut others) = guest_house(&["Gus", "Mia", "Max"]).await;
+    let general = id_named(&ready, "general");
+    let mut max = others.pop().unwrap();
+    let mut mia = others.pop().unwrap();
+    let mut gus = others.pop().unwrap();
+    for client in [&mut gus, &mut mia, &mut max] {
+        client.vouched(&mut owner).await;
+    }
+    gus.say(&general, OLD, "who is in?").await;
+    gus.recv_t("message").await;
+    owner.acted(role(&gus.id, "member")).await;
+    let gus_id = gus.id.clone();
+    let max_id = max.id.clone();
+    gus.quiet().await;
+    mia.quiet().await;
+
+    // Without the message they wrote, he is named to nobody; nor is
+    // someone else who may not see it, next to him or in his place.
+    let refused = mia
+        .send_meta(&general, NEW, "Gus!", &json!({"at": [gus_id]}))
+        .await;
+    assert_eq!(refused["code"], "bad_request", "{refused}");
+    owner.say(&general, "guestothermessag", "not his").await;
+    mia.recv_t("message").await;
+    let other = json!({"re": "guestothermessag", "at": [gus_id]});
+    let refused = mia.send_meta(&general, NEW, "Gus!", &other).await;
+    assert_eq!(refused["code"], "bad_request", "{refused}");
+    let stranger = json!({"re": OLD, "at": [gus_id, "ab".repeat(32)]});
+    let refused = mia.send_meta(&general, NEW, "both!", &stranger).await;
+    assert_eq!(refused["code"], "bad_request", "{refused}");
+
+    // As an answer to him it is taken. Who else is named is pinged.
+    let answer = json!({"re": OLD, "at": [gus_id, max_id]});
+    let taken = mia.send_meta(&general, NEW, "me", &answer).await;
+    assert_eq!(taken["t"], "message", "{taken}");
+    let pinged: Vec<String> = {
+        let db = database(&server);
+        let mut stmt = db.prepare("SELECT user FROM mentions").unwrap();
+        let rows = stmt.query_map([], |r| r.get(0)).unwrap();
+        rows.map(Result::unwrap).collect()
+    };
+    assert_eq!(pinged, [max_id]);
+    let answer = answer.to_string();
+    mia.edit_meta(&general, NEW, &answer, "me too", 1_700_000_000_005)
+        .await;
+    assert_eq!(mia.recv_t("edited").await["content"], "me too");
+    // An edit adds nobody who may not see it.
+    mia.edit_meta(
+        &general,
+        "guestplainmessag",
+        &answer,
+        "nothing",
+        1_700_000_000_006,
+    )
+    .await;
+    assert_eq!(mia.error_code().await, "not_found");
+    mia.say(&general, "guestplainmessag", "plain").await;
+    mia.recv_t("message").await;
+    let named = json!({"at": [gus_id]}).to_string();
+    mia.edit_meta(
+        &general,
+        "guestplainmessag",
+        &named,
+        "Gus!",
+        1_700_000_000_006,
+    )
+    .await;
+    assert_eq!(mia.error_code().await, "bad_request");
+    gus.expect_no("message").await;
+}
+
+/// How far a channel had gone before a guest came is not told by where
+/// their read mark ends up.
+#[tokio::test]
+async fn a_guest_s_read_mark_does_not_say_what_was_there_before() {
+    let (server, mut owner, ready, _) = guest_house(&[]).await;
+    let lobby = id_named(&ready, "Lobby");
+    for n in 0..3 {
+        owner
+            .say(&lobby, &format!("guestoldmessag{n:02}"), "before")
+            .await;
+        owner.recv_t("message").await;
+    }
+    let (mut gus, _) = let_in(&server, &mut owner, "Gus").await;
+    let read = |seq: i64| json!({"t": "read", "channel": lobby, "seq": seq});
+    for seq in [i64::MAX, 2, -1] {
+        gus.send(read(seq)).await;
+        assert_eq!(gus.recv_t("read").await["seq"], 0, "asked for {seq}");
+    }
+    let (_too, ready) = again(&server, &gus.key, "Gus").await;
+    assert_eq!(ready["channels"][0]["read_seq"], Value::Null, "{ready}");
+    owner.say(&lobby, NEW, "after").await;
+    let new = gus.recv_t("message").await["m"]["seq"].clone();
+    gus.send(read(i64::MAX)).await;
+    assert_eq!(gus.recv_t("read").await["seq"], new);
+}
+
+#[tokio::test]
+async fn a_guest_moves_and_deletes_no_file() {
+    let (server, mut owner, ready, mut others) = guest_house(&["Gus"]).await;
+    let lobby = id_named(&ready, "Lobby");
+    let mut gus = others.pop().unwrap();
+    gus.vouched(&mut owner).await;
+    owner
+        .acted(
+            json!({"k": "acl_set", "channel": lobby, "perm": "manage_messages",
+                      "subjects": ["r:member"]}),
+        )
+        .await;
+    // His own, from when he was a member, and with a list that names him.
+    let hash = gus.upload(&server, &lobby, &blob(300)).await;
+    let sent = gus.send_meta(&lobby, OLD, "", &file_meta(&hash, 300)).await;
+    let file = sent["m"]["files"][0]["id"].as_str().unwrap().to_owned();
+    owner.acted(role(&gus.id, "member")).await;
+    gus.quiet().await;
+    for act in [
+        json!({"k": "file_move", "file": file, "from": "/a.bin", "folder": "/b", "name": "c.bin"}),
+        json!({"k": "file_delete", "file": file, "name": "/a.bin"}),
+        json!({"k": "file_delete", "file": file, "name": "/wrong.bin"}),
+        json!({"k": "file_delete", "file": "f".repeat(32), "name": "/a.bin"}),
+    ] {
+        assert_eq!(gus.refused(act.clone()).await, "not_found", "{act}");
+    }
+    gus.expect_no("file_changed").await;
+}
+
+#[tokio::test]
+async fn a_file_on_its_way_ends_when_its_sender_is_a_guest_again() {
+    let (_server, mut owner, _, mut others) = guest_house(&["Mia", "Max"]).await;
+    let mut max = others.pop().unwrap();
+    let mut mia = others.pop().unwrap();
+    mia.vouched(&mut owner).await;
+    max.vouched(&mut owner).await;
+    mia.send(json!({"t": "dm_open", "user": max.id})).await;
+    let dm = mia.recv_t("dm").await["dm"]["channel"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let file = blob(PIECE + 10);
+    let id = mia.eph(&dm, "look", Some(&eph_meta(&[&file]))).await;
+    mia.piece(&id, 0, 0, &file[..PIECE]).await;
+    mia.acked(&id).await;
+    owner.acted(role(&mia.id, "member")).await;
+    max.recv_t("eph_piece").await;
+    mia.piece(&id, 0, PIECE, &file[PIECE..]).await;
+    let end = max.recv_t("eph_end").await;
+    assert_eq!(end["id"], id.as_str(), "{end}");
+    max.expect_no("eph_piece").await;
+}
+
+#[tokio::test]
+async fn a_guest_uploads_no_picture_and_may_take_theirs_away() {
+    let (_server, mut owner, _, mut others) = guest_house(&["Gus", "Mia"]).await;
+    let mut mia = others.pop().unwrap();
+    let mut gus = others.pop().unwrap();
+    owner.quiet().await;
+    for frame in [
+        json!({"t": "set_avatar", "data": b64(&png(64, 64))}),
+        json!({"t": "set_card", "data": b64(&band(600, 200))}),
+    ] {
+        assert_eq!(gus.code_for(frame).await, "guest");
+    }
+    owner.expect_no("member").await;
+    gus.send(json!({"t": "set_name", "name": "Gustav"})).await;
+    assert_eq!(owner.member(&gus.id).await["name"], "Gustav");
+
+    mia.vouched(&mut owner).await;
+    mia.send(json!({"t": "set_avatar", "data": b64(&png(64, 64))}))
+        .await;
+    while owner.member(&mia.id).await["avatar"].is_null() {}
+    owner.acted(role(&mia.id, "member")).await;
+    owner.quiet().await;
+    mia.quiet().await;
+    mia.send(json!({"t": "set_avatar", "data": null})).await;
+    let now = owner.member(&mia.id).await;
+    assert_eq!(now["avatar"], Value::Null, "{now}");
+}
+
+#[tokio::test]
+async fn a_guest_invites_nobody_and_neither_do_the_invites_they_made() {
+    let (server, mut owner, _, mut others) = server_with(&["Gus", "Mia"]).await;
+    let mut mia = others.pop().unwrap();
+    let mut gus = others.pop().unwrap();
+    owner
+        .acted(json!({"k": "server_update", "invites_by": "member"}))
+        .await;
+    // Made while there was no guest mode.
+    let his = invite_by(&mut gus).await;
+    owner.acted(json!({"k": "guests", "on": true})).await;
+    assert_eq!(join_with(&server, &his).await["code"], "invite_required");
+    assert_eq!(invite_uses(&server, &his), 0);
+    assert_eq!(gus.refused(json!({"k": "invite_create"})).await, "guest");
+    // Members still do; so does he once he is one, and his old one works.
+    mia.vouched(&mut owner).await;
+    let hers = invite_by(&mut mia).await;
+    assert_eq!(join_with(&server, &hers).await["t"], "ready");
+    gus.vouched(&mut owner).await;
+    assert_eq!(join_with(&server, &his).await["t"], "ready");
+    // A moderator who is one no more, but a guest.
+    owner.acted(role(&mia.id, "member")).await;
+    assert_eq!(join_with(&server, &hers).await["code"], "invite_required");
+}
+
+#[tokio::test]
+async fn a_guest_sits_at_no_table() {
+    let (_server, mut owner, ready, mut others) = guest_house(&["Gus", "Mia"]).await;
+    owner.acted(json!({"k": "tables", "on": true})).await;
+    let lobby = id_named(&ready, "Lobby");
+    let mut mia = others.pop().unwrap();
+    let mut gus = others.pop().unwrap();
+    mia.vouched(&mut owner).await;
+    mia.table_join(T1, &lobby).await;
+    mia.seated(T1, &[&mia.id.clone()]).await;
+    gus.table_join(T1, &lobby).await;
+    assert_eq!(gus.error().await.0, "guest");
+    gus.table_send(T1, b"let me play").await;
+    assert_eq!(gus.error().await.0, "guest");
+    mia.expect_no("table_data").await;
+    // Made a guest, a member gets up.
+    owner.acted(role(&mia.id, "member")).await;
+    mia.seated(T1, &[]).await;
+    mia.table_send(T1, b"one more").await;
+    assert_eq!(mia.error().await.0, "guest");
+}
+
+#[tokio::test]
+async fn a_guest_s_ready_names_no_groups_sounds_or_who_earns_cases() {
+    let (server, mut owner, _, mut others) = guest_house(&["Gus", "Mia"]).await;
+    let mut mia = others.pop().unwrap();
+    let mut gus = others.pop().unwrap();
+    for name in ["inner circle", "visitors"] {
+        owner
+            .acted(json!({"k": "group_create", "name": name}))
+            .await;
+    }
+    let groups = settled(&mut owner).await["groups"].clone();
+    let of = |name: &str| {
+        let mut all = groups.as_array().unwrap().iter();
+        all.find(|g| g["name"] == name).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let (inner, visitors) = (of("inner circle"), of("visitors"));
+    owner
+        .acted(json!({"k": "group_member", "group": visitors, "user": gus.id, "on": true}))
+        .await;
+    owner.acted(json!({"k": "cases", "group": inner})).await;
+    owner
+        .send(
+            json!({"t": "sound_add", "name": "Horn", "color": "#aa3355", "role": "member",
+                     "data": b64(b"OggS a horn")}),
+        )
+        .await;
+    owner
+        .resynced(|r| r["soundboard"]["sounds"][0].is_object())
+        .await;
+    gus.quiet().await;
+    let (_too, ready) = again(&server, &gus.key, "Gus").await;
+    let named = ready["groups"].as_array().unwrap();
+    assert_eq!(named.len(), 1, "{named:?}");
+    assert_eq!(named[0]["name"], "visitors");
+    assert_eq!(ready["soundboard"]["sounds"], json!([]));
+    assert_eq!(ready["cases_group"], Value::Null);
+    assert!(!ready["groups"].to_string().contains("inner circle"));
+    // What moderators ask for is refused as to anyone below them.
+    for frame in [
+        json!({"t": "audit_get"}),
+        json!({"t": "bans_get"}),
+        json!({"t": "member_info", "user": mia.id}),
+        json!({"t": "acl_get", "channel": ""}),
+    ] {
+        assert_eq!(gus.code_for(frame).await, "forbidden");
+    }
+    let ready = mia.vouched(&mut owner).await;
+    assert_eq!(ready["groups"].as_array().unwrap().len(), 2);
+    assert_eq!(ready["soundboard"]["sounds"][0]["name"], "Horn");
+    assert_eq!(ready["cases_group"], inner.as_str());
+}
+
+#[tokio::test]
+async fn becoming_a_member_opens_everything_and_ceasing_to_be_one_closes_it() {
+    let (server, mut owner, ready, _) = guest_house(&[]).await;
+    let (general, lounge) = (id_named(&ready, "general"), id_named(&ready, "Lounge"));
+    let lobby = id_named(&ready, "Lobby");
+    let file = blob(1000);
+    let hash = owner.upload(&server, &lobby, &file).await;
+    owner
+        .send_meta(&lobby, OLD, "before", &file_meta(&hash, 1000))
+        .await;
+    owner.say(&general, "guestoldgeneral1", "rules").await;
+    owner.recv_t("message").await;
+    let (mut gus, ready) = let_in(&server, &mut owner, "Gus").await;
+    let key = ready["file_key"].as_str().unwrap().to_owned();
+    let path = get_file(&hash, "a.bin", &key);
+    owner.say(&lobby, NEW, "welcome").await;
+    gus.recv_t("message").await;
+    assert_eq!(gus.log(&lobby, json!({})).await.0, [NEW]);
+    // Someone he could not see the presence of, in voice he could not see.
+    owner.in_voice(&lounge).await;
+
+    let ready = gus.vouched(&mut owner).await;
+    assert_eq!(channel_names(&ready), ["general", "Lounge", "Lobby"]);
+    assert_eq!(ready["voice"][0]["user"], owner.id.as_str());
+    assert_eq!(gus.log(&lobby, json!({})).await.0, [OLD, NEW]);
+    assert_eq!(gus.log(&general, json!({})).await.0, ["guestoldgeneral1"]);
+    assert_eq!(http(&server, "GET", &path, b"").await.0, 200);
+    gus.send(json!({"t": "presence_get", "user": owner.id}))
+        .await;
+    gus.recv_t("presence").await;
+    gus.in_voice(&lounge).await;
+    let ticket = gus.begin_with(&lobby, &blob(700)).await;
+    assert_eq!(ticket["t"], "file_ticket", "{ticket}");
+
+    // And back. What he is in the middle of ends.
+    owner.acted(role(&gus.id, "member")).await;
+    assert_eq!(gus.recv_t("voice_closed").await["reason"], "no_access");
+    let (_too, ready) = again(&server, &gus.key, "Gus").await;
+    assert_eq!(channel_names(&ready), ["Lobby"]);
+    assert_eq!(ready["voice"], json!([]));
+    assert_eq!(gus.log(&lobby, json!({})).await.0, [NEW]);
+    assert_eq!(http(&server, "GET", &path, b"").await.0, 404);
+    let (status, _, _) = http(&server, "PUT", &put_url(&ticket, 0), &blob(700)).await;
+    assert_eq!(status, 404, "the upload went on");
+    gus.say(&general, "guestguestguest1", "still here?").await;
+    assert_eq!(gus.error_code().await, "not_found");
+}
+
+/// Someone going from the lobby to a channel guests do not see is, to a
+/// guest, someone who left.
+#[tokio::test]
+async fn where_people_go_from_the_lobby_is_not_told_to_guests() {
+    let (_server, mut owner, ready, mut others) = guest_house(&["Gus"]).await;
+    let (lounge, lobby) = (id_named(&ready, "Lounge"), id_named(&ready, "Lobby"));
+    let mut gus = others.pop().unwrap();
+    owner.in_voice(&lobby).await;
+    let state = gus.voice_state_of(&owner.id).await;
+    assert_eq!(state["channel"], lobby.as_str());
+    owner.in_voice(&lounge).await;
+    let state = gus.voice_state_of(&owner.id).await;
+    assert_eq!(state["channel"], Value::Null, "{state}");
+    gus.expect_no("voice_state").await;
+    // Nor can a member call him where he is not.
+    let refused = owner
+        .send_meta(
+            &id_named(&ready, "general"),
+            "guestpingguest01",
+            "Gus!",
+            &json!({"at": [gus.id]}),
+        )
+        .await;
+    assert_eq!(refused["code"], "bad_request", "{refused}");
+    gus.expect_no("message").await;
+}
+
+#[tokio::test]
+async fn guest_mode_is_switched_by_the_owner_alone_and_only_when_it_changes() {
+    let (_server, mut owner, _, mut others) = server_with(&["Ada", "Mo", "Mia"]).await;
+    let mut mia = others.pop().unwrap();
+    let mut mo = others.pop().unwrap();
+    let mut ada = others.pop().unwrap();
+    owner.acted(role(&ada.id, "admin")).await;
+    owner.acted(role(&mo.id, "mod")).await;
+    let on = json!({"k": "guests", "on": true});
+    let off = json!({"k": "guests", "on": false});
+    for client in [&mut ada, &mut mo, &mut mia] {
+        for act in [&on, &off] {
+            assert_eq!(client.refused(act.clone()).await, "forbidden");
+        }
+    }
+    // As it is already; and people or a lobby come only with switching on.
+    assert_eq!(owner.refused(off.clone()).await, "bad_request");
+    for client in [&mut owner, &mut ada, &mut mia] {
+        client.quiet().await;
+    }
+    assert_eq!(audited(&mut owner, "\"guests\"").await, 0);
+    mia.expect_no("server").await;
+
+    // Said without a signature that holds, it is nothing.
+    owner
+        .send(
+            json!({"t": "act", "id": "guestactguestact", "ts": 1, "act": on.to_string(),
+                     "sig": "00".repeat(64)}),
+        )
+        .await;
+    assert_eq!(owner.error_code().await, "bad_signature");
+
+    owner.acted(on.clone()).await;
+    let told = mia.recv_t("server").await;
+    assert_eq!(told["server"]["guests"], true, "{told}");
+    // Nobody was made a member and no lobby made: that was not asked for.
+    let ready = settled(&mut mia).await;
+    assert_eq!(ready["me"]["role"], "member");
+    assert_eq!(ready["channels"], json!([]));
+    assert_eq!(
+        channel_names(&settled(&mut ada).await),
+        ["general", "Lounge"]
+    );
+    for act in [
+        on.clone(),
+        json!({"k": "guests", "on": true, "promote": true}),
+        json!({"k": "guests", "on": true, "lobby": "Foyer"}),
+        json!({"k": "guests", "on": false, "promote": true}),
+        json!({"k": "guests", "on": false, "lobby": "Foyer"}),
+    ] {
+        assert_eq!(owner.refused(act.clone()).await, "bad_request", "{act}");
+    }
+    assert_eq!(audited(&mut owner, "\"guests\"").await, 1);
+    let ready = settled_after(&mut owner, json!({"k": "group_create", "name": "x"})).await;
+    assert_eq!(channel_names(&ready), ["general", "Lounge"]);
+    assert_eq!(ready["server"]["guests"], true);
+
+    // Off again, everyone who joined sees everything as before.
+    owner.acted(off).await;
+    let ready = settled(&mut mia).await;
+    assert_eq!(channel_names(&ready), ["general", "Lounge"]);
+    assert_eq!(ready["server"]["guests"], false);
+}
+
+/// The `ready` an action of `owner` brings them.
+async fn settled_after(owner: &mut Client, act: Value) -> Value {
+    owner.acted(act).await;
+    settled(owner).await
+}
+
+#[tokio::test]
+async fn switching_on_promotes_and_makes_a_lobby_or_does_nothing_at_all() {
+    let (server, mut owner, _, mut others) = server_with(&["Mia", "Mo"]).await;
+    let mo = others.pop().unwrap();
+    let mut mia = others.pop().unwrap();
+    owner.acted(role(&mo.id, "mod")).await;
+    // Someone who left is no member to promote.
+    let (mut max, _) = let_in(&server, &mut owner, "Max").await;
+    max.act(json!({"k": "leave"})).await;
+    max.closed_with().await;
+
+    let ask = |lobby: Value| json!({"k": "guests", "on": true, "promote": true, "lobby": lobby});
+    owner.quiet().await;
+    mia.quiet().await;
+    for name in [
+        json!(""),
+        json!("   "),
+        json!("x".repeat(500)),
+        json!("two\nlines"),
+        json!("Lob\u{202e}yb"),
+        json!(7),
+        json!(["Lobby"]),
+    ] {
+        let refused = owner.refused(ask(name.clone())).await;
+        assert!(
+            ["bad_request", "unsupported"].contains(&refused.as_str()),
+            "{name}: {refused}"
+        );
+    }
+    // No room for one more channel.
+    {
+        let mut db = database(&server);
+        let tx = db.transaction().unwrap();
+        for n in 0..498 {
+            tx.execute(
+                "INSERT INTO channels (id, name, kind, position, created_at)
+                 VALUES (?1, 'full', 'text', 9, 9)",
+                [format!("{n:024x}")],
+            )
+            .unwrap();
+        }
+        tx.commit().unwrap();
+    }
+    assert_eq!(owner.refused(ask(json!("Lobby"))).await, "bad_request");
+    database(&server)
+        .execute("DELETE FROM channels WHERE name = 'full'", [])
+        .unwrap();
+    mia.expect_no("ready").await;
+    assert_eq!(audited(&mut owner, "\"guests\"").await, 0);
+    let ready = settled_after(&mut owner, json!({"k": "group_create", "name": "x"})).await;
+    assert_eq!(ready["server"]["guests"], false);
+    assert_eq!(channel_names(&ready), ["general", "Lounge"]);
+    let role_of = |ready: &Value, user: &str| {
+        let mut all = ready["members"].as_array().unwrap().iter();
+        all.find(|m| m["id"] == user).unwrap()["role"].clone()
+    };
+    assert_eq!(role_of(&ready, &mia.id), "member");
+
+    // In good form it does all of it, once, however often it is said.
+    let act = ask(json!("  Foyer ")).to_string();
+    let id = "guestswitchguest".to_owned();
+    let ts = 1_700_000_000_000i64;
+    let sig = owner.sign(&auth::act_payload(&owner.server_id, &id, ts, &act));
+    mia.quiet().await;
+    for _ in 0..2 {
+        owner
+            .send(json!({"t": "act", "id": id, "ts": ts, "act": act, "sig": sig}))
+            .await;
+        assert_eq!(owner.recv_t("acted").await["id"], id.as_str());
+    }
+    let ready = settled(&mut mia).await;
+    assert_eq!(ready["server"]["guests"], true);
+    assert_eq!(role_of(&ready, &mia.id), "regular");
+    assert_eq!(role_of(&ready, &mo.id), "mod");
+    assert_eq!(role_of(&ready, &owner.id), "owner");
+    assert_eq!(channel_names(&ready), ["general", "Lounge", "Foyer"]);
+    let foyer = channel_named(&ready, "Foyer").unwrap();
+    assert_eq!(foyer["kind"], "voice");
+    assert_eq!(foyer["guests"], true);
+    let status: String = database(&server)
+        .query_row("SELECT role FROM users WHERE id = ?1", [&max.id], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(status, "member", "someone who left was promoted");
+    assert_eq!(audited(&mut owner, "\"guests\"").await, 1);
+    let (_gus, ready) = let_in(&server, &mut owner, "Gus").await;
+    assert_eq!(channel_names(&ready), ["Foyer"]);
+}
+
+/// Switched on under people who are in the middle of things.
+#[tokio::test]
+async fn switching_on_ends_what_guests_may_not_do() {
+    let (server, mut owner, ready, mut others) = server_with_tables(&["Gus", "Greta", "Mia"]).await;
+    let (general, lounge) = (id_named(&ready, "general"), id_named(&ready, "Lounge"));
+    let mut mia = others.pop().unwrap();
+    let mut greta = others.pop().unwrap();
+    let mut gus = others.pop().unwrap();
+    mia.vouched(&mut owner).await;
+    // One voice channel is opened to guests beforehand, the other is not.
+    owner
+        .acted(
+            json!({"k": "channel_create", "name": "Open", "kind": "voice",
+                      "view": ["r:member"]}),
+        )
+        .await;
+    let open = id_named(&settled(&mut owner).await, "Open");
+    owner.say(&open, OLD, "before anyone switched").await;
+    greta.recv_t("message").await;
+    gus.in_voice(&lounge).await;
+    greta.in_voice(&open).await;
+    greta
+        .send(json!({"t": "screen_start", "audio": false}))
+        .await;
+    while mia.voice_state_of(&greta.id).await["screen"] != true {}
+    gus.table_join(T1, &general).await;
+    gus.seated(T1, &[&gus.id.clone()]).await;
+    let ticket = greta.begin_with(&open, &blob(700)).await;
+    assert_eq!(ticket["t"], "file_ticket", "{ticket}");
+    let done = gus.upload(&server, &general, &blob(300)).await;
+    let _ = done;
+    mia.quiet().await;
+
+    owner.acted(json!({"k": "guests", "on": true})).await;
+    // Gus is out of the Lounge and off the table.
+    let heard = gus.frames().await;
+    let closed = heard.iter().find(|f| f["t"] == "voice_closed");
+    assert_eq!(closed.expect("out of voice")["reason"], "no_access");
+    let table = heard.iter().find(|f| f["t"] == "table");
+    assert_eq!(table.expect("off the table")["users"], json!([]));
+    let ready = heard.iter().rfind(|f| f["t"] == "ready").unwrap();
+    assert_eq!(channel_names(ready), ["Open"]);
+    // Greta stays, and is heard, but her share ends for all to see.
+    let state = mia.voice_state_of(&greta.id).await;
+    assert_eq!(state["screen"], false, "{state}");
+    assert_eq!(state["channel"], open.as_str(), "{state}");
+    assert_eq!(state["listen_only"], Value::Null, "{state}");
+    let heard = greta.frames().await;
+    assert!(!heard.iter().any(|f| f["t"] == "voice_closed"), "{heard:?}");
+    let (status, _, _) = http(&server, "PUT", &put_url(&ticket, 0), &blob(700)).await;
+    assert_eq!(status, 404, "the upload went on");
+    // She was here when it was said: it stays hers to read.
+    assert_eq!(greta.log(&open, json!({})).await.0, [OLD]);
+}
+
+/// `restricted`: not every member sees it. `guests`: open to guests too.
+#[tokio::test]
+async fn a_channel_says_whom_it_is_open_to() {
+    let (_server, mut owner, ready, mut others) = server_with(&["Mia"]).await;
+    let general = id_named(&ready, "general");
+    let mia = others.pop().unwrap();
+    // The channel's list; `restricted` with the mode off, and on; `guests`.
+    let cases = [
+        (Value::Null, false, false, false),
+        (json!(["r:member"]), false, false, true),
+        (json!(["r:member", "r:mod"]), false, false, true),
+        (json!(["r:regular"]), true, false, false),
+        (json!(["r:mod"]), true, true, false),
+        (json!([format!("u:{}", mia.id)]), true, true, false),
+    ];
+    for on in [false, true] {
+        if on {
+            owner.acted(json!({"k": "guests", "on": true})).await;
+        }
+        for (list, off_closed, on_closed, guests) in &cases {
+            owner.acted(view(&general, list.clone())).await;
+            let ready = settled_after(
+                &mut owner,
+                json!({"k": "group_create", "name": auth::random_hex::<4>()}),
+            )
+            .await;
+            let c = channel_named(&ready, "general").unwrap();
+            let closed = if on { *on_closed } else { *off_closed };
+            let flag = |v: &Value| v.as_bool().unwrap_or(false);
+            assert_eq!(flag(&c["restricted"]), closed, "on {on}, {list}: {c}");
+            assert_eq!(flag(&c["guests"]), *guests, "on {on}, {list}: {c}");
+        }
+        owner.acted(view(&general, Value::Null)).await;
+    }
+}
+
+/// A database from before guest mode knows when people joined, not after
+/// which message: it is found out once, so that those who are guests when
+/// the mode comes on do not see what was said before them either.
+#[tokio::test]
+async fn who_joined_before_there_was_guest_mode_sees_from_the_day_they_came() {
+    let dir = std::env::temp_dir().join(format!("schatter-test-{}", auth::random_hex::<8>()));
+    let server = std::mem::ManuallyDrop::new(start_in(dir.clone(), &[]).await);
+    let join = Join {
+        name: "Olivia",
+        claim: Some(&server.claim),
+        ..Default::default()
+    };
+    let (mut owner, ready) = Client::connect(&server, new_key(), join).await;
+    let general = id_named(&ready, "general");
+    let (first, _) = let_in(&server, &mut owner, "First").await;
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    owner.say(&general, OLD, "before Gus").await;
+    owner.recv_t("message").await;
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let (gus, _) = let_in(&server, &mut owner, "Gus").await;
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    owner.say(&general, NEW, "after Gus").await;
+    owner.recv_t("message").await;
+    stop(&dir).await;
+    let db = database(&server);
+    let version: i64 = db
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    db.execute_batch(&format!(
+        "ALTER TABLE users DROP COLUMN join_seq;
+         DELETE FROM meta WHERE key = 'guests';
+         PRAGMA user_version = {};",
+        version - 1
+    ))
+    .unwrap();
+    drop(db);
+
+    let server = restart_in(&dir, &[]).await;
+    let (mut owner, ready) = again(&server, &owner.key, "Olivia").await;
+    assert_eq!(ready["server"]["guests"], false);
+    let (mut gus, _) = again(&server, &gus.key, "Gus").await;
+    assert_eq!(gus.log(&general, json!({})).await.0, [OLD, NEW]);
+    owner.acted(json!({"k": "guests", "on": true})).await;
+    owner.acted(view(&general, json!(["r:member"]))).await;
+    let (mut first, _) = again(&server, &first.key, "First").await;
+    assert_eq!(gus.log(&general, json!({})).await.0, [NEW]);
+    assert_eq!(first.log(&general, json!({})).await.0, [OLD, NEW]);
 }

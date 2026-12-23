@@ -40,6 +40,7 @@ impl TestServer {
             "--voice-port=0".to_owned(),
             "--voice-ip=127.0.0.1".to_owned(),
             format!("--data-dir={}", dir.display()),
+            "--guest-mode=off".to_owned(),
         ];
         let server = Server::bind(Config::parse_from(args)).await.unwrap();
         let addr = server.addr;

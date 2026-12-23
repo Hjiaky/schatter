@@ -22,6 +22,7 @@ const de: Record<keyof typeof en, string> = {
 
   'settings.picture.choose': 'Bild auswählen',
   'settings.picture.hint': 'PNG, JPEG oder GIF. Name und Bild werden den Mitgliedern jedes Servers angezeigt, auf dem du bist.',
+  'settings.picture.guest': 'Als Gast kannst du kein Bild hochladen. Ein Moderator kann dich zum Mitglied machen.',
 
   'settings.identity.title': 'Identität',
   'settings.identity.about':

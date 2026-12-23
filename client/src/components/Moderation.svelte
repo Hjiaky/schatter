@@ -182,6 +182,9 @@
         return t('dialogs.audit.serverChange');
       case 'tables':
         return a.on ? t('dialogs.audit.tablesOn') : t('dialogs.audit.tablesOff');
+      case 'guests':
+        if (!a.on) return t('dialogs.audit.guestsOff');
+        return a.promote ? t('dialogs.audit.guestsOnPromote') : t('dialogs.audit.guestsOn');
       case 'cases': {
         if (a.on === true && !given(a.group)) return t('dialogs.audit.casesOn');
         if (a.on === false && !given(a.group)) return t('dialogs.audit.casesOff');

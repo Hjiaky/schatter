@@ -5,6 +5,21 @@ the server and gets the same changes as soon as the server is updated.
 
 ## Unreleased
 
+**Guests**
+- Guest mode: whoever joins sees only the channels opened to guests, and
+  there only what was written since they joined. Guests can write, talk
+  and watch, but not upload files or pictures, share a screen, play, make
+  invites or start conversations. Everything opens once a moderator makes
+  them a member.
+- A lobby: a voice channel with a chat, open to guests. A new server has
+  one, and guest mode on.
+- On a server you already have, guest mode is off until the owner switches
+  it on in the server settings. The switch offers to make everyone who is
+  there a member; without that, people who were never made one become
+  guests.
+- Channel settings say who sees a channel: everyone with guests, members
+  and up, moderators and up, or certain people and groups.
+
 **Desktop app**
 - The app updates itself only to versions signed with Schatter's release
   key, and no longer mentions any other. Before, any server you were

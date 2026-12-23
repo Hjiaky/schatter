@@ -25,6 +25,7 @@ const de: Record<keyof typeof en, string> = {
   'games.switchOn': 'Tische einschalten',
   'games.join': 'Mitspielen',
   'games.note.off': 'Spiele sind auf diesem Server abgeschaltet.',
+  'games.note.guest': 'Mitspielen können nur Mitglieder.',
   'games.note.missing': 'Diese Version von Schatter hat dieses Spiel nicht.',
   'games.note.mine': 'Deine Einladung.',
   'games.note.here': 'Du sitzt an diesem Tisch.',

@@ -21,6 +21,7 @@ export default {
 
   'settings.picture.choose': 'Choose a picture',
   'settings.picture.hint': 'PNG, JPEG or GIF. Name and picture are shown to the members of every server you are on.',
+  'settings.picture.guest': 'As a guest you cannot upload a picture. A moderator can make you a member.',
 
   'settings.identity.title': 'Identity',
   'settings.identity.about':

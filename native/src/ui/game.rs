@@ -50,6 +50,8 @@ impl Client {
         let s = self.server(server)?;
         let note = if !s.has("table") {
             Some(t("native.game.noteOff"))
+        } else if s.is_guest() {
+            Some(t("native.guests.noGames"))
         } else if invitation.playable().is_none() {
             Some(t("native.game.noteMissing"))
         } else if m.author == self.me {
@@ -215,6 +217,10 @@ impl Client {
         };
         if !s.has("table") {
             self.say_notice(t("native.game.off"));
+            return;
+        }
+        if s.is_guest() {
+            self.say_notice(t("native.guests.noGames"));
             return;
         }
         let game = self.picked_game();
@@ -411,14 +417,18 @@ impl Client {
         let Some(s) = self.server(key) else {
             return items;
         };
-        let tables = s.has("table");
+        // A guest sits at no table; a game at this window needs none.
+        let guest = s.is_guest();
+        let tables = s.has("table") && !guest;
         let may_switch = s.can_manage() && s.has("table_switch");
         let channel_here = s.state.is_some() && s.selected.is_some();
         let newest = self.rows.iter().rev().find_map(|row| match row {
             super::chat::Row::Msg(m) => m.game.clone().filter(|g| g.note.is_none()),
             _ => None,
         });
-        if !tables {
+        if guest {
+            items.push(hint(t("native.guests.noGames")));
+        } else if !tables {
             // Said, not hidden: someone invited elsewhere should learn why
             // there is no way to play here.
             items.push(hint(t("games.off")));

@@ -68,6 +68,9 @@ See the [roadmap](docs/ARCHITECTURE.md#roadmap).
 - **Invites, roles and moderation.** Join by link. Owner, admins, moderators,
   members someone vouched for, and guests. Time out, kick, ban; each such
   step is signed by whoever took it and kept in an audit log.
+- **Guest mode.** Whoever joins sees the lobby and other channels opened to
+  guests, from the moment they joined, and cannot upload, share a screen or
+  start conversations. The rest opens once a moderator makes them a member.
 - **Private channels.** For each channel, who may see it, write, react,
   attach, speak or share: everyone, or exactly the people, groups and roles
   on its list. Admins see every channel.
@@ -150,6 +153,7 @@ See [what is and is not quantum-resistant](docs/ARCHITECTURE.md#encryption).
 | `--tls-cert`, `--tls-key` | `SCHATTER_TLS_CERT`, `SCHATTER_TLS_KEY` | | HTTPS with your own certificate (PEM) |
 | `--data-dir` | `SCHATTER_DATA` | `data` | Where the database and certificates live |
 | `--name` | `SCHATTER_NAME` | `Schatter` | Server name on first start |
+| `--guest-mode` | `SCHATTER_GUEST_MODE` | `on` | Whether a new server starts with [guest mode](#guest-mode) and a lobby (`on` or `off`). Read on first start only |
 | `--public-url` | `SCHATTER_PUBLIC_URL` | derived from the first `--domain` | Public base URL, e.g. `https://chat.example.org` |
 | `--voice-port` | `SCHATTER_VOICE_PORT` | same as the HTTP(S) port | UDP port for voice |
 | `--voice-ip` | `SCHATTER_VOICE_IP` | all local IPv4 addresses | Address(es) clients reach voice on; set to your public IP behind NAT |
@@ -170,8 +174,25 @@ See [what is and is not quantum-resistant](docs/ARCHITECTURE.md#encryption).
 | `--text-daily-kb` | `SCHATTER_TEXT_DAILY_KB` | `5000` | Most text one member may write per day (UTC), in kB: messages and edits (`0` = no limit) |
 | `--max-bans` | `SCHATTER_MAX_BANS` | `10000` | Most bans in force at one time (`0` = no limit) |
 
-These limits are set where the server is started and nowhere else: nothing
-in the app shows or changes them, and no role can.
+The limits among these are set where the server is started and nowhere
+else: nothing in the app shows or changes them, and no role can.
+
+### Guest mode
+
+Everyone who joins is a guest until a moderator makes them a member. With
+guest mode on, a guest sees only the channels opened to guests (**Visible
+to: everyone, guests included** in a channel's settings), and in them only
+what was written since they joined. A new server starts with it on and with
+such a channel, "Lobby", in which guests can talk and write.
+
+A server from before guest mode keeps it off until its owner switches it on
+in the server settings. Until now nobody had to be made a member, so
+everyone who never was would become a guest, however long they have been
+there. The switch therefore offers to make everyone there a member first:
+leave that ticked, unless you want to go through the list yourself. It also
+offers to make the lobby; without a channel open to guests, a guest sees
+none at all. Channels without a list of their own are for members and up
+from then on.
 
 ### Docker
 

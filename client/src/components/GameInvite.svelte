@@ -21,6 +21,7 @@
   const note = $derived.by(() => {
     if (!invitation) return null;
     if (!conn.has('table')) return t('games.note.off');
+    if (conn.isGuest) return t('games.note.guest');
     if (app.gameHashes !== null && !game) return t('games.note.missing');
     if (m.author === conn.me?.id) return t('games.note.mine');
     if (app.atTableOf(conn, invitation.table)) return t('games.note.here');

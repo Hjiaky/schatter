@@ -26,7 +26,7 @@
   // else's, for a game it has, at a table it is not at.
   const joinable = $derived.by(() => {
     const hashes = app.gameHashes;
-    if (!conn.has('table') || !hashes) return null;
+    if (!conn.has('table') || conn.isGuest || !hashes) return null;
     const items = conn.logs[channel.id]?.items ?? [];
     for (let i = items.length - 1; i >= 0; i--) {
       const m = items[i];
@@ -148,7 +148,7 @@
                       >
                     </div>
                   {/if}
-                  {#if conn.has('table')}
+                  {#if conn.has('table') && !conn.isGuest}
                     <button class="menu-item" role="menuitem" data-testid="game-invite" onclick={() => act(() => void app.invite(conn, channel.id, game))}>
                       {t('games.invite')}
                     </button>

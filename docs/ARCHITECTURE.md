@@ -136,7 +136,8 @@ client                                   server
 ```
 
 - `server` is the same object in `challenge`, in `ready` and at `/api/info`:
-  the server's id and name, whether it is open, its version, its `features`
+  the server's id and name, whether it is open, whether guest mode is on
+  (`guests`, see [Guests](#guests)), its version, its `features`
   and the `limits` a client has to keep to.
 - `ready` is everything this member may see, and no more: the channels they
   may view, the members, who is in voice, their own notification settings
@@ -146,7 +147,8 @@ client                                   server
   goes into the address of every file they fetch (`file_key`), for
   admins, how much room the files take and how much there is (`storage`),
   and what they have of cases (`cases`) with the group that earns them
-  (`cases_group`; see [Cards and cases](#cards-and-cases)).
+  (`cases_group`; see [Cards and cases](#cards-and-cases)). A guest is sent
+  less of it: see [Guests](#guests).
 - `challenge.sig` is the server's signature over
   `schatter-server-v1\n{Nc}\n{Ns}`. The client verifies it and pins the server
   id for that address (trust on first use); a changed id is refused. The web
@@ -235,7 +237,8 @@ logged and told to nobody else. Only someone online can be poked; a
 receiver who blocked the sender is not reached, and the sender is told it
 cannot be delivered, as with a message. Whoever takes no new conversations
 (`dm_policy` `nobody`) takes pokes only from people they already have one
-with: a poke carries words like a message. The text keeps what belongs to
+with: a poke carries words like a message. While guest mode is on, a guest
+pokes only people they have a conversation with. The text keeps what belongs to
 writing (joiners, direction marks) and nothing that turns it around. The client rings twice, shows the
 poke until it is dismissed and, with the window in the background, sends a
 system notification.
@@ -336,7 +339,8 @@ sender                     server                          everyone here now
   a piece costs more of the sender's budget than is left (`stalled`), when
   the bytes are not those signed, and when nobody is left to receive it. In
   a conversation files can be sent this way, which they cannot be as
-  messages, because nothing is stored.
+  messages, because nothing is stored. A guest sends text this way and no
+  files, in a conversation neither ([Guests](#guests)).
 - The web client checks the signature, the time (an `eph` signed more than
   ten minutes ago plus its `ttl`, or more than ten minutes ahead, is
   dropped; one that was dismissed or ran out is not shown again while it
@@ -401,7 +405,10 @@ authority over the server: that takes the key (see Known gaps 10).
 Authority is a fixed ladder (owner, admin, moderator, member) and one rule: act
 only on someone below you. Audience is per channel: for each thing one can do
 there (view, send, react, speak, …) either the default applies or a list names
-exactly who may, by person, by group or by role. A channel can be made with
+exactly who may, by person (`u:{id}`), by group (`g:{id}`) or by role and
+everyone above it (`r:{role}`). While guest mode
+is on, the default for `view` is members and up, and guests see what is
+opened to them ([Guests](#guests)). A channel can be made with
 its list of who may view it (`channel_create` with `view`), so that it is
 never there for anyone else, not even between making and closing it. Lists only allow; there is no
 deny. Owner and admins always may, because they could add themselves anyway —
@@ -428,6 +435,61 @@ nothing newer than that mark is in it (`dm.archived` against `dm.last_seq`):
 a message from either side brings it back without the server writing
 anything, one that crossed with the request included.
 
+### Guests
+
+Guest mode (feature `guests`; `server.guests` says whether it is on) is about who
+has joined and was not yet vouched for: a *guest* is a member of the role
+`member` on a server that has the mode on. With the mode off, the role
+takes nothing away but cases. Why it is as it is, and what is still to
+come, is in [design/guests.md](design/guests.md).
+
+The owner switches it with a signed action, `{"k":"guests","on":true}`.
+Switching it on can do two more things in the same transaction: `promote`
+makes everyone who is a guest at that moment a `regular`, and `lobby`
+makes a voice channel of that name that guests see. Both are refused with
+`on: false`, and stating what holds is refused ("Nothing to change."). Everyone
+is sent `server` and a new `ready`. On a new server the mode is on
+and there is a lobby (`--guest-mode off` starts a server with neither); a
+server from before the mode has it off until its owner decides.
+
+What holds for a guest, whatever any list says otherwise:
+
+- **They see a channel only if its own list for `view` names them**, as a
+  person, through a group or with `r:member`. A channel without a list is
+  for members and up, and the server's default list (channel `""`) lets no
+  guest in. Every other channel is not there for them. `channel.guests` tells clients which
+  channels are open to `r:member`, and `restricted` is not said of a
+  channel that every `regular` sees.
+- **They never attach, share a screen, ping everyone or manage messages.**
+  Writing, reacting and speaking go by the channel's lists. What is left is
+  in `can`, as for anyone.
+- **A channel begins for them when they joined.** `users.join_seq` is the
+  `seq` of the newest message at the moment they were let in, and what is
+  not newer does not exist for them: not in `history`, `messages_get`
+  (`gone`), as the target of a reply, a reaction or `reactions_get`, in
+  `last_seq` and the count of mentions, nor as a download at `/f/`. A frame
+  about such a message (`edited`, `deleted`, `reaction`, `file_changed`)
+  is not sent to them. Their conversations are not cut off.
+- **They answer, and do not approach.** `dm_open` of a conversation that
+  does not exist, a poke to someone they have none with, and
+  `presence_get` of anyone else are refused. One that somebody opened and
+  wrote nothing in is to them not there: that it was opened is told to
+  nobody, and they would be the first to write.
+- **They hand out nothing.** No picture and no card (removing one is
+  allowed), no files with ephemeral messages, no seat at a table, no
+  invite; one they made earlier lets nobody in while they are a guest.
+- `ready` lists for them only the groups they are in, no sounds of the
+  soundboard and no `cases_group`. The member list is still whole (Known
+  gaps 32).
+
+What is refused for this reason and is no secret has the code `guest`; what
+needs a permission they do not have is refused as for anyone without it
+(`forbidden`), and what they may not see as what is not there. All
+of it is decided at each request, so making someone a `regular` opens
+everything at once, the older messages included: they are sent `ready`, and
+a client then asks again for logs it held, since what it was told of their
+beginning no longer holds.
+
 ### Versions
 
 The schema version lives in SQLite's `user_version`. A binary migrates an
@@ -441,7 +503,8 @@ and starting the previous binary; what was written after the migration is
 lost. A stored value that an older binary would misread (a new role, say)
 comes with a new schema version, even if no table changes, so that the older
 binary refuses the database: version 16 marks that the role `regular` may be
-stored.
+stored. Version 17 brings `users.join_seq` (see [Guests](#guests)); for
+people who were there already it is worked out from when they joined.
 A server lists its
 capabilities in `features` (in `/api/info` and the handshake) and a client
 offers only what is listed, because one client talks to servers of many
@@ -501,7 +564,7 @@ server → table_data  {id, from, data}
   that all of them have one order, which games played in lockstep need.
   `from` is the server's word. Nothing is stored; nothing about what the
   bytes mean is known here.
-- Refusals: `tables_off`, `not_found` (a channel that is not there or one
+- Refusals: `tables_off`, `guest` (see [Guests](#guests)), `not_found` (a channel that is not there or one
   the member may not see, a table they do not sit at, or an id at which
   they already sit in another channel, all in the same words), `full`,
   `rate_limited`, `bad_request`, `timed_out`. A member who is timed out is
@@ -877,7 +940,8 @@ one takes its messages and files along. The web client keeps the row of a
 voice channel for joining and puts a button beside it that opens what is
 written there and says what is unread; it shows neither on a server that
 does not list the feature, and sends nothing about a voice channel's text
-there. The native client does not show it yet (Known gaps).
+there. The native client does the same, and says what is unread there on the
+channel's row only, not on the server's icon.
 
 Two things silence someone in a channel, and `voice_state` says which:
 `listen_only`, when the channel does not let them speak, and `gagged`, when a
@@ -1600,10 +1664,12 @@ them: whoever acts on a person by their role acts only on someone below
 them.
 
 - A **member** is whoever joined: a guest, as the web client lists them,
-  folded away at the end of its member list.
+  folded away at the end of its member list. While guest mode is on they
+  see and do little until someone vouches for them: see
+  [Guests](#guests).
 - A **regular** ("Mitglied") is a member someone vouched for. The role
   gives no authority; it is what earns cases (see
-  [Cards and cases](#cards-and-cases)). The feature `regular` says that a
+  [Cards and cases](#cards-and-cases)) and what ends being a guest. The feature `regular` says that a
   server has it. A client that reads roles strictly has to read one it
   does not know as the lowest: the Rust core from before this role could
   not read a `ready` that named it.
@@ -1622,14 +1688,14 @@ them.
   may do what in a channel, makes members moderators, looks after the
   server's sounds, and switches tables (games) on and off. Admins see every channel, and no direct message but
   their own.
-- The **owner** also renames the server, sets its picture, decides whether
-  members may create invites and how many sounds of their own each role may
+- The **owner** also renames the server, sets its picture, switches guest
+  mode on and off, decides whether members may create invites and how many sounds of their own each role may
   keep, appoints admins, switches cases on and off, names the group that
   earns them (which decides nothing since the role `regular` does), gives
   cases away, and can hand the server over.
 
 Who creates invites is a setting of the server: moderators and above, or
-every member. Members who may invite see and revoke the invites they made
+every member (guests excepted while guest mode is on). Members who may invite see and revoke the invites they made
 themselves; someone else's is to them like one that is not there. (The web
 client has no page for that yet: it lists invites to moderators only.) An
 invite that brought someone in is not deleted when it is revoked, but ends
@@ -1905,14 +1971,17 @@ What the rules above amount to today:
   off every access list (a list that named only them is left to the
   admins, never empty), and the invites they made stop working. An invite
   lets someone in only while its maker could make it again: a member, not
-  timed out, and a moderator unless members may invite; decided at each
+  timed out, and a moderator unless members may invite (and then no
+  guest while guest mode is on); decided at each
   use, in the one transaction that takes the use and writes the member,
   so a use is never spent on nobody. A ban is lifted or replaced only by
   someone at or above the rank of who made it. A
   moderator reads in the audit log what was done to people and what was
   done in channels they can see; each entry records which channel it is
   about. A block holds for edits and reactions as for messages, and a mention by
-  someone blocked is not counted. An edit is held to the rules for mentions
+  someone blocked is not counted. A mention of someone who cannot
+  see the channel is refused, except of the author of what a message replies to,
+  whom clients name unasked: the reply is taken and they are not pinged. An edit is held to the rules for mentions
   only in what it adds. An action
   id stands for one action: used again for another, it is refused, and
   said again in the same words it is confirmed again. A timeout also
@@ -2283,7 +2352,7 @@ numbers:
 23. What is written in a voice channel (`voice_text`) goes to every
     connection that may see the channel, and a server cannot tell which
     client is behind one. A client from before the feature (an older
-    desktop app, the native client, the Rust core's users) is sent those
+    desktop app, other users of the Rust core) is sent those
     messages and, in `ready`, the mentions it has not read there, and has
     nowhere to show them: an older web client counts such a mention in
     the tab's title and notifies about it without a place to read it.
@@ -2462,6 +2531,25 @@ numbers:
     by CI. Nineteen of the 47 kinds of frame have no case in
     `core/tests/hostile.rs` (among them `eph_piece`, `eph_end`, `files`,
     `file_ticket`, `presence` and `acl`).
+32. Guest mode (see [Guests](#guests)) leaves these open. A guest is still
+    sent the whole member list, in `ready` and with every `member` frame:
+    names, roles, the ids of the groups people are in (not the groups'
+    names), pictures and who is online; `members_get` names anyone whose id
+    they have. A shorter list is stage 2 of
+    [design/guests.md](design/guests.md). A picture or a sound at
+    `/api/avatar/` and `/api/file/` is served to whoever knows its hash,
+    logged in or not. A message in a channel open to guests that answers an
+    older one names the id of a message the guest cannot open: they learn
+    that it is there, not what it says. `seq` (gap 14) tells them how much
+    was written before they came. Whoever has seen a channel as a member
+    and is made a guest again keeps what their client has kept, and keeps
+    their cases and items. An ephemeral message is not stored, so it begins
+    no conversation: a guest cannot answer one until something else was
+    written. For those who joined before version 17, `join_seq` is found by
+    the clock: if the server's clock was once set back, it can be off by
+    what was written meanwhile. With the mode on, a frame of a channel
+    without a list costs what one with a list always did: a read of who
+    the members are.
 
 ## Encryption
 

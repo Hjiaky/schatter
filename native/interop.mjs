@@ -98,7 +98,7 @@ const port = 20000 + Math.floor(Math.random() * 20000);
 const scratch = mkdtempSync(join(tmpdir(), 'schatter-interop-'));
 const server = spawn(
   serverBin,
-  ['--listen', `127.0.0.1:${port}`, '--voice-ip', '127.0.0.1', '--data-dir', join(scratch, 'server'), '--name', 'Still Water'],
+  ['--listen', `127.0.0.1:${port}`, '--voice-ip', '127.0.0.1', '--data-dir', join(scratch, 'server'), '--name', 'Still Water', '--guest-mode', 'off'],
   { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, NO_COLOR: '1' } },
 );
 let serverLog = '';

@@ -42,6 +42,7 @@ async fn server(dir: &std::path::Path, extra: &[&str]) -> (String, Option<String
         "--voice-port=0".to_owned(),
         "--voice-ip=127.0.0.1".to_owned(),
         format!("--data-dir={}", dir.display()),
+        "--guest-mode=off".to_owned(),
     ];
     args.extend(extra.iter().map(|s| (*s).to_owned()));
     let server = schatter_server::Server::bind(Config::parse_from(args))

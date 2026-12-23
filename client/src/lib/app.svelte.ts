@@ -33,6 +33,8 @@ export type Dialog =
   | { kind: 'invite'; conn: ServerConn }
   | { kind: 'create-channel'; conn: ServerConn; channelKind: ChannelKind }
   | { kind: 'server-settings'; conn: ServerConn }
+  /** The owner switches guest mode on: what comes with it is asked first. */
+  | { kind: 'guest-mode'; conn: ServerConn }
   | { kind: 'moderate'; conn: ServerConn; user: string; action: 'timeout' | 'kick' | 'ban' }
   | { kind: 'moderation'; conn: ServerConn }
   | { kind: 'notifications'; conn: ServerConn }
@@ -117,6 +119,11 @@ export class App {
       // The picture kept here is this identity's: a server that has none of us yet gets it.
       if (this.avatar && !conn.me?.avatar) conn.setAvatar(this.avatar);
       // And so with the picture behind our card, where the server knows such a thing.
+      void this.syncCard(conn);
+    },
+    onAdmitted: (conn) => {
+      // A guest has no pictures: now the server gets the ones kept here.
+      if (this.avatar && !conn.me?.avatar) conn.setAvatar(this.avatar);
       void this.syncCard(conn);
     },
     onDisconnected: (conn) => {
@@ -764,6 +771,12 @@ export class App {
     return held ?? this.avatar ?? undefined;
   }
 
+  /** Whether we are a guest on every server we are connected to: none of them takes a picture of us. */
+  get guestEverywhere(): boolean {
+    const connected = this.servers.filter((s) => s.connected);
+    return connected.length > 0 && connected.every((s) => s.isGuest);
+  }
+
   /** Set or remove the picture here and on every connected server. Throws with the reason. */
   async setAvatar(file: File | null): Promise<void> {
     // Prepared for the strictest of the servers, so that all of them take it.
@@ -813,7 +826,7 @@ export class App {
 
   /** Whether a picture behind our card can be chosen: a connected server knows such a thing. */
   get cardOffered(): boolean {
-    return this.cardServers.length > 0;
+    return this.cardServers.some((s) => !s.isGuest);
   }
 
   /** The picture behind our card as we are shown it: what the server looked at holds, else the copy kept here. */

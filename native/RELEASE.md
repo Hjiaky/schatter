@@ -8,6 +8,16 @@ for downloads; an imported name checked; a late failure of an old share
 ending no newer one; its Start menu entry apart from the Electron app's).
 The list under "Not tried" still holds.
 
+New since 0.1.0-rc.2:
+
+- **Guest mode**, where a server has it: a guest sees the channels opened
+  to guests, is told that they are one, and is not offered what the server
+  would refuse. The owner switches it, and who sees a channel is chosen in
+  its settings and when it is made (certain people or groups only in the
+  settings). A moderator makes a guest a member from their card.
+- **What is written in a voice channel** is shown: the button in its row
+  opens it. Its settings can be opened as well.
+
 ## 0.1.0-rc.2
 
 The second release candidate of the native client. Since rc.1 it looks

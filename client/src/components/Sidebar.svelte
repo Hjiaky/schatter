@@ -189,11 +189,20 @@
   {/if}
 {/snippet}
 
+<!-- In guest mode the members are told where guests read and listen along. -->
+{#snippet forGuests(on: ServerConn, c: Channel)}
+  {#if c.guests && on.guestMode && !on.isGuest}
+    <span class="open-to" data-testid="guests-{c.name}" role="img" aria-label={t('sidebar.channel.guestsHint')} title={t('sidebar.channel.guestsHint')}>
+      <Icon name="users" size={14} />
+    </span>
+  {/if}
+{/snippet}
+
 <div class="sidebar">
   <header>
     {#if app.dmView}
       <span class="title static" data-testid="dms-title">{t('sidebar.section.directMessages')}</span>
-      {#if app.servers.some((s) => s.status === 'ready' && s.has('dm'))}
+      {#if app.servers.some((s) => s.status === 'ready' && s.has('dm') && !s.isGuest)}
         <button
           class="icon-btn new-dm"
           data-testid="dm-new"
@@ -350,7 +359,8 @@
         <p class="hint empty" data-testid="dms-empty">{t('sidebar.dm.none')}</p>
       {/each}
     {:else if conn && ready}
-      <section aria-label={t('sidebar.section.textChannels')}>
+      <!-- To a guest who sees none, the heading would say that there is something. -->
+      <section hidden={conn.isGuest && conn.textChannels.length === 0} aria-label={t('sidebar.section.textChannels')}>
         <div class="section-head">
           <span class="label">{t('sidebar.section.text')}</span>
           {#if conn.canManage}
@@ -373,6 +383,7 @@
             >
               <span class="glyph"><Icon name={c.restricted ? 'lock' : 'hash'} size={16} /></span>
               <span class="truncate">{c.name}</span>
+              {@render forGuests(conn, c)}
               {#if conn.mentions[c.id]}
                 <span class="count" data-testid="mention-badge" aria-label={tn('sidebar.mentions', conn.mentions[c.id])}>
                   {conn.mentions[c.id]}
@@ -408,7 +419,7 @@
         {/each}
       </section>
 
-      <section aria-label={t('sidebar.section.voiceChannels')}>
+      <section hidden={conn.isGuest && conn.voiceChannels.length === 0} aria-label={t('sidebar.section.voiceChannels')}>
         <div class="section-head">
           <span class="label">{t('sidebar.section.voice')}</span>
           {#if conn.canManage}
@@ -436,6 +447,7 @@
             >
               <span class="glyph"><Icon name="speaker" size={16} /></span>
               <span class="truncate">{c.name}</span>
+              {@render forGuests(conn, c)}
             </button>
             {#if conn.hasChat(c)}
               <!-- Its text: this opens what is written there, as one click of a mouse on the row does. -->
@@ -623,7 +635,7 @@
               <Icon name="music" />
             </button>
           {/if}
-          {#if voice.canShare}
+          {#if voice.canShare && !voice.conn?.isGuest}
             {@const noShare = !voice.sharing && !voice.mayShare}
             <button
               class="icon-btn"
@@ -968,6 +980,12 @@
   }
 
   .glyph {
+    color: var(--text-3);
+  }
+
+  .open-to {
+    flex: none;
+    display: inline-flex;
     color: var(--text-3);
   }
 

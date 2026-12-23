@@ -20,7 +20,19 @@ use schatter_server::Server;
 use schatter_server::config::Config;
 use sha2::{Digest, Sha256};
 
+/// One window at a time: the tests share the display, its keyboard and its
+/// pointer, and cargo runs them side by side.
+static DISPLAY: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 async fn server(dir: std::path::PathBuf, name: &str) -> (String, Option<String>) {
+    server_with(dir, name, "off").await
+}
+
+async fn server_with(
+    dir: std::path::PathBuf,
+    name: &str,
+    guest_mode: &str,
+) -> (String, Option<String>) {
     let args = [
         "schatter".to_owned(),
         "--listen=127.0.0.1:0".to_owned(),
@@ -28,6 +40,7 @@ async fn server(dir: std::path::PathBuf, name: &str) -> (String, Option<String>)
         "--voice-ip=127.0.0.1".to_owned(),
         format!("--name={name}"),
         format!("--data-dir={}", dir.display()),
+        format!("--guest-mode={guest_mode}"),
     ];
     let server = Server::bind(Config::parse_from(args)).await.unwrap();
     let url = format!("http://{}", server.addr);
@@ -128,6 +141,7 @@ async fn wait<T>(
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs a display with a window manager and xdotool: run ./e2e.sh"]
 async fn the_window_with_something_in_it() {
+    let _display = DISPLAY.lock().await;
     let scratch = std::env::temp_dir().join(format!("schatter-look-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&scratch);
     std::fs::create_dir_all(&scratch).unwrap();
@@ -581,4 +595,136 @@ fn click(x: u32, y: u32) {
     xdotool(&["mousemove", &x.to_string(), &y.to_string()]);
     std::thread::sleep(Duration::from_millis(150));
     xdotool(&["click", "1"]);
+}
+
+/// Someone who only has an invite: the lobby's chat is all there is, what
+/// they write arrives, and once they are a member the rest opens up. Then,
+/// as the owner, the switch for all of it and who sees a channel.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a display with a window manager and xdotool: run ./e2e.sh"]
+async fn a_guest_in_the_lobby_who_becomes_a_member() {
+    let _display = DISPLAY.lock().await;
+    let scratch = std::env::temp_dir().join(format!("schatter-guest-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::create_dir_all(&scratch).unwrap();
+    let (url, claim) = server_with(scratch.join("server"), "Harbour", "on").await;
+    let olivia = Identity::generate("Olivia").unwrap();
+    let mut options = Options::new(&url);
+    options.claim = claim;
+    let (mut session, ready) = Session::connect(&olivia, &options).await.unwrap();
+    let lobby = ready.channels.iter().find(|c| c.guests).unwrap().id.clone();
+    let before = session
+        .say(&lobby, "said before Mo came", None)
+        .await
+        .unwrap();
+    wait(&mut session, "the first message", |f| match f {
+        Frame::Message { m } if m.id == before => Some(()),
+        _ => None,
+    })
+    .await;
+    session
+        .act(&Action::InviteCreate {
+            max_uses: None,
+            expires_in: None,
+        })
+        .await
+        .unwrap();
+    let invite = wait(&mut session, "an invite", |f| match f {
+        Frame::Invite { code } => Some(code.clone()),
+        _ => None,
+    })
+    .await;
+    let mut app = App::start(
+        &["--address", &url, "--invite", &invite, "--name", "Mo"],
+        &scratch.join("app"),
+    );
+    // One channel: the others are not there for a guest.
+    app.expect("a guest's channels", |l| {
+        l == "TRACE ready members=2 channels=1"
+    })
+    .await;
+    let mo = wait(&mut session, "Mo", |f| match f {
+        Frame::Member { member } if member.name == "Mo" => Some(member.id.clone()),
+        _ => None,
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    // The lobby's chat is open already.
+    xdotool(&["type", "--delay", "15", "hello from the lobby"]);
+    xdotool(&["key", "Return"]);
+    wait(&mut session, "what the guest wrote", |f| match f {
+        Frame::Message { m } if m.author == mo && m.channel == lobby => Some(()),
+        _ => None,
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    screenshot("guest-1-lobby");
+
+    session
+        .act(&Action::Role {
+            user: mo.clone(),
+            role: Role::Regular,
+        })
+        .await
+        .unwrap();
+    app.expect("a member's channels", |l| {
+        l == "TRACE ready members=2 channels=3"
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    screenshot("guest-2-member");
+
+    // Mo owns the server now, and looks at what the owner sets.
+    session
+        .act(&Action::Role {
+            user: mo,
+            role: Role::Owner,
+        })
+        .await
+        .unwrap();
+    app.expect("the owner's channels", |l| l.starts_with("TRACE ready"))
+        .await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    screenshot("guest-3-owner");
+    // Who sees the lobby, in its settings: beside its row when pointed at.
+    xdotool(&["mousemove", "240", "311"]);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    screenshot("guest-4-row");
+    click(326, 311);
+    app.expect("the lobby's settings", |l| {
+        l == "TRACE dialog channel-settings"
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    screenshot("guest-5-visible");
+    xdotool(&["key", "Escape"]);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    // The switch, in the server's settings.
+    click(209, 105);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    click(233, 403);
+    app.expect("the server's settings", |l| {
+        l == "TRACE dialog server-settings"
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    screenshot("guest-6-switch");
+    // Off at once; on is asked about.
+    click(572, 588);
+    let mode = |on: bool| {
+        move |f: &Frame| match f {
+            Frame::Server { server } if server.guests == on => Some(()),
+            _ => None,
+        }
+    };
+    wait(&mut session, "guest mode off", mode(false)).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    click(572, 588);
+    app.expect("the question", |l| l == "TRACE dialog guest-mode")
+        .await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    screenshot("guest-7-ask");
+    // There is a lobby and nobody to promote: only yes is left to say.
+    click(992, 612);
+    wait(&mut session, "guest mode on", mode(true)).await;
 }

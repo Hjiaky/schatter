@@ -18,6 +18,8 @@ export interface ServerInfo {
   limits?: Limits;
   /** Whether every member may create invites, not only moderators. */
   member_invites?: boolean;
+  /** Whether guest mode is on: whoever has the role `member` is a guest. Absent on servers without the feature `guests`. */
+  guests?: boolean;
   /** The server's picture: `/api/avatar/{icon}`. */
   icon?: string;
   /** Desktop app packages this server hands out. */
@@ -271,7 +273,8 @@ export type Action =
   | { k: 'voice_kick'; user: string }
   | { k: 'invite_revoke'; code: string }
   | { k: 'invite_create'; max_uses?: number; expires_in?: number }
-  | { k: 'channel_create'; name: string; kind: ChannelKind }
+  /** `view`: who may see it from the start, as an access list; without it, the default. */
+  | { k: 'channel_create'; name: string; kind: ChannelKind; view?: string[] }
   | { k: 'channel_delete'; id: string }
   | { k: 'channel_update'; id: string; name?: string; topic?: string; position?: number }
   | { k: 'acl_set'; channel: string; perm: Perm; subjects: string[] | null }
@@ -283,6 +286,11 @@ export type Action =
   | { k: 'server_update'; name?: string; invites_by?: 'mod' | 'member' }
   /** Tables (the relay of games) on or off: owner and admins, where the server lists `table_switch`. */
   | { k: 'tables'; on: boolean }
+  /**
+   * Guest mode on or off: the owner, where the server lists `guests`. With `on` it can make every
+   * guest there is a member (`promote`) and create a voice channel for guests (`lobby`, its name).
+   */
+  | { k: 'guests'; on: boolean; promote?: boolean; lobby?: string }
   /** Cases on or off, and the group whose members earn them (`''`: none): the owner, where the server lists `cases_switch`. */
   | { k: 'cases'; on?: boolean; group?: string }
   /** The owner gives a member cases, at most `limits.case_gift` at once. */
@@ -306,6 +314,8 @@ export interface Channel {
   can?: Perm[];
   /** Whether not everyone can see this channel. */
   restricted?: boolean;
+  /** Whether it is open to everyone, guests included. */
+  guests?: boolean;
   /** For a direct-message conversation (`kind: 'dm'`): the other member. */
   peer?: string;
   /** For a conversation we put away: the newest message there was in it then. */

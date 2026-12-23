@@ -497,6 +497,9 @@ impl Client {
         } else if log.loaded {
             rows.push(Row::Edge(if dm {
                 t("chat.dm.notice")
+            } else if state.is_guest() {
+                // The channel may well begin earlier.
+                t("native.guests.begins")
             } else {
                 tp(
                     "chat.start",
@@ -1397,6 +1400,7 @@ impl Client {
         let can_send = !s.timed_out() && (dm_peer.is_some() || c.is_some_and(|c| c.can("send")));
         let can_attach = if self.eph {
             state.server.limits.eph_files > 0
+                && !state.is_guest()
                 && (dm_peer.is_some() || c.is_some_and(|c| c.can("attach")))
                 && can_send
         } else {

@@ -58,6 +58,7 @@ async fn start() -> TestServer {
     let args = [
         "schatter".to_owned(),
         "--listen=127.0.0.1:0".to_owned(),
+        "--guest-mode=off".to_owned(),
         "--voice-port=0".to_owned(),
         "--voice-ip=127.0.0.1".to_owned(),
         format!("--data-dir={}", dir.display()),

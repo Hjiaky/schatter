@@ -205,7 +205,7 @@ impl Client {
                         });
                         s.card_details = false;
                         s.card_poke = None;
-                        if s.server(&k).is_some_and(|sv| sv.has("presence")) {
+                        if s.server(&k).is_some_and(|sv| sv.may_ask_presence(&u)) {
                             s.send(Cmd::Request {
                                 server: k.clone(),
                                 request: Request::PresenceGet { user: u.clone() },
@@ -235,8 +235,14 @@ impl Client {
         let groups = state.groups.clone();
         let has = |f: &str| s.has(f);
         let (dm, presence_on, moderation, acl) =
-            (has("dm"), has("presence"), has("mod"), has("acl"));
-        let poke = has("poke") && m.online && !mine;
+            (has("dm"), s.may_ask_presence(user), has("mod"), has("acl"));
+        // Who may not start a conversation with them is not offered it.
+        let reach = s.may_reach(user);
+        let poke = has("poke") && m.online && !mine && reach;
+        // What someone is once a role is taken from them: a member still,
+        // where there is that role, and not a guest.
+        let regular = has("regular");
+        let plain = if regular { Role::Regular } else { Role::Member };
         let blocked = s.blocked.iter().any(|b| b == user);
         let presence = s.presence.get(user).cloned();
         let in_voice = state.voice.get(user).cloned();
@@ -355,7 +361,7 @@ impl Client {
         let item = |id: &str, _icon: &'static str, label: String, danger: bool| {
             parts::menu_item(format!("{id}-{u}"), None, label, danger, th)
         };
-        if dm && !mine {
+        if dm && !mine && reach {
             let (k, u2) = (k.clone(), u.clone());
             out.push(
                 item("card-dm", "send", t("people.message"), false)
@@ -457,7 +463,40 @@ impl Client {
                     false,
                 )
                 .on_press(move |this: &mut Client| {
-                    let role = if is_admin { Role::Member } else { Role::Admin };
+                    let role = if is_admin { plain } else { Role::Admin };
+                    this.act(
+                        &k,
+                        Action::Role {
+                            user: u2.clone(),
+                            role,
+                        },
+                        Acting::Other,
+                    );
+                    this.menu = None;
+                }),
+            );
+        }
+        // A guest becomes a member, or is made a guest again.
+        if !mine && regular && me.role >= Role::Mod && outranks && m.role <= Role::Regular {
+            let is_regular = m.role == Role::Regular;
+            let (k, u2) = (k.clone(), u.clone());
+            out.push(
+                item(
+                    "card-regular",
+                    "check",
+                    if is_regular {
+                        t("people.removeRegular")
+                    } else {
+                        t("people.makeRegular")
+                    },
+                    false,
+                )
+                .on_press(move |this: &mut Client| {
+                    let role = if is_regular {
+                        Role::Member
+                    } else {
+                        Role::Regular
+                    };
                     this.act(
                         &k,
                         Action::Role {
@@ -485,7 +524,7 @@ impl Client {
                     false,
                 )
                 .on_press(move |this: &mut Client| {
-                    let role = if is_mod { Role::Member } else { Role::Mod };
+                    let role = if is_mod { plain } else { Role::Mod };
                     this.act(
                         &k,
                         Action::Role {

@@ -3137,3 +3137,69 @@ async fn r2_29_a_first_frame_that_nests_without_end_ends_the_connection_only() {
         assert!(connect(&options).await.is_err(), "{field}");
     }
 }
+
+/// A server that says of someone that they are a guest, then that they are
+/// none, over and over, in the wrong types too, and that names groups and
+/// lists nobody has heard of: what is held goes and comes, and stays small.
+#[tokio::test]
+async fn a_server_that_cannot_decide_who_is_a_guest_costs_nothing() {
+    use schatter_core::State;
+    use schatter_core::wire::Role;
+    let options = server(move |mut ws| async move {
+        let key = me();
+        let user = handshake(&mut ws, &key).await;
+        let member = |role: &str| {
+            json!({"t": "member", "member": {"id": user, "name": "x", "role": role,
+                   "online": true, "groups": ["nobody told you of this one"]}})
+        };
+        let mode = |on: Value| {
+            let mut info = info(key.id());
+            info["features"] = json!(["guests"]);
+            info["guests"] = on;
+            json!({"t": "server", "server": info})
+        };
+        // No answer to a yes or no: the frame goes, not the session.
+        for odd in [json!("yes"), json!(1), json!([true]), Value::Null] {
+            say(&mut ws, mode(odd)).await;
+        }
+        say(
+            &mut ws,
+            json!({"t": "channel", "channel":
+                   {"id": "c", "name": "Lobby", "kind": "voice", "guests": true}}),
+        )
+        .await;
+        let history = json!({"t": "history", "channel": "c", "messages": [], "more": false,
+                             "more_after": false});
+        for _ in 0..200 {
+            say(&mut ws, mode(json!(true))).await;
+            say(&mut ws, member("member")).await;
+            say(&mut ws, history.clone()).await;
+            say(&mut ws, member("regular")).await;
+            say(&mut ws, history.clone()).await;
+        }
+        say(&mut ws, json!({"t": "acted", "id": "done"})).await;
+        park(ws).await;
+    })
+    .await;
+    let (mut session, first) = connect(&options).await.unwrap();
+    let mut state = State::new(first);
+    let (mut unread, mut guest) = (0, 0);
+    loop {
+        match next(&mut session).await {
+            Event::Frame(Frame::Acted { .. }) => break,
+            Event::Frame(frame) => {
+                let was = state.is_guest();
+                state.apply(&frame);
+                guest += usize::from(state.is_guest() && !was);
+                if state.is_guest() != was {
+                    assert!(state.log("c").is_none(), "held across the change");
+                }
+            }
+            Event::Unreadable(_) => unread += 1,
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!((unread, guest), (4, 200));
+    assert_eq!(state.me.role, Role::Regular);
+    assert!(state.channel("c").unwrap().guests && state.groups.is_empty());
+}

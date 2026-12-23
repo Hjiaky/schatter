@@ -105,13 +105,104 @@ pub struct CreateChannel {
     pub server: Key,
     pub kind: ChannelKind,
     pub name: TextEdit,
+    /// Who is to see it, on a server that has guests; `None` where it
+    /// does not, or where nothing was chosen.
+    pub sees: Option<Sees>,
+}
+
+/// Who may see a channel, as the settings offer it. It is the channel's
+/// `view` list, said in words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sees {
+    All,
+    Members,
+    Mods,
+    /// Any other list: people and groups.
+    Some,
+}
+
+impl Sees {
+    /// The list that says it; none for [`Sees::Some`], which is chosen.
+    fn list(self) -> Option<Vec<String>> {
+        let role = match self {
+            Sees::All => "r:member",
+            Sees::Members => "r:regular",
+            Sees::Mods => "r:mod",
+            Sees::Some => return None,
+        };
+        Some(vec![role.to_owned()])
+    }
+
+    /// What a list says. Without one of its own a channel is for members
+    /// while guest mode is on, and for all while it is off, unless the
+    /// server's default is another (`restricted`), which is none of these.
+    fn of(list: Option<&Vec<String>>, mode: bool, restricted: bool) -> Option<Self> {
+        let Some(list) = list.filter(|l| !l.is_empty()) else {
+            return match (restricted, mode) {
+                (true, _) => None,
+                (false, true) => Some(Sees::Members),
+                (false, false) => Some(Sees::All),
+            };
+        };
+        // A role stands for itself and everyone above it.
+        let has = |role: &str| list.iter().any(|s| s == role);
+        Some(if has("r:member") {
+            Sees::All
+        } else if list.len() > 1 {
+            Sees::Some
+        } else if has("r:regular") {
+            Sees::Members
+        } else if has("r:mod") {
+            Sees::Mods
+        } else {
+            Sees::Some
+        })
+    }
+
+    fn label(self) -> String {
+        t(match self {
+            Sees::All => "native.guests.seesAll",
+            Sees::Members => "native.guests.seesMembers",
+            Sees::Mods => "native.guests.seesMods",
+            Sees::Some => "native.guests.seesSome",
+        })
+    }
+}
+
+/// What is asked before guest mode is switched on.
+pub struct GuestMode {
+    pub server: Key,
+    pub promote: bool,
+    pub lobby: bool,
+    pub name: TextEdit,
+}
+
+impl GuestMode {
+    pub fn new(client: &Client, server: Key) -> Self {
+        // One that guests see already does as a lobby.
+        let open = client
+            .server(&server)
+            .and_then(|s| s.state.as_ref())
+            .is_some_and(|st| st.channels.iter().any(|c| c.guests));
+        Self {
+            server,
+            promote: true,
+            lobby: !open,
+            name: TextEdit::new("Lobby"),
+        }
+    }
 }
 
 impl CreateChannel {
     pub fn new(server: Key, kind: ChannelKind) -> Self {
         let mut name = TextEdit::new("");
         name.focused = true;
-        Self { server, kind, name }
+        Self {
+            server,
+            kind,
+            name,
+            sees: None,
+        }
     }
 }
 
@@ -565,16 +656,31 @@ impl Client {
         if name.is_empty() {
             return;
         }
-        let (server, kind) = (d.server.clone(), d.kind);
+        let (server, kind, view) = (d.server.clone(), d.kind, d.sees.and_then(Sees::list));
         self.act(
             &server,
-            Action::ChannelCreate {
-                name,
-                kind,
-                view: None,
-            },
+            Action::ChannelCreate { name, kind, view },
             Acting::Other,
         );
+        self.close(tx);
+    }
+
+    /// Switches guest mode on, as was chosen.
+    fn guest_mode_go(&mut self, tx: &mut Tx) {
+        let Some(Dialog::GuestMode(d)) = &self.dialog else {
+            return;
+        };
+        let name = trimmed(&d.name);
+        if d.lobby && name.is_empty() {
+            return;
+        }
+        let action = Action::Guests {
+            on: true,
+            promote: d.promote,
+            lobby: d.lobby.then_some(name),
+        };
+        let server = d.server.clone();
+        self.act(&server, action, Acting::Other);
         self.close(tx);
     }
 
@@ -1139,6 +1245,7 @@ impl Client {
             Dialog::Groups(d) => (self.groups_view(d, cx), 520.),
             Dialog::ChannelSettings(d) => (self.channel_settings_view(d, cx), 720.),
             Dialog::ServerSettings(d) => (self.server_settings_view(d, cx), 520.),
+            Dialog::GuestMode(d) => (self.guest_mode_view(d, cx), 520.),
             Dialog::Files(d) => (self.files_view(d, cx), 920.),
             Dialog::Picture(w) => (self.picture_view(w, cx), 920.),
             Dialog::Settings(d) => (self.settings_view(d, cx), 720.),
@@ -1362,6 +1469,41 @@ impl Client {
                     }),
             );
         }
+        // Who is to see it, where there are guests to tell apart.
+        let sees = self
+            .server(&d.server)
+            .and_then(|s| s.state.as_ref())
+            .filter(|st| st.server.has("guests"))
+            .map(|st| {
+                let chosen = d.sees.or(Sees::of(None, st.server.guests, false));
+                let mut seg = parts::seg(th);
+                for (i, sees) in [Sees::All, Sees::Members, Sees::Mods]
+                    .into_iter()
+                    .enumerate()
+                {
+                    seg = seg.child(
+                        parts::seg_option(
+                            format!("dlg-create-sees-{i}"),
+                            sees.label(),
+                            chosen == Some(sees),
+                            th,
+                        )
+                        .on_press(move |s: &mut Client| {
+                            if let Some(Dialog::CreateChannel(d)) = &mut s.dialog {
+                                d.sees = Some(sees);
+                            }
+                        }),
+                    );
+                }
+                parts::field(
+                    t("native.guests.sees"),
+                    col()
+                        .gap(S1)
+                        .child(seg)
+                        .child(parts::hint(t("native.guests.seesLater"), th)),
+                    th,
+                )
+            });
         col()
             .gap(S4)
             .child(self.title(t("dialogs.newChannel.title"), cx))
@@ -1382,6 +1524,7 @@ impl Client {
                 .on_submit(|s: &mut Client, tx| s.create_channel_go(tx)),
                 th,
             ))
+            .children(sees)
             .child(
                 row().justify_end().child(
                     parts::btn("dlg-create-go", t("common.create"), Kind::Primary, th)
@@ -2014,23 +2157,30 @@ impl Client {
             Some(c) => tp("dialogs.channel.title", &[("name", &cut(&c.name, 48))]),
             None => t("dialogs.accessDefaults"),
         };
-        let perms: Vec<(&str, &str)> = match kind {
-            ChannelKind::Voice => vec![
-                ("view", "dialogs.perm.view"),
-                ("speak", "dialogs.perm.speak"),
-                ("share", "dialogs.perm.share"),
-            ],
-            _ => vec![
-                ("view", "dialogs.perm.view"),
+        let mut perms: Vec<(&str, &str)> = vec![("view", "dialogs.perm.view")];
+        if kind == ChannelKind::Voice {
+            perms.push(("speak", "dialogs.perm.speak"));
+            perms.push(("share", "dialogs.perm.share"));
+        }
+        // A voice channel is written in too, where the server has that.
+        if kind != ChannelKind::Voice || state.server.has("voice_text") {
+            perms.extend([
                 ("send", "dialogs.perm.send"),
                 ("react", "dialogs.perm.react"),
                 ("mention_everyone", "dialogs.perm.mentionEveryone"),
                 ("attach", "dialogs.perm.attach"),
-            ],
-        };
+            ]);
+        }
+        // Whether guests are told apart from members here, and are now.
+        let guests = state.server.has("guests");
+        let mode = guests && state.server.guests;
         let subject_name = |s: &str| -> String {
             if s == "r:mod" {
                 t("dialogs.acl.modsAndUp")
+            } else if s == "r:member" {
+                Sees::All.label()
+            } else if s == "r:regular" {
+                Sees::Members.label()
             } else if let Some(g) = s.strip_prefix("g:") {
                 let name = state
                     .groups
@@ -2146,6 +2296,8 @@ impl Client {
                 None => {
                     if perm == "mention_everyone" {
                         t("dialogs.acl.modsAndUp")
+                    } else if perm == "view" && mode {
+                        Sees::Members.label()
                     } else {
                         t("dialogs.acl.everyone")
                     }
@@ -2163,7 +2315,9 @@ impl Client {
                     .child(parts::words(t(label), th.text).wrap())
                     .child(parts::hint(summary, th)),
             );
-            if editing.is_none() {
+            // Who sees one channel has words of its own below.
+            let in_words = perm == "view" && guests && channel.is_some();
+            if editing.is_none() && !in_words {
                 let (p, current) = (perm.to_owned(), list.cloned().unwrap_or_default());
                 head = head.child(
                     parts::small_btn(
@@ -2186,8 +2340,52 @@ impl Client {
                 .radius(RADIUS)
                 .fill(th.fill)
                 .child(head);
+            // People and groups are picked as for everything else, below.
+            // What the server has set is known once its lists are here.
+            if in_words && let Some(c) = channel.filter(|_| d.lists.is_some()) {
+                let now = match editing {
+                    Some(_) => Some(Sees::Some),
+                    None => Sees::of(list, mode, c.restricted),
+                };
+                let mut seg = parts::seg(th);
+                let all = [Sees::All, Sees::Members, Sees::Mods, Sees::Some];
+                for (i, sees) in all.into_iter().enumerate() {
+                    let (k, c) = (key.clone(), d.channel.clone());
+                    let current = list.cloned().unwrap_or_default();
+                    let on = now == Some(sees);
+                    seg = seg.child(
+                        parts::seg_option(format!("dlg-sees-{i}"), sees.label(), on, th).on_press(
+                            move |s: &mut Client| {
+                                let Some(Dialog::ChannelSettings(d)) = &mut s.dialog else {
+                                    return;
+                                };
+                                let Some(subjects) = sees.list() else {
+                                    d.editing = Some(("view".into(), current.clone()));
+                                    return;
+                                };
+                                d.editing = None;
+                                if !on {
+                                    s.act(
+                                        &k,
+                                        Action::AclSet {
+                                            channel: c.clone(),
+                                            perm: "view".into(),
+                                            subjects: Some(subjects),
+                                        },
+                                        Acting::Other,
+                                    );
+                                }
+                            },
+                        ),
+                    );
+                }
+                entry = entry.child(seg);
+            }
             if let Some(chosen) = editing {
                 let mut subjects: Vec<String> = vec!["r:mod".into()];
+                if guests {
+                    subjects.insert(0, "r:regular".into());
+                }
                 subjects.extend(state.groups.iter().take(64).map(|g| format!("g:{}", g.id)));
                 let mut people: Vec<_> = state
                     .members
@@ -2444,6 +2642,36 @@ impl Client {
                     .child(parts::hint(t("dialogs.serverSettings.tablesNote"), th)),
             );
         }
+        // Guest mode is the owner's. On is asked about, off is not.
+        let guests = self
+            .server(&key)
+            .filter(|s| s.role() == Role::Owner && s.has("guests"))
+            .and_then(|s| s.state.as_ref())
+            .map(|st| st.server.guests);
+        if let Some(on) = guests {
+            let k = key.clone();
+            body = body.child(
+                col()
+                    .gap(S1)
+                    .child(
+                        parts::check("dlg-guests-switch", t("native.guests.mode"), on, th)
+                            .on_press_tx(move |s: &mut Client, tx| {
+                                if on {
+                                    let off = Action::Guests {
+                                        on: false,
+                                        promote: false,
+                                        lobby: None,
+                                    };
+                                    s.act(&k, off, Acting::Other);
+                                } else {
+                                    let d = GuestMode::new(s, k.clone());
+                                    s.open(Dialog::GuestMode(d), tx);
+                                }
+                            }),
+                    )
+                    .child(parts::hint(t("native.guests.modeNote"), th)),
+            );
+        }
         if has_sound {
             let mut slots = row().gap(S4);
             for (i, label) in [
@@ -2480,6 +2708,89 @@ impl Client {
             body = body.child(parts::field(t("dialogs.sound.lead"), slots, th));
         }
         body
+    }
+
+    fn guest_mode_view(&self, d: &GuestMode, cx: &mut Cx<Client>) -> El {
+        let th = &self.th;
+        let guests = self
+            .server(&d.server)
+            .and_then(|s| s.state.as_ref())
+            .map_or(0, |st| {
+                let plain = |m: &&schatter_core::wire::Member| m.role == Role::Member;
+                st.members.values().filter(plain).count()
+            });
+        let ready = !d.lobby || !trimmed(&d.name).is_empty();
+        let go = parts::btn(
+            "dlg-guests-go",
+            t("native.guests.turnOn"),
+            Kind::Primary,
+            th,
+        );
+        col()
+            .gap(S4)
+            .child(self.title(t("native.guests.mode"), cx))
+            .child(parts::words(t("native.guests.about"), th.text_2).wrap())
+            .children((guests > 0).then(|| {
+                parts::check(
+                    "dlg-guests-promote",
+                    tn(
+                        "native.guests.promote",
+                        i64::try_from(guests).unwrap_or(i64::MAX),
+                        &[],
+                    ),
+                    d.promote,
+                    th,
+                )
+                .on_press(|s: &mut Client| {
+                    if let Some(Dialog::GuestMode(d)) = &mut s.dialog {
+                        d.promote = !d.promote;
+                    }
+                })
+            }))
+            .child(
+                parts::check("dlg-guests-lobby", t("native.guests.lobby"), d.lobby, th).on_press(
+                    |s: &mut Client| {
+                        if let Some(Dialog::GuestMode(d)) = &mut s.dialog {
+                            d.lobby = !d.lobby;
+                        }
+                    },
+                ),
+            )
+            .children(d.lobby.then(|| {
+                parts::field(
+                    t("native.guests.lobbyName"),
+                    boxed(
+                        &d.name,
+                        "dlg-guests-name",
+                        t("common.name"),
+                        48,
+                        |s| match &mut s.dialog {
+                            Some(Dialog::GuestMode(d)) => Some(&mut d.name),
+                            _ => None,
+                        },
+                        th,
+                    )
+                    .on_submit(|s: &mut Client, tx| s.guest_mode_go(tx)),
+                    th,
+                )
+            }))
+            .child(
+                row()
+                    .justify_end()
+                    .gap(S2)
+                    .child(
+                        parts::btn("dlg-guests-cancel", t("common.cancel"), Kind::Quiet, th)
+                            .on_press_tx(|s: &mut Client, tx| s.close(tx)),
+                    )
+                    .child(if ready {
+                        go.on_press_tx(|s: &mut Client, tx| s.guest_mode_go(tx))
+                    } else {
+                        go.disabled(true)
+                            .opacity(0.5)
+                            .hover_fill(th.accent)
+                            .cursor(Cursor::Default)
+                    }),
+            )
     }
 
     fn slot(&mut self, i: usize, by: i32, _tx: &mut Tx) {
@@ -2889,6 +3200,11 @@ impl Client {
         let key = s.key.clone();
         let name = s.name();
         match s.status.clone() {
+            ConnStatus::Online if s.is_guest() => center.child(
+                parts::words(t("native.guests.waiting"), th.text_2)
+                    .wrap()
+                    .max_w(480.0),
+            ),
             ConnStatus::Online => {
                 center.child(parts::words(t("sidebar.conn.noChannels"), th.text_2))
             }
@@ -3106,6 +3422,10 @@ fn describe(e: &AuditEntry, name_of: &dyn Fn(&str) -> String) -> String {
             "dialogs.audit.invitesBy",
             &[("who", &cut(&s("invites_by"), 16))],
         ),
+        "guests" if action.get("on").and_then(|v| v.as_bool()) == Some(true) => {
+            t("native.audit.guestsOn")
+        }
+        "guests" => t("native.audit.guestsOff"),
         "file_move" => tp(
             "dialogs.audit.fileMove",
             &[
@@ -3137,6 +3457,27 @@ mod tests {
         assert!(warn, "shown like a signed entry");
         assert_ne!(t(unsigned), unsigned, "no words for it");
         assert!(audit_mark(Some(false)).1);
+    }
+
+    #[test]
+    fn who_sees_a_channel_is_read_from_its_list() {
+        let of = |l: &[&str], mode| {
+            let list: Vec<String> = l.iter().map(|s| (*s).to_owned()).collect();
+            Sees::of(Some(&list), mode, true)
+        };
+        for sees in [Sees::All, Sees::Members, Sees::Mods] {
+            let list = sees.list();
+            assert_eq!(Sees::of(list.as_ref(), true, false), Some(sees));
+        }
+        assert_eq!(of(&["u:a"], true), Some(Sees::Some));
+        assert_eq!(of(&["r:mod", "g:a"], true), Some(Sees::Some));
+        assert_eq!(of(&["g:a", "r:member"], true), Some(Sees::All));
+        assert_eq!(of(&["r:captain"], false), Some(Sees::Some));
+        // No list: as the mode has it, unless the server's default says
+        // something else, which is not guessed at.
+        assert_eq!(Sees::of(None, true, false), Some(Sees::Members));
+        assert_eq!(Sees::of(None, false, false), Some(Sees::All));
+        assert_eq!(Sees::of(None, true, true), None);
     }
 
     #[test]

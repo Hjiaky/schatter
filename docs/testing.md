@@ -48,7 +48,10 @@ Automated, and not repeated here (the counts are those of 2026-12-02):
   `node e2e/render.mjs` (5 steps: what a hostile server's colours, links and marks can make the
   page draw); `node e2e/voice-local.mjs` (7 steps: microphones and the share's sound stopped
   when a call no longer uses them, voice offers of the wrong type, streams named after no
-  member). `node e2e/specimen.mjs DIR` is not a test; see "Appearance". Nor is
+  member); `node e2e/guests.mjs` (15 steps, against a server in guest mode, which the others
+  switch off: a guest is shown the lobby and nothing else, by name or in a frame, talks and
+  writes there, is offered nothing the server would refuse, and sees everything the moment a
+  moderator makes them a member). `node e2e/specimen.mjs DIR` is not a test; see "Appearance". Nor is
   `node e2e/showcase.mjs`, which takes the pictures of the README (`docs/readme`) again.
   `node e2e/perf.mjs` notes what the client costs; see "What the client costs".
 - In `desktop/`, `npm run check` (see "Desktop app") and, after
@@ -85,7 +88,7 @@ names the version. They also need the client and the server built (`pnpm --dir c
   when asked) its tests, a window captured with GDI, the program drawing its window, and the
   installer installed, started and removed.
 
-Not in CI: `e2e/hostile.mjs`, `render.mjs` and `voice-local.mjs`; `desktop/check.mjs
+Not in CI: `e2e/hostile.mjs`, `render.mjs`, `voice-local.mjs` and `guests.mjs`; `desktop/check.mjs
 --packaged`; `native/interop.sh`; the fuzz and attack crates below.
 
 ## What the client costs

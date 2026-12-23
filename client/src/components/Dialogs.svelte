@@ -4,16 +4,21 @@
   import { autofocus } from '../lib/actions';
   import { t, tn, type Key } from '../lib/i18n.svelte';
   import { limitOf, type ChannelKind, type NotifyLevel } from '../lib/protocol';
+  import type { ServerConn } from '../lib/server.svelte';
   import { cleanName, copyText, nameError, preparePicture, settle } from '../lib/util';
   import Modal from './Modal.svelte';
   import ChannelSettings from './ChannelSettings.svelte';
   import Collection from './Collection.svelte';
   import GiftCases from './GiftCases.svelte';
+  import GuestMode from './GuestMode.svelte';
+  import SubjectPicker from './SubjectPicker.svelte';
+  import VisibleTo from './VisibleTo.svelte';
   import FileBrowser from './FileBrowser.svelte';
   import Moderation from './Moderation.svelte';
   import NewDm from './NewDm.svelte';
   import SettingsDialog from './SettingsDialog.svelte';
   import { cssColour } from '../lib/colour';
+  import { subjectsFor, visibleOf, type Visible } from '../lib/visibility';
 
   const dialog = $derived(app.dialog);
   const close = () => app.closeDialog();
@@ -22,6 +27,9 @@
   let text = $state('');
   let error = $state<string | null>(null);
   let kind = $state<ChannelKind>('text');
+  // Who sees a new channel, once chosen; until then it is what applies without a list.
+  let visible = $state<Visible | null>(null);
+  let named = $state<string[]>([]);
   let copied = $state(false);
   let expires = $state(604800);
   let uses = $state(0);
@@ -41,7 +49,12 @@
       error = null;
       copied = false;
       text = d?.kind === 'server-settings' ? d.conn.name : '';
-      if (d?.kind === 'create-channel') kind = d.channelKind;
+      if (d?.kind === 'create-channel') {
+        kind = d.channelKind;
+        visible = null;
+        named = [];
+        if (d.conn.has('guests')) d.conn.loadAcl('');
+      }
       if (d?.kind === 'invite') {
         // A link that never expires is a standing door; a week is the default.
         expires = 604800;
@@ -83,7 +96,8 @@
     if (dialog?.kind !== 'create-channel') return;
     const name = cleanName(text);
     if (!name || nameProblem) return;
-    dialog.conn.createChannel(name, kind);
+    if (visible === 'custom' && !named.length) return;
+    dialog.conn.createChannel(name, kind, visible ? subjectsFor(visible, named) : null);
     close();
   }
 
@@ -94,6 +108,20 @@
     if (!name || nameProblem) return;
     dialog.conn.renameServer(name);
     close();
+  }
+
+  /** Both ways are asked about first: on, it takes things away from guests; off, it shows them everything. */
+  function switchGuests(conn: ServerConn, on: boolean) {
+    if (on) app.dialog = { kind: 'guest-mode', conn };
+    else
+      app.dialog = {
+        kind: 'confirm',
+        title: t('dialogs.guests.offTitle'),
+        body: t('dialogs.guests.offBody'),
+        action: t('dialogs.guests.offAction'),
+        danger: true,
+        run: () => conn.setGuests(false),
+      };
   }
 
   let iconInput = $state<HTMLInputElement>();
@@ -268,8 +296,17 @@
         />
       </label>
       {#if nameProblem}<p class="error-text" role="alert" data-testid="name-error">{nameProblem}</p>{/if}
+      {#if dialog.conn.has('guests')}
+        {@const c = dialog.conn}
+        <VisibleTo conn={c} value={visible ?? visibleOf(undefined, c.acl['']?.view, c.guestMode)} onchoose={(v) => (visible = v)} />
+        {#if visible === 'custom'}<SubjectPicker conn={c} bind:chosen={named} />{/if}
+      {/if}
       <div class="actions">
-        <button class="btn primary" data-testid="channel-create-submit" disabled={!text.trim() || !!nameProblem}>
+        <button
+          class="btn primary"
+          data-testid="channel-create-submit"
+          disabled={!text.trim() || !!nameProblem || (visible === 'custom' && !named.length)}
+        >
           {t('common.create')}
         </button>
       </div>
@@ -323,6 +360,16 @@
         </button>
       </div>
     </form>
+    {#if dialog.conn.canSwitchGuests}
+      {@const c = dialog.conn}
+      <div class="field">
+        <label class="check">
+          <input type="checkbox" data-testid="guests-switch" checked={c.guestMode} onchange={(e) => switchGuests(c, e.currentTarget.checked)} />
+          <span>{t('dialogs.serverSettings.guests')}</span>
+        </label>
+        <p class="hint">{t('dialogs.serverSettings.guestsNote')}</p>
+      </div>
+    {/if}
     {#if dialog.conn.canSwitchTables}
       <div class="field">
         <label class="check">
@@ -391,6 +438,8 @@
       </div>
     {/if}
   </Modal>
+{:else if dialog?.kind === 'guest-mode'}
+  <GuestMode conn={dialog.conn} onclose={close} />
 {:else if dialog?.kind === 'collection'}
   <Collection conn={dialog.conn} onclose={close} />
 {:else if dialog?.kind === 'gift-cases'}

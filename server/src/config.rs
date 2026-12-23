@@ -141,6 +141,21 @@ pub struct Config {
     #[arg(long, env = "SCHATTER_NO_TABLES")]
     pub no_tables: bool,
 
+    /// Whether a new server starts in guest mode, with a lobby: whoever
+    /// joins is a guest, sees only what is open to guests, and nothing
+    /// from before they came, until a moderator makes them a member. Read
+    /// when the data directory is new and never again: from then on it is
+    /// the owner's setting. A server that exists is not changed by it.
+    #[arg(
+        long,
+        env = "SCHATTER_GUEST_MODE",
+        value_name = "on|off",
+        default_value = "on",
+        value_parser = clap::builder::BoolishValueParser::new(),
+        action = clap::ArgAction::Set
+    )]
+    pub guest_mode: bool,
+
     /// For testing a client against an older server, and for nothing else:
     /// list only these of the server's features (separated by commas, or
     /// `none`), as a server from before the others would. It changes what

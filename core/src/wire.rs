@@ -482,6 +482,16 @@ pub enum Action {
         user: String,
         n: u32,
     },
+    /// Switches guest mode on or off (feature `guests`; the owner's).
+    /// With `on`: `promote` makes every member there is a regular, and
+    /// `lobby` names a voice channel to make that guests can see.
+    Guests {
+        on: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        promote: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lobby: Option<String>,
+    },
 }
 
 // -------------------------------------------------------------- received
@@ -504,6 +514,11 @@ pub struct ServerInfo {
     pub limits: Limits,
     #[serde(default)]
     pub member_invites: bool,
+    /// Whether guest mode is on: whoever is only a [`Role::Member`] sees
+    /// the channels opened to guests, from when they joined, and little
+    /// else. Feature `guests`; a server without it has no guests.
+    #[serde(default)]
+    pub guests: bool,
     #[serde(default)]
     pub icon: Option<String>,
     #[serde(default)]
@@ -516,6 +531,13 @@ pub struct ServerInfo {
 impl ServerInfo {
     pub fn has(&self, feature: &str) -> bool {
         self.features.iter().any(|f| f == feature)
+    }
+
+    /// Whether someone of `role` is a guest here: who only joined, while
+    /// guest mode is on. A role this client does not know is none: what
+    /// one may do is the server's to say.
+    pub fn is_guest(&self, role: Role) -> bool {
+        self.guests && self.has("guests") && role == Role::Member
     }
 }
 
@@ -890,6 +912,9 @@ pub struct Channel {
     pub can: Vec<String>,
     #[serde(default)]
     pub restricted: bool,
+    /// Whether it is opened to guests by a list of its own.
+    #[serde(default)]
+    pub guests: bool,
 }
 
 impl Channel {

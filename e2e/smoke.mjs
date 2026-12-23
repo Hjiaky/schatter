@@ -763,7 +763,7 @@ try {
   await gus.getByTestId('channel-hideout').waitFor();
   await olivia.getByTestId('channel-hideout').hover();
   await olivia.getByTestId('channel-settings-hideout').click();
-  await olivia.getByTestId('acl-change-view').click();
+  await olivia.getByTestId('visible-to').selectOption('custom');
   await olivia.getByTestId('acl-group-crew').check();
   await olivia.getByTestId('acl-save').click();
   await olivia.getByTestId('acl-view').filter({ hasText: 'crew' }).waitFor();

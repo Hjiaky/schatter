@@ -340,7 +340,8 @@
   function preview(id: string): string {
     const p = conn.preview(channel.id, id);
     if (p === undefined) return '…';
-    if (p === null) return t('chat.preview.deleted');
+    // To a guest, one from before they came looks like one that is gone.
+    if (p === null) return t(conn.isGuest && channel.kind !== 'dm' ? 'chat.preview.unseen' : 'chat.preview.deleted');
     if (p === 'unsigned') return t('chat.preview.unsigned');
     return `${conn.memberName(p.author)}: ${p.content ? plainText(p.content, nameOf).slice(0, 140) : filesLabel(p.meta)}`;
   }
@@ -480,7 +481,7 @@
   const canEph = $derived(conn.has('eph') && !editing);
   const canAttach = $derived(
     eph
-      ? !!conn.info?.limits?.eph_files && (dm || conn.can(channel.id, 'attach'))
+      ? !!conn.info?.limits?.eph_files && !conn.isGuest && (dm || conn.can(channel.id, 'attach'))
       : !dm && !editing && conn.has('files') && !!conn.info?.limits?.upload && conn.can(channel.id, 'attach'),
   );
   const waiting = $derived(!eph && chips.some((c) => !c.done));
@@ -743,7 +744,8 @@
     {#if channel.topic}<span class="topic selectable" data-testid="topic">{channel.topic}</span>{/if}
   </h1>
   <Inbox />
-  {#if channel.kind !== 'voice'}<GameMenu {conn} {channel} />{/if}
+  <!-- A guest plays at no table; a game that is on somewhere can still be left from here. -->
+  {#if channel.kind !== 'voice' && (!conn.isGuest || app.game || app.waitingAtTable)}<GameMenu {conn} {channel} />{/if}
   {#if !dm}
     <button
       class="icon-btn members-toggle"
@@ -771,6 +773,8 @@
     {#if log?.loaded && !log.more}
       {#if dm}
         <p class="edge" data-testid="dm-notice">{t('chat.dm.notice')}</p>
+      {:else if conn.isGuest}
+        <p class="edge" data-testid="guest-start">{t('chat.guest.start')}</p>
       {:else}
         <p class="edge">{t(channel.kind === 'voice' ? 'chat.startVoice' : 'chat.start', { name: channel.name })}</p>
       {/if}
@@ -999,6 +1003,9 @@
   {/if}
   {#if !timedOutUntil && !conn.can(channel.id, 'send')}
     <p class="notice quiet" role="status" data-testid="read-only">{t('chat.readOnly')}</p>
+  {/if}
+  {#if conn.isGuest && !dm}
+    <p class="notice quiet" data-testid="guest-note">{t('chat.guest.note')}</p>
   {/if}
   {#if eph && ephChips.length}
     <ul class="pending">

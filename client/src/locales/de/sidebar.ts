@@ -47,6 +47,7 @@ const de: Record<keyof typeof en, string> = {
   'sidebar.channel.files': 'Dateien von {name}',
   'sidebar.channel.settings': 'Einstellungen von {name}',
   'sidebar.channel.delete': '{name} löschen',
+  'sidebar.channel.guestsHint': 'Hier lesen und hören auch Gäste mit.',
   'sidebar.unread': 'Ungelesen',
   'sidebar.mentions_one': '{count} Erwähnung',
   'sidebar.mentions_other': '{count} Erwähnungen',
@@ -112,6 +113,7 @@ const de: Record<keyof typeof en, string> = {
   'sidebar.conn.offline': '{name} ist nicht erreichbar. Neuer Versuch läuft (Versuch {tries} von {limit}).',
   'sidebar.conn.tryNow': 'Jetzt versuchen',
   'sidebar.conn.noChannels': 'Hier gibt es noch keine Textkanäle.',
+  'sidebar.conn.guestWait': 'Du bist hier Gast, und noch ist kein Kanal für Gäste offen. Ein Moderator muss dich zum Mitglied machen.',
   'sidebar.conn.connecting': 'Verbindung zu {name} wird hergestellt',
 
   // The first-run screen.

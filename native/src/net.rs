@@ -687,6 +687,9 @@ struct Conn {
     features: Vec<String>,
     /// Whether the server has a picture of this person.
     has_avatar: bool,
+    /// Whether this person is a guest there (from `ready`): a guest's
+    /// picture is not taken.
+    guest: bool,
 }
 
 impl Conn {
@@ -708,6 +711,7 @@ impl Conn {
             limits: Limits::default(),
             features: Vec::new(),
             has_avatar: false,
+            guest: false,
         }
     }
 
@@ -1327,6 +1331,7 @@ impl Worker {
         conn.limits = ready.server.limits;
         conn.features = ready.server.features.clone();
         conn.has_avatar = ready.me.avatar.is_some();
+        conn.guest = ready.server.is_guest(ready.me.role);
         conn.handle = Some(session.handle());
         let tx = self.net_tx.clone();
         let (key, generation) = (server.clone(), conn.generation);
@@ -1345,7 +1350,8 @@ impl Worker {
         }));
         // The picture of this person goes where it is not yet, as the web
         // client sends it.
-        let send_avatar = !conn.has_avatar && conn.has("avatar") && self.avatar.is_some();
+        let send_avatar =
+            !conn.has_avatar && !conn.guest && conn.has("avatar") && self.avatar.is_some();
         self.trace(|| format!("online {}", ready.server.name));
         self.tell(Update::Online {
             server: server.clone(),
@@ -1425,6 +1431,20 @@ impl Worker {
                             conn.limits = ready.server.limits;
                             conn.file_key = ready.file_key.clone();
                             conn.features = ready.server.features.clone();
+                            // Someone who was a guest brings their picture
+                            // along once it is taken.
+                            conn.has_avatar = ready.me.avatar.is_some();
+                            let was_guest = std::mem::replace(
+                                &mut conn.guest,
+                                ready.server.is_guest(ready.me.role),
+                            );
+                            let due = was_guest && !conn.guest && !conn.has_avatar;
+                            if due && conn.has("avatar") && self.avatar.is_some() {
+                                let data = self.avatar.clone();
+                                self.send_to(&server, |handle| async move {
+                                    let _ = handle.request(Request::SetAvatar { data }).await;
+                                });
+                            }
                         }
                         if !ready.server.has("table") {
                             self.table_gone(&server, GAMES_OFF);
@@ -1689,7 +1709,8 @@ impl Worker {
                 }
                 self.avatar = data.as_deref().map(base64);
                 for (server, conn) in &self.conns {
-                    if conn.has("avatar") {
+                    // Taking it away is a guest's to do too.
+                    if conn.has("avatar") && (!conn.guest || self.avatar.is_none()) {
                         let data = self.avatar.clone();
                         self.send_to(server, |handle| async move {
                             let _ = handle.request(Request::SetAvatar { data }).await;

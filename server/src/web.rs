@@ -370,7 +370,12 @@ async fn download(
         .attachments_of_blob(&hash)
         .unwrap_or_default()
         .into_iter()
-        .filter(|(channel, _)| app.allowed(&member, Perm::View, channel))
+        // A guest has no file of a message from before they came.
+        .filter(|(channel, seq, _)| {
+            (!app.is_guest(&member) || *seq > app.floor(&member))
+                && app.allowed(&member, Perm::View, channel)
+        })
+        .map(|(channel, _, name)| (channel, name))
         .collect();
     let may = !seen.is_empty();
     let name = stored_name(&seen);

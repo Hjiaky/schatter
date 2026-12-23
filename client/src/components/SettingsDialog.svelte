@@ -385,7 +385,9 @@
           {#if nameProblem}<p class="error-text" role="alert" data-testid="name-error">{nameProblem}</p>{/if}
           <div class="line picture">
             <Avatar id={app.identity.pub} name={app.identity.name} size={56} src={app.picture} />
-            <button class="btn" data-testid="avatar-choose" onclick={() => pictureInput?.click()}>{t('settings.picture.choose')}</button>
+            {#if !app.guestEverywhere}
+              <button class="btn" data-testid="avatar-choose" onclick={() => pictureInput?.click()}>{t('settings.picture.choose')}</button>
+            {/if}
             {#if app.picture}
               <button class="btn quiet" data-testid="avatar-remove" onclick={() => app.setAvatar(null)}>{t('common.remove')}</button>
             {/if}
@@ -398,7 +400,7 @@
               onchange={choosePicture}
             />
           </div>
-          <p class="hint">{t('settings.picture.hint')}</p>
+          <p class="hint" data-testid="picture-hint">{t(app.guestEverywhere ? 'settings.picture.guest' : 'settings.picture.hint')}</p>
           {#if pictureError}<p class="error-text" role="alert">{pictureError}</p>{/if}
         </section>
 
