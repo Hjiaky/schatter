@@ -188,10 +188,10 @@ const de: Record<keyof typeof en, string> = {
   'settings.about.updateSigned': 'Die App hat geprüft, dass diese Version mit dem Release-Schlüssel von Schatter signiert ist, und prüft das Paket vor dem Installieren noch einmal.',
   'settings.about.updateHint': 'Die neue Version kommt von {server}. Nimm sie nur von einem Server, dem du vertraust: Die App hält deine Identität für jeden Server.',
   'settings.about.getApp': 'Desktop-App holen',
-  'settings.about.twoApps': 'Es gibt zwei. Beide können dasselbe; du kannst auch beide nebeneinander benutzen.',
+  'settings.about.twoApps': 'Du hast die Wahl: Beide verbinden sich mit denselben Servern und lassen sich nebeneinander benutzen.',
   'settings.about.nativeApp': 'Rust-Client',
   'settings.about.nativeHint':
-    'Ein eigenständiges Programm ohne Browser darin. Neu und noch nicht auf vielen Rechnern erprobt. Es legt eine eigene Identität an: Um dieselbe Person zu bleiben, exportiere deine unter „Profil“ und importiere sie dort. Neue Versionen lädst du selbst herunter.',
+    'Ein eigenständiges Programm ohne Browser darin. Neu, noch nicht auf vielen Rechnern erprobt und noch ohne Karten und Cases. Es legt eine eigene Identität an: Um dieselbe Person zu bleiben, exportiere deine unter „Profil“ und importiere sie dort. Neue Versionen lädst du selbst herunter.',
   'settings.about.webApp': 'App mit Web-Client',
   'settings.about.appHint':
     'Genau das, was du hier siehst, mit eigenem Fenster. Dazu ein Symbol im Infobereich, das zeigt, ob du stumm bist, und Tasten zum Stummschalten, die auch bei einem Spiel im Vordergrund wirken.',

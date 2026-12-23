@@ -966,6 +966,26 @@
             </T>
           </p>
         </section>
+        {#if app.homeOffers.length > 0}
+          <section>
+            <h3>{t('settings.about.getApp')}</h3>
+            {#if app.homeOffers.length > 1}<p class="hint">{t('settings.about.twoApps')}</p>{/if}
+            {#each app.homeOffers as offer (offer.app)}
+              <div class="offer" data-testid="offer-{offer.app}">
+                <h4>{t(offer.app === 'native' ? 'settings.about.nativeApp' : 'settings.about.webApp')}</h4>
+                <p class="hint">{t(offer.app === 'native' ? 'settings.about.nativeHint' : 'settings.about.appHint')}</p>
+                <p class="hint">
+                  <a href={offer.href} target="_blank" rel="noopener" data-testid="{offer.app}-download">{t('settings.about.download', { version: offer.version })}</a>
+                  ({formatBytes(offer.size)})
+                </p>
+                <p class="hint">
+                  <!-- i18n-check: an algorithm's name, the same in every language -->
+                  <Term tip={t('settings.about.hashTip')}>SHA-256</Term>: <code class="hash selectable">{offer.sha256}</code>
+                </p>
+              </div>
+            {/each}
+          </section>
+        {/if}
         <section>
           <h3>{t('settings.about.changes')}</h3>
           <p class="hint">{t('settings.about.changesHint')}</p>
@@ -995,26 +1015,6 @@
                 </p>
               {/if}
             {/if}
-          </section>
-        {/if}
-        {#if app.homeOffers.length > 0}
-          <section>
-            <h3>{t('settings.about.getApp')}</h3>
-            {#if app.homeOffers.length > 1}<p class="hint">{t('settings.about.twoApps')}</p>{/if}
-            {#each app.homeOffers as offer (offer.app)}
-              <div class="offer" data-testid="offer-{offer.app}">
-                <h4>{t(offer.app === 'native' ? 'settings.about.nativeApp' : 'settings.about.webApp')}</h4>
-                <p class="hint">{t(offer.app === 'native' ? 'settings.about.nativeHint' : 'settings.about.appHint')}</p>
-                <p class="hint">
-                  <a href={offer.href} target="_blank" rel="noopener" data-testid="{offer.app}-download">{t('settings.about.download', { version: offer.version })}</a>
-                  ({formatBytes(offer.size)})
-                </p>
-                <p class="hint">
-                  <!-- i18n-check: an algorithm's name, the same in every language -->
-                  <Term tip={t('settings.about.hashTip')}>SHA-256</Term>: <code class="hash selectable">{offer.sha256}</code>
-                </p>
-              </div>
-            {/each}
           </section>
         {/if}
       {/if}
@@ -1119,8 +1119,20 @@
     color: var(--text-2);
   }
 
-  .offer + .offer {
-    margin-top: var(--s4);
+  .offer {
+    display: grid;
+    gap: var(--s1);
+    margin-top: var(--s3);
+  }
+
+  .offer h4,
+  .offer p {
+    margin: 0;
+  }
+
+  .offer h4 {
+    font-size: inherit;
+    font-weight: var(--w-strong);
   }
 
   .hash {

@@ -182,10 +182,10 @@ export default {
   'settings.about.updateSigned': 'The app has checked that this version is signed with the Schatter release key, and checks the package again before it installs it.',
   'settings.about.updateHint': 'The new version comes from {server}. Only take it from a server you trust: the app holds your identity for every server.',
   'settings.about.getApp': 'Get the desktop app',
-  'settings.about.twoApps': 'There are two. Both can do the same; you can use them side by side.',
+  'settings.about.twoApps': 'The choice is yours: both connect to the same servers, and you can use them side by side.',
   'settings.about.nativeApp': 'Rust client',
   'settings.about.nativeHint':
-    'A program of its own, with no browser inside. New, and not tried on many computers yet. It makes an identity of its own: to stay the same person, export yours under “Profile” and import it there. New versions you download yourself.',
+    'A program of its own, with no browser inside. New, not tried on many computers yet, and still without cards and cases. It makes an identity of its own: to stay the same person, export yours under “Profile” and import it there. New versions you download yourself.',
   'settings.about.webApp': 'App with the web client',
   'settings.about.appHint':
     'Just what you see here, in a window of its own. Also a tray icon that shows whether you are muted, and keys for muting that work while a game is in front.',
