@@ -36,5 +36,11 @@ without libFuzzer:
 cargo run --release --example repro -- log-bytes   # or: reactions, purged, twice
 ```
 
+`found/verify_sigs-honest-invalid-fields-min` was the target's fault, not the
+core's: an honest signature over fields the rules refuse (an empty channel, a
+time nobody may name) does not verify, by design, and `verify_sigs` now asks
+for a pass only where the fields are fit. Run it with
+`cargo +nightly fuzz run --fuzz-dir . verify_sigs found/verify_sigs-honest-invalid-fields-min`.
+
 Without nightly, `cargo build --release` (stable) still checks that the
 targets compile against the current core.

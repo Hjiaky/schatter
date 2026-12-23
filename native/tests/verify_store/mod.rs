@@ -42,6 +42,7 @@ async fn server(dir: &std::path::Path, extra: &[&str]) -> (String, Option<String
         "--voice-port=0".to_owned(),
         "--voice-ip=127.0.0.1".to_owned(),
         format!("--data-dir={}", dir.display()),
+        "--guest-mode=off".to_owned(),
     ];
     args.extend(extra.iter().map(|s| (*s).to_owned()));
     let server = schatter_server::Server::bind(Config::parse_from(args))
@@ -97,6 +98,7 @@ fn worker(store: &Arc<Store>) -> (mpsc::UnboundedSender<Cmd>, mpsc::Receiver<Upd
         identity,
         store.clone(),
         Stage::default(),
+        crate::film::Players::default(),
         Settings::default(),
         false,
     )
@@ -107,6 +109,7 @@ fn connect(cmds: &mpsc::UnboundedSender<Cmd>, address: &str, claim: Option<Strin
         address: address.to_owned(),
         invite: None,
         claim,
+        who: None,
     })
     .unwrap();
 }

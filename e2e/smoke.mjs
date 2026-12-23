@@ -247,6 +247,19 @@ try {
   await messageRow(olivia, 'Noted.').getByTestId('reply-quote').filter({ hasText: 'Olivia: Some bold words' }).waitFor();
   step('a reply shows what it answers');
 
+  // A right click on a message: its menu, with what its toolbar does, and its entries do it.
+  await formatted.locator('.text').click({ button: 'right' });
+  const messageMenu = gus.getByTestId('message-menu');
+  await messageMenu.waitFor();
+  const entries = await messageMenu.getByRole('menuitem').evaluateAll((all) => all.map((b) => b.dataset.testid));
+  if (entries.join() !== 'mm-reply,mm-react,mm-copy-text') throw new Error(`the menu of someone else's message holds ${entries}`);
+  await messageMenu.getByTestId('mm-reply').click();
+  await messageMenu.waitFor({ state: 'detached' });
+  await gus.getByTestId('replying').waitFor();
+  await gus.getByTestId('replying').locator('button.link').click();
+  await gus.getByTestId('replying').waitFor({ state: 'detached' });
+  step('a right click on a message opens its menu, and Reply there answers it');
+
   await formatted.hover();
   await formatted.getByTestId('message-react').click();
   await gus.getByTestId('emoji-search').fill('thumbs up');
@@ -458,6 +471,15 @@ try {
   await olivia.getByTestId('server-menu').click();
   await olivia.getByTestId('open-files').click();
   await olivia.getByTestId('files-tree').waitFor();
+  // The owner starts at the files of all channels: a flat list that says where each one is.
+  const placed = olivia.getByTestId('files-row').filter({ hasText: 'notes.txt' });
+  await placed.waitFor();
+  if ((await olivia.getByTestId('files-upload').count()) !== 0) throw new Error('an upload into all channels at once is offered');
+  await olivia.getByTestId('files-filter').fill('no such file');
+  await placed.waitFor({ state: 'detached' });
+  await olivia.getByTestId('files-filter').fill('NOTES');
+  await placed.getByTestId('files-channel').filter({ hasText: 'general' }).click();
+  step('the owner finds a file among those of all channels and goes to its channel');
   await olivia.getByTestId('files-upload').waitFor();
   // No upload where the server takes none, nor where `attach` is missing: changed in the page's
   // own state for a moment, as the server would tell it.
@@ -763,7 +785,7 @@ try {
   await gus.getByTestId('channel-hideout').waitFor();
   await olivia.getByTestId('channel-hideout').hover();
   await olivia.getByTestId('channel-settings-hideout').click();
-  await olivia.getByTestId('acl-change-view').click();
+  await olivia.getByTestId('visible-to').selectOption('custom');
   await olivia.getByTestId('acl-group-crew').check();
   await olivia.getByTestId('acl-save').click();
   await olivia.getByTestId('acl-view').filter({ hasText: 'crew' }).waitFor();
@@ -2635,6 +2657,8 @@ try {
     mimeType: 'application/json',
     buffer: Buffer.from(JSON.stringify({ type: 'schatter-identity', v: 1, secret: '5a'.repeat(32), name: 'Hedda' })),
   });
+  // Replacing an identity is asked first; until then nothing has changed.
+  await gus.getByTestId('identity-replace').click();
   await gus.getByTestId('avatar-remove').waitFor({ state: 'detached' });
   await gus.keyboard.press('Escape');
   await gus.getByTestId('invite-input').fill(inviteLink);

@@ -5,16 +5,22 @@
 //! but sound in -1..1; and after it, a voice still opens the gate.
 
 use schatter_gate::corpus::{Random, sentence};
-use schatter_gate::{FRAME, Gate, MAX_SENSITIVITY, Mode, Settings};
+use schatter_gate::{FRAME, Gate, MAX_THRESHOLD_DB, MIN_THRESHOLD_DB, Mode, Settings, step_db};
 
 fn all_settings() -> Vec<Settings> {
     let mut out = Vec::new();
     for mode in [Mode::Always, Mode::Voice] {
         for clean in [false, true] {
-            for sensitivity in [0, 6, MAX_SENSITIVITY] {
+            for threshold_db in [
+                MIN_THRESHOLD_DB,
+                -47,
+                step_db(0),
+                step_db(6),
+                MAX_THRESHOLD_DB,
+            ] {
                 out.push(Settings {
                     mode,
-                    sensitivity,
+                    threshold_db,
                     clean,
                     level: clean,
                     hold_ms: schatter_gate::HOLD_MS,
@@ -80,7 +86,7 @@ fn numbers_that_are_not_numbers() {
             }
             feed(&mut gate, &f);
         }
-        if settings.sensitivity > 0 {
+        if settings.threshold_db < step_db(0) {
             assert!(still_hears(&mut gate), "{settings:?}: deaf after garbage");
         }
     }
@@ -184,7 +190,7 @@ fn settings_change_at_any_moment() {
         gate.set(Settings::unpack(packed));
         feed(&mut gate, f);
         gate.set(Settings {
-            sensitivity: u8::MAX,
+            threshold_db: i8::MAX,
             ..Settings::unpack(packed)
         });
         feed(&mut gate, f);

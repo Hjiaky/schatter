@@ -9,7 +9,10 @@
 
 use std::time::Instant;
 
-use schatter_video::{Content, Decoder, Encoder, Picture, is_keyframe};
+use schatter_video::{
+    Content, Decoder, Encoder, I420, Picture, bgra_to_i420, encode_or_fall_back, is_keyframe,
+    untried_hardware_encoder,
+};
 
 fn page(width: u32, height: u32, tick: u32) -> Picture {
     let (w, h) = (width as usize, height as usize);
@@ -82,7 +85,34 @@ fn stream(name: &str, mut encode: impl FnMut(&Picture, bool) -> Result<Vec<u8>, 
     );
 }
 
+/// How the screen is read.
+#[cfg(windows)]
+fn way(capturer: &schatter_video::capture::Capturer) -> &'static str {
+    capturer.way().map_or("nothing yet", |way| way.name())
+}
+
+#[cfg(not(windows))]
+fn way(_: &schatter_video::capture::Capturer) -> &'static str {
+    "X11"
+}
+
+/// Prints what the crate logs: which encoder a share is encoded on, and
+/// why not the graphics card's.
+struct Said;
+
+impl log::Log for Said {
+    fn enabled(&self, m: &log::Metadata) -> bool {
+        m.level() <= log::Level::Info
+    }
+    fn log(&self, r: &log::Record) {
+        println!("  log: {}", r.args());
+    }
+    fn flush(&self) {}
+}
+
 fn main() {
+    log::set_logger(&Said).ok();
+    log::set_max_level(log::LevelFilter::Info);
     println!(
         "schatter probe {}, {} cores",
         env!("CARGO_PKG_VERSION"),
@@ -102,22 +132,52 @@ fn main() {
             match failed {
                 Some(why) => println!("screen: FAILED: {why}"),
                 None => println!(
-                    "screen: {w}x{h}, read {}, {:.1} ms a look",
-                    if capturer.shared() {
-                        "the fast way"
-                    } else {
-                        "the slow way"
-                    },
+                    "screen: {w}x{h}, read by {}, {:.1} ms a look",
+                    way(&capturer),
                     at.elapsed().as_secs_f64() * 1000.0 / 60.0
                 ),
             }
         }
         Err(why) => println!("screen: cannot be read: {why}"),
     }
-    #[cfg(windows)]
-    match schatter_video::MfEncoder::new(1920, 1080, 30.0, 6_000_000) {
-        Ok(mut card) => stream("graphics card", |p, k| card.encode(p, k)),
+    // What the card's encoder hands back, without a trial first (its frames
+    // are checked and decoded all the same).
+    match untried_hardware_encoder(1920, 1080, 30.0, 6_000_000) {
+        Ok(mut card) => {
+            let name = format!("graphics card ({}), untried", card.name());
+            stream(&name, |p, k| card.encode(p, k));
+        }
         Err(why) => println!("graphics card: no encoder ({why})"),
+    }
+    // And as a share that asks for the card uses it: tried first, left for
+    // the processor at the first thing wrong. The lines in between are what
+    // the program's log would say of it.
+    match schatter_video::encoder(1920, 1080, 30.0, 6_000_000, true, Content::Sharp) {
+        Ok(mut shared) => {
+            let on = |hardware| {
+                if hardware {
+                    "graphics card"
+                } else {
+                    "processor"
+                }
+            };
+            let began = shared.hardware();
+            stream("as a share encodes", |p, k| {
+                let data = bgra_to_i420(&p.bgra, p.width, p.height)?;
+                let frame = I420 {
+                    width: p.width,
+                    height: p.height,
+                    data,
+                };
+                encode_or_fall_back(&mut shared, &frame, k, Content::Sharp)
+            });
+            println!(
+                "a share: began on the {}, ended on the {}",
+                on(began),
+                on(shared.hardware())
+            );
+        }
+        Err(why) => println!("a share: no encoder ({why})"),
     }
     for (name, content) in [
         ("processor, text", Content::Sharp),

@@ -287,6 +287,12 @@ client → act  {"k":"file_delete","file":id,"name":"/maps/a.zip"}
 server → file_changed {channel, msg, files: [{id, h, n}]}    to everyone who views the channel
 ```
 
+- With `files_list {channel: ""}` (feature `files_all`) the owner and admins, who see every
+  channel anyway, get the files of all channels in one list: `files {channel: "", entries,
+  more?}`, the newest first, each entry with the `channel` it is in. It is cut at the same 2000
+  rows, and `more: true` says that it was. Conversations are not in it, nor anything left of a
+  channel that is gone. A moderator is refused, also one who manages the files of every channel
+  there is: which channels exist beyond those is not theirs to learn.
 - `Message` gains `files: [{id, h, n}]`: the attachments that still exist, with their current
   names. It is set by the server and not signed. An entry of the signed `meta.files` whose `h` is
   missing there was removed; the client shows "file removed" in its place.
@@ -315,6 +321,14 @@ server → file_changed {channel, msg, files: [{id, h, n}]}    to everyone who v
   and a file is known by its id.
 
 ### 8.4 Interface
+
+For the owner and admins the tree starts with **All channels**, which is also where the browser
+opens from the server menu: one flat list without folders, the newest first, with the channel of
+each file as a column that leads to that channel, sortable by every column, and a field that
+filters by name. Renaming, moving within the channel, deleting and "Show in chat" work there as
+in a channel; uploading and new folders need one. While it is open it is asked for again when a
+file anywhere changes, by the web client at most once a second, by the native client one answer
+at a time.
 
 Opened from the server menu ("Files") and from a channel's menu ("Files", opening at that
 channel). A wide dialog:

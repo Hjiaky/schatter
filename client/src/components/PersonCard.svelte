@@ -11,7 +11,7 @@
   import { people } from '../lib/people.svelte';
   import { MAX_POKE_LEN, rankOf, type Role } from '../lib/protocol';
   import { MAX_VOLUME } from '../lib/settings.svelte';
-  import { ONE_DECIMAL, copyText, formatBytes, formatDate, formatDayShort, formatSpan, settle, shortId } from '../lib/util';
+  import { ONE_DECIMAL, copyText, formatBytes, formatDate, formatDayShort, formatSpan, fingerprint, settle } from '../lib/util';
   import Icon from './Icon.svelte';
   import UserCard from './UserCard.svelte';
 
@@ -376,7 +376,7 @@
     <UserCard
       {id}
       name={self ? t('people.nameYou', { name }) : name}
-      key={shortId(id)}
+      key={fingerprint(id)}
       fullKey={id}
       src={conn.avatarOf(id)}
       background={conn.cardOf(id)}
@@ -404,12 +404,12 @@
             </button>
           {/if}
         {:else}
-          {#if member && conn.has('dm')}
+          {#if member && conn.has('dm') && conn.canReach(id)}
             <button class="btn primary" data-testid="member-message" title={t('people.message')} onclick={message}>
               <span class="truncate">{t('people.message')}</span>
             </button>
           {/if}
-          {#if member?.online && conn.has('poke')}
+          {#if member?.online && conn.has('poke') && conn.canReach(id)}
             <button
               class="btn"
               data-testid="member-poke"
@@ -532,7 +532,7 @@
     <button class="menu-item" role="menuitem" data-testid="member-copy-id" onclick={() => copyId(id)}>
       {copied ? t('common.copied') : t('people.copyIdentity')}
     </button>
-    {#if about && conn.has('presence')}
+    {#if about && conn.has('presence') && (aboutSelf || !conn.isGuest)}
       <button class="menu-item" role="menuitem" data-testid="presence-details" aria-expanded={details} onclick={() => (details = !details)}>
         {t('people.connection')}
         <span class="turn"><Icon name="chevron" size={14} /></span>

@@ -54,7 +54,7 @@ import {
   type Storage,
   type VoiceState,
 } from './protocol';
-import { CHECKED_MAX, THUMB_MAX, bodyUpTo, filedAs, filesLabel, mediaType, parseMetaFiles, pictureType, safeFileName, sha256Hex, stripMetadata, thumbnail } from './files';
+import { CHECKED_MAX, SLOWED, THUMB_MAX, bodyUpTo, filedAs, filesLabel, mediaType, parseMetaFiles, pictureType, safeFileName, sha256Hex, stripMetadata, thumbnail } from './files';
 import { NO_CASES, applyCases, mendMember, readCases, readCasesGroup, readGain, readItem } from './cases';
 import { CHANNEL_ID, MSG_ID, USER_ID, readFrame } from './frames';
 import { snippet } from './inbox';
@@ -265,6 +265,8 @@ export interface ConnHooks {
   identity(): Identity;
   isViewing(conn: ServerConn, channelId: string): boolean;
   onReady(conn: ServerConn): void;
+  /** We were a guest here and are a member now, on a connection that stayed. */
+  onAdmitted(conn: ServerConn): void;
   /**
    * The connection broke, or it gave up. It tries again by itself unless its `status` is
    * `error` or `needs_invite` by now: then nothing more comes of it until the user acts.
@@ -495,6 +497,9 @@ export class ServerConn {
   highlight = $state<string | null>(null);
   /** The browser's view of each channel's files, as last asked; empty while the browser is closed. */
   fileEntries = $state.raw<Record<string, FileEntry[]>>({});
+  /** The list of all channels, under `''`, holds only the newest of them. */
+  filesMore = $state(false);
+  private allFilesSoon: ReturnType<typeof setTimeout> | null = null;
   /** Bytes kept and allowed; admins only. */
   storage = $state<Storage | null>(null);
   /** What we have of cases: how many unopened, our items, the one we wear. Read strictly from what the server says. */
@@ -685,23 +690,49 @@ export class ServerConn {
     return this.channels.filter((c) => c.kind !== 'dm' && this.hasChat(c) && this.can(c.id, 'manage_messages'));
   }
 
+  /** Whether the browser can list the files of every channel at once: for admins, where the server does. */
+  get allFiles(): boolean {
+    return this.has('files') && this.has('files_all') && this.canManage;
+  }
+
   /** Whether we may rename, move or delete a file of this uploader: the rule for deleting messages. */
   canActOnFile(uploader: string): boolean {
     if (uploader === this.me?.id) return true;
     const mine = rankOf(this.me?.role ?? 'member');
     // A former member counts as lowest.
     const theirs = rankOf(this.members[uploader]?.role ?? 'member');
-    return theirs < mine || (mine < 1 && theirs === 0);
+    return theirs < mine || (mine < rankOf('mod') && theirs === mine);
   }
 
   get canModerate(): boolean {
-    return !!this.me && rankOf(this.me.role) >= 1 && this.has('mod');
+    return !!this.me && rankOf(this.me.role) >= rankOf('mod') && this.has('mod');
   }
 
   get canInvite(): boolean {
     if (!this.me) return false;
     if (!this.has('mod')) return this.canManage;
-    return rankOf(this.me.role) >= 1 || (!!this.info?.member_invites && !this.timedOutUntil);
+    if (this.isGuest) return false;
+    return rankOf(this.me.role) >= rankOf('mod') || (!!this.info?.member_invites && !this.timedOutUntil);
+  }
+
+  /** Whether guest mode is on: whoever only joined is a guest, until a moderator makes them a member. */
+  get guestMode(): boolean {
+    return this.has('guests') && this.info?.guests === true;
+  }
+
+  /** Whether we are a guest here: we see what is open to guests, since we joined, and may do less. */
+  get isGuest(): boolean {
+    return this.guestMode && this.me?.role === 'member';
+  }
+
+  /** Whether we may switch guest mode on and off here: the owner. */
+  get canSwitchGuests(): boolean {
+    return this.me?.role === 'owner' && this.has('guests');
+  }
+
+  /** Whether we may write to `user` alone or poke them: a guest only whom they have a conversation with. */
+  canReach(user: string): boolean {
+    return !this.isGuest || this.channels.some((c) => c.kind === 'dm' && c.peer === user);
   }
 
   /** When our own timeout ends, or null if we are not timed out. */
@@ -725,7 +756,7 @@ export class ServerConn {
     // who does not outrank them.
     const mine = rankOf(this.me?.role ?? 'member');
     const theirs = rankOf(this.members[m.author]?.role ?? 'member');
-    return this.can(m.channel, 'manage_messages') && (theirs < mine || (mine < 1 && theirs === 0));
+    return this.can(m.channel, 'manage_messages') && (theirs < mine || (mine < rankOf('mod') && theirs === mine));
   }
 
   /** Whether we may do `perm` in a channel. */
@@ -1172,7 +1203,12 @@ export class ServerConn {
         break;
       }
       case 'files':
-        if (!this.filesOpen || !this.channel(msg.channel)) break;
+        if (!this.filesOpen) break;
+        if (msg.channel === '') {
+          if (!this.allFiles) break;
+          msg.entries = msg.entries.filter((e) => this.channel(e.channel ?? ''));
+          this.filesMore = msg.more ?? false;
+        } else if (!this.channel(msg.channel)) break;
         this.fileEntries = { ...this.fileEntries, [msg.channel]: msg.entries };
         for (const e of msg.entries) this.wantName(e.uploader);
         break;
@@ -1378,6 +1414,7 @@ export class ServerConn {
           const { [msg.id]: _, ...rest } = this.fileEntries;
           this.fileEntries = rest;
         }
+        this.refreshAllFiles();
         for (const [user, v] of Object.entries(this.voice)) {
           if (v.channel === msg.id) this.drop('voice', user);
         }
@@ -1421,6 +1458,8 @@ export class ServerConn {
         this.hooks.onVoiceClosed(this, msg.reason);
         break;
       case 'error':
+        // Said in the reader's language, wherever it ends up being shown.
+        if (msg.code === 'guest') msg.message = t('core.guest.refused');
         if (msg.ref && this.ephWaits.has(msg.ref)) {
           this.ephWaits.get(msg.ref)!.fail(new Error(msg.message || msg.code));
           break;
@@ -1576,7 +1615,7 @@ export class ServerConn {
 
   /** `picture` is a `data:` URL of a wide band, or null to remove the picture. */
   setCard(picture: string | null): boolean {
-    if (!this.has('card')) return false;
+    if (!this.has('card') || (picture && this.isGuest)) return false;
     return this.send({ t: 'set_card', data: picture?.split(',')[1] });
   }
 
@@ -1632,7 +1671,7 @@ export class ServerConn {
    * nothing.
    */
   tableJoin(id: string, channel: string): boolean {
-    if (!this.has('table')) return false;
+    if (!this.has('table') || this.isGuest) return false;
     if (this.tables.size >= MAX_TABLES && !this.tables.has(id)) return false;
     if (!this.tables.has(id)) this.tables.set(id, []);
     return this.send({ t: 'table_join', id, channel });
@@ -1806,6 +1845,7 @@ export class ServerConn {
       // The connection never dropped, so what is loaded is still complete:
       // only channels we no longer see are let go.
       for (const id of Object.keys(this.logs)) if (!this.channel(id)) delete this.logs[id];
+      if (this.listedAsGuest !== this.isGuest) this.forgetLogs();
     } else {
       // History is refetched on demand after a (re)connect.
       this.logs = {};
@@ -1828,7 +1868,12 @@ export class ServerConn {
 
     // The browser may be open: what it holds could be stale after the gap.
     for (const id of Object.keys(this.fileEntries)) {
-      if (this.channel(id)) this.loadFiles(id);
+      if (id === '' ? this.allFiles : this.channel(id)) this.loadFiles(id);
+    }
+    // No longer an admin: what only admins are shown goes.
+    if ('' in this.fileEntries && !this.allFiles) {
+      const { '': _, ...rest } = this.fileEntries;
+      this.fileEntries = rest;
     }
 
     this.prefs = msg.prefs ?? {};
@@ -1869,7 +1914,8 @@ export class ServerConn {
     if (this.has('archive')) this.moveArchive(proven);
 
     if (!this.hasChat(this.channel(this.activeChannel))) {
-      this.activeChannel = this.textChannels[0]?.id ?? null;
+      // Without a text channel, as for a guest who sees the lobby alone: what is written in a voice channel.
+      this.activeChannel = (this.textChannels[0] ?? this.voiceChannels.find((c) => this.hasChat(c)))?.id ?? null;
     }
     this.status = 'ready';
     if (this.activeChannel) {
@@ -1877,7 +1923,34 @@ export class ServerConn {
       if (this.hooks.isViewing(this, this.activeChannel)) this.markRead(this.activeChannel);
     }
     this.hooks.onInfo(this);
+    const admitted = this.listedAsGuest && !this.isGuest;
+    this.listedAsGuest = this.isGuest;
     if (!resync) this.hooks.onReady(this);
+    else if (admitted) this.hooks.onAdmitted(this);
+  }
+
+  /** Whether we were a guest when the server last listed what we see. Our role arrives before that does. */
+  private listedAsGuest = false;
+
+  /**
+   * A guest is shown what was written since they joined, a member all of it: what was loaded as
+   * the one is not what the other sees, and that a log goes no further back holds no longer.
+   * What is on its way to the server stays where it was written.
+   */
+  private forgetLogs(): void {
+    for (const [id, log] of Object.entries(this.logs)) {
+      if (this.channel(id)?.kind === 'dm') continue;
+      log.items = log.items.filter((m) => m.pending || m.failed);
+      log.more = log.moreAfter = log.loaded = log.loading = false;
+      this.historyCursor.delete(id);
+      this.buffered.delete(id);
+    }
+    // What a reply points at may have been refused, or may be refused from now on.
+    this.askedPreviews.clear();
+    this.previewQueue.clear();
+    this.previewChecks = [];
+    this.previews = {};
+    this.jumpTarget = null;
   }
 
   /**
@@ -2632,7 +2705,16 @@ export class ServerConn {
    * server, so a signed file can never become a page.
    */
   private async checkedBlob(hash: string, name: string, max = CHECKED_MAX, type?: string): Promise<Blob> {
-    const res = await fetch(this.fileUrl(hash, name)).catch(() => null);
+    let res = await fetch(this.fileUrl(hash, name)).catch(() => null);
+    // A server that is slowing down our downloads (429) is asked again a little later, a few
+    // times, as the native client does: many pictures at once are otherwise shown as broken.
+    // How long to wait is the server's word, but only from one to five seconds.
+    for (let slowed = 0; res?.status === 429 && slowed < SLOWED; slowed++) {
+      const after = Number(res.headers.get('retry-after'));
+      const wait = Number.isFinite(after) ? Math.min(Math.max(after, 1), 5) : 1;
+      await new Promise((r) => setTimeout(r, wait * 1000));
+      res = await fetch(this.fileUrl(hash, name)).catch(() => null);
+    }
     if (!res?.ok) throw new Error(t('core.file.notLoaded'));
     // Held whole to be hashed, so only up to a size; the server does not get to say how much that is.
     // What broke off on the way did not load; only what is too large was not checked.
@@ -2687,7 +2769,7 @@ export class ServerConn {
     });
   }
 
-  /** Asks for the files of a channel for the open browser; they arrive in `fileEntries`. */
+  /** Asks for the files of a channel (`''`: of all) for the open browser; they arrive in `fileEntries`. */
   loadFiles(channelId: string): void {
     this.filesOpen = true;
     this.send({ t: 'files_list', channel: channelId });
@@ -2696,12 +2778,24 @@ export class ServerConn {
   /** The browser closed: its lists are let go of and no longer kept current. */
   forgetFiles(): void {
     this.filesOpen = false;
+    if (this.allFilesSoon) clearTimeout(this.allFilesSoon);
+    this.allFilesSoon = null;
     this.fileEntries = {};
   }
 
   /** Keeps a list we already hold current. */
   private refreshFiles(channelId: string): void {
     if (channelId in this.fileEntries) this.loadFiles(channelId);
+    this.refreshAllFiles();
+  }
+
+  /** The same for the list of all channels, asked for once a second at most: any channel changes it. */
+  private refreshAllFiles(): void {
+    if (!('' in this.fileEntries) || this.allFilesSoon) return;
+    this.allFilesSoon = setTimeout(() => {
+      this.allFilesSoon = null;
+      if ('' in this.fileEntries && this.allFiles) this.loadFiles('');
+    }, 1000);
   }
 
   /** Renames and/or moves a file; `file` carries where it is now. */
@@ -3150,7 +3244,7 @@ export class ServerConn {
 
   /** `picture` is a `data:` URL, or null to remove the picture. */
   setAvatar(picture: string | null): void {
-    if (this.has('avatar')) this.send({ t: 'set_avatar', data: picture?.split(',')[1] });
+    if (this.has('avatar') && !(picture && this.isGuest)) this.send({ t: 'set_avatar', data: picture?.split(',')[1] });
   }
 
   setIcon(picture: string | null): void {
@@ -3181,6 +3275,8 @@ export class ServerConn {
   }
 
   loadPresence(user: string): void {
+    // How others are connected is not told to a guest.
+    if (this.isGuest && user !== this.me?.id) return;
     if (this.has('presence') && this.send({ t: 'presence_get', user })) ServerConn.ask(this.presenceAsked, user);
   }
 
@@ -3208,8 +3304,18 @@ export class ServerConn {
     return this.send({ t: 'act', id, ts, act, sig }) ? id : null;
   }
 
-  createChannel(name: string, kind: ChannelKind): void {
-    this.act({ k: 'channel_create', name, kind }, { t: 'channel_create', name, kind });
+  /** `view`: who sees it from the start, where the server knows guest mode; without it, the default. */
+  createChannel(name: string, kind: ChannelKind, view?: string[] | null): void {
+    this.act({ k: 'channel_create', name, kind, ...(view?.length ? { view } : {}) }, { t: 'channel_create', name, kind });
+  }
+
+  /** Guest mode on or off. Going on, it can make the guests there are members, and open a lobby. */
+  setGuests(on: boolean, opts: { promote?: boolean; lobby?: string } = {}): void {
+    if (!this.canSwitchGuests) return;
+    const action: Action = { k: 'guests', on };
+    if (on && opts.promote) action.promote = true;
+    if (on && opts.lobby) action.lobby = opts.lobby;
+    this.act(action);
   }
 
   deleteChannel(id: string): void {
@@ -3368,6 +3474,7 @@ export class ServerConn {
       this.select(existing.id);
       return;
     }
+    if (!this.canReach(user)) return;
     this.pendingDm = user;
     this.send({ t: 'dm_open', user });
   }
@@ -3380,7 +3487,7 @@ export class ServerConn {
 
   /** Asks `user` for their attention, with a line that may be empty. */
   poke(user: string, text: string): void {
-    if (!this.info || !this.has('poke')) return;
+    if (!this.info || !this.has('poke') || !this.canReach(user)) return;
     const line = [...text.trim()].slice(0, MAX_POKE_LEN).join('');
     // What the server would refuse is said here, in the reader's language.
     if (!POKE_TEXT_OK.test(line)) {
@@ -3475,7 +3582,8 @@ export class ServerConn {
     if (kind === 'g') return this.groups.find((g) => g.id === id)?.name ?? t('core.acl.deletedGroup');
     return (
       {
-        member: t('core.acl.everyone'),
+        member: this.has('guests') ? t('core.acl.guestsUp') : t('core.acl.everyone'),
+        regular: t('core.acl.membersUp'),
         mod: t('core.acl.modsUp'),
         admin: t('core.acl.admins'),
         owner: t('core.acl.owner'),

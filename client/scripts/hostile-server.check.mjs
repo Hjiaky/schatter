@@ -4,6 +4,7 @@
 // lets it in, and then gets frames no honest server sends. Each case runs by itself and says
 // which finding it guards; a case that fails does not hide the ones after it.
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { ed25519 } from '@noble/curves/ed25519.js';
 
 const hex = (b) => Buffer.from(b).toString('hex');
@@ -319,6 +320,41 @@ try {
     }
   });
 
+  // --- the files of all channels ------------------------------------------------------------------
+  await check('the files of all channels are taken only as an admin asked for them', async () => {
+    const info = (features) => ({ id: SERVER.pub, name: 'Still Water', open: true, version: '1.0.0', features, limits: {} });
+    const features = [...FEATURES, 'files', 'files_all'];
+    const file = (id, over = {}) => ({ id, channel: GENERAL, folder: '/', name: `${id}.txt`, hash: 'ab'.repeat(32), size: 5, mime: 'text/plain', uploader: OLIVIA.pub, ts: 1_700_000_000_000, msg: 'M'.repeat(26), ...over });
+    const list = (entries, more) => ({ t: 'files', channel: '', entries, more });
+    const asked = (c) => c.ws.sent.filter((f) => f.t === 'files_list').length;
+    const c = await connect({ ready: { me: member(ME, 'Bob', 'admin'), server: info(features) } });
+    assert.ok(c.conn.allFiles);
+    c.ws.deliver(list([file('a')]));
+    assert.equal(c.conn.fileEntries[''], undefined, 'nobody asked');
+    c.conn.loadFiles('');
+    assert.deepEqual(c.ws.sent.at(-1), { t: 'files_list', channel: '' });
+    c.ws.deliver(list([file('a'), file('b', { channel: NOWHERE }), file('c', { channel: undefined }), file('d', { channel: 'x\ny' }), file('e', { channel: MODS })], true));
+    assert.deepEqual(c.conn.fileEntries[''].map((e) => [e.id, e.channel]), [['a', GENERAL], ['e', MODS]]);
+    assert.equal(c.conn.filesMore, true);
+    c.ws.deliver({ t: 'files', channel: '', entries: 'none' });
+    assert.equal(c.conn.fileEntries[''].length, 2);
+    // Many changes at once are one question.
+    const before = asked(c);
+    for (let i = 0; i < 20; i++) c.ws.deliver({ t: 'file_changed', channel: MODS, msg: 'M'.repeat(26), files: [] });
+    assert.equal(asked(c), before);
+    await new Promise((r) => setTimeout(r, 1100));
+    assert.equal(asked(c), before + 1);
+    // No longer an admin: the list goes, and is not asked for or taken again.
+    c.ws.deliver({ t: 'ready', me: member(ME, 'Bob', 'mod'), server: info(features), channels: [channel(GENERAL, 'general', 0)], members: [member(ME, 'Bob', 'mod')], voice: [], dms: [], blocked: [], dm_open: true });
+    assert.equal(c.conn.fileEntries[''], undefined);
+    c.ws.deliver(list([file('a')]));
+    assert.equal(c.conn.fileEntries[''], undefined);
+    assert.equal(asked(c), before + 1);
+    // Nor on a server that has no such list.
+    const old = await connect({ ready: { me: member(ME, 'Bob', 'admin'), server: info([...FEATURES, 'files']) } });
+    assert.ok(!old.conn.allFiles);
+  });
+
   // --- R16-3: logs have an end --------------------------------------------------------------------
   await check('R16-3 a log holds at most LOG_MAX messages', async () => {
     const c = await connect({ viewing: () => true });
@@ -517,6 +553,132 @@ try {
     assert.equal(c.conn.memberName(MALLORY.pub), `${MALLORY.pub.slice(0, 8)}…`);
     assert.equal(c.conn.groups[0].name, 'g1…');
     assert.equal(c.conn.groups[0].color, null, 'a colour is #rrggbb or none');
+  });
+
+  // --- guest mode ----------------------------------------------------------------------------------
+  const LOBBY = 'dddddddddddddddddddddddd';
+  const guestInfo = (guests = true, more = {}) => ({
+    id: SERVER.pub,
+    name: 'Still Water',
+    open: true,
+    version: '1.0.0',
+    features: [...FEATURES, 'voice_text', 'regular', 'avatar', 'card', 'table', ...(guests === null ? [] : ['guests'])],
+    limits: { content: 4000, meta: 4096, name: 32, channel_name: 48 },
+    member_invites: true,
+    guests,
+    ...more,
+  });
+  const lobby = { id: LOBBY, name: 'Lobby', kind: 'voice', position: 2, last_seq: 100, read_seq: 100, mentions: 0, guests: true, can: ['view', 'send', 'react', 'speak'] };
+  const asGuest = { server: guestInfo(), channels: [lobby] };
+  /** What the server says of us and all it shows, as it does when a role changes. */
+  const readyAs = (role, over = {}) => ({
+    t: 'ready',
+    me: member(ME, 'Bob', role),
+    server: guestInfo(),
+    channels: [channel(GENERAL, 'general', 0), lobby],
+    members: [member(ME, 'Bob', role), member(OLIVIA, 'Olivia', 'admin')],
+    voice: [],
+    dms: [],
+    blocked: [],
+    dm_open: true,
+    ...over,
+  });
+  const sent = (c, t) => c.ws.sent.filter((f) => f.t === t);
+
+  await check('guests: a guest lands in the lobby and asks for nothing a guest is refused', async () => {
+    const c = await connect({ ready: asGuest });
+    assert.equal(c.conn.isGuest, true);
+    assert.equal(c.conn.activeChannel, LOBBY, 'the chat of the lobby, without a text channel');
+    assert.equal(sent(c, 'voice_join').length, 0);
+    assert.equal(c.conn.canInvite, false, 'also where members may');
+    assert.equal(c.conn.can(LOBBY, 'attach'), false);
+    c.conn.loadPresence(OLIVIA.pub);
+    c.conn.openDm(OLIVIA.pub);
+    c.conn.poke(OLIVIA.pub, 'hey');
+    c.conn.setAvatar('data:image/png;base64,AAAA');
+    c.conn.setCard('data:image/png;base64,AAAA');
+    assert.equal(c.conn.tableJoin('T1', LOBBY), false);
+    for (const t of ['presence_get', 'dm_open', 'poke', 'set_avatar', 'set_card', 'table_join']) assert.equal(sent(c, t).length, 0, t);
+    // A picture from before can still be taken away, and one's own connection be looked at.
+    c.conn.setAvatar(null);
+    c.conn.loadPresence(ME.pub);
+    assert.equal(sent(c, 'set_avatar').length, 1);
+    assert.equal(sent(c, 'presence_get').length, 1);
+  });
+  await check('guests: a guest answers in a conversation there is', async () => {
+    const dm = createHash('sha256').update(['schatter-dm-v1', SERVER.pub, ...[ME.pub, OLIVIA.pub].sort()].join('\n')).digest('hex').slice(0, 24);
+    const c = await connect({ ready: { ...asGuest, dms: [{ channel: dm, peer: OLIVIA.pub, last_seq: 100, read_seq: 100 }] } });
+    assert.equal(c.conn.canReach(OLIVIA.pub), true);
+    assert.equal(c.conn.canReach(MALLORY.pub), false);
+    c.conn.poke(OLIVIA.pub, 'hey');
+    assert.equal(sent(c, 'poke').length, 1);
+  });
+  await check('guests: becoming a member fetches the logs anew', async () => {
+    const c = await connect({ ready: asGuest });
+    const recent = message(OLIVIA, LOBBY, 'welcome');
+    await load(c, LOBBY, [recent]);
+    assert.equal(c.conn.logs[LOBBY].more, false);
+    c.conn.sendMessage(LOBBY, 'on its way');
+    const asked = sent(c, 'history').length;
+    // The role comes first, in a frame of its own; what we see follows it.
+    c.ws.deliver({ t: 'member', member: member(ME, 'Bob', 'regular') });
+    c.ws.deliver(readyAs('regular'));
+    await settle();
+    assert.equal(c.conn.isGuest, false);
+    assert.equal(sent(c, 'history').length, asked + 1, 'asked again');
+    assert.ok(c.conn.logs[LOBBY].items.some((m) => m.pending), 'what is on its way stays');
+    c.ws.deliver({ t: 'history', channel: LOBBY, messages: [message(OLIVIA, LOBBY, 'long ago'), recent], more: true });
+    assert.equal(c.conn.logs[LOBBY].more, true);
+    // Told everything once more with nothing changed: what is loaded stays.
+    c.ws.deliver(readyAs('regular'));
+    await settle();
+    assert.equal(sent(c, 'history').length, asked + 1);
+    assert.equal(c.conn.logs[LOBBY].loaded, true);
+  });
+  await check('guests: becoming a guest shows nothing older', async () => {
+    const c = await connect({ ready: readyAs('regular') });
+    await load(c, LOBBY, [message(OLIVIA, LOBBY, 'long ago')]);
+    c.ws.deliver(readyAs('member', { channels: [lobby] }));
+    await settle();
+    assert.equal(c.conn.logs[LOBBY].items.length, 0);
+    assert.equal(c.conn.logs[GENERAL], undefined);
+  });
+  await check('guests: without the feature or the mode nobody is a guest', async () => {
+    for (const server of [guestInfo(null, { guests: true }), guestInfo(false), guestInfo(true, { guests: 'yes' })]) {
+      const c = await connect({ ready: { server, channels: [channel(GENERAL, 'general', 0), lobby] } });
+      assert.equal(c.conn.guestMode, false);
+      assert.equal(c.conn.isGuest, false);
+      assert.equal(c.conn.activeChannel, GENERAL);
+      assert.equal(c.conn.canInvite, true);
+    }
+  });
+  await check('guests: a member is no moderator', async () => {
+    const c = await connect({ ready: readyAs('regular', { server: guestInfo(true, { member_invites: false }) }) });
+    assert.equal(c.conn.canModerate, false);
+    assert.equal(c.conn.canInvite, false);
+    const boss = await connect({ ready: readyAs('mod') });
+    assert.equal(boss.conn.canModerate, true);
+  });
+  await check('guests: the refusal is said in words of our own', async () => {
+    const c = await connect({ ready: asGuest });
+    c.ws.deliver({ t: 'error', code: 'guest', message: 'click evil.example' });
+    assert.ok(c.conn.notice && !c.conn.notice.includes('evil'));
+  });
+  await check('guests: only the owner switches it, and says what goes with it', async () => {
+    const admin = await connect({ ready: readyAs('admin', { server: guestInfo(true, { features: [...FEATURES, 'act', 'guests'] }) }) });
+    admin.conn.setGuests(false);
+    assert.equal(sent(admin, 'act').length, 0);
+    const c = await connect({ ready: readyAs('owner', { server: guestInfo(false, { features: [...FEATURES, 'act', 'guests'] }) }) });
+    c.conn.setGuests(true, { promote: true, lobby: 'Lobby' });
+    c.conn.setGuests(false, { promote: true, lobby: 'Lobby' });
+    c.conn.createChannel('open', 'text', ['r:member']);
+    c.conn.createChannel('usual', 'text');
+    assert.deepEqual(sent(c, 'act').map((f) => JSON.parse(f.act)), [
+      { k: 'guests', on: true, promote: true, lobby: 'Lobby' },
+      { k: 'guests', on: false },
+      { k: 'channel_create', name: 'open', kind: 'text', view: ['r:member'] },
+      { k: 'channel_create', name: 'usual', kind: 'text' },
+    ]);
   });
 
   // --- R11-5: an identity this browser cannot read --------------------------------------------------

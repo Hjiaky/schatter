@@ -18,35 +18,125 @@ const MAX_LEN: usize = 300;
 /// Longest host name: no longer one resolves.
 const MAX_HOST: usize = 253;
 
+/// What is said of an address without HTTPS that is not one's own.
+const PLAIN_HTTP: &str = "without HTTPS only this computer or a network of your own is \
+    connected to; use an address that starts with https://";
+
+/// Whether `host`, as [`Address::host`] holds it, is this computer or a
+/// network of one's own: localhost, 127.0.0.0/8 and ::1; the private ranges
+/// 10/8, 172.16/12, 192.168/16 and fc00::/7; what one link gives itself
+/// (169.254/16, fe80::/10); the range providers and overlay networks hand
+/// out (100.64/10); a name without a dot, which only a network of one's own
+/// can answer for; and a name under `.localhost`, `.local`, `.lan`,
+/// `.internal`, `.home.arpa` or `.fritz.box`, which nobody outside can own.
+/// Read from the whole name: `10.example.org` and `127.0.0.1.example.org`
+/// are names like any other.
+///
+/// A browser brings `2130706433`, `0x7f.1` and `127.1` into the form
+/// `127.0.0.1` before the web client asks this; nothing here does, and what
+/// a resolver makes of them differs by system. So a name whose last part is
+/// a number is one's own only as four decimal numbers without leading
+/// zeros, and any other such name is nobody's.
+pub fn private_host(host: &str) -> bool {
+    let host = host.to_ascii_lowercase();
+    let host = host.strip_suffix('.').unwrap_or(&host);
+    let host = host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(host);
+    if let Ok(v6) = host.parse::<std::net::Ipv6Addr>() {
+        let s = v6.segments();
+        if v6.is_loopback() || s[0] & 0xfe00 == 0xfc00 || s[0] & 0xffc0 == 0xfe80 {
+            return true;
+        }
+        // An IPv4 address written as IPv6.
+        return s[..5] == [0; 5]
+            && s[5] == 0xffff
+            && private_quad((s[6] >> 8) as u8, (s[6] & 255) as u8);
+    }
+    if let Ok(v4) = host.parse::<std::net::Ipv4Addr>() {
+        let [a, b, _, _] = v4.octets();
+        return private_quad(a, b);
+    }
+    let last = host.rsplit('.').next().unwrap_or("");
+    let hex = last
+        .strip_prefix("0x")
+        .is_some_and(|h| h.bytes().all(|b| b.is_ascii_hexdigit()));
+    if host.is_empty() || hex || last.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    if !host.contains('.') {
+        return true;
+    }
+    [
+        ".localhost",
+        ".local",
+        ".lan",
+        ".internal",
+        ".home.arpa",
+        ".fritz.box",
+    ]
+    .iter()
+    .any(|end| host.ends_with(end) || host == &end[1..])
+}
+
+fn private_quad(a: u8, b: u8) -> bool {
+    a == 127
+        || a == 10
+        || (a == 172 && (16..=31).contains(&b))
+        || (a == 192 && b == 168)
+        || (a == 169 && b == 254)
+        || (a == 100 && (64..=127).contains(&b))
+}
+
 impl Address {
     /// Reads `https://host`, `http://host:port`, `wss://…` or `ws://…`; a
-    /// path is ignored. Without a scheme it is `https`.
+    /// path is ignored. Without a scheme it is `https`, or `http` for this
+    /// computer or a network of one's own, where there is often no
+    /// certificate to be had. Without HTTPS only those are connected to
+    /// ([`private_host`]): anyone on the way to another could read and
+    /// change what is said.
     pub fn parse(text: &str) -> Result<Self> {
+        let address = Self::read(text)?;
+        if !address.tls && !private_host(&address.host) {
+            return Err(Error::Address(PLAIN_HTTP.into()));
+        }
+        Ok(address)
+    }
+
+    /// Whether `text` is an address that is refused only for being without
+    /// HTTPS: the one refusal a person mends by typing `https://`.
+    pub fn plain_http_refused(text: &str) -> bool {
+        Self::read(text).is_ok_and(|a| !a.tls && !private_host(&a.host))
+    }
+
+    /// The address as written, whoever's it is.
+    fn read(text: &str) -> Result<Self> {
         let text = text.trim();
         if text.len() > MAX_LEN {
             return Err(Error::Address("too long".into()));
         }
         let (scheme, rest) = match text.split_once("://") {
-            Some((scheme, rest)) => (scheme.to_ascii_lowercase(), rest),
-            None => ("https".to_owned(), text),
+            Some((scheme, rest)) => (Some(scheme.to_ascii_lowercase()), rest),
+            None => (None, text),
         };
-        let tls = match scheme.as_str() {
-            "https" | "wss" => true,
-            "http" | "ws" => false,
-            _ => return Err(Error::Address(format!("scheme {scheme:?}"))),
+        let chosen = match scheme.as_deref() {
+            Some("https" | "wss") => Some(true),
+            Some("http" | "ws") => Some(false),
+            Some(scheme) => return Err(Error::Address(format!("scheme {scheme:?}"))),
+            None => None,
         };
         let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
         if authority.contains('@') {
             return Err(Error::Address("names a user".into()));
         }
-        let default_port = if tls { 443 } else { 80 };
         let (host, port, ipv6) = if let Some(inner) = authority.strip_prefix('[') {
             let (host, after) = inner
                 .split_once(']')
                 .ok_or_else(|| Error::Address("unclosed bracket".into()))?;
             let port = match after.strip_prefix(':') {
-                Some(port) => parse_port(port)?,
-                None if after.is_empty() => default_port,
+                Some(port) => Some(parse_port(port)?),
+                None if after.is_empty() => None,
                 None => return Err(Error::Address("text after the address".into())),
             };
             if host.parse::<std::net::Ipv6Addr>().is_err() {
@@ -55,11 +145,13 @@ impl Address {
             (host, port, true)
         } else {
             match authority.rsplit_once(':') {
-                Some((host, port)) => (host, parse_port(port)?, false),
-                None => (authority, default_port, false),
+                Some((host, port)) => (host, Some(parse_port(port)?), false),
+                None => (authority, None, false),
             }
         };
         let host = host.to_ascii_lowercase();
+        let tls = chosen.unwrap_or_else(|| !private_host(&host));
+        let port = port.unwrap_or(if tls { 443 } else { 80 });
         let plain = !host.is_empty()
             && host
                 .bytes()
@@ -167,5 +259,135 @@ mod tests {
             assert!(Address::parse(&bad).is_err(), "{}", bad.len());
             assert!(Address::parse(&format!("http://{bad}")).is_err());
         }
+    }
+
+    /// The host of an address, whoever's it is.
+    fn host(address: &str) -> String {
+        Address::read(address).expect(address).host
+    }
+
+    // The lists of `client/scripts/desktop.check.mjs`, but for the three
+    // spellings only a browser brings into one form.
+    #[test]
+    fn this_computer_and_networks_of_ones_own_are_told_from_the_whole_name() {
+        for own in [
+            "http://localhost",
+            "http://LOCALHOST:8080",
+            "http://localhost.",
+            "http://dev.localhost",
+            "http://127.0.0.1",
+            "http://127.9.9.9",
+            "http://[::1]:3000",
+            "http://10.0.0.7",
+            "http://172.16.0.1",
+            "http://172.31.255.255",
+            "http://192.168.178.20",
+            "http://[fd12:3456:789a::1]",
+            "http://[fc00::1]",
+            "http://nas.local",
+            "http://NAS.Local.",
+            // A name without a dot, and the endings nobody outside can own.
+            "http://nas:3000",
+            "http://homeserver",
+            "http://box.lan",
+            "http://chat.internal",
+            "http://pi.home.arpa",
+            "http://fritz.box",
+            "http://nas.fritz.box",
+            // What a link gives itself, what an overlay network hands out,
+            // and IPv4 written as IPv6.
+            "http://169.254.1.1",
+            "http://[fe80::1]",
+            "http://[FEBF::1]",
+            "http://100.64.0.1",
+            "http://100.127.255.255",
+            "http://[::ffff:10.0.0.1]",
+            "http://[::ffff:7f00:1]",
+        ] {
+            assert!(private_host(&host(own)), "{own}");
+            assert!(Address::parse(own).is_ok(), "{own}");
+            assert!(!Address::plain_http_refused(own), "{own}");
+        }
+        for other in [
+            "http://chat.example",
+            "http://10.example.org",
+            "http://127.0.0.1.example.org",
+            "http://192.168.1.5.example.org",
+            "http://localhost.example.org",
+            "http://example.localx",
+            "http://172.15.0.1",
+            "http://172.32.0.1",
+            "http://192.169.0.1",
+            "http://11.0.0.1",
+            "http://8.8.8.8",
+            "http://[2001:db8::1]",
+            "http://[fb00::1]",
+            "http://[fec0::1]",
+            "http://[::ffff:8.8.8.8]",
+            "http://[::]",
+            "http://0.0.0.0",
+            "http://100.63.0.1",
+            "http://100.128.0.1",
+            "http://lan.example.org",
+            "http://internal.example.org",
+            "http://box.example",
+            // Numbers a resolver may read as an address: 8.8.8.8 three
+            // times, and 127.0.0.1 in the ways only a browser tidies.
+            "http://134744072",
+            "http://0x08080808",
+            "http://010.010.010.010",
+            "http://2130706433",
+            "http://0x7f.1",
+            "http://127.1",
+            "http://nas.0x",
+        ] {
+            assert!(!private_host(&host(other)), "{other}");
+            assert_eq!(
+                Address::parse(other),
+                Err(Error::Address(PLAIN_HTTP.into())),
+                "{other}"
+            );
+            assert!(Address::plain_http_refused(other), "{other}");
+        }
+    }
+
+    // As the web's `plainHttpRefused` for the desktop app, and its
+    // `parseServerAddress` for an address typed without a scheme.
+    #[test]
+    fn without_https_only_ones_own_is_connected_to() {
+        for refused in [
+            "http://chat.example",
+            "ws://chat.example:8080/ws",
+            "http://10.example.org",
+        ] {
+            assert!(Address::parse(refused).is_err(), "{refused}");
+        }
+        for taken in [
+            "http://192.168.1.5:8080",
+            "http://localhost:8080",
+            "ws://127.0.0.1:4747/ws",
+            "https://chat.example",
+            "wss://8.8.8.8",
+        ] {
+            assert!(Address::parse(taken).is_ok(), "{taken}");
+            assert!(!Address::plain_http_refused(taken), "{taken}");
+        }
+        // What is no address is not refused for being without HTTPS.
+        assert!(!Address::plain_http_refused("ftp://chat.example"));
+        assert!(!Address::plain_http_refused("http://user@chat.example"));
+        let read = |text: &str| {
+            let a = Address::parse(text).unwrap();
+            (a.tls, a.host_header())
+        };
+        assert_eq!(read("chat.example"), (true, "chat.example".into()));
+        assert_eq!(read("localhost:8080"), (false, "localhost:8080".into()));
+        assert_eq!(read("192.168.1.5"), (false, "192.168.1.5".into()));
+        assert_eq!(read("[::1]:3000"), (false, "[::1]:3000".into()));
+        assert_eq!(read("10.example.org"), (true, "10.example.org".into()));
+        assert_eq!(
+            read("127.0.0.1.example.org/#invite=abc"),
+            (true, "127.0.0.1.example.org".into())
+        );
+        assert_eq!(read("8.8.8.8:4747"), (true, "8.8.8.8:4747".into()));
     }
 }

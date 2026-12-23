@@ -1,8 +1,15 @@
 <script lang="ts">
   import { app } from '../lib/app.svelte';
   import { t, tn } from '../lib/i18n.svelte';
+  import type { ServerConn } from '../lib/server.svelte';
   import { initials } from '../lib/util';
+  import ContextMenu, { ours, pointOf, type Point } from './ContextMenu.svelte';
   import Icon from './Icon.svelte';
+  import ServerMenu from './ServerMenu.svelte';
+
+  // A right click on a server opens its menu, the one behind the chevron of its name, without
+  // switching to it.
+  let menu = $state<{ conn: ServerConn; at: Point | null; anchor: HTMLElement } | null>(null);
 </script>
 
 <nav class="rail scroll" aria-label={t('sidebar.rail.servers')}>
@@ -33,6 +40,11 @@
       aria-current={!app.dmView && s.base === app.activeBase ? 'true' : undefined}
       data-testid="server-{s.host}"
       onclick={() => app.openServer(s.base)}
+      oncontextmenu={(e) => {
+        if (!ours(e)) return;
+        e.preventDefault();
+        menu = { conn: s, at: pointOf(e), anchor: e.currentTarget };
+      }}
     >
       {#if s.iconUrl}
         <img class="icon" src={s.iconUrl} alt="" draggable="false" />
@@ -56,6 +68,15 @@
     <Icon name="plus" />
   </button>
 </nav>
+
+{#if menu && app.servers.includes(menu.conn)}
+  {@const conn = menu.conn}
+  <ContextMenu at={menu.at} anchor={menu.anchor} label={conn.name} testid="rail-menu" onclose={() => (menu = null)}>
+    {#snippet children(pick)}
+      <ServerMenu {conn} {pick} />
+    {/snippet}
+  </ContextMenu>
+{/if}
 
 <style>
   .icon {

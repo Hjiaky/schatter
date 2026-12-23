@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- What a software centre shows of the program. packaging/linux.sh puts
+     the version and its day in. -->
+<component type="desktop-application">
+  <id>de.schatter.native</id>
+  <name>Schatter</name>
+  <summary>Self-hosted voice and text chat</summary>
+  <summary xml:lang="de">Sprach- und Textchat auf dem eigenen Server</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>AGPL-3.0-or-later</project_license>
+  <developer id="de.schatter">
+    <name>Schatter</name>
+  </developer>
+  <description>
+    <p>
+      Text, voice and screen sharing with the people on a Schatter server
+      of one's own or of someone one knows. Messages are signed by their
+      authors, and the program holds every server to its key.
+    </p>
+    <p>
+      It needs a Schatter server to talk to: an address, and an invite from
+      whoever runs it.
+    </p>
+  </description>
+  <launchable type="desktop-id">schatter-native.desktop</launchable>
+  <url type="homepage">https://github.com/hjiaky/schatter</url>
+  <url type="bugtracker">https://github.com/hjiaky/schatter/issues</url>
+  <provides>
+    <binary>schatter-native</binary>
+  </provides>
+  <categories>
+    <category>Network</category>
+    <category>Chat</category>
+    <category>InstantMessaging</category>
+  </categories>
+  <content_rating type="oars-1.1">
+    <content_attribute id="social-chat">intense</content_attribute>
+    <content_attribute id="social-audio">intense</content_attribute>
+  </content_rating>
+  <releases>
+    <release version="@VERSION@" date="@DATE@"/>
+  </releases>
+</component>

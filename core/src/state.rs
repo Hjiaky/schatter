@@ -22,6 +22,13 @@ pub use crate::wire::{MAX_EMOJI, MAX_REACTIONS};
 /// again with `history`.
 pub const MAX_LOG: usize = 2000;
 
+/// Channels whose messages are kept at once, as the web client keeps them
+/// (`LOGS_MAX`): opening another lets go of the log of the one opened
+/// longest ago, and a message for a channel that has no log is kept only
+/// while there is room for one. A channel opened again asks for its
+/// newest messages again.
+pub const MAX_LOGS: usize = 24;
+
 /// The most people, channels and conversations kept. A `ready` is bounded
 /// by the size of a frame; these keep a server from growing the state
 /// beyond that one frame at a time. They are far above what a server has
@@ -109,6 +116,9 @@ pub struct State {
     pub voice: BTreeMap<String, VoiceState>,
     pub file_key: String,
     logs: HashMap<String, Log>,
+    /// The channels whose logs were opened ([`State::use_log`]) or paged,
+    /// the longest ago first; only channels that have a log.
+    log_use: Vec<String>,
     /// Names of people who wrote here and are no longer members.
     former: HashMap<String, String>,
     /// Bytes of `members` and of `voice`, as weighed here.
@@ -128,6 +138,7 @@ impl State {
             voice: BTreeMap::new(),
             file_key: String::new(),
             logs: HashMap::new(),
+            log_use: Vec::new(),
             former: HashMap::new(),
             members_bytes: 0,
             voice_bytes: 0,
@@ -141,6 +152,7 @@ impl State {
     /// Each channel and conversation is taken once, the first time it is
     /// listed; what does not fit the bounds of [`crate::wire`] not at all.
     fn ready(&mut self, ready: Ready) {
+        let was_guest = self.is_guest();
         self.me = ready.me;
         self.server = ready.server;
         let mut seen = HashSet::new();
@@ -186,6 +198,27 @@ impl State {
             .chain(self.dms.iter().map(|d| d.channel.as_str()))
             .collect();
         self.logs.retain(|id, _| known.contains(id.as_str()));
+        self.guest_changed(was_guest);
+    }
+
+    /// Whether whoever this is, is a guest here ([`ServerInfo::is_guest`]).
+    pub fn is_guest(&self) -> bool {
+        self.server.is_guest(self.me.role)
+    }
+
+    /// Whoever stopped being a guest sees older messages than before, and
+    /// whoever became one fewer: what is held of the channels says neither
+    /// ("nothing older" is no longer true), so it goes and is read again.
+    /// Conversations are the same to a guest and stay. Says whether any
+    /// of it went.
+    fn guest_changed(&mut self, was_guest: bool) -> bool {
+        if was_guest == self.is_guest() {
+            return false;
+        }
+        let dms: HashSet<&str> = self.dms.iter().map(|d| d.channel.as_str()).collect();
+        let held = self.logs.len();
+        self.logs.retain(|id, _| dms.contains(id.as_str()));
+        self.logs.len() != held
     }
 
     /// Takes in a member, or one again, within [`MAX_MEMBERS_BYTES`].
@@ -258,6 +291,45 @@ impl State {
         user.chars().take(8).collect()
     }
 
+    /// The names of people who are no longer members, by key: what an old
+    /// message's author was called. With the members' they tell people of
+    /// one name apart.
+    pub fn former_names(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.former
+            .iter()
+            .map(|(id, name)| (id.as_str(), name.as_str()))
+    }
+
+    /// A channel is opened: its log is kept, and of the others those
+    /// opened longest ago go past [`MAX_LOGS`] (a log only messages made,
+    /// that nobody opened, first).
+    pub fn use_log(&mut self, channel: &str) {
+        if !self.knows_channel(channel) {
+            return;
+        }
+        self.log_use.retain(|c| c != channel);
+        self.log_use.push(channel.to_owned());
+        self.logs.entry(channel.to_owned()).or_default();
+        self.make_room(channel);
+    }
+
+    /// Lets go of logs past [`MAX_LOGS`], never `keep`'s.
+    fn make_room(&mut self, keep: &str) {
+        while self.logs.len() > MAX_LOGS {
+            let unused = self
+                .logs
+                .keys()
+                .find(|c| *c != keep && !self.log_use.contains(c))
+                .cloned();
+            let old = unused.or_else(|| self.log_use.iter().find(|c| *c != keep).cloned());
+            let Some(old) = old else { break };
+            self.logs.remove(&old);
+            self.log_use.retain(|c| *c != old);
+        }
+        let logs = &self.logs;
+        self.log_use.retain(|c| logs.contains_key(c));
+    }
+
     /// Forgets the messages of a channel, to read it again from another
     /// place (an old message, or the newest after one).
     pub fn clear_log(&mut self, channel: &str) {
@@ -290,8 +362,10 @@ impl State {
                 // A server is its key; one that changes it in passing is
                 // not believed.
                 if server.id == self.server.id {
+                    let was_guest = self.is_guest();
                     self.server = server.clone();
                     changed.server = true;
+                    changed.messages = self.guest_changed(was_guest);
                 }
             }
             Frame::Member { member } if !member.fits() => {}
@@ -304,7 +378,9 @@ impl State {
                 } else if self.members.len() < MAX_MEMBERS || self.members.contains_key(&member.id)
                 {
                     if member.id == self.me.id {
+                        let was_guest = self.is_guest();
                         self.me = member.clone();
+                        changed.messages = self.guest_changed(was_guest);
                     }
                     self.put_member(member.clone());
                 }
@@ -339,19 +415,21 @@ impl State {
                 changed.channels = true;
             }
             Frame::ChannelDeleted { id } => {
+                // One nobody here has changes nothing, and says so.
+                let known = self.channels.len();
                 self.channels.retain(|c| c.id != *id);
-                self.logs.remove(id);
+                let had_log = self.logs.remove(id).is_some();
                 let gone: Vec<String> = self
                     .voice
                     .values()
                     .filter(|v| v.channel.as_deref() == Some(id))
                     .map(|v| v.user.clone())
                     .collect();
+                changed.voice = !gone.is_empty();
                 for user in gone {
                     self.take_voice(&user);
                 }
-                changed.channels = true;
-                changed.voice = true;
+                changed.channels = self.channels.len() != known || had_log;
             }
             Frame::Dm { dm } if !dm.fits() => {}
             Frame::Dm { dm } => {
@@ -387,6 +465,11 @@ impl State {
                         c.last_seq = c.last_seq.max(m.seq);
                         changed.channels = true;
                     }
+                    // A channel without a log gets one only while there
+                    // is room: its messages are asked for when it opens.
+                    if !self.logs.contains_key(&m.channel) && self.logs.len() >= MAX_LOGS {
+                        return changed;
+                    }
                     let log = self.logs.entry(m.channel.clone()).or_default();
                     if !log.more_after {
                         insert(log, m.clone());
@@ -403,7 +486,15 @@ impl State {
                 more_after,
             } => {
                 if self.knows_channel(channel) {
-                    let log = self.logs.entry(channel.clone()).or_default();
+                    // A page counts as opening the log, as on the web.
+                    if !self.log_use.contains(channel) {
+                        self.log_use.push(channel.clone());
+                    }
+                    self.logs.entry(channel.clone()).or_default();
+                    self.make_room(channel);
+                    let Some(log) = self.logs.get_mut(channel) else {
+                        return changed;
+                    };
                     let oldest_before = log.messages.first().map(|m| m.seq);
                     let newest_before = log.messages.last().map(|m| m.seq);
                     let was_loaded = log.loaded;
@@ -810,6 +901,7 @@ mod tests {
             topic: String::new(),
             can: vec!["view".into(), "send".into()],
             restricted: false,
+            guests: false,
         }
     }
 
@@ -893,6 +985,68 @@ mod tests {
     }
 
     #[test]
+    fn who_stops_being_a_guest_reads_the_channels_again() {
+        let me = Identity::generate("Mia").unwrap();
+        let mut first = ready(&me);
+        first.me.role = Role::Member;
+        first.server.features = vec!["guests".into()];
+        first.server.guests = true;
+        first.members = vec![first.me.clone()];
+        first.dms = vec![Dm {
+            channel: "dm".into(),
+            peer: "p".into(),
+            last_seq: 1,
+            read_seq: None,
+            archived: None,
+        }];
+        let mut state = State::new(first.clone());
+        assert!(state.is_guest());
+        // What a guest is told is all there is: nothing older.
+        let hold = |state: &mut State| {
+            for id in ["general", "dm"] {
+                state.apply(&Frame::History {
+                    channel: id.into(),
+                    messages: vec![message(&me, id, 7, "x")],
+                    more: false,
+                    more_after: false,
+                });
+            }
+        };
+        hold(&mut state);
+        // The same `ready` again changes nothing about that.
+        state.apply(&Frame::Ready(Box::new(first.clone())));
+        assert!(state.log("general").is_some());
+
+        let mut regular = first.me.clone();
+        regular.role = Role::Regular;
+        let changed = state.apply(&Frame::Member {
+            member: regular.clone(),
+        });
+        assert!(changed.messages && !state.is_guest());
+        assert!(state.log("general").is_none(), "stale: it says none older");
+        assert!(state.log("dm").is_some(), "a conversation is no channel");
+
+        // Back again, by a `ready` alone, as after a lost connection.
+        hold(&mut state);
+        state.apply(&Frame::Ready(Box::new(first.clone())));
+        assert!(state.is_guest() && state.log("general").is_none());
+
+        // The mode switched off for everyone.
+        hold(&mut state);
+        let mut off = first.server.clone();
+        off.guests = false;
+        assert!(state.apply(&Frame::Server { server: off }).messages);
+        assert!(!state.is_guest() && state.log("general").is_none());
+
+        // Nobody is a guest on a server that does not have them, whatever
+        // else it says.
+        let mut older = first.server.clone();
+        older.features.clear();
+        state.apply(&Frame::Server { server: older });
+        assert!(!state.is_guest());
+    }
+
+    #[test]
     fn a_server_cannot_grow_it_one_frame_at_a_time() {
         let me = Identity::generate("Olivia").unwrap();
         let mut state = State::new(ready(&me));
@@ -914,10 +1068,61 @@ mod tests {
                     peer: "p".into(),
                     last_seq: 0,
                     read_seq: None,
+                    archived: None,
                 },
             });
         }
         assert_eq!(state.dms.len(), MAX_DMS);
+    }
+
+    /// Logs of at most [`MAX_LOGS`] channels are kept, as the web client
+    /// keeps them: the one opened longest ago goes, never the one opened
+    /// now; a message for a channel without a log is kept only while there
+    /// is room for one; a page of history counts as opening.
+    #[test]
+    fn logs_of_so_many_channels_are_kept() {
+        let me = Identity::generate("Olivia").unwrap();
+        let mut ready = ready(&me);
+        ready.channels = (0..60)
+            .map(|n| channel(&format!("c{n}"), ChannelKind::Text, n))
+            .collect();
+        let mut state = State::new(ready);
+        let say = |state: &mut State, channel: &str, seq: i64| {
+            let mut m = message(&me, channel, seq, "x");
+            m.sig.clear();
+            state.apply(&Frame::Message { m });
+        };
+        // Messages for every channel: logs for the first so many.
+        for n in 0..60 {
+            say(&mut state, &format!("c{n}"), 1);
+        }
+        assert_eq!(state.logs.len(), MAX_LOGS);
+        assert!(state.log("c30").is_none());
+        // Opening one lets go of a log nobody opened.
+        state.use_log("c30");
+        assert_eq!(state.logs.len(), MAX_LOGS);
+        assert!(state.log("c30").is_some());
+        // Opening more than are kept: the one opened first goes.
+        for n in 31..31 + MAX_LOGS {
+            state.use_log(&format!("c{n}"));
+        }
+        assert_eq!(state.logs.len(), MAX_LOGS);
+        assert!(state.log("c30").is_none(), "opened longest ago");
+        assert!(state.log(&format!("c{}", 30 + MAX_LOGS)).is_some());
+        // A page for a channel with no log takes the place of the oldest.
+        state.apply(&Frame::History {
+            channel: "c0".into(),
+            messages: Vec::new(),
+            more: false,
+            more_after: false,
+        });
+        assert!(state.log("c0").is_some_and(|l| l.loaded));
+        assert!(state.log("c31").is_none());
+        assert_eq!(state.logs.len(), MAX_LOGS);
+        // A channel that is not there is not opened.
+        state.use_log("nowhere");
+        assert!(state.log("nowhere").is_none());
+        assert!(state.log_use.len() <= MAX_LOGS);
     }
 
     #[test]

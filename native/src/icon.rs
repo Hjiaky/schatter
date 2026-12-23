@@ -3,7 +3,7 @@
 //! `desktop/icons.mjs`).
 //!
 //! Where a desktop finds it: on Windows in the program's own resources
-//! (`build.rs`, `packaging/windows/schatter.rc`), where the window's
+//! (`build.rs`, with `packaging/windows/schatter.ico`), where the window's
 //! icon is taken from. On Linux by the window's app id, which names a
 //! desktop entry (Wayland, and the docks of X11), and in the window's
 //! `_NET_WM_ICON` (other window managers of X11). An AppImage brings its
@@ -14,8 +14,29 @@
 /// after it and names it as `StartupWMClass`.
 pub const APP_ID: &str = "schatter-native";
 
-#[cfg(target_os = "linux")]
 const MARK: &[u8] = include_bytes!("../../desktop/icons/app.png");
+/// The identity's file type, for a desktop that reads `mime/packages`.
+#[cfg(target_os = "linux")]
+const MIME: &[u8] = include_bytes!("../packaging/linux/schatter-native.mime.xml");
+
+/// The mark as the PNG file the desktop app has (a file for what wants
+/// one: the picture beside a Windows toast).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn png() -> &'static [u8] {
+    MARK
+}
+
+/// The mark as a picture of `side` pixels a side, for the window to show
+/// (the web client's `/favicon.svg` above its first question).
+pub fn mark(side: u32) -> Option<rune::Pixels> {
+    let mark = image::load_from_memory_with_format(MARK, image::ImageFormat::Png)
+        .ok()?
+        .into_rgba8();
+    let small = image::imageops::resize(&mark, side, side, image::imageops::FilterType::Lanczos3);
+    let pixels = rune::Pixels::new();
+    pixels.set(side, side, small.into_raw());
+    Some(pixels)
+}
 
 /// Writes the desktop entry and the icon it names under
 /// `$XDG_DATA_HOME` (`~/.local/share`), unless they are there as they
@@ -40,23 +61,72 @@ pub fn install() {
     else {
         return;
     };
+    // A package (deb, rpm, the tarball unpacked into a prefix) brought its
+    // own entry to where desktops look: nothing to write then, and nothing
+    // left behind once the package is taken away.
+    if std::env::var_os("APPIMAGE").is_none_or(|p| p.is_empty())
+        && packaged(&exec, &data, std::env::var_os("XDG_DATA_DIRS"))
+    {
+        return;
+    }
     let icon = data.join("icons").join(format!("{APP_ID}.png"));
     let file = data.join("applications").join(format!("{APP_ID}.desktop"));
+    let mime = data.join("mime/packages").join(format!("{APP_ID}.xml"));
     let want = entry(&exec.to_string_lossy(), &icon.to_string_lossy());
     let fresh = std::fs::read_to_string(&file).is_ok_and(|have| have == want)
-        && std::fs::read(&icon).is_ok_and(|have| have == MARK);
+        && std::fs::read(&icon).is_ok_and(|have| have == MARK)
+        && std::fs::read(&mime).is_ok_and(|have| have == MIME);
     if fresh {
         return;
     }
     let written = (|| -> std::io::Result<()> {
         std::fs::create_dir_all(data.join("icons"))?;
         std::fs::create_dir_all(data.join("applications"))?;
+        std::fs::create_dir_all(data.join("mime/packages"))?;
         std::fs::write(&icon, MARK)?;
+        std::fs::write(&mime, MIME)?;
         std::fs::write(&file, &want)
     })();
     if let Err(e) = written {
         eprintln!("could not write {}: {e}", file.display());
+        return;
     }
+    // The desktop learns the identity's file type from what it made of
+    // the folder (once, while this waits; without the tool it does not).
+    let _ = std::process::Command::new("update-mime-database")
+        .arg(data.join("mime"))
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+}
+
+/// Whether the program at `exec` lies in a prefix (`<prefix>/bin`) whose
+/// `share` desktops read (`dirs`, which is `$XDG_DATA_DIRS`, or `data`,
+/// the user's own) and which has the entry.
+#[cfg(target_os = "linux")]
+fn packaged(
+    exec: &std::path::Path,
+    data: &std::path::Path,
+    dirs: Option<std::ffi::OsString>,
+) -> bool {
+    let Some(share) = exec
+        .parent()
+        .and_then(|bin| bin.parent())
+        .map(|prefix| prefix.join("share"))
+    else {
+        return false;
+    };
+    let dirs = dirs
+        .filter(|d| !d.is_empty())
+        .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+    let read = std::env::split_paths(&dirs)
+        .take(64)
+        .chain([data.to_owned()])
+        .any(|dir| dir.components().eq(share.components()));
+    read && share
+        .join("applications")
+        .join(format!("{APP_ID}.desktop"))
+        .is_file()
 }
 
 /// The desktop entry: `packaging/linux/schatter-native.desktop`, with the
@@ -76,7 +146,7 @@ fn entry(exec: &str, icon: &str) -> String {
     let quoted = quoted.replace(['\n', '\r'], " ");
     let icon = icon.replace(['\n', '\r'], " ");
     format!(
-        "[Desktop Entry]\nType=Application\nName=Schatter\nComment=Self-hosted voice and text chat\nExec={quoted}\nIcon={icon}\nCategories=Network;Chat;InstantMessaging;AudioVideo;\nTerminal=false\nStartupWMClass={APP_ID}\n"
+        "[Desktop Entry]\nType=Application\nName=Schatter\nComment=Self-hosted voice and text chat\nExec={quoted} %U\nIcon={icon}\nCategories=Network;Chat;InstantMessaging;\nTerminal=false\nMimeType=application/x-schatter-identity;\nStartupWMClass={APP_ID}\n"
     )
 }
 
@@ -203,11 +273,36 @@ mod tests {
     fn the_entry_quotes_the_path_and_names_the_app_id() {
         let e = entry("/opt/my \"apps\"/$x\nschatter", "/home/a/icon.png");
         assert!(
-            e.contains("Exec=\"/opt/my \\\"apps\\\"/\\$x schatter\"\n"),
+            e.contains("Exec=\"/opt/my \\\"apps\\\"/\\$x schatter\" %U\n"),
             "{e}"
         );
         assert!(e.contains("StartupWMClass=schatter-native\n"));
-        assert_eq!(e.lines().count(), 9);
+        assert!(e.contains(" %U\n") && e.contains("MimeType=application/x-schatter-identity;\n"));
+        assert_eq!(e.lines().count(), 10);
+    }
+
+    #[test]
+    fn a_package_s_own_entry_is_found_only_where_desktops_read() {
+        let root = std::env::temp_dir().join(format!("schatter-icon-{}", std::process::id()));
+        let (usr, home) = (root.join("usr"), root.join("home/.local/share"));
+        let exec = usr.join("bin").join(APP_ID);
+        let dirs = |d: &std::path::Path| Some(d.as_os_str().to_owned());
+        std::fs::create_dir_all(usr.join("share/applications")).expect("a directory");
+        // No entry there yet.
+        assert!(!packaged(&exec, &home, dirs(&usr.join("share"))));
+        std::fs::write(
+            usr.join("share/applications/schatter-native.desktop"),
+            "[Desktop Entry]\n",
+        )
+        .expect("an entry");
+        assert!(packaged(&exec, &home, dirs(&usr.join("share"))));
+        // Unpacked into the user's own prefix.
+        assert!(packaged(&exec, &usr.join("share"), None));
+        // Unpacked somewhere no desktop reads: the program writes its own.
+        assert!(!packaged(&exec, &home, None));
+        assert!(!packaged(&exec, &home, dirs(&root.join("opt/share"))));
+        assert!(!packaged(std::path::Path::new("/"), &home, None));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

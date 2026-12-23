@@ -812,6 +812,8 @@ pub enum Act {
     ServerUpdate(Option<V<Str>>, Option<V<Str>>),
     Tables(V<bool>),
     Cases(Option<V<bool>>, Option<V<Str>>),
+    /// Guest mode: on, promote, lobby.
+    Guests(V<bool>, Option<V<bool>>, Option<V<Str>>),
     CaseGift(V<Str>, V<Num>),
     Unknown(Str),
     Raw(Str),
@@ -1004,6 +1006,18 @@ impl Act {
                     }
                     if let Some(v) = group {
                         o.s("group", v, c);
+                    }
+                }),
+            ),
+            Guests(on, promote, lobby) => (
+                "guests",
+                Box::new(move |o| {
+                    o.b("on", on, c);
+                    if let Some(v) = promote {
+                        o.b("promote", v, c);
+                    }
+                    if let Some(v) = lobby {
+                        o.s("lobby", v, c);
                     }
                 }),
             ),

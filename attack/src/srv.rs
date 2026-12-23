@@ -54,6 +54,12 @@ impl Srv {
             .arg(format!("--voice-port={voice_port}"))
             .arg("--voice-ip=127.0.0.1")
             .arg(format!("--data-dir={}", dir.display()))
+            // A new server starts in guest mode, in which members who just
+            // joined would see next to nothing.
+            .args(
+                (!extra.iter().any(|a| a.starts_with("--guest-mode")))
+                    .then_some("--guest-mode=off"),
+            )
             .args(extra)
             // The log as an operator would have it: the server's default
             // filter, no colours.

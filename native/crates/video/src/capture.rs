@@ -142,81 +142,58 @@ fn look() -> Result<Vec<Target>, String> {
     Ok(out)
 }
 
+/// Whether a window is read alone, so that what lies over it is not
+/// shared: never on X11, where it is read from the screen where it stands.
+pub fn window_alone() -> bool {
+    false
+}
+
 /// Memory this program and the X server both see: the server writes the
 /// screen into it, which saves sending every picture through the socket.
 struct Shared {
     /// The name the X server knows it by.
-    seg: u32,
-    at: *mut u8,
-    len: usize,
+    seg: x11rb::protocol::shm::Seg,
+    map: memmap2::MmapMut,
 }
-
-// SAFETY: the memory is this object's alone on this side, and only read.
-unsafe impl Send for Shared {}
 
 impl Shared {
     /// `len` bytes, or `None` where the server and this program do not
-    /// share memory (another machine, a server without MIT-SHM, a refusal).
+    /// share memory (another machine's display, no MIT-SHM 1.2, a refusal).
     fn new(connection: &RustConnection, len: usize) -> Option<Self> {
-        connection.shm_query_version().ok()?.reply().ok()?;
-        // SAFETY: plain system calls; every result is checked, and the
-        // memory is marked to go away with its last user right after both
-        // sides hold it, so that nothing is left behind if this program dies.
-        unsafe {
-            let id = libc::shmget(libc::IPC_PRIVATE, len, libc::IPC_CREAT | 0o600);
-            if id < 0 {
-                return None;
-            }
-            let at = libc::shmat(id, std::ptr::null(), 0);
-            if at as isize == -1 {
-                libc::shmctl(id, libc::IPC_RMID, std::ptr::null_mut());
-                return None;
-            }
-            let seg = connection.generate_id().ok();
-            let attached = seg.is_some_and(|seg| {
-                connection
-                    .shm_attach(seg, id as u32, false)
-                    .ok()
-                    .is_some_and(|cookie| cookie.check().is_ok())
-            });
-            libc::shmctl(id, libc::IPC_RMID, std::ptr::null_mut());
-            match (seg, attached) {
-                (Some(seg), true) => Some(Self {
-                    seg,
-                    at: at.cast(),
-                    len,
-                }),
-                _ => {
-                    libc::shmdt(at);
-                    None
-                }
-            }
+        let bytes = u32::try_from(len).ok()?;
+        let seg = connection.generate_id().ok()?;
+        let reply = connection
+            .shm_create_segment(seg, bytes, false)
+            .ok()?
+            .reply()
+            .ok()?;
+        let file = std::fs::File::from(reply.shm_fd);
+        // No larger than was asked for, whatever the file says.
+        let map = if file.metadata().is_ok_and(|m| m.len() >= u64::from(bytes)) {
+            // SAFETY: the mapping is of a file the X server made for this
+            // and shares with nobody else; it is read as plain bytes, of
+            // which any value is a valid one. The server is the person's
+            // own display server, trusted like the machine: one that cut
+            // the file short under the mapping could end this program, as
+            // it can already by other means.
+            unsafe { memmap2::MmapOptions::new().len(len).map_mut(&file) }.ok()
+        } else {
+            None
+        };
+        if map.is_none() {
+            let _ = connection.shm_detach(seg);
         }
+        map.map(|map| Self { seg, map })
     }
 
     /// The first `len` bytes, if there are that many.
     fn bytes(&self, len: usize) -> Option<&[u8]> {
-        if len > self.len {
-            return None;
-        }
-        // SAFETY: `at` is `self.len` bytes of attached memory, which lives
-        // as long as `self`. The server writes there only while it answers
-        // a request of this connection, and that answer has been read; the
-        // next request is made through `&mut Capturer`, which this borrow
-        // of a field of it outlives not.
-        Some(unsafe { std::slice::from_raw_parts(self.at, len) })
+        self.map.get(..len)
     }
 
     fn close(self, connection: &RustConnection) {
         let _ = connection.shm_detach(self.seg);
         let _ = connection.flush();
-    }
-}
-
-impl Drop for Shared {
-    fn drop(&mut self) {
-        // SAFETY: attached in `new`, detached once.
-        unsafe { libc::shmdt(self.at.cast()) };
     }
 }
 
@@ -418,7 +395,11 @@ impl Capturer {
     /// else through the socket. Whether a pixel changed.
     fn read(&mut self, part: Part) -> Result<bool, String> {
         let region_len = usize::from(self.region.2) * usize::from(self.region.3) * 4;
-        if self.shared.as_ref().is_some_and(|s| s.len < region_len) {
+        if self
+            .shared
+            .as_ref()
+            .is_some_and(|s| s.map.len() < region_len)
+        {
             // The screen grew: room for the new one.
             if let Some(old) = self.shared.take() {
                 old.close(&self.connection);
@@ -435,6 +416,9 @@ impl Capturer {
                 .and_then(|c| c.reply().ok())
                 .map_or(0, |g| usize::from(g.width) * usize::from(g.height) * 4);
             self.shared = Shared::new(&self.connection, whole.max(region_len));
+            if self.shared.is_none() {
+                log::info!("the X server shares no memory: the screen is read over its socket");
+            }
         }
         // What the server is asked for: the part, where it is on the screen.
         let (x, y) = (

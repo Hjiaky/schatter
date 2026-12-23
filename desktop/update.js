@@ -14,7 +14,7 @@ export const MAX_SIZE = 1 << 30;
  * The public half of the key that signs releases: Ed25519, 64 hex digits, as `node sign.mjs
  * keygen` prints it. Empty: this copy takes no update from anyone.
  */
-export const RELEASE_KEY = '';
+export const RELEASE_KEY = 'aaa0ef7fe730e6167d933a6f13a5e3dbc4d679bee6f00372d992e516a6f38753';
 
 /** The key of 64 hex digits as Node wants it, or null when it is not one. */
 export function releaseKey(hex) {

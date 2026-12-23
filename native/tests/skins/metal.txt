@@ -1,0 +1,18 @@
+# What the web client works out (client/src/lib/skin.ts, look.ts), written by `node native/skins.mjs --write`:
+# a look of liquid metal, and the sums (FNV-1a) of its points, 600 by 192 and 150 by 48.
+item 4 0 0 efe2e6bb dbaadc1d
+item 4 0 1 efe2e6bb dbaadc1d
+item 4 0 499 4a1cd464 9d5332f6
+item 4 0 500 1acac8f9 9d5332f6
+item 4 0 501 ae828bc8 9d5332f6
+item 4 0 999 e5b3c855 cb824cd4
+item 4 0 1000 e4b1b078 86dfd648
+item 4 4237690763 72 ee15fe7c 5962eb01
+item 4 2033077149 325 1388aa97 73010d57
+item 4 742074725 792 d870a62f c8c77be7
+item 4 1768669054 501 8aa750a2 cdf6e0d4
+item 4 2131534888 327 2d04f272 c411ff5c
+item 4 89722333 110 ee666ed3 368c2656
+item 4 469390374 84 ef3847de 4463163e
+item 4 1147591993 101 2e8984a0 05f726a8
+item 4 123291577 734 a9da9156 84b63784

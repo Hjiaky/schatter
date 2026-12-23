@@ -15,7 +15,7 @@ mod common;
 use common::*;
 use schatter_gate::corpus::*;
 use schatter_gate::{
-    DEFAULT_SENSITIVITY, DELAY, FRAME, Gate, MAX_SENSITIVITY, Mode, RATE, Settings,
+    DEFAULT_THRESHOLD_DB, DELAY, FRAME, Gate, MAX_THRESHOLD_DB, Mode, RATE, Settings, step_db,
 };
 
 fn default() -> Settings {
@@ -125,9 +125,18 @@ fn speech_gets_through_and_noise_does_not() {
         // case is there to show it.
         let name = c.name;
         match name {
-            "quiet room, voice -26 dBFS" | "quiet room, soft voice -45" | "fan -45, voice -26" => {
+            "quiet room, voice -26 dBFS" | "fan -45, voice -26" => {
                 assert!(h.speech > 0.99, "{name}: {}", percent(h.speech));
                 assert_eq!(h.vowels_cut, 0, "{name}");
+                assert_eq!(h.open_in_pauses, 0.0, "{name}");
+            }
+            // As soft as the threshold out of the box (-45 dB, the web
+            // client's): the start of a vowel or two is cut, as the web's
+            // own gate at -45 cuts one; a lower threshold lets all of it
+            // through.
+            "quiet room, soft voice -45" => {
+                assert!(h.speech > 0.98, "{name}: {}", percent(h.speech));
+                assert!(h.vowels_cut <= 2, "{name}: {}", h.vowels_cut);
                 assert_eq!(h.open_in_pauses, 0.0, "{name}");
             }
             "typing -20, voice -26" | "hiss -35, voice -30" => {
@@ -268,7 +277,7 @@ fn the_delay_is_30_ms_and_the_sound_is_the_sound() {
     let s = sentence(-20.0, 1.0, 1.0, 4);
     let settings = Settings {
         mode: Mode::Always,
-        sensitivity: DEFAULT_SENSITIVITY,
+        threshold_db: DEFAULT_THRESHOLD_DB,
         clean: false,
         level: false,
         hold_ms: schatter_gate::HOLD_MS,
@@ -314,7 +323,7 @@ fn the_delay_is_30_ms_and_the_sound_is_the_sound() {
 fn noise_suppression_and_level() {
     let always = |clean| Settings {
         mode: Mode::Always,
-        sensitivity: DEFAULT_SENSITIVITY,
+        threshold_db: DEFAULT_THRESHOLD_DB,
         clean,
         level: clean,
         hold_ms: schatter_gate::HOLD_MS,
@@ -426,20 +435,20 @@ fn settings_do_what_they_say() {
     // Sensitivity: a faint voice opens the most sensitive gate and not the
     // least; a voice at an ordinary level opens every one.
     let faint = three_voices(-58.0, 0.5);
-    let sent = |s: u8, x: &[f32]| {
+    let sent = |s: i8, x: &[f32]| {
         run(
             x,
             Settings {
-                sensitivity: s,
+                threshold_db: step_db(s),
                 ..default()
             },
         )
         .through(x)
     };
-    assert!(sent(MAX_SENSITIVITY, &faint.samples) > 0.9);
+    assert!(sent(10, &faint.samples) > 0.9);
     assert!(sent(0, &faint.samples) < 0.1);
     let normal = three_voices(-26.0, 0.5);
-    for s in 0..=MAX_SENSITIVITY {
+    for s in 0..=10 {
         assert!(sent(s, &normal.samples) > 0.97, "sensitivity {s}");
     }
     // In the bus, more sensitivity lets more of a quiet voice through.
@@ -448,7 +457,7 @@ fn settings_do_what_they_say() {
     let low = run(
         &input,
         Settings {
-            sensitivity: 2,
+            threshold_db: step_db(2),
             ..default()
         },
     )
@@ -456,7 +465,7 @@ fn settings_do_what_they_say() {
     let high = run(
         &input,
         Settings {
-            sensitivity: 10,
+            threshold_db: step_db(10),
             ..default()
         },
     )
@@ -474,14 +483,14 @@ fn settings_do_what_they_say() {
         always,
         Settings {
             mode: Mode::Voice,
-            sensitivity: 0,
+            threshold_db: step_db(0),
             clean: false,
             level: false,
             hold_ms: schatter_gate::HOLD_MS,
         },
         Settings {
             mode: Mode::Always,
-            sensitivity: MAX_SENSITIVITY,
+            threshold_db: step_db(10),
             clean: true,
             level: true,
             hold_ms: schatter_gate::HOLD_MS,
@@ -490,15 +499,18 @@ fn settings_do_what_they_say() {
         assert_eq!(Settings::unpack(s.pack()), s);
     }
     for n in [0, 1, 2, 3, u32::MAX, 0xdead_beef, 0xff00, 255 << 8] {
-        assert!(Settings::unpack(n).sensitivity <= MAX_SENSITIVITY);
+        assert!(
+            (schatter_gate::MIN_THRESHOLD_DB..=MAX_THRESHOLD_DB)
+                .contains(&Settings::unpack(n).threshold_db)
+        );
     }
     // A sensitivity out of range is held to the range.
     let mut gate = Gate::new(default());
     gate.set(Settings {
-        sensitivity: 200,
+        threshold_db: 127,
         ..default()
     });
-    assert_eq!(gate.settings().sensitivity, MAX_SENSITIVITY);
+    assert_eq!(gate.settings().threshold_db, MAX_THRESHOLD_DB);
 }
 
 #[test]

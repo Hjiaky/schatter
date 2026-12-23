@@ -14,17 +14,25 @@
 
   const managed = $derived(conn.managedChannels);
   // The dialog opens at the channel it was asked for, else the one in view.
+  // An admin who asked for none starts at the files of all channels, which is `''`.
   let chosen = $state<string | undefined>(undefined);
+  const all = $derived(conn.allFiles && !(chosen ?? channel));
   const chan = $derived(
-    [chosen, channel, conn.activeChannel].find((id) => managed.some((c) => c.id === id)) ?? managed[0]?.id,
+    all
+      ? undefined
+      : ([chosen, channel, conn.activeChannel].find((id) => managed.some((c) => c.id === id)) ?? managed[0]?.id),
   );
+  const view = $derived(all ? '' : chan);
   let folder = $state('/');
   /** Folders made here that hold no file yet; they live only in this dialog. */
   let made = $state<Record<string, string[]>>({});
 
-  type SortKey = 'name' | 'size' | 'ts' | 'uploader';
-  let sortKey = $state<SortKey>('name');
-  let sortUp = $state(true);
+  type SortKey = 'name' | 'size' | 'ts' | 'uploader' | 'channel';
+  // One channel is sorted by name; all of them by date, the newest first. Until a column is pressed.
+  let sorted = $state<{ key: SortKey; up: boolean } | null>(null);
+  const sortKey = $derived(sorted?.key ?? (all ? 'ts' : 'name'));
+  const sortUp = $derived(sorted?.up ?? !all);
+  let filter = $state('');
 
   type Ask =
     | { k: 'rename' | 'move' | 'delete'; f: FileEntry }
@@ -44,11 +52,11 @@
   let input = $state<HTMLInputElement>();
 
   $effect(() => {
-    if (chan) conn.loadFiles(chan);
+    if (view !== undefined) conn.loadFiles(view);
   });
   onDestroy(() => conn.forgetFiles());
 
-  const entries = $derived(chan ? (conn.fileEntries[chan] ?? []) : []);
+  const entries = $derived(view !== undefined ? (conn.fileEntries[view] ?? []) : []);
   // As in chat: no uploads where the server takes none or `attach` is missing.
   const canUpload = $derived(!!chan && !!conn.info?.limits?.upload && conn.can(chan, 'attach'));
   const parentOf = (f: string) => f.slice(0, f.lastIndexOf('/')) || '/';
@@ -56,10 +64,20 @@
   const leaf = (f: string) => f.slice(f.lastIndexOf('/') + 1);
   const depth = (f: string) => (f === '/' ? 0 : f.split('/').length - 1);
 
-  const folders = $derived(folderTree([...entries.map((e) => e.folder), ...(made[chan ?? ''] ?? [])]));
+  /** The channel a file is in, wherever it is listed. */
+  const chanOf = (f: FileEntry) => f.channel ?? chan;
+  // Of the channel in view; in the list of all, of the channel whose file is being moved.
+  const folders = $derived.by(() => {
+    const of = all ? ask?.k === 'move' && ask.f.channel : chan;
+    const listed = all ? entries.filter((e) => e.channel === of) : entries;
+    return folderTree([...listed.map((e) => e.folder), ...(made[of || ''] ?? [])]);
+  });
 
-  const here = $derived(entries.filter((e) => e.folder === folder));
-  const subs = $derived(folders.filter((f) => f !== '/' && parentOf(f) === folder));
+  const wanted = $derived(filter.trim().toLowerCase());
+  const here = $derived(
+    all ? entries.filter((e) => e.name.toLowerCase().includes(wanted)) : entries.filter((e) => e.folder === folder),
+  );
+  const subs = $derived(all ? [] : folders.filter((f) => f !== '/' && parentOf(f) === folder));
 
   const files = $derived.by(() => {
     const by: Record<SortKey, (e: FileEntry) => string | number> = {
@@ -67,17 +85,17 @@
       size: (e) => e.size,
       ts: (e) => e.ts,
       uploader: (e) => conn.memberName(e.uploader).toLowerCase(),
+      channel: (e) => (conn.channel(e.channel ?? '')?.name ?? '').toLowerCase(),
     };
     const key = by[sortKey];
     const sign = sortUp ? 1 : -1;
     return [...here].sort((a, b) => (key(a) < key(b) ? -sign : key(a) > key(b) ? sign : 0));
   });
 
-  const placeholderFolder = $derived(folder !== '/' && !here.length && !subs.length);
+  const placeholderFolder = $derived(!all && folder !== '/' && !here.length && !subs.length);
 
   function sortBy(k: SortKey) {
-    if (sortKey === k) sortUp = !sortUp;
-    else (sortKey = k), (sortUp = true);
+    sorted = { key: k, up: sortKey === k ? !sortUp : true };
   }
 
   /** Opens a folder; a new one that is still empty is let go of, as the hint says. */
@@ -90,9 +108,11 @@
   }
 
   function choose(id: string) {
-    if (id === chan) return go('/');
     go('/');
+    if (id === view) return;
     chosen = id;
+    sorted = null;
+    filter = '';
   }
 
   function openMenu(e: MouseEvent, f: FileEntry) {
@@ -114,19 +134,20 @@
 
   function submit(e: SubmitEvent) {
     e.preventDefault();
-    if (!ask || !chan) return;
+    const ch = ask?.f ? chanOf(ask.f) : chan;
+    if (!ask || !ch) return;
     const name = text.trim();
     if (ask.k === 'rename') {
       if (!validFileName(name)) return void (problem = t('files.badName'));
-      if (name !== ask.f.name) conn.moveFile(chan, ask.f, ask.f.folder, name);
+      if (name !== ask.f.name) conn.moveFile(ch, ask.f, ask.f.folder, name);
     } else if (ask.k === 'folder') {
       const target = join(folder, name);
       if (!validFileName(name) || !validFolder(target)) {
         return void (problem = t('files.badFolder'));
       }
-      if (ask.f) conn.moveFile(chan, ask.f, target, ask.f.name);
+      if (ask.f) conn.moveFile(ch, ask.f, target, ask.f.name);
       else {
-        made[chan] = [...(made[chan] ?? []), target];
+        made[ch] = [...(made[ch] ?? []), target];
         go(target);
       }
     }
@@ -134,27 +155,31 @@
   }
 
   function moveTo(f: FileEntry, target: string) {
-    if (chan && target !== f.folder) conn.moveFile(chan, f, target, f.name);
+    const ch = chanOf(f);
+    if (ch && target !== f.folder) conn.moveFile(ch, f, target, f.name);
     ask = null;
   }
 
   function remove(f: FileEntry) {
-    if (chan) conn.deleteFile(chan, f);
+    const ch = chanOf(f);
+    if (ch) conn.deleteFile(ch, f);
     ask = null;
   }
 
   function show(f: FileEntry) {
-    if (!chan) return;
-    const ch = chan;
+    const ch = chanOf(f);
+    if (!ch) return;
     onclose();
     // Jumping first: selecting the channel would start a history load that a jump waits behind.
     conn.jump(ch, f.msg);
     app.selectChannel(conn, ch);
   }
 
-  async function upload(list: File[]) {
+  async function upload(picked: File[]) {
     if (!chan) return;
     const ch = chan;
+    // An identity file is never put in a channel's files: it holds a key.
+    const list = await app.withoutIdentities(picked);
     const dir = folder;
     const max = conn.info?.limits?.upload ?? 0;
     const most = conn.info?.limits?.files_per_msg ?? 10;
@@ -252,6 +277,12 @@
   <Modal {title} {onclose} huge>
     <div class="browser">
       <nav class="tree scroll" data-testid="files-tree" aria-label={t('files.treeLabel')}>
+        {#if conn.allFiles}
+          <button class="node" class:on={all} data-testid="files-all" onclick={() => choose('')}>
+            <Icon name="file" size={16} />
+            <span class="truncate">{t('files.allChannels')}</span>
+          </button>
+        {/if}
         {#each managed as c (c.id)}
           <button class="node" class:on={c.id === chan && folder === '/'} onclick={() => choose(c.id)}>
             <Icon name={c.kind === 'voice' ? 'speaker' : c.restricted ? 'lock' : 'hash'} size={16} />
@@ -276,13 +307,27 @@
       <!-- svelte-ignore a11y_no_static_element_interactions -->
       <div class="pane" data-testid="files-list" ondragover={(e) => canUpload && e.preventDefault()} ondrop={dropped}>
         <div class="bar">
-          <span class="path truncate">#{chanName} {folder}</span>
+          {#if all}
+            <input
+              class="input path"
+              type="search"
+              data-testid="files-filter"
+              bind:value={filter}
+              placeholder={t('files.filter')}
+              aria-label={t('files.filter')}
+              autocomplete="off"
+            />
+          {:else}
+            <span class="path truncate">#{chanName} {folder}</span>
+          {/if}
           {#if canUpload}
             <button class="btn" data-testid="files-upload" onclick={() => input?.click()}>
               <Icon name="upload" size={16} /> {t('files.upload')}
             </button>
           {/if}
-          <button class="btn" data-testid="files-new-folder" onclick={() => start({ k: 'folder' })}>{t('files.newFolder')}</button>
+          {#if !all}
+            <button class="btn" data-testid="files-new-folder" onclick={() => start({ k: 'folder' })}>{t('files.newFolder')}</button>
+          {/if}
           <input class="hidden" type="file" multiple data-testid="files-input" bind:this={input} onchange={picked} />
         </div>
         {#if conn.notice}<p class="error-text" role="status">{conn.notice}</p>{/if}
@@ -290,9 +335,16 @@
           <p class="hint">{t('files.emptyFolder')}</p>
         {/if}
 
-        <div class="table scroll">
+        {#if all && conn.filesMore}
+          <p class="hint" data-testid="files-more">{t('files.onlyNewest', { count: entries.length })}</p>
+        {/if}
+
+        <div class="table scroll" class:all>
           <div class="row head">
             <button class="cell name" onclick={() => sortBy('name')}>{t('common.name')}{arrow('name')}</button>
+            {#if all}
+              <button class="cell" onclick={() => sortBy('channel')}>{t('files.channel')}{arrow('channel')}</button>
+            {/if}
             <button class="cell" onclick={() => sortBy('size')}>{t('files.size')}{arrow('size')}</button>
             <button class="cell" onclick={() => sortBy('ts')}>{t('files.date')}{arrow('ts')}</button>
             <button class="cell" onclick={() => sortBy('uploader')}>{t('files.from')}{arrow('uploader')}</button>
@@ -311,7 +363,12 @@
           {/each}
           {#each files as f (f.id)}
             <div class="row" data-testid="files-row">
-              <span class="cell name truncate" title={f.name}>{f.name}</span>
+              <span class="cell name truncate" title={all ? join(f.folder, f.name) : f.name}>{f.name}</span>
+              {#if all}
+                <button class="cell chan truncate" data-testid="files-channel" onclick={() => choose(f.channel ?? '')}>
+                  {conn.channel(f.channel ?? '')?.name ?? ''}
+                </button>
+              {/if}
               <span class="cell">{formatBytes(f.size)}</span>
               <span class="cell">{formatDay(f.ts)}</span>
               <span class="cell truncate">{conn.memberName(f.uploader)}</span>
@@ -423,6 +480,11 @@
     border-radius: var(--radius-s);
   }
 
+  /* Of all channels, with the channel as a second column. */
+  .all .row {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 120px) 72px 96px minmax(0, 96px) 36px;
+  }
+
   .row:hover:not(.head) {
     background: var(--fill);
   }
@@ -436,6 +498,11 @@
 
   .head .cell {
     color: var(--text-3);
+  }
+
+  .cell.chan:hover {
+    color: var(--text);
+    text-decoration: underline;
   }
 
   .cell.name {
@@ -453,9 +520,14 @@
     }
 
     /* Date and uploader give way on a narrow screen. */
-    .row > :nth-child(3),
-    .row > :nth-child(4) {
+    .table:not(.all) .row > :nth-child(3),
+    .row > :nth-child(4),
+    .all .row > :nth-child(5) {
       display: none;
+    }
+
+    .all .row {
+      grid-template-columns: minmax(0, 1fr) minmax(0, 96px) 64px 36px;
     }
   }
 

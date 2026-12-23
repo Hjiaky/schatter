@@ -1,7 +1,9 @@
 //! What making a captured screen smaller costs on this machine, one line per
 //! pair of sizes: `cargo run --release -p schatter-video --example scale`
 //! (and a number of rounds, if wanted; 60 by default). Each line gives the
-//! fastest call to `fit`, the median and the slowest tenth, and a hash of what came
+//! fastest call to `to_i420` (which makes it smaller and turns its colours
+//! into the encoder's in one pass, on as many threads as a share does), the
+//! median and the slowest tenth, and a hash of what came
 //! out, so that two versions can be held to giving the same pictures.
 //!
 //! The picture is made up: a page of "text" with a corner of moving colour,
@@ -10,7 +12,7 @@
 
 use std::time::{Duration, Instant};
 
-use schatter_video::{Picture, fit};
+use schatter_video::{I420, Picture, threads_for, to_i420};
 
 fn page(width: u32, height: u32) -> Picture {
     let (w, h) = (width as usize, height as usize);
@@ -66,10 +68,11 @@ fn main() {
     for ((w, h), (mw, mh)) in pairs {
         let source = page(w, h);
         let mut times: Vec<Duration> = Vec::with_capacity(rounds);
-        let mut out = fit(&source, mw, mh);
+        let threads = threads_for(w, h);
+        let mut out = I420::default();
         for _ in 0..rounds {
             let at = Instant::now();
-            out = fit(&source, mw, mh);
+            to_i420(&source, mw, mh, threads, &mut out).expect("a picture");
             times.push(at.elapsed());
         }
         times.sort();
@@ -100,7 +103,7 @@ fn main() {
             ms(times[times.len() / 2]),
             ms(times[times.len() * 9 / 10]),
             ms(floor),
-            hash(&out.bgra),
+            hash(&out.data),
         );
     }
 }

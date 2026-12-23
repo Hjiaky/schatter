@@ -24,8 +24,11 @@
   import { limitOf } from '../lib/protocol';
   import type { ServerConn } from '../lib/server.svelte';
   import { t } from '../lib/i18n.svelte';
-  import { cleanName, nameError } from '../lib/util';
+  import { cleanName, nameError, settle } from '../lib/util';
+  import { subjectsFor, visibleOf, type Visible } from '../lib/visibility';
   import Modal from './Modal.svelte';
+  import SubjectPicker from './SubjectPicker.svelte';
+  import VisibleTo from './VisibleTo.svelte';
 
   // Settings of one channel, or with `channel = ''` the access defaults
   // for all channels.
@@ -41,14 +44,30 @@
 
   $effect(() => {
     conn.loadAcl(channel);
+    // What applies where a channel has no list of its own.
+    if (channel && conn.has('guests')) conn.loadAcl('');
   });
   $effect(() => {
     name = ch?.name ?? '';
     topic = ch?.topic ?? '';
   });
 
+  // Where the server knows guest mode, who sees a channel is one choice above the lists.
+  const simple = $derived(!!ch && conn.has('guests'));
+  const visible = $derived(visibleOf(lists.view, conn.acl['']?.view, conn.guestMode));
+
+  function choose(v: Visible, control: HTMLSelectElement) {
+    if (v === 'custom') {
+      change('view');
+      return;
+    }
+    if (editing === 'view') editing = null;
+    conn.setAcl(channel, 'view', subjectsFor(v, []));
+    settle(control, () => visible);
+  }
+
   const perms = $derived(
-    PERMS.filter((p) => !ch || p.kinds.includes(ch.kind) || (ch.kind === 'voice' && conn.hasChat(ch) && p.kinds.includes('text'))),
+    PERMS.filter((p) => !(simple && p.perm === 'view')).filter((p) => !ch || p.kinds.includes(ch.kind) || (ch.kind === 'voice' && conn.hasChat(ch) && p.kinds.includes('text'))),
   );
 
   function summary(p: (typeof PERMS)[number]): string {
@@ -57,16 +76,14 @@
     const fallback = channel ? conn.acl['']?.[p.perm] : undefined;
     if (fallback?.length)
       return t('dialogs.acl.serverDefault', { names: fallback.map((s) => conn.subjectName(s)).join(', ') });
+    // In guest mode the default leaves guests out of these, whatever a list says of the last two.
+    if (conn.guestMode && ['view', 'attach', 'share'].includes(p.perm)) return t('dialogs.acl.membersAndUp');
     return p.everyone ? t('dialogs.acl.everyone') : t('dialogs.acl.modsAndUp');
   }
 
   function change(perm: Perm) {
     editing = perm;
     chosen = [...(lists[perm] ?? [])];
-  }
-
-  function toggle(subject: string) {
-    chosen = chosen.includes(subject) ? chosen.filter((s) => s !== subject) : [...chosen, subject];
   }
 
   function save(subjects: string[] | null) {
@@ -90,9 +107,20 @@
     if (topic.trim() !== (ch.topic ?? '')) change.topic = topic.trim();
     if (Object.keys(change).length > 0) conn.updateChannel(ch.id, change);
   }
-
-  const members = $derived(Object.values(conn.members).sort((a, b) => a.name.localeCompare(b.name)));
 </script>
+
+{#snippet picker()}
+  <div class="picker" data-testid="acl-picker">
+    <SubjectPicker {conn} bind:chosen />
+    <div class="row">
+      <button class="btn quiet" onclick={() => (editing = null)}>{t('common.cancel')}</button>
+      <button class="btn" data-testid="acl-default" onclick={() => save(null)}>{t('dialogs.acl.useDefault')}</button>
+      <button class="btn primary" data-testid="acl-save" disabled={chosen.length === 0} onclick={() => save(chosen)}>
+        {t('dialogs.acl.onlyThese')}
+      </button>
+    </div>
+  </div>
+{/snippet}
 
 <Modal title={ch ? t('dialogs.channel.title', { name: ch.name }) : t('dialogs.accessDefaults')} {onclose} wide>
   {#if ch}
@@ -123,9 +151,21 @@
     </form>
   {/if}
 
+  {#if simple}
+    <VisibleTo {conn} value={editing === 'view' ? 'custom' : visible} disabled={!conn.acl[channel]} onchoose={choose} />
+    {#if visible === 'custom' && editing !== 'view'}
+      <div class="perm">
+        <span class="hint what" data-testid="acl-view">{(lists.view ?? []).map((s) => conn.subjectName(s)).join(', ')}</span>
+        <button class="btn" data-testid="acl-change-view" onclick={() => change('view')}>{t('dialogs.acl.change')}</button>
+      </div>
+    {/if}
+    {#if editing === 'view'}{@render picker()}{/if}
+  {/if}
+
   <p class="label head">{t('dialogs.acl.heading')}</p>
   <p class="hint">
     {t('dialogs.acl.hint')}
+    {#if conn.guestMode}{t('dialogs.acl.guestsHint')}{/if}
   </p>
   {#each perms as p (p.perm)}
     <div class="perm">
@@ -135,40 +175,7 @@
       </div>
       <button class="btn" data-testid="acl-change-{p.perm}" onclick={() => change(p.perm)}>{t('dialogs.acl.change')}</button>
     </div>
-    {#if editing === p.perm}
-      <div class="picker" data-testid="acl-picker">
-        <div class="choices scroll">
-          <label class="check">
-            <input type="checkbox" checked={chosen.includes('r:mod')} onchange={() => toggle('r:mod')} />
-            <span>{t('dialogs.acl.modsAndUp')}</span>
-          </label>
-          {#each conn.groups as g (g.id)}
-            <label class="check">
-              <input
-                type="checkbox"
-                data-testid="acl-group-{g.name}"
-                checked={chosen.includes(`g:${g.id}`)}
-                onchange={() => toggle(`g:${g.id}`)}
-              />
-              <span>{t('dialogs.acl.group', { name: g.name })}</span>
-            </label>
-          {/each}
-          {#each members as m (m.id)}
-            <label class="check">
-              <input type="checkbox" checked={chosen.includes(`u:${m.id}`)} onchange={() => toggle(`u:${m.id}`)} />
-              <span>{m.name}</span>
-            </label>
-          {/each}
-        </div>
-        <div class="row">
-          <button class="btn quiet" onclick={() => (editing = null)}>{t('common.cancel')}</button>
-          <button class="btn" data-testid="acl-default" onclick={() => save(null)}>{t('dialogs.acl.useDefault')}</button>
-          <button class="btn primary" data-testid="acl-save" disabled={chosen.length === 0} onclick={() => save(chosen)}>
-            {t('dialogs.acl.onlyThese')}
-          </button>
-        </div>
-      </div>
-    {/if}
+    {#if editing === p.perm}{@render picker()}{/if}
   {/each}
 </Modal>
 
@@ -186,6 +193,7 @@
   }
 
   .head {
+    margin-top: var(--s5);
     margin-bottom: var(--s1);
   }
 
@@ -209,11 +217,5 @@
     margin-bottom: var(--s2);
     border-radius: var(--radius-s);
     background: var(--fill);
-  }
-
-  .choices {
-    max-height: 220px;
-    display: grid;
-    gap: var(--s1);
   }
 </style>

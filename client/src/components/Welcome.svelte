@@ -2,11 +2,32 @@
   import { app } from '../lib/app.svelte';
   import { t } from '../lib/i18n.svelte';
   import { autofocus } from '../lib/actions';
-  import { cleanName, nameError } from '../lib/util';
+  import { cleanName, fingerprint, nameError } from '../lib/util';
+  import { IDENTITY_EXT, IDENTITY_MOST } from '../lib/identity';
 
   let name = $state('');
   // What a server would refuse is said here, while it can still be changed.
   const problem = $derived(name.trim() ? nameError(cleanName(name), app.nameLimit) : null);
+
+  // Starting from an identity file instead of a new key, as in the native client. One with a name
+  // starts at once; one without is given the name asked for here.
+  let fileInput = $state<HTMLInputElement>();
+  let taken = $state<string | null>(null);
+  let fileError = $state<string | null>(null);
+  async function takeFile(e: Event) {
+    const input = e.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file) return;
+    fileError = null;
+    try {
+      if (file.size > IDENTITY_MOST) throw new Error(t('core.identity.notFile'));
+      app.importIdentity(await file.text());
+      taken = app.identity.pub;
+    } catch (err) {
+      fileError = (err as Error).message;
+    }
+  }
 
   function submit(e: SubmitEvent) {
     e.preventDefault();
@@ -32,7 +53,14 @@
     </label>
     {#if problem}<p class="error-text" role="alert" data-testid="name-error">{problem}</p>{/if}
     <button class="btn primary" data-testid="name-submit" disabled={!name.trim() || !!problem}>{t('sidebar.welcome.continue')}</button>
-    <p class="hint">{t('sidebar.welcome.hint')}</p>
+    {#if taken}
+      <p class="hint" role="status">{t('sidebar.welcome.taken', { key: fingerprint(taken) })}</p>
+    {:else}
+      <p class="hint">{t('sidebar.welcome.hint')}</p>
+    {/if}
+    <button type="button" class="btn quiet" data-testid="welcome-file" onclick={() => fileInput?.click()}>{t('sidebar.welcome.file')}</button>
+    <input bind:this={fileInput} type="file" accept=".{IDENTITY_EXT},.json,application/json" hidden data-testid="welcome-identity-file" onchange={takeFile} />
+    {#if fileError}<p class="error-text" role="alert">{fileError}</p>{/if}
   </form>
 </div>
 

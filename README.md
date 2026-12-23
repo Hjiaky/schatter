@@ -68,6 +68,9 @@ See the [roadmap](docs/ARCHITECTURE.md#roadmap).
 - **Invites, roles and moderation.** Join by link. Owner, admins, moderators,
   members someone vouched for, and guests. Time out, kick, ban; each such
   step is signed by whoever took it and kept in an audit log.
+- **Guest mode.** Whoever joins sees the lobby and other channels opened to
+  guests, from the moment they joined, and cannot upload, share a screen or
+  start conversations. The rest opens once a moderator makes them a member.
 - **Private channels.** For each channel, who may see it, write, react,
   attach, speak or share: everyone, or exactly the people, groups and roles
   on its list. Admins see every channel.
@@ -82,6 +85,10 @@ See the [roadmap](docs/ARCHITECTURE.md#roadmap).
 - **A desktop app** for Linux and Windows around the same client: a tray
   icon, keys for mute and deafen that work in other programs, notifications.
   A server can hand it out; see [below](#desktop-app-releases).
+- **A native client** in Rust, without a browser inside, with the same look and
+  nearly everything the web client does. Its first release is new, and nobody
+  has used it on a Windows desktop yet; see
+  [native/RELEASE.md](native/RELEASE.md).
 - **English and German.**
 - **Nothing phones home.** No telemetry, CDN, external fonts or external
   STUN/TURN servers.
@@ -150,6 +157,7 @@ See [what is and is not quantum-resistant](docs/ARCHITECTURE.md#encryption).
 | `--tls-cert`, `--tls-key` | `SCHATTER_TLS_CERT`, `SCHATTER_TLS_KEY` | | HTTPS with your own certificate (PEM) |
 | `--data-dir` | `SCHATTER_DATA` | `data` | Where the database and certificates live |
 | `--name` | `SCHATTER_NAME` | `Schatter` | Server name on first start |
+| `--guest-mode` | `SCHATTER_GUEST_MODE` | `on` | Whether a new server starts with [guest mode](#guest-mode) and a lobby (`on` or `off`). Read on first start only |
 | `--public-url` | `SCHATTER_PUBLIC_URL` | derived from the first `--domain` | Public base URL, e.g. `https://chat.example.org` |
 | `--voice-port` | `SCHATTER_VOICE_PORT` | same as the HTTP(S) port | UDP port for voice |
 | `--voice-ip` | `SCHATTER_VOICE_IP` | all local IPv4 addresses | Address(es) clients reach voice on; set to your public IP behind NAT |
@@ -170,8 +178,25 @@ See [what is and is not quantum-resistant](docs/ARCHITECTURE.md#encryption).
 | `--text-daily-kb` | `SCHATTER_TEXT_DAILY_KB` | `5000` | Most text one member may write per day (UTC), in kB: messages and edits (`0` = no limit) |
 | `--max-bans` | `SCHATTER_MAX_BANS` | `10000` | Most bans in force at one time (`0` = no limit) |
 
-These limits are set where the server is started and nowhere else: nothing
-in the app shows or changes them, and no role can.
+The limits among these are set where the server is started and nowhere
+else: nothing in the app shows or changes them, and no role can.
+
+### Guest mode
+
+Everyone who joins is a guest until a moderator makes them a member. With
+guest mode on, a guest sees only the channels opened to guests (**Visible
+to: everyone, guests included** in a channel's settings), and in them only
+what was written since they joined. A new server starts with it on and with
+such a channel, "Lobby", in which guests can talk and write.
+
+A server from before guest mode keeps it off until its owner switches it on
+in the server settings. Until now nobody had to be made a member, so
+everyone who never was would become a guest, however long they have been
+there. The switch therefore offers to make everyone there a member first:
+leave that ticked, unless you want to go through the list yourself. It also
+offers to make the lobby; without a channel open to guests, a guest sees
+none at all. Channels without a list of their own are for members and up
+from then on.
 
 ### Docker
 
@@ -216,15 +241,16 @@ would belong to nothing. It says so and removes nothing.
 ## Desktop app: releases
 
 The desktop app (`desktop/`) is released as an AppImage and a Windows
-installer. The app updates itself only to packages signed with the release
-key. Make that key once, on a computer you trust, before the first release:
+installer. It and the native client (`native/`) update themselves only to
+packages signed with the release key, one key for both. Make that key once, on a computer you trust, before the first release:
 
 ```bash
 node desktop/sign.mjs keygen schatter-release.pem
 ```
 
-Commit the line it prints as `RELEASE_KEY` in `desktop/update.js`: until then
-no app updates itself, and the release workflow refuses to build. Keep
+Commit the line it prints as `RELEASE_KEY` in `desktop/update.js` and in
+`native/src/offer.rs`: until then no app updates itself, and the release
+workflow refuses to build. Keep
 `schatter-release.pem` out of the repository and keep a copy of it: without it
 no installed app can be updated, and whoever has it can hand every user a
 program. Either store its text as the repository secret `SCHATTER_RELEASE_KEY`,
@@ -236,6 +262,37 @@ yours, sign them, and add the `.sig` files to the release:
 ```bash
 SCHATTER_RELEASE_KEY_FILE=schatter-release.pem node desktop/sign.mjs sign Schatter-*.AppImage Schatter-*-setup.exe
 ```
+
+The key can also live on a hardware token that holds an Ed25519 key for
+OpenPGP (a Nitrokey 3 or Start, a YubiKey from firmware 5.2.3). No
+`schatter-release.pem` exists then. Put an Ed25519 *authentication* key on it
+(`gpg --card-edit`, `admin`, `key-attr` with Curve 25519, `generate`), write
+`enable-ssh-support` into `~/.gnupg/gpg-agent.conf`, and let the agent show it:
+
+```bash
+export SSH_AUTH_SOCK=$(gpgconf --list-dirs agent-ssh-socket)
+```
+
+```bash
+node desktop/sign.mjs agent
+```
+
+The 64 digits in front of the token's name are the `RELEASE_KEY`. Packages are
+then signed with
+
+```bash
+node desktop/sign.mjs sign --agent Schatter-*.AppImage Schatter-*-setup.exe
+```
+
+The same command signs the native client's AppImage and installer
+(`schatter-native-<version>-x86_64.AppImage`,
+`schatter-native-<version>-windows-x86_64-setup.exe`), with the token or the
+file: it tells the two apps apart by the name of the package.
+
+A key made on the token cannot be copied off it: if the token is lost,
+installed apps take no more updates and have to be installed anew. To keep a
+copy, make the key with `gpg` on a computer that is offline, back it up, and
+move it to the token with `keytocard`.
 
 To cut a release:
 
@@ -274,8 +331,16 @@ The native client (`native/`) is offered the same way: its workflow
 `native/Cargo.toml`) runs its checks, makes
 `schatter-native-<version>-x86_64.AppImage` and
 `schatter-native-<version>-windows-x86_64-setup.exe`, and publishes them as a
-GitHub release with `SHA256SUMS` (and provenance, as above); put them in the
-same directory. Only releases (`n.n.n`) are offered, not release candidates.
+GitHub release with `SHA256SUMS` (and provenance, as above). Sign the two as
+above, whether or not the key is a secret of the repository: this workflow
+does not. Then put them in the same directory, each with its `.sig`. Only releases (`n.n.n`) are offered, not release candidates.
+The release also has a tarball, a deb and an rpm for Linux and the Windows
+program alone (`native/README.md` → "Packages"); a server lists none of
+those.
+
+With the packages of both there, the web client lets people choose, in the
+settings under "About": the Rust client or the app with the web client. With
+one of them there, it offers that one.
 
 Distributions that forbid unprivileged user namespaces (Ubuntu 24.04 and
 later) may refuse to start the AppImage, because Electron's sandbox needs

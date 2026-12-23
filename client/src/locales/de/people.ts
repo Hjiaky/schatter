@@ -32,7 +32,7 @@ const de: Record<keyof typeof en, string> = {
   'people.total.short': 'Gesamt',
   'people.sending': 'Senden',
   'people.receiving': 'Empfangen',
-  'people.message': 'Nachricht schreiben',
+  'people.message': 'Nachricht',
   'people.copyIdentity': 'Identitätsschlüssel kopieren',
   'people.block': 'Blockieren',
   'people.unblock': 'Nicht mehr blockieren',
@@ -81,6 +81,9 @@ const de: Record<keyof typeof en, string> = {
   'people.closeSoundboard': 'Soundboard schließen',
   'people.sound.noMix': 'Dieser Browser kann Sounds nicht in deine Stimme mischen.',
   'people.sound.silenced': 'Hier hört dich gerade niemand, deshalb lassen sich keine Sounds abspielen.',
+  'people.sound.playsTo': 'Alle in {channel} hören es',
+  'people.sound.deleteAsk': 'Diesen Sound für alle löschen?',
+  'people.sound.deleteOwnAsk': 'Diesen Sound löschen?',
   'people.sound.join':
     'Tritt hier einem Sprachkanal bei, um Sounds abzuspielen. Die anderen hören sie wie deine Stimme.',
   'people.sound.serverTooLarge': 'Ein Sound auf dem Server darf höchstens {kb} KB groß sein.',

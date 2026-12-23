@@ -142,9 +142,13 @@ fn setup() -> Http {
         let channel = fx.state.lock().unwrap().channels[0].clone();
         let url = begin(&mut owner, &channel, size, &hash).await.expect("a ticket");
         for (i, piece) in data.chunks(1000).enumerate() {
-            let req = Request::put(format!("{url}?at={}", i * 1000))
+            let mut req = Request::put(format!("{url}?at={}", i * 1000))
                 .body(Body::from(piece.to_vec()))
                 .unwrap();
+            // Every request is counted against its address (`web::counted`),
+            // and one that has none is a 500: a connection brings it.
+            req.extensions_mut()
+                .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 4711))));
             let resp = router.clone().oneshot(req).await.unwrap();
             assert!(resp.status().is_success(), "{}", resp.status());
         }

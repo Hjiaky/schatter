@@ -87,6 +87,9 @@ const de: Record<keyof typeof en, string> = {
   // Who an access list entry stands for
   'core.acl.deletedGroup': 'eine gelöschte Gruppe',
   'core.acl.everyone': 'Alle',
+  'core.acl.guestsUp': 'Alle, auch Gäste',
+  'core.acl.membersUp': 'Mitglieder und höher',
+  'core.guest.refused': 'Das geht hier nicht als Gast. Ein Moderator kann dich zum Mitglied machen.',
   'core.acl.modsUp': 'Moderatoren und höher',
   'core.acl.admins': 'Admins',
   'core.acl.owner': 'Der Besitzer',

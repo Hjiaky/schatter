@@ -35,7 +35,6 @@ use crate::auth::ServerKey;
 use crate::config::Config;
 use crate::db::Db;
 use crate::limits::Limited;
-use crate::proto::ChannelKind;
 
 const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -229,9 +228,7 @@ impl Server {
             }
             None => {
                 let key = ServerKey::generate();
-                db.set_meta("server_key", &key.secret_hex())?;
-                db.insert_channel(&auth::random_hex::<12>(), "general", ChannelKind::Text)?;
-                db.insert_channel(&auth::random_hex::<12>(), "Lounge", ChannelKind::Voice)?;
+                db.found_server(&key.secret_hex(), cfg.guest_mode)?;
                 key
             }
         };
@@ -260,6 +257,7 @@ impl Server {
             _ => Some(new_claim(&db)?),
         };
         let member_invites = db.meta("invites_by")?.as_deref() == Some("member");
+        let guests_on = db.meta(app::GUESTS_SETTING)?.as_deref() == Some("on");
 
         let listen = cfg.listen_addr();
         let listener = TcpListener::bind(listen)
@@ -282,7 +280,16 @@ impl Server {
         )
         .await?;
 
-        let app = Arc::new(App::new(cfg, db, files, key, name, member_invites, voice));
+        let app = Arc::new(App::new(
+            cfg,
+            db,
+            files,
+            key,
+            name,
+            member_invites,
+            guests_on,
+            voice,
+        ));
 
         let relay = app.clone();
         tokio::spawn(async move {

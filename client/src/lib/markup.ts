@@ -268,17 +268,30 @@ export function parseMarkup(content: string): Block[] {
   return blocks;
 }
 
-/** The text of a message without its marks, for one-line previews. */
-export function plainText(content: string, nameOf: (id: string) => string = (id) => id.slice(0, 8)): string {
+/**
+ * The text of a message without its marks, for one-line previews; `between` stands between its
+ * blocks (a reply's quote keeps them apart with " · "). A link's host is written as the chat
+ * writes it (Punycode where it is not plain ASCII), so a look-alike shows in a notification too.
+ */
+export function plainText(content: string, nameOf: (id: string) => string = (id) => id.slice(0, 8), between = ' '): string {
   const flat = (nodes: Inline[]): string =>
     nodes
       .map((n) =>
-        'c' in n ? (n.t === 'spoiler' ? '▒▒▒' : flat(n.c)) : n.t === 'mention' ? `@${nameOf(n.id)}` : n.text,
+        'c' in n
+          ? n.t === 'spoiler'
+            ? '▒▒▒'
+            : flat(n.c)
+          : n.t === 'mention'
+            ? `@${nameOf(n.id)}`
+            : n.t === 'link'
+              ? linkLabel(n.text)
+              : n.text,
       )
       .join('');
   const one = parseMarkup(content)
     .map((b) => (b.t === 'pre' ? b.text : flat(b.c)))
-    .join(' ')
+    .filter((text) => between === ' ' || text.trim())
+    .join(between)
     .replace(SPACES, ' ');
   return one.slice(one.startsWith(' ') ? 1 : 0, one.endsWith(' ') && one.length > 1 ? -1 : undefined);
 }

@@ -7,6 +7,7 @@ export default {
   'settings.tab.screen': 'Screen sharing',
   'settings.tab.messages': 'Messages',
   'settings.tab.look': 'Appearance',
+  'settings.tab.keys': 'Keys',
   'settings.tab.about': 'About',
 
   'settings.pressKey': 'Press a key',
@@ -21,6 +22,7 @@ export default {
 
   'settings.picture.choose': 'Choose a picture',
   'settings.picture.hint': 'PNG, JPEG or GIF. Name and picture are shown to the members of every server you are on.',
+  'settings.picture.guest': 'As a guest you cannot upload a picture. A moderator can make you a member.',
 
   'settings.identity.title': 'Identity',
   'settings.identity.about':
@@ -32,6 +34,14 @@ export default {
     'The half of your key that others may see. Servers and members know you by it; your name can change, this cannot. Sharing it is safe.',
   'settings.identity.export': 'Export to a file',
   'settings.identity.import': 'Import from a file',
+  'settings.identity.already': 'That identity is the one in use here already.',
+  'settings.identity.unnamed': 'Unnamed',
+  'settings.identity.replaceTitle': 'Replace your identity?',
+  'settings.identity.replaceBody':
+    '“{name}” (key {key}) takes the place of “{current}” here, and every server sees the new key. “{current}” stays in this browser, but only an exported file brings it back.',
+  'settings.identity.replace': 'Replace',
+  'settings.identity.exportFirst': 'Export first',
+  'settings.identity.neverSent': 'An identity file is never sent: it holds your key.',
   'settings.identity.imported': 'Identity imported. Reconnecting as {name}.',
 
   'settings.voice.noBrowser': 'This browser does not support voice.',
@@ -39,6 +49,8 @@ export default {
   'settings.voice.microphone': 'Microphone',
   'settings.voice.systemDefault': 'System default',
   'settings.voice.microphoneN': 'Microphone {n}',
+  'settings.voice.output': 'Speakers or headphones',
+  'settings.voice.outputN': 'Speakers {n}',
   'settings.voice.othersHearMe': 'Others hear me',
   'settings.voice.vad': 'When I speak',
   'settings.voice.open': 'Always',
@@ -89,6 +101,28 @@ export default {
   'settings.keys.rules':
     'They work while a game or another window is in front. A key needs Ctrl, Alt or <modkey>Super</modkey>, unless it is F1 to F24. Only letters, digits and F-keys.',
   'settings.keys.superTip': 'The key with the Windows sign; Command on a Mac.',
+
+  'settings.shortcuts.voice': 'Join the first voice channel of this server, or leave voice',
+  'settings.shortcuts.nextVoice': 'Go to the next voice channel',
+  'settings.shortcuts.mute': 'Mute, or unmute',
+  'settings.shortcuts.deafen': 'Deafen, or undeafen',
+  'settings.shortcuts.gate': 'Send the microphone always, or only when you speak',
+  'settings.shortcuts.eph': 'Write an ephemeral message, or stop',
+  'settings.shortcuts.share': 'Share your screen, or stop',
+  'settings.shortcuts.watch': 'Watch the next screen shared; once you watch them all, stop',
+  'settings.shortcuts.nextChannel': 'Next text channel',
+  'settings.shortcuts.nextServer': 'Next server',
+  'settings.shortcuts.settings': 'Settings',
+  'settings.shortcuts.game': 'Play the game picked under Games at this window, or close the game',
+  'settings.shortcuts.invite': 'Invite this channel to the game picked, or close the game',
+  'settings.shortcuts.joinGame': 'Join the newest game invitation here',
+  'settings.shortcuts.gameSound': 'Game sounds on or off',
+  'settings.shortcuts.hint': 'They work while you write, too.',
+  'settings.shortcuts.browser':
+    'In a browser the keys are Alt+Shift and a letter, so that the browser keeps its own Ctrl keys; the next channel has no key there. The desktop app has them all with Ctrl.',
+  'settings.shortcuts.ctrl': 'Ctrl',
+  'settings.shortcuts.shift': 'Shift',
+  'settings.shortcuts.pageDown': 'Page Down',
 
   'settings.screen.what': 'What you share',
   'settings.screen.detail': 'Text and code',
@@ -181,8 +215,13 @@ export default {
   'settings.about.updateSigned': 'The app has checked that this version is signed with the Schatter release key, and checks the package again before it installs it.',
   'settings.about.updateHint': 'The new version comes from {server}. Only take it from a server you trust: the app holds your identity for every server.',
   'settings.about.getApp': 'Get the desktop app',
+  'settings.about.twoApps': 'The choice is yours: both connect to the same servers, and you can use them side by side.',
+  'settings.about.nativeApp': 'Rust client',
+  'settings.about.nativeHint':
+    'A program of its own, with no browser inside, that does what you see here. New, and not tried on many computers yet, least of all on Windows. On its first start it takes over identity, servers and settings from the app with the web client, if that is on this computer; from the browser you take your identity along under “Profile”.',
+  'settings.about.webApp': 'App with the web client',
   'settings.about.appHint':
-    'Its own window, a tray icon that shows whether you are muted, and keys for muting that work while a game is in front.',
+    'Just what you see here, in a window of its own. Also a tray icon that shows whether you are muted, and keys for muting that work while a game is in front.',
   'settings.about.download': 'Download version {version}',
   'settings.about.hashTip':
     'A fingerprint of the file. Work it out for the file you downloaded (Linux: sha256sum, Windows: certutil -hashfile FILE SHA256). If it is the same as this one, the file arrived unchanged.',
@@ -190,6 +229,8 @@ export default {
   // The picture behind the top of one's card.
   'settings.card.title': 'Card picture',
   'settings.card.choose': 'Choose a card picture',
+  'settings.card.fromKey': 'Shown now: made from your key',
+  'settings.card.worn': 'Shown now: the item you wear',
   'settings.card.hint':
     'PNG, JPEG or GIF. A wide band behind the top of your card, which opens wherever someone points at you. A picture that is not wide is cut to its middle. Without one, your card shows the item you wear, or a picture made from your identity key.',
   'settings.card.hintSet': 'Your card shows this picture on every server that takes one, in place of an item you wear.',

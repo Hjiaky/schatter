@@ -2,39 +2,64 @@
 //! window, with the pointer drawn in if one wants. The same interface as
 //! the X11 capture (`capture.rs`).
 //!
-//! The picture comes from the graphics card where it hands it over
-//! (`capture_dxgi.rs`, Desktop Duplication), and from GDI where it does
-//! not: a session without a graphics card that duplicates, a monitor that
-//! is turned.
+//! Three ways, the best first:
 //!
-//! Never run by its author: written against the Windows API and checked by
-//! the compiler only (see `native/RELEASE.md`).
-
-#[path = "capture_dxgi.rs"]
-mod dxgi;
+//! - **Windows.Graphics.Capture** (`win_wgc.rs`, Windows 10 1903 and
+//!   later): what the compositor holds, from the GPU, for a monitor or a
+//!   window alone (what lies over it is not shared), the pointer and the
+//!   yellow border as options.
+//! - **DXGI desktop duplication** (`win_dxgi.rs`, Windows 8 and later):
+//!   a monitor from the GPU, the pointer drawn here from the shape DXGI
+//!   hands over. Not for windows.
+//! - **GDI**, as before: the screen copied by the CPU, slow, and black
+//!   where a window is drawn by the GPU only.
+//!
+//! The first that can be built is used. One that is lost while it runs (a
+//! display changed, the machine slept, the GPU was reset, a prompt or the
+//! lock screen took the desktop) is built again, or given up for the next
+//! when that fails or keeps happening (`pixels::Ladder`); the best is tried
+//! again later. While none works, the last picture is sent for at most
+//! [`HOLD`], then the share ends with the reason. A window or monitor that
+//! is gone ends it at once: the whole screen is never shown in its place.
+//! Everything runs on the thread that calls [`Capturer::grab`], the share's;
+//! nothing waits without an end.
+//!
+//! `SCHATTER_CAPTURE=wgc|dxgi|gdi` takes one way only, for trying them.
+//!
+//! Never run by its author on Windows itself: written against the Windows
+//! API and checked by the compiler, and under Wine, where only GDI exists
+//! (see `native/RELEASE.md`).
 
 use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
 use std::ptr::null_mut;
+use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, RECT, TRUE};
-use windows_sys::Win32::Graphics::Dwm::{
-    DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
-};
 use windows_sys::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CAPTUREBLT, CreateCompatibleBitmap,
-    CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject,
-    EnumDisplayMonitors, GdiFlush, GetDC, GetDIBits, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO,
-    ReleaseDC, SRCCOPY, SelectObject,
+    CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, EnumDisplayMonitors, GetDC,
+    GetDIBits, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO, ReleaseDC, SRCCOPY, SelectObject,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CURSOR_SHOWING, CURSORINFO, DI_NORMAL, DrawIconEx, EnumWindows, GWL_EXSTYLE, GetCursorInfo,
-    GetIconInfo, GetSystemMetrics, GetWindowLongW, GetWindowRect, GetWindowTextW, HCURSOR,
-    ICONINFO, IsIconic, IsWindowVisible, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
-    SM_YVIRTUALSCREEN, WS_EX_TOOLWINDOW,
+    CURSOR_SHOWING, CURSORINFO, DI_NORMAL, DrawIconEx, EnumWindows, GetCursorInfo, GetIconInfo,
+    GetSystemMetrics, GetWindowRect, GetWindowTextW, ICONINFO, IsWindow, IsWindowVisible,
+    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
 };
 
+use crate::pixels::{Ladder, Rect};
 use crate::{MAX_DIMENSION, Picture};
+
+#[path = "win_dxgi.rs"]
+mod dxgi;
+#[path = "win_wgc.rs"]
+mod wgc;
+
+/// While no way of capturing works, the last picture is sent for this
+/// long; then the share ends.
+pub const HOLD: Duration = Duration::from_secs(10);
+/// While none works, building one is tried at most this often.
+const RETRY: Duration = Duration::from_millis(500);
 
 /// What can be shared: the whole screen, a monitor, a window.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,18 +109,18 @@ pub fn targets() -> Vec<Target> {
     let mut out = vec![Target::Screen];
     let monitors = monitors();
     if monitors.len() > 1 {
-        for (i, r) in monitors.into_iter().take(16).enumerate() {
+        for (i, (_, r)) in monitors.into_iter().take(16).enumerate() {
             out.push(Target::Monitor {
                 n: i as u32 + 1,
-                x: r.left.clamp(i16::MIN as i32, i16::MAX as i32) as i16,
-                y: r.top.clamp(i16::MIN as i32, i16::MAX as i32) as i16,
-                width: (r.right - r.left).clamp(0, u16::MAX as i32) as u16,
-                height: (r.bottom - r.top).clamp(0, u16::MAX as i32) as u16,
+                x: r.x.clamp(i16::MIN as i32, i16::MAX as i32) as i16,
+                y: r.y.clamp(i16::MIN as i32, i16::MAX as i32) as i16,
+                width: r.width.clamp(0, u16::MAX as i32) as u16,
+                height: r.height.clamp(0, u16::MAX as i32) as u16,
             });
         }
     }
     out.extend(
-        windows()
+        top_windows()
             .into_iter()
             .take(64)
             .map(|(id, title)| Target::Window { id, title }),
@@ -103,18 +128,36 @@ pub fn targets() -> Vec<Target> {
     out
 }
 
-fn monitors() -> Vec<RECT> {
+/// Whether a window is read alone (Windows.Graphics.Capture), so that what
+/// lies over it is not shared; else it is read from the screen where it
+/// stands. Where Windows.Graphics.Capture is lost in a share, the window is
+/// read from the screen after all.
+pub fn window_alone() -> bool {
+    wgc::supported()
+}
+
+/// The monitors, at most 16: their handles and where they are.
+fn monitors() -> Vec<(HMONITOR, Rect)> {
     unsafe extern "system" fn each(monitor: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> BOOL {
         // SAFETY: `data` is the vector passed below, alive for the call.
-        let found = unsafe { &mut *(data as *mut Vec<RECT>) };
+        let found = unsafe { &mut *(data as *mut Vec<(HMONITOR, Rect)>) };
         let mut info: MONITORINFO = unsafe { zeroed() };
         info.cbSize = size_of::<MONITORINFO>() as u32;
         if unsafe { GetMonitorInfoW(monitor, &mut info) } != 0 && found.len() < 16 {
-            found.push(info.rcMonitor);
+            let r = info.rcMonitor;
+            found.push((
+                monitor,
+                Rect {
+                    x: r.left,
+                    y: r.top,
+                    width: r.right.saturating_sub(r.left),
+                    height: r.bottom.saturating_sub(r.top),
+                },
+            ));
         }
         TRUE
     }
-    let mut found: Vec<RECT> = Vec::new();
+    let mut found: Vec<(HMONITOR, Rect)> = Vec::new();
     // SAFETY: the callback only writes into `found`, which outlives the call.
     unsafe {
         EnumDisplayMonitors(
@@ -127,17 +170,17 @@ fn monitors() -> Vec<RECT> {
     found
 }
 
-fn windows() -> Vec<(isize, String)> {
+fn top_windows() -> Vec<(isize, String)> {
     unsafe extern "system" fn each(hwnd: HWND, data: LPARAM) -> BOOL {
         // SAFETY: `data` is the vector passed below, alive for the call.
         let found = unsafe { &mut *(data as *mut Vec<(isize, String)>) };
-        if unsafe { IsWindowVisible(hwnd) } == 0 || found.len() >= 64 || !shown(hwnd) {
+        if unsafe { IsWindowVisible(hwnd) } == 0 || found.len() >= 64 {
             return TRUE;
         }
         let mut text = [0u16; 128];
         let n = unsafe { GetWindowTextW(hwnd, text.as_mut_ptr(), text.len() as i32) };
         if n > 0 {
-            let title: String = String::from_utf16_lossy(&text[..n as usize])
+            let title: String = String::from_utf16_lossy(&text[..(n as usize).min(text.len())])
                 .chars()
                 .filter(|c| !c.is_control())
                 .take(80)
@@ -156,175 +199,124 @@ fn windows() -> Vec<(isize, String)> {
     found
 }
 
-/// Whether a visible window is one a person would name: not hidden by the
-/// system while it says it is visible (a "cloaked" window: one on another
-/// virtual desktop, a store app that is suspended), and not a tool window.
-fn shown(hwnd: HWND) -> bool {
-    let mut cloaked = 0u32;
-    // SAFETY: the attribute is a DWORD, and that much room is handed over;
-    // a system that does not know it leaves the zero.
-    unsafe {
-        DwmGetWindowAttribute(
-            hwnd,
-            DWMWA_CLOAKED as u32,
-            (&raw mut cloaked).cast(),
-            size_of::<u32>() as u32,
-        );
-    }
-    // SAFETY: a plain query; a window that is gone gives 0.
-    let style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
-    cloaked == 0 && style & WS_EX_TOOLWINDOW == 0
+/// A way of capturing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Way {
+    /// Windows.Graphics.Capture.
+    Wgc,
+    /// DXGI desktop duplication.
+    Dxgi,
+    /// GDI.
+    Gdi,
 }
 
-/// Where a window stands on the screen, as one sees it: without the
-/// invisible border Windows keeps around it for resizing, through which
-/// what lies beside the window would show. `None`: the window is gone.
-fn window_rect(hwnd: HWND) -> Option<RECT> {
-    let mut rect: RECT = unsafe { zeroed() };
-    // SAFETY: the attribute is a RECT, and that much room is handed over.
-    let seen = unsafe {
-        DwmGetWindowAttribute(
-            hwnd,
-            DWMWA_EXTENDED_FRAME_BOUNDS as u32,
-            (&raw mut rect).cast(),
-            size_of::<RECT>() as u32,
-        )
-    };
-    if seen == 0 && rect.right > rect.left && rect.bottom > rect.top {
-        return Some(rect);
-    }
-    // SAFETY: a window that is gone makes this fail, nothing more.
-    (unsafe { GetWindowRect(hwnd, &mut rect) } != 0).then_some(rect)
-}
-
-/// The most a pointer is wide and high here; a larger one is cut.
-const POINTER: i32 = 128;
-
-/// A pointer as it looks on black and on white, from which follows how it
-/// looks on anything: every pointer Windows has (with see-through edges,
-/// or one that turns what is under it into its opposite) changes each
-/// colour by a straight line.
-struct Pointer {
-    cursor: HCURSOR,
-    hot: (i32, i32),
-    /// `POINTER * POINTER` pixels each, B G R X.
-    on_black: Vec<u8>,
-    on_white: Vec<u8>,
-}
-
-impl Pointer {
-    /// Draws `cursor` twice with GDI into a small picture of its own.
-    fn of(cursor: HCURSOR) -> Option<Self> {
-        let len = (POINTER * POINTER * 4) as usize;
-        let (mut on_black, mut on_white) = (vec![0u8; len], vec![0u8; len]);
-        // SAFETY: every handle made here is released here; `bits` is the
-        // picture's own memory of `len` bytes while the bitmap lives.
-        unsafe {
-            let mut icon: ICONINFO = zeroed();
-            if GetIconInfo(cursor, &mut icon) == 0 {
-                return None;
-            }
-            for bitmap in [icon.hbmMask, icon.hbmColor] {
-                if !bitmap.is_null() {
-                    DeleteObject(bitmap as _);
-                }
-            }
-            let screen = GetDC(null_mut());
-            let memory = CreateCompatibleDC(screen);
-            let mut info: BITMAPINFO = zeroed();
-            info.bmiHeader = BITMAPINFOHEADER {
-                biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: POINTER,
-                biHeight: -POINTER,
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB,
-                ..zeroed()
-            };
-            let mut bits: *mut c_void = null_mut();
-            let bitmap = CreateDIBSection(memory, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
-            let mut drawn = !bitmap.is_null() && !bits.is_null();
-            if drawn {
-                let old = SelectObject(memory, bitmap as _);
-                for (ground, out) in [(0u8, &mut on_black), (255u8, &mut on_white)] {
-                    std::ptr::write_bytes(bits.cast::<u8>(), ground, len);
-                    drawn &= DrawIconEx(memory, 0, 0, cursor, 0, 0, 0, null_mut(), DI_NORMAL) != 0;
-                    GdiFlush();
-                    std::ptr::copy_nonoverlapping(bits.cast::<u8>(), out.as_mut_ptr(), len);
-                }
-                SelectObject(memory, old);
-            }
-            if !bitmap.is_null() {
-                DeleteObject(bitmap as _);
-            }
-            DeleteDC(memory);
-            ReleaseDC(null_mut(), screen);
-            drawn.then_some(Self {
-                cursor,
-                hot: (icon.xHotspot as i32, icon.yHotspot as i32),
-                on_black,
-                on_white,
-            })
+impl Way {
+    pub fn name(self) -> &'static str {
+        match self {
+            Way::Wgc => "Windows.Graphics.Capture",
+            Way::Dxgi => "DXGI desktop duplication",
+            Way::Gdi => "GDI",
         }
     }
 
-    /// Onto a picture of `width` pixels a row, with its tip at `x`, `y`.
-    fn draw(&self, bgra: &mut [u8], width: i32, x: i32, y: i32) {
-        let (left, top) = (x - self.hot.0, y - self.hot.1);
-        let height = bgra.len() as i32 / 4 / width.max(1);
-        for cy in 0..POINTER {
-            let py = top + cy;
-            if !(0..height).contains(&py) {
-                continue;
-            }
-            for cx in 0..POINTER {
-                let px = left + cx;
-                if !(0..width).contains(&px) {
-                    continue;
-                }
-                let from = ((cy * POINTER + cx) * 4) as usize;
-                let to = ((py * width + px) * 4) as usize;
-                let (Some(black), Some(white), Some(dst)) = (
-                    self.on_black.get(from..from + 3),
-                    self.on_white.get(from..from + 3),
-                    bgra.get_mut(to..to + 3),
-                ) else {
-                    continue;
-                };
-                for ((d, &b), &w) in dst.iter_mut().zip(black).zip(white) {
-                    // The line through what it is on black and on white.
-                    let (b, w) = (i32::from(b), i32::from(w));
-                    *d = (b + (w - b) * i32::from(*d) / 255).clamp(0, 255) as u8;
-                }
-            }
+    /// The way `SCHATTER_CAPTURE` names, if it names one.
+    fn from_env() -> Option<Way> {
+        match std::env::var("SCHATTER_CAPTURE").ok()?.as_str() {
+            "wgc" => Some(Way::Wgc),
+            "dxgi" => Some(Way::Dxgi),
+            "gdi" => Some(Way::Gdi),
+            _ => None,
         }
     }
 }
 
-/// All monitors together, as this program is told: x, y, width, height.
-fn virtual_screen() -> (i32, i32, i32, i32) {
-    // SAFETY: plain queries of the system's metrics.
-    unsafe {
-        (
-            GetSystemMetrics(SM_XVIRTUALSCREEN),
-            GetSystemMetrics(SM_YVIRTUALSCREEN),
-            GetSystemMetrics(SM_CXVIRTUALSCREEN),
-            GetSystemMetrics(SM_CYVIRTUALSCREEN),
-        )
+/// Why a way gave no picture.
+#[derive(Debug)]
+enum Fault {
+    /// It may work again when built again, or another way may.
+    Lost(String),
+    /// What was shared is not there any more: the share ends.
+    Gone(String),
+}
+
+impl Fault {
+    fn lost(why: impl std::fmt::Display) -> Self {
+        Fault::Lost(why.to_string())
     }
+}
+
+/// One way at work.
+enum Source {
+    Wgc(wgc::Capture),
+    Dxgi(dxgi::Capture),
+    Gdi(Gdi),
+}
+
+impl Source {
+    fn way(&self) -> Way {
+        match self {
+            Source::Wgc(_) => Way::Wgc,
+            Source::Dxgi(_) => Way::Dxgi,
+            Source::Gdi(_) => Way::Gdi,
+        }
+    }
+
+    /// Looks again: whether there is something new since the last look.
+    fn look(&mut self) -> Result<bool, Fault> {
+        match self {
+            Source::Wgc(c) => c.look(),
+            Source::Dxgi(c) => c.look(),
+            Source::Gdi(c) => c.look(),
+        }
+    }
+
+    /// What it saw at the last look, if it saw anything yet.
+    fn picture(&self) -> Option<&Picture> {
+        match self {
+            Source::Wgc(c) => Some(c.picture()),
+            Source::Dxgi(c) => Some(c.picture()),
+            Source::Gdi(c) => c.last.as_ref(),
+        }
+    }
+
+    /// The last picture it gave, if it gave one.
+    fn last(self) -> Option<Picture> {
+        match self {
+            Source::Wgc(c) => c.last(),
+            Source::Dxgi(c) => c.last(),
+            Source::Gdi(c) => c.last,
+        }
+    }
+}
+
+/// What a look found: a way's picture, new or as it was, or that no way
+/// works for the moment and the last picture is held.
+enum Seen {
+    New,
+    Same,
+    Held,
+}
+
+/// What a target is, made concrete for building a way.
+enum Aim {
+    /// Monitors, by handle and place (the whole screen is all of them).
+    Monitors(Vec<(HMONITOR, Rect)>),
+    Window(HWND),
 }
 
 pub struct Capturer {
     target: Target,
     pointer: bool,
-    region: (i32, i32, i32, i32),
-    /// The monitors as the graphics card hands them over; `None` where it
-    /// does not, and then for good.
-    duplication: Option<dxgi::Duplication>,
-    /// Whether that is still to be tried.
-    try_duplication: bool,
-    /// The pointer drawn last, kept while it is the same one.
-    drawn: Option<Pointer>,
+    border: bool,
+    ways: Vec<Way>,
+    ladder: Ladder,
+    source: Option<Source>,
+    /// The last picture, sent again while no way works (for [`HOLD`]).
+    held: Option<Picture>,
+    failing_since: Option<Instant>,
+    /// While no way works: when building one is tried next.
+    retry_at: Option<Instant>,
+    size: (u32, u32),
 }
 
 impl Capturer {
@@ -332,62 +324,19 @@ impl Capturer {
         let mut capturer = Self {
             target: Target::Screen,
             pointer: false,
-            region: (0, 0, 0, 0),
-            duplication: None,
-            try_duplication: true,
-            drawn: None,
+            border: false,
+            ways: Vec::new(),
+            ladder: Ladder::new(1),
+            source: None,
+            held: None,
+            failing_since: None,
+            retry_at: None,
+            size: (0, 0),
         };
-        capturer.measure()?;
+        capturer.plan(None);
+        let (_, whole) = capturer.aim_at()?;
+        capturer.size = (whole.width as u32, whole.height as u32);
         Ok(capturer)
-    }
-
-    /// Whether the last picture came from the graphics card (Desktop
-    /// Duplication) and not from GDI.
-    pub fn shared(&self) -> bool {
-        self.duplication.is_some()
-    }
-
-    /// The region as the graphics card hands it over, with the pointer
-    /// drawn in if wanted; `None` where it does not (and is then not
-    /// asked again).
-    fn grab_duplicated(&mut self) -> Option<Vec<u8>> {
-        if self.duplication.is_none() && std::mem::take(&mut self.try_duplication) {
-            // The graphics card counts in the monitors' own pixels. A
-            // program Windows scales (one that has not said it minds the
-            // monitors' scale) is told other numbers for the same screen,
-            // and what it then cut out would be another part: GDI for it.
-            self.duplication = dxgi::Duplication::new().filter(|d| d.bounds() == virtual_screen());
-        }
-        let Some(mut bgra) = self.duplication.as_mut()?.grab(self.region) else {
-            self.duplication = None;
-            return None;
-        };
-        if self.pointer {
-            let mut cursor: CURSORINFO = unsafe { zeroed() };
-            cursor.cbSize = size_of::<CURSORINFO>() as u32;
-            // SAFETY: a plain query into a structure of the size it names.
-            let showing = unsafe { GetCursorInfo(&mut cursor) } != 0
-                && cursor.flags & CURSOR_SHOWING != 0
-                && !cursor.hCursor.is_null();
-            if showing {
-                if self
-                    .drawn
-                    .as_ref()
-                    .is_none_or(|p| p.cursor != cursor.hCursor)
-                {
-                    self.drawn = Pointer::of(cursor.hCursor);
-                }
-                if let Some(pointer) = &self.drawn {
-                    pointer.draw(
-                        &mut bgra,
-                        self.region.2,
-                        cursor.ptScreenPos.x - self.region.0,
-                        cursor.ptScreenPos.y - self.region.1,
-                    );
-                }
-            }
-        }
-        Some(bgra)
     }
 
     /// As on X11 (`capture.rs`): what is not there fails, and is never the
@@ -395,15 +344,254 @@ impl Capturer {
     pub fn aim(&mut self, target: &str, pointer: bool) -> Result<(), String> {
         self.target = choose(targets(), target)?;
         self.pointer = pointer;
+        self.plan(None);
         Ok(())
     }
 
-    pub fn size(&self) -> (u32, u32) {
-        (self.region.2 as u32, self.region.3 as u32)
+    /// Whether Windows draws its yellow border around what is shared
+    /// (Windows.Graphics.Capture only; Windows 11 and later can leave it
+    /// out). Off unless asked for: the voice panel shows what is shared.
+    pub fn border(&mut self, border: bool) {
+        self.border = border;
+        self.plan(None);
     }
 
-    fn measure(&mut self) -> Result<(), String> {
-        let (vx, vy, vw, vh) = virtual_screen();
+    /// Takes `way` only, whatever `SCHATTER_CAPTURE` says: for tests.
+    pub fn only(&mut self, way: Way) {
+        self.plan(Some(way));
+    }
+
+    /// The way that gave the last picture, if one did.
+    pub fn way(&self) -> Option<Way> {
+        self.source.as_ref().map(Source::way)
+    }
+
+    /// The size of the last picture (or of the screen, before the first).
+    pub fn size(&self) -> (u32, u32) {
+        self.size
+    }
+
+    /// The ways for the target, from the start.
+    fn plan(&mut self, only: Option<Way>) {
+        self.ways = match only.or_else(Way::from_env) {
+            Some(way) => vec![way],
+            None => match self.target {
+                Target::Window { .. } => vec![Way::Wgc, Way::Gdi],
+                _ => vec![Way::Wgc, Way::Dxgi, Way::Gdi],
+            },
+        };
+        self.ladder = Ladder::new(self.ways.len());
+        self.source = None;
+        self.held = None;
+        self.failing_since = None;
+        self.retry_at = None;
+    }
+
+    /// The target, as it is now: `Err` when it is gone.
+    fn aim_at(&self) -> Result<(Aim, Rect), String> {
+        let all = monitors();
+        match &self.target {
+            Target::Screen | Target::Portal => {
+                // SAFETY: plain queries of the system's metrics.
+                let whole = unsafe {
+                    Rect {
+                        x: GetSystemMetrics(SM_XVIRTUALSCREEN),
+                        y: GetSystemMetrics(SM_YVIRTUALSCREEN),
+                        width: GetSystemMetrics(SM_CXVIRTUALSCREEN),
+                        height: GetSystemMetrics(SM_CYVIRTUALSCREEN),
+                    }
+                };
+                if all.is_empty() {
+                    return Ok((Aim::Monitors(Vec::new()), whole));
+                }
+                let rects: Vec<Rect> = all.iter().map(|(_, r)| *r).collect();
+                let (whole, _) = crate::pixels::layout(&rects)?;
+                Ok((Aim::Monitors(all), whole))
+            }
+            Target::Monitor { x, y, .. } => {
+                let found = all
+                    .into_iter()
+                    .find(|(_, r)| r.x == i32::from(*x) && r.y == i32::from(*y))
+                    .ok_or("the monitor that was shared is gone")?;
+                Ok((Aim::Monitors(vec![found]), found.1))
+            }
+            Target::Window { id, .. } => {
+                let hwnd = *id as HWND;
+                // SAFETY: asks whether the handle names a window, nothing more.
+                if unsafe { IsWindow(hwnd) } == 0 {
+                    return Err("the window that was shared is gone".into());
+                }
+                let mut rect: RECT = unsafe { zeroed() };
+                // SAFETY: a window that is gone makes this fail, nothing more.
+                unsafe { GetWindowRect(hwnd, &mut rect) };
+                Ok((
+                    Aim::Window(hwnd),
+                    Rect {
+                        x: rect.left,
+                        y: rect.top,
+                        width: rect.right.saturating_sub(rect.left),
+                        height: rect.bottom.saturating_sub(rect.top),
+                    },
+                ))
+            }
+        }
+    }
+
+    fn build(&self, way: Way) -> Result<Source, Fault> {
+        let (aim, _) = self.aim_at().map_err(Fault::Gone)?;
+        match (way, aim) {
+            (Way::Wgc, Aim::Monitors(list)) => {
+                wgc::Capture::monitors(&list, self.pointer, self.border).map(Source::Wgc)
+            }
+            (Way::Wgc, Aim::Window(hwnd)) => {
+                wgc::Capture::window(hwnd, self.pointer, self.border).map(Source::Wgc)
+            }
+            (Way::Dxgi, Aim::Monitors(list)) => {
+                dxgi::Capture::monitors(&list, self.pointer).map(Source::Dxgi)
+            }
+            (Way::Dxgi, Aim::Window(_)) => Err(Fault::lost("DXGI does not read windows")),
+            (Way::Gdi, _) => Ok(Source::Gdi(Gdi {
+                target: self.target.clone(),
+                pointer: self.pointer,
+                last: None,
+            })),
+        }
+    }
+
+    /// While no way works: the last picture, for [`HOLD`]; then `why`.
+    fn hold(&mut self, why: String, now: Instant) -> Result<Seen, String> {
+        let since = *self.failing_since.get_or_insert(now);
+        if self.held.is_some() && now.saturating_duration_since(since) < HOLD {
+            Ok(Seen::Held)
+        } else {
+            Err(why)
+        }
+    }
+
+    /// What is shared now, and whether it may be another picture than at
+    /// the last look (`false`: it is the same). Alpha is 255.
+    pub fn look(&mut self) -> Result<(&Picture, bool), String> {
+        let seen = self.see()?;
+        let (picture, changed) = match seen {
+            Seen::Held => (self.held.as_ref(), false),
+            seen => (
+                self.source.as_ref().and_then(Source::picture),
+                matches!(seen, Seen::New),
+            ),
+        };
+        let picture = picture.ok_or("the screen cannot be read")?;
+        self.size = (picture.width, picture.height);
+        Ok((picture, changed))
+    }
+
+    /// What is shared now, as a picture of its own ([`Capturer::look`]).
+    pub fn grab(&mut self) -> Result<Picture, String> {
+        self.look().map(|(picture, _)| picture.clone())
+    }
+
+    fn see(&mut self) -> Result<Seen, String> {
+        // A window that is gone ends the share at once, whatever the way.
+        if let Target::Window { id, .. } = self.target
+            // SAFETY: asks whether the handle names a window, nothing more.
+            && unsafe { IsWindow(id as HWND) } == 0
+        {
+            self.source = None;
+            return Err("the window that was shared is gone".into());
+        }
+        // Each turn builds a way or takes a picture; a way is given up or
+        // built again at most a few times before this ends.
+        let mut fresh = false;
+        for _ in 0..self.ways.len() * 4 + 2 {
+            let now = Instant::now();
+            // From below, the best way now and then.
+            if self.source.is_some()
+                && self.ladder.climb_due(now)
+                && let Some(&best_way) = self.ways.first()
+                && let Ok(best) = self.build(best_way)
+            {
+                log::info!("the screen is captured with {} again", best_way.name());
+                self.source = Some(best);
+                fresh = true;
+                self.ladder.climbed();
+            }
+            if self.source.is_none() {
+                if self.retry_at.is_some_and(|at| now < at) {
+                    return self.hold("the screen cannot be read".into(), now);
+                }
+                let Some(&way) = self.ways.get(self.ladder.at()) else {
+                    return Err("no way to capture the screen".into());
+                };
+                match self.build(way) {
+                    Ok(source) => {
+                        self.retry_at = None;
+                        self.source = Some(source);
+                        fresh = true;
+                    }
+                    Err(Fault::Gone(why)) => return Err(why),
+                    Err(Fault::Lost(why)) => {
+                        log::info!("{} cannot capture the screen: {why}", way.name());
+                        if self.ladder.failed(now).is_none() {
+                            // None works: from the best again, a little later.
+                            self.ladder = Ladder::new(self.ways.len());
+                            self.retry_at = Some(now + RETRY);
+                            return self.hold(why, now);
+                        }
+                        continue;
+                    }
+                }
+            }
+            let Some(source) = self.source.as_mut() else {
+                continue;
+            };
+            match source.look() {
+                Ok(new) => {
+                    self.failing_since = None;
+                    // Another way, or one built again, has a picture of
+                    // its own.
+                    return Ok(if new || fresh { Seen::New } else { Seen::Same });
+                }
+                Err(Fault::Gone(why)) => {
+                    self.source = None;
+                    return Err(why);
+                }
+                Err(Fault::Lost(why)) => {
+                    let way = source.way();
+                    log::info!("{} lost the screen: {why}", way.name());
+                    if let Some(last) = self.source.take().and_then(Source::last) {
+                        self.held = Some(last);
+                    }
+                    if self.ladder.lost(now).is_none() {
+                        self.ladder = Ladder::new(self.ways.len());
+                        self.retry_at = Some(now + RETRY);
+                        return self.hold(why, now);
+                    }
+                }
+            }
+        }
+        self.hold("the screen cannot be read".into(), Instant::now())
+    }
+}
+
+/// The screen copied with GDI: a monitor, the whole screen, or the part of
+/// it a window covers.
+struct Gdi {
+    target: Target,
+    pointer: bool,
+    last: Option<Picture>,
+}
+
+impl Gdi {
+    /// Where on the screen to read, cut to the screen there is.
+    fn region(&self) -> Result<(i32, i32, i32, i32), Fault> {
+        // SAFETY: plain queries of the system's metrics.
+        let (vx, vy, vw, vh) = unsafe {
+            (
+                GetSystemMetrics(SM_XVIRTUALSCREEN),
+                GetSystemMetrics(SM_YVIRTUALSCREEN),
+                GetSystemMetrics(SM_CXVIRTUALSCREEN),
+                GetSystemMetrics(SM_CYVIRTUALSCREEN),
+            )
+        };
         let (x, y, w, h) = match &self.target {
             Target::Screen | Target::Portal => (vx, vy, vw, vh),
             Target::Monitor {
@@ -419,53 +607,44 @@ impl Capturer {
                 i32::from(*height),
             ),
             Target::Window { id, .. } => {
-                // SAFETY: a plain query; a window that is gone is not iconic.
-                if unsafe { IsIconic(*id as HWND) } != 0 {
-                    return Err("the window that was shared is minimised".into());
+                let mut rect: RECT = unsafe { zeroed() };
+                // SAFETY: a window that is gone makes this fail, nothing more.
+                if unsafe { GetWindowRect(*id as HWND, &mut rect) } == 0 {
+                    return Err(Fault::Gone("the window that was shared is gone".into()));
                 }
-                let Some(rect) = window_rect(*id as HWND) else {
-                    return Err("the window that was shared is gone".into());
-                };
                 (
                     rect.left,
                     rect.top,
-                    rect.right - rect.left,
-                    rect.bottom - rect.top,
+                    rect.right.saturating_sub(rect.left),
+                    rect.bottom.saturating_sub(rect.top),
                 )
             }
         };
-        // Cut to the screen there is.
         let (x0, y0) = (x.clamp(vx, vx + vw), y.clamp(vy, vy + vh));
-        let (x1, y1) = ((x + w).clamp(vx, vx + vw), (y + h).clamp(vy, vy + vh));
+        let (x1, y1) = (
+            x.saturating_add(w).clamp(vx, vx + vw),
+            y.saturating_add(h).clamp(vy, vy + vh),
+        );
         let (w, h) = (x1 - x0, y1 - y0);
         if w < 2 || h < 2 || w as u32 > MAX_DIMENSION || h as u32 > MAX_DIMENSION {
-            return Err(format!("a screen of {w}x{h} cannot be captured"));
+            // A window moved off the screen or made small may come back.
+            return Err(Fault::Lost(format!(
+                "a screen of {w}x{h} cannot be captured"
+            )));
         }
-        self.region = (x0, y0, w, h);
-        Ok(())
+        Ok((x0, y0, w, h))
     }
 
-    /// What is shared now. Alpha is forced to 255.
-    pub fn grab(&mut self) -> Result<Picture, String> {
-        self.measure()?;
-        let (x, y, w, h) = self.region;
-        if let Some(mut bgra) = self.grab_duplicated() {
-            for pixel in bgra.chunks_exact_mut(4) {
-                pixel[3] = 255;
-            }
-            return Ok(Picture {
-                width: w as u32,
-                height: h as u32,
-                bgra,
-            });
-        }
+    /// Reads all of it, and compares it with what was there.
+    fn look(&mut self) -> Result<bool, Fault> {
+        let (x, y, w, h) = self.region()?;
         let mut bgra = vec![0u8; w as usize * h as usize * 4];
         // SAFETY: every handle made here is released here; the buffer has
         // room for exactly the rows GetDIBits is asked for.
         unsafe {
             let screen = GetDC(null_mut());
             if screen.is_null() {
-                return Err("no screen to read".into());
+                return Err(Fault::lost("no screen to read"));
             }
             let memory = CreateCompatibleDC(screen);
             let bitmap = CreateCompatibleBitmap(screen, w, h);
@@ -475,10 +654,24 @@ impl Capturer {
                 let mut cursor: CURSORINFO = zeroed();
                 cursor.cbSize = size_of::<CURSORINFO>() as u32;
                 if GetCursorInfo(&mut cursor) != 0 && cursor.flags & CURSOR_SHOWING != 0 {
+                    // The position is the pointer's hot spot; the icon is
+                    // drawn from its top left.
+                    let mut icon: ICONINFO = zeroed();
+                    let (hx, hy) = if GetIconInfo(cursor.hCursor, &mut icon) != 0 {
+                        if !icon.hbmMask.is_null() {
+                            DeleteObject(icon.hbmMask as _);
+                        }
+                        if !icon.hbmColor.is_null() {
+                            DeleteObject(icon.hbmColor as _);
+                        }
+                        (icon.xHotspot as i32, icon.yHotspot as i32)
+                    } else {
+                        (0, 0)
+                    };
                     DrawIconEx(
                         memory,
-                        cursor.ptScreenPos.x - x,
-                        cursor.ptScreenPos.y - y,
+                        cursor.ptScreenPos.x - x - hx,
+                        cursor.ptScreenPos.y - y - hy,
                         cursor.hCursor,
                         0,
                         0,
@@ -512,66 +705,37 @@ impl Capturer {
             DeleteObject(bitmap as _);
             DeleteDC(memory);
             ReleaseDC(null_mut(), screen);
+            // Fails while another desktop is shown (a prompt, the lock
+            // screen): lost, not gone.
             if copied == 0 || rows != h {
-                return Err("the screen could not be read".into());
+                return Err(Fault::lost("the screen could not be read"));
             }
         }
-        for pixel in bgra.chunks_exact_mut(4) {
+        for pixel in bgra.as_chunks_mut::<4>().0 {
             pixel[3] = 255;
         }
-        Ok(Picture {
+        let picture = Picture {
             width: w as u32,
             height: h as u32,
             bgra,
-        })
+        };
+        let changed = self.last.as_ref() != Some(&picture);
+        self.last = Some(picture);
+        Ok(changed)
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A pointer whose pixels are, from the left: not there, solid red,
-    /// half a white, and one that turns what is under it into its opposite
-    /// (as the text pointer does). Each comes out as Windows would draw it.
-    #[test]
-    fn a_pointer_is_drawn_as_it_looks_on_any_ground() {
-        let len = (POINTER * POINTER * 4) as usize;
-        let mut pointer = Pointer {
-            cursor: null_mut(),
-            hot: (1, 0),
-            on_black: vec![0; len],
-            on_white: vec![255; len],
-        };
-        // B G R of each pixel on black and on white.
-        let kinds: [([u8; 3], [u8; 3]); 3] = [
-            ([0, 0, 255], [0, 0, 255]),
-            ([128, 128, 128], [255, 255, 255]),
-            ([255, 255, 255], [0, 0, 0]),
-        ];
-        for (i, (black, white)) in kinds.iter().enumerate() {
-            let at = (i + 1) * 4;
-            pointer.on_black[at..at + 3].copy_from_slice(black);
-            pointer.on_white[at..at + 3].copy_from_slice(white);
+/// Lets the system's COM run on any thread of this process (the
+/// multithreaded apartment), once: Windows.Graphics.Capture and the
+/// process loopback need it, and the share's thread is not one that
+/// initialised COM.
+fn com() {
+    use std::sync::OnceLock;
+    static DONE: OnceLock<()> = OnceLock::new();
+    DONE.get_or_init(|| {
+        // SAFETY: no arguments; the usage it takes is kept for the process.
+        if let Err(e) = unsafe { windows::Win32::System::Com::CoIncrementMTAUsage() } {
+            log::info!("COM: {e}");
         }
-        // A row of eight pixels of one colour, the pointer's tip on the
-        // third: its first pixel lands on the second.
-        let ground = [40u8, 100, 200, 255];
-        let mut row: Vec<u8> = ground.repeat(8);
-        pointer.draw(&mut row, 8, 2, 0);
-        let px = |i: usize| &row[i * 4..i * 4 + 4];
-        assert_eq!(px(0), ground, "left of the pointer");
-        assert_eq!(px(1), ground, "a pixel that is not there");
-        assert_eq!(px(2), [0, 0, 255, 255], "solid");
-        assert_eq!(px(3), [147, 177, 227, 255], "half a white");
-        assert_eq!(px(4), [215, 155, 55, 255], "the opposite");
-        assert_eq!(px(5), ground, "right of what was drawn");
-        // Off the picture on every side: nothing is written out of it.
-        for (x, y) in [(-500, 0), (500, 0), (0, -500), (0, 500), (7, 0)] {
-            let mut row: Vec<u8> = ground.repeat(8);
-            pointer.draw(&mut row, 8, x, y);
-            assert_eq!(row.len(), 32);
-        }
-        pointer.draw(&mut [], 0, 0, 0);
-    }
+    });
 }

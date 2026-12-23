@@ -151,6 +151,15 @@ impl Perm {
             _ => true,
         }
     }
+
+    /// What no guest may, whatever a list says: put files here, show a
+    /// screen, ping everyone, delete what others wrote.
+    fn never_a_guests(self) -> bool {
+        match self {
+            Perm::Attach | Perm::Share | Perm::MentionEveryone | Perm::ManageMessages => true,
+            Perm::View | Perm::Send | Perm::React | Perm::Speak => false,
+        }
+    }
 }
 
 /// Whether an entry of an access list (`u:{user}`, `g:{group}`, `r:{role}`
@@ -186,10 +195,37 @@ pub fn all_listed(lists: &db::Lists, user: &Member, channel: &str) -> Vec<&'stat
     may.map(Perm::as_str).collect()
 }
 
+/// Whether there are members who do not see `channel`. In guest mode,
+/// guests are not counted: they see none that is not opened to them.
+pub fn restricted(lists: &db::Lists, channel: &str) -> bool {
+    let list = lists.subjects(channel, Perm::View.as_str());
+    !list.is_empty()
+        && !list
+            .iter()
+            .any(|s| s == "r:member" || (lists.guests && s == "r:regular"))
+}
+
+/// Whether `channel` itself is open to everyone, guests included.
+pub fn open_to_guests(lists: &db::Lists, channel: &str) -> bool {
+    let own = lists.own(channel, Perm::View.as_str());
+    own.iter().any(|s| s == "r:member")
+}
+
 /// What the list for `perm` alone says, seen or not.
 fn granted(lists: &db::Lists, user: &Member, perm: Perm, channel: &str) -> bool {
     if user.role >= Role::Admin {
         return true;
+    }
+    if lists.guests && user.role == Role::Member {
+        if perm.never_a_guests() {
+            return false;
+        }
+        // A guest sees what was opened to them by this channel's own list.
+        // The server's default list is about members, and so is no list.
+        if perm == Perm::View {
+            let own = lists.own(channel, perm.as_str());
+            return own.iter().any(|s| names(s, user));
+        }
     }
     match lists.subjects(channel, perm.as_str()) {
         [] => perm.by_default(user.role),
@@ -439,6 +475,8 @@ pub struct App {
     tables: Mutex<Tables>,
     /// Whether cases are on: the owner's setting in the database.
     cases_on: AtomicBool,
+    /// Whether guest mode is on: the owner's setting in the database.
+    guests_on: AtomicBool,
     /// Whose time in voice was counting at the last look (`cases.rs`).
     case_counter: Mutex<crate::cases::Counter>,
     next_session: AtomicU64,
@@ -448,6 +486,9 @@ pub struct App {
 /// The key in `meta` of whether tables are on: `on`, or anything else
 /// (and nothing, on a new server) for off.
 pub const TABLES_SETTING: &str = "tables";
+/// The key in `meta` of whether guest mode is on: `on`, or anything else
+/// (and nothing, on a server from before it) for off.
+pub const GUESTS_SETTING: &str = "guests";
 
 fn frame(msg: &ServerMsg) -> Arc<str> {
     // Every message is made of strings, numbers and lists of them, which
@@ -457,6 +498,7 @@ fn frame(msg: &ServerMsg) -> Arc<str> {
 }
 
 impl App {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         cfg: Config,
         db: Db,
@@ -464,6 +506,7 @@ impl App {
         key: ServerKey,
         name: String,
         member_invites: bool,
+        guests_on: bool,
         voice: VoiceHandle,
     ) -> Self {
         let ws_limits = cfg.trust_proxy.then(|| {
@@ -507,6 +550,7 @@ impl App {
             tables_on: AtomicBool::new(tables_on),
             tables: Mutex::new(Tables::default()),
             cases_on: AtomicBool::new(cases_on),
+            guests_on: AtomicBool::new(guests_on),
             case_counter: Mutex::new(crate::cases::Counter::default()),
             next_session: AtomicU64::new(1),
             next_voice: AtomicU64::new(1),
@@ -568,6 +612,7 @@ impl App {
             id: self.key.id().to_owned(),
             name: hub.name.clone(),
             member_invites: hub.member_invites,
+            guests: self.cfg.lists("guests").then(|| self.guests_on()),
             open: self.cfg.open,
             version: env!("CARGO_PKG_VERSION"),
             build: crate::web::client_build(),
@@ -845,6 +890,25 @@ impl App {
         self.broadcast_to(&self.viewers(channel), msg);
     }
 
+    /// For what is said about the message `seq` of `channel` after it was
+    /// written: also not to guests who came after it, for whom it does not
+    /// exist (an edit carries its new text).
+    pub fn broadcast_about(&self, channel: &str, seq: i64, msg: &ServerMsg) {
+        let of_dm = || self.db.dm_members(channel).is_ok_and(|two| !two.is_empty());
+        if !self.guests_on() || of_dm() {
+            return self.broadcast_channel(channel, msg);
+        }
+        let late = match self.db.guests_after(seq) {
+            Ok(late) => late,
+            // Not known whom it is not for: nobody is told, and each finds
+            // it at the next look.
+            Err(e) => return tracing::error!("reading who came after {seq}: {e:#}"),
+        };
+        let mut viewers = self.viewers(channel).unwrap_or_else(|| self.online_users());
+        viewers.retain(|user| !late.contains(user));
+        self.broadcast_to(&Some(viewers), msg);
+    }
+
     /// Who would be sent what belongs to `channel` now; for what has to be
     /// said about it once it is gone.
     pub fn audience(&self, channel: &str) -> Option<HashSet<String>> {
@@ -883,9 +947,23 @@ impl App {
         if !self.db.channel_exists(channel).unwrap_or(false) {
             return Some(HashSet::new());
         }
-        match self.db.acl_subjects(channel, Perm::View.as_str()) {
-            Ok(list) if list.is_empty() => None,
-            Ok(list) => {
+        // In guest mode a guest is meant only by the channel's own list;
+        // the default, and that there is none, are about members.
+        let view = Perm::View.as_str();
+        let members_only = match self.guests_on().then(|| self.db.acl_own(channel, view)) {
+            None => false,
+            Some(Ok(own)) => own.is_empty(),
+            Some(Err(e)) => {
+                tracing::error!("reading the access list of {channel}: {e:#}");
+                return Some(HashSet::new());
+            }
+        };
+        match self.db.acl_subjects(channel, view) {
+            Ok(list) if list.is_empty() && !members_only => None,
+            Ok(mut list) => {
+                if list.is_empty() {
+                    list.push(format!("r:{}", Role::Regular.as_str()));
+                }
                 // The subjects as `names` reads them.
                 let of = |kind: &str| -> Vec<&str> {
                     let subjects = list.iter().filter_map(|s| s.split_once(':'));
@@ -901,7 +979,9 @@ impl App {
                     .filter(|role| *role >= least)
                     .map(Role::as_str)
                     .collect();
-                let viewers = self.db.members_among(&roles, &of("g"), &of("u"));
+                let viewers = self
+                    .db
+                    .members_among(&roles, &of("g"), &of("u"), !members_only);
                 Some(viewers.unwrap_or_else(|e| {
                     tracing::error!("reading who may view {channel}: {e:#}");
                     HashSet::new()
@@ -925,7 +1005,8 @@ impl App {
         match self.db.dm_members(channel) {
             Ok(two) if !two.is_empty() => {
                 return two.contains(&user.id)
-                    && matches!(perm, Perm::View | Perm::Send | Perm::React);
+                    && matches!(perm, Perm::View | Perm::Send | Perm::React)
+                    && self.begun(user, channel);
             }
             Ok(_) => {}
             Err(e) => {
@@ -943,6 +1024,23 @@ impl App {
                 false
             }
         }
+    }
+
+    /// Whether the conversation `channel` is there for `user`. To a guest
+    /// one that somebody opened and wrote nothing in is not: they answer,
+    /// they do not begin, and that it was opened is told to nobody.
+    fn begun(&self, user: &Member, channel: &str) -> bool {
+        !self.is_guest(user)
+            || self.db.written_in(channel).unwrap_or_else(|e| {
+                tracing::error!("reading whether {channel} was written in: {e:#}");
+                false
+            })
+    }
+
+    /// The conversation `channel` as it is there for `user`.
+    pub fn dm(&self, user: &Member, channel: &str) -> Result<Option<crate::proto::Dm>> {
+        let dm = self.db.dm(channel, &user.id)?;
+        Ok(dm.filter(|_| self.begun(user, channel)))
     }
 
     pub fn can(&self, user: &Member, perm: Perm, channel: &Channel) -> bool {
@@ -1688,7 +1786,7 @@ impl App {
 
     /// After access lists, groups, roles or channels changed: whoever sits
     /// at a table of a channel they may no longer see, or that is gone, is
-    /// taken off it. So is whoever is timed out (fix-05, R19-2).
+    /// taken off it. So is whoever is timed out (fix-05, R19-2), or a guest.
     pub fn tables_reconcile(&self) {
         let seats = self.tables().all_seats();
         let mut gone: HashSet<(String, String)> = HashSet::new();
@@ -1699,7 +1797,9 @@ impl App {
                 .or_insert_with(|| self.db.user(&user).ok().flatten());
             let may = self.db.channel_exists(&channel).unwrap_or(false)
                 && member.as_ref().is_some_and(|m| {
-                    m.muted_until.is_none() && self.allowed(m, Perm::View, &channel)
+                    m.muted_until.is_none()
+                        && !self.is_guest(m)
+                        && self.allowed(m, Perm::View, &channel)
                 });
             if !may {
                 gone.insert((id, user));
@@ -1723,6 +1823,52 @@ impl App {
         self.broadcast(&ServerMsg::Server {
             server: self.server_info(),
         });
+    }
+
+    // ---------------------------------------------------------- guests
+
+    pub fn guests_on(&self) -> bool {
+        self.guests_on.load(Ordering::Relaxed)
+    }
+
+    /// Whether `member` is a guest: has the lowest role, on a server in
+    /// guest mode.
+    pub fn is_guest(&self, member: &Member) -> bool {
+        member.role == Role::Member && self.guests_on()
+    }
+
+    /// Up to where the messages of channels do not exist for `member`: for
+    /// a guest, the newest there was when they joined. Not for
+    /// conversations, which are theirs.
+    pub fn floor(&self, member: &Member) -> i64 {
+        match self.is_guest(member) {
+            true => member.join_seq,
+            false => 0,
+        }
+    }
+
+    /// Guest mode was switched (the setting is already written). Everyone
+    /// is told what the server is now; what each sees is the caller's to
+    /// tell.
+    pub fn guests_switched(&self, on: bool) {
+        self.guests_on.store(on, Ordering::Relaxed);
+        self.broadcast(&ServerMsg::Server {
+            server: self.server_info(),
+        });
+    }
+
+    /// After roles or guest mode changed: what a guest was uploading ends.
+    pub fn guests_reconcile(&self) {
+        if !self.guests_on() {
+            return;
+        }
+        for user in self.online_users() {
+            // Who is not known for a guest keeps what they upload.
+            let member = self.db.user(&user).ok().flatten();
+            if member.is_some_and(|m| self.is_guest(&m)) {
+                self.tickets.close_user(&self.files, &user);
+            }
+        }
     }
 
     // ----------------------------------------------------------- cases

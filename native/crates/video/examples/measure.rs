@@ -2,7 +2,7 @@
 //! step: `cargo run --release -p schatter-video --example measure -- 1920 1080 60`
 //! (width, height, pictures a second, then bits a second and `motion` for
 //! games and video, if wanted). "encode" and "decode" are whole steps, each
-//! with its conversion of colours; "to I420" is the encoder's alone. With an
+//! with its conversion of colours; "to I420" is a share's alone (`to_i420`). With an
 //! X11 display, a look at the screen is timed first.
 //!
 //! The pictures are made up: a page of "text" (small dark marks on a light
@@ -32,7 +32,7 @@
 
 use std::time::{Duration, Instant};
 
-use schatter_video::{Content, Decoder, Encoder, Picture};
+use schatter_video::{Content, Decoder, Encoder, I420, Picture, is_keyframe, threads_for, to_i420};
 
 /// Ink of the made-up text: whether the pixel at (x, row of the page) is a
 /// dark mark. Lines of 18 rows, marks of 3 columns in words of 9.
@@ -221,14 +221,7 @@ fn grabs() {
         let _ = grab.time(|| capturer.grab());
     }
     let (w, h) = capturer.size();
-    println!(
-        "the X11 screen, {w}x{h}{}",
-        if capturer.shared() {
-            ", shared memory"
-        } else {
-            ""
-        }
-    );
+    println!("the X11 screen, {w}x{h}");
     grab.say();
 }
 
@@ -245,6 +238,7 @@ fn scene(
     let mut encode = Step("encode", vec![]);
     let mut busy = Duration::ZERO;
     let (frames, mut bytes, mut skipped) = (fps * 5, 0usize, 0u32);
+    let mut keyframes = 0u32;
     let mut quality = Vec::new();
     for n in 0..frames {
         let picture = make(n);
@@ -260,6 +254,7 @@ fn scene(
             continue;
         }
         bytes += frame.len();
+        keyframes += u32::from(is_keyframe(&frame));
         if let Ok(Some(shown)) = decoder.decode(&frame) {
             quality.push(psnr(&picture, &shown));
         }
@@ -269,7 +264,7 @@ fn scene(
     let least = quality.iter().copied().fold(f64::INFINITY, f64::min);
     let busy = busy.as_secs_f64() * 1000.0 / frames.max(1) as f64;
     println!(
-        "{name:<8} encode mean {mean:6.2} ms  p95 {p95:6.2}  cpu {busy:6.2} ms  {:6} kbit/s  PSNR {db:5.2} dB, least {least:5.2}  {skipped:3} of {frames} skipped",
+        "{name:<8} encode mean {mean:6.2} ms  p95 {p95:6.2}  cpu {busy:6.2} ms  {:6} kbit/s  PSNR {db:5.2} dB, least {least:5.2}  {skipped:3} of {frames} skipped, {keyframes} keyframes",
         bytes * 8 / 5 / 1000,
     );
 }
@@ -295,8 +290,11 @@ fn main() {
     };
     let mut encoder = Encoder::with(width, height, fps as f32, bitrate, content).expect("encoder");
     let mut convert = Step("to I420", vec![]);
-    let mut planes = Vec::new();
+    let mut planes = I420::default();
+    let threads = threads_for(width, height);
     let mut decoder = Decoder::new().expect("decoder");
+    let mut shower = Decoder::new().expect("decoder");
+    let mut shown_at = Vec::new();
     let (mut encode, mut decode) = (Step("encode", vec![]), Step("decode", vec![]));
     let (mut bytes, mut skipped, mut largest) = (0usize, 0u32, 0usize);
     let mut quality = Vec::new();
@@ -304,7 +302,7 @@ fn main() {
         // A scroll of 54 lines every half second; the corner always moves.
         let picture = page(width, height, (n / (fps / 2).max(1)) * 54, n);
         convert
-            .time(|| schatter_video::bgra_to_i420_into(&picture.bgra, width, height, &mut planes))
+            .time(|| to_i420(&picture, width, height, threads, &mut planes))
             .expect("convert");
         let frame = encode
             .time(|| encoder.encode(&picture, false))
@@ -315,7 +313,10 @@ fn main() {
         }
         bytes += frame.len();
         largest = largest.max(frame.len());
-        if let Ok(Some(shown)) = decode.time(|| decoder.decode(&frame)) {
+        // As a window takes it: into a buffer used again.
+        let _ = decode
+            .time(|| shower.decode_with(&frame, |yuv| yuv.to_rgba(width, height, &mut shown_at)));
+        if let Ok(Some(shown)) = decoder.decode(&frame) {
             quality.push(psnr(&picture, &shown));
         }
     }

@@ -43,6 +43,10 @@ fn hex_of(kind: &str, n: usize, len: usize) -> String {
 /// 50 channels (5 of them voice), 10 with a list of who may view them, 10
 /// groups, 20 000 messages, everyone's read marks, 3 conversations each.
 async fn world(members: usize) -> World {
+    world_with(members, false).await
+}
+
+async fn world_with(members: usize, guests: bool) -> World {
     let dir = std::env::temp_dir().join(format!("schatter-fanout-{}", auth::random_hex::<8>()));
     let server = crate::Server::bind(Config::parse_from([
         "schatter".to_owned(),
@@ -50,6 +54,7 @@ async fn world(members: usize) -> World {
         "--voice-port=0".to_owned(),
         "--voice-ip=127.0.0.1".to_owned(),
         format!("--data-dir={}", dir.display()),
+        format!("--guest-mode={guests}"),
     ]))
     .await
     .unwrap();
@@ -85,8 +90,8 @@ async fn world(members: usize) -> World {
         };
         let item = hex_of("i", n, 16);
         tx.execute(
-            "INSERT INTO users (id, name, role, joined_at, avatar, worn, cases)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 2)",
+            "INSERT INTO users (id, name, role, joined_at, avatar, worn, cases, join_seq)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 2, ?7)",
             params![
                 id,
                 format!("Member number {n}"),
@@ -94,6 +99,8 @@ async fn world(members: usize) -> World {
                 1_700_000_000_000i64 + n as i64,
                 (n % 2 == 0).then(|| hex_of("a", n, 64)),
                 (n % 3 == 0).then_some(&item),
+                // Some before the first message, some between, some after.
+                n as i64 * 400,
             ],
         )
         .unwrap();
@@ -139,6 +146,12 @@ async fn world(members: usize) -> World {
                 list("view", format!("u:{}", ids[7]));
             }
             18 => list("view", "r:regular".into()),
+            // Guests in some of them, by role, by name and by group.
+            25 => list("view", "r:member".into()),
+            26 => {
+                list("view", "r:member".into());
+                list("attach", "r:member".into());
+            }
             45 => list("view", format!("g:{}", hex_of("g", 1, 16))),
             20..=24 => list("send", "r:regular".into()),
             46 => list("speak", "r:regular".into()),
@@ -316,8 +329,24 @@ fn plain_allowed(app: &App, user: &Member, perm: Perm, channel: &str) -> bool {
     if perm != Perm::View && !plain_allowed(app, user, Perm::View, channel) {
         return false;
     }
-    let list = app.db.acl_subjects(channel, perm.as_str()).unwrap();
+    // The rules for guests, said a second time.
+    let guest = plain_guest(app, user);
+    if guest && !matches!(perm, Perm::View | Perm::Send | Perm::React | Perm::Speak) {
+        return false;
+    }
+    let list = match guest && perm == Perm::View {
+        true => app
+            .db
+            .acl(channel)
+            .unwrap()
+            .remove("view")
+            .unwrap_or_default(),
+        false => app.db.acl_subjects(channel, perm.as_str()).unwrap(),
+    };
     if list.is_empty() {
+        if guest && perm == Perm::View {
+            return false;
+        }
         return match perm {
             Perm::MentionEveryone | Perm::ManageMessages => user.role >= Role::Mod,
             _ => true,
@@ -329,6 +358,10 @@ fn plain_allowed(app: &App, user: &Member, perm: Perm, channel: &str) -> bool {
         Some(("r", role)) => Role::parse(role).is_some_and(|role| user.role >= role),
         _ => false,
     })
+}
+
+fn plain_guest(app: &App, user: &Member) -> bool {
+    user.role == Role::Member && app.db.meta("guests").unwrap().as_deref() == Some("on")
 }
 
 /// Who may view `channel`, asked of each member in turn.
@@ -345,7 +378,9 @@ fn plain_viewers(app: &App, channel: &str) -> HashSet<String> {
 
 /// `ready` as it was put together before anything was shared.
 fn plain_ready(app: &App, me: &Member) -> serde_json::Value {
-    let mut channels = app.db.channels(&me.id).unwrap();
+    let guest = plain_guest(app, me);
+    let floor = if guest { me.join_seq } else { 0 };
+    let mut channels = app.db.channels(&me.id, floor).unwrap();
     channels.retain(|c| plain_allowed(app, me, Perm::View, &c.id));
     for c in &mut channels {
         c.can = Perm::ALL
@@ -353,7 +388,13 @@ fn plain_ready(app: &App, me: &Member) -> serde_json::Value {
             .filter(|perm| plain_allowed(app, me, *perm, &c.id))
             .map(Perm::as_str)
             .collect();
-        c.restricted = !app.db.acl_subjects(&c.id, "view").unwrap().is_empty();
+        let on = app.db.meta("guests").unwrap().as_deref() == Some("on");
+        let list = app.db.acl_subjects(&c.id, "view").unwrap();
+        c.restricted = !(list.is_empty()
+            || list.contains(&"r:member".to_owned())
+            || on && list.contains(&"r:regular".to_owned()));
+        let own = app.db.acl(&c.id).unwrap().remove("view");
+        c.guests = own.is_some_and(|own| own.contains(&"r:member".to_owned()));
     }
     let mut members = app.db.users().unwrap();
     for m in &mut members {
@@ -362,7 +403,9 @@ fn plain_ready(app: &App, me: &Member) -> serde_json::Value {
     let mut voice = app.voice_of_all();
     voice.retain(|s| plain_allowed(app, me, Perm::View, s.channel.as_deref().unwrap()));
     let mut sounds = app.db.sounds().unwrap();
-    sounds.retain(|s| s.role <= me.role);
+    sounds.retain(|s| s.role <= me.role && !guest);
+    let mut groups = app.db.groups().unwrap();
+    groups.retain(|g| !guest || me.groups.contains(&g.id));
     let mut ready = serde_json::json!({
         "t": "ready",
         "file_key": app.file_key(&me.id),
@@ -372,7 +415,7 @@ fn plain_ready(app: &App, me: &Member) -> serde_json::Value {
         "members": members,
         "voice": voice,
         "prefs": app.db.notify_prefs(&me.id).unwrap(),
-        "groups": app.db.groups().unwrap(),
+        "groups": groups,
         "dms": app.db.dms(&me.id).unwrap(),
         "blocked": app.db.blocked_by(&me.id).unwrap(),
         "dm_open": app.db.dm_open(&me.id).unwrap(),
@@ -385,7 +428,7 @@ fn plain_ready(app: &App, me: &Member) -> serde_json::Value {
             "quota": i64::try_from(app.cfg.storage_quota_gb * 1_000 * MB).unwrap(),
         });
     }
-    if let Some(group) = app.cases_group().unwrap() {
+    if let Some(group) = app.cases_group().unwrap().filter(|_| !guest) {
         ready["cases_group"] = group.into();
     }
     ready
@@ -502,7 +545,7 @@ async fn fanout_parts() {
     }
     let id = &me.id;
     part!(
-        |a: &App| a.db.channels(id),
+        |a: &App| a.db.channels(id, 0),
         |a: &App| a.db.dms(id),
         |a: &App| a.db.notify_prefs(id),
         |a: &App| a.db.blocked_by(id),
@@ -526,7 +569,18 @@ async fn fanout_parts() {
 /// for a member of every role, after every kind of change.
 #[tokio::test]
 async fn ready_is_what_it_was() {
-    let w = &mut world(60).await;
+    same_as_the_plain_way(false).await;
+}
+
+/// The same in guest mode, where who sees what is said twice too.
+#[tokio::test]
+async fn ready_is_what_it_is_for_guests() {
+    same_as_the_plain_way(true).await;
+}
+
+async fn same_as_the_plain_way(guests: bool) {
+    let w = &mut world_with(60, guests).await;
+    assert_eq!(w.app.guests_on(), guests);
     let _turn = w.app.clone();
     let _turn = _turn.turn().await;
     let check = |w: &mut World, what: &str| {
@@ -573,7 +627,7 @@ async fn ready_is_what_it_was() {
             }
         }
         assert_eq!(told, w.rx.len(), "{what}");
-        let channels = w.app.db.channels(&w.ids[0]).unwrap();
+        let channels = w.app.db.channels(&w.ids[0], 0).unwrap();
         for id in channels.iter().map(|c| c.id.as_str()).chain(["nowhere"]) {
             let everyone = || {
                 w.app
@@ -619,6 +673,11 @@ async fn ready_is_what_it_was() {
         (
             "a default for all channels",
             "INSERT INTO channel_acl VALUES ('', 'view', 'r:regular')".into(),
+        ),
+        (
+            "a default that names everyone, which lets no guest in",
+            "UPDATE channel_acl SET subject = 'r:member' WHERE channel = '' AND perm = 'view'"
+                .into(),
         ),
         (
             "a subject that is none",

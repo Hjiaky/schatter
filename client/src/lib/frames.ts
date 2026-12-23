@@ -138,10 +138,12 @@ export function readServerInfo(v: unknown): ServerInfo | undefined {
   if (features) info.features = features;
   if (isObj(v.limits)) info.limits = limits as unknown as ServerInfo['limits'];
   if (typeof v.member_invites === 'boolean') info.member_invites = v.member_invites;
+  if (typeof v.guests === 'boolean') info.guests = v.guests;
   const icon = id(v.icon, HASH);
   if (icon) info.icon = icon;
   // Read further where it is used (`desktopOffer`).
-  if (isObj(v.desktop)) info.desktop = v.desktop as ServerInfo['desktop'];
+  if (isObj(v.desktop)) info.desktop = v.desktop as unknown as ServerInfo['desktop'];
+  if (isObj(v.native)) info.native = v.native as unknown as ServerInfo['native'];
   info.name = readName(v.name, limitsOf(info).server, '');
   return info;
 }
@@ -196,6 +198,7 @@ export function readChannel(v: unknown, limits: NameLimits = NAME_LIMITS): Chann
     c.can = can;
   }
   if (v.restricted === true) c.restricted = true;
+  if (v.guests === true) c.guests = true;
   const peer = userId(v.peer);
   if (peer) c.peer = peer;
   const archived = int(v.archived);
@@ -288,6 +291,13 @@ function readFileEntry(v: unknown): FileEntry | undefined {
   const thumb = id(v.thumb, HASH);
   if (thumb) e.thumb = thumb;
   return e;
+}
+
+/** A file in the list of all channels: one that does not say which channel it is in is left out. */
+function readPlacedFile(v: unknown): FileEntry | undefined {
+  const e = readFileEntry(v);
+  const channel = isObj(v) ? channelId(v.channel) : undefined;
+  return e && channel ? { ...e, channel } : undefined;
 }
 
 /**
@@ -606,6 +616,11 @@ export function readFrame(raw: unknown, info: ServerInfo | null = null): ServerM
       return state ? { t: 'voice_state', state } : null;
     }
     case 'files': {
+      // The list of all channels names none, and each of its files says where it is.
+      if (f.channel === '') {
+        const entries = list(f.entries, readPlacedFile, MAX_LIST);
+        return entries ? { t: 'files', channel: '', entries, more: f.more === true } : null;
+      }
       const channel = channelId(f.channel);
       const entries = list(f.entries, readFileEntry, MAX_LIST);
       return channel && entries ? { t: 'files', channel, entries } : null;

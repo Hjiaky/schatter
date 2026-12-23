@@ -25,6 +25,12 @@ assert.equal(desktopOffer(info(pkg({ sha256: 'a'.repeat(63) })), base), null);
 assert.equal(desktopOffer(info(pkg({ sig: 'ab'.repeat(64) })), base)?.sig, 'ab'.repeat(64));
 for (const sig of [undefined, null, 7, '', 'ab'.repeat(63), 'zz'.repeat(64)]) assert.ok(!('sig' in desktopOffer(info(pkg({ sig })), base)));
 assert.equal(desktopOffer({ id: 'x', name: 'x', open: true, version: '1' }, base), null);
+// The native client is offered by the same rules, and neither stands in for the other.
+const native = { ...info(pkg()), native: { version: '0.2.0', linux: pkg({ url: '/desktop/schatter-native-0.2.0-x86_64.AppImage' }) } };
+assert.equal(desktopOffer(native, base, 'native').href, 'https://chat.example/desktop/schatter-native-0.2.0-x86_64.AppImage');
+assert.equal(desktopOffer(native, base).href, 'https://chat.example/desktop/Schatter-1.0.0.AppImage');
+assert.equal(desktopOffer(info(pkg()), base, 'native'), null);
+assert.equal(desktopOffer({ ...native, native: { version: '0.2.0', linux: pkg({ url: 'https://other.example/x' }) } }, base, 'native'), null);
 
 ua('Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/130');
 assert.equal(desktopOffer(info(pkg()), base).href, 'https://chat.example/desktop/w.exe');

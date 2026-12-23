@@ -1,1 +1,5 @@
 client/build-id export-subst
+
+# Copies of what Chromium wrote, byte for byte: Git on Windows would
+# otherwise give the LevelDB files CRLF line endings.
+native/tests/electron/** -text

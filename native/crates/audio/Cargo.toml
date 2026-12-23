@@ -14,6 +14,7 @@ cpal = "0.15"
 aec3 = { version = "0.4", default-features = false }
 log = "0.4"
 
-# One call into COM: see `host` in src/lib.rs.
+# COM held open before cpal is asked (`host` in src/lib.rs): the version
+# Cargo.lock already holds for Rune's crates.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_System_Com"] }
+windows = { version = "0.62.2", features = ["Win32_System_Com"] }

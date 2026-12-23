@@ -12,7 +12,9 @@
   import SharePreview from './SharePreview.svelte';
   import Soundboard from './Soundboard.svelte';
   import Avatar from './Avatar.svelte';
+  import ContextMenu, { ours, pointOf, type Point } from './ContextMenu.svelte';
   import Icon from './Icon.svelte';
+  import ServerMenu from './ServerMenu.svelte';
 
   let { conn }: { conn: ServerConn | null } = $props();
 
@@ -80,6 +82,15 @@
     run();
   }
 
+  /** The menu of a channel: what the buttons of its row do, and to mark it read and copy its name. */
+  let channelMenu = $state<{ conn: ServerConn; id: string; at: Point | null; anchor: HTMLElement } | null>(null);
+
+  function openChannelMenu(e: MouseEvent, c: Channel) {
+    if (!conn || !ours(e)) return;
+    e.preventDefault();
+    channelMenu = { conn, id: c.id, at: pointOf(e), anchor: e.currentTarget as HTMLElement };
+  }
+
   function confirmDelete(c: Channel) {
     if (!conn) return;
     const target = conn;
@@ -96,23 +107,6 @@
       danger: true,
       run: () => target.deleteChannel(c.id),
     };
-  }
-
-  function confirmLeave() {
-    if (!conn) return;
-    const target = conn;
-    app.dialog = {
-      kind: 'confirm',
-      title: t('sidebar.confirm.leaveTitle', { name: target.name }),
-      body: t('sidebar.confirm.leaveBody'),
-      action: t('sidebar.confirm.leave'),
-      danger: true,
-      run: () => target.leave(),
-    };
-  }
-
-  function confirmRemove() {
-    if (conn) app.askRemove(conn);
   }
 </script>
 
@@ -189,11 +183,20 @@
   {/if}
 {/snippet}
 
+<!-- In guest mode the members are told where guests read and listen along. -->
+{#snippet forGuests(on: ServerConn, c: Channel)}
+  {#if c.guests && on.guestMode && !on.isGuest}
+    <span class="open-to" data-testid="guests-{c.name}" role="img" aria-label={t('sidebar.channel.guestsHint')} title={t('sidebar.channel.guestsHint')}>
+      <Icon name="users" size={14} />
+    </span>
+  {/if}
+{/snippet}
+
 <div class="sidebar">
   <header>
     {#if app.dmView}
       <span class="title static" data-testid="dms-title">{t('sidebar.section.directMessages')}</span>
-      {#if app.servers.some((s) => s.status === 'ready' && s.has('dm'))}
+      {#if app.servers.some((s) => s.status === 'ready' && s.has('dm') && !s.isGuest)}
         <button
           class="icon-btn new-dm"
           data-testid="dm-new"
@@ -218,95 +221,7 @@
       </button>
       {#if menuOpen}
         <div class="popover server-menu" role="menu" use:dismissable={{ close: () => (menuOpen = false), opener: menuButton }}>
-          {#if ready && conn.canInvite}
-            <button
-              class="menu-item"
-              role="menuitem"
-              data-testid="menu-invite"
-              onclick={() => menu(() => (app.dialog = { kind: 'invite', conn }))}
-            >
-              {t('sidebar.menu.invite')}
-            </button>
-          {/if}
-          {#if ready && conn.managedChannels.length}
-            <button
-              class="menu-item"
-              role="menuitem"
-              data-testid="open-files"
-              onclick={() => menu(() => (app.dialog = { kind: 'files', conn }))}
-            >
-              {t('sidebar.menu.files')}
-            </button>
-          {/if}
-          {#if ready && conn.canManage && conn.has('acl')}
-            <button
-              class="menu-item"
-              role="menuitem"
-              data-testid="menu-groups"
-              onclick={() => menu(() => (app.dialog = { kind: 'groups', conn }))}
-            >
-              {t('sidebar.menu.groups')}
-            </button>
-          {/if}
-          {#if ready && conn.has('read')}
-            <button
-              class="menu-item"
-              role="menuitem"
-              data-testid="menu-notifications"
-              onclick={() => menu(() => (app.dialog = { kind: 'notifications', conn }))}
-            >
-              {t('sidebar.menu.notifications')}
-            </button>
-          {/if}
-          {#if ready && conn.canModerate}
-            <button
-              class="menu-item"
-              role="menuitem"
-              data-testid="menu-moderation"
-              onclick={() => menu(() => (app.dialog = { kind: 'moderation', conn }))}
-            >
-              {t('sidebar.menu.moderation')}
-            </button>
-          {/if}
-          {#if ready && conn.canManage}
-            <button
-              class="menu-item"
-              role="menuitem"
-              data-testid="menu-new-text"
-              onclick={() => menu(() => (app.dialog = { kind: 'create-channel', conn, channelKind: 'text' }))}
-            >
-              {t('sidebar.channel.newText')}
-            </button>
-            <button
-              class="menu-item"
-              role="menuitem"
-              data-testid="menu-new-voice"
-              onclick={() => menu(() => (app.dialog = { kind: 'create-channel', conn, channelKind: 'voice' }))}
-            >
-              {t('sidebar.channel.newVoice')}
-            </button>
-          {/if}
-          {#if ready && conn.me?.role === 'owner'}
-            <button
-              class="menu-item"
-              role="menuitem"
-              data-testid="menu-rename"
-              onclick={() => menu(() => (app.dialog = { kind: 'server-settings', conn }))}
-            >
-              {t('sidebar.menu.serverSettings')}
-            </button>
-          {/if}
-          <button class="menu-item" role="menuitem" data-testid="menu-copy-address" onclick={() => menu(() => void copyText(conn.base))}>
-            {t('sidebar.menu.copyAddress')}
-          </button>
-          {#if conn.canLeave}
-            <button class="menu-item danger" role="menuitem" data-testid="menu-leave" onclick={() => menu(confirmLeave)}>
-              {t('sidebar.menu.leaveServer')}
-            </button>
-          {/if}
-          <button class="menu-item danger" role="menuitem" data-testid="menu-remove" onclick={() => menu(confirmRemove)}>
-            {t('sidebar.menu.removeFromList')}
-          </button>
+          <ServerMenu {conn} pick={menu} />
         </div>
       {/if}
     {:else}
@@ -350,7 +265,8 @@
         <p class="hint empty" data-testid="dms-empty">{t('sidebar.dm.none')}</p>
       {/each}
     {:else if conn && ready}
-      <section aria-label={t('sidebar.section.textChannels')}>
+      <!-- To a guest who sees none, the heading would say that there is something. -->
+      <section hidden={conn.isGuest && conn.textChannels.length === 0} aria-label={t('sidebar.section.textChannels')}>
         <div class="section-head">
           <span class="label">{t('sidebar.section.text')}</span>
           {#if conn.canManage}
@@ -370,9 +286,11 @@
               data-testid="channel-{c.name}"
               aria-current={c.id === conn.activeChannel ? 'page' : undefined}
               onclick={() => app.selectChannel(conn, c.id)}
+              oncontextmenu={(e) => openChannelMenu(e, c)}
             >
               <span class="glyph"><Icon name={c.restricted ? 'lock' : 'hash'} size={16} /></span>
               <span class="truncate">{c.name}</span>
+              {@render forGuests(conn, c)}
               {#if conn.mentions[c.id]}
                 <span class="count" data-testid="mention-badge" aria-label={tn('sidebar.mentions', conn.mentions[c.id])}>
                   {conn.mentions[c.id]}
@@ -408,7 +326,7 @@
         {/each}
       </section>
 
-      <section aria-label={t('sidebar.section.voiceChannels')}>
+      <section hidden={conn.isGuest && conn.voiceChannels.length === 0} aria-label={t('sidebar.section.voiceChannels')}>
         <div class="section-head">
           <span class="label">{t('sidebar.section.voice')}</span>
           {#if conn.canManage}
@@ -433,9 +351,11 @@
                 if (joinOn(e)) void voice.join(conn, c.id);
                 else if (conn.hasChat(c)) app.selectChannel(conn, c.id);
               }}
+              oncontextmenu={(e) => openChannelMenu(e, c)}
             >
               <span class="glyph"><Icon name="speaker" size={16} /></span>
               <span class="truncate">{c.name}</span>
+              {@render forGuests(conn, c)}
             </button>
             {#if conn.hasChat(c)}
               <!-- Its text: this opens what is written there, as one click of a mouse on the row does. -->
@@ -552,6 +472,46 @@
     {/if}
   </div>
 
+  {#if channelMenu && conn && channelMenu.conn === conn && ready && !app.dmView}
+    {@const on = channelMenu.conn}
+    {@const c = on.channel(channelMenu.id)}
+    {#if c}
+      {@const shown = `${c.kind === 'voice' ? '' : '#'}${c.name}`}
+      <ContextMenu at={channelMenu.at} anchor={channelMenu.anchor} label={shown} testid="channel-menu" onclose={() => (channelMenu = null)}>
+        {#snippet children(pick)}
+          {#if on.hasChat(c) && (on.isUnread(c) || !!on.mentions[c.id])}
+            <button class="menu-item" role="menuitem" data-testid="cm-read" onclick={() => pick(() => on.markRead(c.id))}>
+              {t('sidebar.channel.markRead')}
+            </button>
+          {/if}
+          <button class="menu-item" role="menuitem" data-testid="cm-copy-name" onclick={() => pick(() => void copyText(shown))}>
+            {t('sidebar.channel.copyName')}
+          </button>
+          {#if c.kind === 'text' && on.managedChannels.some((x) => x.id === c.id)}
+            <button class="menu-item" role="menuitem" data-testid="cm-files" onclick={() => pick(() => (app.dialog = { kind: 'files', conn: on, channel: c.id }))}>
+              {t('sidebar.menu.files')}
+            </button>
+          {/if}
+          {#if on.canManage && on.has('acl')}
+            <button
+              class="menu-item"
+              role="menuitem"
+              data-testid="cm-settings"
+              onclick={() => pick(() => (app.dialog = { kind: 'channel-settings', conn: on, channel: c.id }))}
+            >
+              {t('sidebar.user.settings')}
+            </button>
+          {/if}
+          {#if on.canManage}
+            <button class="menu-item danger" role="menuitem" data-testid="cm-delete" onclick={() => pick(() => confirmDelete(c))}>
+              {t('common.delete')}
+            </button>
+          {/if}
+        {/snippet}
+      </ContextMenu>
+    {/if}
+  {/if}
+
   {#if voice.active && voice.conn && app.soundboard}
     <Soundboard conn={voice.conn} anchor={voicePanel} opener={soundButton} onclose={() => (app.soundboard = false)} />
   {/if}
@@ -575,8 +535,13 @@
             {shareLine(voice.shareStats)}
           </span>
         {:else}
-          <span class="hint truncate">
-            {voiceChannelName}{voice.conn && voice.conn !== conn ? ` · ${voice.conn.name}` : ''}
+          <!-- The microphone's state first, where the call is, as in the native client. -->
+          <span class="hint truncate" data-testid="voice-place">
+            {#if voice.status === 'connected' && !voice.silenced}{voice.deafened
+                ? t('sidebar.voice.stateDeafened')
+                : voice.muted
+                  ? t('sidebar.voice.stateMuted')
+                  : t('sidebar.voice.stateOn')} · {/if}{voiceChannelName}{voice.conn && voice.conn !== conn ? ` · ${voice.conn.name}` : ''}
           </span>
         {/if}
       </div>
@@ -623,7 +588,7 @@
               <Icon name="music" />
             </button>
           {/if}
-          {#if voice.canShare}
+          {#if voice.canShare && !voice.conn?.isGuest}
             {@const noShare = !voice.sharing && !voice.mayShare}
             <button
               class="icon-btn"
@@ -655,7 +620,7 @@
           {/if}
         {/if}
         <button
-          class="icon-btn"
+          class="icon-btn leave"
           data-testid="voice-leave"
           aria-label={voice.status === 'failed' ? t('sidebar.dismiss') : t('sidebar.voice.leave')}
           title={voice.status === 'failed' ? t('sidebar.dismiss') : t('sidebar.voice.leave')}
@@ -971,6 +936,12 @@
     color: var(--text-3);
   }
 
+  .open-to {
+    flex: none;
+    display: inline-flex;
+    color: var(--text-3);
+  }
+
   .count,
   .dot {
     margin-left: auto;
@@ -1252,5 +1223,15 @@
     top: 5px;
     height: 2px;
     background: var(--on-danger);
+  }
+
+  /* Hanging up is set apart from the switches, in the colour of what ends something. */
+  .voice-actions .leave {
+    margin-left: var(--s2);
+    color: var(--danger);
+  }
+
+  .voice-actions .leave:hover {
+    background: var(--danger-soft);
   }
 </style>

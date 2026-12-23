@@ -130,6 +130,12 @@ export function initials(name: string): string {
 export const shortId = (id: string) => `${id.slice(0, 4)}·${id.slice(4, 8)}`;
 
 /**
+ * A person's key as it is shown to be compared: 16 hex in four groups, as the native client shows
+ * it. Eight could be ground out by someone who wants a key that looks like another's.
+ */
+export const fingerprint = (id: string) => (id.slice(0, 16).match(/.{1,4}/g) ?? []).join(' ');
+
+/**
  * A checkbox or a select shows what was just clicked, which is not yet what is so: the server
  * may refuse (a budget, a limit, a rule). Once it had time to answer, the control is set to what
  * is known, so a change that was not made does not go on looking made.

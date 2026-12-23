@@ -11,7 +11,7 @@ use futures_util::{SinkExt, StreamExt};
 use schatter_proto::{is_invisible, valid_id};
 use tokio::sync::mpsc;
 
-use crate::app::{App, CaseChange, Out, Outbox, Perm, all_listed};
+use crate::app::{App, CaseChange, Out, Outbox, Perm, all_listed, open_to_guests, restricted};
 use crate::auth;
 use crate::budget::{Budgets, TokenBucket};
 use crate::db::{self, Audit, InsertMessage, NewMessage, Page};
@@ -67,6 +67,14 @@ impl Reject {
     }
     fn forbidden() -> Self {
         Self::new("forbidden", "You are not allowed to do that.")
+    }
+    /// What a guest may not do on a server in guest mode, where it is no
+    /// secret that there is something to do.
+    fn guest() -> Self {
+        Self::new(
+            "guest",
+            "Guests cannot do that here. A moderator can make you a member.",
+        )
     }
     fn not_found(what: &str) -> Self {
         Self::new("not_found", format!("{what} not found."))
@@ -651,10 +659,12 @@ impl Common {
 /// would show a bare key. Only these peers are named, never all former
 /// members.
 fn ready_for(app: &App, all: &Common, me: &Member) -> Result<(ServerMsg, Option<ServerMsg>)> {
-    let mut channels = app.db.channels(&me.id)?;
+    let guest = app.is_guest(me);
+    let mut channels = app.db.channels(&me.id, app.floor(me))?;
     for c in &mut channels {
         c.can = all_listed(&all.lists, me, &c.id);
-        c.restricted = !all.lists.subjects(&c.id, Perm::View.as_str()).is_empty();
+        c.restricted = restricted(&all.lists, &c.id);
+        c.guests = open_to_guests(&all.lists, &c.id);
     }
     channels.retain(|c| !c.can.is_empty());
     let dms = app.db.dms(&me.id)?;
@@ -680,7 +690,13 @@ fn ready_for(app: &App, all: &Common, me: &Member) -> Result<(ServerMsg, Option<
         members: all.json.clone(),
         voice: app.voice_states(me, &all.lists),
         prefs: app.db.notify_prefs(&me.id)?,
-        groups: all.groups.clone(),
+        // A guest is told of the groups they are in, and of no other.
+        groups: all
+            .groups
+            .iter()
+            .filter(|g| !guest || me.groups.contains(&g.id))
+            .cloned()
+            .collect(),
         dms,
         blocked: app.db.blocked_by(&me.id)?,
         dm_open: app.db.dm_open(&me.id)?,
@@ -689,12 +705,12 @@ fn ready_for(app: &App, all: &Common, me: &Member) -> Result<(ServerMsg, Option<
             sounds: all
                 .sounds
                 .iter()
-                .filter(|s| s.role <= me.role)
+                .filter(|s| !guest && s.role <= me.role)
                 .cloned()
                 .collect(),
         },
         cases: app.db.case_state(&me.id, today())?,
-        cases_group: all.cases_group.clone(),
+        cases_group: all.cases_group.clone().filter(|_| !guest),
     };
     Ok((ready, names))
 }
@@ -730,6 +746,7 @@ fn resync(app: &App, user: Option<&str>) -> Result<()> {
     }
     app.voice_reconcile();
     app.tables_reconcile();
+    app.guests_reconcile();
     failed.map_or(Ok(()), Err)
 }
 
@@ -814,6 +831,32 @@ impl Conn {
         }
     }
 
+    /// Refuses a guest.
+    fn no_guest(&self, me: &Member) -> Reply {
+        match self.app.is_guest(me) {
+            true => Err(Reject::guest()),
+            false => Ok(()),
+        }
+    }
+
+    /// The message `id` of `channel`, which is one `me` may see. One from
+    /// before a guest came is to them like one that is not there.
+    fn message(&self, me: &Member, channel: &Channel, id: &str) -> Reply<db::MessageRef> {
+        let floor = self.floor(me, channel);
+        match self.app.db.message_ref(id)? {
+            Some(message) if message.channel == channel.id && message.seq > floor => Ok(message),
+            _ => Err(Reject::not_found("Message")),
+        }
+    }
+
+    /// Up to where the messages of `channel` do not exist for `me`.
+    fn floor(&self, me: &Member, channel: &Channel) -> i64 {
+        match channel.kind {
+            ChannelKind::Dm => 0,
+            ChannelKind::Text | ChannelKind::Voice => self.app.floor(me),
+        }
+    }
+
     /// A channel whose files `me` may manage: a text channel, or a voice
     /// channel, which is written in like one. Anything else, a
     /// conversation included, is simply not theirs.
@@ -846,6 +889,10 @@ impl Conn {
         if !seen {
             return Err(Reject::not_found("File"));
         }
+        // Nor is one from before a guest came; and they manage none.
+        if self.app.is_guest(me) {
+            return Err(Reject::not_found("File"));
+        }
         self.files_channel(me, &entry.channel)?;
         if entry.uploader != me.id {
             let role = self
@@ -873,8 +920,10 @@ impl Conn {
     /// Tells the channel what attachments the file's message has now.
     fn file_changed(&self, entry: &FileEntry) -> Reply {
         let files = self.app.db.live_files(&[&entry.msg])?.remove(&entry.msg);
-        self.app.broadcast_channel(
+        let seq = self.app.db.message_ref(&entry.msg)?.map_or(0, |m| m.seq);
+        self.app.broadcast_about(
             &entry.channel,
+            seq,
             &ServerMsg::FileChanged {
                 channel: entry.channel.clone(),
                 msg: entry.msg.clone(),
@@ -1042,7 +1091,7 @@ impl Conn {
                 let all = me.role >= Role::Admin;
                 let mut seen = std::collections::HashSet::new();
                 if !all {
-                    for c in app.db.channels(&me.id)? {
+                    for c in app.db.channels(&me.id, 0)? {
                         if app.can(&me, Perm::View, &c) {
                             seen.insert(c.id);
                         }
@@ -1082,6 +1131,9 @@ impl Conn {
                 if !auth::is_hex(&user, 64) {
                     return Err(Reject::not_found("Member"));
                 }
+                if user != self.user {
+                    self.no_guest(&me)?;
+                }
                 self.read()?;
                 let joined_at = app
                     .db
@@ -1103,6 +1155,10 @@ impl Conn {
             ClientMsg::SetAvatar { data } => {
                 self.limit(&self.budgets.profile)?;
                 active(&me)?;
+                // A picture is an upload; taking one away is not.
+                if data.is_some() {
+                    self.no_guest(&me)?;
+                }
                 let image = data.as_deref().map(check_image).transpose()?;
                 let image = image
                     .as_ref()
@@ -1118,6 +1174,9 @@ impl Conn {
             ClientMsg::SetCard { data } => {
                 self.limit(&self.budgets.profile)?;
                 active(&me)?;
+                if data.is_some() {
+                    self.no_guest(&me)?;
+                }
                 let image = data.as_deref().map(check_card).transpose()?;
                 let image = image
                     .as_ref()
@@ -1360,22 +1419,23 @@ impl Conn {
                 limit,
             } => {
                 self.read()?;
-                self.channel(&me, &channel, ChannelKind::Text, Perm::View)?;
+                let of = self.channel(&me, &channel, ChannelKind::Text, Perm::View)?;
+                let floor = self.floor(&me, &of);
                 let limit = limit.unwrap_or(HISTORY_PAGE).clamp(1, HISTORY_PAGE);
                 let page = match (around, after, before) {
                     (Some(id), _, _) if !valid_id(&id) => {
                         return Err(Reject::not_found("Message").with_ref(&id));
                     }
-                    (Some(id), _, _) => match app.db.message_ref(&id)? {
-                        Some(target) if target.channel == channel => Page::Around(target.seq),
-                        _ => return Err(Reject::not_found("Message").with_ref(&id)),
+                    (Some(id), _, _) => match self.message(&me, &of, &id) {
+                        Ok(target) => Page::Around(target.seq),
+                        Err(refused) => return Err(refused.with_ref(&id)),
                     },
                     (None, Some(seq), _) => Page::After(seq),
                     (None, None, Some(seq)) => Page::Before(seq),
                     (None, None, None) => Page::Newest,
                 };
                 let (messages, more, more_after) =
-                    app.db.history(&channel, page, limit, &self.user)?;
+                    app.db.history(&channel, page, limit, &self.user, floor)?;
                 app.send_to(
                     self.session,
                     &ServerMsg::History {
@@ -1390,13 +1450,15 @@ impl Conn {
 
             ClientMsg::MessagesGet { channel, ids } => {
                 self.read()?;
-                self.channel(&me, &channel, ChannelKind::Text, Perm::View)?;
+                let of = self.channel(&me, &channel, ChannelKind::Text, Perm::View)?;
                 if ids.len() > MAX_MESSAGES_GET {
                     return Err(Reject::bad("Too many ids."));
                 }
                 // What is no id names nothing, and is not sent back as `gone`.
                 let ids: Vec<String> = ids.into_iter().filter(|id| valid_id(id)).collect();
-                let (messages, gone) = app.db.messages_by_ids(&channel, &ids, &self.user)?;
+                let (messages, gone) =
+                    app.db
+                        .messages_by_ids(&channel, &ids, &self.user, self.floor(&me, &of))?;
                 app.send_to(
                     self.session,
                     &ServerMsg::Messages {
@@ -1436,7 +1498,9 @@ impl Conn {
                     return Err(Reject::not_found("Member"));
                 }
                 let channel = auth::dm_channel_id(app.key.id(), &self.user, &user);
-                if app.db.dm(&channel, &self.user)?.is_none() {
+                if app.dm(&me, &channel)?.is_none() {
+                    // Guests answer; they do not begin.
+                    self.no_guest(&me)?;
                     // A new conversation: only if they take them, and not
                     // with the whole member list in one go.
                     let unwanted =
@@ -1510,7 +1574,7 @@ impl Conn {
                 // Whether it is theirs is read from the database. Anything
                 // else, a channel or nothing at all, is not there for them.
                 if !auth::is_hex(&channel, auth::DM_CHANNEL_ID_LEN)
-                    || app.db.dm(&channel, &self.user)?.is_none()
+                    || app.dm(&me, &channel)?.is_none()
                 {
                     return Err(Reject::not_found("Channel"));
                 }
@@ -1539,11 +1603,15 @@ impl Conn {
 
             ClientMsg::Read { channel, seq } => {
                 self.read()?;
-                self.channel(&me, &channel, ChannelKind::Text, Perm::View)?;
+                let of = self.channel(&me, &channel, ChannelKind::Text, Perm::View)?;
                 // A mark that does not move is written nowhere and told to
                 // no other device; whoever asked is answered where it is.
+                // Nor does it where nothing is there for a guest to read:
+                // the answer would say how far it went before they came.
                 let before = app.db.read_seq(&self.user, &channel)?;
-                if before.is_some_and(|before| seq <= before) {
+                let floor = self.floor(&me, &of);
+                if before.is_some_and(|before| seq <= before) || (floor > 0 && of.last_seq <= floor)
+                {
                     let seq = before.unwrap_or_default();
                     app.send_to(self.session, &ServerMsg::Read { channel, seq });
                     return Ok(());
@@ -1570,11 +1638,32 @@ impl Conn {
                 Ok(())
             }
 
+            // Of every channel at once: for those who see every channel.
+            ClientMsg::FilesList { channel } if channel.is_empty() => {
+                require(&me, Role::Admin)?;
+                self.read()?;
+                let (entries, more) = app.db.files_of_all(MAX_FILES_LIST)?;
+                let files = ServerMsg::Files {
+                    channel,
+                    entries,
+                    more,
+                };
+                app.send_to(self.session, &files);
+                Ok(())
+            }
+
             ClientMsg::FilesList { channel } => {
                 self.files_channel(&me, &channel)?;
                 self.read()?;
                 let entries = app.db.files_of(&channel, MAX_FILES_LIST)?;
-                app.send_to(self.session, &ServerMsg::Files { channel, entries });
+                app.send_to(
+                    self.session,
+                    &ServerMsg::Files {
+                        channel,
+                        entries,
+                        more: false,
+                    },
+                );
                 Ok(())
             }
 
@@ -1588,8 +1677,10 @@ impl Conn {
                     .message_ref(&id)?
                     .ok_or_else(|| Reject::not_found("Message"))?;
                 // A message one may not see is refused like one that is not there.
-                self.channel(&me, &message.channel, ChannelKind::Text, Perm::View)
+                let of = self
+                    .channel(&me, &message.channel, ChannelKind::Text, Perm::View)
                     .map_err(|_| Reject::not_found("Message"))?;
+                self.message(&me, &of, &id)?;
                 // One more than is sent, to know whether there are more.
                 let mut items = app
                     .db
@@ -1790,6 +1881,7 @@ impl Conn {
         self.limit(&self.budgets.tables)?;
         // Joining is taking part.
         self.active_at_tables(me)?;
+        self.no_guest(me)?;
         if !valid_id(id) {
             return Err(Reject::bad("Invalid table id."));
         }
@@ -1818,6 +1910,7 @@ impl Conn {
         self.tables_on()?;
         self.limit(&self.budgets.tables)?;
         self.active_at_tables(me)?;
+        self.no_guest(me)?;
         let malformed = || Reject::bad("Table data is 1 to 4096 bytes, in base64.");
         // The length first: nothing longer than the most there may be is
         // decoded at all.
@@ -1976,6 +2069,14 @@ impl Conn {
         if !self.budgets.pokes.take() {
             return Err(Reject::new("rate_limited", "You are poking too often."));
         }
+        // Whom a guest has no conversation with is not for them to poke, and
+        // they are told so before anything about that person.
+        let talking = app
+            .dm(me, &auth::dm_channel_id(app.key.id(), &self.user, to))?
+            .is_some();
+        if !talking {
+            self.no_guest(me)?;
+        }
         // Whether someone is online is no secret: the member list says so.
         if !app.is_online(to) {
             return Err(Reject::new("offline", "This person is not online."));
@@ -1986,10 +2087,6 @@ impl Conn {
         }
         // A poke carries words like a message: whoever takes no new
         // conversations takes pokes only from those they already talk to.
-        let talking = app
-            .db
-            .dm(&auth::dm_channel_id(app.key.id(), &self.user, to), to)?
-            .is_some();
         if !talking && !app.db.dm_open(to)? {
             return Err(Reject::new(
                 "blocked",
@@ -2498,6 +2595,7 @@ impl Conn {
                 if !app.server_info().member_invites {
                     require(me, Role::Mod)?;
                 }
+                self.no_guest(me)?;
                 active(me)?;
                 let code = auth::random_code();
                 let expires_at = expires_in
@@ -2900,6 +2998,51 @@ impl Conn {
                 }
             }
 
+            // The owner's: whether whoever joins is a guest at first.
+            Action::Guests { on, promote, lobby } => {
+                require(me, Role::Owner)?;
+                if on == app.guests_on() {
+                    return Err(Reject::bad("Nothing to change."));
+                }
+                if !on && (promote || lobby.is_some()) {
+                    return Err(Reject::bad(
+                        "Only switching guest mode on makes members or a lobby.",
+                    ));
+                }
+                let lobby = match lobby {
+                    Some(name) => {
+                        if app.db.channel_count()? >= MAX_CHANNELS {
+                            return Err(Reject::bad(format!(
+                                "A server has at most {MAX_CHANNELS} channels."
+                            )));
+                        }
+                        let name = clean_name(&name, MAX_CHANNEL_NAME_LEN).ok_or_else(|| {
+                            bad_name(&name, "Channel names", MAX_CHANNEL_NAME_LEN)
+                        })?;
+                        Some((auth::random_hex::<12>(), name))
+                    }
+                    None => None,
+                };
+                // All of it or nothing: there is no moment in which those
+                // who were here are guests, or guests have no lobby.
+                let value = if on { "on" } else { "off" };
+                let done = self.commit(audit, |tx| {
+                    db::set_meta(tx, crate::app::GUESTS_SETTING, value)?;
+                    if promote {
+                        db::promote_members(tx)?;
+                    }
+                    if let Some((id, name)) = &lobby {
+                        db::insert_lobby(tx, id, name)?;
+                    }
+                    Ok(())
+                })?;
+                if done.is_some() {
+                    app.guests_switched(on);
+                    // Everyone sees something else now.
+                    resync(app, None)?;
+                }
+            }
+
             // The owner's: who earns cases, and whether there are any.
             Action::Cases { on, group } => {
                 require(me, Role::Owner)?;
@@ -2982,12 +3125,9 @@ impl Conn {
         self.limit(&self.budgets.messages)?;
         active(me)?;
         check_ts(ts)?;
-        self.channel(me, channel, ChannelKind::Text, Perm::Send)?;
+        let of = self.channel(me, channel, ChannelKind::Text, Perm::Send)?;
         self.dm_reachable(channel)?;
-        let message = match app.db.message_ref(id)? {
-            Some(message) if message.channel == channel => message,
-            _ => return Err(Reject::not_found("Message")),
-        };
+        let message = self.message(me, &of, id)?;
         if message.author != me.id {
             return Err(Reject::forbidden());
         }
@@ -3045,13 +3185,14 @@ impl Conn {
             here: info.here && !before.here,
             ..MetaInfo::default()
         };
-        self.check_mentions(me, channel, &added)?;
+        self.check_mentions(me, channel, &added, None)?;
         self.count_text(content, meta, 0)?;
         let keep: Vec<&str> = info.files.iter().map(|f| f.h.as_str()).collect();
         let gone = app.db.edit_message(id, content, meta, ts, sig, &keep)?;
         app.files.remove(&app.db, &gone);
-        app.broadcast_channel(
+        app.broadcast_about(
             channel,
+            message.seq,
             &ServerMsg::Edited {
                 channel: channel.to_owned(),
                 id: id.to_owned(),
@@ -3065,8 +3206,9 @@ impl Conn {
         );
         if listed.len() < stored.len() {
             let files = app.db.live_files(&[id])?.remove(id).unwrap_or_default();
-            app.broadcast_channel(
+            app.broadcast_about(
                 channel,
+                message.seq,
                 &ServerMsg::FileChanged {
                     channel: channel.to_owned(),
                     msg: id.to_owned(),
@@ -3078,19 +3220,32 @@ impl Conn {
     }
 
     /// Who a message may ping: members, and everyone only by a moderator.
-    fn check_mentions(&self, me: &Member, channel: &str, info: &MetaInfo) -> Reply<Vec<String>> {
+    /// `answered`: who wrote what this replies to. Clients name them
+    /// unasked, so where they no longer see the channel (they left, or are
+    /// a guest now) they are not pinged, and the reply is still taken.
+    fn check_mentions(
+        &self,
+        me: &Member,
+        channel: &str,
+        info: &MetaInfo,
+        answered: Option<&str>,
+    ) -> Reply<Vec<String>> {
         let app = &self.app;
+        let mut pinged = Vec::with_capacity(info.at.len());
         if (info.all || info.here) && !app.allowed(me, Perm::MentionEveryone, channel) {
             return Err(Reject::forbidden());
         }
         for user in &info.at {
             // Someone who cannot see the channel is not told about it.
             match app.db.user(user)? {
-                Some(member) if app.allowed(&member, Perm::View, channel) => {}
+                Some(member) if app.allowed(&member, Perm::View, channel) => {
+                    pinged.push(user.clone());
+                }
+                _ if answered == Some(user.as_str()) => {}
                 _ => return Err(Reject::bad("You can only mention members of this channel.")),
             }
         }
-        Ok(info.at.clone())
+        Ok(pinged)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3111,12 +3266,9 @@ impl Conn {
             return Err(Reject::bad("Reactions are emoji."));
         }
         check_ts(ts)?;
-        self.channel(me, channel, ChannelKind::Text, Perm::React)?;
+        let of = self.channel(me, channel, ChannelKind::Text, Perm::React)?;
         self.dm_reachable(channel)?;
-        match app.db.message_ref(id)? {
-            Some(message) if message.channel == channel => {}
-            _ => return Err(Reject::not_found("Message")),
-        }
+        let message = self.message(me, &of, id)?;
         let payload = auth::react_payload(app.key.id(), channel, id, ts, on, emoji);
         if !auth::verify(&self.user, &payload, sig) {
             return Err(Reject::new("bad_signature", "Signature check failed."));
@@ -3137,8 +3289,9 @@ impl Conn {
             return Err(refused);
         }
         if changed {
-            app.broadcast_channel(
+            app.broadcast_about(
                 channel,
+                message.seq,
                 &ServerMsg::Reaction {
                     channel: channel.to_owned(),
                     id: id.to_owned(),
@@ -3158,9 +3311,16 @@ impl Conn {
         let app = &self.app;
         self.limit(&self.budgets.actions)?;
         check_ts(ts)?;
-        self.channel(me, channel, ChannelKind::Text, Perm::View)?;
-        let author = match app.db.message_ref(id)? {
-            Some(message) if message.channel == channel => message.author,
+        let of = self.channel(me, channel, ChannelKind::Text, Perm::View)?;
+        // One's own can always be taken back, also by a guest who wrote it
+        // when they were here before.
+        let (author, seq) = match app.db.message_ref(id)? {
+            Some(message)
+                if message.channel == channel
+                    && (message.author == me.id || message.seq > self.floor(me, &of)) =>
+            {
+                (message.author, message.seq)
+            }
             _ => return Err(Reject::not_found("Message")),
         };
         let payload = auth::delete_payload(app.key.id(), channel, id, ts);
@@ -3201,16 +3361,18 @@ impl Conn {
                 Ok(((), db::delete_message(tx, id, &me.id, ts, sig)?))
             })?;
         }
-        app.broadcast_channel(
-            channel,
-            &ServerMsg::Deleted {
-                channel: channel.to_owned(),
-                id: id.to_owned(),
-                by: me.id.clone(),
-                ts,
-                sig: sig.to_owned(),
-            },
-        );
+        let deleted = ServerMsg::Deleted {
+            channel: channel.to_owned(),
+            id: id.to_owned(),
+            by: me.id.clone(),
+            ts,
+            sig: sig.to_owned(),
+        };
+        app.broadcast_about(channel, seq, &deleted);
+        // Whoever asked is waiting for it, whatever they can see.
+        if seq <= self.floor(me, &of) {
+            app.send_to_user(&me.id, &deleted);
+        }
         Ok(())
     }
 
@@ -3251,12 +3413,13 @@ impl Conn {
             None => auth::message_payload(app.key.id(), channel, id, ts, content),
         };
         check_content(content, !info.files.is_empty())?;
-        if let Some(target) = &info.re {
+        let mut answered = None;
+        if let Some(original) = &info.re {
             // A reply points at a message that is there, in this channel.
-            match app.db.message_ref(target)? {
-                Some(original) if original.channel == channel => {}
-                _ => return Err(Reject::not_found("The message you reply to")),
-            }
+            let original = self
+                .message(me, &target, original)
+                .map_err(|_| Reject::not_found("The message you reply to"))?;
+            answered = Some(original.author);
         }
         // The signature before the mentions (fix-05, R07-5): whether
         // someone named may see the channel is told only to a message its
@@ -3264,7 +3427,7 @@ impl Conn {
         if !auth::verify(&self.user, &payload, sig) {
             return Err(Reject::new("bad_signature", "Signature check failed."));
         }
-        let mut mentions = self.check_mentions(me, channel, &info)?;
+        let mut mentions = self.check_mentions(me, channel, &info, answered.as_deref())?;
         if info.here {
             // Everyone online now, which is who would see a ping "here".
             mentions.extend(app.sessions_of(&app.audience(channel)).into_values());
@@ -3392,6 +3555,10 @@ impl Conn {
         active(me)?;
         let target = self.channel(me, channel, ChannelKind::Text, Perm::Send)?;
         self.dm_reachable(channel)?;
+        // Not even past the server, and not in a conversation either.
+        if !files.is_empty() {
+            self.no_guest(me)?;
+        }
         // In a conversation files are not stored, so they are not refused
         // either: these are not stored anywhere.
         if !files.is_empty()
@@ -3533,6 +3700,7 @@ impl Conn {
 
         // Still allowed to send there, and to whom it may still go.
         let allowed = active(me).is_ok()
+            && !app.is_guest(me)
             && self
                 .channel(me, &channel, ChannelKind::Text, Perm::Send)
                 .is_ok_and(|c| c.kind == ChannelKind::Dm || app.can(me, Perm::Attach, &c))

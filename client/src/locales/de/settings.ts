@@ -8,6 +8,7 @@ const de: Record<keyof typeof en, string> = {
   'settings.tab.screen': 'Bildschirm',
   'settings.tab.messages': 'Nachrichten',
   'settings.tab.look': 'Aussehen',
+  'settings.tab.keys': 'Tasten',
   'settings.tab.about': 'Info',
 
   'settings.pressKey': 'Taste drücken',
@@ -22,6 +23,7 @@ const de: Record<keyof typeof en, string> = {
 
   'settings.picture.choose': 'Bild auswählen',
   'settings.picture.hint': 'PNG, JPEG oder GIF. Name und Bild werden den Mitgliedern jedes Servers angezeigt, auf dem du bist.',
+  'settings.picture.guest': 'Als Gast kannst du kein Bild hochladen. Ein Moderator kann dich zum Mitglied machen.',
 
   'settings.identity.title': 'Identität',
   'settings.identity.about':
@@ -33,6 +35,14 @@ const de: Record<keyof typeof en, string> = {
     'Die Hälfte deines Schlüssels, die andere sehen dürfen. Server und Mitglieder erkennen dich daran; dein Name kann sich ändern, er nicht. Ihn weiterzugeben ist unbedenklich.',
   'settings.identity.export': 'In eine Datei exportieren',
   'settings.identity.import': 'Aus einer Datei importieren',
+  'settings.identity.already': 'Diese Identität wird hier schon verwendet.',
+  'settings.identity.unnamed': 'Ohne Namen',
+  'settings.identity.replaceTitle': 'Deine Identität ersetzen?',
+  'settings.identity.replaceBody':
+    '„{name}“ (Schlüssel {key}) tritt hier an die Stelle von „{current}“, und jeder Server sieht den neuen Schlüssel. „{current}“ bleibt in diesem Browser, aber nur eine exportierte Datei holt sie zurück.',
+  'settings.identity.replace': 'Ersetzen',
+  'settings.identity.exportFirst': 'Zuerst exportieren',
+  'settings.identity.neverSent': 'Eine Identitätsdatei wird nie gesendet: Sie enthält deinen Schlüssel.',
   'settings.identity.imported': 'Identität importiert. Verbindung wird als {name} neu aufgebaut.',
 
   'settings.voice.noBrowser': 'Dieser Browser unterstützt keinen Sprachchat.',
@@ -41,6 +51,8 @@ const de: Record<keyof typeof en, string> = {
   'settings.voice.microphone': 'Mikrofon',
   'settings.voice.systemDefault': 'Systemstandard',
   'settings.voice.microphoneN': 'Mikrofon {n}',
+  'settings.voice.output': 'Lautsprecher oder Kopfhörer',
+  'settings.voice.outputN': 'Lautsprecher {n}',
   'settings.voice.othersHearMe': 'Andere hören mich',
   'settings.voice.vad': 'Wenn ich spreche',
   'settings.voice.open': 'Immer',
@@ -93,6 +105,28 @@ const de: Record<keyof typeof en, string> = {
   'settings.keys.rules':
     'Sie wirken, während ein Spiel oder ein anderes Fenster im Vordergrund ist. Eine Taste braucht Strg, Alt oder <modkey>Super</modkey>, außer sie ist F1 bis F24. Nur Buchstaben, Ziffern und F-Tasten.',
   'settings.keys.superTip': 'Die Taste mit dem Windows-Zeichen; auf dem Mac Command.',
+
+  'settings.shortcuts.voice': 'Dem ersten Sprachkanal dieses Servers beitreten oder den Sprachchat verlassen',
+  'settings.shortcuts.nextVoice': 'Zum nächsten Sprachkanal wechseln',
+  'settings.shortcuts.mute': 'Stummschalten an oder aus',
+  'settings.shortcuts.deafen': 'Ton aus oder wieder an',
+  'settings.shortcuts.gate': 'Mikrofon immer senden oder nur, wenn du sprichst',
+  'settings.shortcuts.eph': 'Eine flüchtige Nachricht schreiben oder damit aufhören',
+  'settings.shortcuts.share': 'Bildschirm teilen oder damit aufhören',
+  'settings.shortcuts.watch': 'Den nächsten geteilten Bildschirm ansehen; siehst du alle, keinen mehr',
+  'settings.shortcuts.nextChannel': 'Nächster Textkanal',
+  'settings.shortcuts.nextServer': 'Nächster Server',
+  'settings.shortcuts.settings': 'Einstellungen',
+  'settings.shortcuts.game': 'Das unter „Spiele“ gewählte Spiel an diesem Fenster spielen oder das Spiel schließen',
+  'settings.shortcuts.invite': 'Diesen Kanal zum gewählten Spiel einladen oder das Spiel schließen',
+  'settings.shortcuts.joinGame': 'Der neuesten Spieleinladung hier folgen',
+  'settings.shortcuts.gameSound': 'Töne des Spiels an oder aus',
+  'settings.shortcuts.hint': 'Sie wirken auch, während du schreibst.',
+  'settings.shortcuts.browser':
+    'Im Browser sind die Tasten Alt+Umschalt und ein Buchstabe, damit der Browser seine eigenen Strg-Tasten behält; der nächste Kanal hat dort keine Taste. Die Desktop-App hat sie alle mit Strg.',
+  'settings.shortcuts.ctrl': 'Strg',
+  'settings.shortcuts.shift': 'Umschalt',
+  'settings.shortcuts.pageDown': 'Bild ab',
 
   'settings.screen.what': 'Was du teilst',
   'settings.screen.detail': 'Text und Code',
@@ -187,8 +221,13 @@ const de: Record<keyof typeof en, string> = {
   'settings.about.updateSigned': 'Die App hat geprüft, dass diese Version mit dem Release-Schlüssel von Schatter signiert ist, und prüft das Paket vor dem Installieren noch einmal.',
   'settings.about.updateHint': 'Die neue Version kommt von {server}. Nimm sie nur von einem Server, dem du vertraust: Die App hält deine Identität für jeden Server.',
   'settings.about.getApp': 'Desktop-App holen',
+  'settings.about.twoApps': 'Du hast die Wahl: Beide verbinden sich mit denselben Servern und lassen sich nebeneinander benutzen.',
+  'settings.about.nativeApp': 'Rust-Client',
+  'settings.about.nativeHint':
+    'Ein eigenständiges Programm ohne Browser darin, das kann, was du hier siehst. Neu und noch nicht auf vielen Rechnern erprobt, vor allem unter Windows. Beim ersten Start übernimmt es Identität, Server und Einstellungen aus der App mit dem Web-Client, falls sie auf diesem Rechner ist; aus dem Browser nimmst du deine Identität über „Profil“ mit.',
+  'settings.about.webApp': 'App mit Web-Client',
   'settings.about.appHint':
-    'Ein eigenes Fenster, ein Symbol im Infobereich, das zeigt, ob du stumm bist, und Tasten zum Stummschalten, die auch bei einem Spiel im Vordergrund wirken.',
+    'Genau das, was du hier siehst, mit eigenem Fenster. Dazu ein Symbol im Infobereich, das zeigt, ob du stumm bist, und Tasten zum Stummschalten, die auch bei einem Spiel im Vordergrund wirken.',
   'settings.about.download': 'Version {version} herunterladen',
   'settings.about.hashTip':
     'Ein Fingerabdruck der Datei. Berechne ihn für die heruntergeladene Datei (Linux: sha256sum, Windows: certutil -hashfile FILE SHA256). Ist er derselbe wie dieser hier, ist die Datei unverändert angekommen.',
@@ -196,6 +235,8 @@ const de: Record<keyof typeof en, string> = {
   // Das Bild hinter dem Kopf der eigenen Karte.
   'settings.card.title': 'Kartenbild',
   'settings.card.choose': 'Kartenbild wählen',
+  'settings.card.fromKey': 'Jetzt zu sehen: aus deinem Schlüssel gemacht',
+  'settings.card.worn': 'Jetzt zu sehen: der Gegenstand, den du trägst',
   'settings.card.hint':
     'PNG, JPEG oder GIF. Ein breites Band hinter dem Kopf deiner Karte, die sich überall öffnet, wo jemand auf dich zeigt. Ein Bild, das nicht breit ist, wird auf seine Mitte zugeschnitten. Ohne Bild zeigt deine Karte das Stück, das du trägst, oder ein Bild aus deinem Identitätsschlüssel.',
   'settings.card.hintSet': 'Deine Karte zeigt dieses Bild auf jedem Server, der eines annimmt, anstelle eines Stücks, das du trägst.',
