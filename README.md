@@ -258,6 +258,32 @@ yours, sign them, and add the `.sig` files to the release:
 SCHATTER_RELEASE_KEY_FILE=schatter-release.pem node desktop/sign.mjs sign Schatter-*.AppImage Schatter-*-setup.exe
 ```
 
+The key can also live on a hardware token that holds an Ed25519 key for
+OpenPGP (a Nitrokey 3 or Start, a YubiKey from firmware 5.2.3). No
+`schatter-release.pem` exists then. Put an Ed25519 *authentication* key on it
+(`gpg --card-edit`, `admin`, `key-attr` with Curve 25519, `generate`), write
+`enable-ssh-support` into `~/.gnupg/gpg-agent.conf`, and let the agent show it:
+
+```bash
+export SSH_AUTH_SOCK=$(gpgconf --list-dirs agent-ssh-socket)
+```
+
+```bash
+node desktop/sign.mjs agent
+```
+
+The 64 digits in front of the token's name are the `RELEASE_KEY`. Packages are
+then signed with
+
+```bash
+node desktop/sign.mjs sign --agent Schatter-*.AppImage Schatter-*-setup.exe
+```
+
+A key made on the token cannot be copied off it: if the token is lost,
+installed apps take no more updates and have to be installed anew. To keep a
+copy, make the key with `gpg` on a computer that is offline, back it up, and
+move it to the token with `keytocard`.
+
 To cut a release:
 
 1. Bump `version` in `desktop/package.json` and commit.
