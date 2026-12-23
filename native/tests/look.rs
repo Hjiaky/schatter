@@ -1951,6 +1951,29 @@ async fn a_guest_in_the_lobby_who_becomes_a_member() {
         .await;
     tokio::time::sleep(Duration::from_secs(1)).await;
     screenshot("guest-3-owner");
+    // The server has a list of its own for who sees a channel, and a file
+    // lies in one: put there by Olivia, who is an admin now.
+    let set_view = |channel: &str, subjects: Option<&str>| Action::AclSet {
+        channel: channel.to_owned(),
+        perm: "view".into(),
+        subjects: subjects.map(|s| vec![s.to_owned()]),
+    };
+    session.act(&set_view("", Some("r:regular"))).await.unwrap();
+    let general = ready
+        .channels
+        .iter()
+        .find(|c| c.kind == ChannelKind::Text)
+        .unwrap()
+        .id
+        .clone();
+    let body = b"a map of the harbour";
+    let hash = upload(&mut session, &url, &general, body).await;
+    let meta = serde_json::json!({ "files": [{
+        "h": hash, "n": "map.txt", "s": body.len(), "m": "text/plain",
+    }] })
+    .to_string();
+    session.say(&general, "", Some(&meta)).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
     // Who sees the lobby, in its settings: beside its row when pointed at.
     xdotool(&["mousemove", "240", "311"]);
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -1961,21 +1984,69 @@ async fn a_guest_in_the_lobby_who_becomes_a_member() {
     })
     .await;
     tokio::time::sleep(Duration::from_secs(1)).await;
+    click(800, 622);
+    tokio::time::sleep(Duration::from_millis(800)).await;
     screenshot("guest-5-visible");
+    // The server's own list, the first choice: the lobby's goes.
+    click(697, 672);
+    let open = lobby.clone();
+    wait(&mut session, "the lobby closed to guests", |f| match f {
+        Frame::Ready(r) => r
+            .channels
+            .iter()
+            .any(|c| c.id == open && !c.guests)
+            .then_some(()),
+        _ => None,
+    })
+    .await;
+    session
+        .act(&set_view(&lobby, Some("r:member")))
+        .await
+        .unwrap();
+    session.act(&set_view("", None)).await.unwrap();
+    xdotool(&["key", "Escape"]);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    // The files of all channels: one of them moved into a new folder.
+    click(209, 105);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    click(197, 187);
+    app.expect("the files", |l| l == "TRACE dialog files").await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    screenshot("files-1");
+    click(1217, 373);
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    screenshot("files-2");
+    click(1080, 492);
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    screenshot("files-3");
+    click(678, 417);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    xdotool(&["type", "--delay", "15", "maps"]);
+    xdotool(&["key", "Return"]);
+    // The list is asked for anew: the file is in the folder, and nowhere
+    // else is one of that name.
+    app.expect("the file moved", |l| l == "TRACE files /maps/map.txt")
+        .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    screenshot("files-4");
     xdotool(&["key", "Escape"]);
     tokio::time::sleep(Duration::from_millis(500)).await;
     // The switch, in the server's settings.
     click(209, 105);
     tokio::time::sleep(Duration::from_millis(500)).await;
-    click(233, 403);
+    click(230, 314);
     app.expect("the server's settings", |l| {
         l == "TRACE dialog server-settings"
     })
     .await;
     tokio::time::sleep(Duration::from_millis(800)).await;
     screenshot("guest-6-switch");
-    // Off at once; on is asked about.
-    click(572, 588);
+    click(624, 555);
+    app.expect("asked about off", |l| l == "TRACE dialog confirm")
+        .await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    screenshot("guest-7-off");
+    click(932, 573);
     let mode = |on: bool| {
         move |f: &Frame| match f {
             Frame::Server { server } if server.guests == on => Some(()),
@@ -1983,13 +2054,29 @@ async fn a_guest_in_the_lobby_who_becomes_a_member() {
         }
     };
     wait(&mut session, "guest mode off", mode(false)).await;
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    click(572, 588);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    // The settings are there again: on, which is asked about too.
+    click(624, 555);
     app.expect("the question", |l| l == "TRACE dialog guest-mode")
         .await;
-    tokio::time::sleep(Duration::from_secs(3)).await;
-    screenshot("guest-7-ask");
-    // There is a lobby and nobody to promote: only yes is left to say.
-    click(992, 612);
-    wait(&mut session, "guest mode on", mode(true)).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    screenshot("guest-8-ask");
+    click(623, 568);
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    // Another lobby, called what is typed.
+    click(700, 613);
+    xdotool(&["key", "ctrl+a"]);
+    xdotool(&["type", "--delay", "15", "Porch"]);
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    screenshot("guest-9-name");
+    click(939, 670);
+    wait(&mut session, "guest mode on, with the lobby", |f| match f {
+        Frame::Ready(r) if r.server.guests => r
+            .channels
+            .iter()
+            .any(|c| c.name == "Porch" && c.guests && c.kind == ChannelKind::Voice)
+            .then_some(()),
+        _ => None,
+    })
+    .await;
 }

@@ -100,6 +100,30 @@ pub fn full(ms: i64) -> String {
     format!("{} {}", date(ms), clock(ms))
 }
 
+/// The day of something in a narrow column: today and yesterday by their
+/// names, any other with its month cut short: `27 Sep 2026`, `27. Sep. 2026`.
+pub fn day_short(ms: i64) -> String {
+    let today = now_ms();
+    if [today, today - 86_400_000]
+        .map(day_key)
+        .contains(&day_key(ms))
+    {
+        return day(ms);
+    }
+    let Some(d) = local(ms) else {
+        return String::new();
+    };
+    let month = d.month0() as usize % 12;
+    let short = |m: &str| m.chars().take(3).collect::<String>();
+    if language() == "de" {
+        // May is as long as its short form.
+        let dot = if month == 4 { "" } else { "." };
+        format!("{}. {}{dot} {}", d.day(), short(MONTHS_DE[month]), d.year())
+    } else {
+        format!("{} {} {}", d.day(), short(MONTHS_EN[month]), d.year())
+    }
+}
+
 /// Which day a time falls on, to tell days apart.
 pub fn day_key(ms: i64) -> Option<(i32, u32)> {
     local(ms).map(|d| (d.year(), d.ordinal()))
@@ -191,6 +215,12 @@ mod tests {
     fn times_out_of_range_are_nothing() {
         assert_eq!(clock(i64::MAX), "");
         assert_eq!(date(i64::MIN), "");
+        assert_eq!(day_short(i64::MIN), "");
+        // Room for it in a column of a list, whatever the month.
+        for month in 0..12 {
+            let at = day_short(month * 31 * 86_400_000);
+            assert!((10..=13).contains(&at.chars().count()), "{at}");
+        }
         assert!(!clock(0).is_empty());
         assert_eq!(span(-5), "0 s");
         assert_eq!(span(90_000), "1 min");

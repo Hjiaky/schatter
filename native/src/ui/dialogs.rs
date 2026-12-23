@@ -4405,7 +4405,7 @@ impl Client {
         if !d.sort_up {
             entries.reverse();
         }
-        // `.row`: a grid of a name, 72, 96, at most 96 and 36 pixels; of
+        // `.row`: a grid of a name, 72, 104, at most 96 and 36 pixels; of
         // all channels, with the channel (at most 120) after the name.
         let cells = |name: El, place: Option<El>, size: El, date: El, from: El, act: El| {
             row()
@@ -4415,7 +4415,7 @@ impl Client {
                 .child(row().grow(1.0).w(0.0).min_w(0.0).px(S2).child(name))
                 .children(place.map(|c| row().w(120.0).min_w(0.0).px(S2).child(c)))
                 .child(row().w(72.0).px(S2).child(size))
-                .child(row().w(96.0).px(S2).child(date))
+                .child(row().w(104.0).px(S2).child(date))
                 .child(row().w(96.0).min_w(0.0).px(S2).child(from))
                 .child(row().w(36.0).center().child(act))
         };
@@ -4581,7 +4581,7 @@ impl Client {
                     ),
                     place,
                     cell(super::chat::size(e.size.max(0) as u64)),
-                    cell(time::day(e.ts)).help(time::full(e.ts)),
+                    cell(time::day_short(e.ts)).help(time::full(e.ts)),
                     cell(cut(&state.name_of(&e.uploader), 32)),
                     el().key(opener.clone())
                         .reachable()
@@ -5504,6 +5504,8 @@ fn named_row(icon_name: &str, name: El, th: &Theme) -> El {
     row()
         .center_y()
         .gap(S2)
+        // No wider than its column: a long name is cut, not let out.
+        .shrink()
         .min_w(0.0)
         .child(super::icons::icon(icon_name, 16.0, th.text_3))
         .child(name)
