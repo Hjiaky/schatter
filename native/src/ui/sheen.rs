@@ -3,31 +3,45 @@
 //! nothing points at it and follows the pointer when something does, and
 //! the stars of the rarest tier, each twinkling in its own time.
 //!
-//! None of it builds the window again. Each band that moves has a few of
-//! Rune's live values ([`Lives`]); the pointer sets them as it moves, and
-//! one tick of the window's own ([`TICK`], ten times a second) sets the
-//! drift and the stars. The tick runs only while such a band is in the
+//! The web client burns the foil and the gloss into the picture
+//! (`color-dodge`, `overlay`), which Rune's layers cannot: laid over, they
+//! veil it. So a band that has them keeps a second picture, worked out from
+//! the one under it by the same arithmetic ([`crate::skin::lay_foil`],
+//! [`crate::skin::lay_gloss`]) whenever they move, some two milliseconds
+//! for a card's. The stars are letters with a live strength each.
+//!
+//! None of it builds the window again. The pointer says where it is, and
+//! the window's turn ([`Sheen::turn`]) works out what that changed, once a
+//! frame at most; one tick ([`TICK`], ten times a second) moves the drift
+//! and the stars. The tick runs only while such a band is in the
 //! view last built, the window is the one in front and nobody asks for
 //! less motion; otherwise everything stands where the web client's rests
-//! (the foil at 30 % 50 %, the stars lit) and nothing wakes the window.
-//! At most [`MAX_BANDS`] bands move at once; one past them stands still.
+//! (the foil where the pointer last was, 30 % 50 % before that; the stars
+//! lit) and nothing wakes the window. At most [`MAX_BANDS`] bands move at
+//! once; one past them has only its picture.
 
 use std::cell::{Cell, RefCell};
-use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use rune::{Color, Easing, El, Live, Spring, el, text};
+use rune::{Color, Easing, El, Live, Pixels, SurfaceFit, el, text};
 
 use super::theme::*;
-use crate::skin::{Look, Star};
+use crate::skin::{self, Look, REST, Star};
 
 /// How often the drift and the stars are set: often enough for a drift of
 /// nine seconds and a twinkle of 2.6, seldom enough to cost little. Each
 /// is a frame of the window: on a processor that draws it (Vulkan in
 /// software), some 20 ms of it (`RELEASE.md`, "What it costs").
 pub const TICK: Duration = Duration::from_millis(100);
+/// How often while the gloss comes or goes, and while a band waits for its
+/// picture, and how long it waits at most (a picture takes well under a
+/// second; one that never comes must not keep the window awake).
+const FADING: Duration = Duration::from_millis(16);
+const WAITING: Duration = Duration::from_millis(50);
+const PATIENCE: Duration = Duration::from_secs(20);
 /// Bands that move at once (a card, the prize, the item chosen and the
-/// collection's own card are four).
+/// collection's own card are four). Each keeps a picture of its own, half a
+/// megabyte.
 pub const MAX_BANDS: usize = 8;
 /// One way of the foil's drift, in seconds (`drift 9s alternate`).
 const DRIFT: f64 = 9.0;
@@ -35,65 +49,139 @@ const DRIFT: f64 = 9.0;
 const TWINKLE: f64 = 2.6;
 /// Stars of a band of the rarest tier (`stars(seed)`).
 pub const STARS: usize = 16;
-/// Where the foil rests while it does not drift (`--px`, `--py`).
-const REST: [f32; 2] = [0.3, 0.5];
-
-/// The foil's colours (`FOIL` in `skin.ts`), one period of them, the first
-/// again at its end.
-const FOIL: [u32; 8] = [
-    0xff5f6d, 0xffc371, 0xf9f871, 0x6ff7b4, 0x5ecbff, 0x9d7bff, 0xff7bd5, 0xff5f6d,
-];
-/// The foil's angle (115°) and how much of it shows: the web burns it into
-/// the picture (`color-dodge`) at 0.2, and at 0.1 on the night sky of the
-/// rarest; Rune lays it over, which shows more of it at the same strength.
-const FOIL_TURN: f32 = 115.0;
-const FOIL_ALPHA: [f32; 2] = [0.13, 0.07];
-/// The gloss: white at its middle (0.55 in the web's `overlay`, which
-/// lightens about half as much as laid over), gone at 55 % of the way to
-/// the farthest corner.
-const GLOSS_ALPHA: f32 = 0.3;
-const GLOSS_REACH: f32 = 0.55;
-
-/// The live values of one band.
-pub struct Lives {
-    /// The gloss: where its middle is (points from the band's corner), how
-    /// far it reaches (a scale of its largest), and how much it shows.
-    gloss_at: Live<[f32; 2]>,
-    gloss_reach: Live<f32>,
-    gloss_seen: Live<f32>,
-    /// Where the foil lies (points from the band's corner).
-    foil: Live<[f32; 2]>,
-    /// How much each star shows.
-    stars: Vec<Live<f32>>,
-}
-
-impl Lives {
-    fn new(w: f32, h: f32) -> Lives {
-        Lives {
-            gloss_at: Live::new([w / 2.0, h / 2.0]),
-            gloss_reach: Live::new(1.0),
-            gloss_seen: Live::new(0.0),
-            foil: Live::new(foil_at(w, h, REST)),
-            stars: (0..STARS).map(|_| Live::new(1.0)).collect(),
-        }
-    }
-}
+/// How long the gloss takes to come and to go, and how it does (`--dur`,
+/// `--ease`).
+const FADE: f32 = 0.14;
+const FADE_EASE: Easing = Easing::cubic(0.2, 0.7, 0.3, 1.0);
 
 /// A band that moves, as the view last built drew it.
 struct Band {
     key: String,
-    lives: Rc<Lives>,
-    w: f32,
-    h: f32,
-    /// What of it moves: its foil, its stars (their delays, in ms).
+    look: Look,
+    /// The picture under it all, and the one with the foil and the gloss
+    /// in it, empty while there is neither.
+    picture: Pixels,
+    over: Pixels,
+    /// What the picture stands on, which shows between the facets of a
+    /// crystal: the foil and the gloss are burnt into that too.
+    ground: Color,
     foil: bool,
-    stars: Vec<f64>,
+    /// Where the pointer is on it, or last was (`--px`, `--py`).
+    at: [f32; 2],
+    /// The gloss: how much of it there was when the pointer came or went,
+    /// when that was, and whether it came.
+    gloss: (f32, Instant, bool),
+    /// How much each star shows, and its delay, in ms.
+    stars: Vec<(Live<f32>, f64)>,
     /// The build it was last drawn in.
     built: u64,
     /// When it came into view, and when its drift last started (it starts
     /// over when the pointer leaves it, as the web's animation does).
     since: Instant,
     drift_since: Instant,
+    /// What `over` was last made of: the picture, the foil's place and the
+    /// gloss's, and how much of it.
+    made: Option<Made>,
+}
+
+type Made = ((u64, u64), Option<[f32; 2]>, ([f32; 2], f32));
+
+impl Band {
+    fn new(
+        key: &str,
+        look: &Look,
+        (picture, ground): (&Pixels, Color),
+        foil: bool,
+        stars: &[Star],
+    ) -> Band {
+        let now = Instant::now();
+        Band {
+            key: key.to_owned(),
+            look: look.clone(),
+            picture: picture.clone(),
+            over: Pixels::new(),
+            ground,
+            foil,
+            at: REST,
+            gloss: (0.0, now, false),
+            stars: stars.iter().map(|s| (Live::new(1.0), s.delay)).collect(),
+            built: 0,
+            since: now,
+            drift_since: now,
+            made: None,
+        }
+    }
+
+    /// How much of the gloss shows at `now`, and whether that still changes.
+    fn gloss(&self, now: Instant) -> (f32, bool) {
+        let (from, when, on) = self.gloss;
+        let to = f32::from(u8::from(on));
+        // A fade turned round takes as long back as it had come.
+        let long = FADE * (to - from).abs();
+        let t = now.saturating_duration_since(when).as_secs_f32();
+        if long <= 0.0 || t >= long {
+            return (to, false);
+        }
+        (from + (to - from) * FADE_EASE.eval(t / long), true)
+    }
+
+    fn point(&mut self, on: bool, now: Instant) {
+        if self.gloss.2 != on {
+            self.gloss = (self.gloss(now).0, now, on);
+        }
+    }
+
+    /// Works out the picture with the foil and the gloss in it, if anything
+    /// of that changed. False while the picture under it is not made yet.
+    fn compose(&mut self, foil: Option<[f32; 2]>, gloss: f32) -> bool {
+        if self.picture.size() == (0, 0) {
+            return false;
+        }
+        let made: Made = (self.picture.signature(), foil, (self.at, gloss));
+        let same = |m: &Made| {
+            // Where the gloss is matters only while there is any.
+            m.0 == made.0 && m.1 == made.1 && m.2.1 == gloss && (gloss == 0.0 || m.2.0 == self.at)
+        };
+        if self.made.as_ref().is_some_and(same) {
+            return true;
+        }
+        if foil.is_none() && gloss == 0.0 {
+            self.over.set(0, 0, Vec::new());
+        } else if let Some((w, h, mut rgba)) = self.picture.to_rgba() {
+            stand(&mut rgba, self.ground);
+            if let Some(at) = foil {
+                let strength = skin::foil_strength(self.look.tier as usize);
+                skin::lay_foil(&mut rgba, w, h, at, strength);
+            }
+            skin::lay_gloss(&mut rgba, w, h, self.at, gloss);
+            self.over.set(w, h, rgba);
+        }
+        self.made = Some(made);
+        true
+    }
+}
+
+/// The points of a picture on `ground`, none of them seen through (but on a
+/// ground that is itself).
+fn stand(rgba: &mut [u8], ground: Color) {
+    let [r, g, b] = [ground.r, ground.g, ground.b].map(|v| {
+        (rune::color::srgb_encode(v) * 255.0)
+            .round()
+            .clamp(0.0, 255.0)
+    });
+    if ground.a < 1.0 {
+        return;
+    }
+    for px in rgba.as_chunks_mut::<4>().0 {
+        if px[3] == 255 {
+            continue;
+        }
+        let a = f32::from(px[3]) / 255.0;
+        for (c, under) in px.iter_mut().zip([r, g, b]) {
+            *c = (f32::from(*c) * a + under * (1.0 - a)).round() as u8;
+        }
+        px[3] = 255;
+    }
 }
 
 /// The bands that move, and the pointer on one of them.
@@ -106,20 +194,6 @@ pub struct Sheen {
     build: Cell<u64>,
     /// The window's clock when the tick is next due.
     due: Cell<f64>,
-}
-
-/// Where the foil lies for the pointer at `p` (parts of the band, 0 to 1):
-/// a sheet three times the band, as `background-size: 300%` and
-/// `background-position: p` place it.
-pub fn foil_at(w: f32, h: f32, p: [f32; 2]) -> [f32; 2] {
-    let p = p.map(|v| {
-        if v.is_finite() {
-            v.clamp(0.0, 1.0)
-        } else {
-            0.5
-        }
-    });
-    [-2.0 * w * p[0], -2.0 * h * p[1]]
 }
 
 /// Where the foil is in its drift `t` seconds after it began: from 0 % 40 %
@@ -146,70 +220,55 @@ pub fn twinkle(t: f64, delay: f64) -> f32 {
     0.15 + 0.85 * Easing::EASE_IN_OUT.eval(along.clamp(0.0, 1.0))
 }
 
-/// The gloss's reach for the pointer at `at` (points): 55 % of the way to
-/// the band's farthest corner, as `radial-gradient(circle at …)` sizes it.
-pub fn reach(w: f32, h: f32, at: [f32; 2]) -> f32 {
-    let x = at[0].clamp(0.0, w.max(0.0));
-    let y = at[1].clamp(0.0, h.max(0.0));
-    let far = x.max(w - x).hypot(y.max(h - y));
-    let r = GLOSS_REACH * far;
-    if r.is_finite() { r.max(1.0) } else { 1.0 }
-}
-
-/// The stops of the foil over its sheet (`repeating-linear-gradient` with
-/// its colours over seven tenths of the way, again after that).
-pub fn foil_stops(alpha: f32) -> Vec<(f32, Color)> {
-    let mut out = Vec::with_capacity(11);
-    for k in 0..11usize {
-        let at = k as f32 * 0.1;
-        out.push((at, rgb(FOIL[k % 7]).alpha(alpha)));
-    }
-    out
-}
-
 impl Sheen {
     /// A build of the window begins: bands not drawn in it stop moving.
     pub fn begin_view(&self) {
         self.build.set(self.build.get().wrapping_add(1));
+        // What this build draws is looked at in the turn after it.
+        self.due.set(0.0);
     }
 
-    /// The live values of the band `key`, drawn `w` by `h`, made the first
-    /// time it is drawn. `None` past [`MAX_BANDS`] bands of this build: it
-    /// stands still.
-    fn lives(&self, key: &str, w: f32, h: f32, foil: bool, stars: &[Star]) -> Option<Rc<Lives>> {
+    /// The band `key`, made the first time it is drawn and again when it
+    /// shows another picture out of a case: its upper picture and its
+    /// stars' strengths. `None` past [`MAX_BANDS`] bands of this build: it
+    /// has only its picture.
+    fn band(
+        &self,
+        key: &str,
+        look: &Look,
+        picture: (&Pixels, Color),
+        foil: bool,
+        stars: &[Star],
+    ) -> Option<(Pixels, Vec<Live<f32>>)> {
         let build = self.build.get();
         let mut bands = self.bands.borrow_mut();
-        if let Some(b) = bands.iter_mut().find(|b| b.key == key) {
-            if b.built != build {
-                b.built = build;
+        let at = match bands.iter().position(|b| b.key == key) {
+            Some(at) => at,
+            None => {
+                if bands.iter().filter(|b| b.built == build).count() >= MAX_BANDS {
+                    return None;
+                }
+                // Those of earlier builds make room, the oldest first.
+                while bands.len() >= MAX_BANDS {
+                    let at = bands.iter().position(|b| b.built != build)?;
+                    bands.remove(at);
+                }
+                bands.push(Band::new(key, look, picture, foil, stars));
+                bands.len() - 1
             }
-            if (b.w, b.h) != (w, h) {
-                (b.w, b.h) = (w, h);
-            }
-            return Some(b.lives.clone());
+        };
+        let b = &mut bands[at];
+        // Another theme is another ground.
+        if b.look != *look || b.foil != foil || b.ground != picture.1 {
+            *b = Band::new(key, look, picture, foil, stars);
         }
-        if bands.iter().filter(|b| b.built == build).count() >= MAX_BANDS {
-            return None;
-        }
-        // Those of earlier builds make room, the oldest first.
-        while bands.len() >= MAX_BANDS {
-            let at = bands.iter().position(|b| b.built != build)?;
-            bands.remove(at);
-        }
-        let lives = Rc::new(Lives::new(w, h));
-        let now = Instant::now();
-        bands.push(Band {
-            key: key.to_owned(),
-            lives: lives.clone(),
-            w,
-            h,
-            foil,
-            stars: stars.iter().map(|s| s.delay).collect(),
-            built: build,
-            since: now,
-            drift_since: now,
-        });
-        Some(lives)
+        b.built = build;
+        // The painter may have forgotten the picture and made it again.
+        b.picture = picture.0.clone();
+        Some((
+            b.over.clone(),
+            b.stars.iter().map(|(live, _)| live.clone()).collect(),
+        ))
     }
 
     /// How many bands of the last build move.
@@ -222,74 +281,85 @@ impl Sheen {
             .count()
     }
 
-    /// The pointer moved on the band `key`, to `at` of `size` (points).
+    /// The pointer moved on the band `key`, to `at` of `size` (points): the
+    /// window's next turn shows it.
     pub fn point(&self, key: &str, at: [f32; 2], size: [f32; 2]) {
-        let bands = self.bands.borrow();
-        let Some(b) = bands.iter().find(|b| b.key == key) else {
+        let mut bands = self.bands.borrow_mut();
+        let Some(b) = bands.iter_mut().find(|b| b.key == key) else {
             return;
         };
         let (w, h) = (size[0], size[1]);
         if !(w > 0.0 && h > 0.0 && at[0].is_finite() && at[1].is_finite()) {
             return;
         }
-        let at = [at[0].clamp(0.0, w), at[1].clamp(0.0, h)];
-        b.lives.gloss_at.set(at);
-        b.lives.gloss_reach.set(reach(w, h, at) / reach_most(w, h));
-        b.lives.gloss_seen.set(1.0);
-        if b.foil {
-            b.lives.foil.set(foil_at(w, h, [at[0] / w, at[1] / h]));
-        }
+        b.at = [(at[0] / w).clamp(0.0, 1.0), (at[1] / h).clamp(0.0, 1.0)];
+        b.point(true, Instant::now());
         drop(bands);
         *self.pointed.borrow_mut() = Some(key.to_owned());
+        self.due.set(0.0);
     }
 
     /// The pointer left the band `key`: the gloss goes, the drift starts
     /// over.
     pub fn leave(&self, key: &str) {
-        let mut bands = self.bands.borrow_mut();
-        if let Some(b) = bands.iter_mut().find(|b| b.key == key) {
-            b.lives.gloss_seen.set(0.0);
-            b.drift_since = Instant::now();
+        let now = Instant::now();
+        if let Some(b) = self.bands.borrow_mut().iter_mut().find(|b| b.key == key) {
+            b.point(false, now);
+            b.drift_since = now;
         }
-        drop(bands);
         let mut pointed = self.pointed.borrow_mut();
         if pointed.as_deref() == Some(key) {
             *pointed = None;
         }
+        self.due.set(0.0);
     }
 
-    /// Sets the drift and the stars of every band in view, at `now`; with
-    /// `still`, the poses they rest in. Says when it is due again: `None`
-    /// when nothing moves.
+    /// Sets the drift, the gloss and the stars of every band in view, at
+    /// `now`; with `still`, the poses they rest in. Says when it is due
+    /// again: `None` when nothing moves.
     pub fn tick(&self, now: Instant, still: bool) -> Option<Duration> {
         let build = self.build.get();
         let pointed = self.pointed.borrow().clone();
-        let mut any = false;
-        for b in self.bands.borrow().iter() {
+        let mut next: Option<Duration> = None;
+        let mut again = |after: Duration| next = Some(next.map_or(after, |n| n.min(after)));
+        for b in self.bands.borrow_mut().iter_mut() {
             if b.built != build {
                 continue;
             }
             let on = pointed.as_deref() == Some(b.key.as_str());
-            if b.foil && !on {
-                let p = if still {
-                    REST
-                } else {
+            let drifts = b.foil && !on && !still;
+            let foil = b.foil.then(|| {
+                if drifts {
                     drift(now.saturating_duration_since(b.drift_since).as_secs_f64())
-                };
-                b.lives.foil.set(foil_at(b.w, b.h, p));
-                any |= !still;
+                } else {
+                    b.at
+                }
+            });
+            let (gloss, fading) = b.gloss(now);
+            let there = b.compose(foil, gloss);
+            let t = now.saturating_duration_since(b.since);
+            if fading {
+                again(FADING);
             }
-            let t = now.saturating_duration_since(b.since).as_secs_f64();
-            for (live, delay) in b.lives.stars.iter().zip(&b.stars) {
-                live.set(if still { 1.0 } else { twinkle(t, *delay) });
-                any |= !still;
+            if !there && (b.foil || b.gloss.2) && t < PATIENCE {
+                again(WAITING);
+            }
+            for (live, delay) in &b.stars {
+                live.set(if still {
+                    1.0
+                } else {
+                    twinkle(t.as_secs_f64(), *delay)
+                });
+            }
+            if drifts || (!still && !b.stars.is_empty()) {
+                again(TICK);
             }
         }
-        any.then_some(TICK)
+        next
     }
 
     /// From the window's turn: the tick, when due, asked for once (Rune
-    /// keeps every wake asked for). Only live values change.
+    /// keeps every wake asked for). Nothing is built again.
     pub fn turn(&self, tx: &mut rune::Tx, clock: f64, still: bool) {
         if clock + 0.001 < self.due.get() {
             return;
@@ -304,21 +374,16 @@ impl Sheen {
     }
 }
 
-/// The largest the gloss reaches on a band: from a corner to the other.
-fn reach_most(w: f32, h: f32) -> f32 {
-    (GLOSS_REACH * w.max(0.0).hypot(h.max(0.0))).max(1.0)
-}
-
-/// What a band of `drawn` size lays over its picture and moves: the foil
-/// (`foil`), the gloss (tiers above the commonest) and the stars (the
-/// rarest but metal), bound to the live values of `key`. `moves`: whether
-/// the drift and the stars may move (not with less motion, nor with the
-/// window behind others: then they rest, as the tick leaves them).
+/// What a band of `drawn` size lays over its `picture`, which stands on the
+/// colour beside it, and moves: the foil
+/// (`foil`) and the gloss (tiers above the commonest), burnt into a picture
+/// of their own, and the stars (the rarest but metal), kept under `key`.
 #[allow(clippy::too_many_arguments)]
 pub fn layers(
     sheen: &Sheen,
     key: &str,
     look: &Look,
+    picture: (&Pixels, Color),
     drawn: (f32, f32),
     foil: bool,
     stars: &[Star],
@@ -329,47 +394,26 @@ pub fn layers(
     if !(foil || gloss || !stars.is_empty()) || !(w > 0.0 && h > 0.0) {
         return Vec::new();
     }
-    let Some(lives) = sheen.lives(key, w, h, foil, stars) else {
+    let Some((over, lives)) = sheen.band(key, look, picture, foil, stars) else {
         return Vec::new();
     };
     let mut out = Vec::new();
-    if foil {
-        let alpha = FOIL_ALPHA[usize::from(look.tier >= 4)];
+    if foil || gloss {
         out.push(
             el().absolute(0.0, 0.0)
-                .size(3.0 * w, 3.0 * h)
-                .linear_gradient(FOIL_TURN.to_radians(), foil_stops(alpha))
-                .live_offset(&lives.foil),
+                .size(w, h)
+                .pixels_fit(&over, SurfaceFit::Fill),
         );
     }
-    if gloss {
-        let most = reach_most(w, h);
-        out.push(
-            el().absolute(-most, -most)
-                .size(2.0 * most, 2.0 * most)
-                .radial_gradient(
-                    [0.5, 0.5],
-                    most,
-                    [
-                        (0.0, Color::WHITE.alpha(GLOSS_ALPHA)),
-                        (1.0, Color::WHITE.alpha(0.0)),
-                    ],
-                )
-                .live_offset(&lives.gloss_at)
-                .live_scale(&lives.gloss_reach)
-                .live_opacity(lives.gloss_seen.smooth(Spring::new(0.2, 0.0))),
-        );
-    }
-    for (star, live) in stars.iter().zip(&lives.stars) {
+    for (star, live) in stars.iter().zip(&lives) {
         out.push(
             text(star.sign.to_string())
-                .font(TEXT_S.mono())
+                // A line as high as its letters, as the web client's is
+                // (`line-height: 1`): the letter hangs from its place.
+                .font(TEXT_S.mono().lh(FS_S))
                 .color(on_media)
                 .nowrap()
-                .absolute(
-                    (star.x as f32 / 100.0 * w).round(),
-                    (star.y as f32 / 100.0 * h).round(),
-                )
+                .absolute(star.x as f32 / 100.0 * w, star.y as f32 / 100.0 * h)
                 .live_opacity(live),
         );
     }
@@ -380,8 +424,27 @@ pub fn layers(
 mod tests {
     use super::*;
 
+    /// A picture made already: 30 by 10 of one colour.
+    fn picture() -> Pixels {
+        let p = Pixels::new();
+        p.set(30, 10, [100, 80, 60, 255].repeat(300));
+        p
+    }
+
+    fn over(sheen: &Sheen, i: usize) -> Option<Vec<u8>> {
+        sheen.bands.borrow()[i].over.to_rgba().map(|p| p.2)
+    }
+
+    /// The picture with its foil lying at `at`, and `seen` of the gloss.
+    fn laid(tier: usize, foil: [f32; 2], gloss: ([f32; 2], f32)) -> Vec<u8> {
+        let (w, h, mut rgba) = picture().to_rgba().unwrap();
+        skin::lay_foil(&mut rgba, w, h, foil, skin::foil_strength(tier));
+        skin::lay_gloss(&mut rgba, w, h, gloss.0, gloss.1);
+        rgba
+    }
+
     #[test]
-    fn the_foil_drifts_there_and_back_and_rests_where_the_web_rests_it() {
+    fn the_foil_drifts_there_and_back() {
         assert_eq!(drift(0.0), [0.0, 0.4]);
         let there = drift(DRIFT);
         assert!((there[0] - 1.0).abs() < 1e-4 && (there[1] - 0.6).abs() < 1e-4);
@@ -396,15 +459,6 @@ mod tests {
             let p = drift(t);
             assert!(p.iter().all(|v| v.is_finite() && (0.0..=1.0).contains(v)));
         }
-        // A sheet three times the band, placed as `background-position`.
-        assert_eq!(foil_at(300.0, 96.0, [0.0, 0.0]), [0.0, 0.0]);
-        assert_eq!(foil_at(300.0, 96.0, [1.0, 1.0]), [-600.0, -192.0]);
-        assert_eq!(foil_at(300.0, 96.0, REST), [-180.0, -96.0]);
-        assert_eq!(foil_at(300.0, 96.0, [f32::NAN, 9.0]), [-300.0, -192.0]);
-        let stops = foil_stops(0.1);
-        assert_eq!(stops.len(), 11);
-        assert_eq!(stops[0].1, stops[7].1);
-        assert_eq!(stops[10].1, stops[3].1);
     }
 
     #[test]
@@ -421,92 +475,145 @@ mod tests {
     }
 
     #[test]
-    fn the_gloss_reaches_as_far_as_a_browser_draws_it() {
-        // From the middle, 55 % of the way to a corner; from a corner, of
-        // the way to the other.
-        assert!((reach(300.0, 96.0, [150.0, 48.0]) - 0.55 * 150f32.hypot(48.0)).abs() < 1e-3);
-        assert!((reach(300.0, 96.0, [0.0, 0.0]) - reach_most(300.0, 96.0)).abs() < 1e-3);
-        assert!(reach(300.0, 96.0, [f32::NAN, 1e30]).is_finite());
-        assert_eq!(reach(0.0, 0.0, [0.0, 0.0]), 1.0);
-    }
-
-    #[test]
     fn bands_move_while_in_view_and_never_more_than_their_share() {
         let sheen = Sheen::default();
         let look = Look::of_item(4, 0xdead_beef, 500).unwrap();
-        let stars = crate::skin::stars(&look.seed, STARS);
-        sheen.begin_view();
-        for i in 0..MAX_BANDS + 3 {
-            let drawn = layers(
+        let stars = skin::stars(&look.seed, STARS);
+        let under = picture();
+        let draw = |key: &str, look: &Look, under: &Pixels| {
+            let under = (under, Color::WHITE);
+            layers(
                 &sheen,
-                &format!("b{i}"),
-                &look,
+                key,
+                look,
+                under,
                 (300.0, 96.0),
                 true,
                 &stars,
                 Color::WHITE,
-            );
+            )
+        };
+        sheen.begin_view();
+        for i in 0..MAX_BANDS + 3 {
             // Past the share, a band has nothing that moves.
-            assert_eq!(drawn.is_empty(), i >= MAX_BANDS, "{i}");
+            assert_eq!(
+                draw(&format!("b{i}"), &look, &under).is_empty(),
+                i >= MAX_BANDS,
+                "{i}"
+            );
         }
         assert_eq!(sheen.moving(), MAX_BANDS);
         let now = Instant::now();
         assert_eq!(sheen.tick(now, false), Some(TICK));
         // Still: everything at rest, nothing due.
         assert_eq!(sheen.tick(now, true), None);
-        {
-            let bands = sheen.bands.borrow();
-            assert_eq!(bands[0].lives.foil.get(), foil_at(300.0, 96.0, REST));
-            assert!(bands[0].lives.stars.iter().all(|s| s.get() == 1.0));
-        }
+        assert_eq!(over(&sheen, 0), Some(laid(4, REST, (REST, 0.0))));
+        assert!(
+            sheen.bands.borrow()[0]
+                .stars
+                .iter()
+                .all(|s| s.0.get() == 1.0)
+        );
         // A build without them: nothing moves, nothing wakes the window.
         sheen.begin_view();
         assert_eq!(sheen.moving(), 0);
         assert_eq!(sheen.tick(now, false), None);
-        // The pointer on one: the gloss shows and the foil follows it.
+        // The pointer on one: the gloss comes and the foil follows it.
         sheen.begin_view();
-        layers(
-            &sheen,
-            "b0",
-            &look,
-            (300.0, 96.0),
-            true,
-            &stars,
-            Color::WHITE,
-        );
+        draw("b0", &look, &under);
         sheen.point("b0", [300.0, 96.0], [300.0, 96.0]);
-        {
-            let bands = sheen.bands.borrow();
-            assert_eq!(bands[0].lives.gloss_seen.get(), 1.0);
-            assert_eq!(bands[0].lives.foil.get(), [-600.0, -192.0]);
-        }
+        let now = Instant::now();
+        assert_eq!(sheen.tick(now, false), Some(FADING));
+        let later = now + Duration::from_secs(3);
+        assert_eq!(sheen.tick(later, false), Some(TICK));
+        let corner = [1.0, 1.0];
+        assert_eq!(over(&sheen, 0), Some(laid(4, corner, (corner, 1.0))));
         // Ticks leave a pointed foil where the pointer put it.
-        sheen.tick(now + Duration::from_secs(3), false);
-        assert_eq!(sheen.bands.borrow()[0].lives.foil.get(), [-600.0, -192.0]);
+        sheen.tick(later + Duration::from_secs(3), false);
+        assert_eq!(over(&sheen, 0), Some(laid(4, corner, (corner, 1.0))));
+        // It leaves: the gloss goes; with less motion the foil stays there,
+        // else it drifts from its start.
         sheen.leave("b0");
-        assert_eq!(sheen.bands.borrow()[0].lives.gloss_seen.get(), 0.0);
         assert!(sheen.pointed.borrow().is_none());
+        let since = sheen.bands.borrow()[0].drift_since;
+        assert_eq!(sheen.tick(since + Duration::from_secs(1), true), None);
+        assert_eq!(over(&sheen, 0), Some(laid(4, corner, (corner, 0.0))));
+        assert_eq!(
+            sheen.tick(since + Duration::from_secs(1), false),
+            Some(TICK)
+        );
+        assert_eq!(over(&sheen, 0), Some(laid(4, drift(1.0), (corner, 0.0))));
         // Whatever the pointer says.
         sheen.point("b0", [f32::NAN, 0.0], [300.0, 96.0]);
         sheen.point("b0", [5.0, 5.0], [0.0, -1.0]);
         sheen.point("nobody", [5.0, 5.0], [300.0, 96.0]);
+        assert!(sheen.pointed.borrow().is_none());
+        // The same place shows another item: its own foil and stars.
+        let other = Look::of_item(3, 7, 500).unwrap();
+        sheen.begin_view();
+        draw("b0", &other, &under);
+        assert_eq!(sheen.tick(Instant::now(), true), None);
+        assert_eq!(over(&sheen, 0), Some(laid(3, REST, (REST, 0.0))));
         assert!(sheen.bands.borrow().len() <= MAX_BANDS);
+    }
+
+    #[test]
+    fn what_is_seen_through_stands_on_the_ground() {
+        let mut rgba = vec![200, 100, 0, 255, 200, 100, 0, 51, 9, 9, 9, 0];
+        stand(&mut rgba, rgb(0x0a141e));
+        assert_eq!(rgba, [200, 100, 0, 255, 48, 36, 24, 255, 10, 20, 30, 255]);
+    }
+
+    #[test]
+    fn a_band_waits_for_its_picture_but_not_for_ever() {
+        let sheen = Sheen::default();
+        let look = Look::of_item(3, 7, 500).unwrap();
+        let empty = Pixels::new();
+        sheen.begin_view();
+        layers(
+            &sheen,
+            "a",
+            &look,
+            (&empty, Color::WHITE),
+            (300.0, 96.0),
+            true,
+            &[],
+            Color::WHITE,
+        );
+        let since = sheen.bands.borrow()[0].since;
+        assert_eq!(sheen.tick(since, true), Some(WAITING));
+        assert_eq!(over(&sheen, 0), None);
+        assert_eq!(sheen.tick(since + PATIENCE, true), None);
+        empty.set(30, 10, [100, 80, 60, 255].repeat(300));
+        assert_eq!(sheen.tick(since, true), None);
+        assert_eq!(over(&sheen, 0), Some(laid(3, REST, (REST, 0.0))));
     }
 
     #[test]
     fn a_band_of_the_commonest_tier_has_nothing_over_it() {
         let sheen = Sheen::default();
+        let under = picture();
         sheen.begin_view();
-        let grey = Look::of_item(0, 1, 500).unwrap();
-        assert!(layers(&sheen, "g", &grey, (300.0, 96.0), false, &[], Color::WHITE).is_empty());
+        let draw = |key: &str, tier: u32| {
+            let look = Look::of_item(tier, 1, 500).unwrap();
+            layers(
+                &sheen,
+                key,
+                &look,
+                (&under, Color::WHITE),
+                (300.0, 96.0),
+                false,
+                &[],
+                Color::WHITE,
+            )
+            .len()
+        };
+        assert_eq!(draw("g", 0), 0);
         assert_eq!(sheen.moving(), 0);
-        let green = Look::of_item(1, 1, 500).unwrap();
         // The gloss alone, which moves only with the pointer.
-        assert_eq!(
-            layers(&sheen, "h", &green, (300.0, 96.0), false, &[], Color::WHITE).len(),
-            1
-        );
+        assert_eq!(draw("h", 1), 1);
         assert_eq!(sheen.moving(), 0);
         assert_eq!(sheen.tick(Instant::now(), false), None);
+        assert_eq!(over(&sheen, 0).unwrap_or_default().len(), 0);
     }
 }

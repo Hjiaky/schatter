@@ -5,6 +5,10 @@ use crate::OptionLog;
 
 pub struct Context {
     pub max_bbox: tiny_skia::IntRect,
+    /// Schatter: shapes are filled as Skia fills them (`fine.rs`).
+    pub fine: bool,
+    /// Schatter: where this canvas's dither starts (`fine.rs`).
+    pub dither: (u32, u32),
 }
 
 pub fn render_nodes(
@@ -59,6 +63,21 @@ fn render_group(
         return Some(());
     }
 
+    // Schatter: one shape with an opacity and nothing else is no layer in a
+    // browser: the opacity is its paint's.
+    if ctx.fine
+        && group.filters().is_empty()
+        && group.clip_path().is_none()
+        && group.mask().is_none()
+        && group.blend_mode() == usvg::BlendMode::Normal
+    {
+        if let [usvg::Node::Path(path)] = group.children() {
+            if crate::path::render_faded(path, group.opacity(), ctx, transform, pixmap) {
+                return Some(());
+            }
+        }
+    }
+
     let bbox = group.layer_bounding_box().transform(transform)?;
 
     let mut ibbox = if group.filters().is_empty() {
@@ -86,6 +105,14 @@ fn render_group(
         ibbox = crate::geom::fit_to_rect(ibbox, ctx.max_bbox)?;
     }
 
+    // Schatter: noise given its colours needs nothing outside the canvas.
+    if let [filter] = group.filters() {
+        if crate::filter::noise::is(filter) {
+            let canvas = tiny_skia::IntRect::from_xywh(0, 0, pixmap.width(), pixmap.height())?;
+            ibbox = crate::geom::fit_to_rect(ibbox, canvas)?;
+        }
+    }
+
     let shift_ts = {
         // Original shift.
         let mut dx = bbox.x();
@@ -103,12 +130,34 @@ fn render_group(
     let mut sub_pixmap = tiny_skia::Pixmap::new(ibbox.width(), ibbox.height())
         .log_none(|| log::warn!("Failed to allocate a group layer for: {:?}.", ibbox))?;
 
+    // Schatter: a browser dithers what a filter moves about on a layer that
+    // starts as far outside the canvas as the filter may reach.
+    let ctx = &Context {
+        max_bbox: ctx.max_bbox,
+        fine: ctx.fine,
+        dither: crate::filter::reach(group.filters(), transform).map_or((0, 0), |r| {
+            let from = |at: i32| (at + r).rem_euclid(8) as u32;
+            (from(ibbox.x()), from(ibbox.y()))
+        }),
+    };
+
     render_nodes(group, ctx, transform, &mut sub_pixmap.as_mut());
 
-    if !group.filters().is_empty() {
-        for filter in group.filters() {
-            crate::filter::apply(filter, transform, &mut sub_pixmap);
-        }
+    // Schatter: what a filter gives in linear colours is laid down in one
+    // step with its way out of them, where it has no opacity.
+    let mut linear = false;
+    let laid_fine = ctx.fine
+        && group.opacity().get() == 1.0
+        && group.blend_mode() == usvg::BlendMode::Normal
+        && group.clip_path().is_none()
+        && group.mask().is_none();
+    for (i, filter) in group.filters().iter().enumerate() {
+        let raw = laid_fine && i + 1 == group.filters().len();
+        linear = crate::filter::apply(filter, transform, &mut sub_pixmap, raw);
+    }
+    if linear {
+        crate::fine::lay_linear(pixmap, &sub_pixmap, ibbox);
+        return Some(());
     }
 
     if let Some(clip_path) = group.clip_path() {
@@ -117,6 +166,13 @@ fn render_group(
 
     if let Some(mask) = group.mask() {
         crate::mask::apply(mask, ctx, transform, &mut sub_pixmap);
+    }
+
+    // Schatter: tiny-skia rounds a layer up at every pixel, and many layers
+    // one on another came out lighter than a browser's.
+    if ctx.fine && group.blend_mode() == usvg::BlendMode::Normal {
+        crate::fine::lay(pixmap, &sub_pixmap, ibbox, group.opacity().get());
+        return Some(());
     }
 
     let paint = tiny_skia::PixmapPaint {

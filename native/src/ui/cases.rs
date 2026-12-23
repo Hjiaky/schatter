@@ -46,17 +46,41 @@ use crate::unbox::{self, HOLD, JOLT, Plan, ROLL};
 /// answered.
 const PATIENCE: Duration = Duration::from_secs(10);
 
-/// Sizes the pictures are made at, in pixels (twice what they are drawn
-/// at): a tile of the shelf, a tile of the strip, and a band as large as
-/// on a card. Few sizes, so that one picture serves several places.
-const TILE_PX: (u32, u32) = (282, 90);
-const STRIP_PX: (u32, u32) = (300, 112);
+/// How large a picture out of a case is drawn, in points, and whether it is
+/// one among many, which stand still (`still` in the web client). It is
+/// made for the window's density ([`Shown::pixels`]), as a browser draws
+/// one: made larger and shown smaller, its hard edges went soft.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Shown {
+    w: f32,
+    h: f32,
+    still: bool,
+}
+
+impl Shown {
+    /// The pixels it is made of: those of the window it covers, at most
+    /// twice its points.
+    fn pixels(self, density: f32) -> (u32, u32) {
+        let d = density.clamp(1.0, 2.0);
+        ((self.w * d).round() as u32, (self.h * d).round() as u32)
+    }
+}
+
+const fn shown(w: f32, h: f32, still: bool) -> Shown {
+    Shown { w, h, still }
+}
+
+/// A tile of the shelf, a tile of the strip, and the band of a card. Few
+/// sizes, so that one picture serves several places.
+const TILE: Shown = shown(141.0, TILE_BAND, true);
+const STRIP: Shown = shown(150.0, 52.0, true);
 /// A tile of the strip as it flies past: a quarter of that each way, which
-/// resvg makes some sixteen times faster (a misty finish takes it 200 ms
-/// at the strip's size, in a release build), and which nobody sees
-/// sharper at that speed.
-const FLYING_PX: (u32, u32) = (76, 28);
-const LARGE_PX: (u32, u32) = skin::MAX_SIDE;
+/// resvg makes some sixteen times faster, and which nobody sees sharper at
+/// that speed.
+const FLYING: Shown = shown(STRIP.w / 4.0, STRIP.h / 4.0, true);
+const LARGE: Shown = shown(300.0, 96.0, false);
+/// The item picked, in its column.
+const PICKED: Shown = shown(SIDE - 2.0 * S3, 88.0, false);
 
 /// The shelf: tiles in a row, the height of a picture on one, and what
 /// stands under it (its tier's colour, two lines) (`ItemGrid.svelte`).
@@ -288,20 +312,20 @@ fn strip_wanted(here: f64, n: usize) -> std::ops::Range<usize> {
 }
 
 /// The pictures a strip asks for, of the tiles `wanted`, in order: each
-/// tile small ([`FLYING_PX`]) in the order they come by, then those that
+/// tile small ([`FLYING`]) in the order they come by, then those that
 /// pass slowly at the end (the last ten before what was in the case, and
-/// what follows it) at their size ([`STRIP_PX`]), shown once made.
+/// what follows it) at their size ([`STRIP`]), shown once made.
 fn strip_asks<'a>(
     tiles: &'a [&'a Look],
     wanted: std::ops::Range<usize>,
-) -> impl Iterator<Item = (&'a Look, (u32, u32))> + 'a {
+) -> impl Iterator<Item = (&'a Look, Shown)> + 'a {
     let slow = (LEAD + unbox::WON).saturating_sub(10);
     let flying = wanted
         .clone()
-        .filter_map(move |i| Some((*tiles.get(i)?, FLYING_PX)));
+        .filter_map(move |i| Some((*tiles.get(i)?, FLYING)));
     let large = wanted
         .filter(move |i| *i >= slow)
-        .filter_map(move |i| Some((*tiles.get(i)?, STRIP_PX)));
+        .filter_map(move |i| Some((*tiles.get(i)?, STRIP)));
     flying.chain(large)
 }
 
@@ -973,32 +997,35 @@ impl Client {
 
     // -------------------------------------------------------- pictures
 
-    /// The picture of `look`, `size` pixels (its foil in it with `foil`),
-    /// if there is room to make it.
-    fn skin_pixels(&self, look: &Look, size: (u32, u32), foil: bool) -> Option<Pixels> {
+    /// The picture of `look` for where it is shown (its foil in it with
+    /// `foil`), if there is room to make it.
+    fn skin_pixels(&self, look: &Look, shown: Shown, foil: bool) -> Option<Pixels> {
+        let (w, h) = shown.pixels(crate::fetch::density());
         self.cases.painter.borrow_mut().want(Wanted {
             look: look.clone(),
-            w: size.0,
-            h: size.1,
+            w,
+            h,
             foil,
+            small: shown.still,
         })
     }
 
     /// A picture out of a case, as `SkinBand` draws it: on the ground of
-    /// the rail until it is made; but on small pictures among many
-    /// (`still`), with what its tier lays over it and moves
+    /// the rail until it is made; but on small pictures among many, with what its tier lays over it and moves
     /// ([`super::sheen`]): the gloss under the pointer, the foil that
     /// drifts, the stars of the rarest. `key` names it among the bands in
     /// view.
-    fn band(&self, key: &str, look: &Look, size: (u32, u32), drawn: (f32, f32), still: bool) -> El {
+    fn band(&self, key: &str, look: &Look, shown: Shown, drawn: (f32, f32)) -> El {
         let th = &self.th;
         let metal = look.facts().0 == "liquid metal";
         let mut band = el().w(drawn.0).h(drawn.1).fill(th.surface_rail);
         // A foil that moves is drawn over the picture, not in it.
+        let still = shown.still;
         let foil = !still && !band_foil(look);
-        if let Some(p) = self.skin_pixels(look, size, !foil) {
-            band = band.pixels_fit(&p, SurfaceFit::Fill);
-        }
+        let Some(p) = self.skin_pixels(look, shown, !foil) else {
+            return band;
+        };
+        band = band.pixels_fit(&p, SurfaceFit::Fill);
         if still {
             return band;
         }
@@ -1012,6 +1039,7 @@ impl Client {
             &self.cases.sheen,
             &key,
             look,
+            (&p, th.surface_rail),
             drawn,
             foil,
             &stars,
@@ -1026,12 +1054,14 @@ impl Client {
             .on_pointer_move_local(move |s: &mut Client, p, tx| {
                 s.cases.sheen.point(&k1, [p.x, p.y], [p.w, p.h]);
                 tx.live_only();
+                tx.request_poll();
             })
             .on_hover_change(move |s: &mut Client, on, tx| {
                 if !on {
                     s.cases.sheen.leave(&k2);
                 }
                 tx.live_only();
+                tx.request_poll();
             })
     }
 
@@ -1067,9 +1097,8 @@ impl Client {
         self.band(
             &format!("card-{}", cut(user, 64)),
             &Look::card(user, worn),
-            LARGE_PX,
+            LARGE,
             drawn,
-            false,
         )
     }
 
@@ -1745,7 +1774,7 @@ impl Client {
         // another within its queue and what it keeps; a tile whose picture
         // is not made yet is its tier's colour on the rail's ground.
         let tiles: Vec<&Look> = scene.lead.iter().chain(scene.plan.tiles.iter()).collect();
-        self.skin_pixels(&scene.won, LARGE_PX, band_foil(&scene.won));
+        self.skin_pixels(&scene.won, LARGE, band_foil(&scene.won));
         let phase = scene.phase(now);
         let here = match phase {
             Phase::Opening(_) => 0.0,
@@ -1816,7 +1845,7 @@ impl Client {
                     .offset(shift, 0.0)
                     .offset_motion(Anim::INSTANT)
                     .children(tiles.into_iter().enumerate().map(|(i, look)| {
-                        let mut picture = el().w(150.0).h(52.0).fill(th.surface_rail);
+                        let mut picture = el().w(STRIP.w).h(STRIP.h).fill(th.surface_rail);
                         if let Some(p) = &pictures[i] {
                             picture = picture.pixels_fit(p, SurfaceFit::Fill);
                         }
@@ -1892,7 +1921,7 @@ impl Client {
                     .child(
                         el().radius(RADIUS_S)
                             .clip_rounded(RADIUS_S)
-                            .child(self.band("unbox-won", won, LARGE_PX, (300.0, 96.0), false)),
+                            .child(self.band("unbox-won", won, LARGE, (300.0, 96.0))),
                     );
                 if scene.motion {
                     let ms = (t * 1000.0) as f32;
@@ -2011,7 +2040,7 @@ impl Client {
                 .cursor(Cursor::Pointer)
                 .child(
                     el().w_full().h(TILE_BAND).fill(th.surface_rail).children(
-                        self.skin_pixels(&item.look, TILE_PX, true)
+                        self.skin_pixels(&item.look, TILE, true)
                             .map(|p| el().w_full().h(TILE_BAND).pixels_fit(&p, SurfaceFit::Fill)),
                     ),
                 )
@@ -2069,9 +2098,8 @@ impl Client {
                     .child(self.band(
                         &format!("picked-{}", cut(&p.id, 64)),
                         &p.look,
-                        LARGE_PX,
-                        (SIDE - 2.0 * S3, 88.0),
-                        false,
+                        PICKED,
+                        (PICKED.w, PICKED.h),
                     )),
             )
             .child(
@@ -2501,12 +2529,12 @@ mod tests {
         // at its size.
         let thrown = unbox::throw(LEAD, &mut unbox::dice("order"));
         let tiles: Vec<&Look> = thrown.lead.iter().chain(&thrown.tiles).collect();
-        let asks: Vec<(&Look, (u32, u32))> = strip_asks(&tiles, 0..n).collect();
+        let asks: Vec<(&Look, Shown)> = strip_asks(&tiles, 0..n).collect();
         let slow = LEAD + unbox::WON - 10;
         assert_eq!(asks.len(), n + (n - slow));
         assert!(asks.len() < skin::MAX_KEPT);
-        assert!(asks[..n].iter().all(|(_, size)| *size == FLYING_PX));
-        assert!(asks[n..].iter().all(|(_, size)| *size == STRIP_PX));
+        assert!(asks[..n].iter().all(|(_, size)| *size == FLYING));
+        assert!(asks[n..].iter().all(|(_, size)| *size == STRIP));
         assert!(std::ptr::eq(asks[0].0, tiles[0]));
         assert!(std::ptr::eq(asks[n].0, tiles[slow]));
         // Past what was passed, and past the strip, nothing.
@@ -2524,9 +2552,10 @@ mod tests {
             .map_while(|look| {
                 painter.want(Wanted {
                     look: look.clone(),
-                    w: STRIP_PX.0,
-                    h: STRIP_PX.1,
+                    w: STRIP.pixels(2.0).0,
+                    h: STRIP.pixels(2.0).1,
                     foil: true,
+                    small: true,
                 })
             })
             .count();

@@ -27,6 +27,20 @@ pub fn apply(fe: &ComponentTransfer, src: ImageRefMut) {
     }
 }
 
+/// Schatter: what each byte of red, green, blue and alpha becomes, for
+/// `noise.rs`.
+pub fn tables(fe: &ComponentTransfer) -> [[u8; 256]; 4] {
+    [fe.func_r(), fe.func_g(), fe.func_b(), fe.func_a()].map(|func| {
+        std::array::from_fn(|i| {
+            if is_dummy(func) {
+                i as u8
+            } else {
+                transfer(func, i as u8)
+            }
+        })
+    })
+}
+
 fn is_dummy(func: &TransferFunction) -> bool {
     match func {
         TransferFunction::Identity => true,
@@ -38,6 +52,16 @@ fn is_dummy(func: &TransferFunction) -> bool {
 }
 
 fn transfer(func: &TransferFunction, c: u8) -> u8 {
+    // Schatter: a table in double precision, as Blink fills it
+    // (`FEComponentTransfer`): a value just under a whole number is cut to
+    // the one below, so that the last bit decides.
+    if let TransferFunction::Table(values) = func {
+        let at = |k: usize| f64::from(values[k.min(values.len() - 1)]);
+        let c = f64::from(c) / 255.0 * (values.len() - 1) as f64;
+        let k = c as usize;
+        let v = at(k) + (c - k as f64) * (at(k + 1) - at(k));
+        return (255.0 * v).clamp(0.0, 255.0) as u8;
+    }
     let c = c as f32 / 255.0;
     let c = match func {
         TransferFunction::Identity => c,

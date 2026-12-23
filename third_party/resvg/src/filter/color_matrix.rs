@@ -5,6 +5,33 @@ use super::{f32_bound, ImageRefMut};
 use rgb::RGBA8;
 use usvg::filter::ColorMatrixKind as ColorMatrix;
 
+/// Schatter: applies a color matrix to pixels with a **premultiplied
+/// alpha**, and leaves them so.
+pub fn apply_premultiplied(m: &[f32], src: ImageRefMut) {
+    if m.len() < 20 {
+        return;
+    }
+    let bound = |v: f32| f32_bound(0.0, v, 1.0);
+    let byte = |v: f32| (v * 255.0 + 0.5) as u8;
+    for pixel in src.data {
+        let (r, g, b, a) = to_normalized_components(*pixel);
+        let (r, g, b) = if a > 0.0 {
+            (r / a, g / a, b / a)
+        } else {
+            (0.0, 0.0, 0.0)
+        };
+        let row =
+            |i: usize| bound(r * m[i] + g * m[i + 1] + b * m[i + 2] + a * m[i + 3] + m[i + 4]);
+        let alpha = row(15);
+        *pixel = RGBA8 {
+            r: byte(row(0) * alpha),
+            g: byte(row(5) * alpha),
+            b: byte(row(10) * alpha),
+            a: byte(alpha),
+        };
+    }
+}
+
 /// Applies a color matrix filter.
 ///
 /// Input image pixels should have an **unpremultiplied alpha**.

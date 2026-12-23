@@ -15,16 +15,26 @@
 //                             look.ts.
 //   node skins.mjs --pixels   the pictures: Chromium's, of the web client's
 //                             own SkinBand styles, against this program's,
-//                             for every finish and at every size and
-//                             density it draws. Prints how far apart they
-//                             are; SHEETS=dir also writes a sheet per
-//                             finish (web, native, difference).
+//                             40 of every finish at every size and density
+//                             it draws. Prints how far apart they are, of
+//                             255: on average, at most, and how many points
+//                             by more than 2, 8 and 24. SHEETS=dir also
+//                             writes a sheet per finish (the six farthest
+//                             apart, a middling one and the nearest: web,
+//                             native, eight times the difference);
+//                             EACH, ONLY=ash,camo, SHOWN=card@2 and
+//                             POINTER=30,50 (the foil and the gloss under a
+//                             pointer there) narrow it. GPU=1 (under
+//                             `xvfb-run -a`): Chromium as it draws on a
+//                             graphics card. See skins-pixels.mjs.
+//   node skins.mjs --pictures writes tests/skins/*.png, one of every finish
+//                             as Chromium draws it, which `cargo test` holds
+//                             src/skin.rs to (GPU=1, as above).
 //
-// Needs `cargo`, and for --pixels the Playwright of e2e/. SKINS_CRATE is the
+// Needs `cargo`, and for pictures the Playwright of e2e/. SKINS_CRATE is the
 // crate whose `cargo test` answers (this one unless said).
 import { execFileSync } from 'node:child_process';
-import { createReadStream, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import { createReadStream, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -136,7 +146,7 @@ function metalOf(look, small) {
   points = null;
   svgOf(look, small);
   if (!points) {
-    // Kept from before: made again with another heat in between is not needed, asking once each is.
+    // skin.ts keeps what it cast.
     throw new Error('a picture of metal was asked for twice');
   }
   return points;
@@ -189,7 +199,7 @@ async function before(write) {
     if (ours !== theirs && (apart += 1) <= 5) {
       let k = 0;
       while (ours[k] === theirs[k]) k++;
-      console.log(`${all[i]} (${skin.skinOf(...Object.values(lookOfLine(all[i]))).finish ?? ''}) from letter ${k}:\n  web    …${ours.slice(Math.max(0, k - 40), k + 40)}\n  native …${theirs.slice(Math.max(0, k - 40), k + 40)}`);
+      console.log(`${all[i]} from letter ${k}:\n  web    …${ours.slice(Math.max(0, k - 40), k + 40)}\n  native …${theirs.slice(Math.max(0, k - 40), k + 40)}`);
     }
     i += 1;
   }
@@ -224,7 +234,7 @@ async function before(write) {
   }
   if (write) {
     const note = '# What the web client works out (client/src/lib/skin.ts, look.ts), written by `node native/skins.mjs --write`:\n';
-    const some = [...all.slice(0, 175), ...all.slice(175, 3600)];
+    const some = all.slice(0, 3600);
     writeFileSync(join(here, 'tests/skins/web.txt'), `${note}# a look, and the sum (FNV-1a) of everything before its first pixel. src/skin.rs is held to it.\n${some.map((l) => `${l} ${sum(allOf(lookOfLine(l)))}`).join('\n')}\n`);
     writeFileSync(join(here, 'tests/skins/metal.txt'), `${note}# a look of liquid metal, and the sums (FNV-1a) of its points, 600 by 192 and 150 by 48.\n${metalSums.slice(0, 16).join('\n')}\n`);
     console.log('wrote tests/skins/web.txt and tests/skins/metal.txt');
@@ -233,5 +243,7 @@ async function before(write) {
 
 // ------------------------------------------------------------- the pixels
 
-if (args.includes('--pixels')) await (await import('./skins-pixels.mjs')).default({ ask, lookOfLine, png, rolls, skin, root });
+const all = { ask, lookOfLine, png, rolls, skin, root };
+if (args.includes('--pixels')) await (await import('./skins-pixels.mjs')).default(all);
+else if (args.includes('--pictures')) await (await import('./skins-pixels.mjs')).pictures(all, join(here, 'tests/skins'));
 else await before(args.includes('--write'));

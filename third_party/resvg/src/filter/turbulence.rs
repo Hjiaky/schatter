@@ -26,7 +26,8 @@ struct StitchInfo {
 
 /// Applies a turbulence filter.
 ///
-/// `dest` image pixels will have an **unpremultiplied alpha**.
+/// `dest` image pixels will have a **premultiplied alpha** (Schatter: see
+/// where they are written).
 ///
 /// - `offset_x` and `offset_y` indicate filter region offset.
 /// - `sx` and `sy` indicate canvas scale.
@@ -50,10 +51,11 @@ pub fn apply(
     for pixel in dest.data.iter_mut() {
         let turb = |channel| {
             // Schatter: the canvas's point in the user space, through the
-            // whole inverse transform.
+            // whole inverse transform; and half a unit of that space on, as
+            // Skia takes the noise (`perlin_noise`), and browsers with it.
             let (cx, cy) = (x as f64 + offset_x + 0.5, y as f64 + offset_y + 0.5);
-            let tx = inverse.sx as f64 * cx + inverse.kx as f64 * cy + inverse.tx as f64;
-            let ty = inverse.ky as f64 * cx + inverse.sy as f64 * cy + inverse.ty as f64;
+            let tx = inverse.sx as f64 * cx + inverse.kx as f64 * cy + inverse.tx as f64 + 0.5;
+            let ty = inverse.ky as f64 * cx + inverse.sy as f64 * cy + inverse.ty as f64 + 0.5;
             let n = turbulence(
                 channel,
                 tx,
@@ -71,25 +73,75 @@ pub fn apply(
                 &gradient,
             );
 
-            let n = if fractal_noise {
-                (n * 255.0 + 255.0) / 2.0
-            } else {
-                n * 255.0
-            };
-
-            (f32_bound(0.0, n as f32, 255.0) + 0.5) as u8
+            let n = if fractal_noise { n * 0.5 + 0.5 } else { n };
+            f32_bound(0.0, n as f32, 1.0)
         };
 
-        pixel.r = turb(0);
-        pixel.g = turb(1);
-        pixel.b = turb(2);
-        pixel.a = turb(3);
+        // Schatter: multiplied by its alpha before it is a byte, not after:
+        // rounded once, as Skia keeps it.
+        let a = turb(3);
+        let byte = |n: f32| (n * 255.0 + 0.5) as u8;
+        pixel.r = byte(turb(0) * a);
+        pixel.g = byte(turb(1) * a);
+        pixel.b = byte(turb(2) * a);
+        pixel.a = byte(a);
 
         x += 1;
         if x == dest.width {
             x = 0;
             y += 1;
         }
+    }
+}
+
+/// Schatter: fractal noise at any point of the user space, for `noise.rs`.
+pub struct Field {
+    lattice_selector: Vec<usize>,
+    gradient: Vec<Vec<Vec<f64>>>,
+    base_frequency: (f64, f64),
+    octaves: u32,
+}
+
+impl Field {
+    pub fn new(fe: &usvg::filter::Turbulence) -> Field {
+        let (lattice_selector, gradient) = init(fe.seed());
+        Field {
+            lattice_selector,
+            gradient,
+            base_frequency: (
+                f64::from(fe.base_frequency_x().get()),
+                f64::from(fe.base_frequency_y().get()),
+            ),
+            octaves: fe.num_octaves(),
+        }
+    }
+
+    /// The noise at a point, premultiplied bytes; of its colours only those
+    /// in `read`, the others 0.
+    pub fn at(&self, x: f64, y: f64, read: [bool; 3]) -> [u8; 4] {
+        let value = |channel| {
+            let n = turbulence(
+                channel,
+                x + 0.5,
+                y + 0.5,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                self.base_frequency.0,
+                self.base_frequency.1,
+                self.octaves,
+                true,
+                false,
+                &self.lattice_selector,
+                &self.gradient,
+            );
+            f32_bound(0.0, (n * 0.5 + 0.5) as f32, 1.0)
+        };
+        let a = value(3);
+        let byte = |n: f32| (n * 255.0 + 0.5) as u8;
+        let of = |c: usize| if read[c] { byte(value(c) * a) } else { 0 };
+        [of(0), of(1), of(2), byte(a)]
     }
 }
 
@@ -271,8 +323,14 @@ fn noise2(
     bx1 &= BM;
     by0 &= BM;
     by1 &= BM;
-    let i = lattice_selector[bx0 as usize];
-    let j = lattice_selector[bx1 as usize];
+    // Schatter: on a graphics card Skia reads the lattice from a texture and
+    // takes 255 for 256: the column with that number continues with the first
+    // row's neighbours. That is what a browser shows on nearly every
+    // machine, so it is what is drawn here (the specification, and Skia
+    // without a card, take 255).
+    let column = |i: usize| if i == BM as usize { B_SIZE } else { i };
+    let i = column(lattice_selector[bx0 as usize]);
+    let j = column(lattice_selector[bx1 as usize]);
     let b00 = lattice_selector[i + by0 as usize];
     let b10 = lattice_selector[j + by0 as usize];
     let b01 = lattice_selector[i + by1 as usize];

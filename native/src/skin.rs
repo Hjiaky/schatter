@@ -817,23 +817,21 @@ fn cast(look: &Look, small: bool) -> (u32, u32, Vec<u8>) {
 /// the band and cut as a cover is, as a browser draws a picture larger or
 /// smaller: between the four points nearest, of a picture halved first
 /// where it is shown at about half its size or less.
-fn metal(look: &Look, w: u32, h: u32) -> Vec<u8> {
-    let (mut cw, mut ch, mut points) = cast(look, w <= SMALL);
+fn metal(look: &Look, w: u32, h: u32, small: bool) -> Vec<u8> {
+    let (mut cw, mut ch, mut points) = cast(look, small);
     if (cw, ch) == (w, h) {
         return points;
     }
     let (scale, tx, ty) = cover(w, h);
     while f64::from(w) / f64::from(cw) < std::f64::consts::FRAC_1_SQRT_2 && cw > 1 && ch > 1 {
         let (hw, hh) = (cw / 2, ch / 2);
-        let at = |x: u32, y: u32, c: usize| {
-            u32::from(points[((y * cw + x) * 4) as usize + c])
-        };
+        let at = |x: u32, y: u32, c: usize| u32::from(points[((y * cw + x) * 4) as usize + c]);
         let half = (0..hw * hh)
             .flat_map(|i| {
                 let (x, y) = (i % hw * 2, i / hw * 2);
                 [0, 1, 2, 3].map(|c| {
-                    ((at(x, y, c) + at(x + 1, y, c) + at(x, y + 1, c) + at(x + 1, y + 1, c) + 2) / 4)
-                        as u8
+                    ((at(x, y, c) + at(x + 1, y, c) + at(x, y + 1, c) + at(x + 1, y + 1, c) + 2)
+                        / 4) as u8
                 })
             })
             .collect();
@@ -874,18 +872,15 @@ fn cover(w: u32, h: u32) -> (f64, f64, f64) {
 /// density of a screen.
 pub const MAX_SIDE: (u32, u32) = (600, 192);
 
-/// A picture this wide or less is one among many (a tile of the shelf or
-/// of the strip, `still` in the web client).
-pub const SMALL: u32 = 300;
-
 /// The picture of `look`, `w` by `h` pixels (at most [`MAX_SIDE`]), as
 /// straight RGBA, with the firelight of its tier over it and, only with
-/// `foil`, its foil at rest; `None` if resvg could not read it, which an
+/// `foil`, its foil at rest; `small` where it is one among many (`still`
+/// in the web client, whose metal is cast coarser then). `None` if resvg could not read it, which an
 /// SVG made here never is.
-pub fn paint(look: &Look, w: u32, h: u32, foil: bool) -> Option<Vec<u8>> {
+pub fn paint(look: &Look, w: u32, h: u32, foil: bool, small: bool) -> Option<Vec<u8>> {
     let (w, h) = (w.clamp(1, MAX_SIDE.0), h.clamp(1, MAX_SIDE.1));
     let Some(svg) = svg(look) else {
-        return Some(metal(look, w, h));
+        return Some(metal(look, w, h, small));
     };
     let mut rgba = drawn(&svg, w, h)?;
     if look.tier() == 2 {
@@ -914,7 +909,7 @@ fn drawn(svg: &str, w: u32, h: u32) -> Option<Vec<u8>> {
             tx as f32,
             ty as f32,
         );
-        resvg::render(&tree, at, &mut pixmap.as_mut());
+        resvg::render_fine(&tree, at, &mut pixmap.as_mut());
         Some(pixmap.take())
     })
     .ok()??;
@@ -991,7 +986,13 @@ pub fn lay_foil(rgba: &mut [u8], w: u32, h: u32, at: [f32; 2], strength: f32) {
         return;
     }
     let (bw, bh) = (w as f32, h as f32);
-    let at = at.map(|v| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.5 });
+    let at = at.map(|v| {
+        if v.is_finite() {
+            v.clamp(0.0, 1.0)
+        } else {
+            0.5
+        }
+    });
     let turn = 115f32.to_radians();
     let (dx, dy) = (turn.sin(), -turn.cos());
     let length = 3.0 * (bw * dx.abs() + bh * dy.abs());
@@ -1025,7 +1026,11 @@ pub fn lay_foil(rgba: &mut [u8], w: u32, h: u32, at: [f32; 2], strength: f32) {
                     continue;
                 }
                 let d = f32::from(px[c]) / 255.0;
-                let dodged = if colour[c] >= 1.0 { 1.0 } else { (d / (1.0 - colour[c])).min(1.0) };
+                let dodged = if colour[c] >= 1.0 {
+                    1.0
+                } else {
+                    (d / (1.0 - colour[c])).min(1.0)
+                };
                 px[c] = byte(d + (dodged - d) * strength);
             }
         }
@@ -1036,11 +1041,17 @@ pub fn lay_foil(rgba: &mut [u8], w: u32, h: u32, at: [f32; 2], strength: f32) {
 /// middle `at` (parts of the box), gone at 55 % of the way to the corner
 /// farthest off, laid over as `overlay` does, `seen` of it (its opacity).
 pub fn lay_gloss(rgba: &mut [u8], w: u32, h: u32, at: [f32; 2], seen: f32) {
-    if w == 0 || h == 0 || !(seen > 0.0) {
+    if w == 0 || h == 0 || seen.is_nan() || seen <= 0.0 {
         return;
     }
     let (bw, bh) = (w as f32, h as f32);
-    let at = at.map(|v| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.5 });
+    let at = at.map(|v| {
+        if v.is_finite() {
+            v.clamp(0.0, 1.0)
+        } else {
+            0.5
+        }
+    });
     let (cx, cy) = (at[0] * bw, at[1] * bh);
     let far = cx.max(bw - cx).hypot(cy.max(bh - cy)) * 0.55;
     for (y, row) in rgba.chunks_exact_mut(w as usize * 4).enumerate() {
@@ -1074,6 +1085,8 @@ pub struct Wanted {
     pub w: u32,
     pub h: u32,
     pub foil: bool,
+    /// Whether it is one among many: see [`paint`].
+    pub small: bool,
 }
 
 type Job = (Wanted, Pixels);
@@ -1125,7 +1138,8 @@ impl Painter {
                 .name("skins".into())
                 .spawn(move || {
                     while let Ok((wanted, pixels)) = rx.recv() {
-                        if let Some(rgba) = paint(&wanted.look, wanted.w, wanted.h, wanted.foil) {
+                        let Wanted { foil, small, .. } = wanted;
+                        if let Some(rgba) = paint(&wanted.look, wanted.w, wanted.h, foil, small) {
                             let (w, h) =
                                 (wanted.w.clamp(1, MAX_SIDE.0), wanted.h.clamp(1, MAX_SIDE.1));
                             pixels.set(w, h, rgba);
@@ -1303,7 +1317,7 @@ mod tests {
                         Some(svg) => {
                             assert!(svg.len() < 64 * 1024, "{finish}: {} bytes", svg.len());
                             if seen.insert(finish) {
-                                let rgba = paint(&look, 60, 20, true).expect(finish);
+                                let rgba = paint(&look, 60, 20, true, false).expect(finish);
                                 assert_eq!(rgba.len(), 60 * 20 * 4);
                                 // Something is drawn: not all of it one colour.
                                 assert!(rgba.chunks(4).any(|p| p != &rgba[..4]), "{finish}");
@@ -1323,25 +1337,28 @@ mod tests {
             .filter_map(|i| Look::of_item(4, i, 1000))
             .find(|l| l.facts().0 == "liquid metal")
             .unwrap();
-        let rgba = paint(&look, 30, 30, true).unwrap();
+        let rgba = paint(&look, 30, 30, true, false).unwrap();
         assert_eq!(rgba.len(), 30 * 30 * 4);
         assert!(rgba.chunks(4).all(|p| p[3] == 255));
         // Larger than a band is made no larger than one.
-        assert_eq!(paint(&look, 5000, 5000, true).unwrap().len(), 600 * 192 * 4);
+        assert_eq!(
+            paint(&look, 5000, 5000, true, false).unwrap().len(),
+            600 * 192 * 4
+        );
     }
 
     /// Each finish comes out as a browser draws it: `tests/skins` holds one
-    /// picture of each as Chromium drew the SVG this program writes for it
-    /// (which is the web client's, see above, with the tier's layers in
-    /// it), at the band's size. resvg drew some wholly otherwise before
-    /// third_party/resvg's fixes: haze all but empty, flames without their
-    /// flames, the noise of smoke, camo, marble and tempered not turned.
-    /// What is left is how the two smooth edges and round colours.
-    /// How far a picture may be from the browser's: on average in the
-    /// channel furthest off (of 255), and the share of points more than
-    /// 48 off.
-    const MEAN_OFF: f64 = 10.0;
-    const FAR_OFF: f64 = 0.1;
+    /// picture of each as Chromium drew the web client's own band for it,
+    /// at rest, with what its tier lays over it (`skins.mjs --pictures`).
+    /// resvg drew some wholly otherwise before third_party/resvg's
+    /// changes: haze all but empty, flames without their flames, noise not
+    /// turned, or a pixel off. What is left is how the two smooth edges.
+    ///
+    /// How far a picture may be from the browser's, of 255: on average over
+    /// its channels, and the share of points more than 24 off in one.
+    /// (`skins.mjs --pixels` says how it is over hundreds of them.)
+    const MEAN_OFF: f64 = 1.5;
+    const FAR_OFF: f64 = 0.025;
 
     #[test]
     fn every_finish_is_drawn_as_a_browser_draws_it() {
@@ -1350,6 +1367,9 @@ mod tests {
         let mut off = Vec::new();
         for entry in std::fs::read_dir(&dir).unwrap() {
             let path = entry.unwrap().path();
+            if path.extension().is_none_or(|e| e != "png") {
+                continue;
+            }
             let name = path.file_stem().unwrap().to_str().unwrap().to_owned();
             let mut parts = name.split('-');
             let mut part = || parts.next().unwrap();
@@ -1361,23 +1381,21 @@ mod tests {
             finishes.insert(finish);
             let browser = image::open(&path).unwrap().to_rgba8();
             let (w, h) = browser.dimensions();
-            let ours = paint(&look, w, h, true).unwrap();
-            // Both over grey, as a picture is seen over something.
-            let over = |px: &[u8]| {
-                let a = u32::from(px[3]);
-                [0, 1, 2].map(|c| (u32::from(px[c]) * a + 128 * (255 - a)) / 255)
-            };
+            let ours = paint(&look, w, h, true, false).unwrap();
             let (mut sum, mut far) = (0u64, 0usize);
             for (theirs, ours) in browser.as_raw().chunks(4).zip(ours.chunks(4)) {
-                let (a, b) = (over(theirs), over(ours));
-                let most = (0..3).map(|c| a[c].abs_diff(b[c])).max().unwrap();
-                sum += u64::from(most);
-                if most > 48 {
-                    far += 1;
-                }
+                // Over the grey the page had: between two facets of a crystal
+                // what is under it shines through, there as here.
+                let a = u32::from(ours[3]);
+                let off = [0, 1, 2].map(|c| {
+                    let over = (u32::from(ours[c]) * a + 128 * (255 - a) + 127) / 255;
+                    u32::from(theirs[c]).abs_diff(over)
+                });
+                sum += off.iter().map(|&d| u64::from(d)).sum::<u64>();
+                far += usize::from(off.iter().any(|&d| d > 24));
             }
             let pixels = (w * h) as usize;
-            let mean = sum as f64 / pixels as f64;
+            let mean = sum as f64 / (3 * pixels) as f64;
             let far = far as f64 / pixels as f64;
             println!(
                 "{finish}: {mean:.2} on average, {:.2} % far off",
@@ -1388,7 +1406,7 @@ mod tests {
             }
         }
         assert!(off.is_empty(), "{off:#?}");
-        assert_eq!(finishes.len(), 16, "{finishes:?}");
+        assert_eq!(finishes.len(), 17, "{finishes:?}");
     }
 
     /// The look a line of `skins.mjs` names: `item <tier> <seed> <heat>`
@@ -1451,7 +1469,7 @@ mod tests {
             n += 1;
         }
         assert!(n >= 3000, "{n}");
-        assert_eq!(finishes.len(), 16);
+        assert_eq!(finishes.len(), 17);
         // Liquid metal is points, not letters: sums of the web client's.
         let metal = include_str!("../tests/skins/metal.txt");
         let mut n = 0;
@@ -1475,8 +1493,9 @@ mod tests {
     /// `$SKINS_IN`, a request a line, and writes into `$SKINS_OUT`.
     /// `item …` or `key …`: [`all_of`] it, a line in `all.txt`.
     /// `metal <small> <item …>`: its points, after one another in
-    /// `metal.bin`. `paint <w> <h> <drawn w> <drawn h> <foil> <item …>`:
-    /// the picture as the program makes it, one after another in
+    /// `metal.bin`. `sheen <w> <h> <x> <y> <item …>`: a card's band with
+    /// the pointer at a place of it (parts, 0 to 1), as `ui/sheen.rs` lays
+    /// it. `paint <w> <h> <foil> <small> <item …>`: the picture as the program makes it, one after another in
     /// `paint.bin`.
     #[test]
     #[ignore = "answers skins.mjs"]
@@ -1484,9 +1503,8 @@ mod tests {
         use std::io::Write as _;
         let asked = std::fs::read_to_string(std::env::var_os("SKINS_IN").unwrap()).unwrap();
         let dir = std::path::PathBuf::from(std::env::var_os("SKINS_OUT").unwrap());
-        let file = |name: &str| {
-            std::io::BufWriter::new(std::fs::File::create(dir.join(name)).unwrap())
-        };
+        let file =
+            |name: &str| std::io::BufWriter::new(std::fs::File::create(dir.join(name)).unwrap());
         let (mut all, mut metal, mut painted) =
             (file("all.txt"), file("metal.bin"), file("paint.bin"));
         for line in asked.lines() {
@@ -1499,10 +1517,25 @@ mod tests {
                         .write_all(&cast(&look_of_line(item), small == "1").2)
                         .unwrap();
                 }
-                "paint" => {
-                    let words: Vec<&str> = rest.splitn(4, ' ').collect();
+                "sheen" => {
+                    let words: Vec<&str> = rest.splitn(5, ' ').collect();
                     let (w, h) = (words[0].parse().unwrap(), words[1].parse().unwrap());
-                    let rgba = paint(&look_of_line(words[3]), w, h, words[2] == "1").unwrap();
+                    let at = [words[2].parse().unwrap(), words[3].parse().unwrap()];
+                    let look = look_of_line(words[4]);
+                    let mut rgba = paint(&look, w, h, false, false).unwrap();
+                    if look.tier >= 3 && look.facts().0 != "liquid metal" {
+                        lay_foil(&mut rgba, w, h, at, foil_strength(look.tier()));
+                    }
+                    if look.tier >= 1 {
+                        lay_gloss(&mut rgba, w, h, at, 1.0);
+                    }
+                    painted.write_all(&rgba).unwrap();
+                }
+                "paint" => {
+                    let words: Vec<&str> = rest.splitn(5, ' ').collect();
+                    let (w, h) = (words[0].parse().unwrap(), words[1].parse().unwrap());
+                    let look = look_of_line(words[4]);
+                    let rgba = paint(&look, w, h, words[2] == "1", words[3] == "1").unwrap();
                     painted.write_all(&rgba).unwrap();
                 }
                 _ => writeln!(all, "{}", all_of(&look_of_line(line))).unwrap(),
@@ -1520,6 +1553,7 @@ mod tests {
                 w: 4,
                 h: 2,
                 foil: true,
+                small: false,
             };
             if painter.want(wanted).is_some() {
                 asked += 1;
@@ -1542,7 +1576,7 @@ mod tests {
         };
         assert_eq!(marble.facts().0, "marble");
         assert!(svg(&marble).unwrap().contains("seed=\"514\""));
-        let rgba = paint(&marble, 76, 28, true).expect("drawn");
+        let rgba = paint(&marble, 76, 28, true, false).expect("drawn");
         assert!(rgba.chunks(4).any(|p| p != &rgba[..4]));
     }
 
@@ -1558,7 +1592,7 @@ mod tests {
         };
         assert_eq!(flames.facts().0, "flames");
         for (w, h) in [(1, 1), (1, 2), (2, 1), (3, 3), (4, 4), (0, 0)] {
-            let rgba = paint(&flames, w, h, true).expect("drawn");
+            let rgba = paint(&flames, w, h, true, false).expect("drawn");
             assert_eq!(rgba.len(), (w.max(1) * h.max(1) * 4) as usize, "{w}x{h}");
         }
         let mut painter = Painter::default();
@@ -1568,6 +1602,7 @@ mod tests {
                 w: 1,
                 h: 2,
                 foil: true,
+                small: false,
             })
             .unwrap();
         let after = painter
@@ -1576,6 +1611,7 @@ mod tests {
                 w: 60,
                 h: 20,
                 foil: true,
+                small: false,
             })
             .unwrap();
         let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
