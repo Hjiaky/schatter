@@ -23,6 +23,39 @@ pub fn render(
     }
 }
 
+/// Schatter: draws a path that is only filled or only stroked, `opacity` of
+/// it, without a layer; false where that cannot be done.
+pub fn render_faded(
+    path: &usvg::Path,
+    opacity: usvg::Opacity,
+    ctx: &Context,
+    transform: tiny_skia::Transform,
+    pixmap: &mut tiny_skia::PixmapMut,
+) -> bool {
+    if !path.is_visible() || !path.rendering_mode().use_shape_antialiasing() {
+        return false;
+    }
+    match (path.fill(), path.stroke()) {
+        (Some(fill), None) => {
+            let rule = match fill.rule() {
+                usvg::FillRule::NonZero => tiny_skia::FillRule::Winding,
+                usvg::FillRule::EvenOdd => tiny_skia::FillRule::EvenOdd,
+            };
+            let opacity = fill.opacity() * opacity;
+            fill_fine(
+                path.data(),
+                rule,
+                fill.paint(),
+                opacity,
+                ctx,
+                transform,
+                pixmap,
+            )
+        }
+        _ => false,
+    }
+}
+
 pub fn fill_path(
     path: &usvg::Path,
     blend_mode: tiny_skia::BlendMode,
@@ -41,6 +74,22 @@ pub fn fill_path(
         usvg::FillRule::NonZero => tiny_skia::FillRule::Winding,
         usvg::FillRule::EvenOdd => tiny_skia::FillRule::EvenOdd,
     };
+
+    if ctx.fine
+        && blend_mode == tiny_skia::BlendMode::SourceOver
+        && path.rendering_mode().use_shape_antialiasing()
+        && fill_fine(
+            path.data(),
+            rule,
+            fill.paint(),
+            fill.opacity(),
+            ctx,
+            transform,
+            pixmap,
+        )
+    {
+        return Some(());
+    }
 
     let pattern_pixmap;
     let mut paint = tiny_skia::Paint::default();
@@ -74,6 +123,51 @@ pub fn fill_path(
     Some(())
 }
 
+/// Schatter: fills `data` by `fine.rs`; false where that cannot be done.
+fn fill_fine(
+    data: &tiny_skia::Path,
+    rule: tiny_skia::FillRule,
+    paint: &usvg::Paint,
+    opacity: usvg::Opacity,
+    ctx: &Context,
+    transform: tiny_skia::Transform,
+    pixmap: &mut tiny_skia::PixmapMut,
+) -> bool {
+    use crate::fine::{fill, Fill, Way};
+    match paint {
+        usvg::Paint::Color(c) => {
+            let mut colour = tiny_skia::Color::from_rgba8(c.red, c.green, c.blue, 255);
+            colour.set_alpha(opacity.get());
+            fill(
+                pixmap,
+                data,
+                rule,
+                transform,
+                &Fill::Colour(colour),
+                ctx.dither,
+            )
+        }
+        usvg::Paint::LinearGradient(lg) => {
+            let way = Way::Along([lg.x1(), lg.y1(), lg.x2(), lg.y2()]);
+            let with = Fill::Gradient(lg, way, opacity.get());
+            fill(pixmap, data, rule, transform, &with, ctx.dither)
+        }
+        usvg::Paint::RadialGradient(rg) if rg.fx() == rg.cx() && rg.fy() == rg.cy() => {
+            let way = Way::Around([rg.cx(), rg.cy(), rg.r().get()]);
+            let with = Fill::Gradient(rg, way, opacity.get());
+            fill(pixmap, data, rule, transform, &with, ctx.dither)
+        }
+        usvg::Paint::RadialGradient(_) => false,
+        usvg::Paint::Pattern(pattern) => match render_pattern_pixmap(pattern, ctx, transform) {
+            Some((tile, at)) => {
+                let with = Fill::Tile(&tile, at, opacity.get());
+                fill(pixmap, data, rule, transform, &with, ctx.dither)
+            }
+            None => false,
+        },
+    }
+}
+
 fn stroke_path(
     path: &usvg::Path,
     blend_mode: tiny_skia::BlendMode,
@@ -82,6 +176,29 @@ fn stroke_path(
     pixmap: &mut tiny_skia::PixmapMut,
 ) -> Option<()> {
     let stroke = path.stroke()?;
+
+    if ctx.fine
+        && blend_mode == tiny_skia::BlendMode::SourceOver
+        && path.rendering_mode().use_shape_antialiasing()
+    {
+        let (sx, sy) = transform.get_scale();
+        let outline = path.data().stroke(&stroke.to_tiny_skia(), sx.max(sy));
+        let rule = tiny_skia::FillRule::Winding;
+        if let Some(outline) = outline {
+            if fill_fine(
+                &outline,
+                rule,
+                stroke.paint(),
+                stroke.opacity(),
+                ctx,
+                transform,
+                pixmap,
+            ) {
+                return Some(());
+            }
+        }
+    }
+
     let pattern_pixmap;
     let mut paint = tiny_skia::Paint::default();
     match stroke.paint() {
@@ -186,6 +303,21 @@ fn render_pattern_pixmap(
     };
 
     let rect = pattern.rect();
+    // Schatter: Skia makes the tile of whole pixels, more of them where
+    // they do not come out even, and lays it down smaller.
+    let (sx, sy) = if ctx.fine {
+        let whole = |length: f32, scale: f32| {
+            let pixels = length * scale;
+            if (pixels - pixels.round()).abs() < 1e-3 {
+                pixels.round() / length
+            } else {
+                pixels.ceil() / length
+            }
+        };
+        (whole(rect.width(), sx), whole(rect.height(), sy))
+    } else {
+        (sx, sy)
+    };
     let img_size = tiny_skia::IntSize::from_wh(
         (rect.width() * sx).round() as u32,
         (rect.height() * sy).round() as u32,

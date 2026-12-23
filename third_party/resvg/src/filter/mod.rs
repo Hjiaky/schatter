@@ -13,9 +13,11 @@ mod component_transfer;
 mod composite;
 mod convolve_matrix;
 mod displacement_map;
+mod gauss;
 mod iir_blur;
 mod lighting;
 mod morphology;
+pub mod noise;
 mod turbulence;
 
 // TODO: apply single primitive filters in-place
@@ -113,15 +115,17 @@ impl PixmapExt for tiny_skia::Pixmap {
     }
 
     fn into_srgb(&mut self) {
-        demultiply_alpha(self.data_mut().as_rgba_mut());
-        from_linear_rgb(self.data_mut().as_rgba_mut());
-        multiply_alpha(self.data_mut().as_rgba_mut());
+        through(self, LINEAR_RGB_TO_SRGB_TABLE, out_of_linear);
     }
 
     fn into_linear_rgb(&mut self) {
-        demultiply_alpha(self.data_mut().as_rgba_mut());
-        into_linear_rgb(self.data_mut().as_rgba_mut());
-        multiply_alpha(self.data_mut().as_rgba_mut());
+        through(self, SRGB_TO_LINEAR_RGB_TABLE, |c| {
+            if c <= 0.040_45 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        });
     }
 }
 
@@ -211,29 +215,62 @@ const LINEAR_RGB_TO_SRGB_TABLE: &[u8; 256] = &[
     248, 249, 249, 250, 250, 251, 251, 251, 252, 252, 253, 253, 254, 254, 255, 255,
 ];
 
-/// Converts input pixel from sRGB into LinearRGB.
-///
-/// Provided pixels should have an **unpremultiplied alpha**.
-///
-/// RGB channels order of the input image doesn't matter, but alpha channel must be the last one.
-fn into_linear_rgb(data: &mut [RGBA8]) {
-    for p in data {
-        p.r = SRGB_TO_LINEAR_RGB_TABLE[p.r as usize];
-        p.g = SRGB_TO_LINEAR_RGB_TABLE[p.g as usize];
-        p.b = SRGB_TO_LINEAR_RGB_TABLE[p.b as usize];
+/// Schatter: how far, in the canvas's pixels, a filter that moves points
+/// about may take one, a pixel over; `None` where none of `filters` does.
+pub fn reach(
+    filters: &[std::sync::Arc<usvg::filter::Filter>],
+    ts: tiny_skia::Transform,
+) -> Option<i32> {
+    let (sx, sy) = ts.get_scale();
+    filters
+        .iter()
+        .flat_map(|f| f.primitives())
+        .find_map(|p| match p.kind() {
+            usvg::filter::Kind::DisplacementMap(fe) => {
+                Some((fe.scale().abs() * sx.max(sy) * 0.5).ceil() as i32 + 1)
+            }
+            _ => None,
+        })
+}
+
+/// Schatter: a linear colour as sRGB has it.
+pub fn out_of_linear(c: f32) -> f32 {
+    if c <= 0.003_130_8 {
+        c * 12.92
+    } else {
+        1.055 * c.powf(1.0 / 2.4) - 0.055
     }
 }
 
-/// Converts input pixel from LinearRGB into sRGB.
-///
-/// Provided pixels should have an **unpremultiplied alpha**.
-///
-/// RGB channels order of the input image doesn't matter, but alpha channel must be the last one.
-fn from_linear_rgb(data: &mut [RGBA8]) {
-    for p in data {
-        p.r = LINEAR_RGB_TO_SRGB_TABLE[p.r as usize];
-        p.g = LINEAR_RGB_TO_SRGB_TABLE[p.g as usize];
-        p.b = LINEAR_RGB_TO_SRGB_TABLE[p.b as usize];
+/// Schatter: takes each colour from one space to the other. An opaque one
+/// by its table; one that is not in one go, taken from its alpha, moved and
+/// given it again without a byte in between, as Skia does: rounded each
+/// time, the dark edges of what is blurred came out in steps.
+fn through(pixmap: &mut tiny_skia::Pixmap, table: &[u8; 256], curve: fn(f32) -> f32) {
+    // Many pixels of a blurred picture are alike.
+    let mut last = [None; 3];
+    for p in pixmap.data_mut().as_rgba_mut() {
+        if p.a == 0 {
+            continue;
+        }
+        if p.a == 255 {
+            for c in [&mut p.r, &mut p.g, &mut p.b] {
+                *c = table[*c as usize];
+            }
+            continue;
+        }
+        let a = f32::from(p.a);
+        for (c, last) in [&mut p.r, &mut p.g, &mut p.b].into_iter().zip(&mut last) {
+            let asked = (*c, p.a);
+            *c = match *last {
+                Some((was, gave)) if was == asked => gave,
+                _ => {
+                    let gave = (curve((f32::from(*c) / a).min(1.0)) * a + 0.5) as u8;
+                    *last = Some((asked, gave));
+                    gave
+                }
+            };
+        }
     }
 }
 
@@ -336,9 +373,30 @@ pub fn apply(
     filter: &usvg::filter::Filter,
     ts: tiny_skia::Transform,
     source: &mut tiny_skia::Pixmap,
-) {
+    raw: bool,
+) -> bool {
+    // Schatter: noise given its colours is one step (`noise.rs`).
+    if noise::apply(filter, ts, source) {
+        return false;
+    }
+
     let result = apply_inner(filter, ts, source);
-    let result = result.and_then(|image| apply_to_canvas(image, source));
+    // Schatter: with `raw`, a result in linear colours stays so, and is
+    // said to be: `fine::lay_filtered` takes it out of them.
+    let linear = raw
+        && matches!(&result, Ok(image)
+            if image.color_space == usvg::filter::ColorInterpolation::LinearRGB);
+    let result = result.and_then(|image| {
+        let image = Image {
+            color_space: if linear {
+                usvg::filter::ColorInterpolation::SRGB
+            } else {
+                image.color_space
+            },
+            ..image
+        };
+        apply_to_canvas(image, source)
+    });
 
     // Clear on error.
     if result.is_err() {
@@ -352,6 +410,7 @@ pub fn apply(
         }
         Err(Error::NoResults) => {}
     }
+    linear
 }
 
 fn apply_inner(
@@ -649,6 +708,11 @@ fn apply_blur(
 
     let mut pixmap = input.into_color_space(cs)?.take()?;
 
+    // Schatter: as Skia blurs, to the byte (`gauss.rs`).
+    if gauss::apply(std_dx, std_dy, pixmap.as_image_ref_mut()) {
+        return Ok(Image::from_image(pixmap, cs));
+    }
+
     if use_box_blur {
         box_blur::apply(std_dx, std_dy, pixmap.as_image_ref_mut());
     } else {
@@ -871,6 +935,8 @@ fn apply_image(
 
     let ctx = crate::render::Context {
         max_bbox: tiny_skia::IntRect::from_xywh(0, 0, region.width(), region.height()).unwrap(),
+        fine: false,
+        dither: (0, 0),
     };
 
     crate::render::render_nodes(fe.root(), &ctx, transform, &mut pixmap.as_mut());
@@ -901,6 +967,13 @@ fn apply_color_matrix(
     input: Image,
 ) -> Result<Image, Error> {
     let mut pixmap = input.into_color_space(cs)?.take()?;
+
+    // Schatter: a matrix is worked out in one go, without a byte between
+    // the colour, its alpha and the matrix, and rounded, as Skia does.
+    if let usvg::filter::ColorMatrixKind::Matrix(m) = fe.kind() {
+        color_matrix::apply_premultiplied(m, pixmap.as_image_ref_mut());
+        return Ok(Image::from_image(pixmap, cs));
+    }
 
     demultiply_alpha(pixmap.data_mut().as_rgba_mut());
     color_matrix::apply(fe.kind(), pixmap.as_image_ref_mut());
@@ -1026,8 +1099,6 @@ fn apply_turbulence(
         fe.kind() == usvg::filter::TurbulenceKind::FractalNoise,
         pixmap.as_image_ref_mut(),
     );
-
-    multiply_alpha(pixmap.data_mut().as_rgba_mut());
 
     Ok(Image::from_image(pixmap, cs))
 }

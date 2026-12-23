@@ -22,6 +22,7 @@ pub use usvg;
 
 mod clip;
 mod filter;
+mod fine;
 mod geom;
 mod image;
 mod mask;
@@ -39,6 +40,26 @@ pub fn render(
     transform: tiny_skia::Transform,
     pixmap: &mut tiny_skia::PixmapMut,
 ) {
+    render_with(tree, transform, pixmap, false);
+}
+
+/// Schatter: renders a tree as [`render`] does, its shapes, gradients and
+/// patterns filled as Chromium fills them (`fine.rs`): slower, and nearer
+/// to what a browser draws.
+pub fn render_fine(
+    tree: &usvg::Tree,
+    transform: tiny_skia::Transform,
+    pixmap: &mut tiny_skia::PixmapMut,
+) {
+    render_with(tree, transform, pixmap, true);
+}
+
+fn render_with(
+    tree: &usvg::Tree,
+    transform: tiny_skia::Transform,
+    pixmap: &mut tiny_skia::PixmapMut,
+    fine: bool,
+) {
     let target_size = tiny_skia::IntSize::from_wh(pixmap.width(), pixmap.height()).unwrap();
     let max_bbox = tiny_skia::IntRect::from_xywh(
         -(target_size.width() as i32) * 2,
@@ -48,7 +69,11 @@ pub fn render(
     )
     .unwrap();
 
-    let ctx = render::Context { max_bbox };
+    let ctx = render::Context {
+        max_bbox,
+        fine,
+        dither: (0, 0),
+    };
     render::render_nodes(tree.root(), &ctx, transform, pixmap);
 }
 
@@ -80,7 +105,11 @@ pub fn render_node(
 
     transform = transform.pre_translate(-bbox.x(), -bbox.y());
 
-    let ctx = render::Context { max_bbox };
+    let ctx = render::Context {
+        max_bbox,
+        fine: false,
+        dither: (0, 0),
+    };
     render::render_node(node, &ctx, transform, pixmap);
 
     Some(())

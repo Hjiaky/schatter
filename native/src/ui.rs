@@ -80,8 +80,6 @@ pub struct Start {
 pub struct AppUpdate {
     pub package: crate::update::Package,
     pub place: crate::update::Place,
-    /// Where the package is, for the person to get it themselves.
-    pub href: String,
     pub state: UpdateState,
     /// Its notice was closed; Settings → About still shows it.
     pub put_off: bool,
@@ -5421,7 +5419,6 @@ impl Client {
         self.app_update = Some(AppUpdate {
             package,
             place,
-            href: offer.href,
             state: if started.is_ok() {
                 UpdateState::Loading(0)
             } else {

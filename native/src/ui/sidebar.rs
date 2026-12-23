@@ -342,21 +342,23 @@ impl Client {
 
         let add_key = key.to_owned();
         let some_voice = !voice.is_empty() || !s.is_guest();
-        list = list.children(some_voice.then(|| section_with_add(
-            t("sidebar.section.voice"),
-            can_manage.then(|| {
-                parts::icon_btn("new-voice", "plus", false, th)
-                    .w(28.0)
-                    .h(H_SMALL)
-                    .named(t("sidebar.channel.newVoice"))
-                    .on_press_tx(move |s: &mut Client, tx| {
-                        let d = CreateChannel::new(add_key.clone(), ChannelKind::Voice);
-                        s.open(Dialog::CreateChannel(d), tx);
-                    })
-            }),
-            some_text,
-            th,
-        )));
+        list = list.children(some_voice.then(|| {
+            section_with_add(
+                t("sidebar.section.voice"),
+                can_manage.then(|| {
+                    parts::icon_btn("new-voice", "plus", false, th)
+                        .w(28.0)
+                        .h(H_SMALL)
+                        .named(t("sidebar.channel.newVoice"))
+                        .on_press_tx(move |s: &mut Client, tx| {
+                            let d = CreateChannel::new(add_key.clone(), ChannelKind::Voice);
+                            s.open(Dialog::CreateChannel(d), tx);
+                        })
+                }),
+                some_text,
+                th,
+            )
+        }));
         for (id, name, open, chat) in voice {
             let here = self.voice.server.as_deref() == Some(key)
                 && self.voice.channel.as_deref() == Some(id.as_str());

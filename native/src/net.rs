@@ -6379,6 +6379,7 @@ mod tests {
             "--voice-port=0".to_owned(),
             "--voice-ip=127.0.0.1".to_owned(),
             format!("--data-dir={}", dir.join("server").display()),
+            "--guest-mode=off".to_owned(),
         ];
         args.extend(more.iter().map(|m| (*m).to_owned()));
         let server = schatter_server::Server::bind(Config::parse_from(args))
@@ -6442,6 +6443,103 @@ mod tests {
             },
             _ => None,
         }
+    }
+
+    /// A guest's pictures are not sent, neither the ones chosen before nor
+    /// one chosen now: the server would refuse each with a notice. Once
+    /// they are a member, on the same connection, both arrive.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_guests_pictures_go_once_they_are_a_member() {
+        let dir = std::env::temp_dir().join(format!("schatter-net-guest-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (url, claim) = open_server(&dir.join("one")).await;
+        let mut options = Options::new(&url);
+        options.claim = claim;
+        let pia = Identity::generate("Pia").unwrap();
+        let (mut pia, _) = Session::connect(&pia, &options).await.unwrap();
+        pia.act(&Action::Guests {
+            on: true,
+            promote: false,
+            lobby: Some("Lobby".into()),
+        })
+        .await
+        .unwrap();
+        while !matches!(
+            tokio::time::timeout(Duration::from_secs(10), pia.next()).await,
+            Ok(Some(Event::Frame(Frame::Ready(r)))) if r.server.guests
+        ) {}
+
+        let store = Arc::new(Store::at(&dir.join("me")).unwrap());
+        let identity = store.identity("Mo").unwrap();
+        let me = identity.id().to_owned();
+        store.save_avatar(None, Some(&photo())).unwrap();
+        // SAFETY: tests of this module set it to the same value.
+        unsafe { std::env::set_var("SCHATTER_AUDIO", "null") };
+        let (cmds, mut updates) = start(
+            identity,
+            store.clone(),
+            Stage::default(),
+            crate::film::Players::default(),
+            Settings::default(),
+            false,
+        );
+        cmds.send(Cmd::Connect {
+            address: url.clone(),
+            invite: None,
+            claim: None,
+            who: None,
+        })
+        .unwrap();
+        until(&mut updates, "online, as a guest", |u| match u {
+            Update::Online { ready, .. } => {
+                assert!(ready.server.is_guest(ready.me.role));
+                Some(())
+            }
+            _ => None,
+        })
+        .await;
+        let mut band = Vec::new();
+        image::DynamicImage::ImageRgb8(image::RgbImage::new(300, 100))
+            .write_to(
+                &mut std::io::Cursor::new(&mut band),
+                image::ImageFormat::Png,
+            )
+            .unwrap();
+        cmds.send(Cmd::SetCard {
+            who: me.clone(),
+            data: Some(band.clone()),
+        })
+        .unwrap();
+        // Time enough for a refusal to come back, had anything been sent.
+        let quiet = tokio::time::sleep(Duration::from_secs(1));
+        tokio::pin!(quiet);
+        loop {
+            tokio::select! {
+                () = &mut quiet => break,
+                update = updates.recv() => if let Some(Update::Frame { frame, .. }) = update {
+                    assert!(!matches!(*frame, Frame::Error { .. }), "{frame:?}");
+                },
+            }
+        }
+        pia.act(&Action::Role {
+            user: me.clone(),
+            role: schatter_core::wire::Role::Regular,
+        })
+        .await
+        .unwrap();
+        let hash = fetch::sha256_hex(&band);
+        until(&mut updates, "both pictures", |u| match u {
+            Update::Frame { frame, .. } => match *frame {
+                Frame::Member { member } if member.id == me => (member.avatar.is_some()
+                    && member.card.as_deref() == Some(hash.as_str()))
+                .then_some(()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .await;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Each server is gone to by the identity chosen for it: told so when
@@ -6969,6 +7067,7 @@ mod fix_08 {
             "--voice-port=0".to_owned(),
             "--voice-ip=127.0.0.1".to_owned(),
             format!("--data-dir={}", dir.display()),
+            "--guest-mode=off".to_owned(),
         ];
         let server = schatter_server::Server::bind(Config::parse_from(args))
             .await
@@ -8276,6 +8375,7 @@ mod verify_08 {
             "--voice-ip=127.0.0.1".to_owned(),
             "--max-upload-mb=2147".to_owned(),
             format!("--data-dir={}", dir.join("server").display()),
+            "--guest-mode=off".to_owned(),
         ];
         let server = schatter_server::Server::bind(Config::parse_from(args))
             .await

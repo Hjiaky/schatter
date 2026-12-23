@@ -245,6 +245,7 @@ async fn the_hover_leaves_nothing_behind() {
         "--voice-port=0".to_owned(),
         "--voice-ip=127.0.0.1".to_owned(),
         format!("--data-dir={}", data.display()),
+        "--guest-mode=off".to_owned(),
         "--max-connects-per-minute=0".to_owned(),
         "--max-connections-per-ip=0".to_owned(),
     ];
