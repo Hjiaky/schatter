@@ -11,8 +11,10 @@
 //! Steps: "openh264" is OpenH264 alone; "decode" the whole of
 //! `Decoder::decode` as it was (OpenH264, then pixels in a new buffer, blue
 //! first); "swap" the pass that turned those into red first for the
-//! window; "into" `Decoder::decode_into`, which gives red first straight
-//! into a buffer used again. A fourth number times OpenH264 on that many
+//! window; "into" `Decoder::decode_with` and `Yuv::to_rgba`, which gives red
+//! first straight into a buffer used again, as the window has it, and
+//! "smaller" the same at two thirds of the size; "unseen" a picture that is
+//! decoded and not shown. A fourth number times OpenH264 on that many
 //! threads of its own as well, which it calls experimental (see `codec.rs`).
 
 use std::time::{Duration, Instant};
@@ -20,7 +22,7 @@ use std::time::{Duration, Instant};
 use openh264::OpenH264API;
 use openh264::decoder::{Decoder as H264Decoder, DecoderConfig};
 use openh264::formats::YUVSource;
-use schatter_video::{Content, Decoded, Decoder, Encoder, Order, Picture};
+use schatter_video::{Content, Decoder, Encoder, Picture, Yuv};
 
 fn page(width: u32, height: u32, scroll: u32, tick: u32) -> Picture {
     let (w, h) = (width as usize, height as usize);
@@ -159,31 +161,29 @@ fn main() {
     swap.say();
 
     let mut decoder = Decoder::new().expect("decoder");
-    let (mut into, mut same) = (Step("into", vec![]), 0);
+    let mut into = Step("into", vec![]);
     let mut buffer = Vec::new();
-    let (mut same_largest, mut changed_smallest) = (0, usize::MAX);
     for frame in &frames {
-        match into.time(|| decoder.decode_into(frame, Order::Rgba, &mut buffer)) {
-            Ok(Decoded::Unchanged) => {
-                same += 1;
-                same_largest = same_largest.max(frame.len());
-            }
-            Ok(Decoded::Picture { .. }) => changed_smallest = changed_smallest.min(frame.len()),
-            Ok(_) => {}
-            Err(why) => panic!("{why}"),
-        }
+        into.time(|| decoder.decode_with(frame, |yuv| yuv.to_rgba(width, height, &mut buffer)))
+            .expect("decode");
     }
     into.say();
-    println!(
-        "{same} pictures the same as the one before, of at most {same_largest} bytes; \
-         the smallest that changed had {changed_smallest}"
-    );
+
+    let mut decoder = Decoder::new().expect("decoder");
+    let mut smaller = Step("smaller", vec![]);
+    let (tw, th) = (width * 2 / 3, height * 2 / 3);
+    for frame in &frames {
+        smaller
+            .time(|| decoder.decode_with(frame, |yuv| yuv.to_rgba(tw, th, &mut buffer)))
+            .expect("decode");
+    }
+    smaller.say();
 
     let mut decoder = Decoder::new().expect("decoder");
     let mut unseen = Step("unseen", vec![]);
     for frame in &frames {
         unseen
-            .time(|| decoder.decode_unseen(frame))
+            .time(|| decoder.decode_with(frame, |_| ()))
             .expect("decode");
     }
     unseen.say();
@@ -205,20 +205,17 @@ fn main() {
             schatter_video::i420_to_bgra_as(&y, &u, &v, (w, cw, cw), width, height, colour)
         });
         drop(picture);
+        let planes = Yuv {
+            y: &y,
+            u: &u,
+            v: &v,
+            strides: (w, cw, cw),
+            width,
+            height,
+            colour,
+        };
         reused
-            .time(|| {
-                schatter_video::i420_to_pixels_into(
-                    &y,
-                    &u,
-                    &v,
-                    (w, cw, cw),
-                    width,
-                    height,
-                    colour,
-                    Order::Rgba,
-                    &mut buffer,
-                )
-            })
+            .time(|| planes.to_rgba(width, height, &mut buffer))
             .expect("convert");
     }
     fresh.say();

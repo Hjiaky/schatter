@@ -1,10 +1,15 @@
-//! The sound of a shared screen, on Windows, as the desktop app asks
-//! Electron for it there (`desktop/main.js`, `audio: 'loopback'`): what the
-//! default output device plays, read back by WASAPI's loopback, and handed
-//! on in frames of 20 ms, stereo, at 48 kHz. As there, it is everything the
-//! device plays, this program's own sound included.
+//! The sound of a shared screen, on Windows, handed on in frames of 20 ms,
+//! stereo, at 48 kHz.
 //!
-//! Tested by `tests/loopback.rs`, under Wine (`native/windows.sh`).
+//! On Windows 10 2004 and later it is what every other program plays,
+//! without this program's own (`process_loopback.rs`), so that nobody in
+//! the call hears their own voice come back. Where that is refused (an
+//! older Windows), it is what the default output device plays, read back
+//! by WASAPI's loopback, as the desktop app asks Electron for it
+//! (`desktop/main.js`, `audio: 'loopback'`): everything, this program's
+//! own sound and the call's voices included ([`ShareSound::has_own_sound`]).
+//!
+//! Tested by `tests/loopback.rs` on a real Windows; Wine refuses both.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -21,6 +26,7 @@ use crate::stereo48::OnFrame;
 pub struct ShareSound {
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
+    own: bool,
 }
 
 impl Drop for ShareSound {
@@ -34,11 +40,39 @@ impl Drop for ShareSound {
 
 impl ShareSound {
     /// Starts reading back what is played, and calls `frame` with every
-    /// 20 ms of it (interleaved stereo) from the sound system's thread.
+    /// 20 ms of it (interleaved stereo) from a thread of its own.
     pub fn start(frame: impl FnMut(&[f32]) + Send + 'static) -> Result<Self, String> {
+        let frame: OnFrame = Box::new(frame);
+        match crate::process_loopback::start(frame) {
+            Ok(sound) => Ok(sound),
+            Err((why, Some(frame))) => {
+                log::info!(
+                    "the screen's sound is all that is played, this program's own with it: {why}"
+                );
+                Self::whole_output(frame)
+            }
+            Err((why, None)) => Err(why),
+        }
+    }
+
+    /// Whether this program's own sound (the call's voices among it) is in
+    /// what is shared: only where Windows has no process loopback.
+    pub fn has_own_sound(&self) -> bool {
+        self.own
+    }
+
+    pub(crate) fn running(stop: Arc<AtomicBool>, thread: JoinHandle<()>, own: bool) -> Self {
+        ShareSound {
+            stop,
+            thread: Some(thread),
+            own,
+        }
+    }
+
+    /// What the default output device plays, all of it.
+    fn whole_output(frame: OnFrame) -> Result<Self, String> {
         let stop = Arc::new(AtomicBool::new(false));
         let (ready, is_ready) = mpsc::channel::<Result<(), String>>();
-        let frame: OnFrame = Box::new(frame);
         let stopping = stop.clone();
         // The stream lives on a thread of its own: it may not be moved
         // between threads.
@@ -59,14 +93,19 @@ impl ShareSound {
                 drop(stream);
             })
             .map_err(|e| e.to_string())?;
-        let opened = is_ready
-            .recv_timeout(Duration::from_secs(5))
-            .unwrap_or_else(|_| Err("the sound system did not answer".into()));
-        let share = ShareSound {
-            stop,
-            thread: Some(thread),
-        };
-        opened.map(|()| share)
+        match is_ready.recv_timeout(Duration::from_secs(5)) {
+            Ok(Ok(())) => Ok(Self::running(stop, thread, true)),
+            Ok(Err(why)) => {
+                let _ = thread.join();
+                Err(why)
+            }
+            // Not joined, which could wait without end: told to stop, it
+            // ends once the sound system answers.
+            Err(_) => {
+                stop.store(true, Ordering::Relaxed);
+                Err("the sound system did not answer".into())
+            }
+        }
     }
 }
 

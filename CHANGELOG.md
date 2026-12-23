@@ -5,6 +5,15 @@ the server and gets the same changes as soon as the server is updated.
 
 ## 0.1.14 (2026-12-23)
 
+**Rust client**
+- The Rust client is there to be downloaded: a program of its own, with no
+  browser inside. It has cases, the collection and the pictures behind
+  cards, which look the same as in the browser, the bell, archived
+  conversations, a viewer for pictures, films and sounds in the chat, and
+  notifications and a tray icon on Windows and Linux. On its first start
+  it takes over your identity, servers and settings from the app with the
+  web client. It is new: on Windows only machines have tried it so far.
+
 **Guests**
 - Guest mode: whoever joins sees only the channels opened to guests, and
   there only what was written since they joined. Guests can write, talk
@@ -27,10 +36,27 @@ the server and gets the same changes as soon as the server is updated.
 
 **Two apps to choose from**
 - In the browser, the settings offer two apps for your computer where the
-  server has both: the Rust client, a program of its own with no browser
-  inside, and the app with the web client, as before. The Rust client is
-  new, shows no cards and cases yet, and makes an identity of its own; you
-  can bring yours along.
+  server has both: the Rust client and the app with the web client, as
+  before.
+
+**Chat**
+- A bar above the message box puts in bold, italics, code, quotes and the
+  rest.
+- Do not disturb, from the menu beside your name: no sounds and no
+  notifications until you switch it off.
+- A right click opens a menu on messages, channels and servers.
+- Files you attached wait in their channel while you look elsewhere.
+- An identity file is never sent as an attachment.
+
+**Voice and screens**
+- A screen share can say what it shows.
+- A share that changes its codec keeps moving for those already watching.
+- You can choose the speakers, and a microphone you chose comes back when
+  it is plugged in again.
+
+**Games**
+- Schrottdrift has new weapons and tools, among them bombs, a guided drone
+  and an airstrike of shrapnel.
 
 **Desktop app**
 - The app updates itself only to versions signed with Schatter's release
@@ -38,6 +64,15 @@ the server and gets the same changes as soon as the server is updated.
   connected to could offer a program of its own as an update, and pressing
   Update ran it. In an older version, press Update only if you trust the
   server the notice names.
+- It holds less memory, above all while it waits in the tray.
+
+**Keys**
+- The keys of the native client: Ctrl+J joins voice or leaves it, Ctrl+M
+  and Ctrl+D mute and deafen, Ctrl+E writes an ephemeral message,
+  Ctrl+Shift+S shares the screen, Ctrl+, opens the settings, and more for
+  voice channels, screens, channels, servers and games. In a browser they
+  are Alt+Shift and a letter (Alt+Shift+J, M, D, …), so that the browser
+  keeps all of its own Ctrl keys. Settings, Keys lists them.
 
 ## 0.1.13 (2026-12-01)
 

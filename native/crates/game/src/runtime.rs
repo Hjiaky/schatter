@@ -439,17 +439,21 @@ fn printable(bytes: &[u8]) -> String {
         .collect()
 }
 
+/// Why a game that used up its fuel was stopped, and one that failed
+/// without a reason of its own: the window says these in its language, as
+/// the web client does (`games.ended.stuck`, `games.ended.failed`).
+pub const STUCK: &str = "The game was stopped: it worked too long without answering.";
+pub const FAILED: &str = "The game was stopped: it failed.";
+
 fn describe(error: &wasmi::Error, state: &State) -> String {
     if let Some(fault) = &state.fault {
         return format!("The game was stopped: it {fault}.");
     }
     match error.as_trap_code() {
-        Some(wasmi::TrapCode::OutOfFuel) => {
-            "The game was stopped: it worked too long without answering.".into()
-        }
+        Some(wasmi::TrapCode::OutOfFuel) => STUCK.into(),
         Some(wasmi::TrapCode::StackOverflow) => "The game was stopped: it went too deep.".into(),
         Some(code) => format!("The game was stopped: it failed ({code})."),
-        None => "The game was stopped: it failed.".into(),
+        None => FAILED.into(),
     }
 }
 

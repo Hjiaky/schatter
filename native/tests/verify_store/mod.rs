@@ -98,6 +98,7 @@ fn worker(store: &Arc<Store>) -> (mpsc::UnboundedSender<Cmd>, mpsc::Receiver<Upd
         identity,
         store.clone(),
         Stage::default(),
+        crate::film::Players::default(),
         Settings::default(),
         false,
     )
@@ -108,6 +109,7 @@ fn connect(cmds: &mpsc::UnboundedSender<Cmd>, address: &str, claim: Option<Strin
         address: address.to_owned(),
         invite: None,
         claim,
+        who: None,
     })
     .unwrap();
 }

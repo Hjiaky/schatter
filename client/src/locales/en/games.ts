@@ -14,6 +14,7 @@ export default {
   'games.more': 'One player more',
   'games.joinNewest': 'Join the newest invitation here',
   'games.joinNewestOf': 'Join the newest invitation here: {game}',
+  'games.noGame': 'No game to join in this channel.',
   'games.soundTurnOff': 'Turn the game’s sounds off',
   'games.soundTurnOn': 'Turn the game’s sounds on',
   'games.playHere': 'Play at this window',

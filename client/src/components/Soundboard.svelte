@@ -7,7 +7,7 @@
   import type { LocalSound } from '../lib/sounds.svelte';
   import { cleanName, nameError } from '../lib/util';
   import Icon from './Icon.svelte';
-  import { cssColour } from '../lib/colour';
+  import { cssColour, inkOn } from '../lib/colour';
 
   // `anchor` is the voice controls the board is placed by, `opener` the button in them that opens it.
   let {
@@ -80,6 +80,9 @@
     void app.sounds.put({ ...s, ...change });
   }
 
+  // Delete asks first, in place, as the native client does: a sound for everyone is gone for them all.
+  let asking = $state<string | null>(null);
+
   function removeMine(s: LocalSound) {
     voice.forgetSound(mineKey(s));
     open = null;
@@ -125,6 +128,16 @@
   }
 </script>
 
+{#snippet remove(key: string, ask: string, go: () => void)}
+  {#if asking === key}
+    <span class="ask" role="alert">{ask}</span>
+    <button class="btn" onclick={() => (asking = null)}>{t('common.cancel')}</button>
+    <button class="btn danger" data-testid="sound-delete-yes" onclick={() => ((asking = null), go())}>{t('common.delete')}</button>
+  {:else}
+    <button class="btn danger" data-testid="sound-delete" onclick={() => (asking = key)}>{t('common.delete')}</button>
+  {/if}
+{/snippet}
+
 <aside
   class="board popover"
   style={place}
@@ -160,6 +173,9 @@
           ? t('people.sound.noMix')
           : t('people.sound.join')}
     </p>
+  {:else if conn.channel(voice.channelId)}
+    <!-- Who hears it, before a press plays it to them. -->
+    <p class="hint truncate" data-testid="sound-plays-to">{t('people.sound.playsTo', { channel: conn.channel(voice.channelId)!.name })}</p>
   {/if}
   {#if problem ?? app.sounds.error}<p class="error-text" role="alert">{problem ?? app.sounds.error}</p>{/if}
 
@@ -174,6 +190,8 @@
             class:on={voice.playing === key}
             class:open={open === key}
             style:--c={cssColour(s.color)}
+            style:--ink={inkOn(s.color)}
+            class:pale={inkOn(s.color) === '#1a1a1a'}
             data-testid="sound-mine"
             aria-pressed={voice.playing === key}
             disabled={!editing && (!canPlay || i >= slots)}
@@ -205,7 +223,7 @@
               onchange={(e) => changeMine(s, { name: e.currentTarget.value.trim() || s.name })}
             />
             <input type="color" aria-label={t('people.sound.colour')} value={s.color} onchange={(e) => changeMine(s, { color: e.currentTarget.value })} />
-            <button class="btn danger" onclick={() => removeMine(s)}>{t('common.delete')}</button>
+            {@render remove(mineKey(s), t('people.sound.deleteOwnAsk'), () => removeMine(s))}
           </div>
         {/if}
       {/each}
@@ -222,6 +240,8 @@
             class:on={voice.playing === key}
             class:open={open === key}
             style:--c={cssColour(s.color) ?? COLORS[7]}
+            style:--ink={inkOn(s.color) ?? inkOn(COLORS[7])}
+            class:pale={inkOn(s.color) === '#1a1a1a'}
             data-testid="sound-server"
             aria-pressed={voice.playing === key}
             disabled={editing ? !conn.canManage : !canPlay}
@@ -267,7 +287,7 @@
               <option value="mod">{t('people.sound.modsUp')}</option>
               <option value="admin">{t('people.sound.admins')}</option>
             </select>
-            <button class="btn danger" onclick={() => removeServer(s)}>{t('common.delete')}</button>
+            {@render remove(serverKey(s), t('people.sound.deleteAsk'), () => removeServer(s))}
           </div>
         {/if}
       {/each}
@@ -350,7 +370,8 @@
     padding: 0 var(--s2);
     border-radius: var(--radius-s);
     background: var(--c);
-    color: var(--on-media);
+    /* Dark on a pale colour, white on a deep one; the shadow only under white. */
+    color: var(--ink, var(--on-media));
     font-size: var(--fs-s);
     font-weight: var(--w-strong);
     text-shadow: 0 1px 2px var(--media-veil);
@@ -359,6 +380,10 @@
     transition:
       filter var(--dur) var(--ease),
       outline-color var(--dur) var(--ease);
+  }
+
+  .pad.pale {
+    text-shadow: none;
   }
 
   .pad:hover:not(:disabled) {
@@ -389,6 +414,11 @@
     flex-wrap: wrap;
     align-items: flex-end;
     gap: var(--s2);
+  }
+
+  .ask {
+    flex-basis: 100%;
+    color: var(--text);
   }
 
   .editor .input {

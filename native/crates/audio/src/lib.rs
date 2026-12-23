@@ -13,7 +13,9 @@
 //!   chunks and plays what the [`Mixer`] gives. A machine without a sound
 //!   card is an ordinary case: nothing panics or blocks, [`Devices::input`]
 //!   and [`Devices::output`] say what is missing and the mixer is drained
-//!   by a timer instead.
+//!   by a timer instead. Other devices are taken in place
+//!   ([`Devices::reopen`]), and one that is lost while in use is made up
+//!   for by itself ([`Devices::tend`]).
 //!
 //! What arrives in [`Mixer::push`] comes from the network and is not
 //! trusted: every length is checked, every queue and the number of sources
@@ -26,14 +28,19 @@ mod echo;
 mod loopback;
 mod mixer;
 #[cfg(any(windows, test))]
+mod pcm;
+#[cfg(windows)]
+mod process_loopback;
+mod recover;
+#[cfg(any(windows, test))]
 mod stereo48;
 
 pub use codec::{MonoDecoder, VoiceEncoder, decode_mono, purity};
-pub use devices::{Backend, Devices, OnFrame, Status, choose, names};
+pub use devices::{Backend, Devices, OnFrame, Status, Tended, Told, choose, names};
 pub use echo::EchoCanceller;
 #[cfg(windows)]
 pub use loopback::ShareSound;
-pub use mixer::Mixer;
+pub use mixer::{FILES, Mixer};
 
 /// Sample rate of everything in this crate, in Hz.
 pub const RATE: u32 = 48_000;
@@ -58,12 +65,10 @@ pub(crate) fn host() -> cpal::Host {
     {
         static HELD: std::sync::Once = std::sync::Once::new();
         HELD.call_once(|| {
-            let mut cookie = std::ptr::null_mut();
-            // SAFETY: `cookie` is a place for the one pointer the call
-            // writes; it is never given back, which is the point.
-            let held = unsafe { windows_sys::Win32::System::Com::CoIncrementMTAUsage(&mut cookie) };
-            if held < 0 {
-                log::warn!("COM is not held open: {held:#x}");
+            // SAFETY: no pointers go in; the cookie that comes back is never
+            // given back, which is the point.
+            if let Err(e) = unsafe { windows::Win32::System::Com::CoIncrementMTAUsage() } {
+                log::warn!("COM is not held open: {e}");
             }
         });
     }

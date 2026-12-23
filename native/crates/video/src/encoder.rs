@@ -1,14 +1,14 @@
 //! H.264 out, by way of OpenH264, asked directly: the picture is cut into
-//! as many slices as threads encode it, and the bit rate can be changed
-//! while it runs. (The `openh264` crate's encoder knows one slice and so one
-//! thread, at any number of them asked for.)
+//! as many slices as threads encode it. (The `openh264` crate's encoder
+//! knows one slice and so one thread, at any number of them asked for.)
 
 use std::ffi::{c_int, c_void};
 use std::ptr::null_mut;
 
 use openh264_sys2 as sys;
 
-use crate::{MAX_DIMENSION, Picture, nal};
+use crate::codec::{MAX_BITRATE, MIN_BITRATE, checked_size};
+use crate::{I420, Picture, bgra_to_i420, nal};
 
 /// What is shared decides what is given up when bits or time are short.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -20,12 +20,9 @@ pub enum Content {
     Motion,
 }
 
-/// The fewest and the most bits a second an [`Encoder`] aims for.
-pub const BITRATE: (u32, u32) = (50_000, 50_000_000);
-
 /// The most threads one encoder works on. More slices cost sharpness at
 /// the same bit rate, and the rest of the program wants cores too.
-pub const MAX_THREADS: usize = 4;
+const MAX_THREADS: usize = 4;
 
 /// Encodes pictures of one size into an H.264 stream: constrained baseline,
 /// Annex B, one access unit per picture, with the parameter sets (SPS, PPS)
@@ -38,14 +35,13 @@ pub struct Encoder {
     height: u32,
     fps: f32,
     bitrate: u32,
-    /// The bit rate it was made with, and the most it is ever asked for.
-    ceiling: u32,
-    /// Pictures handed in so far, for the time stamps the rate control wants.
+    /// The time stamp, in milliseconds, of the next picture: the rate control
+    /// wants them, and they must keep rising when `fps` changes.
+    clock_ms: f64,
+    /// Pictures handed in so far.
     count: u64,
     /// A keyframe was asked for and has not come out yet.
     keyframe_due: bool,
-    /// The picture as Y, U and V, kept from picture to picture.
-    i420: Vec<u8>,
     /// What the encoder says of the picture it made; large, so kept.
     info: Box<sys::SFrameBSInfo>,
 }
@@ -66,7 +62,7 @@ impl Drop for Encoder {
     }
 }
 
-/// How many threads (and slices) a picture of this size is encoded on:
+/// How many threads (and slices) a picture of this height is encoded on:
 /// what the machine has, [`MAX_THREADS`] at most, and no slice lower than
 /// some 270 rows, under which slices cost more than they save.
 fn threads_for(height: u32) -> usize {
@@ -82,12 +78,14 @@ impl Encoder {
 
     /// For pictures of exactly this size. `Err` when the size is odd, empty
     /// or more than OpenH264 encodes: 3840×2160, or 2160×3840 upright (which
-    /// is below [`MAX_DIMENSION`]).
+    /// is below [`crate::MAX_DIMENSION`]).
     ///
     /// `fps` is the rate pictures will be handed in at and `bitrate_bps` the
     /// rate aimed for; the encoder skips pictures rather than exceed it by
-    /// much. `fps` is held to 1..=60, the bit rate to [`BITRATE`].
-    /// Keyframes come first and when asked for, not at intervals.
+    /// much. `fps` is held to 1..=60, the bit rate to 50 kbit/s..=50 Mbit/s.
+    /// Keyframes come first and when asked for, not at intervals; OpenH264
+    /// adds one where nearly all of the picture changed at once (which it
+    /// does not let be switched off for screen content).
     pub fn with(
         width: u32,
         height: u32,
@@ -95,22 +93,8 @@ impl Encoder {
         bitrate_bps: u32,
         content: Content,
     ) -> Result<Self, String> {
-        if width == 0 || height == 0 || !width.is_multiple_of(2) || !height.is_multiple_of(2) {
-            return Err(format!("cannot encode {width}x{height}: not even"));
-        }
-        if width > MAX_DIMENSION || height > MAX_DIMENSION {
-            return Err(format!("cannot encode {width}x{height}: too large"));
-        }
-        if width.max(height) > 3840 || width.min(height) > 2160 {
-            return Err(format!(
-                "cannot encode {width}x{height}: the encoder stops at 3840x2160"
-            ));
-        }
-        if !fps.is_finite() {
-            return Err("frame rate is not a number".into());
-        }
-        let fps = fps.clamp(1.0, 60.0);
-        let bitrate = bitrate_bps.clamp(BITRATE.0, BITRATE.1);
+        let fps = checked_size(width, height, fps)?;
+        let bitrate = bitrate_bps.clamp(MIN_BITRATE, MAX_BITRATE);
         let threads = threads_for(height);
 
         let mut raw: *mut sys::ISVCEncoder = null_mut();
@@ -120,16 +104,15 @@ impl Encoder {
             return Err("cannot start the H.264 encoder".into());
         }
         // From here on dropping `encoder` lets go of `raw`.
-        let mut encoder = Self {
+        let encoder = Self {
             raw,
             width,
             height,
             fps,
             bitrate,
-            ceiling: bitrate,
+            clock_ms: 0.0,
             count: 0,
             keyframe_due: false,
-            i420: Vec::new(),
             info: Box::default(),
         };
         let fail = || "cannot start the H.264 encoder".to_string();
@@ -157,7 +140,6 @@ impl Encoder {
             p.iPicHeight = height as c_int;
             p.iRCMode = sys::RC_BITRATE_MODE;
             p.iTargetBitrate = bitrate as c_int;
-            p.iMaxBitrate = bitrate as c_int;
             p.fMaxFrameRate = fps;
             p.bEnableFrameSkip = true;
             p.bEnableDenoise = false;
@@ -222,13 +204,16 @@ impl Encoder {
                 return Err(fail());
             }
             let mut format: c_int = sys::videoFormatI420 as c_int;
-            table.SetOption.ok_or_else(fail)?(
+            let set = table.SetOption.ok_or_else(fail)?;
+            if set(
                 raw,
                 sys::ENCODER_OPTION_DATAFORMAT,
                 (&raw mut format).cast::<c_void>(),
-            );
+            ) != 0
+            {
+                return Err(fail());
+            }
         }
-        encoder.i420 = vec![0; width as usize * height as usize * 3 / 2];
         Ok(encoder)
     }
 
@@ -237,36 +222,83 @@ impl Encoder {
         (self.width, self.height)
     }
 
-    /// The bit rate aimed for now.
+    /// The bit rate aimed for, in bits per second.
     pub fn bitrate(&self) -> u32 {
         self.bitrate
     }
 
-    /// Aims for another bit rate from the next picture on: at most the one
-    /// the encoder was made with, at least the least of [`BITRATE`]. Nothing
-    /// else changes: no keyframe, no new stream. (Above the rate it was made
-    /// with OpenH264 would have to name another level, which takes a new
-    /// stream; so that rate is the ceiling.)
-    pub fn set_bitrate(&mut self, bitrate_bps: u32) {
-        let bitrate = bitrate_bps.clamp(BITRATE.0, self.ceiling);
+    /// The rate pictures are expected at, in frames per second.
+    pub fn fps(&self) -> f32 {
+        self.fps
+    }
+
+    /// Changes the bit rate aimed for while the encoder runs: no new encoder,
+    /// no keyframe. Held to 50 kbit/s..=50 Mbit/s like in [`Encoder::with`]
+    /// (a value outside is brought into it, not refused); the rate it already
+    /// has changes nothing. The pictures after it follow the new rate within
+    /// a few frames.
+    pub fn set_bitrate(&mut self, bitrate_bps: u32) -> Result<(), String> {
+        let bitrate = bitrate_bps.clamp(MIN_BITRATE, MAX_BITRATE);
         if bitrate == self.bitrate {
-            return;
+            return Ok(());
         }
-        let mut info = sys::SBitrateInfo {
-            iLayer: sys::SPATIAL_LAYER_ALL,
-            iBitrate: bitrate as c_int,
+        // The layer was made with a ceiling as high as its target, and
+        // OpenH264 refuses a target above it. So the ceiling goes up before
+        // the target and down after it. The layer is named: asked for all
+        // of them, OpenH264 leaves the ceiling of each where it was.
+        let order = if bitrate > self.bitrate {
+            [sys::ENCODER_OPTION_MAX_BITRATE, sys::ENCODER_OPTION_BITRATE]
+        } else {
+            [sys::ENCODER_OPTION_BITRATE, sys::ENCODER_OPTION_MAX_BITRATE]
         };
-        // SAFETY: a live encoder and a structure of its own kind.
-        unsafe {
-            if let Some(set) = (**self.raw).SetOption {
-                set(
-                    self.raw,
-                    sys::ENCODER_OPTION_BITRATE,
-                    (&raw mut info).cast::<c_void>(),
-                );
+        for option in order {
+            let mut info = sys::SBitrateInfo {
+                iLayer: sys::SPATIAL_LAYER_0,
+                iBitrate: bitrate as c_int,
+            };
+            // SAFETY: these options take a pointer to an `SBitrateInfo`.
+            let code = unsafe { self.set_option(option, (&raw mut info).cast()) };
+            if code != 0 {
+                return Err(format!("cannot change the bit rate: error {code}"));
             }
         }
         self.bitrate = bitrate;
+        Ok(())
+    }
+
+    /// Changes the rate pictures are handed in at while the encoder runs,
+    /// held to 1..=60 like in [`Encoder::with`]; `NaN` and infinity are
+    /// refused. Time stamps go on from where they were, so they keep rising.
+    pub fn set_fps(&mut self, fps: f32) -> Result<(), String> {
+        if !fps.is_finite() {
+            return Err("frame rate is not a number".into());
+        }
+        let mut fps = fps.clamp(1.0, 60.0);
+        if fps == self.fps {
+            return Ok(());
+        }
+        // SAFETY: the option takes a pointer to a `float`.
+        let code =
+            unsafe { self.set_option(sys::ENCODER_OPTION_FRAME_RATE, (&raw mut fps).cast()) };
+        if code != 0 {
+            return Err(format!("cannot change the frame rate: error {code}"));
+        }
+        self.fps = fps;
+        Ok(())
+    }
+
+    /// OpenH264's `SetOption`; 0 when it took it.
+    ///
+    /// # Safety
+    /// `value` points to what `option` takes, for as long as the call.
+    unsafe fn set_option(&mut self, option: sys::ENCODER_OPTION, value: *mut c_void) -> c_int {
+        // SAFETY: the encoder is live; the rest is the caller's to keep.
+        unsafe {
+            match (**self.raw).SetOption {
+                Some(set) => set(self.raw, option, value),
+                None => -1,
+            }
+        }
     }
 
     /// Encodes one picture (must have the encoder's size, else `Err`).
@@ -281,39 +313,59 @@ impl Encoder {
                 picture.width, picture.height, self.width, self.height
             ));
         }
-        crate::convert::bgra_to_i420_into(
-            &picture.bgra,
-            picture.width,
-            picture.height,
-            &mut self.i420,
-        )?;
+        let data = bgra_to_i420(&picture.bgra, picture.width, picture.height)?;
+        self.encode_i420(
+            &I420 {
+                width: picture.width,
+                height: picture.height,
+                data,
+            },
+            keyframe,
+        )
+    }
+
+    /// [`Encoder::encode`] for a picture that is I420 already
+    /// ([`crate::to_i420`]).
+    pub fn encode_i420(&mut self, frame: &I420, keyframe: bool) -> Result<Vec<u8>, String> {
+        if (frame.width, frame.height) != (self.width, self.height) {
+            return Err(format!(
+                "picture is {}x{}, the encoder takes {}x{}",
+                frame.width, frame.height, self.width, self.height
+            ));
+        }
         let (w, h) = (self.width as usize, self.height as usize);
-        let (y, chroma) = self.i420.split_at_mut(w * h);
-        let (u, v) = chroma.split_at_mut((w / 2) * (h / 2));
+        let (y, u, v) = frame.planes();
+        if y.len() != w * h {
+            return Err("the picture's bytes do not match its size".into());
+        }
 
         self.keyframe_due |= keyframe;
-        let millis = (self.count as f64 * 1000.0 / self.fps as f64) as i64;
         let source = sys::SSourcePicture {
             iColorFormat: sys::videoFormatI420 as c_int,
             iStride: [w as c_int, (w / 2) as c_int, (w / 2) as c_int, 0],
-            pData: [y.as_mut_ptr(), u.as_mut_ptr(), v.as_mut_ptr(), null_mut()],
+            pData: [
+                y.as_ptr().cast_mut(),
+                u.as_ptr().cast_mut(),
+                v.as_ptr().cast_mut(),
+                null_mut(),
+            ],
             iPicWidth: w as c_int,
             iPicHeight: h as c_int,
-            uiTimeStamp: millis,
+            uiTimeStamp: self.clock_ms as i64,
             bPsnrY: false,
             bPsnrU: false,
             bPsnrV: false,
         };
         let fail = || "cannot encode picture".to_string();
         // SAFETY: a live encoder; the planes have the size and strides
-        // named and are not touched while it reads them; `info` is its own
-        // structure and lives as long as this object.
+        // named, are only read (its interface has no word for that) and
+        // outlive the call; `info` is its own structure and lives as long
+        // as this object.
         unsafe {
             let table = &**self.raw;
             if self.keyframe_due && self.count > 0 {
                 table.ForceIntraFrame.ok_or_else(fail)?(self.raw, true);
             }
-            self.count += 1;
             let done = table.EncodeFrame.ok_or_else(fail)?(
                 self.raw,
                 &raw const source,
@@ -323,6 +375,8 @@ impl Encoder {
                 return Err(fail());
             }
         }
+        self.clock_ms += 1000.0 / self.fps as f64;
+        self.count += 1;
         if self.info.eFrameType == sys::videoFrameTypeSkip {
             return Ok(Vec::new());
         }

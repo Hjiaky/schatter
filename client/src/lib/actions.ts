@@ -45,3 +45,23 @@ export function autofocus(node: HTMLElement) {
     if (node instanceof HTMLInputElement) node.select();
   });
 }
+
+/**
+ * A name cut short shows whole while it is pointed at, as the native client shows it: a `.truncate`
+ * that runs out of its box is given its text as a tooltip, and loses it again once it fits. One
+ * listener for the whole window; a tooltip the page set itself is left alone.
+ */
+export function wholeWhenCut(e: PointerEvent): void {
+  const el = (e.target as Element | null)?.closest?.('.truncate');
+  if (!(el instanceof HTMLElement)) return;
+  if (el.hasAttribute('title') && !el.hasAttribute('data-cut')) return;
+  const cut = el.scrollWidth > el.clientWidth;
+  const text = el.textContent?.trim() ?? '';
+  if (cut && text) {
+    el.title = text;
+    el.setAttribute('data-cut', '');
+  } else if (el.hasAttribute('data-cut')) {
+    el.removeAttribute('title');
+    el.removeAttribute('data-cut');
+  }
+}

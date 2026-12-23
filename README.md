@@ -85,6 +85,10 @@ See the [roadmap](docs/ARCHITECTURE.md#roadmap).
 - **A desktop app** for Linux and Windows around the same client: a tray
   icon, keys for mute and deafen that work in other programs, notifications.
   A server can hand it out; see [below](#desktop-app-releases).
+- **A native client** in Rust, without a browser inside, with the same look and
+  nearly everything the web client does. Its first release is new, and nobody
+  has used it on a Windows desktop yet; see
+  [native/RELEASE.md](native/RELEASE.md).
 - **English and German.**
 - **Nothing phones home.** No telemetry, CDN, external fonts or external
   STUN/TURN servers.
@@ -237,15 +241,16 @@ would belong to nothing. It says so and removes nothing.
 ## Desktop app: releases
 
 The desktop app (`desktop/`) is released as an AppImage and a Windows
-installer. The app updates itself only to packages signed with the release
-key. Make that key once, on a computer you trust, before the first release:
+installer. It and the native client (`native/`) update themselves only to
+packages signed with the release key, one key for both. Make that key once, on a computer you trust, before the first release:
 
 ```bash
 node desktop/sign.mjs keygen schatter-release.pem
 ```
 
-Commit the line it prints as `RELEASE_KEY` in `desktop/update.js`: until then
-no app updates itself, and the release workflow refuses to build. Keep
+Commit the line it prints as `RELEASE_KEY` in `desktop/update.js` and in
+`native/src/offer.rs`: until then no app updates itself, and the release
+workflow refuses to build. Keep
 `schatter-release.pem` out of the repository and keep a copy of it: without it
 no installed app can be updated, and whoever has it can hand every user a
 program. Either store its text as the repository secret `SCHATTER_RELEASE_KEY`,
@@ -278,6 +283,11 @@ then signed with
 ```bash
 node desktop/sign.mjs sign --agent Schatter-*.AppImage Schatter-*-setup.exe
 ```
+
+The same command signs the native client's AppImage and installer
+(`schatter-native-<version>-x86_64.AppImage`,
+`schatter-native-<version>-windows-x86_64-setup.exe`), with the token or the
+file: it tells the two apps apart by the name of the package.
 
 A key made on the token cannot be copied off it: if the token is lost,
 installed apps take no more updates and have to be installed anew. To keep a
@@ -321,8 +331,12 @@ The native client (`native/`) is offered the same way: its workflow
 `native/Cargo.toml`) runs its checks, makes
 `schatter-native-<version>-x86_64.AppImage` and
 `schatter-native-<version>-windows-x86_64-setup.exe`, and publishes them as a
-GitHub release with `SHA256SUMS` (and provenance, as above); put them in the
-same directory. Only releases (`n.n.n`) are offered, not release candidates.
+GitHub release with `SHA256SUMS` (and provenance, as above). Sign the two as
+above, whether or not the key is a secret of the repository: this workflow
+does not. Then put them in the same directory, each with its `.sig`. Only releases (`n.n.n`) are offered, not release candidates.
+The release also has a tarball, a deb and an rpm for Linux and the Windows
+program alone (`native/README.md` → "Packages"); a server lists none of
+those.
 
 With the packages of both there, the web client lets people choose, in the
 settings under "About": the Rust client or the app with the web client. With

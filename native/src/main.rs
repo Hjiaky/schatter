@@ -11,13 +11,29 @@
 // A window and no console on Windows; a debug build keeps the console.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+#[cfg(test)]
+mod attack;
+mod attention;
+mod capslock;
+mod cases;
+mod changelog;
 mod desktop;
 mod effects;
 mod fetch;
+mod film;
 mod icon;
+mod idb;
+mod inbox;
+mod leveldb;
+mod migrate;
+mod names;
 mod net;
 mod offer;
+mod online;
 mod play;
+mod rate;
+mod readmarks;
+mod retry;
 #[cfg(target_os = "linux")]
 mod share_sound;
 #[cfg(windows)]
@@ -25,10 +41,14 @@ mod share_sound {
     //! The screen's sound on Windows: WASAPI's loopback, in the audio crate.
     pub use schatter_audio::ShareSound;
 }
+mod skin;
 mod sounds;
 mod stage;
 mod store;
+mod toast;
 mod ui;
+mod unbox;
+mod update;
 // fix-08: the reproductions of verification 04 (R12-1, R12-2, R12-4),
 // now guards (docs/review/verify-04-native-store.md).
 #[cfg(test)]
@@ -91,10 +111,44 @@ fn args() -> Result<Args, String> {
                 );
                 std::process::exit(0);
             }
+            // A file opened with the program (an identity's): Rune hands
+            // it to the window (`App::on_open_files`), from this start or
+            // from a later one.
+            other if is_opened_file(other) => {}
             other => return Err(format!("unknown argument {other} (try --help)")),
         }
     }
     Ok(args)
+}
+
+#[cfg(test)]
+#[test]
+fn only_a_file_opened_with_the_program_is_an_argument_without_a_flag() {
+    let file = std::env::temp_dir().join(format!("schatter-opened-{}", std::process::id()));
+    std::fs::write(&file, b"{}").unwrap();
+    assert!(is_opened_file(file.to_str().unwrap()));
+    assert!(is_opened_file("file:///tmp/a.schatter-identity"));
+    assert!(is_opened_file("FILE:///tmp/a"));
+    assert!(!is_opened_file("a.schatter-identity"), "relative");
+    assert!(
+        !is_opened_file(std::env::temp_dir().to_str().unwrap()),
+        "a folder"
+    );
+    assert!(!is_opened_file("--name"));
+    assert!(!is_opened_file("https://chat.example.org"));
+    let _ = std::fs::remove_file(&file);
+}
+
+/// Whether an argument is a file the desktop opens with this program: a
+/// `file:` URI (Linux, `%U`) or a whole path to a file there (Windows,
+/// `"%1"`).
+fn is_opened_file(arg: &str) -> bool {
+    arg.get(..5)
+        .is_some_and(|s| s.eq_ignore_ascii_case("file:"))
+        || {
+            let path = std::path::Path::new(arg);
+            path.is_absolute() && path.is_file()
+        }
 }
 
 /// The voice gate as `SCHATTER_GATE` would have it for this run, for
@@ -134,17 +188,44 @@ fn main() {
             std::process::exit(2);
         }
     };
-    let prepared = store::Store::open().and_then(|store| {
-        let identity = store.identity(args.name.as_deref().unwrap_or(""))?;
-        Ok((Arc::new(store), identity))
-    });
-    let (store, identity) = match prepared {
-        Ok(prepared) => prepared,
+    let store = match store::Store::open() {
+        Ok(store) => store,
         Err(why) => {
             eprintln!("{why}");
             std::process::exit(1);
         }
     };
+    // One program for what is kept in one place, as the desktop app is
+    // one: a second start shows the window of the first and ends, before
+    // it has read or written a file there. No argument is a link to hand
+    // over (the scheme named is nobody's), so `--address http://…` is not
+    // taken for one, and every later start only shows the window.
+    rune::url_schemes(["schatter"]);
+    if !rune::single_instance(&store::instance_id(store.dir())) {
+        if args.trace {
+            println!("TRACE second");
+        }
+        return;
+    }
+    // The first start: what the desktop app left on this machine is
+    // taken over, if it left anything (`migrate.rs`).
+    let moved = if store.has_identity() {
+        None
+    } else {
+        migrate::first_start(&store)
+    };
+    // An identity file that cannot be read is put aside and a new one
+    // made, as the web client does, and the person is told in the window.
+    let (store, identity, set_aside) =
+        match store.identity_or_aside(args.name.as_deref().unwrap_or("")) {
+            Ok((identity, set_aside)) => (Arc::new(store), identity, set_aside),
+            Err(why) => {
+                // No identity can be made or kept at all (no folder to write
+                // to): nothing to show a window over.
+                eprintln!("{why}");
+                std::process::exit(1);
+            }
+        };
 
     // A server asked for now; every server of the rail is connected to
     // in any case.
@@ -159,6 +240,8 @@ fn main() {
         name: args.name.clone().unwrap_or_else(|| identity.name.clone()),
         address: args.address.clone().unwrap_or_default(),
         invite: code,
+        moved,
+        set_aside,
     };
     let me = identity.id().to_owned();
     let trace = args.trace;
@@ -168,12 +251,24 @@ fn main() {
     if !trace && std::env::var_os("CI").is_none() {
         icon::install();
     }
+    // Windows: who this program is, for the taskbar and for toasts; before
+    // any window opens.
+    #[cfg(windows)]
+    desktop::register_identity(store.dir());
     if trace {
         println!("TRACE identity {}", identity.id());
     }
 
     let stage = stage::Stage::default();
-    let (cmds, updates) = net::start(identity, store.clone(), stage.clone(), gate, trace);
+    let player = film::Players::default();
+    let (cmds, updates) = net::start(
+        identity,
+        store.clone(),
+        stage.clone(),
+        player.clone(),
+        gate,
+        trace,
+    );
 
     rune::set_app_id(icon::APP_ID);
     // The window is made with its state by `init` below; `AppSpec` wants
@@ -185,6 +280,16 @@ fn main() {
         ui::view,
     );
     spec.min_size = Some((720.0, 480.0));
+    // The web client draws in the system's font (`system-ui`): Segoe UI
+    // on Windows, San Francisco on macOS. Linux keeps Inter, which Rune
+    // carries: there no one name is the desktop's font. Inter also stands
+    // behind the system's font, should that be missing. The
+    // mono slot is already the system's, as the web's is.
+    if cfg!(windows) {
+        spec.families = ("'Segoe UI', Inter", spec.families.1);
+    } else if cfg!(target_os = "macos") {
+        spec.families = ("'System Font', Inter", spec.families.1);
+    }
     spec.poll = Some(|s: &mut ui::Client, _, tx| s.poll(tx));
     // Where nothing in the window has the keys; where something has, the
     // window's root hears them first (`ui::view`).
@@ -194,7 +299,8 @@ fn main() {
     // theme: every other one gets the window it always had.
     // Blurring it is asked of the desktop later, once it has said that it
     // can (`ui::view`).
-    let mut app = rune::App::new(spec);
+    // Shift, Ctrl, Alt and Super on their own can be the key to talk.
+    let mut app = rune::App::new(spec).modifier_keys();
     if ui::theme::backdrop_for(&store.prefs().theme, true).is_active() && icon::see_through() {
         app = app.window_options(rune::WindowOptions {
             transparent: true,
@@ -206,19 +312,52 @@ fn main() {
         // Draws what Rune would, and what two themes are made of: liquid
         // metal, and clear glass.
         .compositor(effects::Effects::default())
+        // Text as heavy as the web client's. Rune's default is Chromium's
+        // weight on Windows and CoreText's on macOS; on Linux Chromium
+        // draws lighter, hinted with whole pens, and Rune's default
+        // carried a sixth more ink than it beside the web (`compare.sh`).
+        // Hinted draws from outlines, so text that zooms stays sharp.
+        .font_smoothing(if cfg!(target_os = "linux") {
+            rune::FontSmoothing::Hinted
+        } else {
+            rune::FontSmoothing::default()
+        })
         // The program's own arguments are not Rune's.
         .args(Vec::new())
         .on_focus(|s: &mut ui::Client, active, tx| s.fronted(active, tx))
         .on_close_request(|s: &mut ui::Client, tx| s.close_asked(tx))
-        .on_ready(|_| {
+        // Started once more: Rune shows the window and brings it forward.
+        .on_reopen(|s: &mut ui::Client, _, _| s.reopened())
+        // An identity's file opened with the program: offered to keep.
+        .on_open_files(|s: &mut ui::Client, paths, tx| s.files_opened(paths, tx))
+        // Where the desktop draws no menu of its own for a text field
+        // (Linux), the program draws one.
+        .on_field_menu(|s: &mut ui::Client, request, _| s.field_menu(request))
+        .on_ready(|window| {
+            attention::remember(window);
             #[cfg(target_os = "linux")]
             icon::set();
         });
+    // The stage makes a screen's next picture once the window has shown
+    // the one before (`stage.rs`).
+    let shown = stage.clone();
+    let app = app.on_frame_encoded(move |frame| match frame.outcome() {
+        rune::FrameOutcome::Drawn => shown.frame(true),
+        rune::FrameOutcome::Skipped => shown.frame(false),
+        _ => {}
+    });
+    // With `--trace` the frames drawn are counted, for `measure.sh`.
+    let app = if trace {
+        app.on_frame_drawn(|rt| rt.state.frame_drawn())
+    } else {
+        app
+    };
     let handle = app.handle();
     ui::Client::listen(handle.clone(), updates);
     let at_start = start.clone();
     let started = handle.clone();
-    let app = app.init(move || ui::Client::new(cmds, stage, store, me, start, trace, handle));
+    let app =
+        app.init(move || ui::Client::new(cmds, stage, player, store, me, start, trace, handle));
     started.update(move |s: &mut ui::Client, tx| s.started(at_start, tx));
     if let Err(why) = app.try_run() {
         eprintln!("no window: {why}");

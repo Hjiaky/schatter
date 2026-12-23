@@ -28,7 +28,7 @@ pub mod verify;
 pub mod voice;
 pub mod wire;
 
-pub use address::Address;
+pub use address::{Address, private_host};
 pub use error::{Error, Result};
 pub use identity::Identity;
 pub use session::{Closed, Event, Handle, Options, Session, Timeouts, new_id};

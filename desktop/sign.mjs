@@ -2,7 +2,8 @@
 //
 //   node sign.mjs keygen <private-key-file>   makes the key; prints what goes into RELEASE_KEY
 //   node sign.mjs check                       fails unless update.js holds a usable RELEASE_KEY
-//   node sign.mjs sign <package>...           writes <package>.sig beside each package
+//   node sign.mjs sign <package>...           writes <package>.sig beside each package, the desktop
+//                                             app's and the native client's
 //   node sign.mjs agent                       lists the keys of the SSH agent that can be RELEASE_KEY
 //   node sign.mjs sign --agent <package>...   signs with the one that is
 //
@@ -11,11 +12,11 @@
 // given, which is what the app checks. Without it, `sign` takes the private key from the variable SCHATTER_RELEASE_KEY (the PEM itself) or from
 // the file SCHATTER_RELEASE_KEY_FILE names. What it writes is held against RELEASE_KEY first, so
 // a release signed with another key than the app knows fails here and not at its users.
-import { createHash, createPrivateKey, generateKeyPairSync, sign } from 'node:crypto';
+import { createHash, createPrivateKey, generateKeyPairSync, sign, verify } from 'node:crypto';
 import { createReadStream, readFileSync, statSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
-import { RELEASE_KEY, releaseKey, signedBy, signedText } from './update.js';
+import { RELEASE_KEY, releaseKey, signedText } from './update.js';
 
 const fail = (why) => {
   console.error(why);
@@ -104,13 +105,16 @@ if (command === 'keygen' && args.length === 1) {
   const signer = args.includes('--agent') ? await agentSigner().catch((e) => fail(e.message)) : fileSigner();
   for (const at of args.filter((a) => a !== '--agent')) {
     const file = path.basename(at);
-    const version = /^Schatter-(\d{1,6}\.\d{1,6}\.\d{1,6})(?:\.AppImage|-setup\.exe)$/.exec(file)?.[1];
-    if (!version) fail(`${file} is not the name of a package`);
+    const app = /^Schatter-(\d{1,6}\.\d{1,6}\.\d{1,6})(?:\.AppImage|-setup\.exe)$/.exec(file)?.[1];
+    const version = app ?? /^schatter-native-(\d{1,6}\.\d{1,6}\.\d{1,6})(?:-x86_64\.AppImage|-windows-x86_64-setup\.exe)$/.exec(file)?.[1];
+    if (!version) fail(`${file} is not the name of a package that updates itself`);
     const hash = createHash('sha256');
     for await (const chunk of createReadStream(at)) hash.update(chunk);
     const o = { file, version, size: statSync(at).size, sha256: hash.digest('hex') };
-    const sig = (await signer(Buffer.from(signedText(o)))).toString('hex');
-    if (!signedBy(o, sig, RELEASE_KEY)) fail('the private key does not belong to the RELEASE_KEY in desktop/update.js');
+    // The native client's packages, under a first line of their own (native/src/offer.rs).
+    const text = app ? signedText(o) : Buffer.from(`schatter-native-v1\n${file}\n${version}\n${o.size}\n${o.sha256}`);
+    const sig = (await signer(text)).toString('hex');
+    if (!verify(null, text, releaseKey(RELEASE_KEY), Buffer.from(sig, 'hex'))) fail('the private key does not belong to the RELEASE_KEY in desktop/update.js');
     writeFileSync(`${at}.sig`, `${sig}\n`);
     console.log(`${file}.sig`);
   }

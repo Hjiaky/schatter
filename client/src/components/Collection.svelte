@@ -13,7 +13,7 @@
   import { rankOf } from '../lib/protocol';
   import type { ServerConn } from '../lib/server.svelte';
   import { ODDS, TIERS, TIER_COLOUR, type Item, type Tier } from '../lib/skin';
-  import { shortId } from '../lib/util';
+  import { fingerprint } from '../lib/util';
   import CaseOpening from './CaseOpening.svelte';
   import ItemGrid, { type Shelved } from './ItemGrid.svelte';
   import Modal from './Modal.svelte';
@@ -341,7 +341,7 @@
           <UserCard
             id={me.id}
             name={conn.memberName(me.id)}
-            key={shortId(me.id)}
+            key={fingerprint(me.id)}
             fullKey={me.id}
             src={conn.avatarOf(me.id)}
             background={myPicture}

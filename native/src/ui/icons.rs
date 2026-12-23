@@ -44,6 +44,7 @@ mod tests {
             "hangup",
             "plus",
             "chevron",
+            "folder",
             "users",
             "x",
             "copy",

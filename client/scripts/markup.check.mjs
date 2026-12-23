@@ -1,5 +1,6 @@
 // Self-check for src/lib/markup.ts: `node scripts/markup.check.mjs`.
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { MAX_PIECES, linkLabel, parseInline, parseMarkup, plainText } from '../src/lib/markup.ts';
 
 const text = (s) => ({ t: 'text', text: s });
@@ -172,4 +173,12 @@ assert.deepEqual(parseInline('*a *b* *c'), [{ t: 'i', c: [text('a *b')] }, text(
 assert.deepEqual(parseInline('**a *b **c*'), [text('**a '), { t: 'i', c: [text('b *')] }, text('c*')]);
 assert.deepEqual(parseInline('http://a!!!a!!!'), [{ t: 'link', text: 'http://a!!!a', href: 'http://a!!!a' }, text('!!!')]);
 assert.deepEqual(parseMarkup('```a\n```b\nx\n```\n```c'), [{ t: 'pre', text: '```b\nx' }, { t: 'p', c: [text('```c')] }]);
+
+// The vectors the native client's tests read (`native/src/ui/markup.rs`): what this parser makes
+// of each text. After a change to markup.ts: `node scripts/markup-vectors.gen.mjs`.
+{
+  const { vectors } = await import('./markup-vectors.gen.mjs');
+  const file = readFileSync(new URL('./markup.vectors.json', import.meta.url), 'utf8').trimEnd();
+  assert.deepEqual(JSON.parse(file), JSON.parse(JSON.stringify(vectors)), 'markup.vectors.json is out of date');
+}
 console.log('markup ok');

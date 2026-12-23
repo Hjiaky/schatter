@@ -3,7 +3,7 @@
 # keeps no monitors of its own) and a window manager: tests/screens.rs.
 #
 #   apt install xserver-xorg-core xserver-xorg-video-dummy openbox \
-#     x11-xserver-utils imagemagick mesa-vulkan-drivers
+#     x11-xserver-utils xdotool imagemagick mesa-vulkan-drivers
 #   ./screens.sh [dir for screenshots]
 set -euo pipefail
 cd "$(dirname "$0")"

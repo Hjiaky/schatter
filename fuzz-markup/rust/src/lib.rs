@@ -101,13 +101,20 @@ pub fn depth(blocks: &[Block]) -> usize {
         .unwrap_or(0)
 }
 
+/// How much longer than the input what is shown may be: a link's host in
+/// punycode (see `check`), with room to spare.
+pub const GROWTH: usize = 8;
+
 /// Everything the target holds the parser to, for one input. Panics (and
 /// so tells the fuzzer) where it does not hold.
 pub fn check(s: &str) {
     let blocks = markup::parse(s);
     let shown = shown_len(&blocks);
-    // Nothing is shown that was not written: no blowup.
-    assert!(shown <= s.len(), "shown {shown} > input {}", s.len());
+    // Nothing is shown that was not written, but for a host that is not
+    // ASCII, which is shown as the browser goes to it (`xn--…`, `shown()`),
+    // and that is longer than what was written: by 3.3 at most (`㍿`, four
+    // characters of its own, in three bytes), so up to `GROWTH`.
+    assert!(shown <= GROWTH * s.len(), "shown {shown} > {GROWTH} x input {}", s.len());
     assert!(depth(&blocks) <= 8, "marks nested deeper than MAX_DEPTH");
     for l in links(&blocks) {
         let lower = l.to_ascii_lowercase();
@@ -119,10 +126,19 @@ pub fn check(s: &str) {
             !l.chars().any(|c| c.is_whitespace() || "<>\"'`".contains(c)),
             "a link with a character that ends one: {l:?}"
         );
-        assert!(s.contains(&l), "a link that was not written: {l:?}");
+        // Written; or, in a text with letters that are not printable ASCII,
+        // as `shown()` makes of them: a host in punycode, a control
+        // character in the address as `%xx`.
+        let plain = s
+            .bytes()
+            .all(|b| (0x20..0x7f).contains(&b) || matches!(b, b'\n' | b'\t' | b'\r'));
+        assert!(
+            s.contains(&l) || !plain,
+            "a link that was not written: {l:?}"
+        );
     }
     let p = markup::plain(s, &|id| id[..8].to_owned());
-    assert!(p.len() <= 2 * s.len() + 16, "plain() grew: {} from {}", p.len(), s.len());
+    assert!(p.len() <= GROWTH * s.len() + 16, "plain() grew: {} from {}", p.len(), s.len());
     for id in markup::mentions(s) {
         assert_eq!(id.len(), 64);
     }

@@ -84,9 +84,11 @@ names the version. They also need the client and the server built (`pnpm --dir c
   run only unpacked.
 - `.github/workflows/native.yml`, by hand or on a tag `native-v*`: the native block of
   `CLAUDE.md` but `interop.sh` (fmt, clippy, the MSRV 1.95, `cargo test`, `e2e.sh`), and
-  `share-sound.sh`, `wayland.sh` and `screens.sh`, then the AppImage; on Windows (on a tag, or
-  when asked) its tests, a window captured with GDI, the program drawing its window, and the
-  installer installed, started and removed.
+  `share-sound.sh`, `wayland.sh`, `wayland-share.sh` and `screens.sh`, then the Linux packages
+  (tarball, deb, rpm, AppImage), each unpacked and started once (`native/packaging/try-linux.sh`);
+  on Windows (on a tag, or when asked) its tests, a window captured the way the program does and
+  each way of capturing, the program drawing its window, and the installer installed, started,
+  run again over the running program and removed.
 
 Not in CI: `e2e/hostile.mjs`, `render.mjs`, `voice-local.mjs` and `guests.mjs`; `desktop/check.mjs
 --packaged`; `native/interop.sh`; the fuzz and attack crates below.
@@ -131,13 +133,15 @@ outside the workspace, so `cargo test --workspace` does not build them. After a 
 (cd fuzz && cargo check --locked --all-targets)
 (cd fuzz-core && cargo check --locked --all-targets)
 (cd fuzz-markup/rust && cargo check --locked --all-targets --features fuzz)
+(cd fuzz-native && cargo check --locked --all-targets)
 (cd attack && cargo check --locked)
 ```
 
 Running the fuzz targets needs nightly and cargo-fuzz (`rustup toolchain install nightly`,
 `cargo install cargo-fuzz --locked`); `attack/run.sh` builds on stable and takes about 75
 minutes for every scenario. Each directory's README says how. libFuzzer leaves a finding under
-`artifacts/<target>/`; `fuzz-core/found/` and `fuzz-markup/inputs/` hold the review's, minimised.
+`artifacts/<target>/`; `fuzz-core/found/`, `fuzz-markup/inputs/` and `native/tests/findings/`
+(which `fuzz-native`'s seeds take in) hold what they found, minimised.
 `cargo test --release --test repro` in `fuzz-markup/rust` reproduces what the review found in
 the native markup, so it fails once that is fixed; it is not a check.
 
@@ -553,7 +557,11 @@ remote debugging, and takes no switch that would run someone else's code as the 
 - [ ] **Screen share.** Share a screen. On Linux with Wayland the system's own picker appears. On
   Windows and X11 the app opens a menu at the pointer: screens first, then windows, by name. Pick
   one: the share shows that source for the others. Close the menu without picking: nothing is
-  shared. Full screen on a watched share works in the app.
+  shared. Full screen on a watched share works in the app. In the native client under Wayland,
+  stop sharing while the desktop's dialog is open: it closes. Share again: a desktop that
+  remembers (GNOME, KDE) does not ask a second time until "Ask me which screen again" in the
+  share menu; the desktop's own "stop sharing" ends the share with a message. Sharing a window
+  was never tried on a real desktop.
 - [ ] **Links.** A link in a message opens in the system browser, not in the app.
 - [ ] **Second start.** Starting `npm start` again shows the running window, no second one.
 - [ ] **Tray states.** The tray icon is grey outside voice, green in voice, red when muted, red with
@@ -627,6 +635,30 @@ desktop:
 
 - [ ] **It starts.** `cargo run --release` in `native/`: the form appears; name, address and invite
   can be typed, pasted and corrected; Connect goes to the server, a wrong address says why.
+- [ ] **Keys alone.** Without the mouse: Tab from the line to write in reaches the channels,
+  the servers, the members and the buttons, each ringed in the accent while it has the keys;
+  Return or Space presses it. A member's card opened so has the keys, ↑ ↓ move in it, Escape
+  closes it. In the settings ↑ ↓ Home End change the page; on Appearance the themes and quick
+  picks are reached and chosen, the two sliders move with ← →. Deleting a channel asks, and
+  Return answers yes, Escape no. With an input method and a keyboard other than a US one,
+  the key chosen for push to talk is the one that then works.
+- [ ] **Keys to talk.** Settings → Voice → push to talk, the key button: a modifier on its own
+  (Left Ctrl, Right Shift, Alt, Super) is taken as the key and named so; while it is held the
+  microphone is sent, and not otherwise. Caps Lock: on X11 and on Windows it is taken, and
+  works while the window is in front, also if Caps Lock is on; under Wayland pressing it ends
+  the choice without taking it, and the settings say that this desktop tells a program nothing
+  of that key. The gate's line on the meter goes to the right end, -10 dB.
+- [ ] **A term's explanation.** On Settings → Appearance, Tab to "An accent colour of my
+  own": the explanation opens under it, and closes when Tab moves on. Return opens it again and
+  it stays until Escape (which leaves the settings open), a click elsewhere or Tab. Near the
+  foot of the window it stands above the term. Below 640 points of width the settings' pages
+  stand above the page, three to a row.
+- [ ] **Attention.** With the window behind another: B joins the voice channel, writes a
+  direct message, pokes. The entry in the taskbar asks to be looked at (as the desktop shows
+  that) and stops once the window is in front. With "Also notify me when someone reacts"
+  on, B's reaction to a message of A's is a notification; a click opens the channel.
+- [ ] **Less motion.** Settings → Appearance, "Show less motion": faces stop talking, a
+  dialog appears without travelling, liquid metal stands still. Off again: they move.
 - [ ] **Sound.** With B in the browser in the same voice channel: each hears the other without
   echo, crackling or a delay that grows. Mute: B hears nothing and sees it. Deafen: nothing is
   heard. Ten minutes: the delay is what it was at the start.
@@ -675,26 +707,23 @@ desktop:
 - [ ] **Sharing.** Share from the native client: B sees the whole screen, readable, at the
   rate chosen in the settings. Then one monitor of two, then one window, with and without the
   pointer. Under Wayland the desktop's dialog asks what to share, and B sees that.
-  What a picture costs, 2026-12-15 (`cargo run --release -p schatter-video --example measure`;
-  made-up pictures, a page of "text" that scrolls twice a second with a quarter that always
-  moves; four virtual cores of a Xeon at 2.1 GHz with AVX2, nothing else running; milliseconds,
-  mean):
+  What a picture costs, 2026-12-21 (`cargo test --release -p schatter-video` with `--test speed`
+  and `how_long`, and `--example measure -- 1920 1080 30 6000000 scenes`, with and without
+  `motion`; made-up pictures; four virtual cores with AVX2, nothing else running;
+  milliseconds, mean):
 
   | | before | now |
   | --- | --- | --- |
-  | a look at the X11 screen, 1920 × 1080 | 11.3 (through the socket) | 3.0 (shared memory) |
-  | a copy of a picture that already fits | 4.8 | none |
-  | BGRA to I420, 1920 × 1080 | 3.6 | 1.2 |
-  | encode, 1920 × 1080, text and code | 27 | 15 to 18 |
-  | encode, 1920 × 1080, games and video | 27 | 6 to 8 |
-  | encode, 2560 × 1440, games and video | 41 | 12 |
-  | decode to pixels, 1920 × 1080 | 15 | 7 to 9 |
-  | decode to pixels, 2560 × 1440 | 21 | 12 to 15 |
+  | BGRA to I420, 1920 × 1080 | 3.6 | 1.3 |
+  | 3840 × 2160 made 1920 × 1080, and to I420 | 12.9 | 4.4 |
+  | encode, 1920 × 1080, scrolling text beside a video | 10.7 | 7.5 |
+  | encode, 1920 × 1080, six screens as text and code | — | 10 to 13 |
+  | encode, 1920 × 1080, the same as games and video | — | 6 to 13 |
+  | a watched screen to pixels, 1920 × 1080 | 4.0 | 0.7 |
+  | a watched screen to pixels, 1920 × 1080 drawn at 1280 × 720 | 6.4 | 2.5 |
 
-  So on that machine a share in 1920 × 1080 has time for 60 pictures a second as games and
-  video and for 45 as text and code, where it had time for 23; and a screen that does not
-  change costs a look and a comparison (4 ms), not an encoded picture. Encoded in software
-  on both systems: no graphics card was asked, and none was there to ask.
+  Encoded in software: no graphics card was asked, and none was there to ask. A screen that
+  does not change is encoded like any other.
 - [ ] **The screen's sound.** On Linux with PipeWire, share with sound while a video plays: B
   hears the video and not A's voice twice; A's own soundboard is not in it. Then
   `native/share-sound.sh` on that machine.
@@ -707,6 +736,22 @@ desktop:
   list there: sound, sharing with the screen's sound, keys outside the window. What is
   kept lands in `%APPDATA%\Schatter\native`. Uninstall.
 - [ ] **The AppImage** starts on another distribution than the one it was built on.
+- [ ] **Updating.** On a server that offers a newer version with its `.sig`: the notice, Update,
+  Restart, and the program is the new version with everything kept, as an AppImage and as
+  installed on Windows. Take the `.sig` away and restart the server: no notice.
+- [ ] **Guests.** On a server in guest mode, join with an invite: only the lobby and what else is
+  open to guests is there, its chat open, and nothing is offered that is then refused. A
+  moderator makes the guest a member from their card: the other channels appear at once.
+- [ ] **Files of all channels.** As an admin, Files in the server's menu: "All channels" stands
+  first, a file sent in any channel appears in it, and a press on its channel goes there.
+- [ ] **The deb and the rpm.** `apt install ./schatter-native-…-amd64.deb` on Debian or Ubuntu,
+  `dnf install ./schatter-native-…-x86_64.rpm` on Fedora: Schatter is in the desktop's menu with
+  its icon, starts from there, its window has the icon in the dock, and the software centre
+  shows it with its description. Removing the package leaves no entry behind.
+- [ ] **The Windows installer.** Its pages in English and German; the entries in the Start menu
+  and on the desktop have the icon; the program's properties show name and version; "Installed
+  apps" lists it with version and size and uninstalls it. Run the installer while Schatter
+  runs: it asks to quit it first.
 - [ ] **Speed.** With a graphics card, a channel of a few thousand messages scrolls without
   stutter while a screen is watched.
 - [ ] **Coming back.** Network off for a minute, then on: "Connection lost" shows, then it is

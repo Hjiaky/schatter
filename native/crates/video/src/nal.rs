@@ -128,6 +128,22 @@ impl<'a> Bits<'a> {
         let k = self.ue()? as i64;
         Ok(if k % 2 == 1 { (k + 1) / 2 } else { -(k / 2) })
     }
+
+    /// Whether what is left is `rbsp_trailing_bits()` and nothing more:
+    /// a one, then zeros to the end of the unit.
+    fn only_trailing(&mut self) -> bool {
+        if self.bit() != Ok(1) {
+            return false;
+        }
+        while self.left > 0 {
+            if self.bit() != Ok(0) {
+                return false;
+            }
+        }
+        self.bytes[self.at.min(self.bytes.len())..]
+            .iter()
+            .all(|&b| b == 0)
+    }
 }
 
 /// Reads a sequence parameter set up to the size of its pictures: that
@@ -206,6 +222,12 @@ fn sps_head(unit: &[u8]) -> Result<(u32, u32, Bits<'_>, bool), String> {
     Ok((width as u32, height as u32, bits, frames_only == 1))
 }
 
+/// The size a sequence parameter set announces, and whether its pictures
+/// are frames only (not fields).
+pub(crate) fn sps_frames(unit: &[u8]) -> Result<(u32, u32, bool), String> {
+    sps_head(unit).map(|(width, height, _, frames_only)| (width, height, frames_only))
+}
+
 /// The size in pixels, before cropping, of the pictures a sequence parameter
 /// set (the whole NAL unit, header byte included) announces. `Err` when the
 /// set cannot be read.
@@ -265,8 +287,201 @@ fn vui_colour(bits: &mut Bits<'_>, frames_only: bool, usual: Colour) -> Result<C
     Ok(Colour { full_range, bt709 })
 }
 
+/// How a baseline stream's pictures are coded, as its sequence parameter
+/// set says: what its slice headers are read with, and what a set written
+/// in its place has to keep for them to stay readable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Coding {
+    /// `seq_parameter_set_id`, at most 31.
+    pub id: u32,
+    /// The bits of `frame_num`: `log2_max_frame_num_minus4 + 4`, 4..=16.
+    pub frame_num_bits: u32,
+    /// `pic_order_cnt_type` 0: the bits of `pic_order_cnt_lsb` (4..=16);
+    /// `None` for type 2, where the order is the order of coding. Type 1
+    /// is not taken.
+    pub order_bits: Option<u32>,
+    /// `max_num_ref_frames`, at most 16.
+    pub references: u32,
+    /// `gaps_in_frame_num_value_allowed_flag`.
+    pub gaps: bool,
+    /// Macroblocks across and down (frames only: a map unit is one).
+    pub macroblocks: (u32, u32),
+    /// `direct_8x8_inference_flag`.
+    pub direct_8x8: bool,
+}
+
+/// What a picture parameter set of a constrained baseline stream says
+/// that its slices are read with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PictureSet {
+    /// `pic_parameter_set_id`, at most 255.
+    pub id: u32,
+    /// The sequence parameter set it belongs to.
+    pub sps: u32,
+}
+
+/// The beginning of a slice header, as far as it is read here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SliceHead {
+    pub first_mb: u32,
+    /// 0 P, 2 I (the type modulo 5; B, SP and SI are refused).
+    pub kind: u32,
+    pub frame_num: u32,
+    /// `pic_order_cnt_lsb`, where the order is coded.
+    pub order_lsb: Option<u32>,
+    /// `nal_ref_idc` is not 0: the picture is kept for others.
+    pub reference: bool,
+}
+
+/// The [`Coding`] of a sequence parameter set (the whole NAL unit, header
+/// byte included), if it is one of the baseline profile (66) whose
+/// pictures are frames: anything else is an `Err`. (Its constraint flags
+/// are not read: whether it is constrained shows in its picture parameter
+/// set and its slices.)
+pub(crate) fn sps_coding(unit: &[u8]) -> Result<Coding, String> {
+    if unit_type(unit) != NAL_SPS {
+        return Err("not a sequence parameter set".into());
+    }
+    let mut bits = Bits::new(unit.get(1..).unwrap_or(&[]));
+    if bits.bits(8)? != 66 {
+        return Err("parameter set is not of the baseline profile".into());
+    }
+    bits.bits(16)?; // constraint flags, level_idc
+    let id = bits.ue()?;
+    if id > 31 {
+        return Err("parameter set has too large an id".into());
+    }
+    let frame_num_bits = bits.ue()?.saturating_add(4);
+    if frame_num_bits > 16 {
+        return Err("parameter set has too long a frame number".into());
+    }
+    let order_bits = match bits.ue()? {
+        0 => {
+            let lsb = bits.ue()?.saturating_add(4);
+            if lsb > 16 {
+                return Err("parameter set has too long a picture order".into());
+            }
+            Some(lsb)
+        }
+        2 => None,
+        _ => return Err("parameter set has a picture order type not taken".into()),
+    };
+    let references = bits.ue()?;
+    if references > 16 {
+        return Err("parameter set has too many reference frames".into());
+    }
+    let gaps = bits.bit()? == 1;
+    let across = bits.ue()?.saturating_add(1);
+    let down = bits.ue()?.saturating_add(1);
+    if across > MAX_DIMENSION / 16 || down > MAX_DIMENSION / 16 {
+        return Err("parameter set has too large a picture".into());
+    }
+    if bits.bit()? != 1 {
+        return Err("parameter set allows fields".into());
+    }
+    let direct_8x8 = bits.bit()? == 1;
+    Ok(Coding {
+        id,
+        frame_num_bits,
+        order_bits,
+        references,
+        gaps,
+        macroblocks: (across, down),
+        direct_8x8,
+    })
+}
+
+/// A picture parameter set (the whole NAL unit), if what it says is what
+/// constrained baseline allows: CAVLC, one slice group, no weighted
+/// prediction, no redundant pictures, nothing of the High profiles after.
+pub(crate) fn pps_constrained(unit: &[u8]) -> Result<PictureSet, String> {
+    if unit_type(unit) != NAL_PPS {
+        return Err("not a picture parameter set".into());
+    }
+    let mut bits = Bits::new(unit.get(1..).unwrap_or(&[]));
+    let id = bits.ue()?;
+    let sps = bits.ue()?;
+    if id > 255 || sps > 31 {
+        return Err("picture parameter set has too large an id".into());
+    }
+    if bits.bit()? != 0 {
+        return Err("picture parameter set asks for CABAC".into());
+    }
+    bits.bit()?; // bottom_field_pic_order_in_frame_present_flag
+    if bits.ue()? != 0 {
+        return Err("picture parameter set has slice groups".into());
+    }
+    for _ in 0..2 {
+        if bits.ue()? > 31 {
+            return Err("picture parameter set has too many references".into());
+        }
+    }
+    if bits.bit()? != 0 || bits.bits(2)? != 0 {
+        return Err("picture parameter set asks for weighted prediction".into());
+    }
+    for _ in 0..3 {
+        if !(-26..=25).contains(&bits.se()?) {
+            return Err("picture parameter set has a quantiser out of range".into());
+        }
+    }
+    bits.bit()?; // deblocking_filter_control_present_flag
+    bits.bit()?; // constrained_intra_pred_flag
+    if bits.bit()? != 0 {
+        return Err("picture parameter set has redundant pictures".into());
+    }
+    if !bits.only_trailing() {
+        return Err("picture parameter set goes on past baseline".into());
+    }
+    Ok(PictureSet { id, sps })
+}
+
+/// The beginning of the header of a slice (the whole NAL unit, of type 1
+/// or 5) of the stream `coding` and `pps` describe. Slices of B, SP or SI
+/// type, or of another picture parameter set, are an `Err`, and so is an
+/// IDR picture that is not intra.
+pub(crate) fn slice_head(
+    unit: &[u8],
+    coding: &Coding,
+    pps: &PictureSet,
+) -> Result<SliceHead, String> {
+    let header = unit.first().copied().ok_or("an empty slice")?;
+    let idr = header & 0x1f == NAL_IDR;
+    let mut bits = Bits::new(unit.get(1..).unwrap_or(&[]));
+    let first_mb = bits.ue()?;
+    let kind = match bits.ue()? {
+        kind @ (0 | 2 | 5 | 7) => kind % 5,
+        1 | 6 => return Err("a B slice".into()),
+        3 | 4 | 8 | 9 => return Err("a switching slice".into()),
+        _ => return Err("a slice of an unknown type".into()),
+    };
+    if idr && kind != 2 {
+        return Err("a keyframe with a slice that is not intra".into());
+    }
+    if bits.ue()? != pps.id {
+        return Err("a slice of another picture parameter set".into());
+    }
+    let frame_num = bits.bits(coding.frame_num_bits as u8)?;
+    if idr {
+        if frame_num != 0 {
+            return Err("a keyframe whose frame number is not 0".into());
+        }
+        bits.ue()?; // idr_pic_id
+    }
+    let order_lsb = match coding.order_bits {
+        Some(count) => Some(bits.bits(count as u8)?),
+        None => None,
+    };
+    Ok(SliceHead {
+        first_mb,
+        kind,
+        frame_num,
+        order_lsb,
+        reference: header & 0x60 != 0,
+    })
+}
+
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -290,7 +505,7 @@ mod tests {
     }
 
     /// The same, with these bits after "frames only".
-    fn sps_with(width_mbs: u32, height_mbs: u32, tail: &[bool]) -> Vec<u8> {
+    pub(crate) fn sps_with(width_mbs: u32, height_mbs: u32, tail: &[bool]) -> Vec<u8> {
         let mut bits: Vec<bool> = Vec::new();
         let ue = |bits: &mut Vec<bool>, value: u32| {
             let v = value as u64 + 1;

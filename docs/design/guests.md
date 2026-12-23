@@ -97,4 +97,4 @@ Planned: a guest is told only of themselves, moderators and above, and whoever w
 channels they see. It is a stage of its own because `ready` lists the members once for all, and
 every change of a member (coming, going, a name, a picture) goes to everyone. For guests both have to
 be told per reader, and `members_get` has to refuse who is not theirs to know. Until then a guest
-sees the whole member list (Known gaps 32).
+sees the whole member list (Known gaps 37).

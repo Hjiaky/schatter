@@ -1,6 +1,7 @@
 // English, the source language. Keys start with `dialogs.`.
 export default {
   'dialogs.addServer.title': 'Add a server',
+  'dialogs.addServer.sees': 'The server sees your network address, and your name, picture and key.',
   'dialogs.addServer.label': 'Address or invite link',
 
   'dialogs.invite.title': 'Invite people',

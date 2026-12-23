@@ -9,7 +9,7 @@
 
 use std::time::Instant;
 
-use schatter_video::{Content, Decoder, Encoder, Picture, is_keyframe};
+use schatter_video::{Content, Decoder, Encoder, Picture, hardware_encoder, is_keyframe};
 
 fn page(width: u32, height: u32, tick: u32) -> Picture {
     let (w, h) = (width as usize, height as usize);
@@ -82,6 +82,17 @@ fn stream(name: &str, mut encode: impl FnMut(&Picture, bool) -> Result<Vec<u8>, 
     );
 }
 
+/// How the screen is read.
+#[cfg(windows)]
+fn way(capturer: &schatter_video::capture::Capturer) -> &'static str {
+    capturer.way().map_or("nothing yet", |way| way.name())
+}
+
+#[cfg(not(windows))]
+fn way(_: &schatter_video::capture::Capturer) -> &'static str {
+    "X11"
+}
+
 fn main() {
     println!(
         "schatter probe {}, {} cores",
@@ -102,21 +113,19 @@ fn main() {
             match failed {
                 Some(why) => println!("screen: FAILED: {why}"),
                 None => println!(
-                    "screen: {w}x{h}, read {}, {:.1} ms a look",
-                    if capturer.shared() {
-                        "the fast way"
-                    } else {
-                        "the slow way"
-                    },
+                    "screen: {w}x{h}, read by {}, {:.1} ms a look",
+                    way(&capturer),
                     at.elapsed().as_secs_f64() * 1000.0 / 60.0
                 ),
             }
         }
         Err(why) => println!("screen: cannot be read: {why}"),
     }
-    #[cfg(windows)]
-    match schatter_video::MfEncoder::new(1920, 1080, 30.0, 6_000_000) {
-        Ok(mut card) => stream("graphics card", |p, k| card.encode(p, k)),
+    match hardware_encoder(1920, 1080, 30.0, 6_000_000) {
+        Ok(mut card) => {
+            let name = format!("graphics card ({})", card.name());
+            stream(&name, |p, k| card.encode(p, k));
+        }
         Err(why) => println!("graphics card: no encoder ({why})"),
     }
     for (name, content) in [

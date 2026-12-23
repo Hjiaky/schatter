@@ -11,7 +11,7 @@
   import { people } from '../lib/people.svelte';
   import { MAX_POKE_LEN, rankOf, type Role } from '../lib/protocol';
   import { MAX_VOLUME } from '../lib/settings.svelte';
-  import { ONE_DECIMAL, copyText, formatBytes, formatDate, formatDayShort, formatSpan, settle, shortId } from '../lib/util';
+  import { ONE_DECIMAL, copyText, formatBytes, formatDate, formatDayShort, formatSpan, fingerprint, settle } from '../lib/util';
   import Icon from './Icon.svelte';
   import UserCard from './UserCard.svelte';
 
@@ -376,7 +376,7 @@
     <UserCard
       {id}
       name={self ? t('people.nameYou', { name }) : name}
-      key={shortId(id)}
+      key={fingerprint(id)}
       fullKey={id}
       src={conn.avatarOf(id)}
       background={conn.cardOf(id)}
