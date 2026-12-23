@@ -242,15 +242,14 @@ or does something the web client cannot:
   it stands beside the element the menu was opened on, as the web's does;
   a mention inside a message has none, and its card stands where the menu
   was opened.
-- **What moves over a picture out of a case** is laid over it, where the
-  web blends it: the gloss is white up to 0.3 at its middle (the web's
-  0.55 as `overlay`, which lightens about half as much), the foil the
-  same colours at 0.13, 0.07 on gold (the web burns them in as
-  `color-dodge` at 0.2 and 0.1, which leaves the dark parts dark); Rune
-  blends no other way. A picture among many (the shelf, the strip) has
-  the web's own foil at rest, drawn into it by resvg. The drift and the
-  stars are set ten times a second, where a browser moves them every
-  frame; the gloss follows every movement of the pointer.
+- **What moves over a picture out of a case**: the gloss and the foil are
+  burnt into the picture by the web's own arithmetic (`overlay`,
+  `color-dodge`), worked out here since Rune's layers cannot blend so. The
+  drift and the stars are set ten times a second, where a browser moves
+  them every frame; the gloss follows every movement of the pointer. The
+  stars are letters, in the font each system has for them.
+- **The edge of a shape in such a picture** may differ from a browser's by
+  a pixel, most where a tile is small and the screen's density is 1.
 - **The strip's mark** jumps past the strip's edges here; the web clips
   its own jump at them (`.view` hides what overflows), so there it hardly
   shows. The crate is made lower by its scale and wider by the room

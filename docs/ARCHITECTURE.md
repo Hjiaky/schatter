@@ -1386,9 +1386,9 @@ the two entries having no source; `native/rune-tests.sh` runs Rune's own
 tests of what was changed, in a checkout of Rune with the copy laid over
 it. `third_party/rune/README.md` says how to carry the copy to a newer
 commit, and that a fork of Rune, or Rune itself, is the better home.
-resvg 0.45.1 is copied the same way into `third_party/resvg/`, with three
-fixes to its filters so that the pictures out of cases come out as a
-browser draws them (`third_party/resvg/SCHATTER.md`; see Cases below).
+resvg 0.45.1 is copied the same way into `third_party/resvg/`, changed to
+draw the pictures out of cases as Chromium does
+(`third_party/resvg/SCHATTER.md` lists each change; see Cases below).
 
 ```
   ui.rs, ui/  the window; a State per server, drawn       (the window's thread)
@@ -2079,17 +2079,19 @@ browser draws them (`third_party/resvg/SCHATTER.md`; see Cases below).
   `case_opened` only while one is asked for, a refusal only by the error
   that names `case_open`, ten seconds of patience. A picture is the web's
   SVG, the same to the byte, drawn by resvg (liquid metal painted
-  directly), which is built from a copy in `third_party/resvg/` with three
-  fixes to its filters (`SCHATTER.md` there): before them haze, flames and
-  the turned noise of four finishes came out wholly otherwise than in a
-  browser, and a test now holds every finish to pictures Chromium drew
-  (`native/tests/skins`). It is drawn on a `skins` thread
+  directly), which is built from a copy in `third_party/resvg/` that takes
+  its noise, blur, colours, gradients and edges from Chromium's drawing
+  (`SCHATTER.md` there); what still differs is the edge of a shape. Tests
+  hold the SVG to the web's own for 3600 looks, and every finish to
+  pictures Chromium drew (`native/tests/skins`); `native/skins.mjs` asks
+  both programs for as many seeds as one likes.
+  It is drawn on a `skins` thread
   of its own: 32 waiting and 128 kept (600 × 192 pixels at most each,
   under 60 MB), the one drawn longest ago going first; what finds the
   queue full is asked for at a later drawing. The strip of an opening is
   thrown when a case is asked for (its tiles mean nothing), and its
-  pictures are asked for then: every tile at a quarter of its size (76 ×
-  28) in the order they come by, then the last ten and what follows at
+  pictures are asked for then: every tile at a quarter of its size (75 ×
+  26 at most) in the order they come by, then the last ten and what follows at
   their size, 68 pictures in all, within the same queue and what is kept.
   What a tier lays over a picture and moves (`ui/sheen.rs`: the gloss
   under the pointer, the foil that drifts and follows it, the stars of
