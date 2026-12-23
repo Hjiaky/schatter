@@ -1679,12 +1679,14 @@ async fn a_film_in_the_chat() {
     app.expect("closed", |l| l == "TRACE dialog closed").await;
     app.expect("a window", |l| l == "TRACE film window").await;
     tokio::time::sleep(Duration::from_millis(3000)).await;
-    click(FILM_PAUSE.0, FILM_PAUSE.1);
-    app.expect("on", |l| l == "TRACE play playing").await;
+    // Set while it stands: little of it is left, and playing it would be
+    // over before a slow machine has the menu open.
     click(FILM_MORE.0, FILM_MORE.1);
     tokio::time::sleep(Duration::from_millis(600)).await;
     click(FILM_TWICE.0, FILM_TWICE.1);
     app.expect("faster", |l| l == "TRACE film rate 2").await;
+    click(FILM_PAUSE.0, FILM_PAUSE.1);
+    app.expect("on", |l| l == "TRACE play playing").await;
     app.expect("over", |l| l == "TRACE play done").await;
     screenshot("film-6-over");
 }

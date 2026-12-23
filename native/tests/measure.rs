@@ -120,6 +120,7 @@ async fn serve(dir: &Path, name: &str) -> (SocketAddr, String, oneshot::Sender<(
             own_address().map_or_else(String::new, |a| format!(",{a}"))
         ),
         format!("--data-dir={}", dir.display()),
+        "--guest-mode=off".to_owned(),
         format!("--name={name}"),
         "--max-connects-per-minute=0".to_owned(),
         "--max-connections-per-ip=0".to_owned(),
