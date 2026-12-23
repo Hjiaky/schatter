@@ -125,7 +125,7 @@ export default {
   'sidebar.app.updateLoading': 'Loading version {version} from {server}: {part} %',
   'sidebar.app.updateLoaded': 'Version {version} is loaded. Restart the app now to install it? A call you are in ends.',
   'sidebar.app.restart': 'Restart now',
-  'sidebar.app.updateFailed': 'Version {version} from {server} could not be installed. <link>Download it yourself</link>',
+  'sidebar.app.updateFailed': 'Version {version} from {server} could not be installed.',
   'sidebar.app.updateReady': 'A new version of Schatter is ready on this server.',
   'sidebar.app.reload': 'Reload',
   'sidebar.app.later': 'Later',

@@ -23,7 +23,7 @@ Nothing else is a reason for the app. It is the same client, in its own window.
 | Bridge | `window.schatterDesktop`, set by the preload script, absent in a browser | The client checks for it; no build flag, no second client build. |
 | Platforms | Linux (AppImage) and Windows (installer, `.exe`). macOS: not built. | Operator asked for both. |
 | Build | GitHub Actions, on a tag `v*`: one job on `ubuntu-latest`, one on `windows-latest`, each builds its own package (section 13). | No cross-building, and the same build for everyone. |
-| Updates | No silent update. The app shows "Version x is available from <host>" when a server it is connected to offers a newer one (section 12). On the user's "Update" it loads the package, checks it against the size and hash the server gave, asks before restarting, and installs: the installer on Windows, the AppImage replaced on Linux. Where it cannot (not an AppImage, no HTTPS) the notice carries the download link. | ponytail: a silent updater needs signed releases; add it with code signing. |
+| Updates | No silent update. The app shows "Version x is available from <host>" when a server it is connected to offers a newer one (section 12). On the user's "Update" it loads the package, checks it against the size and hash the release key signed, asks before restarting, and installs: the installer on Windows, the AppImage replaced on Linux. Where it cannot (not an AppImage, no HTTPS) the notice carries the download link. | Offers the release key did not sign are not shown. |
 
 ## 3. The bridge
 
@@ -54,7 +54,7 @@ Main to renderer:
 Besides these, the bridge carries `version`; the screen share's sound on Linux (`shareAudio`,
 `shareSources`, `sharePick`); what the window picked for a share is called, told once
 (`shareTitle`); whether video is encoded on the graphics card (`gpuEncoding`,
-`setGpuEncoding`); and the app updating itself (`canUpdate`, `update`, `restartToUpdate`,
+`setGpuEncoding`); and the app updating itself (`canUpdate`, `offerSigned`, `update`, `restartToUpdate`,
 `onUpdateProgress`). The preload script (`desktop/preload.js`) exposes these and nothing else
 with `contextBridge`, and main takes a message only from the main frame of the app's window at
 `app://schatter`. `nodeIntegration` off,
@@ -148,7 +148,7 @@ app out itself.
   `Schatter-<version>-setup.exe`. The server does not contain them (about 100 MB each: they do
   not belong in the binary) and does not build them.
 - `GET /api/info` gains `desktop: {version, linux?, windows?}`, each package as
-  `{url, sha256, size}`, built from what is in that directory at start. Absent when the directory is empty. Feature `desktop`.
+  `{url, sha256, size, sig?}`, built from what is in that directory at start. Absent when the directory is empty. Feature `desktop`.
 - `GET /desktop/{file}`: no login, streamed, `Content-Disposition: attachment`, only names that
   match the two patterns above. The rate limit of the other public routes applies.
 - Browser client: a "Get the desktop app" entry in the settings dialog (About), shown when the server
@@ -167,9 +167,9 @@ that name. In the browser a server can only touch its own page; the app holds th
 identity key for every server. So: the client offers the download only from the server whose
 page it was loaded from, the app's notice names the server that offers the version, and the
 Windows installer is unsigned until there is a certificate (Windows shows a warning on first
-start). Signing both packages and checking the signature in the app is the real fix and is not
-in this design; it weighs more since the app installs what a server offers when its user says
-so. Not tried on a real machine yet: the installer run on Windows (`--updated /S --force-run`)
+start). The app's updater does not trust the server: it takes only packages signed with the
+release key it was built with (`desktop/update.js`, `desktop/sign.mjs`). That is not the code
+signing Windows asks for, and does not cover a package loaded in a browser. Not tried on a real machine yet: the installer run on Windows (`--updated /S --force-run`)
 and the restart into the new AppImage.
 
 ## 13. Release build on GitHub
@@ -179,8 +179,9 @@ and the restart into the new AppImage.
 1. `linux` (ubuntu-latest) and `windows` (windows-latest): check out, build the client, build
    the package with `electron-builder`, upload it as an artifact. The tag must equal the
    version in `desktop/package.json`, or the job fails.
-2. `release`: collects both packages, writes `SHA256SUMS` (`sha256sum` over both), creates the
-   GitHub release for the tag with the three files. Actions are pinned by commit hash;
+2. `release`: collects both packages, writes `SHA256SUMS` (`sha256sum` over both), signs the
+   packages for the updater if the secret `SCHATTER_RELEASE_KEY` is there, and creates the
+   GitHub release for the tag with these files. Actions are pinned by commit hash;
    `permissions: contents: write` on this job only.
 3. The server binary is not built here: it is built in the container it runs in.
 
@@ -192,7 +193,8 @@ What the hashes are good for, and what not:
 - The server lists each package's SHA-256 in `/api/info` (`desktop.linux.sha256`, …) and the
   download entry shows it. From the same server that hands out the file this proves nothing
   against that server; it lets a user compare with the release page.
-- They are not a signature. Nobody can check them without a trusted copy of the list.
+- They are not a signature. Nobody can check them without a trusted copy of the list. The
+  `.sig` beside each package is one, which the app checks when it updates itself.
   ponytail: build provenance (`actions/attest-build-provenance`) is free for public
   repositories only; turn it on when the repository is opened.
 

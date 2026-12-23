@@ -705,7 +705,9 @@ The operator puts `Schatter-<n.n.n>.AppImage` and `Schatter-<n.n.n>-setup.exe`
 into `{data_dir}/desktop/`. At start the server lists the highest version
 (numeric compare; symlinks and directories are ignored) and hashes the files.
 `/api/info` then carries `desktop: {version, linux?, windows?}` with
-`{url, sha256, size}` per package, and `features` gains `desktop`. The info
+`{url, sha256, size, sig?}` per package, and `features` gains `desktop`.
+`sig` is what `<package>.sig` beside it holds, if that is 128 hex digits: the
+server passes it on and does not know the key. The info
 object is shared, so the field also travels in the WebSocket handshake and
 `server` frames. `GET
 /desktop/{file}` streams a listed file as an attachment, without login; any
@@ -728,7 +730,14 @@ download only from the server whose page it was loaded from, the app's notice
 ("Version x of the app is available from <host>") names the host of the
 server that offers the version (never the name the server gives itself), and the app never downloads or installs by itself:
 only when the user presses "Update" in that notice (or in the settings) does it load the
-package, and it asks again before it restarts into it. What a server says about its package
+package, and it asks again before it restarts into it. Nor does it take the server's word for
+what the package is: each one is signed with the release key (Ed25519), whose public half is
+in the app (`RELEASE_KEY` in `desktop/update.js`), over the lines `schatter-desktop-v1`, file
+name, version, size and SHA-256 joined by line breaks. The name says for which system it is, and the
+version that an old package is not a new one. An offer that is not signed so is not shown at
+all (`offerSigned`), and refused if the page asks for it all the same. An app built without a
+release key takes no update from anyone; the release workflow does not build one.
+The private half is kept by the maintainer (`desktop/sign.mjs`, README). What a server says about its package
 reaches the main process through the page and is checked there once more: HTTPS only, the path
 exactly `/desktop/<the name of this system's package of that version>`, a version above the
 app's own (never back), a hash of 64 hex digits, a size of at most 1 GiB. No redirect is
@@ -739,8 +748,9 @@ without its windows and starts the app; on Linux the new AppImage is renamed ove
 one (same directory; it takes the new version's name if the old one still had its release
 name) and started. A copy that cannot replace itself (not an AppImage, a directory it may not
 write to, a server without HTTPS) shows the link to the download as before. The hash proves
-the download arrived whole, not that the package is honest: it comes from the same server
-(known gap 18).
+that the package is the one the release key signed. Where the app says that an update failed
+it gives no link to the package, which may be the wrong one. In a browser, and by the link of a
+copy that cannot replace itself, a package is loaded with nothing to check it (known gap 18).
 The native client does the same with `native`: the link opens in the
 browser. A `desktop` field
 with a foreign or malformed `url`, or a version that is not `n.n.n`, is
@@ -754,7 +764,7 @@ files from `app://schatter/` (with the server's CSP) and runs the page with
 only way out is `window.schatterDesktop`: `version`, `setVoiceState`,
 `setUnread`, `setBackground`, `setKeys`, `setWords`, `notify`, `flash`, `onKey`, `onOpen`,
 `gpuEncoding` and `setGpuEncoding`, the share's sound and title below, and for the app updating
-itself `canUpdate`, `update`, `restartToUpdate`, `onUpdateProgress` (`desktop/preload.js`).
+itself `canUpdate`, `offerSigned`, `update`, `restartToUpdate`, `onUpdateProgress` (`desktop/preload.js`).
 Main takes a message only from the main frame of its window at `app://schatter`, and
 treats every argument as untrusted: states and keys are checked against fixed sets, text is
 cut short, and only `app://schatter` gets the microphone, screen capture,
@@ -2183,16 +2193,19 @@ numbers:
     certificates until then.
 18. Outside the server itself: the base images are pinned by digest and
     pnpm by version, but the Debian packages the image installs are those
-    of the day it is built. Releases are not signed; `SHA256SUMS` lies
+    of the day it is built. Releases are signed for the desktop app's updater alone; `SHA256SUMS` lies
     next to what it sums, so it shows a broken download and not a
     replaced one. Build provenance is attested only while the repository
     is public: GitHub offers no attestations to a private one without
-    Enterprise Cloud. The desktop app installs a package on its user's word
-    from any server it is connected to, checked only against the hash that
-    same server gave: a server someone joined can hand them a program that
-    then holds their identity for every server, if they press "Update" on
-    the notice that names its host. A release key the app knows, and a
-    signature the server passes on, would close it. A certificate given
+    Enterprise Cloud. The desktop app updates itself only to a package the
+    release key signed, but a package loaded by hand is checked by nobody:
+    the first one, one behind the link shown to a copy that cannot replace
+    itself, and every one of the native client, whose notice of a newer
+    version opens a link and is shown on the server's word. Desktop apps up
+    to 0.1.13 still install what any server they are connected to hands
+    them, if their user presses "Update". A release key that is lost or
+    stolen can only be replaced by a release its users install by hand:
+    the app knows one key and no way to revoke it. A certificate given
     with `--tls-cert` is read once. With `--domain`, a renewal that keeps
     failing is only in the server's log (an error once it has failed for a
     day, or when renewal stops); nothing tells the owner in the client,

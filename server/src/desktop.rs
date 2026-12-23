@@ -12,6 +12,9 @@ pub struct Package {
     pub file: String,
     pub sha256: String,
     pub size: u64,
+    /// The release key's signature from `<file>.sig`, passed on for the app
+    /// to check; the server does not know the key.
+    pub sig: Option<String>,
     /// The file the scan read, as [`open`] finds it again.
     pub stamp: Stamp,
 }
@@ -49,14 +52,7 @@ impl Stamp {
 /// was opened: a regular file of `stamp`, or nothing. One open, and every
 /// check on the handle, so nothing can be swapped in between.
 pub fn open(path: &Path, stamp: Stamp) -> Option<std::fs::File> {
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW);
-    }
-    let file = options.open(path).ok()?;
+    let file = open_plain(path).ok()?;
     let meta = file.metadata().ok()?;
     (meta.is_file() && Stamp::of(&meta) == stamp).then_some(file)
 }
@@ -76,7 +72,11 @@ impl Desktop {
     pub fn info(&self) -> serde_json::Value {
         let one = |p: &Option<Package>| {
             p.as_ref().map(|p| {
-                serde_json::json!({"url": format!("/desktop/{}", p.file), "sha256": p.sha256, "size": p.size})
+                let mut v = serde_json::json!({"url": format!("/desktop/{}", p.file), "sha256": p.sha256, "size": p.size});
+                if let Some(sig) = &p.sig {
+                    v["sig"] = sig.as_str().into();
+                }
+                v
             })
         };
         let mut v = serde_json::json!({"version": self.version});
@@ -135,7 +135,8 @@ fn package_name(name: &str, kind: Kind) -> Option<(&str, bool)> {
     Some((v, windows))
 }
 
-fn package(dir: &Path, file: &str) -> Option<Package> {
+/// Opens a file to read, not through a link at the end of its path.
+fn open_plain(path: &Path) -> std::io::Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -143,7 +144,30 @@ fn package(dir: &Path, file: &str) -> Option<Package> {
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NOFOLLOW);
     }
-    let mut f = options.open(dir.join(file)).ok()?;
+    options.open(path)
+}
+
+/// The signature beside the package `file`: 128 hex digits and white space
+/// around them, or nothing.
+fn signature(dir: &Path, file: &str) -> Option<String> {
+    let path = dir.join(format!("{file}.sig"));
+    // Looked at first: opening a pipe would wait for its writer.
+    if !std::fs::symlink_metadata(&path).ok()?.is_file() {
+        return None;
+    }
+    let mut text = String::new();
+    open_plain(&path)
+        .ok()?
+        .take(256)
+        .read_to_string(&mut text)
+        .ok()?;
+    let sig = text.trim();
+    (sig.len() == 128 && sig.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| sig.to_ascii_lowercase())
+}
+
+fn package(dir: &Path, file: &str) -> Option<Package> {
+    let mut f = open_plain(&dir.join(file)).ok()?;
     let meta = f.metadata().ok()?;
     if !meta.is_file() {
         return None;
@@ -167,6 +191,7 @@ fn package(dir: &Path, file: &str) -> Option<Package> {
         file: file.to_owned(),
         sha256,
         size,
+        sig: signature(dir, file),
         stamp,
     })
 }
@@ -289,6 +314,39 @@ mod tests {
             native.windows.unwrap().file,
             "schatter-native-0.2.0-windows-x86_64-setup.exe"
         );
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn scan_passes_on_a_signature_and_nothing_else() {
+        let d = dir();
+        let name = "Schatter-0.1.0.AppImage";
+        let beside = d.join(format!("{name}.sig"));
+        std::fs::write(d.join(name), b"abc").unwrap();
+        let sig = || scan(&d).unwrap().linux.unwrap().sig;
+        assert_eq!(sig(), None);
+        std::fs::write(&beside, format!("{}\n", "AB".repeat(64))).unwrap();
+        assert_eq!(sig(), Some("ab".repeat(64)));
+        assert_eq!(
+            scan(&d).unwrap().info()["linux"]["sig"],
+            serde_json::json!("ab".repeat(64))
+        );
+        for bad in [
+            String::new(),
+            "ab".repeat(63),
+            "ab".repeat(65),
+            "zz".repeat(64),
+            "ab".repeat(1 << 20),
+        ] {
+            std::fs::write(&beside, bad).unwrap();
+            assert_eq!(sig(), None);
+        }
+        std::fs::write(&beside, [0xff; 128]).unwrap();
+        assert_eq!(sig(), None);
+        std::fs::remove_file(&beside).unwrap();
+        std::fs::create_dir(&beside).unwrap();
+        assert_eq!(sig(), None);
+        assert!(scan(&d).unwrap().info()["linux"].get("sig").is_none());
         std::fs::remove_dir_all(d).unwrap();
     }
 

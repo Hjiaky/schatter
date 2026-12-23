@@ -3,6 +3,15 @@
 The version number belongs to the desktop app. The web client is served by
 the server and gets the same changes as soon as the server is updated.
 
+## Unreleased
+
+**Desktop app**
+- The app updates itself only to versions signed with Schatter's release
+  key, and no longer mentions any other. Before, any server you were
+  connected to could offer a program of its own as an update, and pressing
+  Update ran it. In an older version, press Update only if you trust the
+  server the notice names.
+
 ## 0.1.13 (2026-12-01)
 
 **Cases**
