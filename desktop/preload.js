@@ -24,6 +24,7 @@ contextBridge.exposeInMainWorld('schatterDesktop', {
   gpuEncoding: () => ipcRenderer.sendSync('gpu-encoding'),
   setGpuEncoding: (on) => ipcRenderer.invoke('gpu-encoding-set', on),
   canUpdate: ipcRenderer.sendSync('update-can'),
+  offerSigned: (offer) => ipcRenderer.sendSync('update-signed', offer),
   update: (offer) => ipcRenderer.invoke('update', offer),
   restartToUpdate: () => ipcRenderer.invoke('update-restart'),
   onUpdateProgress: (fn) => {

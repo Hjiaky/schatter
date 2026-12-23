@@ -981,10 +981,12 @@
               <button class="btn primary" onclick={() => app.restartToUpdate()}>{t('sidebar.app.restart')}</button>
             {:else if offer}
               <p class="hint">{t('sidebar.app.updateOffer', { version: offer.version, server: offer.server })}</p>
-              <p class="hint">{t('settings.about.updateHint', { server: offer.server })}</p>
               {#if offer.self}
+                <p class="hint">{t('settings.about.updateSigned')}</p>
                 <button class="btn" onclick={() => app.loadAppUpdate(offer)}>{t('sidebar.app.update')}</button>
               {:else}
+                <!-- The browser loads it, and nothing checks what it gets. -->
+                <p class="hint">{t('settings.about.updateHint', { server: offer.server })}</p>
                 <p class="hint">
                   <a href={offer.href} target="_blank" rel="noopener">{t('settings.about.download', { version: offer.version })}</a>
                   ({formatBytes(offer.size)})

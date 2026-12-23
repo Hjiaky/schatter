@@ -5,7 +5,7 @@ import { Inbox } from './inbox.svelte';
 import type { InboxEntry } from './inbox';
 import { t, tn } from './i18n.svelte';
 import { plainText } from './markup';
-import { MAX_NAME_LEN, desktopOffer, desktopUpdate, limitOf, nameProblem, newerVersion, shouldNotice, type ChannelKind, type DesktopKey, type DesktopWord, type Ephemeral, type Message } from './protocol';
+import { MAX_NAME_LEN, desktopOffer, desktopUpdate, limitOf, nameProblem, newerVersion, shouldNotice, type AppPackage, type ChannelKind, type DesktopKey, type DesktopWord, type Ephemeral, type Message } from './protocol';
 import { ServerConn, type ConnHooks, type Poke, type ReactionToMine } from './server.svelte';
 import { LocalSounds } from './sounds.svelte';
 import { Settings } from './settings.svelte';
@@ -58,10 +58,14 @@ export interface AppOffer {
   href: string;
   sha256: string;
   size: number;
+  sig?: string;
   server: string;
   base: string;
   self: boolean;
 }
+
+/** An offer as the app's main process takes it. */
+const packageOf = (o: { href: string; sha256: string; size: number; version: string; sig?: string }): AppPackage => ({ url: o.href, sha256: o.sha256, size: o.size, version: o.version, sig: o.sig });
 
 export class App {
   identity = $state<Identity>(loadIdentity());
@@ -257,6 +261,8 @@ export class App {
       // Only a server reached over HTTPS is heard on this (`desktopUpdate`), so the package comes over HTTPS too.
       const o = s.info && desktopUpdate(s.info, s.base);
       if (!o || !newerVersion(o.version, desktop.version)) continue;
+      // Nothing is said of a package the release key did not sign: a server could name any program.
+      if (desktop.offerSigned?.(packageOf(o)) !== true) continue;
       // The host, not the name: a server chooses its own name.
       offers.push({ ...o, server: new URL(s.base).host, base: s.base, self: desktop.canUpdate === true && o.href.startsWith('https:') });
     }
@@ -275,15 +281,15 @@ export class App {
   }
 
   /** The app only: the version it is loading, or has loaded, to replace itself with. `putOff`: its notice is closed. */
-  appUpdate = $state<{ version: string; server: string; href: string; state: 'loading' | 'ready' | 'failed'; part: number; putOff: boolean } | null>(null);
+  appUpdate = $state<{ version: string; server: string; state: 'loading' | 'ready' | 'failed'; part: number; putOff: boolean } | null>(null);
 
   /** Loads the offered version. Only ever called from a click: the app replaces itself on the user's word alone. */
   async loadAppUpdate(o: AppOffer): Promise<void> {
     const desktop = window.schatterDesktop;
     if (!desktop?.update || !o.self || this.appUpdate?.state === 'loading' || this.appUpdate?.state === 'ready') return;
-    const mine = { version: o.version, server: o.server, href: o.href, part: 0, putOff: false };
+    const mine = { version: o.version, server: o.server, part: 0, putOff: false };
     this.appUpdate = { ...mine, state: 'loading' };
-    const r = await desktop.update({ url: o.href, sha256: o.sha256, size: o.size, version: o.version }).catch(() => 'failed');
+    const r = await desktop.update(packageOf(o)).catch(() => 'failed');
     // Also when its notice was closed meanwhile: the question about the restart is asked.
     this.appUpdate = { ...mine, part: 100, state: r === 'ready' ? 'ready' : 'failed' };
   }

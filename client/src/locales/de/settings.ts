@@ -184,6 +184,7 @@ const de: Record<keyof typeof en, string> = {
   'settings.about.unreleased': 'Noch nicht veröffentlicht',
   'settings.about.current': 'Diese Version',
   'settings.about.update': 'App aktualisieren',
+  'settings.about.updateSigned': 'Die App hat geprüft, dass diese Version mit dem Release-Schlüssel von Schatter signiert ist, und prüft das Paket vor dem Installieren noch einmal.',
   'settings.about.updateHint': 'Die neue Version kommt von {server}. Nimm sie nur von einem Server, dem du vertraust: Die App hält deine Identität für jeden Server.',
   'settings.about.getApp': 'Desktop-App holen',
   'settings.about.appHint':

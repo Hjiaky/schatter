@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { download, intact, newer, offerOk, placeAppImage } from './update.js';
+import { download, intact, newer, offerOk, placeAppImage, signedText } from './update.js';
 
 const ORIGIN = 'app://schatter';
 // What a run in development takes from outside: `--auto` and `--probe-lock` for this
@@ -221,7 +221,7 @@ const fromApp = (e) => {
 // What is not from there is dropped; an answer that is waited for is null, or a refusal.
 const ipc = {
   on: (channel, fn) => ipcMain.on(channel, (e, ...args) => void (fromApp(e) && fn(e, ...args))),
-  sync: (channel, fn) => ipcMain.on(channel, (e) => (e.returnValue = fromApp(e) ? fn() : null)),
+  sync: (channel, fn) => ipcMain.on(channel, (e, ...args) => (e.returnValue = fromApp(e) ? fn(...args) : null)),
   handle: (channel, fn) =>
     ipcMain.handle(channel, (e, ...args) => {
       if (!fromApp(e)) throw new Error('refused');
@@ -322,8 +322,8 @@ function sweepUpdate() {
 /** The download in progress or done: `{ offer, file, ready }`; null for none. */
 let update = null;
 /** 'ready' when the package of the offer is loaded and is what was said; 'refused' or 'failed' otherwise. */
-async function loadUpdate(given, can, fetchFn, progress) {
-  const offer = can ? offerOk(given, process.platform, app.getVersion()) : null;
+async function loadUpdate(given, can, fetchFn, progress, key) {
+  const offer = can ? offerOk(given, process.platform, app.getVersion(), key) : null;
   if (!offer) return 'refused';
   if (update) return update.ready && update.offer.sha256 === offer.sha256 ? 'ready' : 'refused';
   const file = updateFile(offer.file);
@@ -565,6 +565,8 @@ function start() {
     // The app updating itself: only on the user's word, which the page brings. See `loadUpdate`.
     sweepUpdate();
     ipc.sync('update-can', () => canUpdate());
+    // The page tells of an offer only if this is true: what the release key did not sign is not shown.
+    ipc.sync('update-signed', (offer) => offerOk(offer, process.platform, app.getVersion()) !== null);
     ipc.handle('update', (_e, offer) => loadUpdate(offer, canUpdate(), (url, init) => net.fetch(url, init), (part) => win?.webContents.send('update-progress', part)));
     ipc.handle('update-restart', () => installUpdate());
     // Whether video is encoded on the graphics card: as asked for (from the next start on) and as
@@ -1095,12 +1097,17 @@ async function runChecks(win) {
     return seen.join() === '1,1,1,2,2,2' && alive[0] && alive[1] === 'function' ? '' : `trims ${seen}, page ${alive}`;
   });
   await check('update', async () => {
-    const { createHash } = await import('node:crypto');
+    const { createHash, generateKeyPairSync, sign } = await import('node:crypto');
+    // A release key of this check's own, and another that the app does not know.
+    const [ours, theirs] = [generateKeyPairSync('ed25519'), generateKeyPairSync('ed25519')];
+    const KEY = ours.publicKey.export({ type: 'spki', format: 'der' }).subarray(-32).toString('hex');
+    const signed = (o, by = ours) => ({ ...o, sig: sign(null, signedText({ ...o, file: String(o.url).split('/').pop() }), by.privateKey).toString('hex') });
     const body = Buffer.from('a package '.repeat(5000));
     const sha256 = createHash('sha256').update(body).digest('hex');
-    const good = { url: 'https://chat.example/desktop/Schatter-9.0.0.AppImage', sha256, size: body.length, version: '9.0.0' };
+    const good = signed({ url: 'https://chat.example/desktop/Schatter-9.0.0.AppImage', sha256, size: body.length, version: '9.0.0' });
+    const setup = signed({ ...good, url: 'https://chat.example/desktop/Schatter-9.0.0-setup.exe' });
     // What a server may say about a package, and all it may not.
-    if (offerOk(good, 'linux', '0.1.0')?.host !== 'chat.example') return 'a sound offer was refused';
+    if (offerOk(good, 'linux', '0.1.0', KEY)?.host !== 'chat.example') return 'a sound offer was refused';
     const bad = [
       null, 'text', [], {},
       { ...good, url: 'http://chat.example/desktop/Schatter-9.0.0.AppImage' },
@@ -1115,17 +1122,30 @@ async function runChecks(win) {
       { ...good, sha256: sha256.slice(1) }, { ...good, sha256: 'z'.repeat(64) }, { ...good, sha256: null },
       { ...good, size: 0 }, { ...good, size: -1 }, { ...good, size: 1.5 }, { ...good, size: 2 ** 31 }, { ...good, size: '5' },
     ];
-    const taken = bad.findIndex((o) => offerOk(o, 'linux', '0.1.0') !== null);
+    // Signed as they stand, so that each is refused for what is wrong with it and not for want of a signature.
+    const taken = bad.findIndex((o) => offerOk(o?.url ? signed(o) : o, 'linux', '0.1.0', KEY) !== null);
     if (taken >= 0) return `took offer ${JSON.stringify(bad[taken])}`;
-    if (offerOk(good, 'win32', '0.1.0') || !offerOk({ ...good, url: 'https://chat.example/desktop/Schatter-9.0.0-setup.exe' }, 'win32', '0.1.0')) return 'the package of another system';
+    // What the release key did not sign: no signature, one of another key, one of another package.
+    const unsigned = [
+      { ...good, sig: undefined }, { ...good, sig: null }, { ...good, sig: '' }, { ...good, sig: 7 }, { ...good, sig: [good.sig] },
+      { ...good, sig: good.sig.slice(2) }, { ...good, sig: '0'.repeat(128) }, signed(good, theirs),
+      { ...good, sha256: 'b'.repeat(64) }, { ...good, size: good.size + 1 }, { ...good, sig: setup.sig },
+      { ...good, version: '9.0.1', url: 'https://chat.example/desktop/Schatter-9.0.1.AppImage' },
+    ];
+    const forged = unsigned.findIndex((o) => offerOk(o, 'linux', '0.1.0', KEY) !== null);
+    if (forged >= 0) return `took what is not signed: ${JSON.stringify(unsigned[forged])}`;
+    // Another server may pass the same package on; without a release key nothing is taken, and the app's own does not know this check's.
+    if (!offerOk({ ...good, url: good.url.replace('chat.example', 'other.example') }, 'linux', '0.1.0', KEY)) return 'a signed package from another server was refused';
+    if (['', null, 'zz', KEY.slice(2)].some((k) => offerOk(good, 'linux', '0.1.0', k)) || offerOk(good, 'linux', '0.1.0')) return 'took an offer without the right release key';
+    if (offerOk(good, 'win32', '0.1.0', KEY) || !offerOk(setup, 'win32', '0.1.0', KEY)) return 'the package of another system';
     if (!newer('0.10.0', '0.9.0') || newer('1.0.0', '1.0.0') || newer('1.0', '0.1.0')) return 'versions are compared wrongly';
     // The page: a copy that is not installed cannot update itself, whatever it is handed.
-    const page = await run(`(async () => [schatterDesktop.canUpdate, await schatterDesktop.update(${JSON.stringify(good)}), await schatterDesktop.update(null), await schatterDesktop.restartToUpdate()])()`);
-    if (page.join() !== 'false,refused,refused,false') return `the page got ${page}`;
+    const page = await run(`(async () => [schatterDesktop.canUpdate, await schatterDesktop.update(${JSON.stringify(good)}), await schatterDesktop.update(null), await schatterDesktop.restartToUpdate(), schatterDesktop.offerSigned(${JSON.stringify(process.platform === 'win32' ? setup : good)}), schatterDesktop.offerSigned(null)])()`);
+    if (page.join() !== 'false,refused,refused,false,false,false') return `the page got ${page}`;
     // The download, from senders that keep their word and ones that do not.
     const dir = fs.mkdtempSync(path.join(app.getPath('temp'), 'schatter-update-check-'));
     try {
-      const o = offerOk(good, 'linux', '0.1.0');
+      const o = offerOk(good, 'linux', '0.1.0', KEY);
       const sends = (chunks, status = 200) => async () => new Response(new ReadableStream({ start: (c) => (chunks.forEach((x) => c.enqueue(x)), c.close()) }), { status });
       const file = path.join(dir, 'loaded');
       const parts = [];
@@ -1149,15 +1169,17 @@ async function runChecks(win) {
       }
       // The whole way but the restart: loaded once, a second offer meanwhile is refused.
       update = null;
-      const mine = process.platform === 'win32' ? { ...good, url: 'https://chat.example/desktop/Schatter-9.0.0-setup.exe' } : good;
-      const first = await loadUpdate(mine, true, sends([body]), () => {});
-      const again = await loadUpdate(mine, true, sends([other]), () => {});
-      const second = await loadUpdate({ ...mine, sha256: 'b'.repeat(64) }, true, sends([body]), () => {});
+      const mine = process.platform === 'win32' ? setup : good;
+      const first = await loadUpdate(mine, true, sends([body]), () => {}, KEY);
+      const again = await loadUpdate(mine, true, sends([other]), () => {}, KEY);
+      const second = await loadUpdate(signed({ ...mine, sha256: 'b'.repeat(64) }), true, sends([body]), () => {}, KEY);
       const kept = update && (await intact(update.offer, update.file));
-      const cannot = await loadUpdate(mine, false, sends([body]), () => {});
+      const cannot = await loadUpdate(mine, false, sends([body]), () => {}, KEY);
+      update = null;
+      const stranger = await loadUpdate(signed(mine, theirs), true, sends([body]), () => {}, KEY);
       update = null;
       sweepUpdate();
-      if (first !== 'ready' || again !== 'ready' || second !== 'refused' || !kept || cannot !== 'refused' || fs.existsSync(UPDATE_DIR)) return `loaded ${first}, again ${again}, another ${second}, kept ${kept}, cannot ${cannot}`;
+      if (first !== 'ready' || again !== 'ready' || second !== 'refused' || !kept || cannot !== 'refused' || stranger !== 'refused' || fs.existsSync(UPDATE_DIR)) return `loaded ${first}, again ${again}, another ${second}, kept ${kept}, cannot ${cannot}, a stranger's ${stranger}`;
       // Linux: the new package takes the place of the old one, under the new version's name if the old one had its own.
       for (const [name, want] of [['Schatter-0.1.0.AppImage', 'Schatter-9.0.0.AppImage'], ['chat.AppImage', 'chat.AppImage']]) {
         const current = path.join(dir, name);

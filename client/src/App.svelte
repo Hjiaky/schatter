@@ -127,11 +127,8 @@
       <button class="btn primary" data-testid="app-update-restart" onclick={() => app.restartToUpdate()}>{t('sidebar.app.restart')}</button>
       <button class="btn" onclick={() => (u.putOff = true)}>{t('sidebar.app.later')}</button>
     {:else}
-      <span>
-        <T k="sidebar.app.updateFailed" params={{ version: u.version, server: u.server }}>
-          {#snippet link(words: string)}<a href={u.href} target="_blank" rel="noopener">{words}</a>{/snippet}
-        </T>
-      </span>
+      <!-- No link to the package: what is wrong with it may be that it is not the one that was signed. -->
+      <span>{t('sidebar.app.updateFailed', { version: u.version, server: u.server })}</span>
       <button class="btn" onclick={() => (app.appUpdate = null)}>{t('sidebar.dismiss')}</button>
     {/if}
   </p>

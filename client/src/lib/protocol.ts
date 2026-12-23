@@ -64,9 +64,22 @@ export interface DesktopPackage {
   url: string;
   sha256: string;
   size: number;
+  /** The release key's signature, 128 hex digits, where the operator put one beside the package. The app alone checks it. */
+  sig?: string;
 }
 
-const VERSION = /^\d+\.\d+\.\d+$/;
+/** A package as it is handed to the app's main process, which checks all of it. */
+export interface AppPackage {
+  url: string;
+  sha256: string;
+  size: number;
+  version: string;
+  sig?: string;
+}
+
+// As in the app (desktop/update.js), which is handed what is read here.
+const VERSION = /^\d{1,6}\.\d{1,6}\.\d{1,6}$/;
+const MAX_PACKAGE_URL = 300;
 
 /** Whether version `a` is above `b`, part by part as numbers (0.10.0 is above 0.9.0). False unless both are `n.n.n`. */
 export function newerVersion(a: string, b: string): boolean {
@@ -85,16 +98,17 @@ export function shouldNotice(offered: string, own: string, noticed: string): boo
 export function desktopOffer(
   info: ServerInfo,
   base: string,
-): { version: string; href: string; sha256: string; size: number } | null {
+): { version: string; href: string; sha256: string; size: number; sig?: string } | null {
   const d = info.desktop;
   if (!d || typeof d.version !== 'string' || !VERSION.test(d.version)) return null;
   const ua = navigator.userAgent;
   const p = ua.includes('Windows') ? d.windows : ua.includes('Linux') && !ua.includes('Android') ? d.linux : undefined;
-  if (!p || typeof p.url !== 'string' || !p.url.startsWith('/desktop/')) return null;
+  if (!p || typeof p.url !== 'string' || p.url.length > MAX_PACKAGE_URL || !p.url.startsWith('/desktop/')) return null;
   if (typeof p.sha256 !== 'string' || !/^[0-9a-f]{64}$/i.test(p.sha256) || !Number.isFinite(p.size)) return null;
   const href = new URL(p.url, base);
-  if (href.origin !== new URL(base).origin) return null;
-  return { version: d.version, href: href.href, sha256: p.sha256, size: p.size };
+  if (href.origin !== new URL(base).origin || href.href.length > MAX_PACKAGE_URL) return null;
+  const sig = typeof p.sig === 'string' && /^[0-9a-f]{128}$/i.test(p.sig) ? { sig: p.sig } : {};
+  return { version: d.version, href: href.href, sha256: p.sha256, size: p.size, ...sig };
 }
 
 /**
@@ -982,12 +996,14 @@ export interface DesktopBridge {
    * AppImage in a directory it may write to. Absent in an app older than the updater.
    */
   canUpdate?: boolean;
+  /** Whether the app takes this offer: newer, for this system, and signed by the release key it knows. */
+  offerSigned?(offer: AppPackage): boolean;
   /**
-   * Loads the package a server offers and compares it with the size and hash given. Only ever
-   * called because the user asked. 'refused': not an offer the app takes (not HTTPS, not newer,
-   * not this system's package), or another one is loaded already.
+   * Loads the package a server offers and compares it with the size and hash signed. Only ever
+   * called because the user asked. 'refused': not an offer the app takes (not signed, not HTTPS,
+   * not newer, not this system's package), or another one is loaded already.
    */
-  update?(offer: { url: string; sha256: string; size: number; version: string }): Promise<'ready' | 'refused' | 'failed'>;
+  update?(offer: AppPackage): Promise<'ready' | 'refused' | 'failed'>;
   /** Installs what `update` loaded and starts the app again. False when that did not work. */
   restartToUpdate?(): Promise<boolean>;
   /** How much of the package is loaded, in per cent. */

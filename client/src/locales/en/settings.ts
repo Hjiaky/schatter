@@ -178,6 +178,7 @@ export default {
   'settings.about.unreleased': 'Not released yet',
   'settings.about.current': 'This version',
   'settings.about.update': 'Update the app',
+  'settings.about.updateSigned': 'The app has checked that this version is signed with the Schatter release key, and checks the package again before it installs it.',
   'settings.about.updateHint': 'The new version comes from {server}. Only take it from a server you trust: the app holds your identity for every server.',
   'settings.about.getApp': 'Get the desktop app',
   'settings.about.appHint':

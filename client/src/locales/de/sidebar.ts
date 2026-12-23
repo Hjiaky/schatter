@@ -126,7 +126,7 @@ const de: Record<keyof typeof en, string> = {
   'sidebar.app.updateLoading': 'Version {version} wird von {server} geladen: {part} %',
   'sidebar.app.updateLoaded': 'Version {version} ist geladen. Die App jetzt neu starten, um sie zu installieren? Ein laufendes Gespräch endet.',
   'sidebar.app.restart': 'Jetzt neu starten',
-  'sidebar.app.updateFailed': 'Version {version} von {server} konnte nicht installiert werden. <link>Selbst herunterladen</link>',
+  'sidebar.app.updateFailed': 'Version {version} von {server} konnte nicht installiert werden.',
   'sidebar.app.updateReady': 'Auf diesem Server liegt eine neue Version von Schatter bereit.',
   'sidebar.app.reload': 'Neu laden',
   'sidebar.app.later': 'Später',

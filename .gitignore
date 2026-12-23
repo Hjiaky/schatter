@@ -6,3 +6,6 @@ node_modules
 *.db-shm
 *.db-wal
 .DS_Store
+
+# The private release key (README.md, "Desktop app: releases").
+*.pem

@@ -216,7 +216,28 @@ would belong to nothing. It says so and removes nothing.
 ## Desktop app: releases
 
 The desktop app (`desktop/`) is released as an AppImage and a Windows
-installer. To cut a release:
+installer. The app updates itself only to packages signed with the release
+key. Make that key once, on a computer you trust, before the first release:
+
+```bash
+node desktop/sign.mjs keygen schatter-release.pem
+```
+
+Commit the line it prints as `RELEASE_KEY` in `desktop/update.js`: until then
+no app updates itself, and the release workflow refuses to build. Keep
+`schatter-release.pem` out of the repository and keep a copy of it: without it
+no installed app can be updated, and whoever has it can hand every user a
+program. Either store its text as the repository secret `SCHATTER_RELEASE_KEY`,
+and the workflow signs whatever it built, so everyone who can push to the
+repository, and every package the build uses, is trusted with it; or keep it
+offline (safer), download the packages of a release you know to be
+yours, sign them, and add the `.sig` files to the release:
+
+```bash
+SCHATTER_RELEASE_KEY_FILE=schatter-release.pem node desktop/sign.mjs sign Schatter-*.AppImage Schatter-*-setup.exe
+```
+
+To cut a release:
 
 1. Bump `version` in `desktop/package.json` and commit.
 2. Tag it `v<version>` (it must match, or the workflow fails) and push the tag.
@@ -225,7 +246,9 @@ installer. To cut a release:
 `.github/workflows/ci.yml`. Then it builds both packages, runs the app's
 checks on Linux, starts the AppImage and the installed Windows app once each,
 and publishes `Schatter-<version>.AppImage`, `Schatter-<version>-setup.exe`
-and `SHA256SUMS` as a GitHub release. The packages are not signed.
+and `SHA256SUMS` as a GitHub release. With the key as a secret it adds a `.sig`
+for each package. The Windows installer carries no certificate, so Windows
+warns about it.
 
 To verify a download: `sha256sum -c --ignore-missing SHA256SUMS`. That shows a
 broken download, not a replaced one: the sums lie next to what they sum. While
@@ -235,11 +258,15 @@ built by the workflow from the tagged commit. GitHub does not offer this to a
 private repository, so there it is left out.
 
 The app updates itself when its user asks it to: a server that offers a
-newer version (below) is named in a notice with an Update button. It needs
+newer version (below), signed with the release key, is named in a notice with
+an Update button. It needs
 HTTPS, and on Linux an AppImage in a directory the user may write to.
 
 A server offers the app to its users when the two files are in
-`data/desktop/` next to its database, under exactly these names. The server
+`data/desktop/` next to its database, under exactly these names. Put the `.sig`
+of each beside it: without it browsers still get the download, but no app is
+told of the version. A server from before the signatures does not pass them on:
+update the server too. The server
 reads that directory at start only: restart it after copying new files.
 
 The native client (`native/`) is offered the same way: its workflow
