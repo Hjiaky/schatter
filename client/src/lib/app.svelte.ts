@@ -313,11 +313,15 @@ export class App {
     this.settings.save();
   }
 
-  /** The browser only: the package of the server this page came from. */
-  get homeOffer(): ReturnType<typeof desktopOffer> {
+  /** The browser only: the packages of the server this page came from, one for each app it hands out. */
+  get homeOffers(): (NonNullable<ReturnType<typeof desktopOffer>> & { app: 'desktop' | 'native' })[] {
     const home = originBase();
     const info = home && !window.schatterDesktop ? this.servers.find((s) => s.base === home)?.info : null;
-    return info && home ? desktopOffer(info, home) : null;
+    if (!info || !home) return [];
+    return (['native', 'desktop'] as const).flatMap((app) => {
+      const offer = desktopOffer(info, home, app);
+      return offer ? [{ app, ...offer }] : [];
+    });
   }
 
   /** Registers the keys; resolves to the names refused. */

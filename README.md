@@ -298,6 +298,10 @@ The native client (`native/`) is offered the same way: its workflow
 GitHub release with `SHA256SUMS` (and provenance, as above); put them in the
 same directory. Only releases (`n.n.n`) are offered, not release candidates.
 
+With the packages of both there, the web client lets people choose, in the
+settings under "About": the Rust client or the app with the web client. With
+one of them there, it offers that one.
+
 Distributions that forbid unprivileged user namespaces (Ubuntu 24.04 and
 later) may refuse to start the AppImage, because Electron's sandbox needs
 them. Allow it for this one program (an AppArmor profile for the AppImage) or

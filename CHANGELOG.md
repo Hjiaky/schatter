@@ -25,6 +25,12 @@ the server and gets the same changes as soon as the server is updated.
   channels" at the top of the file browser, sorted by date, size, name,
   person or channel, with a field to filter by name.
 
+**Two apps to choose from**
+- In the browser, the settings offer two apps for your computer where the
+  server has both: the Rust client, a program of its own with no browser
+  inside, and the app with the web client, as before. The Rust client is
+  new and makes an identity of its own; you can bring yours along.
+
 **Desktop app**
 - The app updates itself only to versions signed with Schatter's release
   key, and no longer mentions any other. Before, any server you were

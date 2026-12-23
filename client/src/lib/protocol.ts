@@ -23,7 +23,15 @@ export interface ServerInfo {
   /** The server's picture: `/api/avatar/{icon}`. */
   icon?: string;
   /** Desktop app packages this server hands out. */
-  desktop?: { version: string; linux?: DesktopPackage; windows?: DesktopPackage };
+  desktop?: Packages;
+  /** The same of the native client, the one written in Rust. */
+  native?: Packages;
+}
+
+interface Packages {
+  version: string;
+  linux?: DesktopPackage;
+  windows?: DesktopPackage;
 }
 
 /** What a server allows, as it says so itself. The optional ones are missing on older servers. */
@@ -96,12 +104,16 @@ export function shouldNotice(offered: string, own: string, noticed: string): boo
   return newerVersion(offered, own) && (noticed === '' || newerVersion(offered, noticed));
 }
 
-/** The package this system can run, if the server offers one and says nothing odd about it. `base` is the server's address. */
+/**
+ * The package this system can run, if the server offers one and says nothing odd about it. `base`
+ * is the server's address, `kind` which of the two apps: the web client's, or the native one.
+ */
 export function desktopOffer(
   info: ServerInfo,
   base: string,
+  kind: 'desktop' | 'native' = 'desktop',
 ): { version: string; href: string; sha256: string; size: number; sig?: string } | null {
-  const d = info.desktop;
+  const d = info[kind];
   if (!d || typeof d.version !== 'string' || !VERSION.test(d.version)) return null;
   const ua = navigator.userAgent;
   const p = ua.includes('Windows') ? d.windows : ua.includes('Linux') && !ua.includes('Android') ? d.linux : undefined;

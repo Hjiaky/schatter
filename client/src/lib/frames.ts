@@ -142,7 +142,8 @@ export function readServerInfo(v: unknown): ServerInfo | undefined {
   const icon = id(v.icon, HASH);
   if (icon) info.icon = icon;
   // Read further where it is used (`desktopOffer`).
-  if (isObj(v.desktop)) info.desktop = v.desktop as ServerInfo['desktop'];
+  if (isObj(v.desktop)) info.desktop = v.desktop as unknown as ServerInfo['desktop'];
+  if (isObj(v.native)) info.native = v.native as unknown as ServerInfo['native'];
   info.name = readName(v.name, limitsOf(info).server, '');
   return info;
 }

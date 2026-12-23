@@ -789,7 +789,7 @@ listed.
 Trust: whoever runs a server can hand its visitors any program under that
 name. In the browser a server can only touch its own page; the app holds the
 user's identity key for every server. So the browser client offers the
-download only from the server whose page it was loaded from, the app's notice
+downloads (of `desktop` and of `native`, to choose from) only from the server whose page it was loaded from, the app's notice
 ("Version x of the app is available from <host>") names the host of the
 server that offers the version (never the name the server gives itself), and the app never downloads or installs by itself:
 only when the user presses "Update" in that notice (or in the settings) does it load the
