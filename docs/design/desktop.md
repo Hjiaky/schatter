@@ -159,7 +159,7 @@ app out itself.
   The first version with the updater has to be installed by hand once.
 - Hosted server: the deploy copies the packages into `data/desktop/` (a new step in
   `schatter-deploy`'s book: the operator's machine downloads the release with `gh release
-  download`, checks `SHA256SUMS`, and sends the files over SSH; the container gets no GitHub
+  download`, checks `SHA256SUMS`, and sends the files, each `.sig` too, over SSH; the container gets no GitHub
   credentials).
 
 **What this means for trust.** Whoever runs a server can hand its visitors any program under

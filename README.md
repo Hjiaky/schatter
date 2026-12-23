@@ -228,8 +228,9 @@ no app updates itself, and the release workflow refuses to build. Keep
 `schatter-release.pem` out of the repository and keep a copy of it: without it
 no installed app can be updated, and whoever has it can hand every user a
 program. Either store its text as the repository secret `SCHATTER_RELEASE_KEY`,
-and the workflow signs; or keep it offline (safer: then whoever takes over the
-GitHub account cannot sign), download the packages of a release you know to be
+and the workflow signs whatever it built, so everyone who can push to the
+repository, and every package the build uses, is trusted with it; or keep it
+offline (safer), download the packages of a release you know to be
 yours, sign them, and add the `.sig` files to the release:
 
 ```bash
@@ -264,7 +265,8 @@ HTTPS, and on Linux an AppImage in a directory the user may write to.
 A server offers the app to its users when the two files are in
 `data/desktop/` next to its database, under exactly these names. Put the `.sig`
 of each beside it: without it browsers still get the download, but no app is
-told of the version. The server
+told of the version. A server from before the signatures does not pass them on:
+update the server too. The server
 reads that directory at start only: restart it after copying new files.
 
 The native client (`native/`) is offered the same way: its workflow

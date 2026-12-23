@@ -77,7 +77,9 @@ export interface AppPackage {
   sig?: string;
 }
 
-const VERSION = /^\d+\.\d+\.\d+$/;
+// As in the app (desktop/update.js), which is handed what is read here.
+const VERSION = /^\d{1,6}\.\d{1,6}\.\d{1,6}$/;
+const MAX_PACKAGE_URL = 300;
 
 /** Whether version `a` is above `b`, part by part as numbers (0.10.0 is above 0.9.0). False unless both are `n.n.n`. */
 export function newerVersion(a: string, b: string): boolean {
@@ -101,10 +103,10 @@ export function desktopOffer(
   if (!d || typeof d.version !== 'string' || !VERSION.test(d.version)) return null;
   const ua = navigator.userAgent;
   const p = ua.includes('Windows') ? d.windows : ua.includes('Linux') && !ua.includes('Android') ? d.linux : undefined;
-  if (!p || typeof p.url !== 'string' || !p.url.startsWith('/desktop/')) return null;
+  if (!p || typeof p.url !== 'string' || p.url.length > MAX_PACKAGE_URL || !p.url.startsWith('/desktop/')) return null;
   if (typeof p.sha256 !== 'string' || !/^[0-9a-f]{64}$/i.test(p.sha256) || !Number.isFinite(p.size)) return null;
   const href = new URL(p.url, base);
-  if (href.origin !== new URL(base).origin) return null;
+  if (href.origin !== new URL(base).origin || href.href.length > MAX_PACKAGE_URL) return null;
   const sig = typeof p.sig === 'string' && /^[0-9a-f]{128}$/i.test(p.sig) ? { sig: p.sig } : {};
   return { version: d.version, href: href.href, sha256: p.sha256, size: p.size, ...sig };
 }

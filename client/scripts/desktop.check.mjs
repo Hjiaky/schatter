@@ -16,6 +16,10 @@ assert.equal(desktopOffer(info(pkg({ url: 'javascript:alert(1)' })), base), null
 assert.equal(desktopOffer(info(pkg({ url: 'https://other.example/x' })), base), null);
 assert.equal(desktopOffer(info(pkg({ url: '/desktop//other.example/x' })), base)?.href, 'https://chat.example/desktop//other.example/x');
 assert.equal(desktopOffer(info(pkg(), '1.0'), base), null);
+// Nothing of any length is read further, or handed to the app's main process.
+assert.equal(desktopOffer(info(pkg(), `${'9'.repeat(7)}.0.0`), base), null);
+assert.equal(desktopOffer(info(pkg({ url: `/desktop/${'x'.repeat(300)}` })), base), null);
+assert.equal(desktopOffer(info(pkg({ url: `/desktop/${'ü'.repeat(100)}` })), base), null);
 assert.equal(desktopOffer(info(pkg({ sha256: 'a'.repeat(63) })), base), null);
 // A signature goes on to the app as it is, if it can be one; the app's main process checks it.
 assert.equal(desktopOffer(info(pkg({ sig: 'ab'.repeat(64) })), base)?.sig, 'ab'.repeat(64));

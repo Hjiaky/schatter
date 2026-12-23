@@ -2205,7 +2205,9 @@ numbers:
     to 0.1.13 still install what any server they are connected to hands
     them, if their user presses "Update". A release key that is lost or
     stolen can only be replaced by a release its users install by hand:
-    the app knows one key and no way to revoke it. A certificate given
+    the app knows one key and no way to revoke it, nor a single signed
+    release: a server can offer one that is newer than the app but not the
+    newest, or say nothing of a newer one. A certificate given
     with `--tls-cert` is read once. With `--domain`, a renewal that keeps
     failing is only in the server's log (an error once it has failed for a
     day, or when renewal stops); nothing tells the owner in the client,
