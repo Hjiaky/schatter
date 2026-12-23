@@ -1638,11 +1638,32 @@ impl Conn {
                 Ok(())
             }
 
+            // Of every channel at once: for those who see every channel.
+            ClientMsg::FilesList { channel } if channel.is_empty() => {
+                require(&me, Role::Admin)?;
+                self.read()?;
+                let (entries, more) = app.db.files_of_all(MAX_FILES_LIST)?;
+                let files = ServerMsg::Files {
+                    channel,
+                    entries,
+                    more,
+                };
+                app.send_to(self.session, &files);
+                Ok(())
+            }
+
             ClientMsg::FilesList { channel } => {
                 self.files_channel(&me, &channel)?;
                 self.read()?;
                 let entries = app.db.files_of(&channel, MAX_FILES_LIST)?;
-                app.send_to(self.session, &ServerMsg::Files { channel, entries });
+                app.send_to(
+                    self.session,
+                    &ServerMsg::Files {
+                        channel,
+                        entries,
+                        more: false,
+                    },
+                );
                 Ok(())
             }
 

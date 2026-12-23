@@ -3895,6 +3895,112 @@ async fn moderators_keep_the_files_in_order() {
     assert_eq!((acts("file_move"), acts("file_delete")), (2, 2));
 }
 
+/// The files of all channels in one list are for owner and admins, whoever
+/// else manages files somewhere, and it holds no conversation and nothing
+/// of a channel that is gone.
+#[tokio::test]
+async fn only_admins_list_the_files_of_all_channels() {
+    let (server, mut owner, ready, mut others) = server_with(&["Mia", "Mo", "Ada"]).await;
+    let mut ada = others.pop().unwrap();
+    let mut mo = others.pop().unwrap();
+    let mut mia = others.pop().unwrap();
+    let text = channel_id(&ready, "text");
+    let voice = channel_id(&ready, "voice");
+    owner
+        .acted(json!({"k": "role", "user": mo.id, "role": "mod"}))
+        .await;
+    owner
+        .acted(json!({"k": "role", "user": ada.id, "role": "admin"}))
+        .await;
+    owner
+        .acted(json!({"k": "channel_create", "name": "doomed", "kind": "text"}))
+        .await;
+    let (_o, r) = again(&server, &owner.key, "Olivia").await;
+    let doomed = r["channels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "doomed")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for (channel, id, size) in [
+        (&text, "allfiles000000001", 1000),
+        (&doomed, "allfiles000000002", 1100),
+        (&voice, "allfiles000000003", 1200),
+    ] {
+        let h = mia.upload(&server, channel, &blob(size)).await;
+        let sent = mia.send_meta(channel, id, "", &file_meta(&h, size)).await;
+        assert_eq!(sent["t"], "message", "{sent}");
+    }
+
+    let all = json!({"t": "files_list", "channel": ""});
+    // Not a member, and not a moderator, who manages the files of each of
+    // these channels; whatever else the frame says.
+    for who in [&mut mia, &mut mo] {
+        for frame in [
+            all.clone(),
+            json!({"t": "files_list", "channel": "", "role": "owner", "all": true}),
+        ] {
+            who.send(frame).await;
+            assert_eq!(who.recv_t("error").await["code"], "forbidden");
+        }
+    }
+    // What is no channel is not taken for all of them.
+    for odd in [json!(" "), json!("*"), json!("\u{0}")] {
+        ada.send(json!({"t": "files_list", "channel": odd})).await;
+        assert_eq!(ada.recv_t("error").await["code"], "forbidden");
+    }
+    for odd in [json!(null), json!([]), json!(0)] {
+        ada.send(json!({"t": "files_list", "channel": odd})).await;
+        assert_eq!(ada.recv_t("error").await["code"], "bad_request");
+    }
+
+    ada.send(all.clone()).await;
+    let list = ada.recv_t("files").await;
+    assert_eq!(list["channel"], "");
+    assert!(list["more"].is_null(), "{list}");
+    let placed = |list: &Value| -> Vec<(String, i64)> {
+        let entries = list["entries"].as_array().unwrap().iter();
+        entries
+            .map(|e| {
+                let channel = e["channel"].as_str().unwrap().to_owned();
+                (channel, e["size"].as_i64().unwrap())
+            })
+            .collect()
+    };
+    // The newest first, each with where it is.
+    assert_eq!(
+        placed(&list),
+        [
+            (voice.clone(), 1200),
+            (doomed.clone(), 1100),
+            (text.clone(), 1000)
+        ]
+    );
+    // The list of one channel is what it was.
+    ada.send(json!({"t": "files_list", "channel": text})).await;
+    let one = ada.recv_t("files").await;
+    assert_eq!(one["entries"].as_array().unwrap().len(), 1);
+    assert!(one["entries"][0]["channel"].is_null() && one["more"].is_null());
+
+    // Gone with its channel.
+    owner
+        .acted(json!({"k": "channel_delete", "id": doomed}))
+        .await;
+    ada.send(all.clone()).await;
+    let list = ada.recv_t("files").await;
+    assert_eq!(placed(&list), [(voice.clone(), 1200), (text.clone(), 1000)]);
+
+    // An admin no longer: on the same connection, from the next request.
+    owner
+        .acted(json!({"k": "role", "user": ada.id, "role": "mod"}))
+        .await;
+    ada.send(all).await;
+    assert_eq!(ada.recv_t("error").await["code"], "forbidden");
+}
+
 const PACKAGE: &str = "Schatter-0.1.0.AppImage";
 
 async fn server_with_package() -> TestServer {

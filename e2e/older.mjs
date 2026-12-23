@@ -349,7 +349,8 @@ try {
       dm: [/^dm-new$/],
       avatar: [/^icon-file$/],
       sound: [/^sound-slots-/],
-      files: [/^attach$/, /^open-files$/],
+      files: [/^attach$/, /^open-files$/, /^files-all$/],
+      files_all: [/^files-all$/],
       eph: [/^eph-toggle$/],
       table_switch: [/^tables-switch$/],
       voice_text: [/^open-chat-/],
@@ -402,6 +403,14 @@ try {
       await page.getByTestId('server-name').waitFor();
       await add();
       await page.keyboard.press('Escape');
+      // The file browser, where there is one: closed again, and what it offered noted.
+      await page.getByTestId('server-menu').click();
+      if (await page.getByTestId('open-files').count()) {
+        await page.getByTestId('open-files').click();
+        await page.getByTestId('files-tree').waitFor();
+        await add();
+      }
+      await page.keyboard.press('Escape');
       await page.getByTestId('open-settings').click();
       await page.getByTestId('settings-tab-profile').click().catch(() => {});
       await page.waitForTimeout(200);
@@ -431,6 +440,9 @@ try {
         if (extra.length) throw new Error(`without ${left}: offered ${extra.join(', ')}`);
         const own = needs.flatMap((f) => FRAMES[f] ?? []);
         const sent = sentBy(olivia).filter((frame) => own.includes(frame.t) || (left === 'msg2' && frame.t === 'send' && 'meta' in frame));
+        if (left === 'files_all' && sentBy(olivia).some((frame) => frame.t === 'files_list' && frame.channel === '')) {
+          throw new Error('without files_all: asked for the files of all channels');
+        }
         if (sent.length) throw new Error(`without ${left}: sent ${sent.map((f) => f.t).join(', ')}`);
       }
       await olivia.context().close();

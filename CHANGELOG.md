@@ -20,6 +20,11 @@ the server and gets the same changes as soon as the server is updated.
 - Channel settings say who sees a channel: everyone with guests, members
   and up, moderators and up, or certain people and groups.
 
+**Files**
+- Admins and the owner see the files of all channels in one list: "All
+  channels" at the top of the file browser, sorted by date, size, name,
+  person or channel, with a field to filter by name.
+
 **Desktop app**
 - The app updates itself only to versions signed with Schatter's release
   key, and no longer mentions any other. Before, any server you were

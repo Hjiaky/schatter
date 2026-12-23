@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use schatter_core::voice::{Call, VoiceEvent};
-use schatter_core::wire::{Frame, MAX_ITEMS, Request};
+use schatter_core::wire::{Frame, MAX_FILES, MAX_ITEMS, Request};
 use schatter_core::{Closed, Error, Event, Identity, Options, Session};
 use serde_json::{Value, json};
 use tokio::net::{TcpListener, TcpStream};
@@ -736,6 +736,63 @@ async fn reactions_on_a_message_have_an_end() {
 /// after where there is none and none where there is, and sends live
 /// messages in between: the log stays within its bound, and a message that
 /// would sit after a gap is not put in.
+/// The list of the files of all channels: what does not say which channel
+/// it is in, or is larger than a file can be, is not in it, and it ends.
+#[tokio::test]
+async fn a_list_of_all_files_is_held_to_its_form() {
+    let file = |id: &str, channel: Value| {
+        json!({"id": id, "channel": channel, "folder": "/", "name": "n", "hash": "h",
+               "size": 5, "mime": "text/plain", "uploader": "u", "ts": 5, "msg": "m"})
+    };
+    // Put together before anyone waits for it.
+    let mut long = file("long", json!("c1"));
+    long["name"] = json!("x".repeat(5000));
+    let mut entries = vec![
+        file("good", json!("c1")),
+        file("nowhere", Value::Null),
+        file("empty", json!("")),
+        file("wide", json!("c".repeat(5000))),
+        long,
+    ];
+    entries.extend((0..20_000).map(|n| file(&n.to_string(), json!("c2"))));
+    let list = json!({"t": "files", "channel": "", "entries": entries, "more": true});
+    let list = Message::Text(list.to_string().into());
+    let one = json!({"t": "files", "channel": "c1", "entries": [file("one", json!("c2"))]});
+    let options = server(move |mut ws| async move {
+        handshake(&mut ws, &me()).await;
+        assert_eq!(asked(&mut ws, "files_list").await["channel"], "");
+        let _ = ws.send(list).await;
+        // One channel's own list says it once: another is not believed.
+        say(&mut ws, one).await;
+        park(ws).await;
+    })
+    .await;
+    let (mut session, _) = connect(&options).await.unwrap();
+    session
+        .request(Request::FilesList {
+            channel: String::new(),
+        })
+        .await
+        .unwrap();
+    let Event::Frame(Frame::Files {
+        channel,
+        entries,
+        more,
+    }) = next(&mut session).await
+    else {
+        panic!("no list of all files")
+    };
+    assert!(channel.is_empty() && more);
+    assert_eq!(entries.len(), MAX_FILES);
+    let first: Vec<&str> = entries.iter().take(2).map(|e| e.id.as_str()).collect();
+    assert_eq!(first, ["good", "0"]);
+    let Event::Frame(Frame::Files { entries, more, .. }) = next(&mut session).await else {
+        panic!("no list")
+    };
+    assert_eq!((entries.len(), more), (1, false));
+    assert_eq!(entries[0].channel, None);
+}
+
 #[tokio::test]
 async fn paging_back_and_forth_keeps_the_log_within_its_bound() {
     const PAGES: i64 = 60;

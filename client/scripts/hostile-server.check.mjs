@@ -320,6 +320,41 @@ try {
     }
   });
 
+  // --- the files of all channels ------------------------------------------------------------------
+  await check('the files of all channels are taken only as an admin asked for them', async () => {
+    const info = (features) => ({ id: SERVER.pub, name: 'Still Water', open: true, version: '1.0.0', features, limits: {} });
+    const features = [...FEATURES, 'files', 'files_all'];
+    const file = (id, over = {}) => ({ id, channel: GENERAL, folder: '/', name: `${id}.txt`, hash: 'ab'.repeat(32), size: 5, mime: 'text/plain', uploader: OLIVIA.pub, ts: 1_700_000_000_000, msg: 'M'.repeat(26), ...over });
+    const list = (entries, more) => ({ t: 'files', channel: '', entries, more });
+    const asked = (c) => c.ws.sent.filter((f) => f.t === 'files_list').length;
+    const c = await connect({ ready: { me: member(ME, 'Bob', 'admin'), server: info(features) } });
+    assert.ok(c.conn.allFiles);
+    c.ws.deliver(list([file('a')]));
+    assert.equal(c.conn.fileEntries[''], undefined, 'nobody asked');
+    c.conn.loadFiles('');
+    assert.deepEqual(c.ws.sent.at(-1), { t: 'files_list', channel: '' });
+    c.ws.deliver(list([file('a'), file('b', { channel: NOWHERE }), file('c', { channel: undefined }), file('d', { channel: 'x\ny' }), file('e', { channel: MODS })], true));
+    assert.deepEqual(c.conn.fileEntries[''].map((e) => [e.id, e.channel]), [['a', GENERAL], ['e', MODS]]);
+    assert.equal(c.conn.filesMore, true);
+    c.ws.deliver({ t: 'files', channel: '', entries: 'none' });
+    assert.equal(c.conn.fileEntries[''].length, 2);
+    // Many changes at once are one question.
+    const before = asked(c);
+    for (let i = 0; i < 20; i++) c.ws.deliver({ t: 'file_changed', channel: MODS, msg: 'M'.repeat(26), files: [] });
+    assert.equal(asked(c), before);
+    await new Promise((r) => setTimeout(r, 1100));
+    assert.equal(asked(c), before + 1);
+    // No longer an admin: the list goes, and is not asked for or taken again.
+    c.ws.deliver({ t: 'ready', me: member(ME, 'Bob', 'mod'), server: info(features), channels: [channel(GENERAL, 'general', 0)], members: [member(ME, 'Bob', 'mod')], voice: [], dms: [], blocked: [], dm_open: true });
+    assert.equal(c.conn.fileEntries[''], undefined);
+    c.ws.deliver(list([file('a')]));
+    assert.equal(c.conn.fileEntries[''], undefined);
+    assert.equal(asked(c), before + 1);
+    // Nor on a server that has no such list.
+    const old = await connect({ ready: { me: member(ME, 'Bob', 'admin'), server: info([...FEATURES, 'files']) } });
+    assert.ok(!old.conn.allFiles);
+  });
+
   // --- R16-3: logs have an end --------------------------------------------------------------------
   await check('R16-3 a log holds at most LOG_MAX messages', async () => {
     const c = await connect({ viewing: () => true });

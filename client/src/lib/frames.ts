@@ -292,6 +292,13 @@ function readFileEntry(v: unknown): FileEntry | undefined {
   return e;
 }
 
+/** A file in the list of all channels: one that does not say which channel it is in is left out. */
+function readPlacedFile(v: unknown): FileEntry | undefined {
+  const e = readFileEntry(v);
+  const channel = isObj(v) ? channelId(v.channel) : undefined;
+  return e && channel ? { ...e, channel } : undefined;
+}
+
 /**
  * A message, held to what its author's signature can cover: ids the server would have taken,
  * times in range, and one-line fields. A message that does not read is left out; one whose
@@ -608,6 +615,11 @@ export function readFrame(raw: unknown, info: ServerInfo | null = null): ServerM
       return state ? { t: 'voice_state', state } : null;
     }
     case 'files': {
+      // The list of all channels names none, and each of its files says where it is.
+      if (f.channel === '') {
+        const entries = list(f.entries, readPlacedFile, MAX_LIST);
+        return entries ? { t: 'files', channel: '', entries, more: f.more === true } : null;
+      }
       const channel = channelId(f.channel);
       const entries = list(f.entries, readFileEntry, MAX_LIST);
       return channel && entries ? { t: 'files', channel, entries } : null;

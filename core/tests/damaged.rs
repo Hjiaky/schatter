@@ -66,6 +66,9 @@ fn frames() -> Vec<String> {
         format!(
             r##"{{"t":"files","channel":"c1","entries":[{{"id":"f","folder":"/","name":"n","hash":"h","thumb":"t","size":5,"mime":"image/png","uploader":"{user}","ts":5,"msg":"m"}}]}}"##
         ),
+        format!(
+            r##"{{"t":"files","channel":"","entries":[{{"id":"f","channel":"c1","folder":"/maps","name":"n","hash":"h","size":5,"mime":"image/png","uploader":"{user}","ts":5,"msg":"m"}}],"more":true}}"##
+        ),
         r##"{"t":"file_changed","channel":"c1","msg":"m","files":[{"id":"f","h":"h","n":"n"}]}"##
             .into(),
         format!(

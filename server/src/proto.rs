@@ -74,6 +74,7 @@ pub const FEATURES: &[&str] = &[
     "regular",
     "screen_title",
     "guests",
+    "files_all",
 ];
 
 pub const MAX_TOPIC_LEN: usize = 200;
@@ -616,6 +617,9 @@ pub struct FileEntry {
     pub id: String,
     #[serde(skip)]
     pub channel: String,
+    /// The same, said where the list is that of all channels.
+    #[serde(rename = "channel", skip_serializing_if = "Option::is_none")]
+    pub listed_in: Option<String>,
     pub folder: String,
     pub name: String,
     pub hash: String,
@@ -981,7 +985,8 @@ pub enum ClientMsg {
     EphCancel {
         id: String,
     },
-    /// The files of a channel, for those who manage its messages.
+    /// The files of a channel, for those who manage its messages; with
+    /// `""`, those of every channel, for owner and admins.
     FilesList {
         channel: String,
     },
@@ -1328,8 +1333,12 @@ pub enum ServerMsg {
         edit: Edit,
     },
     Files {
+        /// `""`: of every channel; each entry then says which it is in.
         channel: String,
         entries: Vec<FileEntry>,
+        /// The list of all channels has an end; there are older ones.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        more: bool,
     },
     /// A file of a message was dropped, moved or renamed: the ones it still has.
     FileChanged {

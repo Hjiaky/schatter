@@ -695,6 +695,25 @@ impl Db {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// The newest files of all channels, each saying which it is in, at
+    /// most `limit`, and whether there are more. None of a conversation,
+    /// and none left over from a channel that is gone.
+    pub fn files_of_all(&self, limit: usize) -> Result<(Vec<FileEntry>, bool)> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(&format!(
+            "{FILE_ENTRY} CROSS JOIN channels c ON c.id = f.channel_id AND c.kind != 'dm'
+             ORDER BY f.rowid DESC LIMIT ?1"
+        ))?;
+        let rows = stmt.query_map([limit.saturating_add(1) as i64], file_entry)?;
+        let mut entries: Vec<FileEntry> = rows.collect::<rusqlite::Result<_>>()?;
+        let more = entries.len() > limit;
+        entries.truncate(limit);
+        for e in &mut entries {
+            e.listed_in = Some(e.channel.clone());
+        }
+        Ok((entries, more))
+    }
+
     pub fn file(&self, id: &str) -> Result<Option<FileEntry>> {
         Ok(self
             .conn()
@@ -2236,6 +2255,7 @@ fn file_entry(r: &rusqlite::Row<'_>) -> rusqlite::Result<FileEntry> {
     Ok(FileEntry {
         id: r.get(0)?,
         channel: r.get(1)?,
+        listed_in: None,
         folder: r.get(2)?,
         name: r.get(3)?,
         hash: r.get(4)?,
@@ -3390,6 +3410,39 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM blobs", [], |r| r.get(0))
             .unwrap();
         assert_eq!(left, 3);
+    }
+
+    #[test]
+    fn the_list_of_all_files_has_an_end_and_no_strays() {
+        let db = Db::in_memory().unwrap();
+        {
+            let conn = db.conn();
+            conn.execute_batch(
+                "INSERT INTO channels (id, name, kind, position, created_at) VALUES
+                     ('a', 'a', 'text', 0, 1), ('b', 'b', 'voice', 1, 1), ('d', '', 'dm', 0, 1);
+                 INSERT INTO blobs (hash, size, mime, ts) VALUES ('H', 1, 'text/plain', 1);",
+            )
+            .unwrap();
+            for (n, channel) in ["a", "gone", "b", "d", "a"].iter().enumerate() {
+                conn.execute(
+                    "INSERT INTO files (id, channel_id, folder, name, hash, size, uploader, ts, msg_id)
+                     VALUES (?1, ?2, '/', 'n', 'H', 1, 'u', 1, 'm')",
+                    params![format!("f{n}"), channel],
+                )
+                .unwrap();
+            }
+        }
+        let ids = |limit| {
+            let (files, more) = db.files_of_all(limit).unwrap();
+            let ids: Vec<String> = files.into_iter().map(|f| f.id).collect();
+            (ids.join(" "), more)
+        };
+        assert_eq!(ids(4), ("f4 f2 f0".into(), false));
+        assert_eq!(ids(3), ("f4 f2 f0".into(), false));
+        assert_eq!(ids(2), ("f4 f2".into(), true));
+        let (files, _) = db.files_of_all(1).unwrap();
+        assert_eq!(files[0].listed_in.as_deref(), Some("a"));
+        assert_eq!(db.files_of("a", 9).unwrap()[0].listed_in, None);
     }
 
     #[test]

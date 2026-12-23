@@ -298,6 +298,12 @@ impl Server {
     }
 
     /// Admins and the owner manage channels and groups.
+    /// Whether the files of every channel can be listed at once: by
+    /// admins, where the server does it.
+    pub fn all_files(&self) -> bool {
+        self.can_manage() && self.has("files") && self.has("files_all")
+    }
+
     pub fn can_manage(&self) -> bool {
         self.role() >= Role::Admin
     }

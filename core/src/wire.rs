@@ -251,6 +251,7 @@ pub enum Request {
     EphCancel {
         id: String,
     },
+    /// `""`: of every channel, for admins (feature `files_all`).
     FilesList {
         channel: String,
     },
@@ -942,6 +943,10 @@ pub struct FileRef {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct FileEntry {
     pub id: String,
+    /// Which channel it is in: always there in the list of all channels,
+    /// and never in that of one.
+    #[serde(default)]
+    pub channel: Option<String>,
     pub folder: String,
     pub name: String,
     pub hash: String,
@@ -1275,8 +1280,12 @@ pub enum Frame {
         reason: String,
     },
     Files {
+        /// `""`: the list of all channels.
         channel: String,
         entries: Vec<FileEntry>,
+        /// That list was cut at its newest.
+        #[serde(default)]
+        more: bool,
     },
     FileChanged {
         channel: String,
@@ -1484,6 +1493,20 @@ impl Frame {
             Frame::History { messages, .. } | Frame::Messages { messages, .. } => {
                 messages.iter_mut().for_each(Message::mend)
             }
+            // What is larger than a file can be is left out, and what does
+            // not say where it is where only it can.
+            Frame::Files {
+                channel, entries, ..
+            } => {
+                let all = channel.is_empty();
+                entries.retain_mut(|e| {
+                    if !all {
+                        e.channel = None;
+                    }
+                    e.fits() && (!all || e.channel.as_deref().is_some_and(|c| !c.is_empty()))
+                });
+                entries.truncate(MAX_FILES);
+            }
             _ => {}
         }
         Ok(frame)
@@ -1560,6 +1583,8 @@ pub const MAX_META: usize = 64 * 1024;
 /// Files one message names, and bytes of the name of one.
 pub const MAX_MSG_FILES: usize = 64;
 pub const MAX_FILE_NAME: usize = 1024;
+/// Files listed at once, of a channel or of all.
+pub const MAX_FILES: usize = 10_000;
 /// Entries of a short list: the groups of a member, what may be done in a
 /// channel, the features of a server.
 pub const MAX_LIST: usize = 256;
@@ -1625,6 +1650,20 @@ impl Message {
             }
         }
         self.reactions = kept;
+    }
+}
+
+impl FileEntry {
+    pub fn fits(&self) -> bool {
+        id_fits(&self.id)
+            && self.channel.as_deref().is_none_or(id_fits)
+            && self.folder.len() <= MAX_META
+            && self.name.len() <= MAX_FILE_NAME
+            && id_fits(&self.hash)
+            && self.thumb.as_deref().is_none_or(id_fits)
+            && self.mime.len() <= MAX_ID
+            && id_fits(&self.uploader)
+            && id_fits(&self.msg)
     }
 }
 

@@ -396,6 +396,8 @@ export interface FileRef {
 /** A file as the browser lists it. */
 export interface FileEntry {
   id: string;
+  /** Which channel it is in; said only in the list of all channels. */
+  channel?: string;
   folder: string;
   name: string;
   hash: string;
@@ -491,6 +493,7 @@ export type ClientMsg =
   | { t: 'edit'; channel: string; id: string; ts: number; content: string; meta?: string; sig: string }
   | { t: 'react'; channel: string; id: string; emoji: string; on: boolean; ts: number; sig: string }
   | { t: 'reactions_get'; id: string }
+  /** `''` asks for the files of every channel (feature `files_all`, admins). */
   | { t: 'files_list'; channel: string }
   | { t: 'file_begin'; id: string; channel: string; size: number; sha256: string }
   | { t: 'file_cancel'; id: string }
@@ -573,7 +576,8 @@ export type ServerMsg =
   | { t: 'eph_ack'; id: string }
   | { t: 'eph_end'; id: string; reason: string }
   | { t: 'file_ticket'; id: string; url: string }
-  | { t: 'files'; channel: string; entries: FileEntry[] }
+  /** `channel` is `''` for the list of all channels; `more`: that list was cut at its newest. */
+  | { t: 'files'; channel: string; entries: FileEntry[]; more?: boolean }
   | { t: 'file_changed'; channel: string; msg: string; files: FileRef[] }
   | { t: 'history'; channel: string; messages: Message[]; more: boolean; more_after?: boolean }
   | { t: 'messages'; channel: string; messages: Message[]; gone: string[] }

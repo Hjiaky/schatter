@@ -497,6 +497,9 @@ export class ServerConn {
   highlight = $state<string | null>(null);
   /** The browser's view of each channel's files, as last asked; empty while the browser is closed. */
   fileEntries = $state.raw<Record<string, FileEntry[]>>({});
+  /** The list of all channels, under `''`, holds only the newest of them. */
+  filesMore = $state(false);
+  private allFilesSoon: ReturnType<typeof setTimeout> | null = null;
   /** Bytes kept and allowed; admins only. */
   storage = $state<Storage | null>(null);
   /** What we have of cases: how many unopened, our items, the one we wear. Read strictly from what the server says. */
@@ -685,6 +688,11 @@ export class ServerConn {
   get managedChannels(): Channel[] {
     if (!this.has('files')) return [];
     return this.channels.filter((c) => c.kind !== 'dm' && this.hasChat(c) && this.can(c.id, 'manage_messages'));
+  }
+
+  /** Whether the browser can list the files of every channel at once: for admins, where the server does. */
+  get allFiles(): boolean {
+    return this.has('files') && this.has('files_all') && this.canManage;
   }
 
   /** Whether we may rename, move or delete a file of this uploader: the rule for deleting messages. */
@@ -1195,7 +1203,12 @@ export class ServerConn {
         break;
       }
       case 'files':
-        if (!this.filesOpen || !this.channel(msg.channel)) break;
+        if (!this.filesOpen) break;
+        if (msg.channel === '') {
+          if (!this.allFiles) break;
+          msg.entries = msg.entries.filter((e) => this.channel(e.channel ?? ''));
+          this.filesMore = msg.more ?? false;
+        } else if (!this.channel(msg.channel)) break;
         this.fileEntries = { ...this.fileEntries, [msg.channel]: msg.entries };
         for (const e of msg.entries) this.wantName(e.uploader);
         break;
@@ -1401,6 +1414,7 @@ export class ServerConn {
           const { [msg.id]: _, ...rest } = this.fileEntries;
           this.fileEntries = rest;
         }
+        this.refreshAllFiles();
         for (const [user, v] of Object.entries(this.voice)) {
           if (v.channel === msg.id) this.drop('voice', user);
         }
@@ -1854,7 +1868,12 @@ export class ServerConn {
 
     // The browser may be open: what it holds could be stale after the gap.
     for (const id of Object.keys(this.fileEntries)) {
-      if (this.channel(id)) this.loadFiles(id);
+      if (id === '' ? this.allFiles : this.channel(id)) this.loadFiles(id);
+    }
+    // No longer an admin: what only admins are shown goes.
+    if ('' in this.fileEntries && !this.allFiles) {
+      const { '': _, ...rest } = this.fileEntries;
+      this.fileEntries = rest;
     }
 
     this.prefs = msg.prefs ?? {};
@@ -2741,7 +2760,7 @@ export class ServerConn {
     });
   }
 
-  /** Asks for the files of a channel for the open browser; they arrive in `fileEntries`. */
+  /** Asks for the files of a channel (`''`: of all) for the open browser; they arrive in `fileEntries`. */
   loadFiles(channelId: string): void {
     this.filesOpen = true;
     this.send({ t: 'files_list', channel: channelId });
@@ -2750,12 +2769,24 @@ export class ServerConn {
   /** The browser closed: its lists are let go of and no longer kept current. */
   forgetFiles(): void {
     this.filesOpen = false;
+    if (this.allFilesSoon) clearTimeout(this.allFilesSoon);
+    this.allFilesSoon = null;
     this.fileEntries = {};
   }
 
   /** Keeps a list we already hold current. */
   private refreshFiles(channelId: string): void {
     if (channelId in this.fileEntries) this.loadFiles(channelId);
+    this.refreshAllFiles();
+  }
+
+  /** The same for the list of all channels, asked for once a second at most: any channel changes it. */
+  private refreshAllFiles(): void {
+    if (!('' in this.fileEntries) || this.allFilesSoon) return;
+    this.allFilesSoon = setTimeout(() => {
+      this.allFilesSoon = null;
+      if ('' in this.fileEntries && this.allFiles) this.loadFiles('');
+    }, 1000);
   }
 
   /** Renames and/or moves a file; `file` carries where it is now. */

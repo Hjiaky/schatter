@@ -1687,7 +1687,10 @@ them.
 - An **admin** also makes, changes and deletes channels and groups, sets who
   may do what in a channel, makes members moderators, looks after the
   server's sounds, and switches tables (games) on and off. Admins see every channel, and no direct message but
-  their own.
+  their own. They can list the files of all channels at once (feature
+  `files_all`: `files_list` with the channel `""`), the newest 2000 with
+  `more` where there are older ones; nothing of a conversation or of a
+  channel that is gone is in it, and a moderator is refused.
 - The **owner** also renames the server, sets its picture, switches guest
   mode on and off, decides whether members may create invites and how many sounds of their own each role may
   keep, appoints admins, switches cases on and off, names the group that

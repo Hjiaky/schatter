@@ -458,6 +458,15 @@ try {
   await olivia.getByTestId('server-menu').click();
   await olivia.getByTestId('open-files').click();
   await olivia.getByTestId('files-tree').waitFor();
+  // The owner starts at the files of all channels: a flat list that says where each one is.
+  const placed = olivia.getByTestId('files-row').filter({ hasText: 'notes.txt' });
+  await placed.waitFor();
+  if ((await olivia.getByTestId('files-upload').count()) !== 0) throw new Error('an upload into all channels at once is offered');
+  await olivia.getByTestId('files-filter').fill('no such file');
+  await placed.waitFor({ state: 'detached' });
+  await olivia.getByTestId('files-filter').fill('NOTES');
+  await placed.getByTestId('files-channel').filter({ hasText: 'general' }).click();
+  step('the owner finds a file among those of all channels and goes to its channel');
   await olivia.getByTestId('files-upload').waitFor();
   // No upload where the server takes none, nor where `attach` is missing: changed in the page's
   // own state for a moment, as the server would tell it.

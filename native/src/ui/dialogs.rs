@@ -2,6 +2,8 @@
 //! `ChannelSettings.svelte`, `FileBrowser.svelte`), the menus, and what
 //! stands where a channel would when there is none.
 
+use std::time::{Duration, Instant};
+
 use rune::{
     Align, Cursor, Cx, El, FileDialogOptions, PointerButton, PointerEvent, ScrollSpec, Side,
     SurfaceFit, TextEdit, Tx, col, el, row, text, text_input,
@@ -372,6 +374,7 @@ impl ServerSettings {
 
 pub struct FileBrowser {
     pub server: Key,
+    /// The channel in view; `""` for all of them, which admins see.
     pub channel: Option<String>,
     pub folder: String,
     pub entries: Vec<FileEntry>,
@@ -382,6 +385,15 @@ pub struct FileBrowser {
     /// What is being asked about a file or a folder, and the field for it.
     pub ask: Option<Box<(FileAsk, TextEdit)>>,
     pub problem: Option<String>,
+    /// What the names in the list of all channels are to hold.
+    pub filter: TextEdit,
+    /// The list of all channels was cut at its newest.
+    pub more: bool,
+    /// When that list was asked for and has not come yet, and whether
+    /// something changed since: any channel changes it, so it is asked
+    /// for again only once it is there.
+    pub asked: Option<Instant>,
+    pub again: bool,
 }
 
 /// What the file browser asks for.
@@ -404,7 +416,46 @@ impl FileBrowser {
             made: Vec::new(),
             ask: None,
             problem: None,
+            filter: TextEdit::new(""),
+            more: false,
+            asked: None,
+            again: false,
         }
+    }
+
+    /// Whether the files of all channels are in view.
+    fn all(&self) -> bool {
+        self.channel.as_deref() == Some("")
+    }
+
+    /// Whether to ask for the list of all channels now that something in
+    /// it changed. An answer that never comes (a refusal) is not waited
+    /// for longer than this.
+    fn ask_all_again(&mut self, now: Instant) -> bool {
+        let waiting = self
+            .asked
+            .is_some_and(|at| now.duration_since(at) < Duration::from_secs(5));
+        self.again = waiting;
+        if !waiting {
+            self.asked = Some(now);
+        }
+        !waiting
+    }
+
+    /// Turns to another channel, or with `""` to all of them. All are
+    /// sorted by date, one by name.
+    fn turn_to(&mut self, channel: String) {
+        self.sort = if channel.is_empty() { 2 } else { 0 };
+        self.asked = channel.is_empty().then(Instant::now);
+        self.channel = Some(channel);
+        self.folder = "/".into();
+        self.entries.clear();
+        self.made.clear();
+        self.ask = None;
+        self.problem = None;
+        self.filter = TextEdit::new("");
+        self.more = false;
+        self.again = false;
     }
 }
 
@@ -890,10 +941,13 @@ impl Client {
         );
     }
 
-    pub(super) fn open_files(&mut self, d: FileBrowser, tx: &mut Tx) {
+    pub(super) fn open_files(&mut self, mut d: FileBrowser, tx: &mut Tx) {
         let channel = d.channel.clone().or_else(|| {
-            self.server(&d.server)?
-                .state
+            let s = self.server(&d.server)?;
+            if s.all_files() {
+                return Some(String::new());
+            }
+            s.state
                 .as_ref()?
                 .channels_of(ChannelKind::Text)
                 .find(|c| c.can("manage_messages"))
@@ -907,7 +961,10 @@ impl Client {
                 },
             });
         }
-        self.open(Dialog::Files(FileBrowser { channel, ..d }), tx);
+        if let Some(channel) = channel {
+            d.turn_to(channel);
+        }
+        self.open(Dialog::Files(d), tx);
     }
 
     /// Frames that answer what a dialog asked for.
@@ -969,12 +1026,52 @@ impl Client {
                     },
                 });
             }
-            (Dialog::Files(d), Frame::Files { channel, entries })
-                if d.server == key && d.channel.as_deref() == Some(channel) =>
-            {
+            (
+                Dialog::Files(d),
+                Frame::Files {
+                    channel,
+                    entries,
+                    more,
+                },
+            ) if d.server == key && d.channel.as_deref() == Some(channel) => {
+                d.asked = None;
+                d.more = *more;
+                if std::mem::take(&mut d.again) && d.ask_all_again(Instant::now()) {
+                    let _ = self.net.send(Cmd::Request {
+                        server: key.to_owned(),
+                        request: Request::FilesList {
+                            channel: String::new(),
+                        },
+                    });
+                }
                 d.entries = entries.iter().take(10_000).cloned().collect();
                 let listed: Vec<String> = d.entries.iter().take(20).map(place_of).collect();
                 self.trace(|| format!("files {}", listed.join(" ")));
+            }
+            // Of all channels: a file anywhere changes the list.
+            (Dialog::Files(d), frame)
+                if d.server == key
+                    && d.all()
+                    && match frame {
+                        Frame::Message { m } => m
+                            .meta
+                            .as_deref()
+                            .is_some_and(|meta| meta.contains("\"files\"")),
+                        Frame::FileChanged { .. }
+                        | Frame::Deleted { .. }
+                        | Frame::Purged { .. }
+                        | Frame::ChannelDeleted { .. } => true,
+                        _ => false,
+                    } =>
+            {
+                if d.ask_all_again(Instant::now()) {
+                    let _ = self.net.send(Cmd::Request {
+                        server: key.to_owned(),
+                        request: Request::FilesList {
+                            channel: String::new(),
+                        },
+                    });
+                }
             }
             (Dialog::Files(d), Frame::Message { m })
                 if d.server == key
@@ -2839,11 +2936,27 @@ impl Client {
             .take(200)
             .map(|c| (c.id.clone(), cut(&c.name, 48)))
             .collect();
+        // An admin no longer: nothing of what only admins are shown.
+        let all = d.all();
+        let listed: &[FileEntry] = match all && !s.all_files() {
+            true => &[],
+            false => &d.entries,
+        };
+        // Of all channels, only those of the file that is being moved.
+        let of = match d.ask.as_deref() {
+            Some((FileAsk::Move(f), _)) => f.channel.as_deref(),
+            _ => None,
+        };
         // Folders of this channel, as the files name them.
         // What was made here comes first, so that a server's many do not
         // crowd it out.
         let mut folders: Vec<String> = vec!["/".into()];
-        for folder in d.made.iter().chain(d.entries.iter().map(|e| &e.folder)) {
+        for folder in d.made.iter().chain(
+            listed
+                .iter()
+                .filter(|e| !all || (of.is_some() && e.channel.as_deref() == of))
+                .map(|e| &e.folder),
+        ) {
             if folders.len() >= MAX_FOLDERS {
                 break;
             }
@@ -2863,10 +2976,14 @@ impl Client {
             .w(220.0)
             .gap(2.0)
             .scroll(ScrollSpec::default());
-        for (i, (id, name)) in channels.into_iter().enumerate() {
+        let first = s
+            .all_files()
+            .then(|| (String::new(), t("files.allChannels")));
+        for (i, (id, name)) in first.into_iter().chain(channels).enumerate() {
             let active = d.channel.as_deref() == Some(id.as_str());
             let (k, c) = (key.clone(), id.clone());
-            let mut item = parts::menu_item(format!("dlg-ft-{i}"), Some("hash"), name, false, th);
+            let glyph = if id.is_empty() { "file" } else { "hash" };
+            let mut item = parts::menu_item(format!("dlg-ft-{i}"), Some(glyph), name, false, th);
             if active {
                 item = item.fill(th.fill_hover);
             }
@@ -2879,15 +2996,11 @@ impl Client {
                     if d.channel.as_deref() == Some(c.as_str()) {
                         d.go("/".into());
                     } else {
-                        d.channel = Some(c.clone());
-                        d.folder = "/".into();
-                        d.entries.clear();
-                        d.made.clear();
-                        d.ask = None;
+                        d.turn_to(c.clone());
                     }
                 }
             }));
-            if active {
+            if active && !all {
                 for (n, f) in folders.iter().filter(|f| f.as_str() != "/").enumerate() {
                     let depth = f.matches('/').count();
                     let f2 = f.clone();
@@ -2910,15 +3023,24 @@ impl Client {
                 }
             }
         }
-        let mut entries: Vec<&FileEntry> = d
-            .entries
+        let wanted = trimmed(&d.filter).to_lowercase();
+        let mut entries: Vec<&FileEntry> = listed
             .iter()
-            .filter(|e| folder_of(&e.folder) == d.folder)
+            .filter(|e| match all {
+                true => e.name.to_lowercase().contains(&wanted),
+                false => folder_of(&e.folder) == d.folder,
+            })
             .collect();
+        // Where a file of the list of all channels is.
+        let channel_name = |e: &FileEntry| {
+            let c = e.channel.as_deref().and_then(|c| state.channel(c));
+            c.map(|c| cut(&c.name, 48)).unwrap_or_default()
+        };
         match d.sort {
             1 => entries.sort_by_key(|e| std::cmp::Reverse(e.size)),
             2 => entries.sort_by_key(|e| std::cmp::Reverse(e.ts)),
             3 => entries.sort_by_key(|e| state.name_of(&e.uploader).to_lowercase()),
+            4 => entries.sort_by_cached_key(|e| channel_name(e).to_lowercase()),
             _ => entries.sort_by_key(|e| e.name.to_lowercase()),
         }
         let mut sorts = parts::seg(th);
@@ -2929,6 +3051,7 @@ impl Client {
             t("files.from"),
         ]
         .into_iter()
+        .chain(all.then(|| t("files.channel")))
         .enumerate()
         {
             sorts = sorts.child(
@@ -2950,7 +3073,7 @@ impl Client {
         let subfolders: Vec<&String> = folders
             .iter()
             .filter(|f| {
-                f.as_str() != "/"
+                !all && f.as_str() != "/"
                     && f.rsplit_once('/')
                         .map(|(p, _)| if p.is_empty() { "/" } else { p })
                         == Some(d.folder.as_str())
@@ -3027,7 +3150,28 @@ impl Client {
                 e.size.max(0) as u64,
             );
             let (k2, file, name2) = (key.clone(), e.id.clone(), e.name.clone());
-            let (channel, msg) = (d.channel.clone().unwrap_or_default(), e.msg.clone());
+            let in_channel = e.channel.clone().or_else(|| d.channel.clone());
+            let (channel, msg) = (in_channel.unwrap_or_default(), e.msg.clone());
+            // In the list of all channels, which one it is in: pressed, it
+            // opens that channel's files.
+            let place = all.then(|| {
+                let (k, c) = (key.clone(), channel.clone());
+                parts::small_btn(
+                    format!("dlg-fchan-{i}"),
+                    format!("#{}", channel_name(e)),
+                    Kind::Quiet,
+                    th,
+                )
+                .on_press(move |s: &mut Client| {
+                    s.send(Cmd::Request {
+                        server: k.clone(),
+                        request: Request::FilesList { channel: c.clone() },
+                    });
+                    if let Some(Dialog::Files(d)) = &mut s.dialog {
+                        d.turn_to(c.clone());
+                    }
+                })
+            });
             let k3 = key.clone();
             let mut entry = row()
                 .key(format!("dlg-file-{i}"))
@@ -3055,6 +3199,7 @@ impl Client {
                             th,
                         )),
                 )
+                .children(place)
                 .child(
                     parts::icon_btn(format!("dlg-fdl-{i}"), "download", false, th)
                         .named(t("files.download"))
@@ -3114,13 +3259,27 @@ impl Client {
             .and_then(|c| state.channel(c))
             .map(|c| format!("#{} {}", cut(&c.name, 48), cut(&d.folder, 120)))
             .unwrap_or_default();
-        let mut top = row().center_y().gap(S2).child(sorts).child(
+        let mut top = row().center_y().gap(S2).child(sorts).child(if all {
+            boxed(
+                &d.filter,
+                "dlg-files-filter",
+                t("files.filter"),
+                255,
+                |s| match &mut s.dialog {
+                    Some(Dialog::Files(d)) => Some(&mut d.filter),
+                    _ => None,
+                },
+                th,
+            )
+            .grow(1.0)
+            .min_w(0.0)
+        } else {
             parts::words(path, th.text_3)
                 .truncate()
                 .grow(1.0)
-                .min_w(0.0),
-        );
-        if d.channel.is_some() {
+                .min_w(0.0)
+        });
+        if d.channel.is_some() && !all {
             top = top.child(
                 parts::small_btn(
                     "dlg-files-new-folder",
@@ -3146,6 +3305,10 @@ impl Client {
             .h(600.0)
             .child(self.title(title, cx))
             .child(top)
+            .children((all && d.more).then(|| {
+                let count = tp("files.onlyNewest", &[("count", &listed.len().to_string())]);
+                parts::hint(count, th)
+            }))
             .children(ask)
             .child(row().grow(1.0).min_h(0.0).gap(S4).child(tree).child(list))
     }
@@ -3592,6 +3755,7 @@ mod tests {
     fn a_file_is_named_where_it_is() {
         let entry = |folder: &str| FileEntry {
             id: "f".into(),
+            channel: None,
             folder: folder.into(),
             name: "map.png".into(),
             hash: String::new(),
@@ -3605,6 +3769,22 @@ mod tests {
         assert_eq!(place_of(&entry("/")), "/map.png");
         assert_eq!(place_of(&entry("")), "/map.png");
         assert_eq!(place_of(&entry("/maps")), "/maps/map.png");
+    }
+
+    #[test]
+    fn the_list_of_all_channels_is_asked_for_one_at_a_time() {
+        let mut d = FileBrowser::new("s".into(), None);
+        d.turn_to(String::new());
+        assert!(d.all() && d.sort == 2);
+        let now = Instant::now();
+        // The answer to opening it is still out: noted, not asked.
+        assert!(!d.ask_all_again(now));
+        assert!(d.again);
+        // Never answered: not waited for without end.
+        assert!(d.ask_all_again(now + Duration::from_secs(6)));
+        assert!(!d.again);
+        d.turn_to("c".into());
+        assert!(!d.all() && d.sort == 0 && d.asked.is_none());
     }
 
     #[test]
