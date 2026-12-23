@@ -1,7 +1,7 @@
 //! The sound of a shared screen on Windows 10 2004 and later: what every
 //! other program plays, without this program's own (the call's voices, its
 //! tones, the soundboard, a game's sounds), as Linux has it
-//! (`native/src/share_sound.rs`). WASAPI's process loopback, activated
+//! (`sound_linux.rs`). WASAPI's process loopback, activated
 //! with `PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE` for this
 //! process; it follows the default output device by itself.
 //!
@@ -34,8 +34,8 @@ use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 use windows::Win32::System::Variant::VT_BLOB;
 use windows::core::{HRESULT, IUnknown, Interface};
 
-use crate::loopback::ShareSound;
 use crate::pcm::{FORMATS, Format, packet_bytes, to_f32};
+use crate::sound::ShareSound;
 use crate::stereo48::{Frames, OnFrame};
 
 /// How long activation may take.
@@ -319,10 +319,10 @@ impl Stream {
 #[cfg(test)]
 mod tests {
     //! On a real Windows 10 2004 or later with a sound device:
-    //! `cargo test -p schatter-audio --lib -- --ignored --nocapture process_loopback`.
+    //! `cargo test -p schatter-share --lib -- --ignored --nocapture process_loopback`.
 
     use super::*;
-    use crate::{Backend, Devices, Mixer};
+    use schatter_audio::{Backend, Devices, Mixer};
     use windows::Win32::Media::Audio::PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE;
 
     /// Plays a tone of 700 Hz here for three seconds while the process

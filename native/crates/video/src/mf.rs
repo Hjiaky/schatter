@@ -17,8 +17,9 @@
 //! macroblocks, NV12 where the encoder takes it, else I420, without a
 //! Direct3D device.
 //!
-//! The MFT is made, used and let go of on the encoder's thread only
-//! ([`Offloaded`]): nothing of it is sent to another.
+//! The MFT is made, used and let go of on the `share-card` thread only
+//! (`card.rs`): nothing of it is sent to another. And nothing it hands back
+//! is sent on before `card.rs` has tried, checked and decoded it.
 //!
 //! Bounds: one MFT open at a time per encoder, one event asked for at a
 //! time (the channel it comes by holds one), one sample for the encoded
@@ -38,12 +39,10 @@ use windows::Win32::System::Com::{
 use windows::Win32::System::Variant::{VARIANT, VT_BOOL, VT_UI4};
 use windows::core::{GUID, HRESULT, Interface, PWSTR, implement};
 
+use crate::MAX_FRAME_BYTES;
 use crate::foreign::MAX_SETS_BYTES;
 use crate::headers::Stream;
-use crate::mft::{
-    Counters, Event, Layout, Offloaded, Opened, Output, Pump, Pumped, Transform, picture_len,
-};
-use crate::{Encode, MAX_FRAME_BYTES};
+use crate::mft::{Event, Layout, Output, Pumped, Transform, picture_len};
 
 /// The MFTs tried, in the order Windows sorts them, before the card is
 /// given up for this share.
@@ -54,35 +53,13 @@ const MAX_NAME: u32 = 256;
 /// those asked for. (One it makes on its own is passed on.)
 const KEYFRAME_DISTANCE: u32 = 0x7fff_ffff;
 
-static COUNTERS: Counters = Counters::new();
-
-/// An encoder on the graphics card, through Media Foundation, on a thread
-/// of its own.
-pub(crate) fn encoder(
-    width: u32,
-    height: u32,
-    fps: f32,
-    bitrate_bps: u32,
-) -> Result<Box<dyn Encode + Send>, String> {
-    let encoder = Offloaded::start(
-        "Media Foundation",
-        &COUNTERS,
-        width,
-        height,
-        fps,
-        bitrate_bps,
-        open,
-    )?;
-    Ok(Box::new(encoder))
-}
-
 /// The hardware encoders of H.264 Windows lists, by the names they give
 /// themselves, in the order they are tried (at most [`MAX_TRIED`]), and
 /// whether each is asynchronous; for a test to print on a real machine.
 pub fn hardware_encoders() -> Result<Vec<(String, bool)>, String> {
     let _session = Session::start()?;
     let mut out = Vec::new();
-    for activate in hardware_mfts()? {
+    for activate in mfts(Which::Cards)? {
         // SAFETY: an attribute of the activation object, read.
         let asynchronous = unsafe { activate.GetUINT32(&MF_TRANSFORM_ASYNC) }.is_ok_and(|v| v != 0);
         out.push((friendly_name(&activate), asynchronous));
@@ -90,11 +67,26 @@ pub fn hardware_encoders() -> Result<Vec<(String, bool)>, String> {
     Ok(out)
 }
 
-/// On the encoder's thread: the first hardware MFT that takes this
-/// stream.
-fn open(stream: Stream, fps: f32, bitrate: u32) -> Result<Opened<Pumped<Mft>>, String> {
+/// Which encoders Windows is asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Which {
+    /// Those on a graphics card.
+    Cards,
+    /// Those in software, for the test of this code on a machine without a
+    /// card. Not for a share: the processor's encoder is OpenH264's.
+    #[cfg(test)]
+    Software,
+}
+
+/// On the `share-card` thread: the first encoder on a graphics card that
+/// takes this stream.
+pub(crate) fn open(stream: Stream, fps: f32, bitrate: u32) -> Result<Pumped<Mft>, String> {
+    open_one(Which::Cards, stream, fps, bitrate)
+}
+
+fn open_one(which: Which, stream: Stream, fps: f32, bitrate: u32) -> Result<Pumped<Mft>, String> {
     let _session = Session::start()?;
-    let found = hardware_mfts()?;
+    let found = mfts(which)?;
     if found.is_empty() {
         return Err("no encoder of H.264 on a graphics card (Media Foundation)".into());
     }
@@ -104,17 +96,9 @@ fn open(stream: Stream, fps: f32, bitrate: u32) -> Result<Opened<Pumped<Mft>>, S
         match Mft::open(&activate, stream, fps, bitrate) {
             Ok((mft, sets)) => {
                 let layout = mft.layout;
-                let pump =
-                    Pump::new(stream, sets.as_deref()).map_err(|e| format!("{name}: {e}"))?;
-                return Ok(Opened {
-                    engine: Pumped {
-                        transform: mft,
-                        pump,
-                        told: bitrate,
-                    },
-                    layout,
-                    name,
-                });
+                log::info!("the encoder on the graphics card is {name}");
+                return Pumped::new(mft, stream, sets.as_deref(), layout, bitrate)
+                    .map_err(|e| format!("{name}: {e}"));
             }
             Err(e) => {
                 log::debug!("{name} does not encode this share: {e}");
@@ -162,23 +146,19 @@ impl Drop for Session {
     }
 }
 
-/// The environment variable that has software encoders listed too (after
-/// those of a card): for the tests of this code on a machine without a
-/// card. Not for a share: the processor's encoder is OpenH264's.
-const ANY_NAMED: &str = "SCHATTER_MF_ANY";
-
-/// The hardware encoders of H.264 Windows knows, in its order, at most
+/// The encoders of H.264 Windows knows, in its order, at most
 /// [`MAX_TRIED`].
-fn hardware_mfts() -> Result<Vec<IMFActivate>, String> {
+fn mfts(which: Which) -> Result<Vec<IMFActivate>, String> {
     let output = MFT_REGISTER_TYPE_INFO {
         guidMajorType: MFMediaType_Video,
         guidSubtype: MFVideoFormat_H264,
     };
-    let mut flags = MFT_ENUM_FLAG_HARDWARE.0 | MFT_ENUM_FLAG_SORTANDFILTER.0;
-    if std::env::var_os(ANY_NAMED).is_some_and(|v| v == "1") {
-        flags |= MFT_ENUM_FLAG_SYNCMFT.0 | MFT_ENUM_FLAG_ASYNCMFT.0;
-    }
-    let flags = MFT_ENUM_FLAG(flags);
+    let kind = match which {
+        Which::Cards => MFT_ENUM_FLAG_HARDWARE.0,
+        #[cfg(test)]
+        Which::Software => MFT_ENUM_FLAG_SYNCMFT.0 | MFT_ENUM_FLAG_ASYNCMFT.0,
+    };
+    let flags = MFT_ENUM_FLAG(kind | MFT_ENUM_FLAG_SORTANDFILTER.0);
     let mut array: *mut Option<IMFActivate> = std::ptr::null_mut();
     let mut count = 0u32;
     // SAFETY: the out pointers are this frame's; the array is read below
@@ -772,4 +752,137 @@ fn truth(value: bool) -> VARIANT {
 unsafe fn set(codec: &ICodecAPI, what: &GUID, value: VARIANT) -> windows::core::Result<()> {
     // SAFETY: a value that lives through the call.
     unsafe { codec.SetValue(what, &value) }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use super::{Stream, Which, open_one};
+    use crate::card::{self, Cards, Limits, Trust};
+    use crate::encode::encoder_on;
+    use crate::{Content, Decoder, nal};
+
+    /// The system's own encoder, which needs no graphics card, put where
+    /// a card's is: behind the trial, the check of every frame and this
+    /// client's decoder (`card.rs`), on a real Media Foundation. It has
+    /// to prove itself at each size, stay in use for a whole stream, make
+    /// a whole picture when asked, take another bit rate, and whoever
+    /// watches has to be shown what went in.
+    ///
+    /// Where Windows has no such encoder (Wine, a Windows Server without
+    /// the Media Foundation feature) this says so and passes; with
+    /// `SCHATTER_MF_MUST_RUN` set, as in CI, that is a failure instead.
+    #[test]
+    fn the_systems_encoder_passes_what_a_cards_has_to() {
+        let small = Stream {
+            width: 1280,
+            height: 720,
+        };
+        if let Err(why) = open_one(Which::Software, small, 30.0, 4_000_000) {
+            assert!(
+                std::env::var_os("SCHATTER_MF_MUST_RUN").is_none(),
+                "the system's encoder is not here: {why}"
+            );
+            println!("not run: the system's encoder is not here ({why})");
+            return;
+        }
+        let cards = Cards::new("the system's encoder", |stream, fps, bitrate| {
+            open_one(Which::Software, stream, fps, bitrate).map(|card| Box::new(card) as _)
+        });
+        // A build for debugging on a machine that does other things:
+        // longer than a share waits.
+        let patient = Limits {
+            made_within: Duration::from_secs(20),
+            answer_within: Duration::from_secs(10),
+            silent_for: Duration::from_secs(10),
+            tried_within: Duration::from_secs(60),
+        };
+        let trust = Arc::new(Trust::new());
+        for size in [(1280u32, 720u32), (1920, 1080), (1366, 768), (322, 182)] {
+            let (width, height) = size;
+            let at = Instant::now();
+            let mut encoder = encoder_on(
+                Some(&cards),
+                &trust,
+                size,
+                30.0,
+                4_000_000,
+                Content::Sharp,
+                patient,
+            )
+            .unwrap();
+            let trial = at.elapsed();
+            assert!(
+                encoder.hardware(),
+                "{width}x{height}: left at its trial: {:?}",
+                trust.left()
+            );
+            let mut watcher = Decoder::new().unwrap();
+            let mut went_in = std::collections::VecDeque::new();
+            let (mut frames, mut whole, mut worst) = (0u32, 0u32, 0u64);
+            // Bytes before and after the bit rate is brought down.
+            let mut bytes = [0usize; 2];
+            let at = Instant::now();
+            for step in 0..60u32 {
+                if step == 40 {
+                    encoder.set_bitrate(1_000_000).unwrap();
+                }
+                let picture = card::pattern(width, height, 500 + step);
+                let frame = encoder.encode(&picture, step == 0 || step == 20).unwrap();
+                assert!(
+                    encoder.hardware(),
+                    "{width}x{height}: left at picture {step}: {:?}",
+                    trust.left()
+                );
+                went_in.push_back(picture);
+                if went_in.len() > 10 {
+                    went_in.pop_front();
+                }
+                if frame.is_empty() {
+                    continue;
+                }
+                frames += 1;
+                bytes[usize::from(step >= 40)] += frame.len();
+                whole += u32::from(nal::is_keyframe(&frame));
+                let shown = watcher
+                    .decode(&frame)
+                    .unwrap_or_else(|e| panic!("{width}x{height}: picture {step}: {e}"))
+                    .expect("a picture a frame");
+                assert_eq!((shown.width, shown.height), size);
+                // One of the last pictures that went in (an encoder may
+                // be late), as closely as tells a picture from another
+                // or from none: the stream has a sixth of the trial's
+                // bits and then a quarter of that, and all of it moves.
+                let apart = went_in
+                    .iter()
+                    .rev()
+                    .filter_map(|was| card::apart(was, &shown))
+                    .map(|(block, _)| block)
+                    .min()
+                    .unwrap();
+                assert!(
+                    apart <= 64,
+                    "{width}x{height}: picture {step} is {apart} of 255 from what went in"
+                );
+                worst = worst.max(apart);
+            }
+            println!(
+                "the system's encoder, {width}x{height}: trial {} ms, its worst block {} of 255 \
+                 from what went in ({} allowed); then {frames} frames of 60, {whole} whole, \
+                 worst block {worst} of 255 apart, {:.1} ms a picture, \
+                 {} bytes a frame at 4 Mbit/s and {} after 1 Mbit/s was asked for",
+                trial.as_millis(),
+                trust.proven(size).unwrap_or(u64::MAX),
+                card::BLOCK_APART,
+                at.elapsed().as_secs_f64() * 1000.0 / 60.0,
+                bytes[0] / 40,
+                bytes[1] / 20,
+            );
+            assert!(frames >= 50, "{width}x{height}: {frames} frames of 60");
+            assert!(whole >= 2, "{width}x{height}: {whole} whole pictures");
+        }
+        assert_eq!(trust.left(), None);
+    }
 }

@@ -109,6 +109,8 @@ export default {
     '{count} of your sounds of the soundboard could not be taken over from the desktop app: add them here again.',
   'native.moved.soundsFailed':
     'Your own sounds of the soundboard could not be read from the desktop app ({why}): add them here again.',
+  'native.share.cardLeft':
+    'The graphics card made a mistake while encoding. This share goes on using the processor, and the card is not used again until this program is restarted.',
   'native.share.noCodec':
     'Someone watching cannot show this share. This program sends H.264 or VP8, and their connection takes neither in a way the others watching can too, so they see no picture.',
   'native.sound.hexColour': 'Any colour: #rrggbb',

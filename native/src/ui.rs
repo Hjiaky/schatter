@@ -1271,7 +1271,7 @@ pub struct Client {
     share_window: Option<String>,
     /// The programs that play sound, by name, each with what it plays, as
     /// last known while the share menu was open; `None` where they cannot
-    /// be told apart (`share_sound.rs`).
+    /// be told apart (`schatter_share::playing`).
     share_playing: Option<Vec<(String, String)>>,
     levels: HashMap<String, f32>,
     /// Who is in the voice channel this client is in, and whose screen is
@@ -3486,7 +3486,7 @@ impl Client {
     /// taken, and asked again beside the window when it is old.
     pub(crate) fn hear_programs(&mut self) -> bool {
         #[cfg(target_os = "linux")]
-        let playing = crate::share_sound::playing()
+        let playing = schatter_share::playing()
             .map(|list| list.into_iter().map(|p| (p.name, p.title)).collect());
         #[cfg(not(target_os = "linux"))]
         let playing = None;

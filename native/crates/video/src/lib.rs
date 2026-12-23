@@ -6,9 +6,12 @@
 //! frames into [`Picture`]s the GUI can draw, [`capture::Capturer`] reads the
 //! X11 screen and an [`Encode`] turns pictures into frames: [`Encoder`] in
 //! software, or the graphics card where it is asked for and can
-//! ([`encoder`]). For a viewer who cannot show H.264 a share goes in VP8
+//! ([`encoder`]), where everything it hands back is tried, checked and
+//! decoded before it goes out (`card.rs`). For a viewer who cannot show H.264 a share goes in VP8
 //! ([`Vp8Encoder`]), and a screen that comes in VP8 is shown with
-//! [`Vp8Decoder`].
+//! [`Vp8Decoder`]. The loop that shares a screen with them (when it is looked
+//! at, what is encoded, which encoder) is `schatter-share`
+//! (`native/crates/share`), and so is the screen's sound.
 //!
 //! What a [`Decoder`] is fed comes from the network and is hostile: no input
 //! may panic, and none may make it allocate without end (see
@@ -24,16 +27,17 @@ pub mod capture;
 #[cfg(windows)]
 #[path = "capture_windows.rs"]
 pub mod capture;
+mod card;
+#[cfg(test)]
+mod card_stand_in;
 mod codec;
 mod encode;
 mod encoder;
 mod film;
-#[cfg(any(target_os = "linux", windows))]
 mod foreign;
 mod frame;
 // Media Foundation writes its own slice headers: on Windows only the
 // parameter sets are written here.
-#[cfg(any(target_os = "linux", windows))]
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod headers;
 #[cfg(windows)]
@@ -57,7 +61,9 @@ mod vp9;
 pub mod wayland;
 
 pub use codec::Decoder;
-pub use encode::{Encode, encode_or_fall_back, encoder, hardware_encoder};
+#[doc(hidden)]
+pub use encode::untried_hardware_encoder;
+pub use encode::{Encode, encode_or_fall_back, encoder, hardware_encoder, hardware_left};
 pub use encoder::{Content, Encoder};
 pub use film::{FilmCodec, FilmDecoder, FilmPicture, MAX_FILM_PIXELS};
 pub use frame::{I420, fitted_size, threads_for, to_i420};

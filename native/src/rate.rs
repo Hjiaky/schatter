@@ -14,12 +14,11 @@
 //! about the line.
 //!
 //! Nothing here reads a clock or touches the encoder: times are handed in,
-//! and the thread that encodes reads the outcome from a [`Steer`]. The
+//! and the outcome is a [`Plan`], which the share is told (`net.rs`). The
 //! estimate is the server's word. The worst a wrong one does is a share
 //! at [`LEAST`] bits or one that sends what its settings say, as every
 //! share did before there was an estimate.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 /// The fewest bits a second a share's pictures are sent with.
@@ -63,38 +62,6 @@ pub struct Plan {
     pub fps: u32,
     /// At two thirds of its width and height.
     pub held: bool,
-}
-
-/// The plan, where the thread that captures and encodes reads it.
-#[derive(Debug)]
-pub struct Steer {
-    bitrate: AtomicU32,
-    fps: AtomicU32,
-    held: AtomicBool,
-}
-
-impl Steer {
-    pub fn new(plan: Plan) -> Self {
-        Self {
-            bitrate: AtomicU32::new(plan.bitrate),
-            fps: AtomicU32::new(plan.fps),
-            held: AtomicBool::new(plan.held),
-        }
-    }
-
-    pub fn set(&self, plan: Plan) {
-        self.bitrate.store(plan.bitrate, Ordering::Relaxed);
-        self.fps.store(plan.fps, Ordering::Relaxed);
-        self.held.store(plan.held, Ordering::Relaxed);
-    }
-
-    pub fn plan(&self) -> Plan {
-        Plan {
-            bitrate: self.bitrate.load(Ordering::Relaxed),
-            fps: self.fps.load(Ordering::Relaxed).clamp(1, 60),
-            held: self.held.load(Ordering::Relaxed),
-        }
-    }
 }
 
 /// One share's following of its connection.
@@ -571,30 +538,5 @@ mod tests {
         assert_eq!(held_for(3), HOLD * 4);
         assert_eq!(held_for(4), HOLD_MOST);
         assert_eq!(held_for(u32::MAX), HOLD_MOST);
-    }
-
-    #[test]
-    fn a_steer_hands_on_the_plan() {
-        let plan = Plan {
-            bitrate: 1,
-            fps: 0,
-            held: true,
-        };
-        let steer = Steer::new(plan);
-        // The thread that sleeps a picture's time never divides by none.
-        assert_eq!(steer.plan().fps, 1);
-        steer.set(Plan {
-            bitrate: 2_000_000,
-            fps: 600,
-            held: false,
-        });
-        assert_eq!(
-            steer.plan(),
-            Plan {
-                bitrate: 2_000_000,
-                fps: 60,
-                held: false
-            }
-        );
     }
 }

@@ -5267,7 +5267,6 @@ dependencies = [
  "log",
  "opus",
  "windows 0.62.2",
- "windows-core 0.62.2",
 ]
 
 [[package]]
@@ -5336,6 +5335,7 @@ dependencies = [
  "schatter-gate",
  "schatter-proto",
  "schatter-server",
+ "schatter-share",
  "schatter-video",
  "serde",
  "serde_json",
@@ -5391,6 +5391,21 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "schatter-share"
+version = "0.1.0"
+dependencies = [
+ "cpal",
+ "log",
+ "schatter-audio",
+ "schatter-video",
+ "serde_json",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
+ "windows-sys 0.59.0",
+ "x11rb",
 ]
 
 [[package]]

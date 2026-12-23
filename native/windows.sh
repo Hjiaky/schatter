@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The Windows build, run here under Wine: every crate's tests and the
 # program's own, the screen captured with GDI (a window painted one colour,
-# the whole screen and that window alone), and the sound devices through
+# the whole screen and that window alone), a share of a painted window from
+# end to end (crates/share), and the sound devices through
 # WASAPI in a PipeWire room whose speakers play into its microphone, with
 # echo cancellation.
 #
@@ -17,7 +18,8 @@
 # windows-use.sh.
 #
 # What Wine 9 cannot do, and so is not here: the screen's sound (Wine refuses WASAPI's loopback with
-# AUDCLNT_E_WRONG_ENDPOINT_TYPE; tests/loopback.rs is for a real Windows).
+# AUDCLNT_E_WRONG_ENDPOINT_TYPE; crates/share/tests/loopback.rs is for a real
+# Windows).
 set -euo pipefail
 cd "$(dirname "$0")"
 target=x86_64-pc-windows-gnu
@@ -62,7 +64,7 @@ failed=0
 run() { echo "== $*"; "$@" || failed=1; }
 # (Two crates have tests called hostile: each one of a name is run.)
 all() { echo "$tests" | awk -v n="$1" '$1 == n { print $2 }'; }
-for name in schatter_audio schatter_video schatter_gate schatter_game schatter-native \
+for name in schatter_audio schatter_video schatter_share schatter_gate schatter_game schatter-native \
   hostile pool schrottdrift video; do
   for test in $(all $name); do
     run wine "$test"
@@ -71,6 +73,8 @@ done
 # The server Wine started above has no screen: a new one for the window.
 wineserver -k 2>/dev/null || true
 run xvfb-run -a -s "-screen 0 1280x720x24" wine "$(exe video)" --ignored --nocapture a_painted_window
+wineserver -k 2>/dev/null || true
+SCHATTER_SHARE_MUST_RUN=1 run xvfb-run -a -s "-screen 0 1280x720x24" wine "$(exe share)" --nocapture
 # The program's window read back with GDI, and its identity and one copy
 # per directory (the hand-over itself skips where Wine makes a second
 # first instance of a named pipe, which the test checks).

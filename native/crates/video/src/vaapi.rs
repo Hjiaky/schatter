@@ -32,10 +32,9 @@ use std::sync::OnceLock;
 
 use libloading::Library;
 
-use crate::codec::{MAX_BITRATE, MIN_BITRATE, checked_size};
-use crate::foreign::checked;
+use crate::card::Card;
 use crate::headers::{self, Stream};
-use crate::{Encode, I420, MAX_FRAME_BYTES};
+use crate::{I420, MAX_FRAME_BYTES, nal};
 
 type Display = *mut c_void;
 type Status = c_int;
@@ -97,7 +96,7 @@ const PIC_REFERENCE: u32 = 1 << 1;
 
 /// How long the graphics card has for a picture before the share does
 /// without it, in nanoseconds.
-const PATIENCE_NS: u64 = 2_000_000_000;
+const PATIENCE_NS: u64 = 900_000_000;
 /// The most segments an encoded picture is read from.
 const MAX_SEGMENTS: usize = 4096;
 /// What the driver is told the distance between keyframes is. There are
@@ -561,8 +560,8 @@ enum Upload {
     Put(Image),
 }
 
-/// Encodes pictures of one size on the graphics card. See [`Encode`] for
-/// what comes out.
+/// Encodes pictures of one size on the graphics card. See [`crate::Encode`]
+/// for what comes out.
 pub(crate) struct Vaapi {
     va: &'static Lib,
     display: Display,
@@ -595,18 +594,10 @@ pub(crate) struct Vaapi {
     keyframe_due: bool,
 }
 
-// SAFETY: a VA display may be used from any thread, one call at a time
-// (libva locks it; nothing of it belongs to the thread that made it), and
-// `&mut self` or the one thread a `Vaapi` is on see to "one at a time".
-// The pointers in it are the display's and libva's own.
-unsafe impl Send for Vaapi {}
-
 impl Vaapi {
-    /// An encoder on the first graphics card that makes one. The sizes
-    /// and rates are held to what the software encoder is held to.
-    pub fn new(width: u32, height: u32, fps: f32, bitrate_bps: u32) -> Result<Self, String> {
-        let fps = checked_size(width, height, fps)?;
-        let bitrate = bitrate_bps.clamp(MIN_BITRATE, MAX_BITRATE);
+    /// An encoder on the first graphics card that makes one, for a size
+    /// and rates that were held to their ranges (`card.rs`).
+    pub fn new(stream: Stream, fps: f32, bitrate: u32) -> Result<Self, String> {
         let va = Lib::get()?;
         // The card someone named, or the first that makes an encoder.
         let named = std::env::var(NODE_NAMED)
@@ -629,7 +620,7 @@ impl Vaapi {
                     continue;
                 }
             };
-            match Self::on(va, node, Stream { width, height }, fps, bitrate) {
+            match Self::on(va, node, stream, fps, bitrate) {
                 Ok(encoder) => {
                     log::debug!("encoding on {path}");
                     return Ok(encoder);
@@ -1290,7 +1281,7 @@ impl Vaapi {
         s
     }
 
-    fn encode_checked(&mut self, frame: &I420, keyframe: bool) -> Result<Vec<u8>, String> {
+    fn encode_picture(&mut self, frame: &I420, keyframe: bool) -> Result<Vec<u8>, String> {
         let (w, h) = (self.stream.width, self.stream.height);
         if (frame.width, frame.height) != (w, h) {
             return Err(format!(
@@ -1331,19 +1322,28 @@ impl Vaapi {
         };
         let raw = self.submit(&job)?;
         self.told = rates;
-        let out = checked(&raw, key, &self.stream)?;
-        if out.is_empty() {
+        let picture = |unit: &[u8]| matches!(nal::unit_type(unit), nal::NAL_SLICE | nal::NAL_IDR);
+        if !nal::units(&raw).any(picture) {
             // The driver left the picture out. What it made of its
             // surfaces meanwhile is not known: the next is a keyframe.
             self.keyframe_due = true;
-            return Ok(out);
+            return Ok(Vec::new());
+        }
+        // The slice's header was written here: what it says of itself has
+        // to be what was asked. All else about it is `card.rs`' to check.
+        if nal::is_keyframe(&raw) != key {
+            return Err(if key {
+                "the card made no keyframe when asked for one".into()
+            } else {
+                "the card made a keyframe that was not asked for".into()
+            });
         }
         if key {
             self.keyframe_due = false;
         }
         self.reference = Some(now);
         self.run = run + 1;
-        Ok(out)
+        Ok(raw)
     }
 }
 
@@ -1394,49 +1394,18 @@ impl Drop for Buffers<'_> {
     }
 }
 
-impl Encode for Vaapi {
-    fn size(&self) -> (u32, u32) {
-        (self.stream.width, self.stream.height)
-    }
-
-    fn bitrate(&self) -> u32 {
-        self.bitrate
-    }
-
-    fn fps(&self) -> f32 {
-        self.fps
-    }
-
-    /// Taken with the next picture: the driver starts its rate control
-    /// again from there, without a keyframe.
-    fn set_bitrate(&mut self, bitrate_bps: u32) -> Result<(), String> {
-        self.bitrate = bitrate_bps.clamp(MIN_BITRATE, MAX_BITRATE);
-        Ok(())
-    }
-
-    fn set_fps(&mut self, fps: f32) -> Result<(), String> {
-        if !fps.is_finite() {
-            return Err("frame rate is not a number".into());
-        }
-        self.fps = fps.clamp(1.0, 60.0);
-        Ok(())
-    }
-
-    fn encode_i420(&mut self, frame: &I420, keyframe: bool) -> Result<Vec<u8>, String> {
-        let result = self.encode_checked(frame, keyframe);
-        if result.is_err() {
-            // Whatever state the driver is in: from a keyframe, if at all.
-            self.reference = None;
-        }
-        result
-    }
-
-    fn hardware(&self) -> bool {
-        true
-    }
-
-    fn name(&self) -> &'static str {
-        "VA-API"
+impl Card for Vaapi {
+    /// Other rates are taken with the picture: the driver starts its rate
+    /// control again from there, without a keyframe.
+    fn encode(
+        &mut self,
+        picture: &I420,
+        keyframe: bool,
+        fps: f32,
+        bitrate_bps: u32,
+    ) -> Result<Vec<u8>, String> {
+        (self.fps, self.bitrate) = (fps, bitrate_bps);
+        self.encode_picture(picture, keyframe)
     }
 }
 

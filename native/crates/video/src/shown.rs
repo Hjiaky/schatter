@@ -115,6 +115,20 @@ fn spans(source: usize, target: usize) -> Vec<(usize, usize)> {
 }
 
 impl Yuv<'_> {
+    /// The picture at its own size, blue first (see
+    /// [`crate::i420_to_bgra_as`]).
+    pub(crate) fn to_bgra(self) -> Result<crate::Picture, String> {
+        crate::i420_to_bgra_as(
+            self.y,
+            self.u,
+            self.v,
+            self.strides,
+            self.width,
+            self.height,
+            self.colour,
+        )
+    }
+
     /// The picture at `width`×`height` (each brought into 1 and the
     /// picture's own: it is made smaller, never larger) as RGBA, red
     /// first, alpha 255, rows top first and without padding, into `out`,

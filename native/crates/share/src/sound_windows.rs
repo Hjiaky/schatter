@@ -109,8 +109,27 @@ impl ShareSound {
     }
 }
 
+/// The system's sound, as cpal has it, with COM held open for the life of
+/// the process before cpal is first asked: cpal keeps the system's list of
+/// devices (a COM object) for as long, and makes it on whichever thread
+/// asks first. When that thread was the last of the process that had COM
+/// open, COM went down with it, and the next thread to ask read a list
+/// that was gone. (The audio crate does the same for the sound card;
+/// holding it twice does no harm.)
+fn host() -> cpal::Host {
+    static HELD: std::sync::Once = std::sync::Once::new();
+    HELD.call_once(|| {
+        // SAFETY: no pointers go in; the cookie that comes back is never
+        // given back, which is the point.
+        if let Err(e) = unsafe { windows::Win32::System::Com::CoIncrementMTAUsage() } {
+            log::warn!("COM is not held open: {e}");
+        }
+    });
+    cpal::default_host()
+}
+
 fn open(frame: OnFrame) -> Result<cpal::Stream, String> {
-    let host = crate::host();
+    let host = host();
     let device = host
         .default_output_device()
         .ok_or_else(|| "no output device".to_string())?;

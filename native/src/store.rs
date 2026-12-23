@@ -343,12 +343,6 @@ pub enum OwnSoundError {
 /// Voices whose volume is kept, at most.
 const MAX_VOLUMES: usize = 512;
 
-/// Programs whose sound a share is asked to carry, at most, and the
-/// characters of a program's name: longer ones are not listed
-/// (`share_sound.rs`), so none could be meant.
-pub const MAX_SHARE_PROGRAMS: usize = 32;
-pub const MAX_PROGRAM_NAME: usize = 80;
-
 impl Prefs {
     /// The same settings, held to what they may be.
     pub fn sane(mut self) -> Self {
@@ -415,11 +409,11 @@ impl Prefs {
             let mut seen = std::collections::BTreeSet::new();
             programs.retain(|name| {
                 !name.is_empty()
-                    && name.chars().count() <= MAX_PROGRAM_NAME
+                    && name.chars().count() <= schatter_share::MAX_PROGRAM_NAME
                     && !name.chars().any(char::is_control)
                     && seen.insert(name.clone())
             });
-            let over = programs.len().saturating_sub(MAX_SHARE_PROGRAMS);
+            let over = programs.len().saturating_sub(schatter_share::MAX_PROGRAMS);
             programs.drain(..over);
         }
         self.emoji.retain(|e| !e.is_empty() && e.len() <= 32);
@@ -2328,7 +2322,7 @@ mod tests {
         )
         .unwrap();
         let kept = store.prefs().share_programs.unwrap();
-        assert_eq!(kept.len(), MAX_SHARE_PROGRAMS);
+        assert_eq!(kept.len(), schatter_share::MAX_PROGRAMS);
         assert_eq!(kept[0], "program 469");
         assert_eq!(kept[30], "program 499");
         assert_eq!(kept[31], "é".repeat(80));

@@ -6,7 +6,7 @@ use openh264::decoder::Decoder as H264Decoder;
 use openh264::formats::YUVSource;
 
 use crate::nal::{self, NAL_IDR, NAL_PARTITION_A, NAL_PARTITION_C, NAL_PPS, NAL_SLICE, NAL_SPS};
-use crate::{Colour, MAX_DIMENSION, MAX_FRAME_BYTES, Picture, Yuv, i420_to_bgra_as};
+use crate::{Colour, MAX_DIMENSION, MAX_FRAME_BYTES, Picture, Yuv};
 
 /// Decodes one H.264 stream (one person's screen) into pictures.
 ///
@@ -57,19 +57,9 @@ impl Decoder {
     /// A frame that never arrived cannot be noticed here in every case; the
     /// caller, who numbers the frames, should treat a gap like an `Err`.
     pub fn decode(&mut self, annexb: &[u8]) -> Result<Option<Picture>, String> {
-        self.decode_with(annexb, |yuv| {
-            i420_to_bgra_as(
-                yuv.y,
-                yuv.u,
-                yuv.v,
-                yuv.strides,
-                yuv.width,
-                yuv.height,
-                yuv.colour,
-            )
-        })?
-        .transpose()
-        .inspect_err(|_| self.need_keyframe = true)
+        self.decode_with(annexb, |yuv| yuv.to_bgra())?
+            .transpose()
+            .inspect_err(|_| self.need_keyframe = true)
     }
 
     /// [`Decoder::decode`], with the picture handed to `show` as the

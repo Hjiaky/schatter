@@ -108,6 +108,8 @@ export default {
     '{count} deiner Sounds des Soundboards konnten nicht aus der Desktop-App übernommen werden: Füge sie hier neu hinzu.',
   'native.moved.soundsFailed':
     'Deine eigenen Sounds des Soundboards konnten nicht aus der Desktop-App gelesen werden ({why}): Füge sie hier neu hinzu.',
+  'native.share.cardLeft':
+    'Die Grafikkarte hat beim Kodieren einen Fehler gemacht. Diese Übertragung läuft über den Prozessor weiter, und die Karte wird erst nach einem Neustart des Programms wieder benutzt.',
   'native.share.noCodec':
     'Jemand, der zuschaut, kann diese Übertragung nicht zeigen. Dieses Programm sendet H.264 oder VP8, und seine Verbindung nimmt keins davon so, wie es auch die anderen Zuschauenden können, also sieht die Person kein Bild.',
   'native.sound.hexColour': 'Jede Farbe: #rrggbb',

@@ -64,6 +64,14 @@ jobs:
         working-directory: native
         env:
           SCHATTER_AUDIO_EXPECT_NONE: 1
+      # A share from end to end without a server: a painted window looked
+      # at, encoded, decoded (crates/share/tests/share.rs). Without a
+      # display it says so and passes, as in the line above; here that
+      # would be a failure.
+      - run: xvfb-run -a -s "-screen 0 1280x720x24" cargo test -p schatter-share --test share --locked -- --nocapture
+        working-directory: native
+        env:
+          SCHATTER_SHARE_MUST_RUN: 1
       - run: ./e2e.sh "$RUNNER_TEMP/shots"
         working-directory: native
       # The sound of a shared screen, against a PipeWire made for the test.
@@ -121,6 +129,30 @@ jobs:
       # tray, taskbar), with the same rules.
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
         working-directory: native
+      # GitHub's Windows machines are Windows Servers, where Media
+      # Foundation is a feature that is not installed, and without it
+      # Windows names no H.264 encoder at all. It installs without a
+      # restart, in about a minute (Windows Server 2025, 2026-12-20), and
+      # the system's own encoder, which needs no graphics card, is there
+      # from then on. Where it would take a restart, this fails, rather
+      # than the test below passing without an encoder.
+      - name: Media Foundation
+        shell: pwsh
+        run: |
+          (Get-CimInstance Win32_OperatingSystem).Caption
+          $r = Install-WindowsFeature Server-Media-Foundation
+          $r | Format-List Success, RestartNeeded, ExitCode
+          if (-not $r.Success -or "$($r.RestartNeeded)" -ne 'No') { throw 'Media Foundation is not to be had here without a restart' }
+      # That encoder in a graphics card's place, which the runner has not:
+      # behind the trial, the check of every frame and this client's decoder
+      # (crates/video/src/mf.rs, card.rs): pictures in, frames out, a whole
+      # picture on request, another bit rate. First and aloud, so that what
+      # it says is known whatever comes after. What a card may do wrong is
+      # done by a stand-in, among the tests of the next step.
+      - run: cargo test -p schatter-video --lib --locked -- --nocapture the_systems_encoder
+        working-directory: native
+        env:
+          SCHATTER_MF_MUST_RUN: 1
       # Includes, not ignored, what Windows' own XML parser makes of a
       # toast with markup in its text (src/desktop/windows.rs).
       - run: cargo test --workspace --locked
@@ -182,14 +214,12 @@ jobs:
       # SKIPPED and passes. What it prints lists the encoders Windows has.
       - run: cargo test -p schatter-video --test windows_encoder --locked -- --ignored --nocapture
         working-directory: native
-      # The same code through a software encoder of Media Foundation's own
-      # (Microsoft's), where the runner has one: the only place the MFT's
-      # calls run without a card. Informational until it was seen to pass.
-      - run: cargo test -p schatter-video --test windows_encoder --locked -- --ignored --nocapture
+      # A share from end to end, as in the Linux job, on this desktop,
+      # encoded on the processor, without sound (nor a sound device).
+      - run: cargo test -p schatter-share --test share --locked -- --nocapture
         working-directory: native
-        continue-on-error: true
         env:
-          SCHATTER_MF_ANY: 1
+          SCHATTER_SHARE_MUST_RUN: 1
       # What a machine does for a shared screen, for one that has a graphics
       # card, as the runner has not: it says how the screen is read there and
       # whether the card encodes. Built with the C runtime inside, so that it

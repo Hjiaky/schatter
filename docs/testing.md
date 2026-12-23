@@ -83,12 +83,22 @@ names the version. They also need the client and the server built (`pnpm --dir c
   (`.github/scripts/packaged-start.mjs`); the packaged app ignores `--auto`, so its own checks
   run only unpacked.
 - `.github/workflows/native.yml`, by hand or on a tag `native-v*`: the native block of
-  `CLAUDE.md` but `interop.sh` (fmt, clippy, the MSRV 1.95, `cargo test`, `e2e.sh`), and
+  `CLAUDE.md` but `interop.sh` (fmt, clippy, the MSRV 1.95, `cargo test`, `e2e.sh`), a share from
+  end to end without a server under Xvfb (`crates/share/tests/share.rs`), and
   `share-sound.sh`, `wayland.sh`, `wayland-share.sh` and `screens.sh`, then the Linux packages
   (tarball, deb, rpm, AppImage), each unpacked and started once (`native/packaging/try-linux.sh`);
   on Windows (on a tag, or when asked) its tests, a window captured the way the program does and
-  each way of capturing, the program drawing its window, and the installer installed, started,
-  run again over the running program and removed.
+  each way of capturing, the same share from end to end on the runner's desktop (encoded on
+  the processor, without sound: the runner has no graphics card and no sound device), the
+  program drawing its window, and the installer installed, started, run again over the running
+  program and removed. That job first installs the feature "Media Foundation"
+  (`Install-WindowsFeature Server-Media-Foundation`; no restart needed, about a minute), without
+  which a Windows Server names no H.264 encoder; from then on the system's own encoder is there,
+  and with `SCHATTER_MF_MUST_RUN` its absence is a failure. It is run in the place of a graphics
+  card's, behind the trial and the checks (`the_systems_encoder_passes_what_a_cards_has_to`, at
+  four sizes: pictures in, frames out, a whole picture on request, another bit rate). What a
+  card's encoder may do wrong is done by a stand-in on both systems
+  (`crates/video/src/card_stand_in.rs`).
 
 Not in CI: `e2e/hostile.mjs`, `render.mjs`, `voice-local.mjs` and `guests.mjs`; `desktop/check.mjs
 --packaged`; `native/interop.sh`; the fuzz and attack crates below.
@@ -723,7 +733,62 @@ desktop:
   | a watched screen to pixels, 1920 × 1080 drawn at 1280 × 720 | 6.4 | 2.5 |
 
   Encoded in software: no graphics card was asked, and none was there to ask. A screen that
-  does not change is encoded like any other.
+  does not change is encoded once a second and otherwise only looked at (0.04 ms a look on X11,
+  where the server says that nothing was drawn, 1920 × 1080).
+
+  Without a server and without the program, `xvfb-run -a -s "-screen 0 1280x720x24" cargo test
+  -p schatter-share --test share` shares a window painted in known colours, decodes the pictures
+  and looks for the colours where they were painted: a whole picture comes when asked for; a
+  screen that does not change is one picture a second; a new bit rate goes on in the same
+  stream, a new size and VP8 begin one; a pause hands on nothing; a target that is not there
+  fails the share; stopping ends its thread; a caller that takes nothing loses pictures while
+  nothing grows. Without a display each says "not run" and passes, unless
+  `SCHATTER_SHARE_MUST_RUN` is set. It does not test the screen's sound (`share-sound.sh` does,
+  on Linux; `crates/share/tests/loopback.rs` is for a real Windows with a sound device), the
+  portal (`wayland.sh`), a monitor or a graphics card's encoder.
+- [ ] **A graphics card's encoder.** Nobody has done this yet, on either system. On a machine
+  with an NVIDIA, Intel or AMD card (Linux: Intel or AMD), first run `cargo run --release -p
+  schatter-video --example probe` (`schatter-probe.exe`, an artifact of `native.yml`'s Windows
+  job) in a terminal and keep what it prints: "graphics card (…), untried" is the card without
+  its trial, "as a share encodes" the same with it, with the log lines in between. Then switch
+  on Settings → Screen sharing → "Encode shares on the graphics card", start the program from a
+  terminal with its log kept (`schatter-native 2> share.log`), share the screen to B in a browser
+  and to a second native client, text first, then a video, 1920 × 1080 and the screen's own size,
+  for ten minutes each, and resize a shared window. Look for:
+  - in the log, once per size: "the graphics card's encoder proved itself at 1920x1080 in N ms
+    (its worst block X of 255 from what went in, 32 allowed)", then "the screen is encoded on
+    the graphics card (1920x1080)". Note N and X: X near 32 means the bound is too tight for
+    that card.
+  - or "the screen is encoded on the processor: …" with the reason: a machine without such an
+    encoder, or "the graphics card's encoder was left (…)", a card that failed its trial or a
+    check: the share goes on, the program says so once, and the reason is what to report, with
+    the card and its driver's version.
+  - "the graphics card's encoder … is left for the processor: …" in the middle of a share: B
+    sees a short pause at worst and then the screen again. Report the reason likewise.
+  - B's picture: the right colours (compare a red, a green and a blue patch with the screen),
+    sharp text, nothing torn, green or shifted, no rows of something else at the bottom, and
+    it follows the screen without falling behind. B joins late, and reloads: the picture is
+    there within a second each time.
+  - the card's video encoder is at work (the Task Manager's "Video Encode", `intel_gpu_top`,
+    `radeontop`), and the program's processor time is lower than with the switch off (it may not
+    be for games and video: every frame of a card is still decoded here).
+  - stopping the share and sharing again, twenty times: it stops at once each time, and the
+    program's threads do not grow.
+  What the trial and the checks around every frame cost, 2026-12-20 (`cargo test --release -p
+  schatter-video --lib -- --nocapture the_trial_passes what_the_guard`; OpenH264 in the card's
+  place, four virtual cores of a Xeon at 2.1 GHz; the copy then was of BGRA, 8 MB at
+  1920 × 1080, and is of I420 now, 3 MB):
+
+  | milliseconds | 1280 × 720 | 1920 × 1080 | 2560 × 1440 | 3840 × 2160 |
+  | --- | --- | --- | --- | --- |
+  | the trial, once per size while the program runs (with the four pictures encoded on the processor) | 54 to 85 | 160 to 208 | 274 to 333 | 687 to 743 |
+  | the copy of a picture for the card's thread, every picture | 0.3 | 0.8 to 1.2 | 2.0 to 2.2 | |
+  | the check of a frame | 0.01 | 0.01 to 0.03 | 0.02 to 0.03 | |
+  | this client's decoder on a frame, from a still screen to one that moves all over | 1.2 to 2.3 | 3.2 to 4.9 | 6.4 to 9.0 | |
+
+  OpenH264's worst block of the trial's pictures is 4 of 255 from what went in, where 32 are
+  allowed; a picture that is another, or the one before, is 60 to 110 from it. On a card none of
+  this was measured.
 - [ ] **The screen's sound.** On Linux with PipeWire, share with sound while a video plays: B
   hears the video and not A's voice twice; A's own soundboard is not in it. Then
   `native/share-sound.sh` on that machine.

@@ -3,13 +3,14 @@
 //! leaves this program's own sound out, the call's voices with it); on an
 //! older Windows, where all that is played is read back, it must. Wine
 //! refuses both; this is for a real Windows with a sound device:
-//! `cargo test -p schatter-audio --test loopback -- --ignored --nocapture`.
+//! `cargo test -p schatter-share --test loopback -- --ignored --nocapture`.
 #![cfg(windows)]
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use schatter_audio::{Backend, Devices, Mixer, ShareSound};
+use schatter_audio::{Backend, Devices, Mixer};
+use schatter_share::ShareSound;
 
 #[test]
 #[ignore = "needs a sound device to play on and read back"]

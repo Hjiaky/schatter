@@ -14,17 +14,7 @@ cpal = "0.15"
 aec3 = { version = "0.4", default-features = false }
 log = "0.4"
 
-# The screen's sound without this program's own (WASAPI's process loopback,
-# process_loopback.rs): the versions Cargo.lock already holds for Rune's
-# crates. `windows-core` because `#[implement]` names it.
+# COM held open before cpal is asked (`host` in src/lib.rs): the version
+# Cargo.lock already holds for Rune's crates.
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62.2", features = [
-    "Win32_Foundation",
-    "Win32_Media_Audio",
-    "Win32_Security",
-    "Win32_System_Com",
-    "Win32_System_Com_StructuredStorage",
-    "Win32_System_Threading",
-    "Win32_System_Variant",
-] }
-windows-core = "0.62.2"
+windows = { version = "0.62.2", features = ["Win32_System_Com"] }

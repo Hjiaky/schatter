@@ -3,119 +3,27 @@
 //! a graphics card's encoder is a driver, and what it writes is not
 //! trusted to be what it was asked for.
 //!
-//! Two ways. [`checked`] is for an encoder that was handed this crate's
-//! own parameter sets and slice headers (VA-API): its output passes when
-//! it is that stream. [`Foreign`] is for one that writes its own (Media
-//! Foundation): its parameter sets are read, held to constrained baseline,
-//! and its sequence parameter set is written again in this crate's words
-//! (profile, level, size, cropping, colours), keeping only what its slices
-//! are read with; its slices are read as far as their type and their
-//! order. Everything here is bounded by [`MAX_FRAME_BYTES`] and never
-//! panics, whatever it is handed.
+//! [`Foreign`] reads a card's parameter sets, the beginning of each slice
+//! and nothing else, holds them to constrained baseline, and writes the
+//! sequence parameter set again in this crate's words (profile, level,
+//! size, cropping, colours), keeping only what the slices are read with.
+//! So what the stream says of itself does not depend on the driver, also
+//! where it wrote this crate's own headers over (VA-API) or was never
+//! given any (Media Foundation). Everything here is bounded by
+//! [`MAX_FRAME_BYTES`] and never panics, whatever it is handed.
 
+use crate::MAX_FRAME_BYTES;
 use crate::headers::Stream;
 use crate::nal::{
     self, Coding, NAL_IDR, NAL_PARTITION_A, NAL_PARTITION_C, NAL_PPS, NAL_SLICE, NAL_SPS,
     PictureSet,
 };
-use crate::{Colour, MAX_FRAME_BYTES};
 
 /// The most bytes of parameter sets an encoder may say it has before its
 /// first picture (Media Foundation's `MF_MT_MPEG_SEQUENCE_HEADER`).
 pub(crate) const MAX_SETS_BYTES: usize = 4096;
 /// The most slices a picture is taken in.
 const MAX_SLICES: usize = 1024;
-
-/// What a driver made of a picture, as the stream this crate sends: only
-/// slices and parameter sets (whatever else the driver put in, such as
-/// filler to hold a rate, is left out), the parameter sets in front of a
-/// keyframe, a keyframe exactly when one was asked for, no more than
-/// [`MAX_FRAME_BYTES`]. Empty for a picture the driver left out.
-///
-/// `Err` for anything else, and for a parameter set that is not the one
-/// written here and does not say the same where it matters: constrained
-/// baseline, the size, and the colours.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-pub(crate) fn checked(raw: &[u8], keyframe: bool, stream: &Stream) -> Result<Vec<u8>, String> {
-    if raw.len() > MAX_FRAME_BYTES {
-        return Err(format!(
-            "the encoded picture is too large ({} bytes)",
-            raw.len()
-        ));
-    }
-    let mut out = Vec::with_capacity(raw.len() + 16);
-    let (mut sps, mut pps, mut key, mut other) = (false, false, false, false);
-    for unit in nal::units(raw) {
-        let header = unit.first().copied().unwrap_or(0x80);
-        if header & 0x80 != 0 {
-            return Err("the card made a damaged NAL unit".into());
-        }
-        match header & 0x1f {
-            NAL_SPS => {
-                same_stream(unit, stream)?;
-                sps = true;
-            }
-            NAL_PPS => pps = true,
-            NAL_IDR => {
-                if !(sps && pps) {
-                    return Err("the card made a keyframe without its parameter sets".into());
-                }
-                key = true;
-            }
-            NAL_SLICE => other = true,
-            NAL_PARTITION_A..=NAL_PARTITION_C => {
-                return Err("the card made data partitions".into());
-            }
-            _ => continue,
-        }
-        out.extend_from_slice(&[0, 0, 0, 1]);
-        out.extend_from_slice(unit);
-    }
-    if !key && !other {
-        return Ok(Vec::new());
-    }
-    if key && other {
-        return Err("the card mixed a keyframe with other slices".into());
-    }
-    if key != keyframe {
-        return Err(if keyframe {
-            "the card made no keyframe when asked for one".into()
-        } else {
-            "the card made a keyframe that was not asked for".into()
-        });
-    }
-    if out.len() > MAX_FRAME_BYTES {
-        return Err(format!(
-            "the encoded picture is too large ({} bytes)",
-            out.len()
-        ));
-    }
-    Ok(out)
-}
-
-/// Whether a sequence parameter set a driver wrote is the one written
-/// here, or says the same of profile, size and colours.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-fn same_stream(unit: &[u8], stream: &Stream) -> Result<(), String> {
-    if stream.sps().get(4..) == Some(unit) {
-        return Ok(());
-    }
-    let (across, down) = stream.macroblocks();
-    let baseline = unit.get(1) == Some(&66) && unit.get(2).is_some_and(|flags| flags & 0x40 != 0);
-    let size = nal::sps_size(unit).ok() == Some((across * 16, down * 16));
-    let colour = nal::sps_colour(unit)
-        == Colour {
-            full_range: false,
-            bt709: false,
-        };
-    if baseline && size && colour {
-        return Ok(());
-    }
-    Err(format!(
-        "the card writes its own parameter set, which is not ours (constrained baseline: \
-         {baseline}, size: {size}, colours: {colour})"
-    ))
-}
 
 /// A picture of a [`Foreign`] stream, as it is sent.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -386,122 +294,8 @@ impl Foreign {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Colour;
     use crate::I420;
-
-    const STREAM: Stream = Stream {
-        width: 1280,
-        height: 720,
-    };
-
-    fn sets() -> Vec<u8> {
-        [STREAM.sps(), STREAM.pps()].concat()
-    }
-
-    #[test]
-    fn what_a_driver_made_is_brought_to_the_stream() {
-        let slice = [0, 0, 1, 0x41, 0x9a, 0x02, 0x33];
-        let idr = [0, 0, 0, 1, 0x65, 0x88, 0x80, 0x40];
-        // A picture that follows another, with filler behind it and a
-        // delimiter in front: only the slice is kept.
-        let raw = [
-            &[0, 0, 0, 1, 0x09, 0x30][..],
-            &slice[..],
-            &[0, 0, 0, 1, 0x0c, 0xff, 0xff, 0x80][..],
-        ]
-        .concat();
-        assert_eq!(
-            checked(&raw, false, &STREAM).unwrap(),
-            [0, 0, 0, 1, 0x41, 0x9a, 0x02, 0x33]
-        );
-        // A keyframe behind its parameter sets, and a note in between.
-        let raw = [&sets()[..], &[0, 0, 1, 0x06, 0x05, 0x80][..], &idr[..]].concat();
-        assert_eq!(
-            checked(&raw, true, &STREAM).unwrap(),
-            [&sets()[..], &idr[..]].concat()
-        );
-        // Nothing, or nothing but a delimiter: the picture was left out.
-        assert_eq!(checked(&[], false, &STREAM).unwrap(), Vec::<u8>::new());
-        assert!(
-            checked(&[0, 0, 0, 1, 0x09, 0x30], true, &STREAM)
-                .unwrap()
-                .is_empty()
-        );
-    }
-
-    #[test]
-    fn what_is_not_the_stream_is_an_error() {
-        let slice = [0, 0, 0, 1, 0x41, 0x9a, 0x02, 0x33];
-        let idr = [0, 0, 0, 1, 0x65, 0x88, 0x80, 0x40];
-        // A keyframe without its parameter sets, or with one of them.
-        assert!(checked(&idr, true, &STREAM).is_err());
-        assert!(checked(&[&STREAM.sps()[..], &idr[..]].concat(), true, &STREAM).is_err());
-        assert!(checked(&[&STREAM.pps()[..], &idr[..]].concat(), true, &STREAM).is_err());
-        // The parameter sets behind the picture.
-        assert!(checked(&[&idr[..], &sets()].concat(), true, &STREAM).is_err());
-        // A keyframe that was not asked for, none that was.
-        assert!(checked(&[&sets()[..], &idr[..]].concat(), false, &STREAM).is_err());
-        assert!(checked(&slice, true, &STREAM).is_err());
-        // Both in one.
-        assert!(checked(&[&sets()[..], &idr[..], &slice[..]].concat(), true, &STREAM).is_err());
-        // Data partitions, a forbidden bit.
-        assert!(checked(&[0, 0, 1, 0x42, 0x80], false, &STREAM).is_err());
-        assert!(checked(&[0, 0, 1, 0xc1, 0x80], false, &STREAM).is_err());
-        // Too much.
-        let mut large = slice.to_vec();
-        large.resize(MAX_FRAME_BYTES + 1, 0x55);
-        assert!(checked(&large, false, &STREAM).is_err());
-        large.truncate(MAX_FRAME_BYTES);
-        assert_eq!(
-            checked(&large, false, &STREAM).unwrap().len(),
-            MAX_FRAME_BYTES
-        );
-    }
-
-    #[test]
-    fn a_drivers_own_parameter_set_has_to_say_the_same() {
-        let idr = [0, 0, 0, 1, 0x65, 0x88, 0x80, 0x40];
-        let with = |sps: &[u8]| [sps, &STREAM.pps()[..], &idr[..]].concat();
-        // Another size.
-        let other = Stream {
-            width: 1920,
-            height: 1080,
-        };
-        assert!(checked(&with(&other.sps()), true, &STREAM).is_err());
-        // Main profile.
-        let mut main = STREAM.sps();
-        main[5] = 77;
-        assert!(checked(&with(&main), true, &STREAM).is_err());
-        // Baseline that is not constrained.
-        let mut plain = STREAM.sps();
-        plain[6] = 0x80;
-        assert!(checked(&with(&plain), true, &STREAM).is_err());
-        // Another level changes nothing that matters.
-        let mut level = STREAM.sps();
-        level[7] = 51;
-        assert!(checked(&with(&level), true, &STREAM).is_ok());
-        // The software encoder's own set for this size says the same,
-        // in its own words.
-        let mut encoder = crate::Encoder::new(1280, 720, 30.0, 2_000_000).unwrap();
-        let frame = I420 {
-            width: 1280,
-            height: 720,
-            data: vec![128; 1280 * 720 * 3 / 2],
-        };
-        let key = encoder.encode_i420(&frame, true).unwrap();
-        let theirs = nal::units(&key)
-            .find(|unit| nal::unit_type(unit) == NAL_SPS)
-            .unwrap();
-        assert_ne!(Some(theirs), STREAM.sps().get(4..));
-        match same_stream(theirs, &STREAM) {
-            Ok(()) => {}
-            // OpenH264 does not set the flag that says "constrained".
-            Err(why) => assert!(why.contains("constrained baseline: false"), "{why}"),
-        }
-        // A set that says nothing of its colours is read as BT.709 at
-        // this size, which the pictures are not: cut off before the VUI
-        // it cannot be read at all.
-        assert!(same_stream(&theirs[..theirs.len() / 2], &STREAM).is_err());
-    }
 
     /// Bits, most significant first, made into a NAL unit (header byte,
     /// escaped payload, trailing bits) behind a start code.
@@ -868,7 +662,7 @@ mod tests {
     }
 
     #[test]
-    fn what_openh264_writes_comes_out_as_our_stream() {
+    fn a_stream_coded_at_whole_macroblocks_is_cropped() {
         // 322×182, coded at whole macroblocks as Media Foundation is
         // handed it.
         let mut encoder = crate::Encoder::new(336, 192, 30.0, 1_000_000).unwrap();
@@ -918,5 +712,120 @@ mod tests {
             let _ = foreign.checked(&bytes);
             let _ = foreign.checked(&bytes);
         }
+    }
+
+    /// What this client's own encoder makes passes, in both kinds of
+    /// content and in slices: the rule is no stricter than the stream
+    /// this client sends anyway.
+    #[test]
+    fn what_openh264_writes_comes_out_as_our_stream() {
+        for content in [crate::Content::Sharp, crate::Content::Motion] {
+            for (width, height) in [(322u32, 182u32), (1280, 720), (1920, 1080)] {
+                let stream = Stream { width, height };
+                let mut encoder =
+                    crate::Encoder::with(width, height, 30.0, 4_000_000, content).unwrap();
+                let mut decoder = crate::Decoder::new().unwrap();
+                let mut foreign = Foreign::new(stream);
+                for step in 0..8u32 {
+                    let picture = crate::card::pattern(width, height, step / 2);
+                    let raw = encoder.encode(&picture, step == 6).unwrap();
+                    if raw.is_empty() {
+                        continue;
+                    }
+                    let out = foreign
+                        .checked(&raw)
+                        .unwrap_or_else(|e| panic!("{content:?} {width}x{height} {step}: {e}"));
+                    assert_eq!(out.keyframe, nal::is_keyframe(&raw));
+                    if out.keyframe {
+                        let sps = nal::units(&out.bytes).next().unwrap();
+                        assert_eq!(sps[..4], [0x67, 66, 0xc0, stream.level()]);
+                        assert_eq!(nal::sps_colour(sps), Colour::default());
+                    }
+                    let shown = decoder.decode(&out.bytes).unwrap().unwrap();
+                    assert_eq!((shown.width, shown.height), (width, height));
+                    let (block, all) = crate::card::apart(&picture, &shown).unwrap();
+                    assert!(block <= 20 && all <= 8, "{width}x{height}: {block}, {all}");
+                }
+            }
+        }
+    }
+
+    /// A real stream (OpenH264's, as the stand-in for a card hands it
+    /// back), damaged the ways a driver or its memory might: bytes
+    /// changed, cut off, put in, frames out of their order. Nothing
+    /// panics, nothing that comes out is larger than a frame may be, and
+    /// what comes out is handed to this client's decoder, which a share
+    /// does too. More rounds for a longer search:
+    /// `SCHATTER_VIDEO_ROUNDS=200000 cargo test -p schatter-video --lib damaged`.
+    #[test]
+    fn a_real_stream_damaged_makes_nothing_panic() {
+        let (width, height) = (322u32, 182u32);
+        let stream = Stream { width, height };
+        let mut frames = Vec::new();
+        for content in [crate::Content::Sharp, crate::Content::Motion] {
+            let mut encoder = crate::Encoder::with(width, height, 30.0, 800_000, content).unwrap();
+            for step in 0..8 {
+                let picture = crate::card::pattern(width, height, step / 2);
+                let frame = encoder.encode(&picture, step == 5).unwrap();
+                if !frame.is_empty() {
+                    frames.push(frame);
+                }
+            }
+        }
+        let rounds = std::env::var("SCHATTER_VIDEO_ROUNDS")
+            .ok()
+            .and_then(|v| v.parse::<u32>().ok())
+            .unwrap_or(3000);
+        let mut seed = 0x9e37_79b9u32;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed as usize
+        };
+        let mut foreign = Foreign::new(stream);
+        let mut decoder = crate::Decoder::new().unwrap();
+        let mut passed = 0;
+        for round in 0..rounds {
+            let mut bytes = frames[next() % frames.len()].clone();
+            match next() % 6 {
+                0 => {
+                    for _ in 0..1 + next() % 4 {
+                        let at = next() % bytes.len();
+                        bytes[at] = next() as u8;
+                    }
+                }
+                1 => bytes.truncate(next() % bytes.len()),
+                2 => {
+                    let at = next() % bytes.len();
+                    let put: Vec<u8> = (0..next() % 40).map(|_| next() as u8).collect();
+                    bytes.splice(at..at, put);
+                }
+                3 => {
+                    // A start code and a header of any kind, anywhere.
+                    let at = next() % bytes.len();
+                    bytes.splice(at..at, [0, 0, 1, next() as u8]);
+                }
+                4 => {
+                    // Two frames as one.
+                    let other = &frames[next() % frames.len()];
+                    bytes.extend_from_slice(other);
+                }
+                _ => {}
+            }
+            if round % 97 == 0 {
+                foreign = Foreign::new(stream);
+            }
+            if let Ok(frame) = foreign.checked(&bytes) {
+                assert!(frame.bytes.len() <= MAX_FRAME_BYTES);
+                assert_eq!(frame.keyframe, nal::is_keyframe(&frame.bytes));
+                if let Ok(Some(shown)) = decoder.decode(&frame.bytes) {
+                    assert_eq!((shown.width, shown.height), (width, height));
+                    passed += 1;
+                }
+            }
+        }
+        // The search reaches past the check: some of it is a stream.
+        assert!(passed > rounds / 20, "{passed} of {rounds} were pictures");
     }
 }

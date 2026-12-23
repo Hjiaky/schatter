@@ -246,7 +246,10 @@ that leaves open; [TRY.md](TRY.md) is the order in which to look at it.
   on in VP8 for everyone once someone watches who cannot show H.264. It is
   encoded by the processor, or by the graphics card where the settings ask
   for it (VA-API on Linux, Media Foundation on Windows; off at first, and
-  tried on no card). Windows captures with Windows.Graphics.Capture, else
+  tried on no card) once the card has shown made-up pictures as they went
+  in; every frame of it is checked and decoded before it goes out, and one
+  that fails is left for the processor until the program is started anew.
+  A screen that does not change is sent once a second. Windows captures with Windows.Graphics.Capture, else
   DXGI desktop duplication, else GDI: with the first a window is shared
   alone, without what lies over it.
 - **Settings.** The web client's pages, control for control: the name
@@ -741,13 +744,29 @@ On Linux, with the real system services and no person:
     (`/S /RUN`), and uninstalled, with the entries, the version, the icon
     and the registry looked at.
   - Of the graphics card's encoder only that Windows lists none there.
-    Through Microsoft's software encoder 240 pictures of 1080p were
-    encoded, and two of the four tests failed.
+    (What that job says of Microsoft's software encoder in a card's place
+    is new and was not seen yet: see "Not tried".)
   Three faults that Wine had not shown were found there, and mended: a
   toast after the thread of the last one had ended crashed the program;
   Git changed the line ends of test files that are bytes; a second start
   that came while the first window was still being made went to a new
   process.
+- **A share from end to end without a server** (`crates/share/tests/share.rs`,
+  under Xvfb): painted colours arrive, a whole picture when asked, one
+  picture a second of a still screen, new rates in the same stream, another
+  size and VP8 in a new one, a target that is not there, an end in time.
+- **A graphics card's encoder that misbehaves**, by stand-ins made of
+  OpenH264 behind the place a card's encoder has
+  (`crates/video/src/card_stand_in.rs`, `mft.rs`, and `tests/libva_stand_in.c`
+  for VA-API): it fails when made, at its first picture, in the middle of a
+  stream; says nothing for ever or for a while; does not come back from a
+  call; panics; hands back bytes that are no H.264, frames cut off, a frame
+  too large, a stream of another size or profile, whole pictures without
+  parameter sets, never a whole picture when asked, and a correct stream of
+  another picture. Each time someone watching is shown only pictures that
+  went in, is at most 5 pictures without a new one, and the stand-in is not
+  asked again. One that works, is two pictures late or leaves a few out is
+  used.
 - **The workflow** `.github/workflows/native.yml` runs the tests, `e2e.sh`,
   `share-sound.sh`, `wayland.sh`, `wayland-share.sh`, `screens.sh`, the
   packages and that Windows job, and has passed on both systems. It has not
@@ -1147,11 +1166,21 @@ the screen); `stage.rs` tests the dropping, the sizes and the buffer, and
     way to the next. The yellow border is asked away and has no setting;
   - **the screen's sound** (WASAPI's process loopback, and the loopback of
     the whole output it falls back to): Wine refuses it and the runner has
-    no sound device, so it has run nowhere. `tests/loopback.rs` and the
-    ignored test in `src/process_loopback.rs` are for a real Windows;
+    no sound device, so it has run nowhere. `crates/share/tests/loopback.rs` and the
+    ignored test in its `src/process_loopback.rs` are for a real Windows;
   - **the microphone and the speakers** through a real driver;
-  - **the encoder on the card**: `README.md` says what to run on a machine
-    with one;
+  - **the encoder on the card** (nor on Linux): `docs/testing.md` says what
+    to run and to look for on a machine with one. What is not caught is a
+    card that passes its trial and later hands back a valid stream of
+    something that is not the screen. The copy and the decoding of every
+    frame cost some 4 to 6 ms at 1920 × 1080, so that a card saves the
+    processor time for text and hardly any for games and video; that is
+    paid until cards have been seen to work. A card that writes Main or
+    High, although asked for constrained baseline, is not used;
+  - **Media Foundation's encoder in software in a card's place** (the
+    workflow's Windows job installs the feature it needs and requires that
+    test): it passed with an earlier way of asking Media Foundation, and
+    has not run with this one;
   - **an update** through the installer (`/S --updated`) outside Wine;
   - **the tray, a toast's click, the keys and the taskbar's flash**, as in
     the list below. (Under Wine an icon shows only in an XEmbed tray, and

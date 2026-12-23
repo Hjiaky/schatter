@@ -25,20 +25,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use crate::store::{MAX_PROGRAM_NAME, MAX_SHARE_PROGRAMS};
+use crate::{FRAME, MAX_PROGRAM_NAME, MAX_PROGRAMS, Pick};
 
 const SINK: &str = "schatter_share";
-/// Samples per channel in a frame of 20 ms.
-pub const FRAME: usize = 960;
 /// The most of `pw-dump` read, and the longest it is waited for.
 const MAX_DUMP: usize = 64 << 20;
 const DUMP_WITHIN: Duration = Duration::from_secs(5);
 /// How long what plays is taken as known before it is asked again:
 /// longer than a share's links take from one look to the next.
 const LISTED_FOR: Duration = Duration::from_secs(3);
-
-/// The programs that are heard, by name; `None` for every program.
-pub type Pick = Option<Vec<String>>;
 
 /// A program that plays sound, and what one of its streams says it plays.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -314,13 +309,20 @@ fn dump_within(tools: Option<&Path>, within: Duration) -> Option<serde_json::Val
     serde_json::from_slice(&text?).ok()
 }
 
+/// Whether `c` turns the text after it around, or breaks the line (U+202A
+/// to U+202E, U+2066 to U+2069, U+2028, U+2029): a program's name is not to
+/// rearrange the line it is listed in.
+fn turns(c: char) -> bool {
+    matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{2028}' | '\u{2029}')
+}
+
 /// A name or title as it is shown and compared: nothing that is not
 /// drawn, no space around it, 80 characters at most.
 fn clean(text: &str) -> String {
     let shown: String = text
         .chars()
         .take(4 * MAX_PROGRAM_NAME)
-        .filter(|c| !c.is_control() && !crate::fetch::turns(*c))
+        .filter(|c| !c.is_control() && !turns(*c))
         .collect();
     shown.trim().chars().take(MAX_PROGRAM_NAME).collect()
 }
@@ -355,7 +357,7 @@ fn programs(dump: &serde_json::Value, own_pid: u32) -> Vec<Program> {
     let objects = dump.as_array().map(|a| a.as_slice()).unwrap_or_default();
     let mut found: BTreeMap<String, String> = BTreeMap::new();
     for o in objects {
-        if found.len() >= MAX_SHARE_PROGRAMS {
+        if found.len() >= MAX_PROGRAMS {
             break;
         }
         if o.get("type").and_then(|t| t.as_str()) != Some("PipeWire:Interface:Node") {
@@ -684,7 +686,7 @@ mod tests {
             .map(|n| stream(n, json!({"application.name": format!("program {n}")})))
             .collect();
         let listed = programs(&json!(many), 42);
-        assert_eq!(listed.len(), MAX_SHARE_PROGRAMS);
+        assert_eq!(listed.len(), MAX_PROGRAMS);
         // Names without end, with what turns a line around, moves the
         // cursor or is not drawn at all: cut, and cleaned.
         let dump = json!([

@@ -1398,7 +1398,7 @@ browser draws them (`third_party/resvg/SCHATTER.md`; see Cases below).
      │  Opus frames ▲        │ H.264 frames ▲      │ HTTP
      ▼              │        ▼              │      ▼
   audio: Mixer → sound card  "decode" → stage → window   fetch: pictures, files, uploads
-         sound card → gate → Opus   "share": capture → H.264 (+ "share-sound")
+         sound card → gate → Opus   crates/share: "share": capture → H.264, "share-sound"
   desktop.rs: "notify", "notify-clicks", tray, "keys"   (Windows: toasts, Rune's tray; desktop/windows.rs)
 
   play.rs    a game's panel: input in, newest picture out    (the window's thread)
@@ -1633,7 +1633,13 @@ browser draws them (`third_party/resvg/SCHATTER.md`; see Cases below).
   built (another channel's chat), or a window that says its frames are
   kept from the screen (covered, minimised), gets a picture once a second
   at most. So a decoder holds its decoder's pictures and two buffers of
-  the drawn size at most, and nothing is queued for the window. Sharing captures the screen, a monitor or
+  the drawn size at most, and nothing is queued for the window. Sharing is a crate of its own,
+  `native/crates/share`, which knows nothing of Schatter: `net.rs` asks it
+  for a share, tells it how to go on, and passes on what it hands over (an
+  encoded picture is offered to the queue of 16 that `net` reads, and
+  dropped when that is full; the crate itself queues nothing, and a failure
+  names its own share, so that a late one of an old share ends no newer
+  one). It captures the screen, a monitor or
   a window (X11; on Windows, see below; under Wayland what the desktop's
   portal hands over through PipeWire), at the size, rate and bit rate the
   settings give, the web client's table, as far as the connection carries
@@ -1658,7 +1664,16 @@ browser draws them (`third_party/resvg/SCHATTER.md`; see Cases below).
   behind one interface (`crates/video/src/encode.rs`): OpenH264
   (`encoder.rs`), or the graphics card where the settings ask for it (off unless
   switched on, as in the desktop app; a share that runs follows the
-  switch). OpenH264 cuts a picture into as many slices as threads encode
+  switch) and the card has proved itself (below). A look at the screen that
+  shows what the last one showed is not encoded, but once a second, so that
+  whoever watches knows the share is alive; under one's own share such a
+  look counts as a picture, since whoever watches has it, and what the
+  processor needs is measured on the pictures that were encoded. (X11 says
+  what was drawn since the last look, Damage, and only that is read,
+  nothing where nothing was, and all of it once a second in case the server
+  left something out; Windows' two capture ways and the portal hand over a
+  picture when something was drawn; what GDI reads is compared with the
+  picture before.) OpenH264 cuts a picture into as many slices as threads encode
   it (the cores there are, 4 at most, and none for less than 270 rows).
   *Text and code* it encodes as screen content, *games and video* as
   moving pictures, which takes some two thirds of the time and spends
@@ -1679,21 +1694,52 @@ browser draws them (`third_party/resvg/SCHATTER.md`; see Cases below).
   render node, so neither X11 nor Wayland has a part in it), and without
   it, without a card, or with a driver that does not encode constrained
   baseline to a bit rate, the share is encoded in software and the log
-  says why, once. The stream is the same whoever makes it: constrained
+  says why. The stream is the same whoever makes it: constrained
   baseline, the parameter sets in front of every keyframe, keyframes
   first and when asked and at no other time, BT.601 said in the stream.
-  So the parameter sets and the slice headers are written here
-  (`headers.rs`) and handed to the driver, and what the driver gives
-  back is taken apart before it is sent on: slices and parameter sets
-  are passed, anything else (filler, delimiters) is left out, and a
-  keyframe that was not asked for, none where one was, one without its
-  parameter sets, a parameter set of the driver's own that names another
-  profile, size or colours, or a frame above 4 MiB fails the picture, as
-  does a card that has not encoded it after two seconds (where libva can
-  be given an end). A card that fails a picture does not end the share:
-  the software encoder takes over at that picture, with a whole one, and
-  the card is not asked again in that share unless the setting is
-  switched again. For a share the card holds three surfaces of the
+  For VA-API the parameter sets and the slice headers are written here
+  (`headers.rs`) and handed to the driver.
+  A card's encoder is a driver, and what it hands back is trusted as little
+  as what a server sends, on either system (`card.rs`, `foreign.rs`). It is
+  made, called and let go on a thread of its own (`share-card`), which the
+  share waits for only so long: 3 s for it to be made, 1 s for a picture,
+  4 s for all of a trial.
+  Before it encodes a size for the first time while the program runs, an
+  encoder of it made for that alone is handed made-up pictures, and what
+  this client's decoder shows of its frames has to be those pictures (no
+  block of 16 by 16 more than 32 of 255 from what went in, on average);
+  that holds up the first picture of a share, and of a new size, by the
+  time it takes. Every frame after that is held to the stream before it
+  goes out, and then decoded by this client's decoder: what it makes no
+  picture of is not sent. The stream is Annex B, of parameter sets and
+  slices alone (filler, delimiters and the like are left out), at most
+  4 MiB a frame. The sequence parameter set has to be baseline, of frames,
+  of the picture's macroblocks, with picture order type 0 or 2 and no more
+  references than the level holds, and is not what goes out: it is written
+  again in this client's words (constrained baseline, the lowest level from
+  3.1 on that holds the size at 60 pictures a second, the cropping to the
+  picture's size, BT.601 limited, no reordering), keeping what the slices
+  are read with. The picture parameter set has to be constrained baseline
+  (CAVLC, one slice group, no weighted prediction, no redundant pictures,
+  nothing of the High profiles); the slices P or I (an IDR picture I only,
+  frame number 0), from the top and in the order of their macroblocks, of
+  one picture, and shown in the order they are coded; and the parameter
+  sets are put in front of every keyframe, also where the driver wrote them
+  once or said them only beforehand. A keyframe a driver makes unasked is
+  passed on, but not VA-API's, whose slice header, written here, would then
+  say another thing than the picture is. A card that fails any of this,
+  hands back no frame for 5 pictures in a row (or for 2 s), no keyframe
+  within 10 frames of being asked, or does not come back from a call, is
+  left: OpenH264 goes on from that same picture, with a whole one, and the
+  card is not asked again until the program is started anew, so that a
+  share does not go to and fro; the sharer is told once, and again when
+  they switch the card on again meanwhile. A card that has no encoder for
+  such pictures did nothing wrong and is asked again with the next new
+  encoder. Which encodes, and why a card does not, is in the log ("the
+  screen is encoded on the graphics card", "on the processor: …", "the
+  graphics card's encoder is left for the processor: …"). What this does
+  not notice is a card that passed its trial and later shows a picture
+  that is a valid stream and not the screen. For a share the card holds three surfaces of the
   picture's size, one buffer for the encoded picture and at most one
   image to fill a surface through; a picture's parameters are destroyed
   with it. On Windows the card's encoder is the first MFT (`IMFTransform`)
@@ -1705,36 +1751,17 @@ browser draws them (`third_party/resvg/SCHATTER.md`; see Cases below).
   `CODECAPI_AVEncVideoForceKeyFrame`, and the frame rate follows from the
   times the pictures carry. Pictures go in in system memory, NV12 (I420
   where NV12 is not taken), at the size of whole macroblocks with the
-  edges repeated. The MFT writes its own parameter sets, so what it gives
-  back is held to the stream more closely than a VA-API driver's
-  (`foreign.rs`): its sequence parameter set has to be baseline, of
-  frames, of the picture's macroblocks, with picture order type 0 or 2
-  and no more references than the level holds, and is written again in
-  this client's words (constrained baseline, the level VA-API writes,
-  the cropping to the picture's size, BT.601 limited, no reordering),
-  keeping what its slices are read with; its picture parameter set has to
-  be constrained baseline (CAVLC, one slice group, no weighted
-  prediction, no redundant pictures, nothing of the High profiles); its
-  slices P or I (an IDR picture I only, frame number 0), in the order of
-  their macroblocks and of one picture, and shown in the order they are
-  coded; and the parameter sets are put in front of every keyframe, also
-  where the MFT wrote them once or said them only in its format
-  (`MF_MT_MPEG_SEQUENCE_HEADER`). A keyframe it makes unasked is passed
-  on; one asked for that does not come is asked for again with the next
+  edges repeated. The MFT writes its own parameter sets, or says them only
+  in its format (`MF_MT_MPEG_SEQUENCE_HEADER`). A keyframe that was asked
+  for and does not come is asked for again with the next
   picture, six times at most. Its events (`METransformNeedInput`,
   `METransformHaveOutput`) are taken one at a time (`BeginGetEvent`, a
   channel that holds one), and the order of the calls is modelled
   outside Windows (`mft.rs`) and tested there against a stand-in MFT made
   of OpenH264 that lags, leaves pictures out, holds them, changes its
   format, writes its sets once, fails, falls silent or never returns. The
-  MFT is made, used and let go of on a thread of its own
-  (`schatter-encoder`): the share's thread hands it a picture and waits
-  two seconds at most, and the MFT's thread waits for events 1.5 s at most
-  for a picture; a card that fails a picture, gives back what the checks
-  refuse, gives nothing back for 180 pictures in a row, or does not
-  answer in time, ends in software as on Linux, and a thread whose driver
-  never returns is left behind (after two such, the card is not asked
-  again until the program starts again). Once a second the
+  MFT's events are waited for 0.7 s at most for a picture, so that a driver
+  that falls silent ends in an error of its own and its thread with it. Once a second the
   share's thread says what it sent, and the voice panel shows it as the
   web client does (`1080p · 60 fps · 7.8 Mbit/s`, and on hover who
   encodes it, and whether the processor or the connection keeps it below
@@ -2383,8 +2410,15 @@ It holds to the rules of the core, with these ends of its own:
   turns them into pixels on itself and up to 3 threads that end with the
   picture; OpenH264 decodes on the `decode` thread alone (its own threads
   are not used);
-  `share` while sharing, which does the same the other way and has
-  OpenH264's own threads under it (4 at most, one per slice), with `share-links`
+  `share` while sharing (in `native/crates/share`, as those of the next
+  lines), which does the same the other way and has
+  OpenH264's own threads under it (4 at most, one per slice), and, where a
+  graphics card encodes, `share-card`, on which the card's encoder is made,
+  called and let go, with the driver's own threads under it (it ends when
+  its encoder is let go, which nobody waits for; four at once at most, that
+  of a trial and those still letting go of theirs counted, beyond which the
+  processor encodes; one that does not come back from the driver stays, and
+  the card is not asked again after that); with `share-links`
   and `share-sound` on Linux, `share-sound` on Windows, and `portal` and
   a single `portal` under Wayland (the portal's questions, the stream and the session's closing, in that order; on Windows, the system's own threads under
   Windows.Graphics.Capture and the process loopback, which call into
@@ -2401,11 +2435,7 @@ It holds to the rules of the core, with these ends of its own:
   one at a time (and `schatter-audio-tone` in place of the card under
   `SCHATTER_AUDIO=tone`, for tests); `notify`, `notify-clicks` and
   `keys`, and the tray's (ksni; on Windows Rune's, and Windows' own for
-  toasts); on Windows `schatter-encoder` while a
-  share is encoded by the graphics card (one for each encoder; three at
-  most, those still closing counted, and none started after two stopped
-  answering), with Media Foundation's own threads under it, which call
-  into this program only to hand over one event; `attention`, one at a time and gone
+  toasts); `attention`, one at a time and gone
   once the window is marked; `rune-instance`, Rune's, which hears a
   second start; `schatter-roots`, the core's, once, for the system's
   certificates; `skins` once a picture out of a case is drawn, and
@@ -2430,7 +2460,8 @@ It holds to the rules of the core, with these ends of its own:
   go first, while statuses, upload results and pictures are kept, 1024
   at most; 64 sends waiting for each server; 16 frames from the media
   threads, 64 from the network tasks; 8 frames before each decoder; one
-  picture to the graphics card's encoder thread and one back, and one
+  picture to the `share-card` thread and one answer back, each waited for
+  before the next, and one
   event of Media Foundation's at a time (Windows); 4
   notifications; 4 pokes shown for a server (8 drawn in all), the ids of
   200 that came and of 16 on their way, and a tone or notification for one
@@ -2466,7 +2497,9 @@ It holds to the rules of the core, with these ends of its own:
   game's sounds playing at once, 300 ms of
   what was played for the echo canceller, 1 s of a screen's sound waiting
   to be framed on Windows, and there 64 packets of at most 2 s taken from
-  the process loopback at a time; a Media Foundation encoder holds 4
+  the process loopback at a time; beside a graphics card's encoder one
+  decoder and one copy of the picture it is handed, and 32 sizes remembered
+  as proven; a Media Foundation encoder holds 4
   pictures handed in and not given back (beyond, the oldest is taken to
   have been left out), 2 given back and not yet sent, one buffer for an
   encoded picture of 4 MiB at most where the MFT brings none, and 4 KiB
@@ -3544,12 +3577,11 @@ numbers:
     a keyframe distance of 32767 suits their rate control; whether the
     low-power encoder of Intel's cards holds a bit rate without firmware
     it may lack; and how large a keyframe gets, since only the rate
-    control keeps a frame under 4 MiB. A driver that writes its own
-    parameter sets and leaves the colours out loses every share of 720
-    lines and more to software. With a libva before 2.9, or a driver
-    without `vaSyncBuffer`, a card that never answers holds the share's
-    thread for good (not the window's). The driver runs in the program's
-    own process and is trusted as any library is. The render nodes tried
+    control keeps a frame under 4 MiB. With a libva before 2.9, or a driver
+    without `vaSyncBuffer`, a card that never answers holds its own thread
+    for good (not the share's). The driver runs in the program's
+    own process and is trusted as any library is: a fault in memory there
+    ends the program. The render nodes tried
     are `/dev/dri/renderD128` to `135`, the first that makes an encoder;
     `SCHATTER_RENDER_NODE` names another. `cargo test -p schatter-video
     --test encoders -- --nocapture` holds the stream against a real card
@@ -3559,10 +3591,12 @@ numbers:
     was written on Linux and run under Wine 9, which lists no H.264
     encoder at all, and on GitHub's Windows runner, which lists none on a
     card, so there only the start of Media Foundation, the listing and
-    the way back to software were seen. Through Microsoft's encoder in
-    software (`SCHATTER_MF_ANY=1`) one test on the runner encoded 240
-    pictures of 1080p; the two beside it failed, as the encoders of the
-    others were still closing. What is not Windows' (the order of the
+    the way back to software were seen. Microsoft's encoder in
+    software, which needs no card, is put in a card's place there, behind
+    the trial and every check (`the_systems_encoder_passes_what_a_cards_has_to`
+    in `mf.rs`, at four sizes): written in December 2026 for this code and
+    not yet run with it (an earlier way to the same encoder, since taken
+    out, passed the same test there). What is not Windows' (the order of the
     calls and events of an asynchronous MFT, the thread, every wait, the
     checks and the parameter sets written again) is tested on Linux
     against a stand-in MFT made of OpenH264, which proves the model and
@@ -3593,6 +3627,16 @@ numbers:
     is locked, in a debug build (`cargo run`, which keeps its console)
     so that the line saying why the card was given up, if it was, can be
     read; the line under one's own share says who encodes it.
+    What stands around a card on either system was tried against stand-ins
+    made of OpenH264 (`card_stand_in.rs`: a card that works, is late, says
+    nothing, fails, panics, never returns, and hands back what is no
+    stream, another stream or another picture). It costs the copy and the
+    decoding of every frame, some 4 to 6 ms at 1920 × 1080, so that a card
+    saves the processor time for text and code and hardly any for games
+    and video, until cards have been seen to work and the decoding can go.
+    A card that writes Main or High whatever it is asked is left at its
+    trial. And while a shared window is dragged to another size, each size
+    has its trial.
 33. Films in the native client (`native/src/film/`) are played as far as
     a browser plays most of what people attach (H.264, VP8, VP9 and AV1
     in MP4, in fragments or not, QuickTime, Matroska or WebM, with AAC,

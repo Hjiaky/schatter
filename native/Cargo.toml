@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = [".", "crates/audio", "crates/video", "crates/gate", "crates/game"]
+members = [".", "crates/audio", "crates/video", "crates/share", "crates/gate", "crates/game"]
 
 [workspace.package]
 version = "0.1.0"
@@ -67,6 +67,7 @@ schatter-core = { path = "../core" }
 schatter-proto = { path = "../proto" }
 schatter-audio = { path = "crates/audio" }
 schatter-video = { path = "crates/video" }
+schatter-share = { path = "crates/share" }
 schatter-gate = { path = "crates/gate" }
 schatter-game = { path = "crates/game" }
 # The system's own Open and Save dialogs (attaching, saving a file, a

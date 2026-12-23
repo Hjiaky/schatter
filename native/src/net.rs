@@ -24,7 +24,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use schatter_audio::{Backend, Devices, Mixer, Status, Told, VoiceEncoder};
@@ -35,12 +35,12 @@ use schatter_core::{Closed, Error, Event, Handle, Identity, Options, Session};
 use schatter_game::sound::{Bank, Sound};
 use schatter_game::{GameHandle, Inlet, Link, Setup};
 use schatter_gate::{Gate, Settings};
-use schatter_video::capture::Capturer;
-use schatter_video::{Content, Decoder, Encode};
+use schatter_share::{Codec, How, Second};
+use schatter_video::Decoder;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::fetch::{self, Fetcher, MetaFile, Progress, Upload, Wanted};
-use crate::rate::{Plan, Rate, Steer};
+use crate::rate::{Plan, Rate};
 use crate::stage::Stage;
 use crate::store::{MAX_LIST, Saved, Store};
 
@@ -608,57 +608,42 @@ pub enum ShareLimit {
     Connection,
 }
 
-/// One second of a share's thread.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct Sent {
-    width: u32,
-    height: u32,
-    /// Pictures handed on, and their bytes.
-    pictures: u32,
-    bytes: u64,
-    /// Pictures the encoder left out to hold its bit rate.
-    skipped: u32,
-    /// Time spent looking at the screen, making it the size and colours
-    /// sent, and encoding, in microseconds.
-    grab_us: u64,
-    fit_us: u64,
-    encode_us: u64,
-    /// Pictures a second it was to send.
-    fps: u32,
-    /// Whether the graphics card encoded them.
-    hardware: bool,
-    /// Whether they were VP8, not H.264.
-    vp8: bool,
+/// What the window is told of a second of a share. `asked`: pictures a
+/// second the settings say; `short`: whether the connection holds the share
+/// below its ceiling.
+///
+/// A look that found the screen as it was counts as a picture, although
+/// nothing was sent for it: whoever watches has it. So a page that is read
+/// is shown at the rate it is looked at, not as one picture a second.
+fn share_stats(did: &Second, asked: u32, plan: Plan, short: bool) -> ShareStats {
+    let fps = did.pictures + did.still;
+    // The processor is the limit when the work on one picture takes
+    // nearly the time there is for one, and fewer came of it than were
+    // to.
+    let slow = work_on_one(did).saturating_mul(u64::from(did.fps)) > 900_000
+        && (fps + did.skipped) * 10 < did.fps * 9;
+    let limit = if slow {
+        Some(ShareLimit::Processor)
+    } else if short || plan.held || plan.fps < asked {
+        Some(ShareLimit::Connection)
+    } else {
+        None
+    };
+    ShareStats {
+        width: did.width,
+        height: did.height,
+        fps,
+        mbit: did.bytes as f32 * 8.0 / 1e6,
+        limit,
+        hardware: did.hardware,
+    }
 }
 
-impl Sent {
-    /// What the window is told of it. `asked`: pictures a second the
-    /// settings say; `short`: whether the connection holds the share
-    /// below its ceiling.
-    fn stats(&self, asked: u32, plan: Plan, short: bool) -> ShareStats {
-        // The processor is the limit when the work on one picture takes
-        // nearly the time there is for one, and fewer came of it than
-        // were to.
-        let looked = u64::from(self.pictures + self.skipped).max(1);
-        let each = (self.grab_us + self.fit_us + self.encode_us) / looked;
-        let slow = each.saturating_mul(u64::from(self.fps)) > 900_000
-            && (self.pictures + self.skipped) * 10 < self.fps * 9;
-        let limit = if slow {
-            Some(ShareLimit::Processor)
-        } else if short || plan.held || plan.fps < asked {
-            Some(ShareLimit::Connection)
-        } else {
-            None
-        };
-        ShareStats {
-            width: self.width,
-            height: self.height,
-            fps: self.pictures,
-            mbit: self.bytes as f32 * 8.0 / 1e6,
-            limit,
-            hardware: self.hardware,
-        }
-    }
+/// Microseconds the work on one picture took on average, of those that were
+/// encoded; 0 where none was.
+fn work_on_one(did: &Second) -> u64 {
+    let worked = u64::from(did.pictures + did.skipped).max(1);
+    (did.grab_us + did.fit_us + did.encode_us) / worked
 }
 
 /// A game at a table, as the window gets it.
@@ -1135,32 +1120,23 @@ struct Track {
     budget: AudioBudget,
 }
 
+/// The share of the screen: what runs is `schatter_share`'s, what it sends
+/// of what the connection carries is decided here.
 struct Share {
-    stop: Arc<AtomicBool>,
-    keyframe: Arc<AtomicBool>,
-    /// What it sends of what the connection carries, and where its
-    /// thread reads that.
+    /// `None` where its thread could not be started: then its failure is on
+    /// its way.
+    running: Option<schatter_share::Share>,
+    /// What its failure names it by ([`Side::ShareFailed`]): a late one of
+    /// an old share ends no newer one.
+    token: Arc<()>,
     rate: Rate,
-    steer: Arc<Steer>,
+    /// How it is shared now, of `options` and of `rate`.
+    how: How,
     /// The most its pictures may take, and how many a second were asked.
     ceiling: u32,
     fps: u32,
-    /// The widest and highest it sends, where its thread reads that.
-    size: Arc<AtomicU64>,
-    /// Set while no call takes its pictures: it looks at nothing then.
-    paused: Arc<AtomicBool>,
-    /// Whether the graphics card is to encode, where its thread reads that.
-    gpu: Arc<AtomicBool>,
-    /// Whether it is sent in VP8, not H.264, where its thread reads that.
-    vp8: Arc<AtomicBool>,
-    /// Whether it is games and video, not text and code, where its thread
-    /// reads that.
-    motion: Arc<AtomicBool>,
     /// What it looks at, and how: what a share has to be made again for.
     options: ShareOptions,
-    /// The screen's sound, while it is shared with it.
-    #[cfg(any(target_os = "linux", windows))]
-    sound: Option<crate::share_sound::ShareSound>,
 }
 
 impl Share {
@@ -1175,26 +1151,38 @@ impl Share {
         ) == (&options.target, options.pointer, options.sound)
     }
 
-    /// Goes on with `options`, from a whole picture.
+    /// Goes on with `options`, at a rate of their own.
     fn tune(&mut self, options: &ShareOptions, rate: Rate, ceiling: u32) {
         self.rate = rate;
         self.ceiling = ceiling;
         self.fps = options.fps.clamp(1, 60);
-        self.size.store(pack_size(options.max), Ordering::Relaxed);
-        self.gpu.store(options.gpu, Ordering::Relaxed);
-        self.motion.store(options.motion, Ordering::Relaxed);
-        self.steer.set(self.rate.tick(Instant::now()));
+        self.how.max = options.max;
+        self.how.card = options.gpu;
+        self.how.motion = options.motion;
+        let plan = self.rate.tick(Instant::now());
+        self.steer(plan);
         self.hear(options);
         self.options = options.clone();
+    }
+
+    /// Sends what `plan` says from the next picture on.
+    fn steer(&mut self, plan: Plan) {
+        steer(&mut self.how, plan);
+        self.tell();
+    }
+
+    fn tell(&self) {
+        if let Some(running) = &self.running {
+            running.set(self.how);
+        }
     }
 
     /// Takes which programs are heard in it: its links follow, the share
     /// and its slots stay as they are.
     fn hear(&mut self, options: &ShareOptions) {
         self.options.programs = options.programs.clone();
-        #[cfg(target_os = "linux")]
-        if let Some(sound) = &self.sound {
-            sound.hear(options.programs.clone());
+        if let Some(running) = &self.running {
+            running.hear(options.programs.clone());
         }
     }
 
@@ -1207,25 +1195,51 @@ impl Share {
                 ..self.options.clone()
             } == *options
     }
+
+    /// The codec its pictures are sent in; whether that is another.
+    fn encode_in(&mut self, codec: VideoCodec) -> bool {
+        let codec = share_encodes(codec);
+        let other = self.how.codec != codec;
+        self.how.codec = codec;
+        self.tell();
+        other
+    }
+
+    fn whole_picture(&self) {
+        if let Some(running) = &self.running {
+            running.whole_picture();
+        }
+    }
+
+    fn pause(&self, paused: bool) {
+        if let Some(running) = &self.running {
+            running.pause(paused);
+        }
+    }
 }
 
-fn pack_size((w, h): (u32, u32)) -> u64 {
-    u64::from(w) << 32 | u64::from(h)
+/// What a plan says of how a screen is shared.
+fn steer(how: &mut How, plan: Plan) {
+    how.bitrate = plan.bitrate;
+    how.fps = plan.fps;
+    how.scale = if plan.held {
+        crate::rate::FLOOR_SCALE
+    } else {
+        (1, 1)
+    };
 }
 
-fn unpack_size(size: u64) -> (u32, u32) {
-    ((size >> 32) as u32, size as u32)
+/// The core's word for a codec, as the share's crate says it.
+fn share_encodes(codec: VideoCodec) -> Codec {
+    match codec {
+        VideoCodec::Vp8 => Codec::Vp8,
+        VideoCodec::H264 => Codec::H264,
+    }
 }
 
 /// How long a share whose call broke waits for the next call before it
 /// lets go of the screen.
 const PARK_FOR: Duration = Duration::from_secs(45);
-
-impl Drop for Share {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
-    }
-}
 
 struct InCall {
     server: Key,
@@ -1266,11 +1280,11 @@ enum Side {
     ScreenSound(Vec<u8>),
     /// A share ended with an error; which one is told by its `stop`, so
     /// that one stopped before does not end the next.
-    ShareFailed(Arc<AtomicBool>, String),
+    ShareFailed(Arc<()>, String),
     /// A picture of this track did not decode.
     NeedKeyframe(TrackId),
     /// What the share's thread did in the second that just ended.
-    ShareSent(Sent),
+    ShareSent(Second),
     /// An upload is ready to be begun: its file read and hashed.
     Prepared(u64, Box<Result<fetch::Prepared, String>>),
     /// Uploading one part (thumbnail or file) ended.
@@ -1423,6 +1437,9 @@ struct Worker {
     /// Whether the sharer was told, in this share, that a viewer can show
     /// nothing it could be sent in.
     no_codec_told: bool,
+    /// The graphics card was left while the settings asked for it
+    /// (`schatter_video::hardware_left`), and the sharer was told.
+    card_left_told: bool,
     /// The files of the chat that play (each on its own thread), how many
     /// requests for one are under way (at most [`FILES_UNDER_WAY`]), and
     /// those wanted that are not there yet: the number of each request and
@@ -1592,6 +1609,7 @@ impl Worker {
             board_volume: Arc::new(AtomicU32::new(1.0f32.to_bits())),
             silenced: false,
             no_codec_told: false,
+            card_left_told: false,
             share_options: ShareOptions::default(),
             playback: None,
             mic_db: Arc::new(AtomicU32::new((-100f32).to_bits())),
@@ -4603,7 +4621,7 @@ impl Worker {
     /// sharer is told once a share.
     fn screen_codecs(&mut self, accepts: &[String]) {
         let Some(call) = &mut self.call else { return };
-        let Some(share) = &call.share else { return };
+        let Some(share) = &mut call.share else { return };
         let now = call.accepts.and(Codecs::named(accepts));
         if now == call.accepts {
             return;
@@ -4617,8 +4635,8 @@ impl Worker {
             return;
         };
         call.accepts = now;
-        let vp8 = codec == VideoCodec::Vp8;
-        if share.vp8.swap(vp8, Ordering::Relaxed) != vp8 {
+        if share.encode_in(codec) {
+            let vp8 = codec == VideoCodec::Vp8;
             self.trace(|| format!("share codec {}", if vp8 { "VP8" } else { "H264" }));
         }
     }
@@ -4655,9 +4673,9 @@ impl Worker {
         call.share = Some(match kept.filter(|share| share.fits(&options)) {
             Some(mut share) => {
                 share.tune(&options, rate, ceiling);
-                share.vp8.store(codec == VideoCodec::Vp8, Ordering::Relaxed);
-                share.keyframe.store(true, Ordering::Relaxed);
-                share.paused.store(false, Ordering::Relaxed);
+                share.encode_in(codec);
+                share.whole_picture();
+                share.pause(false);
                 if self.trace {
                     println!("TRACE share kept");
                 }
@@ -4684,6 +4702,9 @@ impl Worker {
         if self.share_options == options {
             return;
         }
+        // The card asked for again: one that was left stays so until the
+        // program starts anew, and the sharer is told again.
+        self.card_left_told &= options.gpu;
         self.share_options = options.clone();
         if self.parked.as_ref().is_some_and(|(s, _)| !s.fits(&options)) {
             self.parked = None;
@@ -4754,7 +4775,7 @@ impl Worker {
             if let Some(share) = call.share.take()
                 && self.want_share
             {
-                share.paused.store(true, Ordering::Relaxed);
+                share.pause(true);
                 self.parked = Some((share, tokio::time::Instant::now() + PARK_FOR));
             }
             // Closing a sound card can take its time, and a driver that
@@ -4949,14 +4970,14 @@ impl Worker {
             }
             Some(VoiceEvent::KeyframeWanted) => {
                 if let Some(share) = &call.share {
-                    share.keyframe.store(true, Ordering::Relaxed);
+                    share.whole_picture();
                 }
             }
             Some(VoiceEvent::Estimate(bits)) => {
                 call.estimate = Some(bits);
                 if let Some(share) = &mut call.share {
                     let plan = share.rate.estimate(Instant::now(), bits);
-                    share.steer.set(plan);
+                    share.steer(plan);
                 }
             }
             Some(VoiceEvent::Link(link)) => {
@@ -5140,7 +5161,7 @@ impl Worker {
                 if self
                     .parked
                     .as_ref()
-                    .is_some_and(|(s, _)| Arc::ptr_eq(&s.stop, &of)) =>
+                    .is_some_and(|(s, _)| Arc::ptr_eq(&s.token, &of)) =>
             {
                 self.parked = None;
                 return;
@@ -5168,7 +5189,7 @@ impl Worker {
                 if !call
                     .share
                     .as_ref()
-                    .is_some_and(|s| Arc::ptr_eq(&s.stop, &of))
+                    .is_some_and(|s| Arc::ptr_eq(&s.token, &of))
                 {
                     return;
                 }
@@ -5188,34 +5209,49 @@ impl Worker {
                 // Once a second: whether it uses what it may, and a share
                 // that was held may be let go.
                 share.rate.sent(sent.bytes.saturating_mul(8), sent.skipped);
-                // And whether its processor keeps up with it.
-                let looked = u64::from(sent.pictures + sent.skipped).max(1);
-                share
-                    .rate
-                    .worked((sent.grab_us + sent.fit_us + sent.encode_us) / looked);
+                // And whether its processor keeps up with it: the work on
+                // the pictures there were, few on a screen that stands
+                // still.
+                let each = work_on_one(&sent);
+                share.rate.worked(each);
                 let plan = share.rate.tick(Instant::now());
-                share.steer.set(plan);
+                share.steer(plan);
                 let short = u64::from(plan.bitrate) * 10 < u64::from(share.ceiling) * 9;
-                let stats = sent.stats(share.fps, plan, short);
+                let stats = share_stats(&sent, share.fps, plan, short);
                 if self.trace {
+                    let worked = u64::from(sent.pictures + sent.skipped).max(1);
                     println!(
-                        "TRACE share {}x{} pictures={} skipped={} kbit={} plan_kbit={} plan_fps={} held={} grab_us={} fit_us={} encode_us={} processor_short={} codec={}",
+                        "TRACE share {}x{} pictures={} skipped={} still={} kbit={} plan_kbit={} plan_fps={} held={} grab_us={} fit_us={} encode_us={} processor_short={} codec={}",
                         sent.width,
                         sent.height,
                         sent.pictures,
                         sent.skipped,
+                        sent.still,
                         sent.bytes * 8 / 1000,
                         plan.bitrate / 1000,
                         plan.fps,
                         plan.held,
-                        sent.grab_us / u64::from(sent.pictures + sent.skipped).max(1),
-                        sent.fit_us / u64::from(sent.pictures + sent.skipped).max(1),
-                        sent.encode_us / u64::from(sent.pictures + sent.skipped).max(1),
+                        sent.grab_us / worked,
+                        sent.fit_us / worked,
+                        sent.encode_us / worked,
                         share.rate.processor_short(),
-                        if sent.vp8 { "VP8" } else { "H264" },
+                        if sent.codec == Codec::Vp8 {
+                            "VP8"
+                        } else {
+                            "H264"
+                        },
                     );
                 }
+                // Nothing is lost by it, so it is said once, and not each
+                // time the share is changed.
+                let left = share.how.card
+                    && !self.card_left_told
+                    && schatter_video::hardware_left().is_some();
                 self.tell(Update::Share(Some(stats)));
+                if left {
+                    self.card_left_told = true;
+                    self.tell(Update::Notice(crate::ui::i18n::t("native.share.cardLeft")));
+                }
             }
             Side::Prepared(..)
             | Side::PartDone(..)
@@ -5670,32 +5706,13 @@ fn micros(time: Duration) -> u64 {
     u64::try_from(time.as_micros()).unwrap_or(u64::MAX)
 }
 
-/// Where a shared screen comes from.
-enum Screen {
-    X11(Box<Capturer>),
-    #[cfg(target_os = "linux")]
-    Portal(schatter_video::wayland::Portal),
-}
-
-impl Screen {
-    fn grab(&mut self) -> Result<schatter_video::Picture, String> {
-        match self {
-            Screen::X11(capturer) => capturer.grab(),
-            #[cfg(target_os = "linux")]
-            Screen::Portal(portal) => portal.grab(),
-        }
-    }
-}
-
 /// How many shares were begun: a test counts them.
 #[cfg(test)]
 static SHARES: AtomicUsize = AtomicUsize::new(0);
 
-/// A thread that looks at the screen as often as its [`Steer`] says and
-/// hands over each look as an encoded picture, until its [`Share`] is
-/// dropped. Once a second it says what it did ([`Side::ShareSent`]).
-// `store` keeps the Wayland portal's token: only Linux has one.
-#[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
+/// Starts sharing the screen (`crates/share`), and passes on what the share
+/// makes: its pictures and its sound to the call, a small picture to the
+/// window, once a second what it did.
 fn share_on_a_thread(
     side: mpsc::Sender<Side>,
     mut rate: Rate,
@@ -5707,276 +5724,110 @@ fn share_on_a_thread(
 ) -> Share {
     #[cfg(test)]
     SHARES.fetch_add(1, Ordering::SeqCst);
-    let stop = Arc::new(AtomicBool::new(false));
-    // The first picture has to be a whole one.
-    let keyframe = Arc::new(AtomicBool::new(true));
-    let steer = Arc::new(Steer::new(rate.tick(Instant::now())));
-    let size = Arc::new(AtomicU64::new(pack_size(options.max)));
-    let paused = Arc::new(AtomicBool::new(false));
-    let gpu = Arc::new(AtomicBool::new(options.gpu));
-    let vp8 = Arc::new(AtomicBool::new(codec == VideoCodec::Vp8));
-    let motion = Arc::new(AtomicBool::new(options.motion));
-    #[allow(unused_mut)]
-    let mut share = Share {
-        stop: stop.clone(),
-        keyframe: keyframe.clone(),
+    let token = Arc::new(());
+    let mut how = How {
+        max: options.max,
+        motion: options.motion,
+        card: options.gpu,
+        codec: share_encodes(codec),
+        ..How::default()
+    };
+    steer(&mut how, rate.tick(Instant::now()));
+    // The sound of the screen is encoded where it is read: stereo Opus.
+    let encoder = if options.sound {
+        opus::Encoder::new(48_000, opus::Channels::Stereo, opus::Application::Audio).ok()
+    } else {
+        None
+    };
+    let what = schatter_share::Options {
+        target: options.target.clone(),
+        pointer: options.pointer,
+        restore: store.portal_token(),
+        sound: encoder.is_some(),
+        programs: options.programs.clone(),
+        preview: Some((432, 320)),
+    };
+    let sound = {
+        let side = side.clone();
+        let mut encoder = encoder;
+        if let Some(encoder) = &mut encoder {
+            let _ = encoder.set_bitrate(opus::Bitrate::Bits(128_000));
+        }
+        let mut out = vec![0u8; 4000];
+        move |pcm: &[f32]| {
+            if let Some(encoder) = &mut encoder
+                && let Ok(n) = encoder.encode_float(pcm, &mut out)
+            {
+                let _ = side.try_send(Side::ScreenSound(out[..n].to_vec()));
+            }
+        }
+    };
+    let taker = ToTheCall {
+        side: side.clone(),
+        token: token.clone(),
+        stage,
+        store,
+        live: AtomicBool::new(true),
+    };
+    let running = schatter_share::Share::start(what, how, taker, sound)
+        .inspect_err(|why| {
+            let _ = side.try_send(Side::ShareFailed(token.clone(), why.clone()));
+        })
+        .ok();
+    Share {
+        running,
+        token,
         rate,
-        steer: steer.clone(),
+        how,
         ceiling,
         fps: options.fps.clamp(1, 60),
-        size: size.clone(),
-        paused: paused.clone(),
-        gpu: gpu.clone(),
-        vp8: vp8.clone(),
-        motion: motion.clone(),
-        options: options.clone(),
-        #[cfg(any(target_os = "linux", windows))]
-        sound: None,
-    };
-    // The sound of the screen, encoded where it is read: stereo Opus.
-    #[cfg(any(target_os = "linux", windows))]
-    if options.sound {
-        let to = side.clone();
-        let encoder = opus::Encoder::new(48_000, opus::Channels::Stereo, opus::Application::Audio);
-        if let Ok(mut encoder) = encoder {
-            let _ = encoder.set_bitrate(opus::Bitrate::Bits(128_000));
-            let mut out = vec![0u8; 4000];
-            let frame = move |pcm: &[f32]| {
-                if let Ok(n) = encoder.encode_float(pcm, &mut out) {
-                    let _ = to.try_send(Side::ScreenSound(out[..n].to_vec()));
-                }
-            };
-            // Which programs: only Linux can tell them apart.
-            #[cfg(target_os = "linux")]
-            let started = crate::share_sound::ShareSound::start(options.programs.clone(), frame);
-            #[cfg(not(target_os = "linux"))]
-            let started = crate::share_sound::ShareSound::start(frame);
-            match started {
-                Ok(sound) => share.sound = Some(sound),
-                Err(why) => log::info!("the screen is shared without its sound: {why}"),
-            }
+        options,
+    }
+}
+
+/// Hands what a share makes to the thread with the calls, from the share's
+/// own thread.
+struct ToTheCall {
+    side: mpsc::Sender<Side>,
+    token: Arc<()>,
+    stage: Stage,
+    store: Arc<Store>,
+    live: AtomicBool,
+}
+
+impl schatter_share::Taker for ToTheCall {
+    fn picture(&mut self, codec: Codec, frame: Vec<u8>, _whole: bool) {
+        let codec = match codec {
+            Codec::Vp8 => VideoCodec::Vp8,
+            Codec::H264 => VideoCodec::H264,
+        };
+        // A connection that cannot take them loses pictures here, not
+        // sound.
+        let _ = self.side.try_send(Side::Picture(codec, frame));
+    }
+
+    fn preview(&mut self, picture: schatter_share::Picture) {
+        self.stage.show(OWN_SCREEN, picture, &self.live);
+    }
+
+    fn second(&mut self, did: Second) {
+        // The window can do without one that finds no room.
+        let _ = self.side.try_send(Side::ShareSent(did));
+    }
+
+    fn restore(&mut self, token: Option<&str>) {
+        // What the desktop gives now is kept; where it gives none, what
+        // was kept is let go.
+        if let Err(why) = self.store.set_portal_token(token) {
+            log::info!("the screen's token is not kept: {why}");
         }
     }
-    let spawned = std::thread::Builder::new().name("share".into()).spawn({
-        let side = side.clone();
-        move || {
-            let fail = |why: String| {
-                let _ = side.blocking_send(Side::ShareFailed(stop.clone(), why));
-            };
-            // Under Wayland (or when asked for) the desktop's portal lets
-            // the person choose; elsewhere the X11 screen, a monitor or a
-            // window, as the settings say.
-            #[cfg(target_os = "linux")]
-            let wayland = options.target == "portal" || schatter_video::wayland::is_wayland();
-            #[cfg(not(target_os = "linux"))]
-            let wayland = false;
-            let mut screen = if wayland {
-                #[cfg(target_os = "linux")]
-                {
-                    // What the desktop gave the last time: asked with
-                    // again, so that nobody is asked for the screen twice.
-                    let mut request =
-                        schatter_video::wayland::Request::new(options.pointer, stop.clone());
-                    request.restore = store.portal_token();
-                    match schatter_video::wayland::Portal::start(request) {
-                        Ok(portal) => {
-                            // What it gives now is kept; where it gives
-                            // none, what was kept is let go.
-                            if let Err(why) = store.set_portal_token(portal.restore_token()) {
-                                log::info!("the screen's token is not kept: {why}");
-                            }
-                            Screen::Portal(portal)
-                        }
-                        Err(why) => return fail(why),
-                    }
-                }
-                #[cfg(not(target_os = "linux"))]
-                unreachable!("no portal here")
-            } else {
-                match Capturer::new() {
-                    Ok(mut capturer) => {
-                        // What was chosen and is gone fails the share; it is
-                        // never the whole screen in its place.
-                        if let Err(why) = capturer.aim(&options.target, options.pointer) {
-                            return fail(why);
-                        }
-                        Screen::X11(Box::new(capturer))
-                    }
-                    Err(why) => return fail(why),
-                }
-            };
-            // A small picture of what is shared, for the window, once a second.
-            let live = AtomicBool::new(true);
-            let mut previewed: Option<Instant> = None;
-            let mut encoder: Option<Box<dyn Encode + Send>> = None;
-            // What the encoder was made for.
-            let mut made_for = Content::default();
-            // The graphics card is asked while the settings say so, and
-            // not again once it had no encoder or stopped encoding: not
-            // in this share, unless the person asks anew.
-            let (mut card_asked, mut card_gave_up) = (false, false);
-            let mut due = Instant::now();
-            let mut second = Instant::now();
-            let mut sent = Sent::default();
-            let mut picture = schatter_video::I420::default();
-            while !stop.load(Ordering::Relaxed) {
-                if paused.load(Ordering::Relaxed) {
-                    // No call takes pictures: nothing is looked at.
-                    std::thread::sleep(Duration::from_millis(100));
-                    due = Instant::now();
-                    previewed = None;
-                    continue;
-                }
-                let plan = steer.plan();
-                let looked = Instant::now();
-                let screen_now = match screen.grab() {
-                    Ok(picture) => picture,
-                    Err(why) => return fail(why),
-                };
-                sent.grab_us += micros(looked.elapsed());
-                // Held: two thirds of the width and height it would be
-                // sent at, whatever the screen's size.
-                let (mut w, mut h) = unpack_size(size.load(Ordering::Relaxed));
-                if plan.held {
-                    let (by, of) = crate::rate::FLOOR_SCALE;
-                    w = w.min(screen_now.width).saturating_mul(by) / of;
-                    h = h.min(screen_now.height).saturating_mul(by) / of;
-                }
-                // To its size and to the encoder's colours in one pass, on
-                // a few threads, into the picture that was there before.
-                let began = Instant::now();
-                let threads = schatter_video::threads_for(screen_now.width, screen_now.height);
-                if let Err(why) = schatter_video::to_i420(&screen_now, w, h, threads, &mut picture)
-                {
-                    return fail(why);
-                }
-                sent.fit_us += micros(began.elapsed());
-                if previewed.is_none_or(|at| at.elapsed() > Duration::from_secs(1)) {
-                    previewed = Some(Instant::now());
-                    stage.show(
-                        OWN_SCREEN,
-                        schatter_video::fit(&screen_now, 432, 320),
-                        &live,
-                    );
-                }
-                let size = (picture.width, picture.height);
-                let card_wanted = gpu.load(Ordering::Relaxed);
-                card_gave_up &= card_asked || !card_wanted;
-                card_asked = card_wanted;
-                // A viewer who cannot show H.264 has it sent in VP8, which
-                // the processor encodes: the card's encoders make H.264.
-                let in_vp8 = vp8.load(Ordering::Relaxed);
-                let card = card_wanted && !card_gave_up && !in_vp8;
-                let content = if motion.load(Ordering::Relaxed) {
-                    Content::Motion
-                } else {
-                    Content::Sharp
-                };
-                if encoder.as_ref().is_none_or(|e| {
-                    e.size() != size
-                        || e.hardware() != card
-                        || (e.name() == "VP8") != in_vp8
-                        || made_for != content
-                }) {
-                    // The screen changed its size, the share is held or
-                    // let go, who encodes was chosen otherwise, or the
-                    // codec changed: a new encoder, which starts with a
-                    // whole picture. Without a card that encodes it is
-                    // the software one.
-                    let made = if in_vp8 {
-                        schatter_video::Vp8Encoder::new(
-                            size.0,
-                            size.1,
-                            plan.fps as f32,
-                            plan.bitrate,
-                        )
-                        .map(|e| Box::new(e) as Box<dyn Encode + Send>)
-                    } else {
-                        schatter_video::encoder(
-                            size.0,
-                            size.1,
-                            plan.fps as f32,
-                            plan.bitrate,
-                            card,
-                            content,
-                        )
-                    };
-                    let made = match made {
-                        Ok(encoder) => encoder,
-                        Err(why) => return fail(why),
-                    };
-                    card_gave_up |= card && !made.hardware();
-                    encoder = Some(made);
-                    made_for = content;
-                    keyframe.store(true, Ordering::Relaxed);
-                }
-                if let Some(encoder) = &mut encoder {
-                    // What the connection carries changed: the encoder is
-                    // told, and goes on from the picture it is at. One
-                    // that will not be told goes on as it was.
-                    if encoder.bitrate() != plan.bitrate
-                        && let Err(why) = encoder.set_bitrate(plan.bitrate)
-                    {
-                        log::debug!("the share keeps its bit rate: {why}");
-                    }
-                    if encoder.fps() != plan.fps as f32
-                        && let Err(why) = encoder.set_fps(plan.fps as f32)
-                    {
-                        log::debug!("the share keeps its frame rate: {why}");
-                    }
-                    let began = Instant::now();
-                    // A card that stops encoding is not the end of the
-                    // share: software takes over, from a whole picture.
-                    let on_card = encoder.hardware();
-                    let encoded = schatter_video::encode_or_fall_back(
-                        encoder,
-                        &picture,
-                        keyframe.swap(false, Ordering::Relaxed),
-                        content,
-                    );
-                    card_gave_up |= on_card && !encoder.hardware();
-                    sent.hardware = encoder.hardware();
-                    let codec = if encoder.name() == "VP8" {
-                        VideoCodec::Vp8
-                    } else {
-                        VideoCodec::H264
-                    };
-                    sent.vp8 = codec == VideoCodec::Vp8;
-                    sent.encode_us += micros(began.elapsed());
-                    match encoded {
-                        Ok(frame) if !frame.is_empty() => {
-                            sent.pictures += 1;
-                            sent.bytes += frame.len() as u64;
-                            // A connection that cannot take them loses
-                            // pictures here, not sound.
-                            let _ = side.try_send(Side::Picture(codec, frame));
-                        }
-                        Ok(_) => sent.skipped += 1,
-                        Err(why) => return fail(why),
-                    }
-                }
-                if second.elapsed() >= Duration::from_secs(1) {
-                    second = Instant::now();
-                    (sent.width, sent.height, sent.fps) = (size.0, size.1, plan.fps);
-                    // The window can do without one that finds no room.
-                    let _ = side.try_send(Side::ShareSent(std::mem::take(&mut sent)));
-                }
-                // The next picture a picture's time after this one was
-                // due; after one that took longer, from now, so that a
-                // slow moment is not made up for with a burst.
-                due += Duration::from_micros(1_000_000 / u64::from(plan.fps));
-                let now = Instant::now();
-                if due < now {
-                    due = now;
-                }
-                std::thread::sleep(due - now);
-            }
-        }
-    });
-    if let Err(e) = spawned {
-        let _ = side.try_send(Side::ShareFailed(share.stop.clone(), e.to_string()));
+
+    fn failed(&mut self, why: String) {
+        let _ = self
+            .side
+            .blocking_send(Side::ShareFailed(self.token.clone(), why));
     }
-    share
 }
 
 /// How much of a file is read: what the server takes in an upload, at

@@ -93,6 +93,31 @@ impl Encoder {
         bitrate_bps: u32,
         content: Content,
     ) -> Result<Self, String> {
+        Self::make(width, height, fps, bitrate_bps, content, false)
+    }
+
+    /// [`Encoder::with`], but as a graphics card's encoder does it, for the
+    /// stand-ins of one: a whole picture comes only first and when asked
+    /// for, never because the picture changed all over, and the bit rate
+    /// is held by giving up sharpness, not pictures.
+    pub(crate) fn steady(
+        width: u32,
+        height: u32,
+        fps: f32,
+        bitrate_bps: u32,
+        content: Content,
+    ) -> Result<Self, String> {
+        Self::make(width, height, fps, bitrate_bps, content, true)
+    }
+
+    fn make(
+        width: u32,
+        height: u32,
+        fps: f32,
+        bitrate_bps: u32,
+        content: Content,
+        steady: bool,
+    ) -> Result<Self, String> {
         let fps = checked_size(width, height, fps)?;
         let bitrate = bitrate_bps.clamp(MIN_BITRATE, MAX_BITRATE);
         let threads = threads_for(height);
@@ -141,13 +166,13 @@ impl Encoder {
             p.iRCMode = sys::RC_BITRATE_MODE;
             p.iTargetBitrate = bitrate as c_int;
             p.fMaxFrameRate = fps;
-            p.bEnableFrameSkip = true;
+            p.bEnableFrameSkip = !steady;
             p.bEnableDenoise = false;
             // Neither works with screen content; asking for them only makes
             // OpenH264 print a warning.
             p.bEnableAdaptiveQuant = false;
             p.bEnableBackgroundDetection = false;
-            p.bEnableSceneChangeDetect = true;
+            p.bEnableSceneChangeDetect = !steady;
             p.bEnableLongTermReference = false;
             p.eSpsPpsIdStrategy = sys::CONSTANT_ID;
             p.uiIntraPeriod = 0;

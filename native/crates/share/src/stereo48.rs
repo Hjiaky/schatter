@@ -5,8 +5,7 @@
 
 use std::collections::VecDeque;
 
-/// Samples per channel in a frame of 20 ms.
-pub const FRAME: usize = 960;
+use crate::FRAME;
 const RATE: u32 = 48_000;
 /// The most read and not yet handed on: one second.
 const MAX_PENDING: usize = RATE as usize;

@@ -12,37 +12,25 @@
 //! either, and holds what comes back to the stream (`foreign.rs`).
 //!
 //! Bounds: at most [`MAX_IN_FLIGHT`] pictures handed in and not yet back
-//! (beyond, the oldest is taken to have been left out, and after
-//! [`MAX_SILENT`] in a row with nothing back the MFT to have stopped),
-//! [`MAX_READY`] encoded and not yet handed on, [`MAX_EVENTS`] events for
-//! one picture; every wait ends ([`PATIENCE`], [`EVENT_PATIENCE`],
-//! [`OPEN_PATIENCE`]). The driver runs on a thread of its own
-//! ([`Offloaded`]), so that one that never returns from a call holds that
-//! thread and not the share's: the share goes on in software. At most
-//! [`MAX_WORKERS`] such threads are there at once, and after [`MAX_HUNG`]
-//! encoders stopped answering none is made again until the program starts
-//! again.
+//! (beyond, the oldest is taken to have been left out), [`MAX_READY`]
+//! encoded and not yet handed on, [`MAX_EVENTS`] events for one picture;
+//! every wait for an event ends ([`EVENT_PATIENCE`]). All of it runs on
+//! the `share-card` thread (`card.rs`), which nobody waits for longer than
+//! that: a driver that never returns from a call holds that thread and not
+//! the share's. An MFT that gives nothing back is `card.rs`' to leave.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
 use std::time::{Duration, Instant};
 
-use crate::codec::{MAX_BITRATE, MIN_BITRATE, checked_size};
+use crate::I420;
+use crate::card::Card;
 use crate::foreign::Foreign;
 use crate::headers::Stream;
-use crate::{Encode, I420};
 
-/// How long the share waits for the encoder's thread to give back a
-/// picture before it goes on without the card.
-pub(crate) const PATIENCE: Duration = Duration::from_secs(2);
-/// How long the encoder's thread waits for the driver's events for one
-/// picture: less than [`PATIENCE`], so that a driver that falls silent
-/// ends in an `Err` from the thread, which then closes the encoder.
-pub(crate) const EVENT_PATIENCE: Duration = Duration::from_millis(1500);
-/// How long an encoder may take to open (finding the card, loading its
-/// driver, agreeing on the formats).
-pub(crate) const OPEN_PATIENCE: Duration = Duration::from_secs(10);
+/// How long the driver's events for one picture are waited for: less than
+/// a card is waited for ([`crate::card::Limits`]), so that a driver that
+/// falls silent ends in an `Err` and its encoder is closed.
+pub(crate) const EVENT_PATIENCE: Duration = Duration::from_millis(700);
 /// Pictures handed in and not yet given back.
 pub(crate) const MAX_IN_FLIGHT: usize = 4;
 /// Pictures encoded and not yet handed on.
@@ -53,17 +41,10 @@ const MAX_CREDITS: u32 = 8;
 pub(crate) const MAX_EVENTS: u32 = 64;
 /// Pictures asked of a synchronous MFT after one was handed in.
 const MAX_OUTPUTS: u32 = 8;
-/// Pictures in a row an MFT may give nothing back for (three seconds at
-/// sixty a second) before it is taken to have stopped.
-const MAX_SILENT: u32 = 180;
 /// Times an MFT may change its output's format in a stream.
 const MAX_STREAM_CHANGES: u32 = 4;
 /// Keyframes asked for in a row without one coming.
 const MAX_KEYFRAME_TRIES: u32 = MAX_IN_FLIGHT as u32 + 2;
-/// Encoders' threads there at once, closing ones counted.
-pub(crate) const MAX_WORKERS: usize = 3;
-/// Encoders that stopped answering before no more are made.
-pub(crate) const MAX_HUNG: u32 = 2;
 
 /// How the planes of a picture are laid out for the MFT, at the size of
 /// whole macroblocks.
@@ -194,7 +175,8 @@ pub(crate) enum Output {
 }
 
 /// An MFT, by the calls [`Pump`] makes. Every call returns, an `Err` for
-/// whatever went wrong; a call that does not is what [`Offloaded`] is for.
+/// whatever went wrong; one that does not is why a card has a thread of its
+/// own (`card.rs`).
 pub(crate) trait Transform {
     /// Whether it says what it wants by events.
     fn asynchronous(&self) -> bool;
@@ -233,7 +215,9 @@ struct Pending {
 }
 
 /// Drives a [`Transform`] one picture at a time, and holds what comes out
-/// to the stream.
+/// to the stream: which picture a frame is of, and whether a keyframe came
+/// of the one that was forced, is read from frames that are what they are
+/// to be. (By the same rule `card.rs` looks at them before they go out.)
 pub(crate) struct Pump {
     foreign: Foreign,
     clock: Clock,
@@ -248,8 +232,6 @@ pub(crate) struct Pump {
     tries: u32,
     changes: u32,
     started: bool,
-    /// Pictures handed in since one came back.
-    silent: u32,
 }
 
 impl Pump {
@@ -270,7 +252,6 @@ impl Pump {
             tries: 0,
             changes: 0,
             started: false,
-            silent: 0,
         })
     }
 
@@ -303,12 +284,6 @@ impl Pump {
             {
                 self.reforce = true;
             }
-        }
-        self.silent += 1;
-        if self.silent > MAX_SILENT {
-            return Err(format!(
-                "the encoder gave back nothing of the last {MAX_SILENT} pictures"
-            ));
         }
         let key = keyframe || self.reforce || !self.started;
         if key {
@@ -447,7 +422,6 @@ impl Pump {
         if self.ready.len() >= MAX_READY {
             return Err("the encoder gives back more than it was given".into());
         }
-        self.silent = 0;
         self.ready.push_back(frame.bytes);
         Ok(())
     }
@@ -457,28 +431,45 @@ impl Pump {
 /// for the next one.
 const GRACE: Duration = Duration::from_millis(20);
 
-/// An encoder that runs on a thread of its own, made there.
-pub(crate) trait Engine {
-    fn encode(
-        &mut self,
-        picture: &[u8],
-        keyframe: bool,
-        fps: f32,
-        bitrate_bps: u32,
-    ) -> Result<Vec<u8>, String>;
-}
-
-/// A [`Transform`] with its [`Pump`]: what the bit rate was last told.
+/// A [`Transform`] with its [`Pump`], as a graphics card's encoder: how it
+/// takes its pictures, and what the bit rate was last told.
 pub(crate) struct Pumped<T: Transform> {
     pub transform: T,
     pub pump: Pump,
-    pub told: u32,
+    pub layout: Layout,
+    /// Whole macroblocks: the size the pictures are laid out at.
+    size: (usize, usize),
+    told: u32,
+    /// The picture as it is handed in; used again.
+    laid: Vec<u8>,
 }
 
-impl<T: Transform> Engine for Pumped<T> {
+impl<T: Transform> Pumped<T> {
+    /// `sets`: the parameter sets the MFT says it has, if any; `bitrate`:
+    /// what it was made with.
+    pub fn new(
+        transform: T,
+        stream: Stream,
+        sets: Option<&[u8]>,
+        layout: Layout,
+        bitrate: u32,
+    ) -> Result<Self, String> {
+        let (across, down) = stream.macroblocks();
+        Ok(Self {
+            transform,
+            pump: Pump::new(stream, sets)?,
+            layout,
+            size: (across as usize * 16, down as usize * 16),
+            told: bitrate,
+            laid: Vec::new(),
+        })
+    }
+}
+
+impl<T: Transform> Card for Pumped<T> {
     fn encode(
         &mut self,
-        picture: &[u8],
+        picture: &I420,
         keyframe: bool,
         fps: f32,
         bitrate_bps: u32,
@@ -491,258 +482,15 @@ impl<T: Transform> Engine for Pumped<T> {
             }
             self.told = bitrate_bps;
         }
-        self.pump
-            .encode(&mut self.transform, picture, keyframe, fps, EVENT_PATIENCE)
-    }
-}
-
-/// An engine made on its thread, and how it takes its pictures.
-pub(crate) struct Opened<E> {
-    pub engine: E,
-    pub layout: Layout,
-    /// What encodes, for the log.
-    pub name: String,
-}
-
-/// The threads of encoders there are, and those that stopped answering.
-pub(crate) struct Counters {
-    workers: AtomicUsize,
-    hung: AtomicU32,
-}
-
-impl Counters {
-    pub const fn new() -> Self {
-        Self {
-            workers: AtomicUsize::new(0),
-            hung: AtomicU32::new(0),
-        }
-    }
-}
-
-/// Counts a thread out when it ends, however it ends.
-struct Leaving(&'static Counters);
-
-impl Drop for Leaving {
-    fn drop(&mut self) {
-        self.0.workers.fetch_sub(1, Ordering::SeqCst);
-    }
-}
-
-struct Job {
-    picture: Vec<u8>,
-    keyframe: bool,
-    fps: f32,
-    bitrate: u32,
-}
-
-type Reply = (Result<Vec<u8>, String>, Vec<u8>);
-
-/// An [`Encode`] whose engine runs on a thread of its own: one picture at
-/// a time is handed over and waited for, [`PATIENCE`] at most. An engine
-/// that fails, or does not answer in time, closes the encoder; one that
-/// never answers again keeps its thread, which is left behind (and
-/// counted, see [`MAX_HUNG`]).
-pub(crate) struct Offloaded {
-    jobs: Option<SyncSender<Job>>,
-    replies: Receiver<Reply>,
-    spare: Vec<u8>,
-    size: (u32, u32),
-    wide: usize,
-    high: usize,
-    layout: Layout,
-    fps: f32,
-    bitrate: u32,
-    closed: Option<String>,
-    counters: &'static Counters,
-    name: &'static str,
-}
-
-impl Offloaded {
-    /// Starts the thread and makes the engine there with `open` (given
-    /// the stream, the frame rate and the bit rate), waiting
-    /// [`OPEN_PATIENCE`] at most. Sizes and rates are held to what every
-    /// encoder is held to.
-    pub fn start<E, F>(
-        name: &'static str,
-        counters: &'static Counters,
-        width: u32,
-        height: u32,
-        fps: f32,
-        bitrate_bps: u32,
-        open: F,
-    ) -> Result<Self, String>
-    where
-        E: Engine + 'static,
-        F: FnOnce(Stream, f32, u32) -> Result<Opened<E>, String> + Send + 'static,
-    {
-        let fps = checked_size(width, height, fps)?;
-        let bitrate = bitrate_bps.clamp(MIN_BITRATE, MAX_BITRATE);
-        if counters.hung.load(Ordering::SeqCst) >= MAX_HUNG {
-            return Err(
-                "the graphics card's encoder stopped answering before; the processor encodes until the program starts again"
-                    .into(),
-            );
-        }
-        if counters.workers.load(Ordering::SeqCst) >= MAX_WORKERS {
-            return Err("encoders of the graphics card are still closing".into());
-        }
-        let stream = Stream { width, height };
-        let (across, down) = stream.macroblocks();
-        let (wide, high) = (across as usize * 16, down as usize * 16);
-        let (jobs, jobs_in) = sync_channel::<Job>(1);
-        let (replies_out, replies) = sync_channel::<Reply>(1);
-        let (opened_out, opened) = sync_channel::<Result<(Layout, String), String>>(1);
-        counters.workers.fetch_add(1, Ordering::SeqCst);
-        let spawned = std::thread::Builder::new()
-            .name("schatter-encoder".into())
-            .spawn(move || {
-                let _leaving = Leaving(counters);
-                let Opened {
-                    mut engine,
-                    layout,
-                    name,
-                } = match open(stream, fps, bitrate) {
-                    Ok(opened) => opened,
-                    Err(why) => {
-                        let _ = opened_out.send(Err(why));
-                        return;
-                    }
-                };
-                if opened_out.send(Ok((layout, name))).is_err() {
-                    return;
-                }
-                drop(opened_out);
-                while let Ok(job) = jobs_in.recv() {
-                    let result = engine.encode(&job.picture, job.keyframe, job.fps, job.bitrate);
-                    let failed = result.is_err();
-                    if replies_out.send((result, job.picture)).is_err() || failed {
-                        return;
-                    }
-                }
-            });
-        if let Err(e) = spawned {
-            counters.workers.fetch_sub(1, Ordering::SeqCst);
-            return Err(format!("cannot start the encoder's thread: {e}"));
-        }
-        let layout = match opened.recv_timeout(OPEN_PATIENCE) {
-            Ok(Ok((layout, what))) => {
-                log::debug!("encoding on {what}");
-                layout
-            }
-            Ok(Err(why)) => return Err(why),
-            Err(RecvTimeoutError::Timeout) => {
-                counters.hung.fetch_add(1, Ordering::SeqCst);
-                return Err("the graphics card's encoder did not open in time".into());
-            }
-            Err(RecvTimeoutError::Disconnected) => {
-                return Err("the graphics card's encoder ended as it opened".into());
-            }
-        };
-        Ok(Self {
-            jobs: Some(jobs),
-            replies,
-            spare: Vec::new(),
-            size: (width, height),
-            wide,
-            high,
-            layout,
-            fps,
-            bitrate,
-            closed: None,
-            counters,
-            name,
-        })
-    }
-
-    fn close(&mut self, why: String) -> String {
-        self.jobs = None;
-        self.closed = Some(why.clone());
-        why
-    }
-}
-
-impl Encode for Offloaded {
-    fn size(&self) -> (u32, u32) {
-        self.size
-    }
-
-    fn bitrate(&self) -> u32 {
-        self.bitrate
-    }
-
-    fn fps(&self) -> f32 {
-        self.fps
-    }
-
-    /// Taken with the next picture, without a keyframe.
-    fn set_bitrate(&mut self, bitrate_bps: u32) -> Result<(), String> {
-        self.bitrate = bitrate_bps.clamp(MIN_BITRATE, MAX_BITRATE);
-        Ok(())
-    }
-
-    /// Taken with the next picture: the pictures' times follow it.
-    fn set_fps(&mut self, fps: f32) -> Result<(), String> {
-        if !fps.is_finite() {
-            return Err("frame rate is not a number".into());
-        }
-        self.fps = fps.clamp(1.0, 60.0);
-        Ok(())
-    }
-
-    fn encode_i420(&mut self, frame: &I420, keyframe: bool) -> Result<Vec<u8>, String> {
-        if (frame.width, frame.height) != self.size {
-            return Err(format!(
-                "picture is {}x{}, the encoder takes {}x{}",
-                frame.width, frame.height, self.size.0, self.size.1
-            ));
-        }
-        if let Some(why) = &self.closed {
-            return Err(why.clone());
-        }
-        let mut picture = std::mem::take(&mut self.spare);
-        lay_out(frame, self.wide, self.high, self.layout, &mut picture)?;
-        let Some(jobs) = &self.jobs else {
-            return Err("the encoder is closed".into());
-        };
-        let job = Job {
-            picture,
+        let (wide, high) = self.size;
+        lay_out(picture, wide, high, self.layout, &mut self.laid)?;
+        self.pump.encode(
+            &mut self.transform,
+            &self.laid,
             keyframe,
-            fps: self.fps,
-            bitrate: self.bitrate,
-        };
-        match jobs.try_send(job) {
-            Ok(()) => {}
-            Err(TrySendError::Full(_)) => {
-                return Err(self.close("the graphics card's encoder is still busy".into()));
-            }
-            Err(TrySendError::Disconnected(_)) => {
-                return Err(self.close("the graphics card's encoder has ended".into()));
-            }
-        }
-        match self.replies.recv_timeout(PATIENCE) {
-            Ok((result, picture)) => {
-                self.spare = picture;
-                result.map_err(|why| self.close(why))
-            }
-            Err(RecvTimeoutError::Timeout) => {
-                self.counters.hung.fetch_add(1, Ordering::SeqCst);
-                Err(self.close(format!(
-                    "the graphics card did not encode a picture in {} s",
-                    PATIENCE.as_secs()
-                )))
-            }
-            Err(RecvTimeoutError::Disconnected) => {
-                Err(self.close("the graphics card's encoder has ended".into()))
-            }
-        }
-    }
-
-    fn hardware(&self) -> bool {
-        true
-    }
-
-    fn name(&self) -> &'static str {
-        self.name
+            fps,
+            EVENT_PATIENCE,
+        )
     }
 }
 
@@ -752,9 +500,11 @@ impl Encode for Offloaded {
 /// is followed as modelled here and that what comes back is held to the
 /// stream; it proves nothing about Windows or a driver.
 pub mod stand_in {
+    use std::sync::Arc;
+
     use super::*;
-    use crate::Encoder;
-    use crate::nal;
+    use crate::card::{Cards, Guarded, Limits, Refused, Trust};
+    use crate::{Content, Encode, Encoder, nal};
 
     /// How the stand-in behaves; several may be given, separated by
     /// commas. Each `N` is a count of pictures.
@@ -787,75 +537,59 @@ pub mod stand_in {
         bitrate_bps: u32,
         script: &'static str,
     ) -> Result<Box<dyn Encode + Send>, String> {
-        // Counted on their own, so that tests that run at once do not
-        // count each other's threads (a few bytes each, kept).
-        let counters = Box::leak(Box::new(Counters::new()));
-        media_foundation_counted(width, height, fps, bitrate_bps, script, counters)
+        // What is known of a card is this one's alone: tests that run at
+        // once do not leave each other's.
+        let trust = Arc::new(Trust::new());
+        let cards = Cards::new("a stand-in for Media Foundation", move |stream, f, b| {
+            made(stream, f, b, script).map(|card| Box::new(card) as _)
+        });
+        let size = (width, height);
+        match Guarded::start(&cards, &trust, size, fps, bitrate_bps, Limits::USUAL) {
+            Ok(card) => Ok(Box::new(card)),
+            Err(Refused::None(why) | Refused::Left(why)) => Err(why),
+        }
     }
 
-    pub(crate) fn media_foundation_counted(
-        width: u32,
-        height: u32,
+    fn made(
+        stream: Stream,
         fps: f32,
-        bitrate_bps: u32,
-        script: &'static str,
-        counters: &'static Counters,
-    ) -> Result<Box<dyn Encode + Send>, String> {
-        let encoder = Offloaded::start(
-            "a stand-in for Media Foundation",
-            counters,
-            width,
-            height,
-            fps,
-            bitrate_bps,
-            move |stream, fps, bitrate| {
-                let script = Script::read(script)?;
-                let (across, down) = stream.macroblocks();
-                let (wide, high) = (across * 16, down * 16);
-                let mut encoder = Encoder::new(wide, high, fps, bitrate)?;
-                let sets = if script.sets_once {
-                    // What it says beforehand: the sets of its first
-                    // keyframe, which it makes of a grey picture.
-                    let grey = I420 {
-                        width: wide,
-                        height: high,
-                        data: vec![128; picture_len(wide as usize, high as usize)],
-                    };
-                    let mut probe = Encoder::new(wide, high, fps, bitrate)?;
-                    let key = probe.encode_i420(&grey, true)?;
-                    let sets: Vec<u8> = nal::units(&key)
-                        .filter(|u| matches!(nal::unit_type(u), nal::NAL_SPS | nal::NAL_PPS))
-                        .flat_map(|u| [&[0, 0, 0, 1][..], u].concat())
-                        .collect();
-                    Some(sets)
-                } else {
-                    None
-                };
-                encoder.set_bitrate(bitrate)?;
-                let pump = Pump::new(stream, sets.as_deref())?;
-                let transform = StandIn {
-                    encoder,
-                    script,
-                    wide,
-                    high,
-                    events: VecDeque::from([Event::NeedInput]),
-                    outputs: VecDeque::new(),
-                    handed: 0,
-                    changed: false,
-                    sets_written: false,
-                };
-                Ok(Opened {
-                    engine: Pumped {
-                        transform,
-                        pump,
-                        told: bitrate,
-                    },
-                    layout: Layout::Nv12,
-                    name: "a stand-in for Media Foundation (OpenH264)".into(),
-                })
-            },
-        )?;
-        Ok(Box::new(encoder))
+        bitrate: u32,
+        script: &str,
+    ) -> Result<Pumped<StandIn>, String> {
+        let script = Script::read(script)?;
+        let (across, down) = stream.macroblocks();
+        let (wide, high) = (across * 16, down * 16);
+        let encoder = Encoder::steady(wide, high, fps, bitrate, Content::Motion)?;
+        let sets = if script.sets_once {
+            // What it says beforehand: the sets of its first keyframe,
+            // which it makes of a grey picture.
+            let grey = I420 {
+                width: wide,
+                height: high,
+                data: vec![128; picture_len(wide as usize, high as usize)],
+            };
+            let mut probe = Encoder::new(wide, high, fps, bitrate)?;
+            let key = probe.encode_i420(&grey, true)?;
+            let sets: Vec<u8> = nal::units(&key)
+                .filter(|u| matches!(nal::unit_type(u), nal::NAL_SPS | nal::NAL_PPS))
+                .flat_map(|u| [&[0, 0, 0, 1][..], u].concat())
+                .collect();
+            Some(sets)
+        } else {
+            None
+        };
+        let transform = StandIn {
+            encoder,
+            script,
+            wide,
+            high,
+            events: VecDeque::from([Event::NeedInput]),
+            outputs: VecDeque::new(),
+            handed: 0,
+            changed: false,
+            sets_written: false,
+        };
+        Pumped::new(transform, stream, sets.as_deref(), Layout::Nv12, bitrate)
     }
 
     #[derive(Debug, Default)]
@@ -1250,70 +984,35 @@ mod tests {
 
     #[test]
     fn an_encoder_that_gives_nothing_back_is_closed() {
-        let frames = run("swallow-after:3", MAX_SILENT + 10, &[]);
+        let frames = run("swallow-after:3", 30, &[]);
         assert_eq!(frames.iter().filter(|f| f.is_ok()).count(), 3);
         let last = frames.last().unwrap();
-        assert!(matches!(last, Err(e) if e.contains("nothing")), "{last:?}");
+        assert!(matches!(last, Err(e) if e.contains("no frame")), "{last:?}");
     }
 
     #[test]
     fn a_silent_encoder_ends_in_time() {
         let began = Instant::now();
         let frames = run("silent-after:2", 10, &[]);
-        assert!(matches!(frames.last(), Some(Err(_))), "{frames:?}");
-        // The engine's own wait, not the share's.
-        assert!(began.elapsed() < PATIENCE + Duration::from_secs(1));
+        let last = frames.last().unwrap();
+        // The pump's own wait, not the share's.
+        assert!(matches!(last, Err(e) if e.contains("in time")), "{last:?}");
+        assert!(began.elapsed() < Duration::from_secs(5));
     }
 
     #[test]
-    fn a_hung_encoder_is_left_behind_and_not_asked_again() {
-        static COUNTERS: Counters = Counters::new();
+    fn a_hung_encoder_is_left_behind() {
         let frame = picture(64, 64, 0);
-        for round in 0..MAX_HUNG {
-            let mut encoder = stand_in::media_foundation_counted(
-                64,
-                64,
-                30.0,
-                500_000,
-                "hang-after:1",
-                &COUNTERS,
-            )
-            .unwrap();
-            assert!(encoder.encode_i420(&frame, false).is_ok());
-            let began = Instant::now();
-            let why = encoder.encode_i420(&frame, false).unwrap_err();
-            assert!(why.contains("did not encode"), "{why}");
-            assert!(
-                began.elapsed() < PATIENCE + Duration::from_millis(500),
-                "round {round}"
-            );
-            // Dropping it does not wait for the thread.
-            let began = Instant::now();
-            drop(encoder);
-            assert!(began.elapsed() < Duration::from_millis(100));
-        }
-        let refused = stand_in::media_foundation_counted(64, 64, 30.0, 500_000, "", &COUNTERS);
-        assert!(refused.is_err());
-        assert_eq!(COUNTERS.hung.load(Ordering::SeqCst), MAX_HUNG);
-    }
-
-    #[test]
-    fn threads_are_counted_out_when_they_end() {
-        static COUNTERS: Counters = Counters::new();
-        for _ in 0..10 {
-            let mut encoder =
-                stand_in::media_foundation_counted(64, 64, 30.0, 500_000, "", &COUNTERS).unwrap();
-            encoder.encode_i420(&picture(64, 64, 0), false).unwrap();
-            drop(encoder);
-            let until = Instant::now() + Duration::from_secs(5);
-            while COUNTERS.workers.load(Ordering::SeqCst) > 0 && Instant::now() < until {
-                std::thread::sleep(Duration::from_millis(5));
-            }
-        }
-        assert_eq!(COUNTERS.workers.load(Ordering::SeqCst), 0);
-        // One that fails to open ends its thread as well.
-        assert!(
-            stand_in::media_foundation_counted(64, 64, 30.0, 1, "nonsense", &COUNTERS).is_err()
-        );
+        let mut encoder =
+            stand_in::media_foundation(64, 64, 30.0, 500_000, "hang-after:1").unwrap();
+        assert!(encoder.encode_i420(&frame, false).is_ok());
+        let began = Instant::now();
+        let why = encoder.encode_i420(&frame, false).unwrap_err();
+        assert!(why.contains("did not come back"), "{why}");
+        assert!(began.elapsed() < Duration::from_secs(2));
+        // Dropping it does not wait for the thread.
+        let began = Instant::now();
+        drop(encoder);
+        assert!(began.elapsed() < Duration::from_millis(100));
     }
 }

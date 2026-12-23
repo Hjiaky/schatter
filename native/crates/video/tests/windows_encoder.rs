@@ -8,9 +8,9 @@
 //! encoders there are, what each makes, how long a picture takes) is the
 //! point on a real machine.
 //!
-//! With `SCHATTER_MF_ANY=1` Media Foundation's software encoders are
-//! listed too, after any card's: the same code then runs on a machine
-//! without a card (Microsoft's own encoder, where Windows has it).
+//! The same code through Media Foundation's own encoder in software, which
+//! needs no card, is a test of `src/mf.rs`
+//! (`the_systems_encoder_passes_what_a_cards_has_to`).
 #![cfg(windows)]
 
 use std::time::{Duration, Instant};

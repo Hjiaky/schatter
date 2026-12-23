@@ -434,7 +434,11 @@ impl Capture {
         Ok(())
     }
 
-    pub fn grab(&mut self) -> Result<Picture, Fault> {
+    /// Takes the newest frames: whether there were any, which the
+    /// compositor makes when something was drawn (or the pointer moved,
+    /// where it is shared).
+    pub fn look(&mut self) -> Result<bool, Fault> {
+        let mut changed = false;
         // SAFETY: a plain question to the device.
         if let Err(e) = unsafe { self.device.device.GetDeviceRemovedReason() } {
             return Err(Fault::lost(format!("the GPU was reset: {e}")));
@@ -449,9 +453,14 @@ impl Capture {
             }
             if let Some(frame) = self.newest(i) {
                 self.take(i, frame)?;
+                changed = true;
             }
         }
-        Ok(self.canvas.clone())
+        Ok(changed)
+    }
+
+    pub fn picture(&self) -> &Picture {
+        &self.canvas
     }
 
     pub fn last(self) -> Option<Picture> {

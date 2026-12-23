@@ -2,8 +2,9 @@
 //! those of a graphics card (VA-API under Linux, Media Foundation under
 //! Windows; [`hardware_encoder`] is where a system's plugs in).
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
+use crate::card::{self, Cards, Guarded, Limits, Refused, Trust};
 use crate::{Content, Encoder, I420, Picture, bgra_to_i420};
 
 /// Encodes pictures of one size into an H.264 stream ([`crate::Vp8Encoder`]:
@@ -74,6 +75,14 @@ pub trait Encode {
 
     /// What encodes, in a word or two, for a log or a statistic.
     fn name(&self) -> &'static str;
+
+    /// Whether a keyframe was asked for and the frame handed back was not
+    /// one: it comes with one of the next pictures, so the next look at
+    /// the screen is to be encoded whether it changed or not. Only a
+    /// graphics card's encoder ever owes one.
+    fn owes_whole(&self) -> bool {
+        false
+    }
 }
 
 impl Encode for Encoder {
@@ -117,37 +126,75 @@ impl Encode for Encoder {
 /// An encoder on the graphics card, for pictures of exactly this size
 /// (see [`Encoder::new`] for what the numbers are held to). `Err` says
 /// why there is none: no card, no driver, no libva (Linux), no hardware
-/// MFT (Windows), a size or a profile the card does not do.
+/// MFT (Windows), a size or a profile the card does not do, or a card that
+/// was left, now or before.
 ///
-/// Making one proves little: that the card encodes shows with the first
-/// picture.
+/// What it hands back is not trusted, and neither is that it comes back at
+/// all: it runs on a thread of its own, has proved itself at this size with
+/// made-up pictures, and every frame of it is held to the stream and
+/// decoded before it is handed on (`card.rs`). The first `Err` is its end,
+/// and the card is not asked again until the program is started anew.
 pub fn hardware_encoder(
     width: u32,
     height: u32,
     fps: f32,
     bitrate_bps: u32,
 ) -> Result<Box<dyn Encode + Send>, String> {
-    #[cfg(target_os = "linux")]
-    {
-        let encoder = crate::vaapi::Vaapi::new(width, height, fps, bitrate_bps)?;
-        Ok(Box::new(encoder))
-    }
-    #[cfg(windows)]
-    {
-        crate::mf::encoder(width, height, fps, bitrate_bps)
-    }
-    #[cfg(not(any(target_os = "linux", windows)))]
-    {
-        let _ = (width, height, fps, bitrate_bps);
-        Err("no encoder for the graphics card on this system yet".into())
+    crate::codec::checked_size(width, height, fps)?;
+    let encoder = hardware(
+        Cards::system().as_ref(),
+        &Trust::global(),
+        (width, height),
+        fps,
+        bitrate_bps,
+        Limits::USUAL,
+    )?;
+    Ok(Box::new(encoder))
+}
+
+fn hardware(
+    cards: Option<&Cards>,
+    trust: &Arc<Trust>,
+    size: (u32, u32),
+    fps: f32,
+    bitrate_bps: u32,
+    limits: Limits,
+) -> Result<Guarded, String> {
+    let cards = cards.ok_or("no encoder for the graphics card on this system yet")?;
+    card::begin(cards, trust, size, fps, bitrate_bps, limits)
+}
+
+/// [`hardware_encoder`] without its trial, and without a word to the rest
+/// of the program of how it went: for the tests that count what a driver is
+/// asked, and for a look at a card as it is (`examples/probe.rs`). What it
+/// hands back is checked and decoded all the same.
+#[doc(hidden)]
+pub fn untried_hardware_encoder(
+    width: u32,
+    height: u32,
+    fps: f32,
+    bitrate_bps: u32,
+) -> Result<Box<dyn Encode + Send>, String> {
+    let cards = Cards::system().ok_or("no encoder for the graphics card on this system yet")?;
+    let trust = Arc::new(Trust::new());
+    let size = (width, height);
+    match Guarded::start(&cards, &trust, size, fps, bitrate_bps, Limits::USUAL) {
+        Ok(encoder) => Ok(Box::new(encoder)),
+        Err(Refused::None(why) | Refused::Left(why)) => Err(why),
     }
 }
 
+/// Why the graphics card's encoder was left, if it was: from then on, until
+/// the program is started anew, [`encoder`] gives the processor's whatever
+/// it is asked for.
+pub fn hardware_left() -> Option<String> {
+    Trust::global().left()
+}
+
 /// An encoder for pictures of exactly this size: on the graphics card if
-/// that is asked for and there is one, in software otherwise. Why the
-/// card does not encode is said in the log, once while the program runs
-/// (and after that where only someone looking for it reads). `content` is
-/// for the software one; a card is not told.
+/// that is asked for, there is one and it does what it should, in software
+/// otherwise. Which it is, and why the card does not encode, is said in the
+/// log. `content` is for the software one; a card is not told.
 pub fn encoder(
     width: u32,
     height: u32,
@@ -156,12 +203,44 @@ pub fn encoder(
     prefer_hardware: bool,
     content: Content,
 ) -> Result<Box<dyn Encode + Send>, String> {
-    if prefer_hardware {
-        match hardware_encoder(width, height, fps, bitrate_bps) {
-            Ok(encoder) => return Ok(encoder),
-            Err(why) => say_once(&format!(
-                "the graphics card does not encode, the processor does: {why}"
-            )),
+    let cards = if prefer_hardware {
+        Cards::system()
+    } else {
+        None
+    };
+    encoder_on(
+        cards.as_ref(),
+        &Trust::global(),
+        (width, height),
+        fps,
+        bitrate_bps,
+        content,
+        Limits::USUAL,
+    )
+}
+
+/// [`encoder`], with the cards, what is known of them and how long they are
+/// waited for named: for the tests, which have no graphics card and hand in
+/// a stand-in.
+pub(crate) fn encoder_on(
+    cards: Option<&Cards>,
+    trust: &Arc<Trust>,
+    size: (u32, u32),
+    fps: f32,
+    bitrate_bps: u32,
+    content: Content,
+    limits: Limits,
+) -> Result<Box<dyn Encode + Send>, String> {
+    let (width, height) = size;
+    // A card encodes nothing the processor could not go on with.
+    crate::codec::checked_size(width, height, fps)?;
+    if cards.is_some() {
+        match hardware(cards, trust, size, fps, bitrate_bps, limits) {
+            Ok(encoder) => {
+                log::info!("the screen is encoded on the graphics card ({width}x{height})");
+                return Ok(Box::new(encoder));
+            }
+            Err(why) => log::info!("the screen is encoded on the processor: {why}"),
         }
     }
     Ok(Box::new(Encoder::with(
@@ -173,40 +252,35 @@ pub fn encoder(
     )?))
 }
 
-/// Encodes with `encoder`. One on the graphics card that fails is
-/// replaced by one in software for `content`, of the same size and rates,
-/// which goes on with this picture as a keyframe: a driver that stops is
-/// not the end of a share. `Err` only when the software encoder fails, or cannot be made.
+/// Encodes with `encoder`. One on the graphics card that fails, hands back
+/// what is not this client's stream, or nothing for too long, is replaced
+/// by one in software for `content`, of the same size and rates, which goes
+/// on with this picture as a keyframe: a driver that stops is not the end
+/// of a share, and whoever watches sees a picture. `Err` only when the
+/// software encoder fails, or cannot be made.
 ///
-/// Whoever calls sees by [`Encode::hardware`] that this happened, and
-/// does not ask for the card again.
+/// Whoever calls sees by [`Encode::hardware`] that this happened. The card
+/// is not used again while the program runs ([`hardware_left`]).
 pub fn encode_or_fall_back(
     encoder: &mut Box<dyn Encode + Send>,
     frame: &I420,
     keyframe: bool,
     content: Content,
 ) -> Result<Vec<u8>, String> {
+    if (frame.width, frame.height) != encoder.size() {
+        // The caller's mistake, not the card's.
+        return encoder.encode_i420(frame, keyframe);
+    }
     let why = match encoder.encode_i420(frame, keyframe) {
         Err(why) if encoder.hardware() => why,
         result => return result,
     };
     log::warn!(
-        "{} stopped encoding, the processor goes on: {why}",
+        "the graphics card's encoder ({}) is left for the processor: {why}",
         encoder.name()
     );
     let (width, height) = encoder.size();
     let software = Encoder::with(width, height, encoder.fps(), encoder.bitrate(), content)?;
     *encoder = Box::new(software);
     encoder.encode_i420(frame, true)
-}
-
-/// Into the log as a warning the first time, since the card was asked
-/// for; after that only where someone looks for it.
-fn say_once(what: &str) {
-    static SAID: AtomicBool = AtomicBool::new(false);
-    if SAID.swap(true, Ordering::Relaxed) {
-        log::debug!("{what}");
-    } else {
-        log::warn!("{what}");
-    }
 }

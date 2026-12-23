@@ -24,22 +24,12 @@
 mod codec;
 mod devices;
 mod echo;
-#[cfg(windows)]
-mod loopback;
 mod mixer;
-#[cfg(any(windows, test))]
-mod pcm;
-#[cfg(windows)]
-mod process_loopback;
 mod recover;
-#[cfg(any(windows, test))]
-mod stereo48;
 
 pub use codec::{MonoDecoder, VoiceEncoder, decode_mono, purity};
 pub use devices::{Backend, Devices, OnFrame, Status, Tended, Told, choose, names};
 pub use echo::EchoCanceller;
-#[cfg(windows)]
-pub use loopback::ShareSound;
 pub use mixer::{FILES, Mixer};
 
 /// Sample rate of everything in this crate, in Hz.

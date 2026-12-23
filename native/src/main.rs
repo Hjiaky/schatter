@@ -34,13 +34,6 @@ mod play;
 mod rate;
 mod readmarks;
 mod retry;
-#[cfg(target_os = "linux")]
-mod share_sound;
-#[cfg(windows)]
-mod share_sound {
-    //! The screen's sound on Windows: WASAPI's loopback, in the audio crate.
-    pub use schatter_audio::ShareSound;
-}
 mod skin;
 mod sounds;
 mod stage;
@@ -60,8 +53,12 @@ use std::sync::Arc;
 struct Stderr;
 
 impl log::Log for Stderr {
+    /// Warnings of everything, and what this program's own crates note
+    /// once and in passing: no tray, no sound device, which encoder a
+    /// shared screen is encoded on and why not the graphics card's.
     fn enabled(&self, m: &log::Metadata) -> bool {
         m.level() <= log::Level::Warn
+            || (m.level() <= log::Level::Info && m.target().starts_with("schatter_"))
     }
     fn log(&self, r: &log::Record) {
         if self.enabled(r.metadata()) {
@@ -180,7 +177,7 @@ fn gate_from_env(saved: schatter_gate::Settings, value: Option<&str>) -> schatte
 
 fn main() {
     log::set_logger(&Stderr).ok();
-    log::set_max_level(log::LevelFilter::Warn);
+    log::set_max_level(log::LevelFilter::Info);
     let args = match args() {
         Ok(args) => args,
         Err(why) => {

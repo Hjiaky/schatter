@@ -223,64 +223,66 @@ impl Portal {
         self.restore.as_deref()
     }
 
-    /// The newest picture; the first one is waited for, as long as
-    /// [`Limits::first`] says. A stream that has ended is an error, never
-    /// its last picture again.
-    pub fn grab(&mut self) -> Result<Picture, String> {
+    /// The newest picture, and whether it is another than at the last
+    /// look; the first one is waited for, as long as [`Limits::first`]
+    /// says. A stream that has ended is an error, never its last picture
+    /// again.
+    pub fn look(&mut self) -> Result<(&Picture, bool), String> {
         let deadline = Instant::now() + self.first;
         loop {
             if let Some(why) = self.shared.failure() {
                 return Err(why);
             }
+            let had = self.made.as_ref().map(|(seq, _)| *seq);
             let taken = {
                 let mut raw = self.shared.frame.lock().unwrap_or_else(|e| e.into_inner());
-                if raw.seq == 0 {
+                if raw.seq == 0 || had == Some(raw.seq) {
                     None
-                } else if self.made.as_ref().is_some_and(|(seq, _)| *seq == raw.seq) {
-                    Some(None)
                 } else {
                     // The buffer is borrowed while it is looked at, so
                     // that the stream does not wait.
-                    Some(Some((
+                    Some((
                         raw.seq,
                         raw.info,
                         raw.stride,
                         std::mem::take(&mut raw.bytes),
-                    )))
+                    ))
                 }
             };
-            match taken {
-                Some(None) => {
-                    if let Some((_, picture)) = &self.made {
-                        return Ok(picture.clone());
+            let mut changed = false;
+            if let Some((seq, info, stride, bytes)) = taken {
+                let made = picture(&info, &bytes, 0, bytes.len(), stride);
+                {
+                    let mut raw = self.shared.frame.lock().unwrap_or_else(|e| e.into_inner());
+                    if raw.bytes.is_empty() && raw.seq == seq {
+                        raw.bytes = bytes;
                     }
                 }
-                Some(Some((seq, info, stride, bytes))) => {
-                    let made = picture(&info, &bytes, 0, bytes.len(), stride);
-                    {
-                        let mut raw = self.shared.frame.lock().unwrap_or_else(|e| e.into_inner());
-                        if raw.bytes.is_empty() && raw.seq == seq {
-                            raw.bytes = bytes;
-                        }
-                    }
-                    match made {
-                        Some(picture) => {
-                            self.made = Some((seq, picture.clone()));
-                            return Ok(picture);
-                        }
-                        // What the stream sends that is no picture is not
-                        // shown; a stream that sends nothing else ends
-                        // the share when the time is up.
-                        None => self.made = None,
-                    }
-                }
-                None => {}
+                // What the stream sends that is no picture is not shown; a
+                // stream that sends nothing else ends the share when the
+                // time is up. A desktop that sends the same picture again
+                // has not changed.
+                let was = self.made.take().map(|(_, was)| was);
+                changed = made.is_some() && made != was;
+                self.made = made.map(|made| (seq, made));
+            }
+            if self.made.is_some() {
+                break self
+                    .made
+                    .as_ref()
+                    .map(|(_, picture)| (picture, changed))
+                    .ok_or_else(|| "the shared screen sends no pictures".into());
             }
             if Instant::now() > deadline {
                 return Err("the shared screen sends no pictures".into());
             }
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    /// The newest picture, as one of its own ([`Portal::look`]).
+    pub fn grab(&mut self) -> Result<Picture, String> {
+        self.look().map(|(picture, _)| picture.clone())
     }
 }
 

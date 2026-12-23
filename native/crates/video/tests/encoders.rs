@@ -310,7 +310,32 @@ mod media_foundation {
 
     #[test]
     fn the_contract_holds_through_the_pump() {
-        holds_the_contract(&stand_in(""), true);
+        holds_the_contract(&stand_in(""), false);
+    }
+
+    /// Another bit rate reaches the MFT with the next picture and takes
+    /// hold without a keyframe. (Pictures that can be made with fewer bits:
+    /// the stand-in leaves none out, as the contract's noise would need.)
+    #[test]
+    fn a_new_bit_rate_is_followed_through_the_pump() {
+        for script in ["", "sync"] {
+            let mut encoder = stand_in(script)(640, 360, 30.0, 6_000_000);
+            let mut bytes = [0usize; 2];
+            for step in 0..60 {
+                if step == 30 {
+                    encoder.set_bitrate(300_000).unwrap();
+                }
+                // Another picture altogether each time.
+                let frame = encoder.encode(&screen(640, 360, step * 17), false).unwrap();
+                assert_eq!(is_keyframe(&frame), step == 0, "{script} {step}");
+                // The second half of each: the rate has taken hold.
+                if step % 30 >= 15 {
+                    bytes[step as usize / 30] += frame.len();
+                }
+            }
+            println!("{script:?}: {bytes:?} bytes");
+            assert!(bytes[1] * 2 < bytes[0], "{script:?}: {bytes:?}");
+        }
     }
 
     /// It asks for the next picture before it gives back this one, writes
@@ -320,12 +345,12 @@ mod media_foundation {
     /// each picture with what was made of it here, being one behind.)
     #[test]
     fn the_contract_holds_where_the_mft_is_slow_to_give_back() {
-        holds_the_contract(&stand_in("need-first,sets-once,retime"), true);
+        holds_the_contract(&stand_in("need-first,sets-once,retime"), false);
     }
 
     #[test]
     fn the_contract_holds_for_a_synchronous_mft() {
-        holds_the_contract(&stand_in("sync,change-first"), true);
+        holds_the_contract(&stand_in("sync,change-first"), false);
     }
 
     #[test]
@@ -381,6 +406,7 @@ mod media_foundation {
 #[cfg(target_os = "linux")]
 mod stand_in {
     use super::*;
+    use schatter_video::untried_hardware_encoder;
     use std::path::{Path, PathBuf};
     use std::process::Command;
     use std::sync::OnceLock;
@@ -454,8 +480,30 @@ mod stand_in {
         Some(said)
     }
 
+    /// Encoders asked for in this program.
+    static MADE: AtomicU32 = AtomicU32::new(0);
+
+    /// Waits until every encoder made so far was let go of: that happens
+    /// on its own thread, and the stand-in, unlike a driver, has room for
+    /// one at a time.
+    fn all_let_go() {
+        let log = std::env::var("VA_STAND_IN_LOG").unwrap();
+        let ended = || {
+            let said = std::fs::read_to_string(&log).unwrap_or_default();
+            said.matches("ended after").count()
+        };
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while ended() < MADE.load(Ordering::SeqCst) as usize {
+            assert!(std::time::Instant::now() < until, "an encoder is kept");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+
     fn card(width: u32, height: u32, fps: f32, bitrate: u32) -> Box<dyn Encode + Send> {
-        let encoder = hardware_encoder(width, height, fps, bitrate).unwrap();
+        all_let_go();
+        MADE.fetch_add(1, Ordering::SeqCst);
+        // Without the trial, whose pictures the stand-in would count.
+        let encoder = untried_hardware_encoder(width, height, fps, bitrate).unwrap();
         assert!(encoder.hardware());
         assert_eq!(encoder.name(), "VA-API");
         encoder
@@ -509,9 +557,9 @@ mod stand_in {
                 // that says what, and then software.
                 let (width, height, word) = match std::env::var("VA_STAND_IN").unwrap().as_str() {
                     "huge" => (1920, 1080, "too large"),
-                    "nosets" => (320, 240, "without its parameter sets"),
+                    "nosets" => (320, 240, "without parameter sets"),
                     // Its own says 320×240, which this share is not.
-                    "sets" => (640, 480, "its own parameter set"),
+                    "sets" => (640, 480, "macroblocks"),
                     other => panic!("{other}"),
                 };
                 let mut encoder = card(width, height, 15.0, 2_000_000);
@@ -550,6 +598,9 @@ mod stand_in {
             }
             other => panic!("no case {other}"),
         }
+        // Each case has let go of its encoder: what the stand-in says of
+        // that is part of what it is asked.
+        all_let_go();
     }
 
     #[test]

@@ -261,11 +261,21 @@ impl Source {
         }
     }
 
-    fn grab(&mut self) -> Result<Picture, Fault> {
+    /// Looks again: whether there is something new since the last look.
+    fn look(&mut self) -> Result<bool, Fault> {
         match self {
-            Source::Wgc(c) => c.grab(),
-            Source::Dxgi(c) => c.grab(),
-            Source::Gdi(c) => c.grab(),
+            Source::Wgc(c) => c.look(),
+            Source::Dxgi(c) => c.look(),
+            Source::Gdi(c) => c.look(),
+        }
+    }
+
+    /// What it saw at the last look, if it saw anything yet.
+    fn picture(&self) -> Option<&Picture> {
+        match self {
+            Source::Wgc(c) => Some(c.picture()),
+            Source::Dxgi(c) => Some(c.picture()),
+            Source::Gdi(c) => c.last.as_ref(),
         }
     }
 
@@ -277,6 +287,14 @@ impl Source {
             Source::Gdi(c) => c.last,
         }
     }
+}
+
+/// What a look found: a way's picture, new or as it was, or that no way
+/// works for the moment and the last picture is held.
+enum Seen {
+    New,
+    Same,
+    Held,
 }
 
 /// What a target is, made concrete for building a way.
@@ -441,16 +459,37 @@ impl Capturer {
     }
 
     /// While no way works: the last picture, for [`HOLD`]; then `why`.
-    fn hold(&mut self, why: String, now: Instant) -> Result<Picture, String> {
+    fn hold(&mut self, why: String, now: Instant) -> Result<Seen, String> {
         let since = *self.failing_since.get_or_insert(now);
-        match &self.held {
-            Some(picture) if now.saturating_duration_since(since) < HOLD => Ok(picture.clone()),
-            _ => Err(why),
+        if self.held.is_some() && now.saturating_duration_since(since) < HOLD {
+            Ok(Seen::Held)
+        } else {
+            Err(why)
         }
     }
 
-    /// What is shared now. Alpha is 255.
+    /// What is shared now, and whether it may be another picture than at
+    /// the last look (`false`: it is the same). Alpha is 255.
+    pub fn look(&mut self) -> Result<(&Picture, bool), String> {
+        let seen = self.see()?;
+        let (picture, changed) = match seen {
+            Seen::Held => (self.held.as_ref(), false),
+            seen => (
+                self.source.as_ref().and_then(Source::picture),
+                matches!(seen, Seen::New),
+            ),
+        };
+        let picture = picture.ok_or("the screen cannot be read")?;
+        self.size = (picture.width, picture.height);
+        Ok((picture, changed))
+    }
+
+    /// What is shared now, as a picture of its own ([`Capturer::look`]).
     pub fn grab(&mut self) -> Result<Picture, String> {
+        self.look().map(|(picture, _)| picture.clone())
+    }
+
+    fn see(&mut self) -> Result<Seen, String> {
         // A window that is gone ends the share at once, whatever the way.
         if let Target::Window { id, .. } = self.target
             // SAFETY: asks whether the handle names a window, nothing more.
@@ -461,6 +500,7 @@ impl Capturer {
         }
         // Each turn builds a way or takes a picture; a way is given up or
         // built again at most a few times before this ends.
+        let mut fresh = false;
         for _ in 0..self.ways.len() * 4 + 2 {
             let now = Instant::now();
             // From below, the best way now and then.
@@ -471,6 +511,7 @@ impl Capturer {
             {
                 log::info!("the screen is captured with {} again", best_way.name());
                 self.source = Some(best);
+                fresh = true;
                 self.ladder.climbed();
             }
             if self.source.is_none() {
@@ -484,6 +525,7 @@ impl Capturer {
                     Ok(source) => {
                         self.retry_at = None;
                         self.source = Some(source);
+                        fresh = true;
                     }
                     Err(Fault::Gone(why)) => return Err(why),
                     Err(Fault::Lost(why)) => {
@@ -501,11 +543,12 @@ impl Capturer {
             let Some(source) = self.source.as_mut() else {
                 continue;
             };
-            match source.grab() {
-                Ok(picture) => {
+            match source.look() {
+                Ok(new) => {
                     self.failing_since = None;
-                    self.size = (picture.width, picture.height);
-                    return Ok(picture);
+                    // Another way, or one built again, has a picture of
+                    // its own.
+                    return Ok(if new || fresh { Seen::New } else { Seen::Same });
                 }
                 Err(Fault::Gone(why)) => {
                     self.source = None;
@@ -592,7 +635,8 @@ impl Gdi {
         Ok((x0, y0, w, h))
     }
 
-    fn grab(&mut self) -> Result<Picture, Fault> {
+    /// Reads all of it, and compares it with what was there.
+    fn look(&mut self) -> Result<bool, Fault> {
         let (x, y, w, h) = self.region()?;
         let mut bgra = vec![0u8; w as usize * h as usize * 4];
         // SAFETY: every handle made here is released here; the buffer has
@@ -675,8 +719,9 @@ impl Gdi {
             height: h as u32,
             bgra,
         };
-        self.last = Some(picture.clone());
-        Ok(picture)
+        let changed = self.last.as_ref() != Some(&picture);
+        self.last = Some(picture);
+        Ok(changed)
     }
 }
 

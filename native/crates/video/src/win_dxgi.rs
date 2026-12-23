@@ -62,11 +62,16 @@ struct Pointer {
     /// Where its top left is, in the picture, and which part said so.
     at: (i32, i32),
     on: Option<usize>,
+    /// It moved, came, went or looks otherwise since it was drawn last.
+    changed: bool,
 }
 
 pub struct Capture {
     parts: Vec<Part>,
     canvas: Picture,
+    /// The canvas with the pointer drawn in, as of the last look: only
+    /// where the pointer is shared.
+    shown: Option<Picture>,
     pointer: Option<Pointer>,
 }
 
@@ -177,6 +182,7 @@ impl Capture {
         let mut capture = Capture {
             parts,
             canvas,
+            shown: None,
             pointer: pointer.then(Pointer::default),
         };
         // Each monitor's first picture, so that none starts black.
@@ -221,6 +227,7 @@ impl Capture {
         // The pointer: where it is (only when it moved) and its shape (only
         // when that changed).
         if let Some(pointer) = &mut self.pointer {
+            pointer.changed |= info.LastMouseUpdateTime != 0 || info.PointerShapeBufferSize > 0;
             if info.LastMouseUpdateTime != 0 {
                 if info.PointerPosition.Visible.as_bool() {
                     let p = info.PointerPosition.Position;
@@ -260,22 +267,39 @@ impl Capture {
         Ok(changed)
     }
 
-    pub fn grab(&mut self) -> Result<Picture, Fault> {
+    /// Looks again: whether anything was drawn, or the pointer moved
+    /// where it is shared.
+    pub fn look(&mut self) -> Result<bool, Fault> {
+        let mut changed = false;
         for i in 0..self.parts.len() {
             // Every frame that is waiting, up to a few: the newest counts.
             for _ in 0..4 {
                 if !self.next(i, 0)? {
                     break;
                 }
+                changed = true;
             }
         }
-        let mut picture = self.canvas.clone();
-        if let Some(p) = &self.pointer
-            && p.on.is_some()
+        let Some(p) = &mut self.pointer else {
+            return Ok(changed);
+        };
+        if !std::mem::take(&mut p.changed) && !changed && self.shown.is_some() {
+            return Ok(false);
+        }
+        let shown = self.shown.get_or_insert_with(|| Picture {
+            width: 0,
+            height: 0,
+            bgra: Vec::new(),
+        });
+        shown.width = self.canvas.width;
+        shown.height = self.canvas.height;
+        shown.bgra.clear();
+        shown.bgra.extend_from_slice(&self.canvas.bgra);
+        if p.on.is_some()
             && let Some(kind) = p.kind
         {
             draw_pointer(
-                &mut picture,
+                shown,
                 kind,
                 &p.shape,
                 p.pitch as usize,
@@ -285,7 +309,12 @@ impl Capture {
                 p.at.1,
             );
         }
-        Ok(picture)
+        Ok(true)
+    }
+
+    /// What was seen at the last look.
+    pub fn picture(&self) -> &Picture {
+        self.shown.as_ref().unwrap_or(&self.canvas)
     }
 
     pub fn last(self) -> Option<Picture> {

@@ -12,7 +12,7 @@ desktop should try first, on Windows and with a graphics card, is in [TRY.md](TR
 ![The native client watching a screen shared from a browser](screenshot.png)
 
 It is a window (drawn with [Rune](https://github.com/anomalyco/rune)) on
-[`schatter-core`](../core), which does the talking to the server, and four
+[`schatter-core`](../core), which does the talking to the server, and five
 small crates of its own. The words come
 from the web client (`client/src/locales`, read at build time, with
 `locales/` for what only this program says), and so do the icons and the
@@ -20,9 +20,10 @@ emoji list.
 
 | | |
 |---|---|
-| `src/` | the program: `ui.rs` and `ui/` the window (one file per part of the web client: rail, sidebar, chat, members, screens, dialogs, settings, soundboard, emoji), `net.rs` the thread with the connections, the call and the media, `fetch.rs` pictures, files and uploads, `sounds.rs` the soundboard's sounds, `film/` the sounds or films of messages that play, three at once, each on a thread of its own (`stretch.rs` a sound at another speed with its pitch kept, `mp4.rs` and `mkv.rs` read MP4, in fragments or not, QuickTime, Matroska and WebM, `ogg.rs`, `flac.rs`, `wav.rs` and `mpa.rs` Ogg, FLAC, WAV, MP3 and ADTS, `audio.rs` decodes AAC, MP3, Opus, Vorbis, FLAC and PCM, `heads.rs` bounds what FLAC's and Vorbis' headers would make a decoder allocate; `ui/film.rs` its controls, their speeds and the film large, full screen; `ui/sheen.rs` what moves over a picture out of a case), `store.rs` what is kept between runs, `stage.rs` the pictures of watched screens, `desktop.rs` notifications, tray and keys outside the window (`desktop/windows.rs` on Windows: toasts under the program's own identity, Rune's tray), `toast.rs` what a notification says, cut and as the XML of a toast, `play.rs` a game's panel and invitations (`ui/game.rs` where they are shown), `share_sound.rs` the sound of a shared screen (Linux), `effects.rs` what the Liquid metal and Clear glass themes draw beyond Rune (`ui/material.rs` marks where), `offer.rs` a newer version a server offers, `update.rs` loading, checking and putting it in place, `changelog.rs` the patch notes, `migrate.rs` and `leveldb.rs` what the desktop app left, taken over on the first start, `icon.rs` the program's icon and its desktop entry, `attention.rs` when the window asks to be looked at (the taskbar entry blinks: the window's mark on X11, a request to the compositor under Wayland, `FlashWindowEx` on Windows), `main.rs` the arguments and the window |
+| `src/` | the program: `ui.rs` and `ui/` the window (one file per part of the web client: rail, sidebar, chat, members, screens, dialogs, settings, soundboard, emoji), `net.rs` the thread with the connections, the call and the media (a share's pictures and sound come from `crates/share` and are sent from here), `fetch.rs` pictures, files and uploads, `sounds.rs` the soundboard's sounds, `film/` the sounds or films of messages that play, three at once, each on a thread of its own (`stretch.rs` a sound at another speed with its pitch kept, `mp4.rs` and `mkv.rs` read MP4, in fragments or not, QuickTime, Matroska and WebM, `ogg.rs`, `flac.rs`, `wav.rs` and `mpa.rs` Ogg, FLAC, WAV, MP3 and ADTS, `audio.rs` decodes AAC, MP3, Opus, Vorbis, FLAC and PCM, `heads.rs` bounds what FLAC's and Vorbis' headers would make a decoder allocate; `ui/film.rs` its controls, their speeds and the film large, full screen; `ui/sheen.rs` what moves over a picture out of a case), `store.rs` what is kept between runs, `stage.rs` the pictures of watched screens, `desktop.rs` notifications, tray and keys outside the window (`desktop/windows.rs` on Windows: toasts under the program's own identity, Rune's tray), `toast.rs` what a notification says, cut and as the XML of a toast, `play.rs` a game's panel and invitations (`ui/game.rs` where they are shown), `effects.rs` what the Liquid metal and Clear glass themes draw beyond Rune (`ui/material.rs` marks where), `offer.rs` a newer version a server offers, `update.rs` loading, checking and putting it in place, `changelog.rs` the patch notes, `migrate.rs` and `leveldb.rs` what the desktop app left, taken over on the first start, `icon.rs` the program's icon and its desktop entry, `attention.rs` when the window asks to be looked at (the taskbar entry blinks: the window's mark on X11, a request to the compositor under Wayland, `FlashWindowEx` on Windows), `main.rs` the arguments and the window |
 | `crates/audio` | Opus, a mixer with a queue per voice and sound of its own (one after another, or a game's, over each other, and the file of the chat that plays, with its volume and its clock), echo cancellation (WebRTC's AEC3), the sound card (or none), the choice of device, taken in place, and what is done when one is lost (`recover.rs`) |
-| `crates/video` | H.264 in and out (OpenH264, out on several threads, `encoder.rs`; encoded by the graphics card instead where that is asked for: VA-API on Linux, Media Foundation on Windows), VP8 in and out (`vp8.rs`: the `vp8-encoder` and `vp8-decoder` crates, in Rust) for a viewer who cannot show H.264 and for a browser's screen, VP9 and AV1 for films (`vp9.rs`, `av1.rs`: the `fabric_vp9` and `fabric_av1` crates, in Rust), decoders guarded against hostile streams (a screen's, and a film's H.264, VP8, VP9 or AV1 out of its container), screen capture: X11 (screen, monitor, window, pointer), Wayland (the desktop's portal and PipeWire), Windows (Windows.Graphics.Capture, else DXGI desktop duplication, else GDI); `--example measure` times each step |
+| `crates/video` | H.264 in and out (OpenH264, out on several threads, `encoder.rs`; encoded by the graphics card instead where that is asked for, VA-API on Linux, Media Foundation on Windows, once it has proved itself, and with every frame checked, `card.rs` and `foreign.rs`), VP8 in and out (`vp8.rs`: the `vp8-encoder` and `vp8-decoder` crates, in Rust) for a viewer who cannot show H.264 and for a browser's screen, VP9 and AV1 for films (`vp9.rs`, `av1.rs`: the `fabric_vp9` and `fabric_av1` crates, in Rust), decoders guarded against hostile streams (a screen's, and a film's H.264, VP8, VP9 or AV1 out of its container), screen capture: X11 (screen, monitor, window, pointer), Wayland (the desktop's portal and PipeWire), Windows (Windows.Graphics.Capture, else DXGI desktop duplication, else GDI); `--example measure` times each step |
+| `crates/share` | a screen shared, for any program: it knows nothing of Schatter. Asked for a share (what, with the pointer or not, with whose sound), told how (how often, how large, at what bit rate, in what, sharp or moving, on the graphics card or not) and told again while it runs, it looks at the screen on a thread of its own and hands back encoded pictures (and says which are whole ones), a small one for whoever shares, what it did once a second, and the screen's sound in frames of 20 ms (Linux: a PipeWire sink of its own that other programs are linked into, and what plays now; Windows: WASAPI's process loopback) |
 | `crates/gate` | what of the microphone is sent: a high-pass, noise suppression (RNNoise, compiled in), a voice gate and a level control; and the made-up sounds it is measured with |
 | `crates/game` | the game host: a game module (WebAssembly) in wasmi on a thread of its own, with fuel, a memory limit and the ends of `docs/design/games-proposal.md` §5.4; signing what a game sends and checking what arrives; the few sounds a game may ask for, made here (`cargo run -p schatter-game --example hear -- pool.wav` writes what a break sounds like); pool and Schrottdrift, built from `../games/pool` and `../games/schrottdrift`, included as `modules/*.wasm`. Over the server it is wired to a table (`src/net.rs`), at one window to a loopback |
 
@@ -131,19 +132,19 @@ none of it to build or to start:
 sudo apt install libva2 libva-drm2 intel-media-va-driver   # or mesa-va-drivers (AMD)
 ```
 
-Without them, without a card, or when the driver fails a picture, the
-share is encoded by the processor as before; the program says why on its
-standard error, once, and the line under one's own share says who encodes
-it. On a machine with two cards the first that encodes is taken;
+Without them, without a card, or when the driver fails, the share is
+encoded by the processor as before; the program says why on its standard
+error, and the line under one's own share says who encodes it. A card is
+not trusted: it is tried with made-up pictures before it encodes a size
+for the first time (which holds up the first picture a little), runs on a
+thread of its own, and every frame of it is checked and decoded before it
+is sent. One that fails any of that is not used again until the program is
+started anew, and the program says so. On a machine with two cards the first that encodes is taken;
 `SCHATTER_RENDER_NODE=/dev/dri/renderD129` names another.
 
 On Windows the same switch hands a share to the card's encoder through
 Media Foundation (the hardware encoder of H.264 the driver registers:
-Intel Quick Sync, AMD AMF, Nvidia NVENC), nothing to install. A driver
-that fails a picture, gives back what is not the stream this client
-sends, or does not answer within two seconds ends in software as on
-Linux; it runs on a thread of its own, so that one that never answers
-holds that thread and not the share. **None of this has run on a
+Intel Quick Sync, AMD AMF, Nvidia NVENC), nothing to install. **None of this has run on a
 graphics card**: it was written on Linux and run under Wine and on
 GitHub's Windows runner, which have none (`docs/ARCHITECTURE.md` →
 Known gaps, with what to try on a real machine). There:
@@ -154,9 +155,11 @@ cargo test --locked -p schatter-video --test windows_encoder -- --ignored --noca
 
 lists the encoders Windows has, holds the card's stream to the contract
 of `crates/video/tests/encoders.rs`, times 240 pictures of 1080p at 60,
-and opens and closes twenty encoders (`SKIPPED` where Windows lists none;
-`SCHATTER_MF_ANY=1` lists Media Foundation's software encoders too, to
-try the same code without a card).
+and opens and closes twenty encoders (`SKIPPED` where Windows lists none).
+Media Foundation's own encoder in software, which needs no card, is put in
+a card's place by a test of `crates/video/src/mf.rs` (`cargo test -p
+schatter-video --lib the_systems_encoder`); a Windows Server needs its
+feature "Media Foundation" for that.
 
 **The encoder on the card was never run on a graphics card by its
 author** (`docs/ARCHITECTURE.md` → Known gaps). On a Linux machine with
@@ -403,13 +406,14 @@ cargo clippy --locked --offline --target x86_64-pc-windows-gnu --workspace --all
 # on Windows itself: each way of capturing, the card's encoder, and the screen's sound (needs a sound device)
 cargo test -p schatter-video --test windows_capture -- --ignored --nocapture
 cargo test -p schatter-video --test windows_encoder -- --ignored --nocapture
-cargo test -p schatter-audio --lib -- --ignored --nocapture process_loopback
-cargo test -p schatter-audio --test loopback -- --ignored --nocapture
+cargo test -p schatter-share --lib -- --ignored --nocapture process_loopback
+cargo test -p schatter-share --test loopback -- --ignored --nocapture
 ./screens.sh                    # several monitors, and 1.5 and twice the scale (Xft.dpi), on Xorg's dummy driver
 ./verify_memory.sh              # the picture cache's memory, measured in the window
 ./measure.sh                    # what it costs: start, memory, processor, and the web client beside it (17 minutes)
 ./rune-tests.sh                 # Rune's own tests of the changes in ../third_party/rune, in a checkout of Rune, and its X11 frames on four Xvfb servers
 xvfb-run -a -s "-screen 0 1280x720x24" cargo test -p schatter-video --test share_target
+xvfb-run -a -s "-screen 0 1280x720x24" cargo test -p schatter-share --test share   # a share end to end, without a server
 ```
 
 `measure.sh` fills three servers on localhost (a hundred members, a
