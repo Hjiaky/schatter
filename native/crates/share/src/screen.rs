@@ -34,6 +34,12 @@ impl Screen {
 /// How often a screen that does not change is sent all the same.
 pub(crate) const STILL_EVERY: Duration = Duration::from_secs(1);
 
+/// Looks that are encoded after one that found something new, where a
+/// graphics card encodes: it may hand back each frame with a later picture
+/// (`schatter_video` follows it 4 deep), and the last change of a screen
+/// that then stands still is not to wait in it.
+const FOLLOWED_BY: u32 = 3;
+
 /// What the share's thread and its [`crate::Share`] both hold.
 pub(crate) struct Told {
     pub stop: Arc<AtomicBool>,
@@ -139,6 +145,7 @@ fn share(options: &Options, told: &Told, taker: &mut impl Taker) -> Result<(), S
     // a second, so that whoever watches knows the share is alive.
     let mut sent: Option<Instant> = None;
     let mut owed = true;
+    let mut follow = 0;
     let mut second = Second::default();
     let mut since = Instant::now();
     let mut due = Instant::now();
@@ -154,6 +161,9 @@ fn share(options: &Options, told: &Told, taker: &mut impl Taker) -> Result<(), S
         let (seen, changed) = screen.look()?;
         let looked = began.elapsed();
         owed |= changed;
+        if changed {
+            follow = FOLLOWED_BY;
+        }
         if let Some((w, h)) = options.preview
             && previewed.is_none_or(|at| at.elapsed() >= Duration::from_secs(1))
         {
@@ -202,7 +212,6 @@ fn share(options: &Options, told: &Told, taker: &mut impl Taker) -> Result<(), S
                 second.grab_us += micros(looked);
                 second.fit_us += micros(fitted);
                 second.encode_us += micros(began.elapsed());
-                second.hardware = encoder.hardware();
                 if frame.is_empty() {
                     // Left out to hold the bit rate: the next look at the
                     // screen is encoded, changed or not.
@@ -223,6 +232,10 @@ fn share(options: &Options, told: &Told, taker: &mut impl Taker) -> Result<(), S
                     // later, or the card is left): then the next look is
                     // encoded too. The processor's never owes one.
                     owed = encoder.owes_whole();
+                    if encoder.hardware() && !changed && follow > 0 {
+                        follow -= 1;
+                    }
+                    owed |= encoder.hardware() && follow > 0;
                 }
             }
         } else {
@@ -232,6 +245,7 @@ fn share(options: &Options, told: &Told, taker: &mut impl Taker) -> Result<(), S
             since = Instant::now();
             (second.width, second.height) = wanted.size;
             (second.fps, second.codec) = (how.fps, wanted.codec);
+            second.hardware = encoder.as_ref().is_some_and(|(_, e)| e.hardware());
             taker.second(std::mem::take(&mut second));
         }
         // The next look a picture's time after this one was due; after one

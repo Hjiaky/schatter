@@ -746,6 +746,15 @@ mod tests {
         }
     }
 
+    /// The tests that write stand-ins for the tools and start them, one at
+    /// a time: a program started by one while another still writes its own
+    /// inherits the open file, and what is open for writing cannot be
+    /// started ("text file busy").
+    fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+        static TOOLS: Mutex<()> = Mutex::new(());
+        TOOLS.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// A stand-in for one of the tools in `dir`.
     fn script(dir: &Path, name: &str, body: &str) {
         use std::os::unix::fs::PermissionsExt;
@@ -756,6 +765,7 @@ mod tests {
 
     #[test]
     fn a_new_pick_is_followed_at_the_next_look_and_what_is_let_go_is_cut() {
+        let _alone = one_at_a_time();
         let dir = std::env::temp_dir().join(format!("schatter-share-pick-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let port = |id: u64, node: u64, dir: &str| {
@@ -813,6 +823,7 @@ mod tests {
 
     #[test]
     fn a_dump_that_never_ends_or_is_no_dump_is_given_up() {
+        let _alone = one_at_a_time();
         let dir = std::env::temp_dir().join(format!("schatter-share-dump-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         // One that says nothing and stays.
@@ -838,6 +849,7 @@ mod tests {
     // fix-09: R13-8, a start that fails leaves no sink and no thread.
     #[test]
     fn a_start_that_fails_takes_the_sink_and_its_thread_away() {
+        let _alone = one_at_a_time();
         use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("schatter-share-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();

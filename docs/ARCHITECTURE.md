@@ -1666,7 +1666,9 @@ browser draws them (`third_party/resvg/SCHATTER.md`; see Cases below).
   switched on, as in the desktop app; a share that runs follows the
   switch) and the card has proved itself (below). A look at the screen that
   shows what the last one showed is not encoded, but once a second, so that
-  whoever watches knows the share is alive; under one's own share such a
+  whoever watches knows the share is alive (a graphics card is handed three
+  more after a change, as it may hand back each frame with a later picture);
+  under one's own share such a
   look counts as a picture, since whoever watches has it, and what the
   processor needs is measured on the pictures that were encoded. (X11 says
   what was drawn since the last look, Damage, and only that is read,

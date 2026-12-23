@@ -5713,6 +5713,8 @@ static SHARES: AtomicUsize = AtomicUsize::new(0);
 /// Starts sharing the screen (`crates/share`), and passes on what the share
 /// makes: its pictures and its sound to the call, a small picture to the
 /// window, once a second what it did.
+// `store` keeps the Wayland portal's token: only Linux has one.
+#[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
 fn share_on_a_thread(
     side: mpsc::Sender<Side>,
     mut rate: Rate,
@@ -5742,7 +5744,11 @@ fn share_on_a_thread(
     let what = schatter_share::Options {
         target: options.target.clone(),
         pointer: options.pointer,
+        // Only Linux has a desktop that is asked.
+        #[cfg(target_os = "linux")]
         restore: store.portal_token(),
+        #[cfg(not(target_os = "linux"))]
+        restore: None,
         sound: encoder.is_some(),
         programs: options.programs.clone(),
         preview: Some((432, 320)),
@@ -5766,6 +5772,7 @@ fn share_on_a_thread(
         side: side.clone(),
         token: token.clone(),
         stage,
+        #[cfg(target_os = "linux")]
         store,
         live: AtomicBool::new(true),
     };
@@ -5791,6 +5798,7 @@ struct ToTheCall {
     side: mpsc::Sender<Side>,
     token: Arc<()>,
     stage: Stage,
+    #[cfg(target_os = "linux")]
     store: Arc<Store>,
     live: AtomicBool,
 }
@@ -5815,6 +5823,7 @@ impl schatter_share::Taker for ToTheCall {
         let _ = self.side.try_send(Side::ShareSent(did));
     }
 
+    #[cfg(target_os = "linux")]
     fn restore(&mut self, token: Option<&str>) {
         // What the desktop gives now is kept; where it gives none, what
         // was kept is let go.
@@ -6021,6 +6030,52 @@ mod tests {
             message: "That table is full.".into(),
         };
         assert_eq!(table_refusal(&refused), "That table is full.");
+    }
+
+    /// What stands under one's own share: a page that is read is shown at
+    /// the rate it is looked at, and neither it nor the few pictures of it
+    /// are taken for a processor or a line that falls short.
+    #[test]
+    fn a_still_screen_is_shown_at_the_rate_it_is_looked_at() {
+        let plan = Plan {
+            bitrate: 4_000_000,
+            fps: 30,
+            held: false,
+        };
+        let still = Second {
+            width: 1920,
+            height: 1080,
+            fps: 30,
+            pictures: 1,
+            still: 29,
+            bytes: 1_000,
+            // The one picture took 40 ms: longer than a picture has at 30.
+            encode_us: 40_000,
+            ..Second::default()
+        };
+        assert_eq!(work_on_one(&still), 40_000);
+        let stats = share_stats(&still, 30, plan, false);
+        assert_eq!((stats.fps, stats.limit), (30, None));
+        // The same work on every picture, and half of them missed.
+        let busy = Second {
+            pictures: 15,
+            still: 0,
+            encode_us: 15 * 60_000,
+            ..still
+        };
+        let stats = share_stats(&busy, 30, plan, false);
+        assert_eq!((stats.fps, stats.limit), (15, Some(ShareLimit::Processor)));
+        // Nothing encoded at all is no work, and nothing to divide by.
+        assert_eq!(work_on_one(&Second::default()), 0);
+        // Fewer looks than were asked for: the connection's doing.
+        let fewer = Plan { fps: 10, ..plan };
+        let slow = Second {
+            fps: 10,
+            still: 9,
+            ..still
+        };
+        let stats = share_stats(&slow, 30, fewer, false);
+        assert_eq!(stats.limit, Some(ShareLimit::Connection));
     }
 
     #[test]
