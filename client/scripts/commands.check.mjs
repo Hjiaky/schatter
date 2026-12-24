@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { MAX_LISTED, commandOk, commandsFor, commandsIn } from '../src/lib/commands.ts';
 
-// What may stand on a button: the same list as in `commands_read_as_what_they_are` (server/src/ws.rs).
+// What may stand on a button: the same list as in `commands_read_as_what_they_are` (proto/src/lib.rs).
 const longest = `/${'ß'.repeat(47)}`;
 for (const good of ['/s', '/status', '/stumm 1h', '/größe', '/7', '/a **b** @c', '/状態', longest]) {
   assert.equal(commandOk(good), true, JSON.stringify(good));

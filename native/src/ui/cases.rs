@@ -2220,6 +2220,7 @@ impl Client {
                                     size: 64.0,
                                     online: true,
                                     speaking: false,
+                                    bot: self.is_bot(key, &me),
                                 },
                                 th,
                             ),

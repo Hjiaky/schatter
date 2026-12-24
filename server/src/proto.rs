@@ -7,7 +7,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::Config;
 
-pub use schatter_proto::{MAX_SCREEN_TITLE, MAX_TIME_MS, PROTOCOL_VERSION};
+pub use schatter_proto::{
+    MAX_COMMAND_LEN, MAX_COMMANDS, MAX_SCREEN_TITLE, MAX_TIME_MS, PROTOCOL_VERSION,
+};
 
 pub const MAX_NAME_LEN: usize = 32;
 pub const MAX_CHANNEL_NAME_LEN: usize = 48;
@@ -81,12 +83,6 @@ pub const FEATURES: &[&str] = &[
 pub const MAX_TOPIC_LEN: usize = 200;
 /// Entries one access list can hold.
 pub const MAX_ACL_SUBJECTS: usize = 100;
-
-/// Commands a bot's message can offer as buttons (`cmds` in its `meta`),
-/// and characters in one, the `/` included. Pressing one sends exactly its
-/// text, so it is short enough to be read whole on a button.
-pub const MAX_COMMANDS: usize = 8;
-pub const MAX_COMMAND_LEN: usize = 48;
 
 /// Members one message can ping by name.
 pub const MAX_MENTIONS: usize = 20;

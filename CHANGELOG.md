@@ -13,7 +13,7 @@ the server and gets the same changes as soon as the server is updated.
   line of formats. A press sends exactly what is on the button as your own
   message, for everyone in the channel to see.
 - Type `/` to see the commands of the bots in a channel.
-- The Rust client shows bots as people for now, without the buttons.
+- All of this is in the Rust client too.
 
 ## 0.1.14 (2026-12-23)
 

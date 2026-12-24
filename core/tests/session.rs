@@ -1040,3 +1040,55 @@ async fn a_guest_sees_the_lobby_from_when_they_came_until_they_are_a_member() {
     state.apply(&wait(&mut guest, page).await);
     assert_eq!(state.log(&lobby).unwrap().messages[0].id, old);
 }
+
+/// A bot on the core: marked by the owner, it offers commands, and hears
+/// one that was pressed as the message it is.
+#[tokio::test]
+async fn a_bot_offers_commands_and_is_told_one() {
+    use schatter_core::wire::{commands_in, commands_meta};
+    let (server, _olivia, mut owner, ready) = with_owner().await;
+    assert!(ready.server.has("bot"));
+    assert_eq!(
+        (ready.server.limits.commands, ready.server.limits.command),
+        (8, 48)
+    );
+    let general = channel(&ready, ChannelKind::Text);
+    let mut state = State::new(ready);
+    let (robo, mut bot, _) = join(&server, &mut owner, "Robo").await;
+    owner
+        .act(&Action::Bot {
+            user: robo.id().into(),
+            on: true,
+        })
+        .await
+        .unwrap();
+    let told = wait(&mut owner, |f| {
+        matches!(f, Frame::Member { member } if member.bot).then(|| f.clone())
+    })
+    .await;
+    state.apply(&told);
+    assert!(state.is_bot(robo.id()));
+
+    let meta = commands_meta(&["/status", "/mute 1h"]).unwrap();
+    bot.say(&general, "What now?", Some(&meta)).await.unwrap();
+    let asked = wait(&mut owner, |f| match f {
+        Frame::Message { m } if m.author == robo.id() => Some(m.clone()),
+        _ => None,
+    })
+    .await;
+    let commands = state.commands_of(&asked);
+    assert_eq!(commands, ["/status", "/mute 1h"]);
+    owner.say(&general, &commands[1], None).await.unwrap();
+    let pressed = wait(&mut bot, |f| match f {
+        Frame::Message { m } if m.author != robo.id() => Some(m.clone()),
+        _ => None,
+    })
+    .await;
+    assert!(pressed.verified && pressed.content == "/mute 1h");
+
+    // What a server would refuse is not made.
+    for bad in [&[][..], &["status"], &["/a", "/a"], &["/a\nb"], &["/a"; 9]] {
+        assert_eq!(commands_meta(bad), None, "{bad:?}");
+    }
+    assert!(commands_in(None).is_empty() && commands_in(Some("[")).is_empty());
+}

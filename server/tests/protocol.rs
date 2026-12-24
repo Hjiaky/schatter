@@ -15325,7 +15325,7 @@ async fn only_a_bot_offers_commands_and_only_plain_ones() {
         .await;
     assert_eq!(edited["t"], "edited", "{edited}");
 
-    // Each of these is refused by the same check; `valid_command` has the
+    // Each of these is refused by the same check; `command_ok` has the
     // rest of them.
     let nine: Vec<String> = (0..9).map(|n| format!("/c{n}")).collect();
     for (n, cmds) in [

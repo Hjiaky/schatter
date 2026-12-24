@@ -8,7 +8,7 @@ use anyhow::Result;
 use axum::extract::ws::{Message as WsMessage, WebSocket};
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
-use schatter_proto::{is_invisible, valid_id};
+use schatter_proto::{command_ok, is_invisible, valid_id};
 use tokio::sync::mpsc;
 
 use crate::app::{App, CaseChange, Out, Outbox, Perm, all_listed, open_to_guests, restricted};
@@ -4524,7 +4524,7 @@ fn check_meta(meta: &str) -> Reply<MetaInfo> {
             let mut cmds: Vec<String> = Vec::with_capacity(list.len());
             for cmd in list {
                 match cmd {
-                    Value::String(cmd) if valid_command(cmd) && !cmds.contains(cmd) => {
+                    Value::String(cmd) if command_ok(cmd) && !cmds.contains(cmd) => {
                         cmds.push(cmd.clone());
                     }
                     _ => return Err(Reject::bad("Invalid command.")),
@@ -4547,24 +4547,6 @@ fn check_meta(meta: &str) -> Reply<MetaInfo> {
         dir: dir.to_owned(),
         cmds,
     })
-}
-
-/// Whether `s` is a command a bot may put on a button. Whoever presses it
-/// says exactly this text in their own name, so it has to be read for what
-/// it is: a `/` and a letter or digit, then at most
-/// [`MAX_COMMAND_LEN`] characters in all, on one line, with nothing
-/// invisible and no white space but single spaces between words.
-fn valid_command(s: &str) -> bool {
-    let mut chars = s.chars();
-    s.len() <= MAX_COMMAND_LEN.saturating_mul(4)
-        && s.chars().count() <= MAX_COMMAND_LEN
-        && chars.next() == Some('/')
-        && chars.next().is_some_and(char::is_alphanumeric)
-        && !s.ends_with(' ')
-        && !s.contains("  ")
-        && !s
-            .chars()
-            .any(|c| c.is_control() || is_invisible(c) || (c.is_whitespace() && c != ' '))
 }
 
 /// Only a bot's messages offer commands: a button under a person's words
@@ -4648,57 +4630,6 @@ mod fanout_bench;
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// The same list is in `client/scripts/commands.check.mjs`: a button
-    /// one side takes and the other does not would be a message that
-    /// cannot be sent, or a bot whose buttons are missing.
-    #[test]
-    fn commands_read_as_what_they_are() {
-        let longest = format!("/{}", "ß".repeat(47));
-        for good in [
-            "/s",
-            "/status",
-            "/stumm 1h",
-            "/größe",
-            "/7",
-            "/a **b** @c",
-            "/状態",
-            &longest,
-        ] {
-            assert!(valid_command(good), "{good:?}");
-        }
-        let long = format!("{longest}x");
-        for bad in [
-            "",
-            "/",
-            "status",
-            " /status",
-            "/ status",
-            "//status",
-            "/-x",
-            "/status ",
-            "/a  b",
-            "/a\nb",
-            "/a\rb",
-            "/a\tb",
-            "/a\0b",
-            "/a\u{7f}b",
-            "/a\u{85}b",
-            "/a\u{a0}b",
-            "/a\u{3000}b",
-            "/a\u{2028}b",
-            "/a\u{202e}b",
-            "/a\u{2066}b",
-            "/a\u{200b}b",
-            "/a\u{200d}b",
-            "/a\u{3164}b",
-            "/a\u{feff}",
-            "/\u{1f980}",
-            &long,
-        ] {
-            assert!(!valid_command(bad), "{bad:?}");
-        }
-    }
 
     #[test]
     fn names_are_trimmed_and_validated() {

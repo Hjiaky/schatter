@@ -1,11 +1,11 @@
 // The commands a bot offers under its messages: `cmds` in the signed `meta`, each one the exact
 // text a press sends, in the name of whoever presses. So what is on the button is what is said, and
-// only what can be read for what it is becomes a button: the server's rule (`valid_command`), held
+// only what can be read for what it is becomes a button: the server's rule (`command_ok` in proto/), held
 // here again, because the server is not trusted either.
 
 import { nameProblem } from './protocol.ts';
 
-/** Most commands one message offers, and characters in one: `proto::MAX_COMMANDS`, `MAX_COMMAND_LEN`. */
+/** Most commands one message offers, and characters in one: `MAX_COMMANDS`, `MAX_COMMAND_LEN` in proto/. */
 export const MAX_COMMANDS = 8;
 export const MAX_COMMAND = 48;
 /** Most of them in the line above the composer. */

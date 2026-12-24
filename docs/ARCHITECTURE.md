@@ -507,20 +507,20 @@ outlives leaving, so a bot does not shed it by joining again.
 
 A bot has no picture of its own. Marking one takes its picture away, and
 `set_avatar` with a picture is refused from then on, so that no bot passes
-for a person. The web client draws every bot as a robot, whatever else it
-is told: as round as everyone, with square eyes that follow from its key
+for a person. Both clients draw every bot as a robot, whatever else they
+are told: as round as everyone, with square eyes that follow from its key
 and an antenna, and "bot" next to the name.
 
 A bot's message can offer commands: `cmds` in its `meta`, 1 to 8 different
 strings, each a `/`, a letter or digit and at most 48 characters in all,
 on one line, with nothing invisible and no white space but single spaces
-(`limits.commands`, `limits.command`; `valid_command` in the server,
-`commandOk` in `client/src/lib/commands.ts`, with the same test list).
+(`limits.commands`, `limits.command`; `command_ok` in `proto/`, which
+server and core take from there, `commandOk` in `client/src/lib/commands.ts`, with the same test list).
 They are signed with the message. The server takes them from bots alone
 and refuses the message otherwise; an edit by someone who is no bot any
 more may keep the commands that are there and bring no others.
 
-The client shows them as buttons under the message, in the look of the
+A client shows them as buttons under the message, in the look of the
 line of formats: each shows what it types. **What is on the button is what
 is said.** A press sends exactly that text as an ordinary message, signed
 by whoever pressed, in the channel, for everyone there to see; there is no
@@ -531,7 +531,13 @@ whose author is a bot now. They work in any client that does not know
 them, too: the command can be typed. When a draft starts with `/`, the
 commands offered by the messages loaded in the channel stand above the
 composer where the formats do, the newest first, at most 12; choosing one
-writes it and does not send it.
+writes it and does not send it. The web client and the native one do all
+of this alike.
+
+A program that is a bot is built on the Rust core: `commands_meta` makes
+the `meta` for `Session::say` (and nothing a server would refuse),
+`State::is_bot` and `State::commands_of` say who is a bot and which
+commands may be offered under a message, by the rules above.
 
 ### Versions
 
@@ -3850,9 +3856,7 @@ numbers:
     what was written meanwhile. With the mode on, a frame of a channel
     without a list costs what one with a list always did: a read of who
     the members are.
-38. Bots (see [Bots](#bots)) leave these open. The Rust core passes over
-    `bot`, and the native client shows a bot as a person, without the
-    buttons under its messages; its commands can be typed there. Who is a
+38. Bots (see [Bots](#bots)) leave these open. Who is a
     bot is the server's word, as roles are: a hostile server can call a
     person one, or a bot none, but not put a command under a message its
     author did not sign. A command names no bot: where two in a channel

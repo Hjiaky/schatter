@@ -467,7 +467,9 @@ pictures counted as they move on, paused and played on, shown large and
 over by itself. A click on a notification is tested against a stand-in notification
 daemon on a bus of its own. It needs `xvfb openbox xdotool xclip
 imagemagick mesa-vulkan-drivers dbus` (xclip puts a picture on the
-clipboard, to be pasted into a message).
+clipboard, to be pasted into a message). Last, `bots` (`tests/bots.rs`): the
+program marks a member as a bot from its menu, presses and types its
+commands, and what arrives is read at the bot.
 
 The films and sounds of `tests/films` are made by ffmpeg (H.264 with AAC
 in MP4, with Opus in Matroska, with MP3 in QuickTime, one turned on its

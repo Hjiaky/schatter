@@ -49,6 +49,9 @@ that leaves open; [TRY.md](TRY.md) is the order in which to look at it.
   conversations put away, and one's own sounds of the soundboard. The
   app's folder is read and never written, so it goes on working. What
   does not read is said, with the way by hand (export there, import here).
+- **Bots.** Whom an admin marked as a bot is drawn as a robot, with "bot"
+  beside the name. The commands it offers under a message are buttons that
+  send exactly what is on them, and typing `/` lists them above the line.
 - **Text.** Formatting as on the web (bold, italics, code, code blocks,
   quotes, spoilers, links), held to it by one list of 829 texts that both
   clients read (`client/scripts/markup.vectors.json`, written from the web

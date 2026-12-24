@@ -637,7 +637,8 @@ Automated: `native/e2e.sh` (the program on a virtual display against a real serv
 participant: text, voice, mute, the microphone test, watching and sharing a screen and its
 sound's volume, a server restart, a second start; then `tests/look.rs`: formatting, replies,
 mentions, reactions, editing, settings, a second server, the file browser and the soundboard;
-and a click on a notification against a stand-in daemon) and `native/interop.sh` (the same with
+`tests/bots.rs`: a member marked as a bot from its menu, its commands pressed and typed, and what
+arrives at the bot; and a click on a notification against a stand-in daemon) and `native/interop.sh` (the same with
 the web client in a browser). Neither has a sound card, a graphics card or a person. Among
 `cargo test --workspace` there, the game host's tests in `crates/game/tests/hostile.rs` stop or
 refuse modules and messages that break the rules, with no panic and no hang (an import called in a loop is stopped as soon as a plain
