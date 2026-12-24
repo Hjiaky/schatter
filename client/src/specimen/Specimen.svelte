@@ -262,6 +262,8 @@
       <Avatar id="a1" name="Olivia" speaking />
       <Avatar id="b2" name="Gus" dim />
       <Avatar id="c3" name="Mei" size={56} />
+      <Avatar id="a1" name="Relay" bot />
+      <Avatar id="b2" name="Weather" bot size={20} />
       <span class="breath" aria-label="Loading"></span>
     </div>
   </section>

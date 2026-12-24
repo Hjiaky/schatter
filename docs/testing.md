@@ -32,7 +32,9 @@ Automated, and not repeated here (the counts are those of 2026-12-02):
   connection against a server that hands on what people signed in another shape or another
   place), `hostile-server` (the connection against a server that lies, 24 cases), `verify`
   (signatures by the rule `proto::verify` uses, with the small-order, torsion and non-canonical
-  vectors) and `colour` (colours a server gives go into styles only as `#rrggbb`). Each is
+  vectors), `colour` (colours a server gives go into styles only as `#rrggbb`) and `commands`
+  (what may stand on a bot's button, by the same list as the server's test, and what is listed
+  while typing). Each is
   `client/scripts/<name>.check.mjs` and runs alone with `node`.
 - `pnpm --dir client check` (after `pnpm --dir client install`): the types; no style outside the
   design tokens; each of the nine themes readable with any accent; every text translated, none
@@ -51,7 +53,9 @@ Automated, and not repeated here (the counts are those of 2026-12-02):
   member); `node e2e/guests.mjs` (15 steps, against a server in guest mode, which the others
   switch off: a guest is shown the lobby and nothing else, by name or in a frame, talks and
   writes there, is offered nothing the server would refuse, and sees everything the moment a
-  moderator makes them a member). `node e2e/specimen.mjs DIR` is not a test; see "Appearance". Nor is
+  moderator makes them a member); `node e2e/bots.mjs` (5 steps: only a member the owner marked is
+  a robot and offers commands; a press says exactly what is on the button, once and signed; typing
+  `/` lists the commands, and choosing one sends nothing). `node e2e/specimen.mjs DIR` is not a test; see "Appearance". Nor is
   `node e2e/showcase.mjs`, which takes the pictures of the README (`docs/readme`) again.
   `node e2e/perf.mjs` notes what the client costs; see "What the client costs".
 - In `desktop/`, `npm run check` (see "Desktop app") and, after
@@ -100,7 +104,7 @@ names the version. They also need the client and the server built (`pnpm --dir c
   card's encoder may do wrong is done by a stand-in on both systems
   (`crates/video/src/card_stand_in.rs`).
 
-Not in CI: `e2e/hostile.mjs`, `render.mjs`, `voice-local.mjs` and `guests.mjs`; `desktop/check.mjs
+Not in CI: `e2e/hostile.mjs`, `render.mjs`, `voice-local.mjs`, `guests.mjs` and `bots.mjs`; `desktop/check.mjs
 --packaged`; `native/interop.sh`; the fuzz and attack crates below.
 
 ## What the client costs

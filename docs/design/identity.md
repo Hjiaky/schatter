@@ -304,6 +304,7 @@ components. A component's own `<style>` holds layout: grid, flex, gaps, position
 | Float | `.float`: one corner, a ring and a shadow. A menu stands on `--fill`; a float that holds controls of its own (`.float.ground`: the emoji picker; a dialog) stands on `--surface` |
 | Count | `.count`: unread mentions, on a server and on a channel |
 | Dot | `.dot`: something new, without a number |
+| What it types | `.typed`: a quiet button that shows what to type for it, the signs (`.mark`) standing back from the words: a format in the composer, a command of a bot. The line it stands in has a ground a step apart: `--fill-hover` in the composer, `--fill` under a message |
 | Chip | `.chip`: a reaction. `aria-pressed="true"` means it is yours; its ground is the accent mixed into `--fill`, solid |
 | Toolbar | `.toolbar`: icon buttons that belong together, on one piece of ground |
 | Segmented control | `.seg`: one of a few, all in view |
@@ -313,6 +314,11 @@ components. A component's own `<style>` holds layout: grid, flex, gaps, position
 | Tabs beside a page | `.seg` as a `tablist`, laid out by the component: in a column beside the page, three to a row above it under 640 px (the settings) |
 | Dialog, avatar, icon, emoji picker | `Modal`, `Avatar`, `Icon`, `EmojiPicker` |
 | A background, the opening of a case, the shelf, giving cases | `SkinBand`, `CaseOpening`, `ItemGrid`, `GiftCases` (§9.3) |
+
+**A bot's face.** `<Avatar bot>` is always a robot, also where faces are switched off and
+whatever picture there is: the same round disc as everyone, square eyes (five pairs, by the key),
+and an antenna. The antenna is the one thing that stands out over the edge of an avatar, by a
+fifth of its size, so nothing around an avatar may cut it off.
 
 **Explained term.** `<Term tip="…">word</Term>`: a dotted line under the word; its explanation
 is a float that opens on hover, on keyboard focus and on a tap, and closes on leaving, on Escape

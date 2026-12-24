@@ -229,6 +229,8 @@ const de: Record<keyof typeof en, string> = {
   'dialogs.audit.casesGroup': 'lässt die Gruppe {group} Kisten verdienen',
   'dialogs.audit.casesGroupGone': 'lässt eine Gruppe Kisten verdienen, die es nicht mehr gibt',
   'dialogs.audit.casesGroupNone': 'lässt keine Gruppe mehr Kisten verdienen',
+  'dialogs.audit.botOn': 'hat {name} als Bot gekennzeichnet',
+  'dialogs.audit.botOff': 'hat gesagt, dass {name} kein Bot ist',
   'dialogs.audit.caseGift': 'hat {name} Kisten geschenkt: {n}',
   'dialogs.audit.fileMove': 'hat die Datei {from} nach {to} verschoben',
   'dialogs.audit.fileDelete': 'hat die Datei {name} gelöscht',

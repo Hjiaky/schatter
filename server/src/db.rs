@@ -319,6 +319,11 @@ UPDATE users SET join_seq = COALESCE(
     (SELECT seq FROM messages WHERE at < users.joined_at ORDER BY at DESC, seq DESC LIMIT 1), 0);
 DROP INDEX messages_at;
 "#,
+    // 18: who is a program and not a person. It belongs to the key and
+    // outlives leaving: a bot that comes back is still one.
+    r#"
+ALTER TABLE users ADD COLUMN bot INTEGER NOT NULL DEFAULT 0;
+"#,
 ];
 
 /// Access lists as they stood when they were read ([`Db::lists`]), by
@@ -808,17 +813,18 @@ impl Db {
     /// Names for ids, including people who are gone: their messages stay.
     pub fn user_names(&self, ids: &[String]) -> Result<Vec<MemberName>> {
         let conn = self.conn();
-        let mut stmt = conn.prepare_cached("SELECT name, status FROM users WHERE id = ?1")?;
+        let mut stmt = conn.prepare_cached("SELECT name, status, bot FROM users WHERE id = ?1")?;
         let mut out = Vec::new();
         for id in ids {
             let row = stmt
-                .query_row([id], |r| Ok((r.get(0)?, r.get::<_, String>(1)?)))
+                .query_row([id], |r| Ok((r.get(0)?, r.get::<_, String>(1)?, r.get(2)?)))
                 .optional()?;
-            if let Some((name, status)) = row {
+            if let Some((name, status, bot)) = row {
                 out.push(MemberName {
                     id: id.clone(),
                     name,
                     gone: status != "member",
+                    bot,
                 });
             }
         }
@@ -946,8 +952,9 @@ impl Db {
                 rusqlite::params![hash, mime, data],
             )?;
         }
+        // Not for a bot, also where it became one after it asked.
         tx.execute(
-            "UPDATE users SET avatar = ?2 WHERE id = ?1",
+            "UPDATE users SET avatar = ?2 WHERE id = ?1 AND (bot = 0 OR ?2 IS NULL)",
             rusqlite::params![user, hash],
         )?;
         drop_unused_files(&tx)?;
@@ -2319,6 +2326,17 @@ pub fn set_user_role(conn: &Connection, id: &str, role: Role) -> Result<()> {
     Ok(())
 }
 
+/// Marks `id` as a program, or as a person again. A bot has no picture of
+/// its own: the one they had goes, so that none passes for a person's.
+pub fn set_bot(conn: &Connection, id: &str, on: bool) -> Result<()> {
+    conn.execute("UPDATE users SET bot = ?2 WHERE id = ?1", params![id, on])?;
+    if on {
+        conn.execute("UPDATE users SET avatar = NULL WHERE id = ?1", [id])?;
+        drop_unused_files(conn)?;
+    }
+    Ok(())
+}
+
 /// Makes everyone who is here as a `member` a regular.
 pub fn promote_members(conn: &Connection) -> Result<()> {
     conn.execute(
@@ -2937,7 +2955,7 @@ fn row_to_ban(r: &rusqlite::Row<'_>) -> rusqlite::Result<Ban> {
 const MEMBER_COLUMNS: &str = "id, name, role, muted_until,
     (SELECT group_concat(grp) FROM group_members WHERE user = users.id), avatar, card,
     (SELECT tier || ',' || seed || ',' || heat FROM items
-      WHERE items.id = users.worn AND items.user = users.id), join_seq";
+      WHERE items.id = users.worn AND items.user = users.id), join_seq, bot";
 
 /// An item's tier, seed and heat as the database holds them, if they are
 /// what an item can be. Anything else is no item: nobody is sent it.
@@ -3077,6 +3095,7 @@ fn row_to_member(r: &rusqlite::Row<'_>) -> rusqlite::Result<Member> {
             .as_deref()
             .and_then(skin_from),
         join_seq: r.get(8)?,
+        bot: r.get(9)?,
     })
 }
 

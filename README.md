@@ -65,6 +65,10 @@ See the [roadmap](docs/ARCHITECTURE.md#roadmap).
   to whoever is connected at that moment and are kept by nobody, not by the
   server and not in the browser.
 - **Pokes**, to ask one person for their attention.
+- **Bots.** A program can join with a key of its own, like a person. An admin
+  marks it as a bot, and everyone sees a robot. It can put commands under its
+  messages as buttons; a press says exactly what is on the button, in your
+  name.
 - **Invites, roles and moderation.** Join by link. Owner, admins, moderators,
   members someone vouched for, and guests. Time out, kick, ban; each such
   step is signed by whoever took it and kept in an audit log.
@@ -435,7 +439,8 @@ Three more, with the same needs, put the client in front of a server that
 lies: `node e2e/hostile.mjs` (what nobody signed is not used),
 `node e2e/render.mjs` (what a server's colours, links and marks can make the
 page draw) and `node e2e/voice-local.mjs` (what the browser's voice keeps
-running, and what it takes from a server). What each test covers, and what CI
+running, and what it takes from a server). `node e2e/bots.mjs` goes through
+what bots can and cannot do. What each test covers, and what CI
 runs, is in [docs/testing.md](docs/testing.md).
 
 ## How it works

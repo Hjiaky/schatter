@@ -75,11 +75,18 @@ pub const FEATURES: &[&str] = &[
     "screen_title",
     "guests",
     "files_all",
+    "bot",
 ];
 
 pub const MAX_TOPIC_LEN: usize = 200;
 /// Entries one access list can hold.
 pub const MAX_ACL_SUBJECTS: usize = 100;
+
+/// Commands a bot's message can offer as buttons (`cmds` in its `meta`),
+/// and characters in one, the `/` included. Pressing one sends exactly its
+/// text, so it is short enough to be read whole on a button.
+pub const MAX_COMMANDS: usize = 8;
+pub const MAX_COMMAND_LEN: usize = 48;
 
 /// Members one message can ping by name.
 pub const MAX_MENTIONS: usize = 20;
@@ -278,6 +285,10 @@ pub struct Limits {
     pub cases_daily: u32,
     /// Cases the owner gives with one action at most.
     pub case_gift: u32,
+    /// Commands one message of a bot offers at most, and the characters of
+    /// one.
+    pub commands: usize,
+    pub command: usize,
 }
 
 /// Small enough to pass a proxy that limits bodies to 1 MB.
@@ -313,6 +324,8 @@ pub fn limits(cfg: &Config) -> Limits {
         case_minutes: (crate::cases::CASE_MS / 60_000) as u32,
         cases_daily: crate::cases::DAILY_CASES,
         case_gift: crate::cases::MAX_GIFT,
+        commands: MAX_COMMANDS,
+        command: MAX_COMMAND_LEN,
     }
 }
 
@@ -344,6 +357,9 @@ pub struct Member {
     /// Set in the `member` frame that says someone is no longer a member.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub gone: bool,
+    /// A program, not a person: an admin said so (feature `bot`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub bot: bool,
     /// Timed out until then (unix ms): may read, may not take part.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub muted_until: Option<i64>,
@@ -574,6 +590,8 @@ pub struct MemberName {
     pub name: String,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub gone: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub bot: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1074,6 +1092,13 @@ pub enum Action {
     Role {
         user: String,
         role: Role,
+    },
+    /// Says that a member is a program, or takes it back. Admins, about
+    /// someone below them. A bot has no picture of its own, and only a
+    /// bot's messages may offer commands.
+    Bot {
+        user: String,
+        on: bool,
     },
     /// Until `until` (unix ms) the member may read but not take part.
     /// `until: null` ends it.

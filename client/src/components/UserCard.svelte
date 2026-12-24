@@ -8,6 +8,7 @@
   import SkinBand from './SkinBand.svelte';
   import Avatar from './Avatar.svelte';
   import { cssColour } from '../lib/colour';
+  import { t } from '../lib/i18n.svelte';
 
   let {
     id,
@@ -15,6 +16,7 @@
     key,
     fullKey,
     src,
+    bot = false,
     background,
     tier,
     heat,
@@ -36,6 +38,8 @@
     fullKey?: string;
     /** Their picture. */
     src?: string;
+    /** A program and not a person. */
+    bot?: boolean;
     /** The picture they chose for their card; without one, the one their key works out to. */
     background?: string;
     /** The picture out of a case that they wear: its seed, tier and heat. Without one, their key's. */
@@ -63,12 +67,13 @@
   </div>
   <header>
     <span class="disc rides">
-      <Avatar {id} {name} size={64} {src} {speaking} dim={away} />
+      <Avatar {id} {name} size={64} {src} {bot} {speaking} dim={away} />
     </span>
     <div class="who">
       <h3 class="truncate selectable">{name}</h3>
       <p class="hint key">
         <span class="mono" title={fullKey}>{key}</span>
+        {#if bot}<span data-testid="card-bot">{t('people.bot')}</span>{/if}
         {#if role}<span>{role}</span>{/if}
         {#each groups as g (g.name)}
           <span class="swatch small" title={g.name} style:background={cssColour(g.color)}></span>

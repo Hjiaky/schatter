@@ -1158,6 +1158,9 @@ impl Conn {
                 // A picture is an upload; taking one away is not.
                 if data.is_some() {
                     self.no_guest(&me)?;
+                    if me.bot {
+                        return Err(Reject::bad("A bot has no picture of its own."));
+                    }
                 }
                 let image = data.as_deref().map(check_image).transpose()?;
                 let image = image
@@ -2412,6 +2415,20 @@ impl Conn {
                 }
             }
 
+            Action::Bot { user, on } => {
+                require(me, Role::Admin)?;
+                let target = self.member_below(me, &user)?;
+                if target.bot == on {
+                    return Err(Reject::bad("Nothing to change."));
+                }
+                if self
+                    .commit(audit, |tx| db::set_bot(tx, &user, on))?
+                    .is_some()
+                {
+                    self.broadcast_member(&user)?;
+                }
+            }
+
             Action::Timeout {
                 user,
                 until,
@@ -3151,6 +3168,11 @@ impl Conn {
             .map(check_meta)
             .and_then(Result::ok)
             .unwrap_or_default();
+        // Whoever is no bot any more can still correct what they wrote as
+        // one, with the commands it has, and offer no others.
+        if info.cmds != before.cmds {
+            may_offer(me, &info)?;
+        }
         let (listed, stored) = (files_of(meta), files_of(message.meta.as_deref()));
         let mut rest = stored.iter();
         let subset = listed.iter().all(|f| rest.any(|s| s == f));
@@ -3408,6 +3430,7 @@ impl Conn {
         let payload = match meta {
             Some(meta) => {
                 info = check_meta(meta)?;
+                may_offer(me, &info)?;
                 auth::message_payload_v2(app.key.id(), channel, id, ts, meta, content)
             }
             None => auth::message_payload(app.key.id(), channel, id, ts, content),
@@ -4303,6 +4326,8 @@ struct MetaInfo {
     files: Vec<MetaFile>,
     /// Folder the files start in.
     dir: String,
+    /// Commands a bot offers as buttons under the message.
+    cmds: Vec<String>,
 }
 
 impl Default for MetaInfo {
@@ -4314,6 +4339,7 @@ impl Default for MetaInfo {
             here: false,
             files: Vec::new(),
             dir: "/".to_owned(),
+            cmds: Vec::new(),
         }
     }
 }
@@ -4492,6 +4518,26 @@ fn check_meta(meta: &str) -> Reply<MetaInfo> {
         Some(Value::String(dir)) if valid_folder(dir) => dir,
         Some(_) => return Err(Reject::bad("Invalid folder.")),
     };
+    let cmds = match map.get("cmds") {
+        None => Vec::new(),
+        Some(Value::Array(list)) if (1..=MAX_COMMANDS).contains(&list.len()) => {
+            let mut cmds: Vec<String> = Vec::with_capacity(list.len());
+            for cmd in list {
+                match cmd {
+                    Value::String(cmd) if valid_command(cmd) && !cmds.contains(cmd) => {
+                        cmds.push(cmd.clone());
+                    }
+                    _ => return Err(Reject::bad("Invalid command.")),
+                }
+            }
+            cmds
+        }
+        Some(_) => {
+            return Err(Reject::bad(format!(
+                "A message offers 1 to {MAX_COMMANDS} commands."
+            )));
+        }
+    };
     Ok(MetaInfo {
         re,
         at,
@@ -4499,7 +4545,35 @@ fn check_meta(meta: &str) -> Reply<MetaInfo> {
         here: flag("here")?,
         files,
         dir: dir.to_owned(),
+        cmds,
     })
+}
+
+/// Whether `s` is a command a bot may put on a button. Whoever presses it
+/// says exactly this text in their own name, so it has to be read for what
+/// it is: a `/` and a letter or digit, then at most
+/// [`MAX_COMMAND_LEN`] characters in all, on one line, with nothing
+/// invisible and no white space but single spaces between words.
+fn valid_command(s: &str) -> bool {
+    let mut chars = s.chars();
+    s.len() <= MAX_COMMAND_LEN.saturating_mul(4)
+        && s.chars().count() <= MAX_COMMAND_LEN
+        && chars.next() == Some('/')
+        && chars.next().is_some_and(char::is_alphanumeric)
+        && !s.ends_with(' ')
+        && !s.contains("  ")
+        && !s
+            .chars()
+            .any(|c| c.is_control() || is_invisible(c) || (c.is_whitespace() && c != ' '))
+}
+
+/// Only a bot's messages offer commands: a button under a person's words
+/// would be a way to have others say things.
+fn may_offer(me: &Member, info: &MetaInfo) -> Reply {
+    if !info.cmds.is_empty() && !me.bot {
+        return Err(Reject::new("forbidden", "Only bots can offer commands."));
+    }
+    Ok(())
 }
 
 /// Whether `s` is made of emoji only: short, and every code point from the
@@ -4574,6 +4648,57 @@ mod fanout_bench;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The same list is in `client/scripts/commands.check.mjs`: a button
+    /// one side takes and the other does not would be a message that
+    /// cannot be sent, or a bot whose buttons are missing.
+    #[test]
+    fn commands_read_as_what_they_are() {
+        let longest = format!("/{}", "ß".repeat(47));
+        for good in [
+            "/s",
+            "/status",
+            "/stumm 1h",
+            "/größe",
+            "/7",
+            "/a **b** @c",
+            "/状態",
+            &longest,
+        ] {
+            assert!(valid_command(good), "{good:?}");
+        }
+        let long = format!("{longest}x");
+        for bad in [
+            "",
+            "/",
+            "status",
+            " /status",
+            "/ status",
+            "//status",
+            "/-x",
+            "/status ",
+            "/a  b",
+            "/a\nb",
+            "/a\rb",
+            "/a\tb",
+            "/a\0b",
+            "/a\u{7f}b",
+            "/a\u{85}b",
+            "/a\u{a0}b",
+            "/a\u{3000}b",
+            "/a\u{2028}b",
+            "/a\u{202e}b",
+            "/a\u{2066}b",
+            "/a\u{200b}b",
+            "/a\u{200d}b",
+            "/a\u{3164}b",
+            "/a\u{feff}",
+            "/\u{1f980}",
+            &long,
+        ] {
+            assert!(!valid_command(bad), "{bad:?}");
+        }
+    }
 
     #[test]
     fn names_are_trimmed_and_validated() {

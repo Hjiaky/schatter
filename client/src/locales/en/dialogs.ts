@@ -228,6 +228,8 @@ export default {
   'dialogs.audit.casesGroup': 'let the group {group} earn cases',
   'dialogs.audit.casesGroupGone': 'let a group earn cases that no longer exists',
   'dialogs.audit.casesGroupNone': 'let no group earn cases any more',
+  'dialogs.audit.botOn': 'marked {name} as a bot',
+  'dialogs.audit.botOff': 'said {name} is not a bot',
   'dialogs.audit.caseGift': 'gave {name} cases: {n}',
   'dialogs.audit.fileMove': 'moved file {from} to {to}',
   'dialogs.audit.fileDelete': 'deleted file {name}',

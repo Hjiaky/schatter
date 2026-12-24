@@ -3,6 +3,18 @@
 The version number belongs to the desktop app. The web client is served by
 the server and gets the same changes as soon as the server is updated.
 
+## Unreleased
+
+**Bots**
+- An admin can mark a member as a bot, in the menu of a person. A bot is
+  always shown as a robot, with square eyes and an antenna, and has no
+  picture of its own.
+- A bot can put commands under its messages, as buttons that look like the
+  line of formats. A press sends exactly what is on the button as your own
+  message, for everyone in the channel to see.
+- Type `/` to see the commands of the bots in a channel.
+- The Rust client shows bots as people for now, without the buttons.
+
 ## 0.1.14 (2026-12-23)
 
 **Rust client**

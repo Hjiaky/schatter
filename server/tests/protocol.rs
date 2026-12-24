@@ -4946,6 +4946,7 @@ fn some_action(rng: &mut Rng, known: &Known) -> Value {
                 json!({"k": "cases", "on": on}),
                 json!({"k": "cases", "group": known.group}),
                 json!({"k": "case_gift", "user": user, "n": n}),
+                json!({"k": "bot", "user": user, "on": on}),
                 json!({"k": "guests", "on": on}),
                 json!({"k": "guests", "on": true, "promote": n < 6, "lobby": "Lobby"}),
             ])
@@ -15142,15 +15143,13 @@ async fn who_joined_before_there_was_guest_mode_sees_from_the_day_they_came() {
     owner.recv_t("message").await;
     stop(&dir).await;
     let db = database(&server);
-    let version: i64 = db
-        .query_row("PRAGMA user_version", [], |r| r.get(0))
-        .unwrap();
-    db.execute_batch(&format!(
+    // As version 16 left it: without what 17 and 18 brought.
+    db.execute_batch(
         "ALTER TABLE users DROP COLUMN join_seq;
+         ALTER TABLE users DROP COLUMN bot;
          DELETE FROM meta WHERE key = 'guests';
-         PRAGMA user_version = {};",
-        version - 1
-    ))
+         PRAGMA user_version = 16;",
+    )
     .unwrap();
     drop(db);
 
@@ -15164,4 +15163,203 @@ async fn who_joined_before_there_was_guest_mode_sees_from_the_day_they_came() {
     let (mut first, _) = again(&server, &first.key, "First").await;
     assert_eq!(gus.log(&general, json!({})).await.0, [NEW]);
     assert_eq!(first.log(&general, json!({})).await.0, [OLD, NEW]);
+}
+
+impl Client {
+    /// Waits for a `member` frame about `user` that `test` holds for.
+    async fn member_like(&mut self, user: &str, test: impl Fn(&Value) -> bool) -> Value {
+        loop {
+            let member = self.recv_t("member").await["member"].clone();
+            if member["id"] == user && test(&member) {
+                return member;
+            }
+        }
+    }
+
+    /// Edits a message and its `meta`; the first `edited` or `error` after.
+    async fn edit_offer(&mut self, channel: &str, id: &str, ts: i64, meta: &Value) -> Value {
+        let meta = meta.to_string();
+        let sig = self.sign(&auth::edit_payload(
+            &self.server_id,
+            channel,
+            id,
+            ts,
+            &meta,
+            "x",
+        ));
+        self.send(json!({
+            "t": "edit", "channel": channel, "id": id, "ts": ts,
+            "content": "x", "meta": meta, "sig": sig,
+        }))
+        .await;
+        loop {
+            let frame = self.recv().await;
+            if frame["t"] == "edited" || frame["t"] == "error" {
+                return frame;
+            }
+        }
+    }
+}
+
+/// Who is a bot is an admin's word, about someone below them, and nobody's
+/// about themselves.
+#[tokio::test]
+async fn only_an_admin_says_who_is_a_bot() {
+    let (server, mut owner, ready, mut others) = server_with(&["Mo", "Ada", "Robo"]).await;
+    assert!(
+        ready["server"]["features"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("bot"))
+    );
+    assert_eq!(ready["server"]["limits"]["commands"], 8);
+    assert_eq!(ready["server"]["limits"]["command"], 48);
+    let robo_key = others[2].key.clone();
+    let mut robo = others.pop().unwrap();
+    let mut ada = others.pop().unwrap();
+    let mut mo = others.pop().unwrap();
+    owner
+        .acted(json!({"k": "role", "user": mo.id, "role": "mod"}))
+        .await;
+    owner
+        .acted(json!({"k": "role", "user": ada.id, "role": "admin"}))
+        .await;
+    let bot = |user: &str, on: bool| json!({"k": "bot", "user": user, "on": on});
+
+    // Not oneself, not as a moderator, not someone at one's own rank or
+    // above, not nobody, and not without saying which.
+    assert_eq!(robo.refused(bot(&robo.id.clone(), true)).await, "forbidden");
+    assert_eq!(mo.refused(bot(&robo.id, true)).await, "forbidden");
+    assert_eq!(ada.refused(bot(&ada.id.clone(), true)).await, "forbidden");
+    assert_eq!(ada.refused(bot(&owner.id, true)).await, "forbidden");
+    assert_eq!(ada.refused(bot(&"0".repeat(64), true)).await, "not_found");
+    assert_eq!(
+        ada.refused(json!({"k": "bot", "user": robo.id})).await,
+        "unsupported"
+    );
+    // What is so already changes nothing.
+    assert_eq!(ada.refused(bot(&robo.id, false)).await, "bad_request");
+
+    // A bot's own picture goes with the word, and it gets no other.
+    use base64::Engine as _;
+    let picture = base64::engine::general_purpose::STANDARD.encode(png(64, 64));
+    robo.send(json!({"t": "set_avatar", "data": picture})).await;
+    let hash = robo
+        .member_like(&robo.id.clone(), |m| m["avatar"].is_string())
+        .await["avatar"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    ada.acted(bot(&robo.id, true)).await;
+    let told = mo.member_like(&robo.id, |m| m["bot"] == true).await;
+    assert!(told["avatar"].is_null(), "{told}");
+    let (head, _) = http_get(&server, &format!("/api/avatar/{hash}")).await;
+    assert!(head.starts_with("http/1.1 404"), "{head}");
+    robo.send(json!({"t": "set_avatar", "data": picture})).await;
+    assert_eq!(robo.recv_t("error").await["code"], "bad_request");
+    assert_eq!(ada.refused(bot(&robo.id, true)).await, "bad_request");
+    // It is in the log, under the name of who said it.
+    assert_eq!(audited(&mut ada, "bot").await, 1);
+
+    // It belongs to the key: leaving and coming back does not shed it, and
+    // whoever asks for the name of one who left is told as well.
+    robo.act(json!({"k": "leave"})).await;
+    ada.member_like(&robo.id, |m| m["gone"] == true).await;
+    ada.send(json!({"t": "members_get", "ids": [robo.id]}))
+        .await;
+    let names = ada.recv_t("members").await;
+    assert_eq!(names["members"][0]["bot"], true, "{names}");
+    owner.act(json!({"k": "invite_create"})).await;
+    let code = owner.recv_t("invite").await["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (_robo, ready) = Client::connect(
+        &server,
+        robo_key,
+        Join {
+            name: "Person",
+            invite: Some(&code),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(ready["me"]["bot"], true);
+
+    // And it can be taken back.
+    ada.acted(bot(&robo.id, false)).await;
+    let told = mo.member_like(&robo.id, |m| m["bot"].is_null()).await;
+    assert_eq!(told["online"], true);
+}
+
+/// Buttons under a message make others say something: only a bot offers
+/// them, and only such as can be read for what they are.
+#[tokio::test]
+async fn only_a_bot_offers_commands_and_only_plain_ones() {
+    let (_server, mut owner, ready, mut others) = server_with(&["Robo"]).await;
+    let mut robo = others.pop().unwrap();
+    let general = channel_id(&ready, "text");
+    let id = |n: usize| format!("cmd{n:017}");
+    let offer = json!({"cmds": ["/status", "/stumm 1h", "/größe"]});
+
+    let refused = robo.send_meta(&general, &id(0), "x", &offer).await;
+    assert_eq!(refused["code"], "forbidden", "{refused}");
+    // Not by way of an edit either.
+    let plain = robo.send_meta(&general, &id(1), "x", &json!({})).await;
+    assert_eq!(plain["t"], "message", "{plain}");
+    let refused = robo.edit_offer(&general, &id(1), FILE_TS + 1, &offer).await;
+    assert_eq!(refused["code"], "forbidden", "{refused}");
+    // The owner is no bot.
+    owner.recv_t("message").await;
+    let refused = owner.send_meta(&general, &id(2), "x", &offer).await;
+    assert_eq!(refused["code"], "forbidden", "{refused}");
+
+    owner
+        .acted(json!({"k": "bot", "user": robo.id, "on": true}))
+        .await;
+    let sent = robo.send_meta(&general, &id(3), "x", &offer).await;
+    assert_eq!(sent["m"]["meta"], offer.to_string(), "{sent}");
+    let most: Vec<String> = (0..8).map(|n| format!("/c{n}")).collect();
+    let edited = robo
+        .edit_offer(&general, &id(1), FILE_TS + 1, &json!({"cmds": most}))
+        .await;
+    assert_eq!(edited["t"], "edited", "{edited}");
+
+    // Each of these is refused by the same check; `valid_command` has the
+    // rest of them.
+    let nine: Vec<String> = (0..9).map(|n| format!("/c{n}")).collect();
+    for (n, cmds) in [
+        json!([]),
+        json!(nine),
+        json!("/status"),
+        json!(null),
+        json!([7]),
+        json!(["/status", "/status"]),
+        json!(["I resign"]),
+        json!(["/ok\n@everyone"]),
+        json!(["/ok\u{202e}live"]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        // What is refused uses up the budget for messages like the rest.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let refused = robo
+            .send_meta(&general, &id(10 + n), "x", &json!({ "cmds": cmds }))
+            .await;
+        assert_eq!(refused["code"], "bad_request", "{cmds}: {refused}");
+    }
+
+    // No bot any more: what it wrote stays, more of it is not taken.
+    owner
+        .acted(json!({"k": "bot", "user": robo.id, "on": false}))
+        .await;
+    let refused = robo.send_meta(&general, &id(4), "x", &offer).await;
+    assert_eq!(refused["code"], "forbidden", "{refused}");
+    // A slip in what it wrote as one can still be corrected.
+    let kept = robo.edit_offer(&general, &id(3), FILE_TS + 1, &offer).await;
+    assert_eq!(kept["t"], "edited", "{kept}");
+    let other = json!({"cmds": ["/other"]});
+    let refused = robo.edit_offer(&general, &id(3), FILE_TS + 2, &other).await;
+    assert_eq!(refused["code"], "forbidden", "{refused}");
 }
