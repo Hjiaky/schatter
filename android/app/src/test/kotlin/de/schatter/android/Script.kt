@@ -19,7 +19,7 @@ object OpenSeal : Seal {
  * The Rust side for a test of a screen: gives the updates it is told to and remembers what it was
  * sent. What needs no server (markup, links, identities) is the real one's.
  */
-class ScriptDoor : Door {
+open class ScriptDoor : Door {
     val sent: MutableList<String> = Collections.synchronizedList(mutableListOf())
     private val updates = LinkedBlockingQueue<String>()
 

@@ -74,28 +74,28 @@ internal class AuditLog(private val core: Core, private val server: String) {
     /** Where older entries are asked for from; null: there are none. */
     var older: Long? by mutableStateOf(null)
         private set
-    var asking: Asking by mutableStateOf(Asking.NOTHING_YET)
+    var asking: Loading by mutableStateOf(Loading.NOTHING_YET)
         private set
     private val names = Names(core, server)
     private var turn = 0
 
     /** The newest page, or with [more] the next one. */
     suspend fun load(more: Boolean = false) {
-        if (more && asking == Asking.WAITING) return
+        if (more && asking == Loading.WAITING) return
         val from = if (more) older ?: return else null
         val mine = ++turn
-        asking = Asking.WAITING
+        asking = Loading.WAITING
         val page = core.askFor(server, "audit_get", "audit") { if (from != null) put("before", from) }
         // Another was asked for since.
         if (mine != turn) return
         if (page == null) {
-            asking = Asking.FAILED
+            asking = Loading.FAILED
             return
         }
         val came = (page["entries"] as? JsonArray).orEmpty().take(PAGE).mapNotNull(::read).filter { from == null || it.seq < from }
         entries = ((if (from == null) emptyList() else entries) + came).distinctBy { it.seq }.sortedByDescending { it.seq }.take(KEPT)
         older = if (page.flag("more") && entries.size < KEPT) olderFrom(page.long("next"), entries.lastOrNull()?.seq, from) else null
-        asking = Asking.DONE
+        asking = Loading.DONE
         names.want(came.flatMap { listOf(it.actor, it.act?.text("user"), it.act?.text("author")) })
     }
 
@@ -113,9 +113,9 @@ internal fun LazyListScope.auditRows(server: Server, log: AuditLog, onMore: () -
     // would open at its end.
     item(key = if (log.entries.isEmpty()) "none" else "end") {
         when {
-            log.asking == Asking.FAILED -> Failed(if (log.entries.isEmpty()) onRetry else onMore)
-            log.asking == Asking.WAITING && log.entries.isEmpty() || log.asking == Asking.NOTHING_YET -> Hint(t("chat.loading"))
-            log.older != null -> Button(t("dialogs.audit.older"), onMore, Modifier.padding(top = S3).fillMaxWidth(), enabled = log.asking != Asking.WAITING)
+            log.asking == Loading.FAILED -> Failed(if (log.entries.isEmpty()) onRetry else onMore)
+            log.asking == Loading.WAITING && log.entries.isEmpty() || log.asking == Loading.NOTHING_YET -> Hint(t("chat.loading"))
+            log.older != null -> Button(t("dialogs.audit.older"), onMore, Modifier.padding(top = S3).fillMaxWidth(), enabled = log.asking != Loading.WAITING)
             log.entries.isEmpty() -> Hint(t("dialogs.audit.empty"))
         }
     }

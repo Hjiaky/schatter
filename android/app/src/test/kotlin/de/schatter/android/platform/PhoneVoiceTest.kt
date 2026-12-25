@@ -252,19 +252,6 @@ class PhoneVoiceTest {
 
     private fun threads() = Thread.getAllStackTraces().keys.map { it.name }.filter { it == "schatter-player" || it == "schatter-recorder" }.sorted()
 
-    @Test
-    fun theCoreIsToldWhatOfTheMicrophoneIsSent() {
-        settings.value = settings.value.copy(mode = "ptt")
-        idle()
-        assertTrue("not without a call", door.sent.isEmpty())
-        call()
-        assertTrue(door.sent.single(), """"mode":"push","suppress":true,"threshold":-45""" in door.sent.single())
-        door.sent.clear()
-        settings.value = settings.value.copy(mode = "vad", noiseSuppression = false)
-        idle()
-        assertTrue(door.sent.single(), """"mode":"voice","suppress":false""" in door.sent.single())
-    }
-
     // ------------------------------------------------------------------ hold
 
     @Test

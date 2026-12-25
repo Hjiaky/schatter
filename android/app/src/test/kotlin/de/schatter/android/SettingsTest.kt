@@ -220,8 +220,8 @@ class SettingsTest {
     @Test
     fun aPictureGoesToEveryServerThatHasNone() = runBlocking {
         val face = prepareAvatar(photo(300, 300), open)
-        app.pictures.set(gus.id, OwnPictures.AVATAR, face)
-        app.pictures.set(gus.id, OwnPictures.CARD, face)
+        app.ownPictures.set(gus.id, OwnPictures.AVATAR, face)
+        app.ownPictures.set(gus.id, OwnPictures.CARD, face)
         // Not under a key it was not chosen for: the script's server still knows someone else.
         assertEquals(0, asked("set_avatar").size + asked("set_card").size)
         loginAs(gus.id)
@@ -231,14 +231,14 @@ class SettingsTest {
         loginAs(gus.id, ""","avatar":"${"9".repeat(64)}","card":"${sha256(face)}"""")
         assertEquals(1 to 1, asked("set_avatar").size to asked("set_card").size)
         // Taken away here, a card is taken away there, also at the next login; it was decided.
-        app.pictures.set(gus.id, OwnPictures.CARD, null)
+        app.ownPictures.set(gus.id, OwnPictures.CARD, null)
         assertEquals(JsonNull, asked("set_card").last()["data"])
-        assertTrue(AppState(app.context, ScriptDoor(), OpenSeal).pictures.kept.value.getValue(gus.id).let { it.card == null && it.cardDecided && it.avatar.contentEquals(face) })
+        assertTrue(AppState(app.context, ScriptDoor(), OpenSeal).ownPictures.kept.value.getValue(gus.id).let { it.card == null && it.cardDecided && it.avatar.contentEquals(face) })
     }
 
     @Test
     fun aGuestBringsNoPictureUntilLetIn() = runBlocking {
-        app.pictures.set(gus.id, OwnPictures.AVATAR, prepareAvatar(photo(300, 300), open))
+        app.ownPictures.set(gus.id, OwnPictures.AVATAR, prepareAvatar(photo(300, 300), open))
         fun state(role: String) = Water.state(me = Water.member(gus.id, "Gus", role)).replace(""""version":"0.1.0"""", """"version":"0.1.0","guests":true""")
         door.tell(state("member"))
         until("a guest") { app.core.server(Water.URL)?.let { it.isGuest && it.me?.id == gus.id } == true }

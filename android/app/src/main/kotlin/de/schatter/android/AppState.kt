@@ -22,6 +22,7 @@ import de.schatter.android.ui.Nav
 import de.schatter.android.ui.Words
 import de.schatter.android.ui.chat.Composers
 import de.schatter.android.ui.chat.Composing
+import de.schatter.android.ui.parts.Pictures
 import de.schatter.android.ui.voice.keepVolumes
 import de.schatter.android.ui.voice.stopUnheard
 import kotlinx.coroutines.CoroutineScope
@@ -46,6 +47,7 @@ class AppState(val context: Context, door: Door = NativeDoor, seal: Seal = Keyst
     /** What is being written, by channel, and the drafts of it. */
     val composers = Composers(context, scope, core, nav)
     val lookups = Lookups(core, scope)
+    val pictures = Pictures(core, scope, Pictures.room(context))
 
     private val _identities = MutableStateFlow(store.identities { secret, name -> core.identityOf(secret, name).getOrNull() })
     /** The person's identities; the first is the one used where none is named. Empty: nobody yet. */
@@ -54,7 +56,7 @@ class AppState(val context: Context, door: Door = NativeDoor, seal: Seal = Keyst
     private var kept: List<Kept> by mutableStateOf(store.servers())
 
     /** What each identity looks like, as chosen on this phone. */
-    val pictures = OwnPictures(context.filesDir.resolve("own"), core, scope)
+    val ownPictures = OwnPictures(context.filesDir.resolve("own"), core, scope)
 
     /** The core could not be started: what it said. */
     var broken: String? by mutableStateOf(null)
@@ -164,6 +166,31 @@ class AppState(val context: Context, door: Door = NativeDoor, seal: Seal = Keyst
         store.current = address
     }
 
+    /** A server from the rail: a channel of its own rather than the conversation that was open on it. */
+    fun showOwn(address: String) {
+        val open = nav.channels[address]
+        if (open != null && core.server(address)?.dm(open) != null) nav.channels = nav.channels - address
+        show(address)
+    }
+
+    /** The conversation last open, to come back to. */
+    private var lastDm: Pair<String, String>? = null
+
+    /**
+     * The conversations of every server, with the one last open unless something new is in it:
+     * that would be read before the person chose to look (`openDms` in the web client).
+     */
+    fun showDms() {
+        val (address, channel) = lastDm ?: (null to null)
+        val server = address?.let(core::server)
+        val dm = channel?.let { server?.dm(it) }
+        if (server != null && dm != null && !server.unread(dm)) {
+            show(address)
+            nav.channels = nav.channels + (address to dm.channel)
+        }
+        nav.dms = true
+    }
+
     /** Opens a channel, or a conversation. */
     fun open(address: String, channel: String) {
         val dm = core.server(address)?.dm(channel) != null
@@ -171,7 +198,8 @@ class AppState(val context: Context, door: Door = NativeDoor, seal: Seal = Keyst
         nav.dms = dm
         nav.channels = nav.channels + (address to channel)
         nav.drawer = Nav.Drawer.NONE
-        store.setLastChannel(address, channel)
+        // A server is come back to at a channel of its own.
+        if (dm) lastDm = address to channel else store.setLastChannel(address, channel)
     }
 
     /** What is being written in a channel: `replyTo`, `edit` and `insert` are for whoever has something to put there. */

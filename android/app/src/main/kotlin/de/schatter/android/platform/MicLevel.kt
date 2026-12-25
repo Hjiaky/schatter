@@ -21,8 +21,6 @@ import kotlin.math.sqrt
 /** Nothing at all, in dBFS. */
 const val SILENT = -100f
 
-/** 20 ms at 48 kHz, as in a call. */
-private const val FRAME = 960
 private const val RATE = 48_000
 
 /**

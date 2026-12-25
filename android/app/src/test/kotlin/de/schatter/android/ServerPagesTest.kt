@@ -29,7 +29,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 /** A server for its settings: more it can do, two groups, someone of one's choice in front of the phone. */
-object Harbour {
+object Pages {
     const val SAILORS = "00000000000000000000000000000011"
     const val COOKS = "00000000000000000000000000000012"
 
@@ -59,7 +59,7 @@ class ServerPagesTest {
     private val door = ScriptDoor()
     private lateinit var app: AppState
 
-    private fun open(place: Place, state: String = Harbour.state()) {
+    private fun open(place: Place, state: String = Pages.state()) {
         app = Water.app(ApplicationProvider.getApplicationContext(), door)
         app.store.set { it.copy(language = "en") }
         // No one's name in the chat below the page.
@@ -81,7 +81,7 @@ class ServerPagesTest {
         val cmd = find()!!
         val id = cmd.text("id")!!
         answered += id
-        door.tell(Harbour.frame(if (no == null) """{"t":"acted","id":"$id"}""" else """{"t":"error","code":"bad","message":"$no","ref":"$id"}"""))
+        door.tell(Pages.frame(if (no == null) """{"t":"acted","id":"$id"}""" else """{"t":"error","code":"bad","message":"$no","ref":"$id"}"""))
         return cmd["action"]!!.jsonObject
     }
 
@@ -90,7 +90,7 @@ class ServerPagesTest {
     /** Answers a question for the lists of a channel. */
     private fun lists(channel: String, lists: String = "{}", times: Int = 1) {
         until { sent().count { it.text("t") == "ask" && it["request"]!!.jsonObject.run { text("t") == "acl_get" && text("channel") == channel } } >= times }
-        door.tell(Harbour.acl(channel, lists))
+        door.tell(Pages.acl(channel, lists))
     }
 
     private fun there(text: String) = compose.onAllNodes(hasText(text)).fetchSemanticsNodes().isNotEmpty()
@@ -135,10 +135,10 @@ class ServerPagesTest {
         find("Mei").performClick()
         find("Only these").performClick()
         assertEquals(
-            """{"k":"acl_set","channel":"${Water.GENERAL}","perm":"send","subjects":["g:${Harbour.SAILORS}","u:${Water.mei}"]}""",
+            """{"k":"acl_set","channel":"${Water.GENERAL}","perm":"send","subjects":["g:${Pages.SAILORS}","u:${Water.mei}"]}""",
             acted("acl_set").toString(),
         )
-        lists(Water.GENERAL, """{"send":["g:${Harbour.SAILORS}","u:${Water.mei}"]}""", times = 2)
+        lists(Water.GENERAL, """{"send":["g:${Pages.SAILORS}","u:${Water.mei}"]}""", times = 2)
         find("Sailors, Mei").performScrollTo().performClick()
         find("Use the default").performClick()
         assertEquals("null", acted("acl_set")["subjects"].toString())
@@ -162,7 +162,7 @@ class ServerPagesTest {
         acted("channel_delete")
         assertEquals(1, app.nav.pages.size)
         // Gone from the list: the page goes too, and only that.
-        door.tell(Harbour.state().replace(Regex("""\{"id":"${Water.BOATS}"[^}]*},"""), ""))
+        door.tell(Pages.state().replace(Regex("""\{"id":"${Water.BOATS}"[^}]*},"""), ""))
         until { app.nav.pages.isEmpty() }
     }
 
@@ -171,13 +171,13 @@ class ServerPagesTest {
         open(Place.ChannelSettings(Water.URL, ""))
         lists("")
         find("Access defaults for all channels")
-        door.tell(Harbour.state("regular"))
+        door.tell(Pages.state("regular"))
         until { app.nav.pages.isEmpty() }
     }
 
     @Test
     fun anAdminIsShownOnlyWhatIsTheirs() {
-        open(Place.ServerSettings(Water.URL), Harbour.state("admin"))
+        open(Place.ServerSettings(Water.URL), Pages.state("admin"))
         press("Tables for games")
         assertEquals("""{"k":"tables","on":false}""", acted("tables").toString())
         for (text in listOf("Choose a picture", "Guest mode", "Cases", "Name")) assertTrue(text, !there(text))
@@ -185,12 +185,12 @@ class ServerPagesTest {
 
     @Test
     fun guestModeIsAskedAboutBothWays() {
-        open(Place.ServerSettings(Water.URL), Harbour.state(guests = false))
+        open(Place.ServerSettings(Water.URL), Pages.state(guests = false))
         press("Guest mode")
         press("Create a lobby")
         find("Switch on").performClick()
         assertEquals("""{"k":"guests","on":true}""", acted("guests").toString())
-        door.tell(Harbour.state(guests = true))
+        door.tell(Pages.state(guests = true))
         until { app.core.server(Water.URL)?.info?.guests == true }
         press("Guest mode")
         find("Switch off").performClick()
@@ -201,13 +201,13 @@ class ServerPagesTest {
     fun anInviteIsMadeAndTakenBack() {
         open(Place.Invites(Water.URL))
         until { sent().any { it["request"]?.jsonObject?.text("t") == "invite_list" } }
-        door.tell(Harbour.invites(System.currentTimeMillis()))
+        door.tell(Pages.invites(System.currentTimeMillis()))
         find("nZ4kR8vQ2mXw7LtB")
         find("In a day").performClick()
         find("Once").performClick()
         find("Create link").performClick()
         until { sent().any { it["action"]?.jsonObject?.text("k") == "invite_create" } }
-        door.tell(Harbour.frame("""{"t":"invite","code":"fresh-1"}"""))
+        door.tell(Pages.frame("""{"t":"invite","code":"fresh-1"}"""))
         assertEquals("""{"k":"invite_create","max_uses":1,"expires_in":86400}""", acted("invite_create").toString())
         find("${Water.URL}/#invite=fresh-1")
         // Other options: that link was for the ones before.
@@ -230,7 +230,7 @@ class ServerPagesTest {
         find("Cooks").performClick()
         compose.onAllNodes(hasScrollToNodeAction()).onLast().performScrollToNode(hasText("Jonas"))
         find("Jonas").performClick()
-        assertEquals("""{"k":"group_member","group":"${Harbour.COOKS}","user":"${Water.jonas}","on":true}""", acted("group_member", "No.").toString())
+        assertEquals("""{"k":"group_member","group":"${Pages.COOKS}","user":"${Water.jonas}","on":true}""", acted("group_member", "No.").toString())
         compose.onAllNodes(hasScrollToNodeAction()).onLast().performScrollToNode(hasText("No."))
     }
 }

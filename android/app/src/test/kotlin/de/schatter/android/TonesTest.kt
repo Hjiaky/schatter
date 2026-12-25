@@ -1,5 +1,11 @@
 package de.schatter.android
 
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.test.core.app.ApplicationProvider
 import de.schatter.android.core.CallState
 import de.schatter.android.core.CallStatus
 import de.schatter.android.core.Core
@@ -11,6 +17,8 @@ import de.schatter.android.core.VoiceState
 import de.schatter.android.platform.Heard
 import de.schatter.android.platform.Settings
 import de.schatter.android.platform.Tones
+import de.schatter.android.ui.Place
+import de.schatter.android.ui.Root
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
@@ -18,6 +26,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -126,5 +135,27 @@ class TonesTest {
         repeat(20) { poke("olivia") }
         assertEquals(14_400, rung.poll(5, TimeUnit.SECONDS)!!.size)
         assertEquals(null, rung.poll(300, TimeUnit.MILLISECONDS))
+    }
+}
+
+/** The setting of how loud they are answers with one. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36], qualifiers = "w411dp-h891dp-xhdpi", application = android.app.Application::class)
+class ToneVolumeTest {
+    @get:Rule val compose = createComposeRule()
+
+    @Test fun theToneOfSomeoneJoiningIsHeardAsLoudAsWasChosen() {
+        val door = ScriptDoor()
+        val app = Water.app(ApplicationProvider.getApplicationContext(), door)
+        val call = { status: String -> """{"area":"voice","t":"call","status":"$status","server":"${Water.URL}","channel":"${Water.LOUNGE}","muted":false,"deafened":false,"watching":[]}""" }
+        app.core.takeText(call("connecting"))
+        app.nav.to(Place.Settings("voice"))
+        compose.setContent { Root(app) }
+        compose.onNodeWithContentDescription("Volume of these tones").performScrollTo().performSemanticsAction(SemanticsActions.SetProgress) { it(0.25f) }
+        compose.waitForIdle()
+        assertEquals(0.25f, app.store.settings.value.cueVolume)
+        assertEquals(listOf("""{"area":"sounds","t":"tone","tone":"join","volume":0.25}"""), door.sent.filter { "\"tone\"" in it })
+        app.core.takeText(call("idle"))
+        compose.waitForIdle()
     }
 }

@@ -63,7 +63,7 @@ fun AppState.forgetIdentity(id: String) {
     // First, while the core still has both: it would go on naming the one that is gone.
     for (s in core.servers.value) if (goesTo(s.address)?.id == id) use(s.address, null)
     setIdentities(all.filter { it.id != id })
-    pictures.forget(id)
+    ownPictures.forget(id)
 }
 
 /** The name an identity's file has: it says whose it is and nothing more (`identityFileName` in client/src/lib/identity.ts). */

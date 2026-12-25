@@ -11,6 +11,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.onLast
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -229,7 +231,8 @@ class ComposerTest {
         }
         field().performClick()
         field().performTextInput("/t")
-        compose.onNodeWithText("/tide today").performClick()
+        // The message has a button of the same name, which would send it: the list is the one drawn last.
+        compose.onAllNodesWithText("/tide today").onLast().performClick()
         assertEquals("/tide today", composing.field.text.toString())
         assertTrue(sent("say").isEmpty())
     }

@@ -11,6 +11,9 @@ const de: Record<keyof typeof en, string> = {
   'android.route.earpiece': 'Hörmuschel',
   'android.route.wired': 'Kopfhörer',
   'android.route.bluetooth': 'Bluetooth',
+  'android.chat.unreadFrom': 'Neue Nachrichten',
+  'android.chat.new_one': '{count} neue Nachricht',
+  'android.chat.new_other': '{count} neue Nachrichten',
   'android.back': 'Zurück',
   'android.sound.search': 'Sound finden',
   'android.sound.playing': 'Läuft: {name}',
@@ -163,5 +166,10 @@ const de: Record<keyof typeof en, string> = {
   'android.settings.about.included': 'Diese App',
   'android.settings.about.folded': 'Zugeklappt',
   'android.settings.about.unfolded': 'Aufgeklappt',
+  'android.file.share': 'Teilen',
+  'android.file.saved': 'Gespeichert.',
+  'android.file.notSaved': 'Das Speichern ist fehlgeschlagen.',
+  'android.file.zoomIn': 'Vergrößern',
+  'android.file.zoomOut': 'Verkleinern',
 };
 export default de;

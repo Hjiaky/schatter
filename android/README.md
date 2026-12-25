@@ -19,7 +19,9 @@ in one line that it is played on a computer.
 | `locales/` | words only this app needs; `emoji.mjs` makes the German names of the emoji |
 
 Commands go down as JSON (`{"area": "chat", "t": "say", …}`) and updates come
-up the same way. `core.ask` sends any unsigned request of the protocol and
+up the same way. An open channel is told whole once and then only as what
+changed in it, and what was said and is not confirmed is kept on the Rust
+side (`chat.rs`). `core.ask` sends any unsigned request of the protocol and
 `core.act` any signed action, so most of moderation, files and settings needs
 no Rust. Sound and pictures of a shared screen have doors of their own.
 
@@ -40,6 +42,9 @@ the core reads messages with `native/`'s parser. So they cannot fall behind.
   long press is the right click; nothing one presses is lower than `Touch`.
 - Only the names of `ui/theme` and the parts of `ui/parts`: no colour, size or
   text style of a screen's own, and no Material.
+- The bar of a screen in the middle starts with `MenuButton()` (`ui/shell`): it
+  opens the list, and is not there where a wide window has the list in view.
+  Whatever moves sideways inside takes the finger from the drawers by itself.
 - Everything one can press says what it does to a screen reader; motion stops
   where `LocalCalm` says so.
 - Comments and commit messages as in the rest of the repository: plain
