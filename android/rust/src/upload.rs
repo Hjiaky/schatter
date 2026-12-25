@@ -639,6 +639,17 @@ fn stripped(path: &Path) -> io::Result<Option<Source>> {
     }
 }
 
+/// The same for a picture that is in memory.
+pub(crate) fn stripped_bytes(bytes: &[u8]) -> Option<Vec<u8>> {
+    let mut to = Vec::with_capacity(bytes.len());
+    let done = match bytes {
+        b if b.starts_with(b"\xff\xd8") => strip_jpeg(&mut &*bytes, &mut to),
+        b if b.starts_with(PNG) => strip_png(&mut &*bytes, &mut to),
+        _ => return None,
+    };
+    matches!(done, Ok(true)).then_some(to)
+}
+
 fn byte(from: &mut impl Read) -> io::Result<u8> {
     let mut b = [0];
     from.read_exact(&mut b)?;
