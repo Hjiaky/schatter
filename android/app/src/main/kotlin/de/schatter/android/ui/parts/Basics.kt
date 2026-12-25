@@ -122,12 +122,13 @@ fun Button(
         else -> l.fillHover
     }
     Row(
-        modifier.press(onClick, enabled, ground = ground, pressed = pressed).heightIn(min = HControl).padding(horizontal = S4),
+        modifier.press(onClick, enabled, ground = ground, pressed = pressed).heightIn(min = HControl).padding(horizontal = S4, vertical = S1),
         horizontalArrangement = Arrangement.spacedBy(S2, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (icon != null) Icon(icon, color = ink)
-        Say(text, color = ink, lines = 1)
+        // Two lines: with large writing one does not hold a sentence.
+        Say(text, color = ink, align = TextAlign.Center, lines = 2)
     }
 }
 
