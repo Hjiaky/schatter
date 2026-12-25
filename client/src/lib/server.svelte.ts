@@ -2434,22 +2434,32 @@ export class ServerConn {
   /**
    * Sends an ephemeral message: to whoever may see the channel and is connected now, stored by
    * nobody. Files go after it in pieces, each when the server says the last was passed on.
+   * Photos go without where they were taken, as uploads do: what is measured, signed, sent and
+   * shown here is what is left of them.
    */
   async sendEphemeral(channelId: string, content: string, files: { file: File; spoiler: boolean }[], ttl: number): Promise<void> {
     const text = content.trim();
     if ((!text && !files.length) || !this.info || !this.me) return;
     const lim = this.info.limits;
     const most = lim?.eph_files ?? 0;
-    const total = files.reduce((a, f) => a + f.file.size, 0);
-    if (files.length && total > most) throw new Error(t('chat.eph.tooLarge', { size: formatBytes(most) }));
+    const tooLarge = () => new Error(t('chat.eph.tooLarge', { size: formatBytes(most) }));
+    // What is too large by itself is not read.
+    if (files.some((f) => f.file.size > most)) throw tooLarge();
     if (lim?.files_per_msg && files.length > lim.files_per_msg) throw new Error(tn('core.msg.filesPerMsg', lim.files_per_msg));
     if (files.some((f) => f.file.size === 0)) throw new Error(t('core.file.empty'));
-    const bytes = await Promise.all(files.map(async (f) => new Uint8Array(await f.file.arrayBuffer())));
+    const strip = this.hooks.stripLocation();
+    const bytes = await Promise.all(
+      files.map(async (f) => {
+        const read = new Uint8Array(await f.file.arrayBuffer());
+        return strip ? stripMetadata(read) : read;
+      }),
+    );
+    if (bytes.reduce((a, b) => a + b.length, 0) > most) throw tooLarge();
     const listed: MetaFile[] = await Promise.all(
       files.map(async ({ file, spoiler }, i) => ({
         n: safeFileName(file.name),
-        s: file.size,
-        h: await sha256Hex(bytes[i]),
+        s: bytes[i].length,
+        h: await sha256Hex(bytes[i] as BufferSource),
         m: (file.type || 'application/octet-stream').slice(0, 100),
         ...(spoiler ? { sp: true as const } : {}),
       })),
@@ -2470,7 +2480,7 @@ export class ServerConn {
       at: ts,
       until: ts + ttl * 1000,
       // What we send, we can see: the type comes from the bytes, as for every file shown.
-      files: listed.map((f, i) => ({ ...f, got: 0, url: URL.createObjectURL(new Blob([bytes[i]], { type: pictureType(bytes[i]) })) })),
+      files: listed.map((f, i) => ({ ...f, got: 0, url: URL.createObjectURL(new Blob([bytes[i] as BlobPart], { type: pictureType(bytes[i]) })) })),
       mine: true,
       sending: true,
     });

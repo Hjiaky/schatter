@@ -2037,8 +2037,11 @@ impl Client {
             .filter(|e| e.mine)
         {
             for (file, data) in e.files.iter_mut().zip(files) {
+                // A photo that lost its location is smaller than it was.
+                file.size = data.len() as u64;
                 if data.len() > room {
-                    break;
+                    room = 0;
+                    continue;
                 }
                 room -= data.len();
                 file.mime = crate::fetch::mime_of(&data, &file.name);
@@ -3654,6 +3657,7 @@ impl Client {
             id,
             text,
             files: picks.into_iter().map(|(p, _)| p).collect(),
+            strip_location: self.prefs.strip_location,
             ttl,
         });
         self.mention = None;

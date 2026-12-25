@@ -19,6 +19,9 @@ the server and gets the same changes as soon as the server is updated.
 - Ctrl+C copies the text you selected, also when it is all of a message.
   The name and the time are only added where more than one message is
   selected. In the Rust client too.
+- Photos in ephemeral messages lose their location data before they are
+  sent, as uploads do: until now they kept it, whatever the setting said.
+  In the Rust client too.
 - "Copy text" and "Select all" stand first in the menu of a message, in
   both clients.
 

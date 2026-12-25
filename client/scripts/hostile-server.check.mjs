@@ -98,7 +98,7 @@ try {
   const channel = (id, name, position) => ({ id, name, kind: 'text', position, last_seq: 100, read_seq: 100, mentions: 0 });
 
   /** A connection let in by a server that proved its key; the hooks are recorded. */
-  async function connect({ ready = {}, base = `https://s${sockets.length}.example`, viewing = () => false } = {}) {
+  async function connect({ ready = {}, base = `https://s${sockets.length}.example`, viewing = () => false, strip = false } = {}) {
     const calls = { unseen: [], reacted: [], gone: [], pokes: [], disconnected: 0 };
     const hooks = new Proxy(
       {
@@ -109,7 +109,7 @@ try {
         onMessageGone: (_c, ch, id) => calls.gone.push(id),
         onPoke: (_c, p) => calls.pokes.push(p),
         onDisconnected: () => calls.disconnected++,
-        stripLocation: () => false,
+        stripLocation: () => strip,
       },
       { get: (t, k) => t[k] ?? (() => undefined) },
     );
@@ -303,6 +303,70 @@ try {
     assert.ok(item, 'still fresh');
     assert.ok(item.until <= late + 86400 * 1000 + 10 * 60 * 1000, `${item.until - Date.now()} ms left`);
     c.conn.dispose();
+  });
+
+  // --- photos in ephemeral messages: without where they were taken, as uploads -----------------------
+  const seg = (marker, body) => [0xff, marker, (body.length + 2) >> 8, (body.length + 2) & 255, ...body];
+  const exif = (where) => seg(0xe1, [...Buffer.from(`Exif\0\0GPS ${where}`)]);
+  const jpeg = (...segs) => Buffer.from([0xff, 0xd8, ...seg(0xe0, [74, 70, 73, 70, 0]), ...segs.flat(), ...seg(0xdb, [0, 8, 8, 8]), ...seg(0xda, [1, 1, 0, 0, 63, 0]), 1, 2, 3, 0xff, 0xd9]);
+  const photo = (bytes, name) => ({ file: new File([bytes], name, { type: 'image/jpeg' }), spoiler: false });
+  const PIECE = 32;
+  const ephServer = (eph_files) => ({ id: SERVER.pub, name: 'Still Water', open: true, version: '1.0.0', features: FEATURES, limits: { content: 4000, meta: 4096, eph_files, eph_piece: PIECE, files_per_msg: 10 } });
+  /** Sends `files` ephemerally and plays the server's part; what went out: the signed list, and the files as their pieces add up. */
+  async function ephemerally(files, { strip, most = 1 << 20 }) {
+    const c = await connect({ strip, ready: { server: ephServer(most) } });
+    let over = false;
+    const sending = c.conn.sendEphemeral(GENERAL, 'look', files, 600).finally(() => (over = true));
+    sending.catch(() => {});
+    const out = files.map(() => []);
+    let frame;
+    for (let seen = c.ws.sent.length; !over; await tick()) {
+      for (; seen < c.ws.sent.length; seen++) {
+        const f = c.ws.sent[seen];
+        if (f.t === 'eph') {
+          frame = f;
+          c.ws.deliver({ t: 'eph_sent', id: f.id, to: 1, relay: true });
+        } else if (f.t === 'eph_piece') {
+          assert.equal(f.at, out[f.file].length, 'the pieces follow each other');
+          out[f.file].push(...Buffer.from(f.data, 'base64'));
+          c.ws.deliver({ t: 'eph_ack', id: f.id });
+        }
+      }
+    }
+    try {
+      await sending;
+      const payload = P.ephemeralPayload(SERVER.pub, GENERAL, frame.id, frame.ts, frame.ttl, frame.meta, frame.content);
+      assert.ok(ed25519.verify(Buffer.from(frame.sig, 'hex'), new TextEncoder().encode(payload), Buffer.from(ME.pub, 'hex')), 'the list is signed as it was sent');
+      const item = c.conn.ephemeral[GENERAL][0];
+      assert.equal(item.failed, undefined);
+      const shown = await Promise.all(item.files.map(async (f) => Buffer.from(await (await fetch(f.url)).arrayBuffer())));
+      return { listed: JSON.parse(frame.meta).files, out: out.map((b) => Buffer.from(b)), item, shown };
+    } finally {
+      c.conn.dispose();
+    }
+  }
+  await check('a photo goes ephemerally without where it was taken, unless that is switched off', async () => {
+    const taken = jpeg(exif('54.32 N 10.13 E'));
+    for (const [strip, sent] of [[true, jpeg()], [false, taken]]) {
+      const { listed, out, item, shown } = await ephemerally([photo(taken, 'harbour.jpg')], { strip });
+      assert.deepEqual(out[0], sent, `strip ${strip}: what arrives`);
+      assert.equal(out[0].includes('GPS'), !strip);
+      assert.equal(listed[0].s, sent.length, 'the size that is signed');
+      assert.equal(listed[0].h, createHash('sha256').update(sent).digest('hex'), 'the hash that is signed');
+      assert.deepEqual(shown[0], sent, 'what its sender sees');
+      assert.deepEqual([item.files[0].s, item.files[0].got], [sent.length, sent.length]);
+    }
+  });
+  await check('ephemeral photos are measured and compared as they are sent', async () => {
+    const [a, b] = [jpeg(exif('one')), jpeg(exif('two'))];
+    const other = jpeg(exif('three'), seg(0xfe, [1]));
+    // The same picture twice, once what tells them apart is gone.
+    await assert.rejects(ephemerally([photo(a, 'a.jpg'), photo(b, 'b.jpg')], { strip: true }), /already attached/);
+    assert.equal((await ephemerally([photo(a, 'a.jpg'), photo(b, 'b.jpg')], { strip: false })).out.length, 2);
+    // Too much together with their location data, and not without it.
+    const most = a.length + other.length - 1;
+    await assert.rejects(ephemerally([photo(a, 'a.jpg'), photo(other, 'c.jpg')], { strip: false, most }), /at most/);
+    assert.equal((await ephemerally([photo(a, 'a.jpg'), photo(other, 'c.jpg')], { strip: true, most })).out.length, 2);
   });
 
   // --- R11-6: the handshake's inputs --------------------------------------------------------------

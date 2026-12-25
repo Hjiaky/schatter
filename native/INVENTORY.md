@@ -734,6 +734,7 @@ Not in the Svelte slice at all (so no rows): typing indicators, an unread divide
 | Ephemeral file chips: name, size, spoiler, remove | Chat.svelte:974-992 | chat.rs:1801-1829 | present | | - |
 | Ephemeral files: count limit, empty file, `chat.eph.tooLarge` for the sum | Chat.svelte:506-524 | chat.rs:2214-2256 | present | | - |
 | Ephemeral attach allowed by `limits.eph_files` and `attach` (always in DMs) | Chat.svelte:481-482 | chat.rs:1398-1401 | present | | - |
+| Photos in ephemeral messages lose their location data; size, hash and duplicates go by what is left | server.svelte.ts (`sendEphemeral`) | net.rs (`ephemeral`), ui/chat.rs (`submit_eph`: `prefs.strip_location`) | present | | - |
 | Ephemeral send (`eph` frames with ttl, no pings) | Chat.svelte:592-608 | chat.rs:2260-2318 | present | | - |
 | Ephemeral refused: text and files come back into the composer, with a notice | Chat.svelte:594-602 | native/src/ui/chat.rs:1905-1926 (`eph_refused`: text and picks come back, only where typed) | present | - | - |
 | Ephemeral text is never kept as a draft | Chat.svelte:432 | chat.rs:364-368, 355-360 | present | | - |

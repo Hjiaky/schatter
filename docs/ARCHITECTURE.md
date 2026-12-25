@@ -308,7 +308,9 @@ sender                     server                          everyone here now
   `schatter-eph-v1\n{server_id}\n{channel_id}\n{msg_id}\n{ts}\n{ttl}\n{meta}\n{content}`.
   `meta` is empty or `{"files":[{n, s, h, m, sp?}]}` and nothing else, so
   each file is signed by its SHA-256 along with the text. `ttl` is how long
-  the author wants it shown, 10 seconds to a day.
+  the author wants it shown, 10 seconds to a day. Photos lose their
+  location data first, as uploads do, unless the setting is off: the size
+  and the hash that are signed are those of what is sent.
 - The server checks it like a message, and refuses one whose `ts` is more
   than ten minutes from its own clock, and hands it to the connections that
   may see the channel now, except those of people who blocked the author.

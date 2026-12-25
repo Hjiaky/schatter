@@ -456,7 +456,7 @@ The automated test covers a small picture, a text file and a spoiler. These need
 - [ ] **A phone photo.** Send a photo straight from a phone camera. The others see it right side
   up, and its location data is gone: download the original and look at its details. Switch
   "Remove location data from photos" off in Settings → Messages and send another: now the location
-  stays.
+  stays. The same for a photo sent with an ephemeral message.
 - [ ] **A big file.** Send a file of about 25 MB. The chip shows progress, the send button waits,
   and the others can download it. A file just over the limit is refused with a sentence before
   anything is sent.
