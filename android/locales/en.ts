@@ -7,4 +7,9 @@ export default {
   'android.voice.connecting': 'Connecting to voice…',
   'android.voice.reconnecting': 'Voice reconnecting…',
   'android.back': 'Back',
+  'android.file.share': 'Share',
+  'android.file.saved': 'Saved.',
+  'android.file.notSaved': 'It could not be saved.',
+  'android.file.zoomIn': 'Zoom in',
+  'android.file.zoomOut': 'Zoom out',
 };

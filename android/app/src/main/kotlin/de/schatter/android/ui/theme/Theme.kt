@@ -135,6 +135,10 @@ val HCount = 18.dp
 /** The bar at the top of a screen. */
 val HBar = 52.dp
 
+/** Behind a picture or a shared screen, in every theme, and what stands on it (tokens.css, `--media`). */
+val Media = Color.Black
+val OnMedia = Color.White
+
 /** One duration, in milliseconds. */
 const val DUR = 140
 

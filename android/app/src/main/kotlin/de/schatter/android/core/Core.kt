@@ -370,8 +370,9 @@ class Media internal constructor(private val core: Core) {
     fun picture(server: String, kind: String, hash: String) =
         core.send("media", "picture") { put("server", server); put("kind", kind); put("hash", hash) }
 
-    fun file(server: String, ref: FileRef) =
-        core.send("media", "file") { put("server", server); put("id", ref.id); put("hash", ref.h); put("name", ref.n) }
+    /** [thumb]: `ref.h` is a thumbnail's hash; [size]: what its sender signed, more is not taken. */
+    fun file(server: String, ref: FileRef, thumb: Boolean = false, size: Long? = null) =
+        core.send("media", "file") { put("server", server); put("id", ref.id); put("hash", ref.h); put("thumb", thumb); put("size", size) }
 
     fun upload(server: String, channel: String, id: String, path: String) =
         core.send("media", "upload") { put("server", server); put("channel", channel); put("id", id); put("path", path) }
