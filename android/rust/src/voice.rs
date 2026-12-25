@@ -7,13 +7,38 @@
 //! call of the core, the jitter queues and the mixer. The pictures of a
 //! watched screen go to Kotlin as encoded frames for the phone's decoder.
 //!
-//! NOT BUILT YET: what is here is the shape the rest of the app is written
-//! against (package "voice engine").
+//! Three parts:
+//!
+//! - [`Sound`] is shared with the phone's threads for sound and pictures.
+//!   Nothing in it waits: a lock that is taken means the 20 ms are dropped.
+//! - [`Media`] is a task of its own for each call. It moves sound and
+//!   pictures and decides nothing, so that neither a slow Kotlin nor a
+//!   server that stops reading is ever heard.
+//! - [`Voice`], on the worker, holds what is wanted (which channel, muted,
+//!   whose screens) and makes calls until that is so.
+//!
+//! The server is not trusted: what it sends has an end everywhere, and the
+//! worst it can do is end the call.
 
-use schatter_core::wire::Frame;
+mod media;
+mod sound;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use schatter_core::voice::{Call, VideoCodec};
+use schatter_core::wire::{Frame, Request};
+use schatter_core::{Error, Handle};
+use schatter_gate::{MAX_THRESHOLD_DB, MIN_THRESHOLD_DB, Mode, Settings};
 use serde::{Deserialize, Serialize};
+use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
 
-use crate::engine::{Out, Worker};
+use crate::engine::{self, Out, Worker, until};
+use media::{Media, Order, Told};
+use sound::Shared;
+pub use sound::{Picture, Sound};
 
 /// Samples in 20 ms of one channel at 48 kHz: what is handed over at once.
 pub const FRAME: usize = 960;
@@ -54,8 +79,15 @@ pub enum Cmd {
         mode: String,
         /// Noise is taken out.
         suppress: bool,
-        /// How far above silence a voice starts, in dB.
+        /// How loud a voice has to be, in dBFS as in the web client's
+        /// settings: -70 (anything) to -10.
         threshold: f32,
+        /// How long it stays open after the voice, in milliseconds.
+        #[serde(default)]
+        hold: Option<u16>,
+        /// A quiet voice is raised; it is unless this says no.
+        #[serde(default)]
+        level: Option<bool>,
     },
     /// Push to talk: held.
     Talk {
@@ -89,14 +121,20 @@ pub enum Update {
         deafened: bool,
         /// Whose screens are watched.
         watching: Vec<String>,
-        /// Why it ended, a key of `client/src/locales`.
+        /// Why it ended, a key of `client/src/locales`; `voice.closed.gaveUp`
+        /// takes the server's name as `server`.
         #[serde(skip_serializing_if = "Option::is_none")]
         why: Option<&'static str>,
+        /// What the server said when it refused, to be shown in place of
+        /// `why`: its own words, cut short.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
     },
     /// Who is speaking, one's own id included; five times a second at most
     /// and only when it changed.
     Speaking { users: Vec<String> },
-    /// How the connection does, once a second.
+    /// How the connection does, once a second: there and back in
+    /// milliseconds, and what is lost of 1.
     Link {
         rtt: Option<f32>,
         loss_up: Option<f32>,
@@ -104,76 +142,861 @@ pub enum Update {
     },
 }
 
-/// The doors for sound and pictures: cheap to clone, never waits.
-#[derive(Clone, Default)]
-pub struct Sound {}
+/// How often a call that broke is made again by itself before it is given
+/// up on, and how long one has to hold for the count to start over.
+const TRIES: u32 = 5;
+const HELD: Duration = Duration::from_secs(30);
+/// What may wait to be sent to a server that does not read.
+const WAITING: usize = 64;
+/// How long one of these may take before the next has its turn.
+const SEND_WITHIN: Duration = Duration::from_secs(10);
+/// How long a join waits for the answer to one before it that is not
+/// wanted any more: nothing in an answer says which join it is for.
+const ANSWER_WITHIN: Duration = Duration::from_secs(1);
+/// Signalling that may wait for the call, and that may come before the call
+/// is there to take it.
+const SIGNALS: usize = 64;
+const EARLY: usize = 8;
+/// The longest description of a session passed on, as the core takes it.
+const MAX_SDP: usize = 512 * 1024;
+/// The most screens watched at once.
+const MAX_WATCHED: usize = 16;
+/// How much is shown of what a server says, in characters.
+const MAX_DETAIL: usize = 200;
 
-/// One encoded picture of a watched screen.
-pub struct Picture {
-    pub user: String,
-    /// `video/x-vnd.on2.vp8` or `video/avc`.
-    pub mime: &'static str,
-    pub key: bool,
-    pub data: Vec<u8>,
-}
-
-impl Sound {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// 20 ms from the microphone, one channel, −1 to 1.
-    pub fn mic(&self, _samples: &[f32]) {}
-
-    /// Fills `out` (two channels, one after the other in turn) with what is
-    /// to be heard now.
-    pub fn speaker(&self, out: &mut [f32]) {
-        out.fill(0.0);
-    }
-
-    /// The next picture of a watched screen, if one is there in time.
-    pub fn picture(&self, _within: std::time::Duration) -> Option<Picture> {
-        None
-    }
-}
-
-/// The call's side of the worker.
+/// The call's side of the worker: what is wanted, and what there is of it.
 pub(crate) struct Voice {
-    _out: Out,
-    _sound: Sound,
+    out: Out,
+    shared: Arc<Shared>,
+    sound: Sound,
+    /// The server and channel the person wants to be in.
+    wanted: Option<(String, String)>,
+    /// The call for that was up before: it is being made again.
+    again: bool,
+    tries: u32,
+    call: Option<InCall>,
+    /// Counts the calls, to tell their news apart.
+    number: u64,
+    /// When what is wanted is joined, if not at once.
+    join_at: Option<tokio::time::Instant>,
+    /// What goes to each server about voice, in the order it was asked for.
+    lines: BTreeMap<String, Line>,
+    /// Signalling that came before the join's own task said it was done.
+    early: Vec<Frame>,
+
+    muted: bool,
+    /// As it was before being deafened, which mutes as well.
+    muted_before: bool,
+    deafened: bool,
+    /// Nothing this person sends is passed on: a moderator muted them, or
+    /// the channel lets them only listen.
+    silenced: bool,
+    push: bool,
+    talk: bool,
+    watching: BTreeSet<String>,
+    /// Screens to watch again once a call that broke is back.
+    rewatch: BTreeSet<String>,
+    /// Somebody is told to be speaking.
+    spoke: bool,
+
+    /// The state of the voice channels changed: to be looked at.
+    look: bool,
+    /// The server refused the join, in these words.
+    refused: Option<String>,
+
+    told_tx: mpsc::Sender<(u64, Told)>,
+    told_rx: mpsc::Receiver<(u64, Told)>,
+    joined_tx: mpsc::UnboundedSender<Joined>,
+    joined_rx: mpsc::UnboundedReceiver<Joined>,
+}
+
+/// A call whose join was sent.
+struct InCall {
+    number: u64,
+    server: String,
+    /// Dropped, it ends the task.
+    orders: mpsc::UnboundedSender<Order>,
+    signals: mpsc::Sender<Frame>,
+    media: JoinHandle<Call>,
+    /// The server answered the join.
+    answered: bool,
+    connected: Option<Instant>,
+}
+
+/// What goes to one server about voice, one after the other: a leaving that
+/// takes its time still comes before the join asked after it.
+struct Line {
+    ops: mpsc::Sender<Op>,
+    /// Which connection to the server this is.
+    epoch: u64,
+    /// A join is on its way and its call not here yet.
+    joining: bool,
+    /// The server has not answered the last join.
+    unanswered: bool,
+}
+
+enum Op {
+    Join {
+        handle: Handle,
+        server: String,
+        channel: String,
+        epoch: u64,
+    },
+    Ask(Handle, Request),
+    /// Leaves a call whose task was told to end.
+    Leave(JoinHandle<Call>),
+    /// Leaves a call nobody wants any more.
+    Drop(Call),
+}
+
+/// What became of a join.
+pub(crate) struct Joined {
+    server: String,
+    channel: String,
+    epoch: u64,
+    call: Result<Call, Error>,
 }
 
 /// What the call tells the worker.
-pub(crate) enum Event {}
+pub(crate) enum Event {
+    Told(u64, Told),
+    Joined(Box<Joined>),
+    /// It is time to join what is wanted.
+    Join,
+    Look,
+    Refused(String),
+}
+
+/// Sends what is asked of one server.
+async fn send_in_turn(mut ops: mpsc::Receiver<Op>, joined: mpsc::UnboundedSender<Joined>) {
+    // What this phone can show: every one decodes both, H.264 with its own
+    // hardware.
+    const SHOWS: [VideoCodec; 2] = [VideoCodec::H264, VideoCodec::Vp8];
+    while let Some(op) = ops.recv().await {
+        match op {
+            Op::Join {
+                handle,
+                server,
+                channel,
+                epoch,
+            } => {
+                let join = Call::join_with_video(&handle, &channel, &SHOWS);
+                let call = tokio::time::timeout(SEND_WITHIN, join)
+                    .await
+                    .unwrap_or(Err(Error::Timeout("voice")));
+                let _ = joined.send(Joined {
+                    server,
+                    channel,
+                    epoch,
+                    call,
+                });
+            }
+            Op::Ask(handle, request) => {
+                let _ = tokio::time::timeout(SEND_WITHIN, handle.request(request)).await;
+            }
+            Op::Leave(media) => {
+                if let Ok(call) = media.await {
+                    call.leave().await;
+                }
+            }
+            Op::Drop(call) => call.leave().await,
+        }
+    }
+}
 
 impl Voice {
     pub(crate) fn new(out: Out, sound: Sound) -> Self {
+        let (told_tx, told_rx) = mpsc::channel(32);
+        let (joined_tx, joined_rx) = mpsc::unbounded_channel();
         Self {
-            _out: out,
-            _sound: sound,
+            out,
+            shared: sound.shared.clone(),
+            sound,
+            wanted: None,
+            again: false,
+            tries: 0,
+            call: None,
+            number: 0,
+            join_at: None,
+            lines: BTreeMap::new(),
+            early: Vec::new(),
+            muted: false,
+            muted_before: false,
+            deafened: false,
+            silenced: false,
+            push: false,
+            talk: false,
+            watching: BTreeSet::new(),
+            rewatch: BTreeSet::new(),
+            spoke: false,
+            look: false,
+            refused: None,
+            told_tx,
+            told_rx,
+            joined_tx,
+            joined_rx,
         }
     }
 
     /// Whether a frame was the call's.
-    pub(crate) fn signal(&mut self, _server: &str, _frame: &Frame) -> bool {
-        false
+    pub(crate) fn signal(&mut self, server: &str, frame: &Frame) -> bool {
+        let here = self.wanted.as_ref().is_some_and(|(s, _)| s == server);
+        match frame {
+            Frame::VoiceAnswer { .. } | Frame::VoiceOffer { .. } | Frame::VoiceClosed { .. } => {
+                let Some(line) = self.lines.get_mut(server) else {
+                    return true;
+                };
+                if !matches!(frame, Frame::VoiceOffer { .. }) {
+                    line.unanswered = false;
+                }
+                if line.joining {
+                    if self.early.len() < EARLY && short(frame) {
+                        self.early.push(frame.clone());
+                    }
+                } else if self.call.as_ref().is_some_and(|c| c.server == server) {
+                    self.pass_on(frame);
+                } else if here && self.join_at.is_some() {
+                    // The answer to a join that was given up: the next one
+                    // waited for it.
+                    self.join_at = Some(tokio::time::Instant::now());
+                }
+                true
+            }
+            Frame::Error {
+                message, reference, ..
+            } if reference.as_deref() == Some("voice_join") => {
+                let Some(line) = self.lines.get_mut(server) else {
+                    return true;
+                };
+                line.unanswered = false;
+                let waits = match &self.call {
+                    Some(call) => !call.answered,
+                    None => line.joining,
+                };
+                if here && waits {
+                    self.refused = Some(message.chars().take(MAX_DETAIL).collect());
+                } else if here && self.join_at.is_some() {
+                    self.join_at = Some(tokio::time::Instant::now());
+                }
+                true
+            }
+            Frame::VoiceState { .. } | Frame::Ready(_) => {
+                self.look |= here;
+                false
+            }
+            _ => false,
+        }
+    }
+
+    /// Hands signalling to the running call. What it cannot take ends it:
+    /// it has then missed something it needed.
+    fn pass_on(&mut self, frame: &Frame) {
+        let Some(call) = &mut self.call else { return };
+        match frame {
+            Frame::VoiceAnswer { .. } => call.answered = true,
+            // Of the call before this one, on its way when that was left.
+            Frame::VoiceOffer { .. } if !call.answered => return,
+            _ => {}
+        }
+        if !short(frame) || call.signals.try_send(frame.clone()).is_err() {
+            let over = Told::Closed("protocol_error".into());
+            let _ = self.told_tx.try_send((call.number, over));
+        }
     }
 
     pub(crate) async fn next(&mut self) -> Event {
-        std::future::pending().await
+        if let Some(why) = self.refused.take() {
+            return Event::Refused(why);
+        }
+        if std::mem::take(&mut self.look) {
+            return Event::Look;
+        }
+        tokio::select! {
+            Some((number, told)) = self.told_rx.recv() => Event::Told(number, told),
+            Some(joined) = self.joined_rx.recv() => Event::Joined(Box::new(joined)),
+            () = until(self.join_at) => {
+                self.join_at = None;
+                Event::Join
+            }
+        }
+    }
+
+    fn line(&mut self, server: &str) -> &mut Line {
+        self.lines.entry(server.to_owned()).or_insert_with(|| {
+            let (ops, rx) = mpsc::channel(WAITING);
+            tokio::spawn(send_in_turn(rx, self.joined_tx.clone()));
+            Line {
+                ops,
+                epoch: 0,
+                joining: false,
+                unanswered: false,
+            }
+        })
+    }
+
+    /// Asks something of the server of the call.
+    fn ask(&mut self, handle: Option<Handle>, request: Request) {
+        if let Some(server) = self.call.as_ref().map(|c| c.server.clone())
+            && let Some(handle) = handle
+        {
+            // Full: the server does not read, and will not miss it.
+            let _ = self.line(&server).ops.try_send(Op::Ask(handle, request));
+        }
+    }
+
+    /// Whether the microphone is sent, and whether anybody hears what is.
+    fn set_open(&self) {
+        let up = self.call.as_ref().is_some_and(|c| c.connected.is_some());
+        self.shared.set_open(
+            self.call.is_some()
+                && !self.muted
+                && !self.deafened
+                && !self.silenced
+                && (!self.push || self.talk),
+        );
+        self.shared.set_up(up && !self.silenced);
+        self.shared.mixer.set_silent(self.deafened);
+    }
+
+    /// Ends the call there is, if any. What is wanted is not touched.
+    fn hang_up(&mut self) {
+        self.join_at = None;
+        self.early.clear();
+        self.refused = None;
+        self.shared.set_line(None);
+        self.shared.stage.clear();
+        self.watching.clear();
+        self.silenced = false;
+        if let Some(call) = self.call.take() {
+            self.sound.stop();
+            drop(call.orders);
+            // Full: the task ends by itself, and the call with it, which
+            // leaves it too.
+            let _ = self.line(&call.server).ops.try_send(Op::Leave(call.media));
+        }
+        self.set_open();
+    }
+
+    fn status(&self) -> Status {
+        match (&self.wanted, &self.call) {
+            (None, _) => Status::Idle,
+            (_, Some(call)) if call.connected.is_some() => Status::Connected,
+            _ if self.again => Status::Reconnecting,
+            _ => Status::Connecting,
+        }
+    }
+
+    async fn tell(&mut self, why: Option<&'static str>, detail: Option<String>) {
+        if self.spoke && self.call.is_none() {
+            self.spoke = false;
+            let nobody = Update::Speaking { users: Vec::new() };
+            self.out.tell(engine::Update::Voice(nobody)).await;
+        }
+        let (server, channel) = self.wanted.clone().unwrap_or_default();
+        self.out
+            .tell(engine::Update::Voice(Update::Call {
+                status: self.status(),
+                server,
+                channel,
+                muted: self.muted,
+                deafened: self.deafened,
+                watching: self.watching.iter().cloned().collect(),
+                why,
+                detail,
+            }))
+            .await;
+    }
+
+    /// Voice is no longer wanted: not now, and not again by itself.
+    async fn end(&mut self, why: Option<&'static str>, detail: Option<String>) {
+        if self.wanted.is_none() && why.is_none() {
+            return;
+        }
+        self.hang_up();
+        self.wanted = None;
+        self.again = false;
+        self.tries = 0;
+        self.rewatch.clear();
+        self.tell(why, detail).await;
+    }
+}
+
+/// Whether signalling is of a length the core reads.
+fn short(frame: &Frame) -> bool {
+    match frame {
+        Frame::VoiceAnswer { sdp } | Frame::VoiceOffer { sdp, .. } => sdp.len() <= MAX_SDP,
+        _ => true,
     }
 }
 
 impl Worker {
-    pub(crate) async fn voice_command(&mut self, _cmd: Cmd) {}
+    pub(crate) async fn voice_command(&mut self, cmd: Cmd) {
+        match cmd {
+            Cmd::Join {
+                server,
+                channel,
+                muted,
+            } => {
+                let wanted = Some((server, channel));
+                if self.voice.wanted == wanted {
+                    return;
+                }
+                if muted && self.voice.wanted.is_none() {
+                    self.voice.muted = true;
+                }
+                self.voice.hang_up();
+                self.voice.wanted = wanted;
+                self.voice.again = false;
+                self.voice.tries = 0;
+                self.voice.rewatch.clear();
+                self.voice_join().await;
+            }
+            Cmd::Leave => self.voice.end(None, None).await,
+            Cmd::Mute { on } => {
+                // To be heard again is to hear again.
+                if !on {
+                    self.voice.deafened = false;
+                }
+                self.voice.muted = on;
+                self.voice_state().await;
+            }
+            Cmd::Deafen { on } => {
+                let voice = &mut self.voice;
+                if on == voice.deafened {
+                    return;
+                }
+                if on {
+                    voice.muted_before = voice.muted;
+                }
+                voice.muted = on || voice.muted_before;
+                voice.deafened = on;
+                self.voice_state().await;
+            }
+            Cmd::Watch { user, on } => {
+                if self.voice_watch(&user, on) {
+                    self.voice.tell(None, None).await;
+                }
+            }
+            Cmd::Volume { user, screen, gain } => {
+                self.voice.shared.set_volume(user, screen, gain);
+                if let Some(call) = &self.voice.call {
+                    let _ = call.orders.send(Order::Volumes);
+                }
+            }
+            Cmd::Gate {
+                mode,
+                suppress,
+                threshold,
+                hold,
+                level,
+            } => {
+                let before = Settings::default();
+                self.voice.push = mode == "push";
+                self.voice.shared.set_gate(Settings {
+                    // A mode this side does not know sends less, not more.
+                    mode: if mode == "open" || mode == "push" {
+                        Mode::Always
+                    } else {
+                        Mode::Voice
+                    },
+                    threshold_db: threshold
+                        .clamp(f32::from(MIN_THRESHOLD_DB), f32::from(MAX_THRESHOLD_DB))
+                        .round() as i8,
+                    clean: suppress,
+                    level: level.unwrap_or(before.level),
+                    hold_ms: hold.unwrap_or(before.hold_ms),
+                });
+                self.voice.set_open();
+            }
+            Cmd::Talk { on } => {
+                self.voice.talk = on;
+                self.voice.set_open();
+            }
+            Cmd::Keyframe { user } => self.voice.shared.stage.broken(&user),
+        }
+    }
 
     pub(crate) async fn voice_event(&mut self, event: Event) {
-        match event {}
+        match event {
+            Event::Told(number, told) => {
+                if self.voice.call.as_ref().is_some_and(|c| c.number == number) {
+                    self.voice_told(told).await;
+                }
+            }
+            Event::Joined(joined) => self.voice_joined(*joined).await,
+            Event::Join => {
+                if self.voice.call.is_none() {
+                    self.voice_join().await;
+                }
+            }
+            Event::Look => self.voice_look().await,
+            // In the server's words, said in place of ours.
+            Event::Refused(words) => {
+                let words = Some(words).filter(|w| !w.is_empty());
+                self.voice.end(Some("voice.err.setup"), words).await;
+            }
+        }
     }
 
     /// A server is connected (again): a call that was on it goes on.
-    pub(crate) async fn voice_up(&mut self, _server: &str) {}
+    pub(crate) async fn voice_up(&mut self, server: &str) {
+        let Some((_, channel)) = self.voice.wanted.as_ref().filter(|(s, _)| s == server) else {
+            return;
+        };
+        let there = self
+            .conns
+            .get(server)
+            .and_then(|c| c.state.as_ref())
+            .is_some_and(|s| s.channel(channel).is_some());
+        if !there {
+            self.voice.end(Some("voice.closed.noAccess"), None).await;
+        } else if self.voice.call.is_none() {
+            self.voice_join().await;
+        }
+    }
+
+    /// The connection to a server is gone. A call on it is over, and made
+    /// again once the server is back.
+    pub(crate) async fn voice_down(&mut self, server: &str) {
+        if let Some(line) = self.voice.lines.get_mut(server) {
+            line.epoch += 1;
+            line.unanswered = false;
+        }
+        if self.voice.wanted.as_ref().is_some_and(|(s, _)| s == server) {
+            let before = self.voice.status();
+            self.voice.rewatch.append(&mut self.voice.watching);
+            self.voice.hang_up();
+            if self.voice.status() != before {
+                self.voice.tell(None, None).await;
+            }
+        }
+    }
 
     /// A server will not come back by itself: a call on it ends.
-    pub(crate) async fn voice_server_gone(&mut self, _server: &str) {}
+    pub(crate) async fn voice_server_gone(&mut self, server: &str) {
+        let removed = !self.conns.contains_key(server);
+        if self.voice.wanted.as_ref().is_some_and(|(s, _)| s == server) {
+            // Taken out of the list, the person knows why.
+            let why = (!removed).then_some("voice.closed.gaveUp");
+            self.voice.end(why, None).await;
+        }
+        if removed {
+            self.voice.lines.remove(server);
+        }
+    }
+
+    /// Joins what is wanted, or sees to it that it is joined later.
+    async fn voice_join(&mut self) {
+        let Some((server, channel)) = self.voice.wanted.clone() else {
+            return;
+        };
+        let Some(handle) = self.handle(&server) else {
+            // On its way back: joined when it is (`voice_up`).
+            if self.voice.again {
+                self.voice.tell(None, None).await;
+            } else {
+                self.voice.end(Some("voice.err.notConnected"), None).await;
+            }
+            return;
+        };
+        let line = self.voice.line(&server);
+        // One join at a time: what is wanted now is joined once the one
+        // under way is done (`voice_joined`), and once it was answered.
+        if line.unanswered && !line.joining {
+            line.unanswered = false;
+            self.voice.join_at = Some(tokio::time::Instant::now() + ANSWER_WITHIN);
+        } else if !line.joining {
+            let join = Op::Join {
+                handle,
+                server: server.clone(),
+                channel,
+                epoch: line.epoch,
+            };
+            if line.ops.try_send(join).is_err() {
+                self.voice.end(Some("voice.err.connectFailed"), None).await;
+                return;
+            }
+            line.joining = true;
+            line.unanswered = true;
+        }
+        self.voice.tell(None, None).await;
+    }
+
+    /// A join was sent, or could not be. Its call is taken if it is still
+    /// the one wanted; otherwise it is left, and what is wanted joined.
+    async fn voice_joined(&mut self, joined: Joined) {
+        let Joined {
+            server,
+            channel,
+            epoch,
+            call,
+        } = joined;
+        let handle = self.handle(&server);
+        let voice = &mut self.voice;
+        let early = std::mem::take(&mut voice.early);
+        let current = voice.lines.get_mut(&server).is_some_and(|line| {
+            line.joining = false;
+            line.epoch == epoch
+        });
+        let wanted = current
+            && voice.call.is_none()
+            && voice.wanted.as_ref() == Some(&(server.clone(), channel));
+        match call {
+            Ok(call) if wanted => {
+                let me = self
+                    .conns
+                    .get(&server)
+                    .and_then(|c| c.state.as_ref())
+                    .map(|s| s.me.id.clone())
+                    .unwrap_or_default();
+                self.voice.begin(server, me, call);
+                for frame in &early {
+                    self.voice.pass_on(frame);
+                }
+                let voice = &mut self.voice;
+                if voice.muted || voice.deafened {
+                    let (muted, deafened) = (voice.muted, voice.deafened);
+                    voice.ask(handle, Request::VoiceState { muted, deafened });
+                }
+                self.voice_look().await;
+            }
+            // The connection went away under it: joined when it is back.
+            Err(Error::Closed) if wanted => {}
+            Err(e) if wanted => {
+                let why = match e {
+                    Error::Network(_) | Error::Timeout(_) => "voice.err.connectFailed",
+                    _ => "voice.err.setup",
+                };
+                log::warn!("voice could not be joined: {e}");
+                voice.end(Some(why), None).await;
+            }
+            outdated => {
+                if let Ok(call) = outdated {
+                    match voice.lines.get(&server) {
+                        Some(line) => {
+                            let _ = line.ops.try_send(Op::Drop(call));
+                        }
+                        None => drop(call),
+                    }
+                }
+                let back = voice.wanted.as_ref().is_some_and(|(s, _)| *s == server);
+                if back && voice.call.is_none() && handle.is_some() {
+                    self.voice_join().await;
+                }
+            }
+        }
+    }
+
+    async fn voice_told(&mut self, told: Told) {
+        let voice = &mut self.voice;
+        match told {
+            Told::Connected => {
+                if let Some(call) = &mut voice.call {
+                    call.connected = Some(Instant::now());
+                }
+                voice.again = true;
+                voice.set_open();
+                for user in std::mem::take(&mut voice.rewatch) {
+                    self.voice_watch(&user, true);
+                }
+                self.voice.tell(None, None).await;
+            }
+            Told::Speaking(users) => {
+                voice.spoke = !users.is_empty();
+                let update = Update::Speaking { users };
+                voice.out.tell(engine::Update::Voice(update)).await;
+            }
+            Told::Link(link) => {
+                let of_one = |lost: Option<u16>| lost.map(|l| f32::from(l) / 1000.0);
+                let update = Update::Link {
+                    rtt: link.rtt_ms.map(|ms| ms as f32),
+                    loss_up: of_one(link.lost_out),
+                    loss_down: of_one(link.lost_in),
+                };
+                voice.out.tell(engine::Update::Voice(update)).await;
+            }
+            Told::Closed(why) => self.voice_closed(&why).await,
+        }
+    }
+
+    /// The call ended without the person's doing. One that worked and then
+    /// broke is made again; everything else is someone's decision, or would
+    /// only fail the same way once more.
+    async fn voice_closed(&mut self, why: &str) {
+        log::info!("the call ended: {why}");
+        let voice = &mut self.voice;
+        let held = voice
+            .call
+            .as_ref()
+            .and_then(|c| c.connected)
+            .is_some_and(|at| at.elapsed() >= HELD);
+        if held {
+            voice.tries = 0;
+        }
+        match ending(why) {
+            Ending::Broke(_) if voice.again && voice.tries < TRIES => {
+                // Not at once every time: a server that ends every call is
+                // not asked in a loop.
+                let wait = Duration::from_millis(250) * 2u32.saturating_pow(voice.tries);
+                voice.tries += 1;
+                voice.rewatch.append(&mut voice.watching);
+                voice.hang_up();
+                voice.join_at = Some(tokio::time::Instant::now() + wait);
+                voice.tell(None, None).await;
+            }
+            Ending::Broke(why) => voice.end(Some(why), None).await,
+            Ending::Meant(why) => voice.end(why, None).await,
+        }
+    }
+
+    /// Muting or deafening changed.
+    async fn voice_state(&mut self) {
+        self.voice.set_open();
+        let handle = self
+            .voice
+            .call
+            .as_ref()
+            .and_then(|c| self.handle(&c.server));
+        let (muted, deafened) = (self.voice.muted, self.voice.deafened);
+        self.voice
+            .ask(handle, Request::VoiceState { muted, deafened });
+        self.voice.tell(None, None).await;
+    }
+
+    /// Whether `user` shares a screen in the channel of the call.
+    fn voice_shares(&self, user: &str) -> bool {
+        let Some((server, channel)) = &self.voice.wanted else {
+            return false;
+        };
+        self.conns
+            .get(server)
+            .and_then(|c| c.state.as_ref())
+            .filter(|state| state.me.id != user)
+            .and_then(|state| state.voice.get(user))
+            .is_some_and(|v| v.screen && v.channel.as_ref() == Some(channel))
+    }
+
+    /// Watches a screen, or stops; says whether that changed anything.
+    fn voice_watch(&mut self, user: &str, on: bool) -> bool {
+        let shares = self.voice_shares(user);
+        let Some(call) = self.voice.call.as_ref().filter(|c| c.connected.is_some()) else {
+            // On its way back: what is wanted then.
+            if !on {
+                self.voice.rewatch.remove(user);
+            }
+            return false;
+        };
+        let handle = self.handle(&call.server);
+        let voice = &mut self.voice;
+        let changed = if on {
+            shares && voice.watching.len() < MAX_WATCHED && voice.watching.insert(user.to_owned())
+        } else {
+            voice.watching.remove(user)
+        };
+        if !changed {
+            return false;
+        }
+        if on {
+            voice.shared.stage.watch(user);
+        } else {
+            voice.shared.stage.unwatch(user);
+        }
+        let request = Request::ScreenWatch {
+            user: user.to_owned(),
+            watch: on,
+        };
+        voice.ask(handle, request);
+        true
+    }
+
+    /// What the voice channels say changed: a watched screen that ended, or
+    /// whose owner left, is not watched any more; and whether this person is
+    /// passed on at all.
+    async fn voice_look(&mut self) {
+        let over: Vec<String> = self
+            .voice
+            .watching
+            .iter()
+            .filter(|user| !self.voice_shares(user))
+            .cloned()
+            .collect();
+        for user in &over {
+            self.voice.watching.remove(user);
+            self.voice.shared.stage.unwatch(user);
+        }
+        let Some((server, channel)) = &self.voice.wanted else {
+            return;
+        };
+        let silenced = self
+            .conns
+            .get(server)
+            .and_then(|c| c.state.as_ref())
+            .and_then(|state| state.voice.get(&state.me.id))
+            .is_some_and(|v| v.channel.as_ref() == Some(channel) && (v.gagged || v.listen_only));
+        if silenced && !self.voice.silenced {
+            self.voice.sound.stop();
+        }
+        self.voice.silenced = silenced;
+        self.voice.set_open();
+        if !over.is_empty() {
+            self.voice.tell(None, None).await;
+        }
+    }
+}
+
+impl Voice {
+    /// Runs a call that was joined.
+    fn begin(&mut self, server: String, me: String, call: Call) {
+        self.number += 1;
+        let (orders, orders_rx) = mpsc::unbounded_channel();
+        let (signals, signals_rx) = mpsc::channel(SIGNALS);
+        let (mic, mic_rx) = mpsc::channel(sound::MIC_WAITS);
+        let media = Media {
+            call,
+            shared: self.shared.clone(),
+            number: self.number,
+            me,
+            told: self.told_tx.clone(),
+            orders: orders_rx,
+            signals: signals_rx,
+            mic: mic_rx,
+        };
+        self.shared.set_line(Some(mic));
+        self.call = Some(InCall {
+            number: self.number,
+            server,
+            orders,
+            signals,
+            media: tokio::spawn(media.run()),
+            answered: false,
+            connected: None,
+        });
+        self.set_open();
+    }
+}
+
+/// What the end of a call means, in the web client's words
+/// (`CLOSED_ON_PURPOSE`, `CLOSED_BY_FAULT`).
+enum Ending {
+    /// Someone decided it; without words where the person knows, or the
+    /// connection says it.
+    Meant(Option<&'static str>),
+    Broke(&'static str),
+}
+
+fn ending(why: &str) -> Ending {
+    match why {
+        "left" | "banned" => Ending::Meant(None),
+        "moved" => Ending::Meant(Some("voice.closed.moved")),
+        "channel_deleted" => Ending::Meant(Some("voice.closed.channelDeleted")),
+        "kicked" => Ending::Meant(Some("voice.closed.kicked")),
+        "timed_out" => Ending::Meant(Some("voice.closed.timedOut")),
+        "no_access" => Ending::Meant(Some("voice.closed.noAccess")),
+        "timeout" => Ending::Broke("voice.err.connectFailed"),
+        "connection_lost" => Ending::Broke("voice.err.lost"),
+        "negotiation_failed" | "protocol_error" => Ending::Broke("voice.err.setup"),
+        "renegotiate" => Ending::Broke("voice.err.afresh"),
+        "server_error" => Ending::Broke("voice.err.server"),
+        _ => Ending::Broke("voice.err.ended"),
+    }
 }
