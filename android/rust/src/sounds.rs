@@ -281,6 +281,8 @@ struct Shared {
 struct Control {
     /// The sound that plays or is on its way.
     playing: Option<String>,
+    /// How loud: also for one that is still on its way.
+    volume: f32,
     /// What brings it, or waits for its end. Ended by whatever comes after.
     task: Option<JoinHandle<()>>,
     /// Decoded already, the one played last at the end.
@@ -323,13 +325,14 @@ impl Shared {
             return self.tell(Update::Playing { key: None }).await;
         }
         control.playing = Some(key.clone());
+        control.volume = volume;
         self.tell(Update::Playing {
             key: Some(key.clone()),
         })
         .await;
         if let Some(at) = control.kept.iter().position(|(k, _)| *k == key) {
             if let Some((key, samples)) = control.kept.remove(at) {
-                self.start(&mut control, key, samples, volume).await;
+                self.start(&mut control, key, samples).await;
             }
             return;
         }
@@ -343,7 +346,7 @@ impl Shared {
             // it is had here, this is still the sound that is wanted.
             let mut control = this.control.lock().await;
             match read {
-                Some(samples) => this.start(&mut control, key, samples, volume).await,
+                Some(samples) => this.start(&mut control, key, samples).await,
                 None => {
                     control.playing = None;
                     this.tell(Update::Playing { key: None }).await;
@@ -370,6 +373,11 @@ impl Shared {
         }
     }
 
+    async fn volume(&self, volume: f32) {
+        self.control.lock().await.volume = volume;
+        self.sound.volume(volume);
+    }
+
     async fn forget(&self, key: &str) {
         let mut control = self.control.lock().await;
         control.kept.retain(|(k, _)| k != key);
@@ -381,13 +389,7 @@ impl Shared {
 
     /// Keeps `samples`, plays them, and has them end when they are over: by
     /// the clock, because nobody may be fetching them.
-    async fn start(
-        self: &Arc<Self>,
-        control: &mut Control,
-        key: String,
-        samples: Arc<[f32]>,
-        volume: f32,
-    ) {
+    async fn start(self: &Arc<Self>, control: &mut Control, key: String, samples: Arc<[f32]>) {
         control.kept.push_back((key, samples.clone()));
         while control.kept.len() > 1
             && control.kept.iter().map(|(_, s)| s.len()).sum::<usize>() > MAX_KEPT
@@ -396,7 +398,7 @@ impl Shared {
         }
         let length = Duration::from_secs_f64(samples.len() as f64 / RATE as f64);
         // The call may have ended while it was on its way.
-        if !self.sound.play(samples, volume) {
+        if !self.sound.play(samples, control.volume) {
             control.playing = None;
             return self.tell(Update::Playing { key: None }).await;
         }
@@ -473,7 +475,7 @@ impl Worker {
                 sounds.play(key, from, volume).await;
             }
             Cmd::Stop => sounds.stop().await,
-            Cmd::Volume { volume } => sounds.sound.volume(volume),
+            Cmd::Volume { volume } => sounds.volume(volume).await,
             Cmd::Forget { key } => sounds.forget(&key).await,
             Cmd::Tone { tone, volume } => sounds.sound.cue(tone.samples(volume).into()),
         }

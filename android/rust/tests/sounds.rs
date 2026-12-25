@@ -355,9 +355,13 @@ async fn what_a_lying_server_hands_out_as_a_sound_is_not_played() {
     failed(&mut gus, &names[0]).await;
     assert_eq!(asked.load(Ordering::Relaxed), before);
 
-    // And the honest one still plays; the second time without asking.
+    // And the honest one still plays; the second time without asking. As
+    // loud as it was made while it was on its way.
     for _ in 0..2 {
-        gus.send(play(&url, &names[0]));
+        let mut quiet = play(&url, &names[0]);
+        quiet["volume"] = 0.0.into();
+        gus.send(quiet);
+        gus.send(json!({ "area": "sounds", "t": "volume", "volume": 1.0 }));
         playing(&mut gus, json!(names[0])).await;
         begun(&gus).await;
         assert!(heard(&gus) > 0.4);
