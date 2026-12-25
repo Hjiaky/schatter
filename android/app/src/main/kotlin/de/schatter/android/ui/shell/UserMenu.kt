@@ -32,7 +32,7 @@ fun BoxScope.UserMenuSheet() {
             Box(Modifier.semantics(mergeDescendants = true) { toggleableState = if (settings.dnd) ToggleableState.On else ToggleableState.Off }) {
                 MenuItem(t("sidebar.user.dnd"), { app.store.set { it.copy(dnd = !it.dnd) } }, "speaker-off", trailing = { if (settings.dnd) Icon("check", color = look.accent) })
             }
-            MenuItem(t("chat.inbox.open"), { nav.to(Place.Inbox) }, "bell")
+            MenuItem(t("chat.inbox.open"), { nav.to(Place.Inbox) }, "bell", trailing = { Count(app.inbox.unread) })
             if (server != null && collects(server)) MenuItem(t("sidebar.user.collection"), { nav.to(Place.Collection(server.address)) }, "case", trailing = { Count(waiting(server)) })
             MenuItem(t("sidebar.user.settings"), { nav.to(Place.Settings()) }, "sliders")
         }

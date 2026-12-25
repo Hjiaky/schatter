@@ -12,6 +12,10 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <!-- A call goes on with the screen off, which it is with the phone at the ear. -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Staying connected while the app is closed, where the person chose that (platform/Connected.kt). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <!-- Older Androids: Bluetooth headsets for voice. -->
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
 
@@ -71,5 +75,24 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/shared_files" />
         </provider>
+
+        <!-- A file of an ephemeral message for another app to look at: out of memory, and only while the message is here. -->
+        <provider
+            android:name=".platform.EphemeralProvider"
+            android:authorities="${applicationId}.ephemeral"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+        <receiver android:name=".platform.NotifyActions" android:exported="false" />
+        <receiver android:name=".platform.StartAgain" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+        <service android:name=".platform.ConnectedService" android:exported="false" android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keeps the connections to the chat servers the person has added, so that messages reach this phone while the app is closed. Schatter has no push service. Off unless the person switches it on." />
+        </service>
     </application>
 </manifest>

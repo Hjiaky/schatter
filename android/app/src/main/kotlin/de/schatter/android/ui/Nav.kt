@@ -60,6 +60,7 @@ sealed interface Place {
     data class Reactions(val server: String, val message: Message) : Place
     data class Attach(val server: String, val channel: String) : Place
     data class Ephemeral(val server: String, val channel: String) : Place
+    data class EphemeralPicture(val server: String, val message: String, val file: Int) : Place
     /** [search]: with the keyboard up, to type what it is called. */
     data class Emoji(val pick: (String) -> Unit, val search: Boolean = false) : Place
     // people
@@ -74,7 +75,8 @@ sealed interface Place {
     data class ServerSettings(val server: String) : Place
     data class Invites(val server: String) : Place
     data class Groups(val server: String) : Place
-    data class Moderation(val server: String, val user: String?) : Place
+    /** [action]: `timeout`, `kick` or `ban`, where that was chosen already for [user]. */
+    data class Moderation(val server: String, val user: String?, val action: String? = null) : Place
     data class Notifications(val server: String, val channel: String?) : Place
     // files
     data class Files(val server: String, val channel: String?) : Place
@@ -93,6 +95,10 @@ sealed interface Place {
     /** [tab]: a page of the settings (SettingsPage.kt); without one, the list of them. */
     data class Settings(val tab: String = "") : Place
     data object Inbox : Place
+    /** How this phone notifies, and whether it stays connected. */
+    data object Notify : Place
+    /** Told once: what the app does while it is closed. */
+    data object WhileAway : Place
     /** A question before something that cannot be taken back. */
     data class Confirm(val title: String, val body: String, val action: String, val danger: Boolean = true, val run: () -> Unit) : Place
 }

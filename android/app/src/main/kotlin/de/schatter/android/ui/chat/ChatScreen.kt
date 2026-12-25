@@ -1,5 +1,7 @@
 package de.schatter.android.ui.chat
 
+import de.schatter.android.ui.parts.Count
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxScope
@@ -61,13 +63,17 @@ fun ColumnScope.ChatScreen(server: Server, channel: String) {
     Bar {
         MenuButton()
         if (dm != null) Peer(server, dm) else if (room != null) Room(server, room)
-        IconButton("bell", t("chat.inbox.open"), { app.nav.to(Place.Inbox) })
+        Box {
+            IconButton("bell", t("chat.inbox.open"), { app.nav.to(Place.Inbox) })
+            Count(app.inbox.unread, Modifier.align(Alignment.TopEnd).padding(top = S1))
+        }
         if (dm == null) {
             if (server.has("files")) IconButton("file", t("files.title"), { app.nav.to(Place.Files(server.address, channel)) })
             IconButton("users", t("chat.members"), { app.nav.drawer = Nav.Drawer.MEMBERS })
         }
     }
     MessageList(server, channel, server.logs[channel] ?: Log(), Modifier.weight(1f))
+    EphemeralStrip(server, channel)
     Composer(server, channel)
 }
 

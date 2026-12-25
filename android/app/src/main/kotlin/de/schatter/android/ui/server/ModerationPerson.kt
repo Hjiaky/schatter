@@ -1,5 +1,9 @@
 package de.schatter.android.ui.server
 
+import de.schatter.android.ui.people.hasRegular
+import de.schatter.android.ui.people.canBan
+import de.schatter.android.ui.people.canSetRole
+import de.schatter.android.ui.people.canModerate
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -55,7 +59,7 @@ internal class RoleStep(val role: Role, val label: String, val what: String)
 /** What [user]'s role can be changed to, in the steps of the web client's menu (PersonCard.svelte). */
 internal fun roleSteps(server: Server, user: String): List<RoleStep> {
     val theirs = server.members[user]?.role ?: return emptyList()
-    val base = if (hasRegular(server)) Role.REGULAR else Role.MEMBER
+    val base = if (server.hasRegular) Role.REGULAR else Role.MEMBER
     val guests = server.info?.guests == true
     val steps = when (theirs) {
         Role.ADMIN -> listOf(RoleStep(base, "people.removeAdmin", "android.mod.removeAdminBody"))
@@ -111,7 +115,7 @@ internal fun ColumnScope.OnePerson(server: Server, user: String, open: (Measure)
                     Role.MOD -> t("people.role.mod")
                     Role.REGULAR -> t("people.role.regular")
                     // Without the role between, everyone who joined is a member.
-                    Role.MEMBER -> t(if (hasRegular(server)) "people.role.member" else "people.role.regular")
+                    Role.MEMBER -> t(if (server.hasRegular) "people.role.member" else "people.role.regular")
                     Role.UNKNOWN -> null
                     null -> t("people.status.gone")
                 }
