@@ -254,6 +254,8 @@ pub(crate) struct Conn {
     me: String,
     /// How far each channel is read, as best known here.
     read: HashMap<String, i64>,
+    /// Mentions in a channel before the `read` frame that is being taken in.
+    mentions: u32,
     /// Marks the server is to be told, and when it was told last.
     owed: BTreeMap<String, i64>,
     read_at: Option<Instant>,
@@ -653,6 +655,13 @@ impl Worker {
     /// Before a frame changes the state: a page that takes the place of
     /// what is held makes room for itself.
     pub(crate) fn chat_before(&mut self, server: &str, frame: &Frame) -> Vec<Message> {
+        if let Frame::Read { channel, .. } = frame
+            && let Some(conn) = self.conns.get_mut(server)
+        {
+            let state = conn.state.as_ref();
+            let known = state.and_then(|s| s.channel(channel));
+            conn.chat.mentions = known.map_or(0, |c| c.mentions);
+        }
         let Frame::History {
             channel,
             messages,
@@ -760,7 +769,9 @@ impl Worker {
         };
         let Some(state) = &mut conn.state else { return };
         let before = if let Some(c) = state.channels.iter_mut().find(|c| c.id == channel) {
-            c.mentions = 0;
+            if seq >= c.last_seq {
+                c.mentions = 0;
+            }
             c.read_seq.replace(seq)
         } else if let Some(d) = state.dms.iter_mut().find(|d| d.channel == channel) {
             d.read_seq.replace(seq)
@@ -960,6 +971,11 @@ impl Worker {
                 let mut known = false;
                 if let Some(c) = state.channels.iter_mut().find(|c| c.id == *channel) {
                     c.read_seq = Some(seq);
+                    // Told of a place before the newest, late or from another
+                    // device: who was mentioned after it still is.
+                    if seq < c.last_seq {
+                        c.mentions = chat.mentions;
+                    }
                     known = true;
                 }
                 if let Some(d) = state.dms.iter_mut().find(|d| d.channel == *channel) {

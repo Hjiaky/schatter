@@ -433,3 +433,47 @@ async fn who_wrote_and_is_gone_is_asked_for_by_name() {
         .wait("his name", |u| u["former"][gus.id.as_str()] == "Gus")
         .await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mention_after_what_was_read_still_counts() {
+    let server = server().await;
+    let url = server.url.clone();
+    let (mut app, me, general) = olivia(&server).await;
+    let seqs = seed(&server, &general, &me, 0..2);
+    let sent = server.app.db.insert_message(&NewMessage {
+        id: &id(2),
+        channel: &general,
+        author: me.id(),
+        content: "you",
+        meta: None,
+        reply_to: None,
+        mentions: std::slice::from_ref(&app.id),
+        mention_all: false,
+        ts: 2,
+        sig: "",
+        files: &[],
+    });
+    let InsertMessage::Inserted(last) = sent.unwrap() else {
+        panic!("not taken");
+    };
+    let is = |u: &Value, read: i64, mentions: i64| {
+        u["channels"].as_array().is_some_and(|all| {
+            all.iter().any(|c| {
+                c["id"] == general.as_str() && c["read_seq"] == read && c["mentions"] == mentions
+            })
+        })
+    };
+    app.send(json!({ "area": "server", "t": "retry", "server": url }));
+    app.wait("the mention", |u| is(u, 0, 1)).await;
+    // Read up to before it, here and as the server answers.
+    app.send(cmd(&url, &general, "read", json!({ "seq": seqs[1] })));
+    app.wait("the answer", |u| {
+        u["frame"]["t"] == "read" && u["frame"]["seq"] == seqs[1]
+    })
+    .await;
+    app.forget();
+    app.send(cmd(&url, &general, "read", json!({ "seq": seqs[0] })));
+    app.wait("still there", |u| is(u, seqs[0], 1)).await;
+    app.send(cmd(&url, &general, "read", json!({ "seq": last.seq })));
+    app.wait("read", |u| is(u, last.seq, 0)).await;
+}
