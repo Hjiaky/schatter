@@ -91,6 +91,23 @@ class MessageMenuTest {
         }
     }
 
+    /** The error names the message, and nothing on the screen waits for it. */
+    @Test
+    fun whatAServerSaysAgainstAReactionIsHeard() {
+        val app = EphemeralWater.app(door)
+        compose.setContent { Root(app) }
+        val id = message(app, 4).id
+        fun refuse(ref: String, why: String) =
+            door.tell("""{"area":"server","t":"frame","server":"${Water.URL}","frame":{"t":"error","code":"rate_limited","message":"$why","ref":"$ref"}}""")
+        refuse(id, "not asked for")
+        compose.runOnIdle { app.core.chat.react(Water.URL, Water.GENERAL, id, "🎉", true) }
+        // What was refused before anything was done to it is not ours to say.
+        compose.waitForIdle()
+        app.nav.remark = null
+        refuse(id, "Slow down.")
+        compose.waitUntil(5000) { compose.waitForIdle(); app.nav.remark == "Slow down." }
+    }
+
     @Test
     fun aReplyAndAnEditGoToTheComposer() {
         val app = EphemeralWater.app(door)

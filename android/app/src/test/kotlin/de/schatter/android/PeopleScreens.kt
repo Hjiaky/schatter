@@ -40,6 +40,10 @@ class PeopleScreens {
         compose.mainClock.advanceTimeBy(1000)
         compose.waitForIdle()
         steps.forEach { it(); compose.mainClock.advanceTimeBy(500); compose.waitForIdle() }
+        // The picture behind a card is painted away from the screen.
+        Thread.sleep(400)
+        shadowOf(Looper.getMainLooper()).idle()
+        compose.waitForIdle()
         compose.onRoot().captureRoboImage("screenshots/people-$name.png")
     }
 

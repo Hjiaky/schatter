@@ -474,10 +474,27 @@ class Chat internal constructor(private val core: Core) {
     fun edit(server: String, channel: String, id: String, content: String, meta: String? = null) =
         to("edit", server, channel) { put("id", id); put("content", content); put("meta", meta) }
 
-    fun delete(server: String, channel: String, id: String) = to("delete", server, channel) { put("id", id) }
+    fun delete(server: String, channel: String, id: String) {
+        done(id)
+        to("delete", server, channel) { put("id", id) }
+    }
 
-    fun react(server: String, channel: String, id: String, emoji: String, on: Boolean) =
+    fun react(server: String, channel: String, id: String, emoji: String, on: Boolean) {
+        done(id)
         to("react", server, channel) { put("id", id); put("emoji", emoji); put("on", on) }
+    }
+
+    /** The messages something was done to last: what the server says against it names the message. */
+    private val doneTo = LinkedHashSet<String>()
+
+    private fun done(id: String) = synchronized(doneTo) {
+        doneTo -= id
+        doneTo += id
+        if (doneTo.size > 32) doneTo -= doneTo.first()
+    }
+
+    /** Whether a refusal that names [ref] is one of a deletion or a reaction, which nobody else says. */
+    internal fun wasDoneTo(ref: String?): Boolean = ref != null && synchronized(doneTo) { doneTo.remove(ref) }
 
     /** Read up to [seq]; further back than before, it is unread again from there, on this phone. */
     fun read(server: String, channel: String, seq: Long) = to("read", server, channel) { put("seq", seq) }

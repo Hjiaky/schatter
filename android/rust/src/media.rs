@@ -402,7 +402,7 @@ impl Worker {
                 let key = Key { server, kind, hash };
                 self.fetch(key, path, size, Asker::File(id)).await;
             }
-            // Package "files".
+            // Whoever asked no longer waits; the last one ends the fetch.
             Cmd::Cancel { id } => {
                 let asker = Asker::File(id);
                 self.media.0.state().jobs.retain(|_, job| {

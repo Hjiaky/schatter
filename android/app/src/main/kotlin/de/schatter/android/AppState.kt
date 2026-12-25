@@ -101,7 +101,7 @@ class AppState(val context: Context, door: Door = NativeDoor, seal: Seal = Keyst
         scope.launch {
             // What a server refuses without saying what is said to the person, as on the web.
             core.frames.collect { f ->
-                if (f.t == "error" && f.frame.text("ref") == null && !f.awaited) {
+                if (f.t == "error" && (f.frame.text("ref") == null || core.chat.wasDoneTo(f.frame.text("ref"))) && !f.awaited) {
                     nav.remark = if (f.frame.text("code") == "guest") "core.guest.refused" else f.frame.text("message") ?: f.frame.text("code")
                 }
             }
