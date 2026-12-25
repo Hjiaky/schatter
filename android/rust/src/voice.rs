@@ -106,7 +106,11 @@ pub enum Update {
 
 /// The doors for sound and pictures: cheap to clone, never waits.
 #[derive(Clone, Default)]
-pub struct Sound {}
+pub struct Sound {
+    /// The soundboard and the tones. What is sent goes through its `send`
+    /// after the gate, what is heard through its `hear` after the mixer.
+    pub board: crate::sounds::Board,
+}
 
 /// One encoded picture of a watched screen.
 pub struct Picture {
@@ -129,6 +133,7 @@ impl Sound {
     /// to be heard now.
     pub fn speaker(&self, out: &mut [f32]) {
         out.fill(0.0);
+        self.board.hear(out, false);
     }
 
     /// The next picture of a watched screen, if one is there in time.

@@ -3,6 +3,8 @@
 # its lock file nor its targets touch the server's.
 [workspace]
 resolver = "2"
+# Not a member, so that no check builds its tests (see its Cargo.toml).
+exclude = ["sound"]
 
 [package]
 name = "schatter-android"
@@ -24,10 +26,13 @@ schatter-proto = { path = "../../proto" }
 # Opus, the mixer and its jitter queues; not the sound card, which is Android's.
 schatter-audio = { path = "../../native/crates/audio", default-features = false }
 schatter-gate = { path = "../../native/crates/gate" }
+# Sound files of the soundboard, read by the native client's reader.
+schatter-sound = { path = "sound" }
 jni = { version = "0.21", default-features = false }
 log = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.11"
 # The address of a link as a browser reads it: for the native client's parser.
 url = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs"] }

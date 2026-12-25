@@ -26,7 +26,7 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use crate::pure::canonical;
-use crate::{chat, media, retry, voice};
+use crate::{chat, media, retry, sounds, voice};
 
 /// The most servers there can be, as in the native client.
 pub const MAX_SERVERS: usize = 64;
@@ -88,6 +88,7 @@ pub enum Cmd {
     Chat(chat::Cmd),
     Voice(voice::Cmd),
     Media(media::Cmd),
+    Sounds(sounds::Cmd),
 }
 
 #[derive(Debug, Deserialize)]
@@ -149,6 +150,7 @@ pub enum Update {
     Chat(chat::Update),
     Voice(voice::Update),
     Media(media::Update),
+    Sounds(sounds::Update),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -399,6 +401,7 @@ pub(crate) struct Worker {
     pub(crate) voice: voice::Voice,
     #[allow(dead_code)] // until packages "pictures" and "files"
     pub(crate) media: media::Media,
+    pub(crate) sounds: sounds::Sounds,
 }
 
 impl Worker {
@@ -408,6 +411,7 @@ impl Worker {
             identities: identities(config.identities),
             conns: BTreeMap::new(),
             kept: config.servers,
+            sounds: sounds::Sounds::new(out.clone(), sound.board.clone()),
             voice: voice::Voice::new(out.clone(), sound),
             media: media::Media::new(out.clone(), config.cache),
             out,
@@ -477,6 +481,7 @@ impl Worker {
             Cmd::Chat(cmd) => self.chat_command(cmd).await,
             Cmd::Voice(cmd) => self.voice_command(cmd).await,
             Cmd::Media(cmd) => self.media_command(cmd).await,
+            Cmd::Sounds(cmd) => self.sounds_command(cmd).await,
         }
     }
 
