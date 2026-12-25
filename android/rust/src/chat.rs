@@ -119,6 +119,12 @@ impl Conn {
     pub(crate) fn dirty(&self) -> bool {
         !self.changed.is_empty()
     }
+
+    /// The channels on the screen that show their newest message.
+    pub(crate) fn at_newest(&self, state: &schatter_core::State) -> Vec<String> {
+        let newest = |c: &&String| state.log(c).is_none_or(|log| !log.more_after);
+        self.open.iter().filter(newest).cloned().collect()
+    }
 }
 
 /// The most logs told at once: what is on a screen, and a little more.

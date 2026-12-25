@@ -162,6 +162,7 @@ class Core(private val door: Door = NativeDoor) {
                     info = u.read("info") ?: it.info,
                     channels = u.read("channels") ?: it.channels,
                     dms = u.read("dms") ?: it.dms,
+                    dmMentions = u.read("dm_mentions") ?: it.dmMentions,
                     groups = u.read("groups") ?: it.groups,
                     members = u.read<List<Member>>("members")?.associateBy(Member::id) ?: it.members,
                     former = u.read("former") ?: it.former,
