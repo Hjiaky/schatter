@@ -1,0 +1,39 @@
+package de.schatter.android.platform
+
+import de.schatter.android.ui.theme.Accent
+import kotlinx.serialization.Serializable
+
+/**
+ * What the person chose, named and with defaults as in the web client
+ * (client/src/lib/settings.svelte.ts). A field needs a default: what was kept before does not have it.
+ */
+@Serializable
+data class Settings(
+    /** An id of the themes, or `system`. */
+    val theme: String = "system",
+    val accent: Accent? = null,
+    val faces: Boolean = true,
+    val lessMotion: Boolean = false,
+    /** `en`, `de` or `system`. */
+    val language: String = "system",
+    /** `vad`: only while speaking. `open`: always. `ptt`: while the button is held. */
+    val mode: String = "vad",
+    val gateThreshold: Float = -45f,
+    val gateHold: Int = 300,
+    val echoCancellation: Boolean = true,
+    val noiseSuppression: Boolean = true,
+    val autoGainControl: Boolean = true,
+    val joinMuted: Boolean = false,
+    val volumes: Map<String, Float> = emptyMap(),
+    val screenVolumes: Map<String, Float> = emptyMap(),
+    val sounds: Boolean = true,
+    val cueVolume: Float = 0.6f,
+    val soundVolume: Float = 0.6f,
+    val notifications: Boolean = true,
+    val notifyPreview: Boolean = true,
+    val notifyReactions: Boolean = false,
+    val dnd: Boolean = false,
+    val stripLocation: Boolean = true,
+    val dmsFolded: Boolean = false,
+    val archiveFolded: Boolean = true,
+)

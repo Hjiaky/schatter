@@ -1,0 +1,34 @@
+//! The Rust side of the Android app: the core every Schatter client in Rust
+//! is built on (`core/`), behind a door Kotlin can use.
+//!
+//! What a server says is held to account in the core and here; Kotlin draws
+//! what comes out and says what the person wants. The door is narrow:
+//!
+//! - [`engine`] runs the connections. It takes commands ([`Cmd`]) and gives
+//!   updates ([`Update`]), both as JSON, so that a field added on one side
+//!   needs no glue on the other. Each area of the client has a module of its
+//!   own with its own commands and updates.
+//! - [`pure`] are questions with an answer and no connection: identities,
+//!   links, how a text is marked up.
+//! - [`jni`] is the door itself: the functions `Native.kt` declares.
+//!
+//! Sound and pictures do not go through JSON: see [`voice`].
+
+pub mod chat;
+pub mod engine;
+mod jni;
+/// The parser of the native client, from where it lives: one reading of a
+/// message for both.
+#[allow(dead_code)]
+#[path = "../../../native/src/ui/markup.rs"]
+mod markup;
+pub mod media;
+pub mod pure;
+/// When a lost server is tried again: the native client's schedule, which
+/// is the web client's.
+#[allow(dead_code)]
+#[path = "../../../native/src/retry.rs"]
+mod retry;
+pub mod voice;
+
+pub use engine::{Cmd, Config, Engine, Update};

@@ -1,0 +1,9 @@
+.gradle/
+.kotlin/
+build/
+local.properties
+*.keystore
+*.jks
+/rust/target
+# Pictures the tests make: a person looks at them, nothing is compared.
+/app/screenshots

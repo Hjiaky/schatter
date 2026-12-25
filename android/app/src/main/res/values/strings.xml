@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Only the name: every other word is in the assets (ui/Words.kt). -->
+    <string name="app_name">Schatter</string>
+</resources>

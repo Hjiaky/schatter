@@ -1,0 +1,63 @@
+# Schatter for Android
+
+A native app in Kotlin (Jetpack Compose) on the Rust core that `native/` uses
+too (`core/`). It takes the place of the app 0.2.0-rc1, keeps its
+application id, its key and what it stored, and is told apart from it by its
+version (0.3.0).
+
+**There are no games in it for now.** Where a game is announced, the app says
+in one line that it is played on a computer.
+
+## How it is put together
+
+| Path | What it is |
+|---|---|
+| `rust/` | the crate behind JNI, a workspace of its own. `engine.rs` runs a connection per server and gathers what changed; `chat.rs`, `voice.rs`, `media.rs` are an area each, with its commands and updates; `pure.rs` answers questions that need no server; `jni.rs` is the door |
+| `app/…/core/` | the other side of the door: `Core.kt` keeps the state as flows and sends commands, `Wire.kt` the protocol's shapes, `State.kt` the app's |
+| `app/…/platform/` | what only a phone has: storage and the Keystore, notifications, the service of a call, sound in and out |
+| `app/…/ui/` | the screens. `Nav.kt` says where one is and lists everything that can open (`Place`), `Places.kt` what draws each; `parts/` the shared controls; `theme/` colours, spaces, type |
+| `locales/` | words only this app needs |
+
+Commands go down as JSON (`{"area": "chat", "t": "say", …}`) and updates come
+up the same way. `core.ask` sends any unsigned request of the protocol and
+`core.act` any signed action, so most of moderation, files and settings needs
+no Rust. Sound and pictures of a shared screen have doors of their own.
+
+What the web client already has is not written again: the build reads its
+words, themes, icons and emoji (`FromClient` in `app/build.gradle.kts`), and
+the core reads messages with `native/`'s parser. So they cannot fall behind.
+
+## Rules
+
+- **The core trusts no server, and neither does this app** (CLAUDE.md, "The
+  core trusts no server"). What comes in is a server's word: it may be too
+  long, wrong, turned around or a lie. It has an end, never crashes the app,
+  and what nobody signed is shown as that.
+- **The same words and the same behaviour as the web client.** Look up in
+  `client/src` how a thing behaves before building it. New words only where a
+  phone needs its own, in both `locales/`.
+- **Made for a thumb.** What is a menu or a dialog on a desk is a `Sheet`; a
+  long press is the right click; nothing one presses is lower than `Touch`.
+- Only the names of `ui/theme` and the parts of `ui/parts`: no colour, size or
+  text style of a screen's own, and no Material.
+- Everything one can press says what it does to a screen reader; motion stops
+  where `LocalCalm` says so.
+- Comments and commit messages as in the rest of the repository: plain
+  sentences that say why.
+
+## Building and testing
+
+Needs the Android SDK (platform 37), a JDK 21, Rust 1.95 and, for an APK, the
+NDK 29.0.14206865 (`sdkmanager 'ndk;29.0.14206865'`) and the Rust targets
+`aarch64-linux-android`, `armv7-linux-androideabi`, `x86_64-linux-android`.
+
+```bash
+(cd rust && cargo fmt && cargo clippy --all-targets && cargo test)
+./gradlew :app:testDebugUnitTest -Pabi=x86_64
+./gradlew :app:assembleRelease -Pabi=arm64-v8a
+```
+
+The unit tests need no phone: they load the core built for this computer.
+`ServerTest` goes the whole way to a real server; `Screenshots` draws the
+screens into `app/screenshots/`, for a person to look at. `Script.kt` has a
+server with people in it for tests of a screen, and records what the app sends.
