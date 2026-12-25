@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!-- The surface of the Moss theme (client/src/theme/themes.css), light; dark in values-night. -->
+    <color name="ground">#F6F3EB</color>
+    <!-- The ground of the mark, in every theme. -->
     <color name="ground_dark">#1B1A17</color>
 </resources>

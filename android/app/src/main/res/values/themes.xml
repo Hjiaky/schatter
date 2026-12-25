@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Only what shows before Compose draws: the window's ground, the Moss theme's dark one. -->
+    <!-- Only what shows before Compose draws: the mark on the ground of the Moss theme, as the phone is dark or light. -->
     <style name="Theme.Schatter" parent="android:Theme.Material.NoActionBar">
-        <item name="android:windowBackground">@color/ground_dark</item>
+        <item name="android:windowBackground">@drawable/splash</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
     </style>
