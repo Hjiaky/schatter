@@ -43,7 +43,10 @@ import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -91,9 +94,10 @@ fun Modifier.press(
     val source = remember { MutableInteractionSource() }
     val down by source.collectIsPressedAsState()
     return this
+        // The ground fades too, or a button that cannot be pressed looks as if it could.
+        .alpha(if (enabled) 1f else 0.5f)
         .clip(RoundedCornerShape(radius))
         .background(if (down && enabled) pressed else ground)
-        .alpha(if (enabled) 1f else 0.5f)
         .combinedClickable(source, indication = null, enabled = enabled, role = role, onLongClick = onLong, onClick = onClick)
         .then(if (label != null) Modifier.semantics { contentDescription = label } else Modifier)
 }
@@ -205,7 +209,7 @@ fun Dot(modifier: Modifier = Modifier, color: Color = look.accent) = Box(modifie
 fun Toggle(text: String, on: Boolean, onChange: (Boolean) -> Unit, modifier: Modifier = Modifier, hint: String? = null, enabled: Boolean = true) {
     val l = look
     Row(
-        modifier.fillMaxWidth().press({ onChange(!on) }, enabled, role = Role.Switch).heightIn(min = Touch).padding(vertical = S2),
+        modifier.fillMaxWidth().press({ onChange(!on) }, enabled, role = Role.Switch).semantics { toggleableState = ToggleableState(on) }.heightIn(min = Touch).padding(vertical = S2),
         Arrangement.spacedBy(S4), Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
@@ -226,7 +230,7 @@ fun <T> Segments(options: List<Pair<T, String>>, chosen: T, onChoose: (T) -> Uni
         for ((value, text) in options) {
             val on = value == chosen
             Box(
-                Modifier.weight(1f).press({ onChoose(value) }, radius = RadiusXs, ground = if (on) l.surface else Color.Transparent, role = Role.RadioButton).heightIn(min = 36.dp),
+                Modifier.weight(1f).press({ onChoose(value) }, radius = RadiusXs, ground = if (on) l.surface else Color.Transparent, role = Role.RadioButton).semantics { selected = on }.heightIn(min = 36.dp),
                 Alignment.Center,
             ) { Say(text, style = Small, color = if (on) l.text else l.text2, align = TextAlign.Center, lines = 2) }
         }
