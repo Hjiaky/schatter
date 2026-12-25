@@ -70,14 +70,6 @@ class PhoneVoice(
         scope.launch {
             settings.map { MicSettings(it.echoCancellation, it.noiseSuppression, it.autoGainControl) }.distinctUntilChanged().collect { sound.settings = it }
         }
-        scope.launch {
-            // What of the microphone is sent is the core's to decide, and it is told with every call.
-            combine(core.call.map { it.on }, settings.map { Triple(it.mode, it.noiseSuppression, it.gateThreshold) }) { on, gate -> gate.takeIf { on } }
-                .distinctUntilChanged().collect { gate ->
-                    val (mode, suppress, threshold) = gate ?: return@collect
-                    core.voice.gate(when (mode) { "open" -> "open"; "ptt" -> "push"; else -> "voice" }, suppress, threshold)
-                }
-        }
         scope.launch { routes.collect { atEar() } }
     }
 

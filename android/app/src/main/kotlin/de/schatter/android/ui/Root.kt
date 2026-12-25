@@ -43,7 +43,7 @@ fun Root(state: AppState) {
     val identities by state.identities.collectAsStateWithLifecycle()
     LaunchedEffect(settings.language) { Words.use(settings.language) }
     CompositionLocalProvider(LocalApp provides state) {
-        SchatterTheme(settings.theme, settings.accent, settings.lessMotion) {
+        SchatterTheme(settings.theme, settings.accent, settings.lessMotion, settings.faces) {
             Box(Modifier.fillMaxSize().background(look.surface)) {
                 if (identities.isEmpty()) Welcome() else Shell()
                 val nav = state.nav

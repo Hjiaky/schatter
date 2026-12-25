@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.em
 import androidx.compose.ui.platform.LocalDensity
 import de.schatter.android.core.Server
 import de.schatter.android.ui.theme.LocalCalm
+import de.schatter.android.ui.theme.LocalFaces
 import de.schatter.android.ui.theme.look
 import kotlinx.coroutines.delay
 import kotlin.math.max
@@ -74,7 +75,7 @@ fun initials(name: String): String {
 
 /** Someone's picture; without one, their face, or their initials where [faces] is off. A bot is always a robot. */
 @Composable
-fun Avatar(server: Server?, user: String, size: Dp, modifier: Modifier = Modifier, speaking: Boolean = false, dim: Boolean = false, faces: Boolean = true) {
+fun Avatar(server: Server?, user: String, size: Dp, modifier: Modifier = Modifier, speaking: Boolean = false, dim: Boolean = false, faces: Boolean = LocalFaces.current) {
     val member = server?.members?.get(user)
     val picture = if (member?.bot == true) null else picture(server, "avatar", member?.avatar)
     val calm = LocalCalm.current

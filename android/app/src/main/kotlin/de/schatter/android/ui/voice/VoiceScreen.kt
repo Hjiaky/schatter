@@ -203,7 +203,7 @@ fun CallBar(server: Server?, channel: String?) {
 
 /** Why a call ended, with the server's name in it. */
 private fun AppState.whyEnded(call: CallState): String =
-    call.why?.let { t(it, "server" to (core.server(call.server)?.name ?: "")) } ?: ""
+    call.detail?.ifBlank { null } ?: call.why?.let { t(it, "server" to (core.server(call.server)?.name ?: "")) } ?: ""
 
 /** How the call is and, with [place], where, in two lines; a tap opens its page. */
 @Composable
