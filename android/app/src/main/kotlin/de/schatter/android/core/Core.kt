@@ -242,16 +242,21 @@ class Core(private val door: Door = NativeDoor) {
      */
     suspend fun act(server: String, k: String, fields: JsonObjectBuilder.() -> Unit = {}): String? {
         val id = newId()
+        return confirmed(server, id, "acted") {
+            send("server", "act") {
+                put("server", server); put("id", id); put("action", buildJsonObject { put("k", k); fields() })
+            }
+        }
+    }
+
+    /** [ask]s under [id], and waits for the frame [yes] with it (null) or for what was said instead. */
+    private suspend fun confirmed(server: String, id: String, yes: String, ask: () -> Unit): String? {
         val answer = withTimeoutOrNull(10_000) {
-            frames.onSubscription {
-                send("server", "act") {
-                    put("server", server); put("id", id); put("action", buildJsonObject { put("k", k); fields() })
-                }
-            }.first {
-                it.server == server && ((it.t == "acted" && it.frame.text("id") == id) || (it.t == "error" && it.frame.text("ref") == id))
+            frames.onSubscription { ask() }.first {
+                it.server == server && ((it.t == yes && it.frame.text("id") == id) || (it.t == "error" && it.frame.text("ref") == id))
             }
         } ?: return "core.conn.noResponse"
-        return if (answer.t == "acted") null else answer.frame.text("message") ?: answer.frame.text("code") ?: ""
+        return if (answer.t == yes) null else answer.frame.text("message") ?: answer.frame.text("code") ?: ""
     }
 
     // --------------------------------------------------------------- servers
@@ -272,8 +277,13 @@ class Core(private val door: Door = NativeDoor) {
 
     fun identities(all: List<Own>) = send("server", "identities") { putJsonArray("identities") { all.forEach { add(own(it)) } } }
 
-    fun poke(server: String, user: String, text: String) =
-        send("server", "poke") { put("server", server); put("user", user); put("text", text) }
+    /** Asks [user] for their attention. Returns null when it reached them, or what was said instead. */
+    suspend fun poke(server: String, user: String, text: String): String? {
+        val id = newId()
+        return confirmed(server, id, "poked") {
+            send("server", "poke") { put("server", server); put("id", id); put("user", user); put("text", text) }
+        }
+    }
 
     // ------------------------------------------------------- without a server
 
