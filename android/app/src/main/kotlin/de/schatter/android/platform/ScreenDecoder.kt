@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
+import de.schatter.android.core.Native
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -42,9 +43,19 @@ interface Pictures {
     fun next(millis: Int): Encoded?
 }
 
-/** The core's pictures. After a lost one it gives nothing more of that screen until the next key picture. */
+/**
+ * The core's pictures (android/rust/src/voice/media.rs). After a loss it hands over nothing more of
+ * that screen until a key frame, which it asks for itself, so none of these is [Encoded.lost].
+ */
 object CorePictures : Pictures {
-    override fun next(millis: Int): Encoded? = Native.picture(millis)?.let { Encoded(it.user, it.mime, it.data) }
+    override fun next(millis: Int): Encoded? {
+        val from = SystemClock.elapsedRealtime()
+        Native.picture(millis)?.let { return Encoded(it.user, it.mime, it.data) }
+        // Without an engine it says so at once, and whoever asks again and again would never rest.
+        val left = millis - (SystemClock.elapsedRealtime() - from)
+        if (left > 0) Thread.sleep(left)
+        return null
+    }
 }
 
 // ------------------------------------------------------------------- what a picture says of itself
@@ -322,8 +333,8 @@ class ScreenDecoder(
     private val lock = ReentrantLock(true)
     @Volatile private var running = false
     @Volatile private var machines: Machines? = null
-    /** A surface has been there: before that, what comes is left where it is. */
-    @Volatile private var begun = false
+    /** A surface has been there. */
+    private var begun = false
 
     private var user = ""
     private var machine: Machine? = null
@@ -413,13 +424,17 @@ class ScreenDecoder(
 
     /** One round: takes what has come, and draws what is ready. */
     internal fun step() {
-        if (!begun) return Thread.sleep(IDLE_MS.toLong())
+        if (machines == null) {
+            // The surface went while the lock could not be had.
+            lock.withLock { if (machines == null && machine != null) drop() }
+            // Nobody sees the pictures. They stay where they are: the core stops keeping them, and
+            // asking the sharer for key frames, when nobody takes them.
+            return Thread.sleep(IDLE_MS.toLong())
+        }
         // A picture that is being decoded is ready in a moment, one that is not there may take long.
         val soon = lock.withLock { owed > 0 && now() - put < SOON_MS }
         val first = pictures.next(if (soon) BUSY_MS else IDLE_MS)
         lock.withLock {
-            // The surface went while the lock could not be had.
-            if (machines == null && machine != null) drop()
             if (first != null) take(first)
             draw()
             if (waiting && machines != null && !_shown.value.broken) want()
@@ -430,7 +445,7 @@ class ScreenDecoder(
         val came = arrayListOf(first)
         while (came.size < BATCH) came += pictures.next(0) ?: break
         val ours = came.filter { it.user == user && it.data.isNotEmpty() }
-        // Nobody sees them: they are only taken out of the way.
+        // The surface has just gone, or the phone cannot show them: they are only taken out of the way.
         if (machines == null || _shown.value.broken) {
             if (ours.isNotEmpty()) waiting = true
             return
