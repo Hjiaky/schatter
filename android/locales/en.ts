@@ -161,4 +161,6 @@ export default {
   'android.file.notSaved': 'It could not be saved.',
   'android.file.zoomIn': 'Zoom in',
   'android.file.zoomOut': 'Zoom out',
+  'android.poke.title': 'Poke {name}',
+  'android.poke.back': 'Poke back',
 };

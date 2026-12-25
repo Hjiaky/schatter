@@ -138,8 +138,11 @@ pub enum ServerCmd {
         id: Option<String>,
         action: Action,
     },
+    /// `id` comes back in the frame `poked`, or as `ref` of an `error`.
     Poke {
         server: String,
+        #[serde(default)]
+        id: Option<String>,
         user: String,
         #[serde(default)]
         text: String,
@@ -603,12 +606,21 @@ impl Worker {
                     }
                 });
             }
-            ServerCmd::Poke { server, user, text } => {
+            ServerCmd::Poke {
+                server,
+                id,
+                user,
+                text,
+            } => {
                 if let Some(handle) = self.handle(&server) {
                     let out = self.out.clone();
                     tokio::spawn(async move {
-                        if let Err(e) = handle.poke(&user, &text).await {
-                            out.tell(refusal(&server, None, &e)).await;
+                        let done = match &id {
+                            Some(id) => handle.poke_as(id, &user, &text).await,
+                            None => handle.poke(&user, &text).await.map(drop),
+                        };
+                        if let Err(e) = done {
+                            out.tell(refusal(&server, id, &e)).await;
                         }
                     });
                 }

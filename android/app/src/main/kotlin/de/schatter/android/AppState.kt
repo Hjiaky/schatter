@@ -21,6 +21,7 @@ import de.schatter.android.ui.Words
 import de.schatter.android.ui.chat.Composers
 import de.schatter.android.ui.chat.Composing
 import de.schatter.android.ui.parts.Pictures
+import de.schatter.android.ui.people.Pokes
 import de.schatter.android.ui.voice.keepVolumes
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -43,6 +44,7 @@ class AppState(val context: Context, door: Door = NativeDoor, seal: Seal = Keyst
     val composers = Composers(context, scope, core, nav)
     val lookups = Lookups(core, scope)
     val pictures = Pictures(core, scope, Pictures.room(context))
+    val pokes = Pokes(this)
 
     private val _identities = MutableStateFlow(store.identities { secret, name -> core.identityOf(secret, name).getOrNull() })
     /** The person's identities; the first is the one used where none is named. Empty: nobody yet. */

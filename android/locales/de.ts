@@ -164,5 +164,7 @@ const de: Record<keyof typeof en, string> = {
   'android.file.notSaved': 'Das Speichern ist fehlgeschlagen.',
   'android.file.zoomIn': 'Vergrößern',
   'android.file.zoomOut': 'Verkleinern',
+  'android.poke.title': '{name} anstupsen',
+  'android.poke.back': 'Zurückstupsen',
 };
 export default de;

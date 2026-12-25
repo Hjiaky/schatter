@@ -456,22 +456,28 @@ impl Handle {
     /// empty; returns the poke's id, which the server confirms with
     /// `poked` or refuses with an `error` that refers to it.
     pub async fn poke(&self, to: &str, text: &str) -> Result<String> {
+        let id = new_id()?;
+        self.poke_as(&id, to, text).await?;
+        Ok(id)
+    }
+
+    /// [`Handle::poke`] under an id the caller made with [`new_id`].
+    pub async fn poke_as(&self, id: &str, to: &str, text: &str) -> Result<()> {
+        check_id(id)?;
         check_line(to)?;
         if !poke_text_ok(text) {
             return Err(Error::Invalid("a poke longer than a line"));
         }
-        let id = new_id()?;
         let ts = now_ms();
-        let payload = proto::poke_payload(self.server_id(), to, &id, ts, text);
+        let payload = proto::poke_payload(self.server_id(), to, id, ts, text);
         self.request(Request::Poke {
             to: to.to_owned(),
-            id: id.clone(),
+            id: id.to_owned(),
             ts,
             text: text.to_owned(),
             sig: self.shared.identity.sign(&payload),
         })
-        .await?;
-        Ok(id)
+        .await
     }
 
     /// Deletes a message: one's own, or as a moderator.
