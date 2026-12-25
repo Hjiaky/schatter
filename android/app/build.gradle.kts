@@ -106,6 +106,8 @@ dependencies {
     implementation(libs.lifecycle.runtime)
     implementation(libs.lifecycle.process)
     implementation(libs.core.ktx)
+    // Reads the QR code of an invite; no services of the phone's.
+    implementation(libs.zxing)
 
     testImplementation(libs.junit)
     testImplementation(libs.coroutines.test)

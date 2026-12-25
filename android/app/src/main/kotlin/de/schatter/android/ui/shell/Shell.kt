@@ -5,14 +5,12 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
@@ -24,18 +22,16 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import de.schatter.android.core.ChannelKind
-import de.schatter.android.core.Server
-import de.schatter.android.core.Status
 import de.schatter.android.ui.Nav
 import de.schatter.android.ui.Place
 import de.schatter.android.ui.app
 import de.schatter.android.ui.chat.ChatScreen
 import de.schatter.android.ui.parts.Bar
-import de.schatter.android.ui.parts.Button
 import de.schatter.android.ui.parts.IconButton
-import de.schatter.android.ui.parts.Kind
-import de.schatter.android.ui.parts.Say
 import de.schatter.android.ui.people.MemberList
+import de.schatter.android.ui.setup.ConnectionLine
+import de.schatter.android.ui.setup.ConnectionState
+import de.schatter.android.ui.setup.stuck
 import de.schatter.android.ui.t
 import de.schatter.android.ui.theme.*
 import de.schatter.android.ui.voice.VoiceScreen
@@ -55,8 +51,13 @@ fun Shell() {
 
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+            if (server != null && channel != null && server.info != null) ConnectionLine(server)
             when {
-                server == null || channel == null || server.info == null -> ConnState(server)
+                // Also over a chat that is known: a server with another key is not looked past.
+                server == null || channel == null || server.info == null || server.stuck -> {
+                    Bar { IconButton("menu", t("sidebar.nav.open"), { nav.drawer = Nav.Drawer.NAV }) }
+                    ConnectionState(server, Modifier.weight(1f))
+                }
                 server.channel(channel)?.kind == ChannelKind.VOICE -> VoiceScreen(server, channel)
                 else -> ChatScreen(server, channel)
             }
@@ -87,26 +88,5 @@ private fun Drawer(open: Boolean, left: Boolean, onClose: () -> Unit, content: @
                 .offset(x = width * (1 - shown) * if (left) -1f else 1f).width(width).fillMaxHeight()
                 .background(look.surfaceSide),
         ) { content() }
-    }
-}
-
-/** What is said where a chat would be, while there is none (client/src/components/ConnState.svelte). NOT FINISHED. */
-@Composable
-private fun ConnState(server: Server?) {
-    val app = app
-    Bar { IconButton("menu", t("sidebar.nav.open"), { app.nav.drawer = Nav.Drawer.NAV }) }
-    Column(Modifier.fillMaxSize().padding(S6), Arrangement.spacedBy(S4, Alignment.CenterVertically), Alignment.CenterHorizontally) {
-        if (server == null) {
-            Say(t("sidebar.conn.addToBegin"), color = look.text2)
-            Button(t("sidebar.addServer"), { app.nav.up(Place.AddServer) }, kind = Kind.PRIMARY)
-        } else {
-            Say(server.why?.let { t(it, "name" to server.name, "server" to server.detail) } ?: server.name, color = look.text2)
-            when {
-                server.changed -> Button(t("sidebar.conn.trustIdentity"), { app.trust(server.address) }, kind = Kind.DANGER)
-                server.status in listOf(Status.OFFLINE, Status.UNREACHABLE, Status.FAILED) ->
-                    Button(t("sidebar.conn.tryNow"), { app.core.retry(server.address) })
-                else -> {}
-            }
-        }
     }
 }

@@ -127,7 +127,8 @@ fun Button(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (icon != null) Icon(icon, color = ink)
-        Say(text, color = ink, lines = 1)
+        // Large type and long words take a second line rather than an ellipsis.
+        Say(text, color = ink, align = TextAlign.Center, lines = 2)
     }
 }
 
