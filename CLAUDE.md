@@ -5,7 +5,9 @@ Self-hosted voice and text chat: a Rust server (`server/`), a Svelte client
 core of a client in Rust (identity, session, state, voice), `proto/` the
 strings that get signed, which server and core both take from there, and
 `native/` a desktop client on the core (its own workspace: see
-`native/README.md`, and never run `cargo update` there). How it works and
+`native/README.md`, and never run `cargo update` there). `android/` is an app
+for Android on the core too (Kotlin, its Rust side `android/rust` a workspace
+of its own: see `android/README.md`). How it works and
 why is in `docs/ARCHITECTURE.md`; read it before changing the protocol.
 
 ## Both clients, always together
@@ -77,6 +79,10 @@ node e2e/perf.mjs && node e2e/perf.mjs --desktop   # same needs, and `npm ci` in
 
 # after a change under native/, core/ or proto/ (needs the libraries in native/README.md):
 (cd native && cargo fmt --all && cargo clippy --workspace --all-targets && cargo test --workspace && ./e2e.sh && ./interop.sh)
+
+# after a change under android/, core/, proto/, native/crates/ or client/src/locales (needs the Android SDK, android/README.md):
+(cd android/rust && cargo fmt --all && cargo clippy --all-targets && cargo test)
+(cd android && ./gradlew :app:testDebugUnitTest :app:lintDebug -Pabi=x86_64)
 
 # after a change under server/, core/ or proto/: the fuzz and attack crates, each its own workspace, still build
 (cd fuzz && cargo check --locked --all-targets) && (cd fuzz-core && cargo check --locked --all-targets)
