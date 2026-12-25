@@ -1,6 +1,5 @@
 package de.schatter.android.platform
 
-import de.schatter.android.core.Native
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaCodecList
