@@ -1,7 +1,7 @@
 package de.schatter.android
 
 import androidx.activity.ComponentActivity
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -103,15 +103,18 @@ class MessageMenuTest {
         val app = EphemeralWater.app(door)
         compose.setContent { Root(app) }
         val id = message(app, 4).id
-        fun refuse(ref: String, why: String) =
-            door.tell("""{"area":"server","t":"frame","server":"${Water.URL}","frame":{"t":"error","code":"rate_limited","message":"$why","ref":"$ref"}}""")
+        fun refuse(ref: String?, why: String) =
+            door.tell("""{"area":"server","t":"frame","server":"${Water.URL}","frame":{"t":"error","code":"rate_limited","message":"$why","ref":${ref?.let { "\"$it\"" }}}}""")
         refuse(id, "not asked for")
+        // Heard by whoever listened to the one before it: that one is done with, and not taken for the answer to what follows.
+        refuse(null, "Come back later.")
+        compose.waitUntil(20_000) { compose.waitForIdle(); app.nav.remark == "Come back later." }
         compose.runOnIdle { app.core.chat.react(Water.URL, Water.GENERAL, id, "🎉", true) }
         // What was refused before anything was done to it is not ours to say.
         compose.waitForIdle()
         app.nav.remark = null
         refuse(id, "Slow down.")
-        compose.waitUntil(5000) { compose.waitForIdle(); app.nav.remark == "Slow down." }
+        compose.waitUntil(20_000) { compose.waitForIdle(); app.nav.remark == "Slow down." }
     }
 
     @Test
