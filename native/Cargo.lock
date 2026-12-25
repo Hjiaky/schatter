@@ -5326,7 +5326,6 @@ dependencies = [
  "ksni",
  "log",
  "opus",
- "resvg",
  "rune",
  "rune-fx",
  "schatter-audio",
@@ -5336,6 +5335,7 @@ dependencies = [
  "schatter-proto",
  "schatter-server",
  "schatter-share",
+ "schatter-skin",
  "schatter-video",
  "serde",
  "serde_json",
@@ -5406,6 +5406,14 @@ dependencies = [
  "windows-core 0.62.2",
  "windows-sys 0.59.0",
  "x11rb",
+]
+
+[[package]]
+name = "schatter-skin"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "resvg",
 ]
 
 [[package]]

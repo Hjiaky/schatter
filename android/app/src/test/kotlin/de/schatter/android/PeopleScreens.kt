@@ -104,8 +104,8 @@ class PeopleScreens {
         card("card-moderation-de", Crowd.lars, "dawn", "de", updates = listOf(Crowd.state("mod")))
     }
     @Test fun cardGroups() {
-        press("Groups"); press("Give cases")
-        card("card-groups-gift", Crowd.anna, "plum")
+        press("Groups")
+        card("card-groups", Crowd.anna, "plum")
     }
 
     @Test fun poke() = shot("poke", "moss-light") { it.nav.up(Place.Poke(Water.URL, Water.mei)) }

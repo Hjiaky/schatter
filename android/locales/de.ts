@@ -212,5 +212,7 @@ const de: Record<keyof typeof en, string> = {
   'android.eph.open': 'Öffnen',
   'android.eph.elsewhere': 'Sie wird in einer anderen App geöffnet, die sie lesen und auch behalten kann.',
   'android.eph.noApp': 'Keine App auf diesem Telefon kann das.',
+  'android.cases.fewer': 'Eine weniger',
+  'android.cases.more': 'Eine mehr',
 };
 export default de;

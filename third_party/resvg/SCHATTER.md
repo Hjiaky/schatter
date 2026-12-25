@@ -3,11 +3,12 @@
 This is a copy of [resvg](https://github.com/linebender/resvg) 0.45.1 as
 crates.io has it. resvg is under the Apache License 2.0 or the MIT licence
 (`LICENSE-APACHE`, `LICENSE-MIT` here); the files here stay under those
-licences, not Schatter's. `native/Cargo.toml` takes resvg from here
-(`[patch.crates-io]`), and `native/Cargo.lock` differs from crates.io's
-resvg by two lines: its entry has no `source` and no `checksum`.
+licences, not Schatter's. `native/Cargo.toml` and `android/rust/Cargo.toml`
+take resvg from here (`[patch.crates-io]`), and their `Cargo.lock`s differ
+from crates.io's resvg by two lines: its entry has no `source` and no
+`checksum`.
 
-The program draws the pictures out of cases (`native/src/skin.rs`) from the
+The program draws the pictures out of cases (`native/crates/skin`) from the
 same SVG the web client writes (`client/src/lib/skin.ts`); a browser draws
 it there, resvg here. Several finishes came out wholly otherwise: haze all
 but empty, flames without their flames, and the noise of smoke, camo,

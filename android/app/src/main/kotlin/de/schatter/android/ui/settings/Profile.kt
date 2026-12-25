@@ -1,5 +1,7 @@
 package de.schatter.android.ui.settings
 
+import de.schatter.android.ui.cards.SkinBand
+import de.schatter.android.ui.cards.cardArt
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -245,10 +247,12 @@ private fun CardChoice(own: Own, on: List<Server>) {
     val shown = picture(here, "card", here?.me?.card) ?: decoded(kept[own.id]?.card)
     val set = shown != null || on.any { it.me?.card != null }
     Section(t("settings.card.title")) {
-        // Without a picture the band stays empty here until the pictures of keys and items are drawn (package "cards and cases").
         Box(
             Modifier.widthIn(max = 400.dp).fillMaxWidth().aspectRatio(300f / 96f).clip(RoundedCornerShape(RadiusS)).background(look.surfaceRail),
-        ) { if (shown != null) Image(shown, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+        ) {
+            if (shown != null) Image(shown, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            else SkinBand(cardArt(own.id, here?.me?.skin), Modifier.fillMaxSize())
+        }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(S2), verticalArrangement = Arrangement.spacedBy(S2)) {
             Button(t("settings.card.choose"), choose)
             if (set) Button(t("common.remove"), { wrong = null; app.heeding { app.ownPictures.set(own.id, OwnPictures.CARD, null) } }, kind = Kind.QUIET)

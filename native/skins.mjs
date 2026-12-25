@@ -11,7 +11,7 @@
 //   node skins.mjs --write    the same, then writes the web client's
 //                             answers for tests/skins/web.txt and
 //                             metal.txt, which `cargo test` holds
-//                             src/skin.rs to. After a change to skin.ts or
+//                             crates/skin to. After a change to skin.ts or
 //                             look.ts.
 //   node skins.mjs --pixels   the pictures: Chromium's, of the web client's
 //                             own SkinBand styles, against this program's,
@@ -29,10 +29,10 @@
 //                             graphics card. See skins-pixels.mjs.
 //   node skins.mjs --pictures writes tests/skins/*.png, one of every finish
 //                             as Chromium draws it, which `cargo test` holds
-//                             src/skin.rs to (GPU=1, as above).
+//                             crates/skin to (GPU=1, as above).
 //
 // Needs `cargo`, and for pictures the Playwright of e2e/. SKINS_CRATE is the
-// crate whose `cargo test` answers (this one unless said).
+// crate whose `cargo test` answers (crates/skin unless said).
 import { execFileSync } from 'node:child_process';
 import { createReadStream, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -43,7 +43,7 @@ import { deflateSync } from 'node:zlib';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, '..');
-const crate = resolve(process.env.SKINS_CRATE ?? here);
+const crate = resolve(process.env.SKINS_CRATE ?? join(here, 'crates/skin'));
 const args = process.argv.slice(2);
 
 // Where skin.ts would draw liquid metal on a canvas, its points are kept.
@@ -132,7 +132,7 @@ function bits(v) {
 }
 const svgOf = (look, still) => decodeURIComponent(skin.skinPicture(look.seed, look.tier, look.heat, still).slice('data:image/svg+xml,'.length));
 
-/** Everything of a picture before its first pixel, as `all_of` in src/skin.rs writes it. */
+/** Everything of a picture before its first pixel, as `all_of` in crates/skin writes it. */
 function allOf(look) {
   const s = skin.skinOf(look.seed, look.tier, look.heat);
   let out = `${skin.TIERS.indexOf(look.tier)} ${look.seed} ${bits(s.heat)} ${s.finish} ${s.seed} ${s.angle}`;
@@ -160,11 +160,11 @@ function sum(units) {
 
 const scratch = mkdtempSync(join(tmpdir(), 'skins-'));
 process.on('exit', () => rmSync(scratch, { recursive: true, force: true }));
-/** Asks src/skin.rs: the lines in, the files it wrote out. */
+/** Asks crates/skin: the lines in, the files it wrote out. */
 function ask(lines) {
   const asked = join(scratch, 'asked.txt');
   writeFileSync(asked, lines.join('\n'));
-  execFileSync('cargo', ['test', '--quiet', '--', '--ignored', '--exact', 'skin::tests::answers_for_skins_mjs'], {
+  execFileSync('cargo', ['test', '--quiet', '--', '--ignored', '--exact', 'tests::answers_for_skins_mjs'], {
     cwd: crate,
     env: { ...process.env, SKINS_IN: asked, SKINS_OUT: scratch },
     stdio: ['ignore', 'ignore', 'inherit'],

@@ -79,6 +79,7 @@ class Core(private val door: Door = NativeDoor) {
     val media = Media(this)
     val uploads = Uploads(this)
     val ephemeral = Ephemerals(this, door)
+    val cases = Cases(this)
 
     fun server(address: String): Server? = _servers.value.firstOrNull { it.address == address }
 
@@ -126,7 +127,7 @@ class Core(private val door: Door = NativeDoor) {
     private inline fun change(address: String?, crossinline to: (Server) -> Server) {
         if (address == null) return
         _servers.update { all ->
-            if (all.none { it.address == address }) all + to(Server(address)) else all.map { if (it.address == address) to(it) else it }
+            if (all.none { it.address == address }) all + to(Server(address)) else all.map { if (it.address == address) to(it).clocked() else it }
         }
     }
 
@@ -145,6 +146,7 @@ class Core(private val door: Door = NativeDoor) {
                 )
             }
             "server.online" -> {
+                val cases = readCases(u["cases"])
                 change(server) {
                     it.copy(
                         prefs = u.read("prefs") ?: emptyMap(),
@@ -152,7 +154,8 @@ class Core(private val door: Door = NativeDoor) {
                         dmOpen = u.flag("dm_open"),
                         soundboard = u.read("soundboard") ?: Soundboard(),
                         storage = u.read("storage"),
-                        cases = u.read("cases"),
+                        cases = cases,
+                        caseClock = CaseClock(cases?.ms ?: 0),
                         casesGroup = u.text("cases_group"),
                     )
                 }
@@ -234,6 +237,7 @@ class Core(private val door: Door = NativeDoor) {
             "dm_settings" -> change(server) {
                 it.copy(blocked = f.read<List<String>>("blocked").orEmpty().toSet(), dmOpen = f.flag("dm_open"))
             }
+            "cases" -> change(server) { it.withCases(f) }
         }
     }
 
@@ -309,6 +313,9 @@ class Core(private val door: Door = NativeDoor) {
     fun front(on: Boolean) = send("server", "front") { put("on", on) }
 
     fun identities(all: List<Own>) = send("server", "identities") { putJsonArray("identities") { all.forEach { add(own(it)) } } }
+
+    /** New cases were looked at, or the word of them put away. */
+    fun sawCases(server: String) = change(server) { it.copy(caseGain = null) }
 
     /** Asks [user] for their attention. Returns null when it reached them, or what was said instead. */
     suspend fun poke(server: String, user: String, text: String): String? {

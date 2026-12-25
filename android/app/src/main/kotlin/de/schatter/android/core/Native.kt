@@ -20,6 +20,8 @@ internal object Native {
 
     /** The next picture of a watched screen; waits [millis], a second at most. For one thread. */
     @JvmStatic external fun picture(millis: Int): ScreenPicture?
+    @JvmStatic external fun skin(tier: Int, seed: String, heat: Int, w: Int, h: Int, foil: Boolean, small: Boolean): IntArray?
+    @JvmStatic external fun unbox(reel: String, won: String, motion: Boolean, volume: Float): ShortArray?
 }
 
 /**
@@ -40,6 +42,11 @@ interface Door {
     /** [send] for an ephemeral message, whose files go beside it. */
     fun ephemeral(cmd: String, files: Array<ByteArray>): String? = send(cmd)
     fun ephemeralRead(server: String, id: String, file: Int, at: Long, length: Int): ByteArray? = null
+    /** A picture out of a case, `w` by `h` colours as `Bitmap.setPixels` takes them (android/rust/src/skin.rs, `draw`); null for what is none. Takes a while. */
+    fun skin(tier: Int, seed: String, heat: Int, w: Int, h: Int, foil: Boolean, small: Boolean): IntArray? =
+        Native.skin(tier, seed, heat, w, h, foil, small)
+    /** How an opening sounds (`sound` there): one channel, 48 kHz. Takes longer. */
+    fun unbox(reel: String, won: String, motion: Boolean, volume: Float): ShortArray? = Native.unbox(reel, won, motion, volume)
 }
 
 object NativeDoor : Door {

@@ -210,4 +210,6 @@ export default {
   'android.eph.open': 'Open',
   'android.eph.elsewhere': 'It opens in another app, which gets to read it and may keep it.',
   'android.eph.noApp': 'No app on this phone can do that.',
+  'android.cases.fewer': 'One fewer',
+  'android.cases.more': 'One more',
 };

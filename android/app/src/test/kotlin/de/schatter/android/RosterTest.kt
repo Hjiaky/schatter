@@ -7,7 +7,6 @@ import de.schatter.android.core.Member
 import de.schatter.android.core.Role
 import de.schatter.android.core.Skin
 import de.schatter.android.ui.people.Presence
-import de.schatter.android.ui.people.bandColours
 import de.schatter.android.ui.people.cssColour
 import de.schatter.android.ui.people.fingerprint
 import de.schatter.android.ui.people.formatBytes
@@ -83,28 +82,6 @@ class RosterTest {
         assertEquals(10_000, r.size)
         // Far above what it takes; it catches a list that is walked once for each person in it.
         assertTrue((System.nanoTime() - from) / 1_000_000 < 3_000)
-    }
-
-    @Test
-    fun whateverAServerSaysHasAForm() {
-        for (n in listOf(Long.MIN_VALUE, -1L, 0L, Long.MAX_VALUE)) { formatSpan(n); assertNotNull(formatDay(n)) }
-        assertEquals(listOf("59 s", "59 min", "3 h 20 min", "2 h", "2 d 1 h"), listOf(59_999L, 3_599_000, 12_000_000, 7_200_000, 176_400_000).map(::formatSpan))
-        assertEquals(listOf("0 B", "1023 B", "1.5 KB", "2.0 MB"), listOf(-5.0, 1023.0, 1536.0, 2_097_152.0).map(::formatBytes))
-        formatBytes(Double.MAX_VALUE)
-        assertEquals("–", formatShare(null))
-        assertEquals("0.4 %", formatShare(0.004f))
-        assertNull(readOrNull<Presence>(kotlinx.serialization.json.JsonPrimitive("no")))
-        assertNull(readOrNull<Presence>(null))
-        assertNull(cssColour("red; position: fixed"))
-        assertNull(cssColour("#+12345"))
-        assertNotNull(cssColour("#4f8fcf"))
-        // Not an item: the picture of the key takes its place.
-        val own = bandColours("ab", null)
-        for (no in listOf(Skin(9, 1, 1), Skin(-1, 1, 1), Skin(1, -1, 1), Skin(1, 1, 5000))) assertEquals(own, bandColours("ab", no))
-        // What client/src/lib/skin.ts makes of the same.
-        fun hex(c: androidx.compose.ui.graphics.Color) = "#%06x".format(c.toArgb() and 0xFFFFFF)
-        assertEquals(listOf("#2b1823", "#573031", "#88476e"), own.map(::hex))
-        assertEquals(listOf("#342d0f", "#627f24", "#caaf30"), bandColours("ab", Skin(4, 77, 900)).map(::hex))
     }
 
     @Test

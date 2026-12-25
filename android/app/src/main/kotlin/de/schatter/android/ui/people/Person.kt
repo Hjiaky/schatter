@@ -1,5 +1,7 @@
 package de.schatter.android.ui.people
 
+import de.schatter.android.core.casesOn
+import de.schatter.android.ui.cards.SkinBand
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.os.Build
@@ -128,7 +130,7 @@ fun BoxScope.PersonSheet(server: String, user: String) {
                         app.core.ask(server, "block") { put("user", user); put("on", !blocked) }
                     }, "x")
                 }
-                if (rights.gift) Gift(s, user, name)
+                if (rights.gift) MenuItem(t("people.giveCases"), { app.nav.up(Place.GiftCases(server, user)) }, "case")
                 if (rights.roles.isNotEmpty() || rights.bot || rights.moderate) Moderation(s, user, rights)
             }
         }
@@ -156,7 +158,7 @@ private fun Card(server: Server, user: String, name: String, rights: Rights, see
     val speaking = together && user in talking
     val status = statusOf(server, user, speaking, seen?.idle ?: 0)
     Box(Modifier.padding(horizontal = S4)) {
-        CardBand(server, user, Modifier.fillMaxWidth().height(BAND).clip(RoundedCornerShape(Radius)))
+        SkinBand(server, user, Modifier.fillMaxWidth().height(BAND).clip(RoundedCornerShape(Radius)))
         Row(Modifier.padding(start = S3, top = BAND - FACE / 2), Arrangement.spacedBy(S3)) {
             // It rides the lower edge of the picture, cut out of it by a ring of the ground.
             Box(Modifier.background(look.surface, CircleShape).padding(3.dp)) {
@@ -303,38 +305,6 @@ private fun Groups(server: Server, user: String) {
                     app.core.act(server.address, "group_member") { put("group", g.id); put("user", user); put("on", on) }?.let { app.nav.remark = it }
                 }
             })
-        }
-    }
-}
-
-/** The owner gives them cases (client/src/components/GiftCases.svelte). */
-@Composable
-private fun Gift(server: Server, user: String, name: String) {
-    val app = app
-    val scope = rememberCoroutineScope()
-    var open by remember { mutableStateOf(false) }
-    var count by remember { mutableStateOf("1") }
-    // What came of it: a gift, or what the server said against it.
-    var given by remember { mutableStateOf<Pair<Int, String?>?>(null) }
-    val most = server.info?.limits?.caseGift?.takeIf { it > 0 } ?: 10
-    val n = count.toIntOrNull()?.takeIf { it in 1..most }
-    Fold(t("people.giveCases").trimEnd('…'), "case", open) { open = !open }
-    if (open) Column(Modifier.padding(start = S6 + S5, end = S5, bottom = S3), Arrangement.spacedBy(S3)) {
-        Field(
-            count, { typed -> count = typed.filter { it in '0'..'9' }.take(4) }, label = t("cases.gift.count", "most" to most),
-            keyboard = KeyboardOptions(keyboardType = KeyboardType.Number),
-        )
-        Button(if (n != null) tn("cases.gift.give", n) else t("cases.gift.giveNone"), {
-            if (n != null) scope.launch {
-                given = null
-                given = n to app.core.act(server.address, "case_gift") { put("user", user); put("n", n) }
-            }
-        }, Modifier.fillMaxWidth(), Kind.PRIMARY, enabled = n != null)
-        val (done, wrong) = given ?: (0 to null)
-        when {
-            wrong != null -> Say(said(wrong), style = Small, color = look.danger)
-            done > 0 -> Say(tn("cases.gift.given", done, "name" to name), style = Small, color = look.text2)
-            else -> Say(t("cases.gift.note"), style = Small, color = look.text3)
         }
     }
 }
