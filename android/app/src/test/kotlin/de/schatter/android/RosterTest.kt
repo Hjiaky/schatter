@@ -8,7 +8,7 @@ import de.schatter.android.core.Role
 import de.schatter.android.core.Skin
 import de.schatter.android.ui.people.Presence
 import de.schatter.android.ui.people.cssColour
-import de.schatter.android.ui.people.fingerprint
+import de.schatter.android.ui.fingerprint
 import de.schatter.android.ui.people.formatBytes
 import de.schatter.android.ui.people.formatDay
 import de.schatter.android.ui.people.formatShare

@@ -40,6 +40,7 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], qualifiers = "w411dp-h891dp-xhdpi", application = Application::class)
 class PeopleTest {
+    @get:Rule(order = Apps.FIRST) val apps = Apps()
     @get:Rule val compose = createComposeRule()
     private val door = ScriptDoor()
     private lateinit var app: AppState

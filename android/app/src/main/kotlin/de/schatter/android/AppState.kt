@@ -55,13 +55,14 @@ class AppState(val context: Context, door: Door = NativeDoor, seal: Seal = Keyst
     val pictures = Pictures(core, scope, Pictures.room(context))
     val pokes = Pokes(this)
 
-    private val _identities = MutableStateFlow(store.identities { secret, name -> core.identityOf(secret, name).getOrNull() })
+    private fun kept() = store.identities { secret, name -> core.identityOf(secret, name).getOrNull() }
+    private val _identities = MutableStateFlow(kept())
     /** The person's identities; the first is the one used where none is named. Empty: nobody yet. */
     val identities: StateFlow<List<Own>> = _identities.asStateFlow()
 
     val notifier = Notifier(this)
 
-    private var kept: List<Kept> by mutableStateOf(store.servers())
+    private var kept: List<Kept> by mutableStateOf(store.servers { core.link(it).getOrNull()?.address })
 
     /** What each identity looks like, as chosen on this phone. */
     val ownPictures = OwnPictures(context.filesDir.resolve("own"), core, scope)
@@ -121,7 +122,16 @@ class AppState(val context: Context, door: Door = NativeDoor, seal: Seal = Keyst
 
     /** Takes [all] as the identities: made, imported, renamed or removed ones. */
     fun setIdentities(all: List<Own>) {
-        store.saveIdentities(all)
+        // Used all the same where the phone cannot keep it, and said: it is gone with the app.
+        if (!store.saveIdentities(all)) nav.remark = "android.identity.notKept"
+        _identities.value = all
+        core.identities(all)
+    }
+
+    /** Tries again to open what is kept (see [Store.unreadable]). */
+    fun readIdentities() {
+        val all = kept()
+        if (all.isEmpty()) return
         _identities.value = all
         core.identities(all)
     }

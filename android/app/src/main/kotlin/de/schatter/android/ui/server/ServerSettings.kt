@@ -33,6 +33,8 @@ import de.schatter.android.core.Server
 import de.schatter.android.core.SoundSlots
 import de.schatter.android.ui.Place
 import de.schatter.android.ui.app
+import de.schatter.android.ui.cleanName
+import de.schatter.android.ui.nameError
 import de.schatter.android.ui.parts.Button
 import de.schatter.android.ui.parts.Field
 import de.schatter.android.ui.parts.IconButton

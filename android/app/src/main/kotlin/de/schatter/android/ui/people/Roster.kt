@@ -32,9 +32,6 @@ fun sharedNames(people: Iterable<Pair<String, String>>): Set<String> {
 /** The start of a key, beside a name that two people bear. */
 fun shortId(id: String): String = "${id.take(4)}·${id.drop(4).take(4)}"
 
-/** A key as it is shown to be compared: 16 hex in four groups. Eight could be ground out to look like another's. */
-fun fingerprint(id: String): String = id.take(16).chunked(4).joinToString(" ")
-
 /** Someone in the list of members, with what does not change from row to row worked out once. */
 class Listed(val member: Member, val key: String, val tag: String?, val groups: List<Group>)
 

@@ -57,7 +57,7 @@ class PeopleServerTest {
 
     @After
     fun stop() {
-        app.core.stop()
+        app.close()
         server.destroy()
         data.deleteRecursively()
     }

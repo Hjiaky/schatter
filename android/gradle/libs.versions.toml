@@ -7,6 +7,7 @@ compose-bom = "2026.09.00"
 activity = "1.12.4"
 lifecycle = "2.11.0"
 corektx = "1.19.0"
+zxing = "3.5.4"
 junit = "4.13.2"
 robolectric = "4.18.1"
 roborazzi = "1.79.0"
@@ -22,6 +23,7 @@ activity-compose = { module = "androidx.activity:activity-compose", version.ref 
 lifecycle-runtime = { module = "androidx.lifecycle:lifecycle-runtime-compose", version.ref = "lifecycle" }
 lifecycle-process = { module = "androidx.lifecycle:lifecycle-process", version.ref = "lifecycle" }
 core-ktx = { module = "androidx.core:core-ktx", version.ref = "corektx" }
+zxing = { module = "com.google.zxing:core", version.ref = "zxing" }
 junit = { module = "junit:junit", version.ref = "junit" }
 robolectric = { module = "org.robolectric:robolectric", version.ref = "robolectric" }
 roborazzi = { module = "io.github.takahirom.roborazzi:roborazzi", version.ref = "roborazzi" }

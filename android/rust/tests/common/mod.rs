@@ -7,8 +7,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use clap::Parser;
-use schatter_android::Engine;
-use schatter_server::{Server, config::Config};
+use schatter_android::{Config, Engine};
+use schatter_server::{Server, config::Config as ServerConfig};
 use serde_json::{Value, json};
 
 pub struct TestServer {
@@ -36,7 +36,7 @@ pub async fn server_with(more: &[&str]) -> TestServer {
         "--guest-mode=off",
         &data,
     ];
-    let server = Server::bind(Config::parse_from(usual.iter().chain(more)))
+    let server = Server::bind(ServerConfig::parse_from(usual.iter().chain(more)))
         .await
         .unwrap();
     let url = format!("http://{}", server.addr);
@@ -65,6 +65,11 @@ pub struct App {
 
 impl App {
     pub fn start(name: &str) -> App {
+        Self::with(name, |_| {})
+    }
+
+    /// The same, started with what `change` makes of the config.
+    pub fn with(name: &str, change: impl FnOnce(&mut Config)) -> App {
         let own = schatter_android::pure::identity_new(name);
         let cache = tempfile::tempdir().unwrap();
         let config = json!({
@@ -72,7 +77,9 @@ impl App {
             "servers": [],
             "cache": cache.path(),
         });
-        let engine = Engine::start(serde_json::from_value(config).unwrap()).unwrap();
+        let mut config = serde_json::from_value(config).unwrap();
+        change(&mut config);
+        let engine = Engine::start(config).unwrap();
         App {
             engine: Arc::new(engine),
             id: own["id"].as_str().unwrap().to_owned(),
@@ -92,6 +99,11 @@ impl App {
     pub fn send(&self, cmd: Value) {
         self.engine
             .send(serde_json::from_value(cmd.clone()).unwrap_or_else(|e| panic!("{cmd}: {e}")));
+    }
+
+    /// Updates nobody asked about yet.
+    pub fn seen(&self) -> &[Value] {
+        &self.seen
     }
 
     /// Lets go of the updates nobody asked about: from here on, only news.

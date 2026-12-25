@@ -52,6 +52,7 @@ import de.schatter.android.core.Role
 import de.schatter.android.core.Server
 import de.schatter.android.ui.Place
 import de.schatter.android.ui.app
+import de.schatter.android.ui.fingerprint
 import de.schatter.android.ui.parts.Avatar
 import de.schatter.android.ui.parts.Button
 import de.schatter.android.ui.parts.Count

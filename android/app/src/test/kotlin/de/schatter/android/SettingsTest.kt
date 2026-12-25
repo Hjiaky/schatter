@@ -19,8 +19,8 @@ import de.schatter.android.platform.prepareCard
 import de.schatter.android.platform.sha256
 import de.schatter.android.ui.Words
 import de.schatter.android.ui.settings.ThemeName
-import de.schatter.android.ui.settings.cleanName
-import de.schatter.android.ui.settings.nameProblem
+import de.schatter.android.ui.cleanName
+import de.schatter.android.ui.nameProblem
 import de.schatter.android.ui.settings.parseChangelog
 import de.schatter.android.ui.settings.themeName
 import de.schatter.android.ui.theme.AccentPicks
@@ -36,6 +36,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -53,6 +54,7 @@ import kotlin.math.sin
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [36], application = android.app.Application::class)
 class SettingsTest {
+    @get:Rule(order = Apps.FIRST) val apps = Apps()
     private val door = ScriptDoor()
     private val app by lazy { Water.app(ApplicationProvider.getApplicationContext(), door) }
     private val gus get() = app.identities.value.first()
@@ -110,7 +112,7 @@ class SettingsTest {
         assertEquals("Gus the second", gus.name)
         assertEquals(listOf("Gus the second"), asked("set_name").map { it.text("name") })
         // Kept, and there again at the next start.
-        assertEquals("Gus the second", AppState(app.context, ScriptDoor(), OpenSeal).identities.value.first().name)
+        assertEquals("Gus the second", apps.add(AppState(app.context, ScriptDoor(), OpenSeal)).identities.value.first().name)
     }
 
     // ------------------------------------------------------------- identities
@@ -233,7 +235,7 @@ class SettingsTest {
         // Taken away here, a card is taken away there, also at the next login; it was decided.
         app.ownPictures.set(gus.id, OwnPictures.CARD, null)
         assertEquals(JsonNull, asked("set_card").last()["data"])
-        assertTrue(AppState(app.context, ScriptDoor(), OpenSeal).ownPictures.kept.value.getValue(gus.id).let { it.card == null && it.cardDecided && it.avatar.contentEquals(face) })
+        assertTrue(apps.add(AppState(app.context, ScriptDoor(), OpenSeal)).ownPictures.kept.value.getValue(gus.id).let { it.card == null && it.cardDecided && it.avatar.contentEquals(face) })
     }
 
     @Test

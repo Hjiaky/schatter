@@ -15,11 +15,11 @@ import de.schatter.android.ui.server.Cut
 import de.schatter.android.ui.server.Invite
 import de.schatter.android.ui.server.Perms
 import de.schatter.android.ui.server.Visible
-import de.schatter.android.ui.server.atMost
-import de.schatter.android.ui.server.cleanName
+import de.schatter.android.ui.atMost
+import de.schatter.android.ui.cleanName
 import de.schatter.android.ui.server.colourOf
 import de.schatter.android.ui.server.inviteLink
-import de.schatter.android.ui.server.nameError
+import de.schatter.android.ui.nameError
 import de.schatter.android.ui.server.prepared
 import de.schatter.android.ui.server.read
 import de.schatter.android.ui.server.reusable

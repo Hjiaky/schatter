@@ -24,8 +24,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::time::Instant;
 
-use crate::engine::{self, Worker, refusal};
-use crate::{marks, pure, readmarks};
+use crate::engine::{self, Worker, at_once, refusal};
+use crate::{bounds, marks, pure, readmarks};
 
 /// Messages asked for at a time: the most a server gives.
 const PAGE: u32 = 50;
@@ -227,12 +227,19 @@ struct Fetch {
     live: Vec<Message>,
 }
 
-/// An open log as it was told: each message by id and [`print`].
+/// An open log as it was told: each message by id and [`print`], and how
+/// long it is as Kotlin is told it.
 struct Told {
-    messages: Vec<(String, u64)>,
+    messages: Vec<Print>,
     more_before: bool,
     more_after: bool,
     loaded: bool,
+}
+
+struct Print {
+    id: String,
+    print: u64,
+    bytes: usize,
 }
 
 /// What a connection remembers for its chat.
@@ -509,7 +516,7 @@ impl Worker {
                 meta,
             } => {
                 if let Some(handle) = self.handle(&server)
-                    && let Err(e) = handle.edit(&channel, &id, &content, meta.as_deref()).await
+                    && let Err(e) = at_once(handle.edit(&channel, &id, &content, meta.as_deref()))
                 {
                     self.out.tell(refusal(&server, Some(id), &e)).await;
                 }
@@ -520,7 +527,7 @@ impl Worker {
                 id,
             } => {
                 if let Some(handle) = self.handle(&server)
-                    && let Err(e) = handle.delete(&channel, &id).await
+                    && let Err(e) = at_once(handle.delete(&channel, &id))
                 {
                     self.out.tell(refusal(&server, Some(id), &e)).await;
                 }
@@ -533,7 +540,7 @@ impl Worker {
                 on,
             } => {
                 if let Some(handle) = self.handle(&server)
-                    && let Err(e) = handle.react(&channel, &id, &emoji, on).await
+                    && let Err(e) = at_once(handle.react(&channel, &id, &emoji, on))
                 {
                     self.out.tell(refusal(&server, Some(id), &e)).await;
                 }
@@ -744,16 +751,13 @@ impl Worker {
             self.newest(server, &channel);
         }
         let done = match handle {
-            Some(handle) => {
-                handle
-                    .say_as(&id, &channel, &content, meta.as_deref())
-                    .await
-            }
+            Some(handle) => at_once(handle.say_as(&id, &channel, &content, meta.as_deref())),
             None => Err(schatter_core::Error::Closed),
         };
         if let Err(e) = done {
             let why = match e {
                 schatter_core::Error::Closed => "core.conn.notConnected".to_owned(),
+                schatter_core::Error::Timeout(_) => "core.conn.noResponse".to_owned(),
                 _ => e.to_string(),
             };
             if let Some(conn) = self.conns.get_mut(server) {
@@ -837,8 +841,8 @@ impl Worker {
                 && let Some((channel, seq)) = chat.owed.pop_first()
             {
                 chat.read_at = Some(now);
-                let handle = handle.clone();
-                tokio::spawn(async move { handle.request(Request::Read { channel, seq }).await });
+                // The next login finds a mark that was not taken.
+                let _ = at_once(handle.request(Request::Read { channel, seq }));
             }
         }
         for (server, channel) in again {
@@ -1152,6 +1156,11 @@ fn now_ms() -> i64 {
 /// What a log is now, and how to tell it to whoever was told `told`: all of
 /// it the first time and where messages changed places, otherwise what
 /// changed, and nothing where nothing did.
+///
+/// Of a log with more than a phone can take in ([`bounds::LOG`]) that is a
+/// part: without the oldest messages, or in one that was read backwards
+/// (newer ones are missing already) without the newest. It says that there
+/// are more.
 fn difference(
     state: &State,
     server: &str,
@@ -1159,56 +1168,78 @@ fn difference(
     log: &Log,
     told: Option<&Told>,
 ) -> (Told, Option<Update>) {
+    let had: HashMap<&str, &Print> = told
+        .iter()
+        .flat_map(|t| &t.messages)
+        .map(|p| (p.id.as_str(), p))
+        .collect();
+    let mut left = bounds::LOG;
+    // Only what is new is marked up and measured.
+    let mut take = |m: &Message| {
+        let print = print(state, m);
+        let (bytes, new) = match had.get(m.id.as_str()) {
+            Some(old) if old.print == print => (old.bytes, None),
+            _ => {
+                let new = shown(state, m);
+                (bounds::size(&new), Some(new))
+            }
+        };
+        left = left.checked_sub(bytes)?;
+        let id = m.id.clone();
+        Some((Print { id, print, bytes }, new))
+    };
+    let mut held: Vec<(Print, Option<Shown>)> = if log.more_after {
+        log.messages.iter().map_while(&mut take).collect()
+    } else {
+        log.messages.iter().rev().map_while(&mut take).collect()
+    };
+    if !log.more_after {
+        held.reverse();
+    }
+    let cut = log.messages.len() - held.len();
+    let first = if log.more_after { 0 } else { cut };
+    let (messages, mut new): (Vec<Print>, Vec<Option<Shown>>) = held.into_iter().unzip();
     let now = Told {
-        messages: log
-            .messages
-            .iter()
-            .map(|m| (m.id.clone(), print(state, m)))
-            .collect(),
-        more_before: log.more_before,
+        messages,
+        more_before: log.more_before || first > 0,
         more_after: log.more_after,
         loaded: log.loaded,
     };
-    let whole = || Update::Log {
+    // One that was told already is made again only where all of it is told.
+    let whole = |now: &Told, new: Vec<Option<Shown>>| Update::Log {
         server: server.to_owned(),
         channel: channel.to_owned(),
-        messages: log.messages.iter().map(|m| shown(state, m)).collect(),
-        more_before: log.more_before,
-        more_after: log.more_after,
-        loaded: log.loaded,
+        messages: new
+            .into_iter()
+            .zip(log.messages.iter().skip(first))
+            .map(|(new, m)| new.unwrap_or_else(|| shown(state, m)))
+            .collect(),
+        more_before: now.more_before,
+        more_after: now.more_after,
+        loaded: now.loaded,
     };
     let Some(told) = told else {
-        let update = whole();
+        let update = whole(&now, new);
         return (now, Some(update));
     };
-    let had: HashMap<&str, u64> = told
-        .messages
-        .iter()
-        .map(|(id, print)| (id.as_str(), *print))
-        .collect();
-    let has: HashSet<&str> = now.messages.iter().map(|(id, _)| id.as_str()).collect();
-    let stayed = told.messages.iter().filter(|(id, _)| has.contains(&**id));
-    let stays = now
-        .messages
-        .iter()
-        .filter(|(id, _)| had.contains_key(&**id));
-    if !stayed.map(|(id, _)| id).eq(stays.map(|(id, _)| id)) {
-        let update = whole();
+    let has: HashSet<&str> = now.messages.iter().map(|p| p.id.as_str()).collect();
+    let stayed = told.messages.iter().filter(|p| has.contains(&*p.id));
+    let stays = now.messages.iter().filter(|p| had.contains_key(&*p.id));
+    if !stayed.map(|p| &p.id).eq(stays.map(|p| &p.id)) {
+        let update = whole(&now, new);
         return (now, Some(update));
     }
     let gone: Vec<String> = told
         .messages
         .iter()
-        .filter(|(id, _)| !has.contains(&**id))
-        .map(|(id, _)| id.clone())
+        .filter(|p| !has.contains(&*p.id))
+        .map(|p| p.id.clone())
         .collect();
-    let at: Vec<usize> = now
-        .messages
-        .iter()
+    let (at, messages): (Vec<usize>, Vec<Shown>) = new
+        .iter_mut()
         .enumerate()
-        .filter(|(_, (id, print))| had.get(&**id) != Some(print))
-        .map(|(at, _)| at)
-        .collect();
+        .filter_map(|(at, new)| Some((at, new.take()?)))
+        .unzip();
     let same = (told.more_before, told.more_after, told.loaded)
         == (now.more_before, now.more_after, now.loaded);
     if gone.is_empty() && at.is_empty() && same {
@@ -1218,16 +1249,12 @@ fn difference(
         server: server.to_owned(),
         channel: channel.to_owned(),
         gone,
-        messages: at
-            .iter()
-            .filter_map(|at| log.messages.get(*at))
-            .map(|m| shown(state, m))
-            .collect(),
         at,
-        total: log.messages.len(),
-        more_before: log.more_before,
-        more_after: log.more_after,
-        loaded: log.loaded,
+        messages,
+        total: now.messages.len(),
+        more_before: now.more_before,
+        more_after: now.more_after,
+        loaded: now.loaded,
     };
     (now, Some(update))
 }
@@ -1255,11 +1282,7 @@ fn print(state: &State, m: &Message) -> u64 {
 }
 
 fn shown(state: &State, m: &Message) -> Shown {
-    let mut message = m.clone();
-    // Kotlin counts to two thousand million, a server that lies further.
-    for r in &mut message.reactions {
-        r.n = r.n.min(i32::MAX as u32);
-    }
+    let mut message = bounds::message(m);
     // The server says whom a message calls only when it is read again; its
     // author said so at once.
     message.ping |= m.verified && m.author != state.me.id && marks::pings(m, &state.me.id);

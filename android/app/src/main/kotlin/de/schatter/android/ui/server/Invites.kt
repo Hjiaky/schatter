@@ -41,6 +41,7 @@ import de.schatter.android.ui.parts.Heading
 import de.schatter.android.ui.parts.Hint
 import de.schatter.android.ui.parts.Kind
 import de.schatter.android.ui.parts.PageList
+import de.schatter.android.ui.parts.QrCode
 import de.schatter.android.ui.parts.Say
 import de.schatter.android.ui.parts.Section
 import de.schatter.android.ui.parts.TwoButtons

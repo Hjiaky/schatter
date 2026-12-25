@@ -46,7 +46,7 @@ tempfile = "3"
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 schatter-server = { path = "../../server" }
 clap = { version = "4", features = ["derive", "env"] }
-# Servers that lie (`tests/ephemeral.rs`, `tests/voice.rs`).
+# Servers that lie (`tests/hostile.rs` and others): the version the core has.
 futures-util = "0.3"
 tokio-tungstenite = "0.30"
 

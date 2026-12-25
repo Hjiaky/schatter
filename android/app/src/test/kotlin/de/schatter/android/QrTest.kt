@@ -1,43 +1,49 @@
 package de.schatter.android
 
-import de.schatter.android.ui.server.Qr
+import de.schatter.android.ui.parts.Qr
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Test
-import java.security.MessageDigest
+import java.util.Random
 
-/** Against what another encoder (python-qrcode 8: bytes, M, the mask named here) makes of the same texts. */
+/** What an invite's page draws is what adding a server reads. */
 class QrTest {
-    private fun sum(code: Qr): String {
-        val rows = (0 until code.size).joinToString("\n") { y -> (0 until code.size).joinToString("") { x -> if (code.dark(x, y)) "1" else "0" } }
-        return MessageDigest.getInstance("SHA-256").digest(rows.toByteArray()).joinToString("") { "%02x".format(it) }
-    }
-
-    private fun same(text: String, version: Int, mask: Int, sum: String) {
-        val code = Qr.of(text, mask)!!
-        assertEquals(version * 4 + 17, code.size)
-        assertEquals("version $version", sum, sum(code))
-        // Left to itself it takes one of the eight, and nothing but the mask differs.
-        val own = sum(Qr.of(text)!!)
-        assertEquals(1, (0..7).count { sum(Qr.of(text, it)!!) == own })
+    /** A code as a camera sees it: [edge] around it, lines longer than the picture is wide, noise. */
+    private fun read(text: String, inverted: Boolean = false, field: Int = 6, edge: Int = 60): String? {
+        val code = Qr.of(text)!!
+        val side = code.width * field + 2 * edge
+        val stride = side + 13
+        val noise = Random(1)
+        val luma = ByteArray(stride * (side - 1) + side)
+        for (y in 0 until side) for (x in 0 until side) {
+            val (cx, cy) = Math.floorDiv(x - edge, field) to Math.floorDiv(y - edge, field)
+            val dark = cx in 0 until code.width && cy in 0 until code.height && code.get(cx, cy).toInt() == 1
+            luma[y * stride + x] = ((if (dark != inverted) 40 else 200) + noise.nextInt(30)).toByte()
+        }
+        return Qr.read(luma, side, side, stride)
     }
 
     @Test
-    fun aCodeIsWhatOthersMakeOfIt() {
-        same("https://chat.example/#invite=abc123", 3, 5, "4b8f34aea421f99358d623bb143748b6ca00a7b9e3b3be83a2a1c0e192231f2c")
-        same("https://a.example:8443/#invite=" + "x".repeat(43), 5, 0, "a2b0a158eea44d2d9011a20a29ffc9b02e634bff120fcde06ea970572be20986")
-        // From version 7 on it carries its version, from 8 on blocks of two lengths, from 10 on a longer count.
-        same("y".repeat(150), 8, 1, "230adb2b282df71c405a01a24dc833c1eab6b49b30c774cf62628459aa935412")
-        same("z".repeat(250), 11, 1, "b8cd67890342418aa00c3f91fce2e83a2bc7668d318874dee1e3a21be1b5eee9")
-        same("w".repeat(600), 19, 4, "e6d0c9f7eb21c73a0f5483a63189c2452bd9d0db84a9b4f354ca2cee402d7ecd")
+    fun aCodeIsReadAsItWasMade() {
+        for (link in listOf("https://chat.example/#invite=abcDEF_-123", "http://192.168.1.5:4747/#invite=" + "x".repeat(43), "https://" + "y".repeat(600))) {
+            for (inverted in listOf(false, true)) assertEquals(link, read(link, inverted))
+        }
+    }
+
+    @Test
+    fun whatIsNoCodeIsNone() {
+        assertNull(Qr.read(ByteArray(640 * 480) { (it * 31 % 251).toByte() }, 640, 480))
+        // A buffer shorter than it says, or none.
+        assertNull(Qr.read(ByteArray(10), 640, 480))
+        assertNull(Qr.read(ByteArray(0), 0, 0))
+        assertNull(Qr.read(ByteArray(100), 10, 10, 5))
     }
 
     @Test
     fun whatDoesNotFitIsNone() {
-        assertNotNull(Qr.of(""))
-        assertNotNull(Qr.of("a".repeat(666)))
-        assertNull(Qr.of("a".repeat(667)))
+        assertNull(Qr.of(""))
+        assertNotNull(Qr.of("a".repeat(2048)))
         assertNull(Qr.of("a".repeat(100_000)))
     }
 }

@@ -10,8 +10,9 @@
 //! connection, which is then made again, and nothing else.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Mutex;
 use std::sync::mpsc as std_mpsc;
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use schatter_core::state::Changed;
@@ -19,21 +20,35 @@ use schatter_core::wire::{
     Action, CaseState, Channel, Dm, Frame, Group, Member, Ready, Request, ServerInfo, Soundboard,
     Storage, VoiceState,
 };
-use schatter_core::{Closed, Error, Event, Handle, Identity, Options, Session, State};
+use schatter_core::{
+    Address, Closed, Error, Event, Handle, Identity, Options, Session, State, Timeouts,
+};
 use serde::{Deserialize, Serialize};
-use tokio::sync::mpsc;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use crate::pure::canonical;
-use crate::{chat, ephemeral, marks, media, retry, upload, voice};
+use crate::{bounds, chat, ephemeral, marks, media, retry, upload, voice};
 
 /// The most servers there can be, as in the native client.
 pub const MAX_SERVERS: usize = 64;
 /// The most identities.
 const MAX_IDENTITIES: usize = 32;
-/// Updates that may wait for Kotlin. Past them the connections wait.
+/// Updates that may wait for Kotlin, in [`bounds::WAITING`] bytes at most.
+/// Past either the connections wait.
 const UPDATES: usize = 256;
+/// Events of one connection that may wait for the worker, or be with it:
+/// however much a server says, another one's turn comes after so few.
+const TURNS: usize = 2;
+/// After its changes were told, a server's next ones wait this many times
+/// as long as that took: one whose state is huge, or changes without end,
+/// leaves most of the time to the others.
+const REST: u32 = 4;
+/// How many times a server is being told something nobody waits for, and how
+/// much of it goes into its queue at a time.
+const TELLS: usize = 8;
+const TELLS_AT_ONCE: usize = 64;
 /// How long changes are gathered before they are told: a frame of a screen.
 const GATHER: Duration = Duration::from_millis(16);
 /// How long a connection has to hold before a loss starts the waits anew.
@@ -48,6 +63,9 @@ pub struct Config {
     pub servers: Vec<Kept>,
     /// A folder of the app's own for what can be fetched again.
     pub cache: String,
+    /// How long a server is waited for; a test waits less.
+    #[serde(skip)]
+    pub timeouts: Timeouts,
 }
 
 /// One of the person's identities. The first is the one used where none is
@@ -259,22 +277,41 @@ pub struct View {
     pub voice: Option<Vec<VoiceState>>,
 }
 
+/// An update written out, and the room it takes until Kotlin has it.
+type Told = (String, OwnedSemaphorePermit);
+
 /// Where updates go: a queue Kotlin takes from.
 #[derive(Clone)]
-pub struct Out(mpsc::Sender<Update>);
+pub struct Out {
+    queue: mpsc::Sender<Told>,
+    /// Bytes that may still wait.
+    room: Arc<Semaphore>,
+}
 
 impl Out {
+    fn new() -> (Out, mpsc::Receiver<Told>) {
+        let (queue, updates) = mpsc::channel(UPDATES);
+        let room = Arc::new(Semaphore::new(bounds::WAITING));
+        (Out { queue, room }, updates)
+    }
+
     /// Tells, and waits while Kotlin has as much as it can hold: this is
     /// where a server that floods is made to wait.
     pub async fn tell(&self, update: Update) {
-        let _ = self.0.send(update).await;
+        let Some(text) = bounds::write(&update) else {
+            return;
+        };
+        let bytes = u32::try_from(text.len()).unwrap_or(u32::MAX);
+        if let Ok(room) = self.room.clone().acquire_many_owned(bytes).await {
+            let _ = self.queue.send((text, room)).await;
+        }
     }
 }
 
 /// The running engine. Dropping it ends every connection.
 pub struct Engine {
     cmds: mpsc::UnboundedSender<Cmd>,
-    updates: Mutex<std_mpsc::Receiver<String>>,
+    updates: Mutex<std_mpsc::Receiver<Told>>,
     pub sound: voice::Sound,
     /// The files of ephemeral messages that are here whole.
     pub files: ephemeral::Files,
@@ -299,28 +336,22 @@ impl Engine {
             .build()
             .map_err(|e| e.to_string())?;
         let (cmds, cmd_rx) = mpsc::unbounded_channel();
-        let (out, mut out_rx) = mpsc::channel(UPDATES);
-        // Written out on a thread of its own, and handed over one at a
-        // time: a slow taker holds up this queue, then `out`, then the
-        // servers.
-        let (text_tx, updates) = std_mpsc::sync_channel::<String>(16);
+        let (out, mut out_rx) = Out::new();
+        // Handed over one at a time by a thread of its own: a slow taker
+        // holds up this queue, then `out`, then the servers.
+        let (text_tx, updates) = std_mpsc::sync_channel::<Told>(16);
         std::thread::Builder::new()
             .name("schatter-updates".into())
             .spawn(move || {
-                while let Some(update) = out_rx.blocking_recv() {
-                    match serde_json::to_string(&update) {
-                        Ok(text) => {
-                            if text_tx.send(text).is_err() {
-                                break;
-                            }
-                        }
-                        Err(e) => log::error!("an update cannot be written: {e}"),
+                while let Some(told) = out_rx.blocking_recv() {
+                    if text_tx.send(told).is_err() {
+                        break;
                     }
                 }
             })
             .map_err(|e| e.to_string())?;
         let sound = voice::Sound::new();
-        let worker = Worker::new(config, Out(out), sound.clone());
+        let worker = Worker::new(config, out, sound.clone());
         let files = worker.eph.files.clone();
         runtime.spawn(worker.run(cmd_rx));
         Ok(Engine {
@@ -348,7 +379,7 @@ impl Engine {
     /// taker at a time.
     pub fn next(&self, within: Duration) -> Option<String> {
         let updates = self.updates.lock().unwrap_or_else(|e| e.into_inner());
-        updates.recv_timeout(within).ok()
+        updates.recv_timeout(within).ok().map(|(text, _)| text)
     }
 }
 
@@ -356,7 +387,8 @@ impl Engine {
 #[allow(clippy::large_enum_variant)]
 pub(crate) enum Net {
     Up(Box<Result<(Session, Ready), Error>>),
-    Event(Event),
+    /// With its turn, which is over when the worker is done with it.
+    Event(Event, OwnedSemaphorePermit),
 }
 
 /// One server.
@@ -374,8 +406,15 @@ pub(crate) struct Conn {
     retry_at: Option<Instant>,
     up_at: Option<Instant>,
     failures: u32,
+    /// The server had this one removed, and said why: it is not gone to
+    /// again by itself.
+    removed: Option<String>,
     /// What changed since it was last told.
     pub(crate) dirty: Changed,
+    /// Until when its changes wait ([`REST`]).
+    rests: Option<Instant>,
+    /// See [`tell_server`].
+    telling: Arc<Semaphore>,
     pub(crate) chat: chat::Conn,
     marks: marks::Marks,
     pub(crate) eph: ephemeral::Conn,
@@ -395,7 +434,10 @@ impl Conn {
             retry_at: None,
             up_at: None,
             failures: 0,
+            removed: None,
             dirty: Changed::default(),
+            rests: None,
+            telling: Arc::new(Semaphore::new(TELLS)),
             chat: chat::Conn::default(),
             marks: marks::Marks::default(),
             eph: ephemeral::Conn::default(),
@@ -407,6 +449,7 @@ impl Conn {
             task.abort();
         }
         self.handle = None;
+        self.removed = None;
         self.retry_at = None;
         self.up_at = None;
         self.eph.broke_off();
@@ -423,6 +466,7 @@ impl Drop for Conn {
 
 pub(crate) struct Worker {
     identities: Vec<Identity>,
+    timeouts: Timeouts,
     pub(crate) conns: BTreeMap<String, Conn>,
     kept: Vec<Kept>,
     pub(crate) out: Out,
@@ -443,6 +487,7 @@ impl Worker {
         let (net_tx, net_rx) = mpsc::channel(64);
         Self {
             identities: identities(config.identities),
+            timeouts: config.timeouts,
             conns: BTreeMap::new(),
             kept: config.servers,
             voice: voice::Voice::new(out.clone(), sound),
@@ -466,7 +511,7 @@ impl Worker {
                 self.status(
                     &kept.address,
                     Status::Failed,
-                    Some("core.conn.badAddress"),
+                    Some(no_address(&kept.address)),
                     None,
                 )
                 .await;
@@ -492,7 +537,7 @@ impl Worker {
                                 Ok((session, ready)) => self.up(server, session, ready).await,
                                 Err(e) => self.refused(&server, e).await,
                             },
-                            Net::Event(event) => self.event(server, event).await,
+                            Net::Event(event, _turn) => self.event(server, event).await,
                         }
                     }
                 }
@@ -534,7 +579,7 @@ impl Worker {
                 who,
             } => {
                 let Ok(address) = canonical(&address) else {
-                    self.status(&address, Status::Failed, Some("core.conn.badAddress"), None)
+                    self.status(&address, Status::Failed, Some(no_address(&address)), None)
                         .await;
                     return;
                 };
@@ -565,10 +610,12 @@ impl Worker {
                     self.uploads.forget(&server);
                     self.voice_server_gone(&server).await;
                     self.media_gone(&server);
-                    self.out
-                        .tell(Update::Server(ServerUpdate::Removed { server }))
-                        .await;
                 }
+                // Also where nothing ran: an address that could not be
+                // gone to stands in the list like any other.
+                self.out
+                    .tell(Update::Server(ServerUpdate::Removed { server }))
+                    .await;
             }
             ServerCmd::Retry { server, trust } => {
                 if let Some(conn) = self.conns.get_mut(&server) {
@@ -607,9 +654,10 @@ impl Worker {
                     }
                 }
             }
+            // What these send goes at once or not at all, as in a chat.
             ServerCmd::Ask { server, request } => {
                 if let Some(handle) = self.handle(&server) {
-                    tokio::spawn(async move { handle.request(request).await });
+                    let _ = at_once(handle.request(request));
                 }
             }
             ServerCmd::Act { server, id, action } => {
@@ -621,18 +669,14 @@ impl Worker {
                     .get(&server)
                     .and_then(|c| c.state.as_ref())
                     .is_some_and(|s| s.server.has("act"));
-                let out = self.out.clone();
-                tokio::spawn(async move {
-                    let reference = id.clone();
-                    let done = match (signed, id) {
-                        (false, _) => handle.act_unsigned(&action).await,
-                        (true, Some(id)) => handle.act_as(&id, &action).await,
-                        (true, None) => handle.act(&action).await.map(drop),
-                    };
-                    if let Err(e) = done {
-                        out.tell(refusal(&server, reference, &e)).await;
-                    }
-                });
+                let done = match (signed, &id) {
+                    (false, _) => at_once(handle.act_unsigned(&action)),
+                    (true, Some(id)) => at_once(handle.act_as(id, &action)),
+                    (true, None) => at_once(async { handle.act(&action).await.map(drop) }),
+                };
+                if let Err(e) = done {
+                    self.out.tell(refusal(&server, id, &e)).await;
+                }
             }
             ServerCmd::Poke {
                 server,
@@ -641,16 +685,13 @@ impl Worker {
                 text,
             } => {
                 if let Some(handle) = self.handle(&server) {
-                    let out = self.out.clone();
-                    tokio::spawn(async move {
-                        let done = match &id {
-                            Some(id) => handle.poke_as(id, &user, &text).await,
-                            None => handle.poke(&user, &text).await.map(drop),
-                        };
-                        if let Err(e) = done {
-                            out.tell(refusal(&server, id, &e)).await;
-                        }
-                    });
+                    let done = match &id {
+                        Some(id) => at_once(handle.poke_as(id, &user, &text)),
+                        None => at_once(async { handle.poke(&user, &text).await.map(drop) }),
+                    };
+                    if let Err(e) = done {
+                        self.out.tell(refusal(&server, id, &e)).await;
+                    }
                 }
             }
         }
@@ -707,6 +748,7 @@ impl Worker {
         options.invite = conn.invite.clone();
         options.claim = conn.claim.clone();
         options.expect_server = conn.pin.clone();
+        options.timeouts = self.timeouts;
         let generation = conn.generation;
         // Without an identity there is nobody to go: the first one made
         // starts it (`ServerCmd::Identities`).
@@ -745,10 +787,16 @@ impl Worker {
         self.uploads.line(&server, Some(session.handle()));
         let tx = self.net_tx.clone();
         let (key, generation) = (server.clone(), conn.generation);
+        let turns = Arc::new(Semaphore::new(TURNS));
         conn.task = Some(tokio::spawn(async move {
             while let Some(event) = session.next().await {
                 let last = matches!(event, Event::Closed(_));
-                let told = tx.send((key.clone(), generation, Net::Event(event))).await;
+                let Ok(turn) = turns.clone().acquire_owned().await else {
+                    break;
+                };
+                let told = tx
+                    .send((key.clone(), generation, Net::Event(event, turn)))
+                    .await;
                 if last || told.is_err() {
                     break;
                 }
@@ -772,7 +820,7 @@ impl Worker {
             // while away would look read.
             conn.chat.settle(state);
             let told = conn.marks.login(state, &blocked);
-            tell_server(conn.handle.clone(), told);
+            tell_server(conn.handle.clone(), &conn.telling, told);
         }
         conn.dirty.all = true;
         self.tell_changes(&server).await;
@@ -783,10 +831,13 @@ impl Worker {
     }
 
     async fn refused(&mut self, server: &str, e: Error) {
-        let lost = matches!(
-            e,
-            Error::Network(_) | Error::Timeout(_) | Error::Closed | Error::Protocol(_)
-        ) || matches!(&e, Error::Refused { code, .. } if code == "rate_limited");
+        let other = mismatch(&e);
+        let lost = !other
+            && matches!(
+                e,
+                Error::Network(_) | Error::Timeout(_) | Error::Closed | Error::Protocol(_)
+            )
+            || matches!(&e, Error::Refused { code, .. } if code == "rate_limited");
         if lost {
             self.lost(server, Some(e.to_string())).await;
             return;
@@ -808,16 +859,29 @@ impl Worker {
             Error::ServerChanged { .. } => (Status::Failed, "core.conn.identityChanged"),
             Error::ServerProof => (Status::Failed, "core.conn.serverProof"),
             Error::Version(_) => (Status::Failed, "core.conn.protocolVersion"),
-            Error::Address(_) => (Status::Failed, "core.conn.badAddress"),
+            Error::Address(_) => (Status::Failed, no_address(server)),
+            _ if other => (Status::Failed, "core.conn.identityMismatch"),
             _ => (Status::Failed, "core.conn.rejectedLogin"),
         };
+        // Only what is for a person: the server's own words, or its version.
         let detail = match e {
-            Error::Refused { message, .. } => message,
-            Error::Version(v) => v.to_string(),
-            e => e.to_string(),
+            Error::Refused { message, .. } => Some(message),
+            Error::Version(v) => Some(v.to_string()),
+            _ => None,
         };
         self.voice_server_gone(server).await;
-        self.status(server, status, Some(why), Some(detail)).await;
+        self.status(server, status, Some(why), detail).await;
+    }
+
+    /// Left for good, until the person asks: `why` says what the server
+    /// did, `detail` is what it said.
+    async fn given_up(&mut self, server: &str, why: &'static str, detail: Option<String>) {
+        if let Some(conn) = self.conns.get_mut(server) {
+            conn.close();
+        }
+        self.flush_soon();
+        self.voice_server_gone(server).await;
+        self.status(server, Status::Failed, Some(why), detail).await;
     }
 
     /// A connection ended or did not come up: tried again after the web
@@ -853,8 +917,19 @@ impl Worker {
     }
 
     async fn event(&mut self, server: String, event: Event) {
-        let frame = match event {
+        let mut frame = match event {
             Event::Frame(frame) => frame,
+            // It names another server than the one it proved to be, or logs
+            // us in as someone else: not the one that was let in, and not
+            // one to go back to by itself.
+            Event::Forged {
+                what: "server" | "ready",
+                ..
+            } => {
+                self.given_up(&server, "core.conn.identityMismatch", None)
+                    .await;
+                return;
+            }
             Event::Forged { what, user } => {
                 self.out
                     .tell(Update::Server(ServerUpdate::Forged { server, what, user }))
@@ -866,6 +941,12 @@ impl Worker {
                 return;
             }
             Event::Closed(closed) => {
+                let removed = self.conns.get_mut(&server).and_then(|c| c.removed.take());
+                if let Some(said) = removed {
+                    self.given_up(&server, "core.conn.rejectedLogin", Some(said))
+                        .await;
+                    return;
+                }
                 let detail = match closed {
                     Closed::Remote(why) => Some(why),
                     _ => None,
@@ -888,6 +969,13 @@ impl Worker {
         let Some(conn) = self.conns.get_mut(&server) else {
             return;
         };
+        // Removed by a moderator: the server ends the connection next, and
+        // coming back by itself would only be refused.
+        if let Frame::Error { code, message, .. } = &frame
+            && matches!(code.as_str(), "kicked" | "banned")
+        {
+            conn.removed = Some(message.clone());
+        }
         let Some(state) = &mut conn.state else { return };
         let changed = state.apply(&frame);
         conn.dirty.all |= changed.all;
@@ -898,7 +986,7 @@ impl Worker {
         if let Frame::Ready(ready) = &frame {
             conn.chat.settle(state);
             let told = conn.marks.login(state, &ready.blocked);
-            tell_server(conn.handle.clone(), told);
+            tell_server(conn.handle.clone(), &conn.telling, told);
         } else {
             let seen = if self.front {
                 conn.chat.at_newest(state)
@@ -908,14 +996,15 @@ impl Worker {
             let (marked, told) = conn
                 .marks
                 .frame(state, &frame, |c| seen.iter().any(|s| s == c));
-            tell_server(conn.handle.clone(), told.into_iter().collect());
-            if marked {
-                conn.dirty.channels = true;
-                self.flush_at.get_or_insert(Instant::now() + GATHER);
-            }
+            conn.dirty.channels |= marked;
+            tell_server(
+                conn.handle.clone(),
+                &conn.telling,
+                told.into_iter().collect(),
+            );
         }
-        if changed.any() && self.flush_at.is_none() {
-            self.flush_at = Some(Instant::now() + GATHER);
+        if conn.dirty.any() {
+            self.flush_soon();
         }
         self.chat_frame(&server, &frame, changed, live).await;
         let told = matches!(
@@ -933,6 +1022,7 @@ impl Worker {
                 | Frame::Unknown
         );
         if !told {
+            bounds::frame(&mut frame);
             self.out
                 .tell(Update::Server(ServerUpdate::Frame {
                     server,
@@ -944,9 +1034,9 @@ impl Worker {
 
     /// Has what changed told soon, with whatever else changes until then.
     pub(crate) fn flush_soon(&mut self) {
-        if self.flush_at.is_none() {
-            self.flush_at = Some(Instant::now() + GATHER);
-        }
+        // One server that rests must not have another wait as long.
+        let soon = Instant::now() + GATHER;
+        self.flush_at = Some(self.flush_at.map_or(soon, |at| at.min(soon)));
     }
 
     async fn flush(&mut self) {
@@ -958,9 +1048,20 @@ impl Worker {
             .map(|(k, _)| k.clone())
             .collect();
         for server in servers {
+            let begun = Instant::now();
+            if let Some(until) = self.conns.get(&server).and_then(|c| c.rests)
+                && until > begun
+            {
+                let next = self.flush_at.map_or(until, |at| at.min(until));
+                self.flush_at = Some(next);
+                continue;
+            }
             self.tell_changes(&server).await;
             self.chat_flush(&server).await;
             self.eph_flush(&server).await;
+            if let Some(conn) = self.conns.get_mut(&server) {
+                conn.rests = Some(Instant::now() + begun.elapsed() * REST);
+            }
         }
     }
 
@@ -972,30 +1073,43 @@ impl Worker {
         let Some(state) = conn.state.as_ref().filter(|_| dirty.any()) else {
             return;
         };
-        let all = dirty.all;
-        let view = View {
-            me: (all || dirty.members).then(|| state.me.clone()),
-            info: (all || dirty.server).then(|| state.server.clone()),
-            channels: (all || dirty.channels).then(|| state.channels.clone()),
-            dms: (all || dirty.channels).then(|| state.dms.clone()),
-            dm_mentions: (all || dirty.channels).then(|| conn.marks.dms.clone()),
-            groups: all.then(|| state.groups.clone()),
-            members: (all || dirty.members).then(|| state.members.values().cloned().collect()),
-            former: (all || dirty.members).then(|| {
-                state
-                    .former_names()
-                    .map(|(id, name)| (id.to_owned(), name.to_owned()))
-                    .collect()
-            }),
-            voice: (all || dirty.voice).then(|| state.voice.values().cloned().collect()),
-        };
+        let state = Box::new(bounds::view(state, dirty, &conn.marks.dms));
         self.out
             .tell(Update::Server(ServerUpdate::State {
                 server: server.to_owned(),
-                state: Box::new(view),
+                state,
             }))
             .await;
     }
+}
+
+/// Sends now or not at all. Requests wait in a queue of 256 for a server to
+/// take them; one that takes none must not have the worker, and with it
+/// every other server, wait beside it, nor have a task made for each that
+/// waits.
+pub(crate) fn at_once(sent: impl Future<Output = Result<(), Error>>) -> Result<(), Error> {
+    let sent = std::pin::pin!(tokio::task::unconstrained(sent));
+    match sent.poll(&mut Context::from_waker(Waker::noop())) {
+        Poll::Ready(done) => done,
+        Poll::Pending => Err(Error::Timeout("the server takes nothing")),
+    }
+}
+
+/// Why an address is not one to go to, in the words the web client has.
+fn no_address(address: &str) -> &'static str {
+    if Address::plain_http_refused(address) {
+        "core.conn.httpsOnlyApp"
+    } else {
+        "core.conn.badAddress"
+    }
+}
+
+/// Whether the login ended because the server named another id than the one
+/// it proved, or somebody else than who logged in: the native client's rule
+/// (`native/src/net.rs`, `mismatch`).
+fn mismatch(e: &Error) -> bool {
+    matches!(e, Error::Protocol(why)
+        if why == "the server changed its id" || why == "logged in as someone else")
 }
 
 /// What failed on this side, said the way the server says what it refuses.
@@ -1011,31 +1125,43 @@ pub(crate) fn refusal(server: &str, reference: Option<String>, e: &Error) -> Upd
 }
 
 fn online(server: &str, ready: &Ready) -> Update {
+    let login = bounds::login(ready);
     Update::Server(ServerUpdate::Online {
         server: server.to_owned(),
         id: ready.server.id.clone(),
         who: ready.me.id.clone(),
-        prefs: ready.prefs.clone(),
-        blocked: ready.blocked.clone(),
+        prefs: login.prefs,
+        blocked: login.blocked,
         dm_open: ready.dm_open,
-        soundboard: ready.soundboard.clone(),
-        storage: ready.storage,
-        cases: ready.cases.clone(),
+        soundboard: login.soundboard,
+        storage: login.storage,
+        cases: login.cases,
         cases_group: ready.cases_group.clone(),
     })
 }
 
-/// Sends requests nobody waits for.
-fn tell_server(handle: Option<Handle>, requests: Vec<Request>) {
-    if let Some(handle) = handle.filter(|_| !requests.is_empty()) {
-        tokio::spawn(async move {
-            for request in requests {
-                if handle.request(request).await.is_err() {
-                    break;
+/// Sends requests nobody waits for, in their order. `telling` bounds how
+/// often this is under way for one server: past that it takes none, and
+/// what is not told now is found missing at the next login.
+fn tell_server(handle: Option<Handle>, telling: &Arc<Semaphore>, requests: Vec<Request>) {
+    let Some(handle) = handle.filter(|_| !requests.is_empty()) else {
+        return;
+    };
+    let Ok(turn) = telling.clone().try_acquire_owned() else {
+        return;
+    };
+    tokio::spawn(async move {
+        let _turn = turn;
+        for some in requests.chunks(TELLS_AT_ONCE) {
+            for request in some {
+                if handle.request(request.clone()).await.is_err() {
+                    return;
                 }
             }
-        });
-    }
+            // The queue is also for what the person sends meanwhile.
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    });
 }
 
 fn identities(own: Vec<Own>) -> Vec<Identity> {

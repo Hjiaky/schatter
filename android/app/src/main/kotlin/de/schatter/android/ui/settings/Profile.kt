@@ -64,8 +64,12 @@ import de.schatter.android.platform.OwnPictures
 import de.schatter.android.platform.prepareAvatar
 import de.schatter.android.platform.prepareCard
 import de.schatter.android.rename
+import de.schatter.android.ui.NAME_MOST
 import de.schatter.android.ui.Place
 import de.schatter.android.ui.app
+import de.schatter.android.ui.cleanName
+import de.schatter.android.ui.fingerprint
+import de.schatter.android.ui.nameProblem
 import de.schatter.android.ui.parts.Avatar
 import de.schatter.android.ui.parts.Button
 import de.schatter.android.ui.parts.Field
@@ -218,6 +222,7 @@ internal fun OwnFace(own: Own, size: Dp) {
 private fun PictureChoice(own: Own, on: List<Server>) {
     val app = app
     val kept by app.ownPictures.kept.collectAsStateWithLifecycle()
+    val identities by app.identities.collectAsStateWithLifecycle()
     var wrong by remember(own.id) { mutableStateOf<String?>(null) }
     val choose = picking(own, OwnPictures.AVATAR) { wrong = it }
     val guest = on.isNotEmpty() && on.all { it.isGuest }
@@ -231,7 +236,6 @@ private fun PictureChoice(own: Own, on: List<Server>) {
         }
     }
     wrong?.let { Told(Note(it, true)) }
-    val identities by app.identities.collectAsStateWithLifecycle()
     Hint(if (guest) t("settings.picture.guest") else if (identities.size > 1) t("android.settings.pictureHint") else t("settings.picture.hint"))
 }
 

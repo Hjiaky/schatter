@@ -1,0 +1,191 @@
+name: android
+
+# The Android app (android/README.md): its Rust side and its Kotlin side
+# tested on every change to them or to what they are built from, and one
+# release build, shrunk by R8, looked into (android/release/check.sh). A tag
+# `android-v<version>` builds the APKs for all phones and signs them; the tag
+# must match versionName in android/app/build.gradle.kts. They are kept as
+# this run's artifact and published nowhere.
+#
+# Signing: where the secrets ANDROID_KEYSTORE_BASE64 (the keystore, base64),
+# SCHATTER_KEYSTORE_PASSWORD, SCHATTER_KEY_ALIAS and SCHATTER_KEY_PASSWORD
+# are set. Without them a tag builds nothing and says so: an app signed with
+# another key does not install over the one people have.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    # Not looked at for tags: each of those runs.
+    paths:
+      - android/**
+      - core/**
+      - proto/**
+      - client/src/locales/**
+      # What else the build reads (FromClient in app/build.gradle.kts, the
+      # #[path] modules and crates of android/rust).
+      - client/src/theme/themes.css
+      - client/src/lib/themes.ts
+      - client/src/components/Icon.svelte
+      - client/src/data/emoji.json
+      - CHANGELOG.md
+      - native/src/ui/markup.rs
+      - native/src/readmarks.rs
+      - native/src/retry.rs
+      - native/crates/audio/**
+      - native/crates/gate/**
+      - .github/workflows/android.yml
+    tags: ['android-v*']
+  pull_request:
+    # The same.
+    paths:
+      - android/**
+      - core/**
+      - proto/**
+      - client/src/locales/**
+      - client/src/theme/themes.css
+      - client/src/lib/themes.ts
+      - client/src/components/Icon.svelte
+      - client/src/data/emoji.json
+      - CHANGELOG.md
+      - native/src/ui/markup.rs
+      - native/src/readmarks.rs
+      - native/src/retry.rs
+      - native/crates/audio/**
+      - native/crates/gate/**
+      - .github/workflows/android.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # The build of a tag is never cut off.
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+env:
+  NDK: 29.0.14206865
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: android/rust
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake pkg-config nasm
+      # The server the tests talk to embeds the web client, which only has
+      # to be there.
+      - run: mkdir -p ../../client/dist
+      - run: cargo fmt -- --check
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      # tests/hostile.rs among them: a server that lies, stalls and floods.
+      - run: cargo test --locked
+
+  app:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: JDK 21, the SDK
+        run: |
+          echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake pkg-config nasm
+          (yes || true) | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-37.0' 'build-tools;37.0.0' > /dev/null
+      - run: ./gradlew :app:testDebugUnitTest :app:lintDebug -Pabi=x86_64
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: android-screenshots
+          path: |
+            android/app/screenshots
+            android/app/build/reports/tests
+            android/app/build/reports/lint-results-debug.html
+          if-no-files-found: ignore
+
+  # What R8 leaves is another program than the one the tests ran: built for
+  # one kind of phone on every change, for all of them by a tag or by hand.
+  apk:
+    needs: [rust, app]
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Tag must match versionName
+        if: startsWith(github.ref, 'refs/tags/android-v')
+        run: |
+          v=$(sed -n 's/^ *versionName = "\(.*\)"$/\1/p' app/build.gradle.kts)
+          test "${GITHUB_REF_NAME#android-v}" = "$v" || { echo "::error::tag $GITHUB_REF_NAME does not match versionName $v"; exit 1; }
+      # The key goes into a file of this run alone, and only for a tag: a
+      # change under review is never built with it.
+      - name: The key
+        id: key
+        if: startsWith(github.ref, 'refs/tags/android-v')
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          PASSWORD: ${{ secrets.SCHATTER_KEYSTORE_PASSWORD }}
+          ALIAS: ${{ secrets.SCHATTER_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.SCHATTER_KEY_PASSWORD }}
+        run: |
+          if test -z "$KEYSTORE" || test -z "$PASSWORD" || test -z "$ALIAS" || test -z "$KEY_PASSWORD"; then
+            echo "::warning::No APK was built: ANDROID_KEYSTORE_BASE64, SCHATTER_KEYSTORE_PASSWORD, SCHATTER_KEY_ALIAS and SCHATTER_KEY_PASSWORD are not all set."
+            echo "No signed APK: the secrets of the key are not set." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          umask 077
+          base64 -d <<<"$KEYSTORE" > "$RUNNER_TEMP/release.keystore"
+          echo "signed=1" >> "$GITHUB_OUTPUT"
+      - name: JDK 21, the SDK, Rust for phones
+        id: tools
+        if: ${{ !startsWith(github.ref, 'refs/tags/') || steps.key.outputs.signed }}
+        run: |
+          echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
+          (yes || true) | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-37.0' 'build-tools;37.0.0' "ndk;$NDK" > /dev/null
+          rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+          echo "ready=1" >> "$GITHUB_OUTPUT"
+      - name: Build, for a look
+        if: ${{ steps.tools.outputs.ready && !steps.key.outputs.signed }}
+        run: |
+          ./gradlew :app:assembleRelease ${{ github.event_name != 'workflow_dispatch' && '-Pabi=arm64-v8a' || '' }}
+          release/check.sh app/build/outputs/apk/release/*.apk | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Build, signed
+        if: steps.key.outputs.signed
+        env:
+          SCHATTER_KEYSTORE: ${{ runner.temp }}/release.keystore
+          SCHATTER_KEYSTORE_PASSWORD: ${{ secrets.SCHATTER_KEYSTORE_PASSWORD }}
+          SCHATTER_KEY_ALIAS: ${{ secrets.SCHATTER_KEY_ALIAS }}
+          SCHATTER_KEY_PASSWORD: ${{ secrets.SCHATTER_KEY_PASSWORD }}
+        run: |
+          # The configuration would be kept with the passwords in it.
+          ./gradlew --no-configuration-cache --no-daemon :app:assembleRelease
+          if ls app/build/outputs/apk/release/*devkey* 2>/dev/null; then echo "::error::built with the debug key"; exit 1; fi
+          test "$(ls app/build/outputs/apk/release/*.apk | wc -l)" = 3
+          KEY_SHA256=$(keytool -list -v -keystore "$SCHATTER_KEYSTORE" -storepass:env SCHATTER_KEYSTORE_PASSWORD -alias "$SCHATTER_KEY_ALIAS" |
+            sed -n 's/^\s*SHA256: //p' | head -1) release/check.sh app/build/outputs/apk/release/*.apk | tee -a "$GITHUB_STEP_SUMMARY"
+          (cd app/build/outputs/apk/release && sha256sum ./*.apk > SHA256SUMS)
+      - name: Forget the key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.keystore"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.key.outputs.signed
+        with:
+          name: android-apks
+          path: |
+            android/app/build/outputs/apk/release/*.apk
+            android/app/build/outputs/apk/release/SHA256SUMS
+            android/app/build/outputs/mapping/release/mapping.txt
+          if-no-files-found: error

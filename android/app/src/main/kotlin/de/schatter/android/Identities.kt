@@ -3,9 +3,9 @@ package de.schatter.android
 import de.schatter.android.core.Own
 import de.schatter.android.core.Server
 import de.schatter.android.core.text
-import de.schatter.android.ui.settings.cleanName
-import de.schatter.android.ui.settings.nameProblem
-import de.schatter.android.ui.settings.NAME_MOST
+import de.schatter.android.ui.cleanName
+import de.schatter.android.ui.nameProblem
+import de.schatter.android.ui.NAME_MOST
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull

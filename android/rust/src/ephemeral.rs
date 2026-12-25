@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use schatter_core::ephemeral::{self as eph, Broken, Incoming, Piece, Seen};
-use schatter_core::wire::{Dm, Ephemeral as Wire, Frame, Ready};
+use schatter_core::wire::{Dm, Ephemeral as Wire, Frame, MAX_CONTENT, Ready};
 use schatter_core::{Identity, State};
 use schatter_proto::valid_id;
 use serde::{Deserialize, Serialize};
@@ -24,8 +24,8 @@ use serde_json::Value;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
-use crate::engine::{self, MAX_SERVERS, Out, Worker, until};
-use crate::pure;
+use crate::engine::{self, MAX_SERVERS, Out, Worker, at_once, until};
+use crate::{bounds, pure};
 
 /// Messages held of one server.
 const ITEMS: usize = 200;
@@ -555,7 +555,8 @@ impl Worker {
 
     fn eph_cancel(&self, server: &str, id: String) {
         if let Some(handle) = self.handle(server) {
-            tokio::spawn(async move { handle.eph_cancel(&id).await });
+            // One that does not go out ends with the connection.
+            let _ = at_once(handle.eph_cancel(&id));
         }
     }
 
@@ -827,7 +828,14 @@ impl Worker {
         let Some(files) = eph::files(e.meta.as_deref()) else {
             return;
         };
-        if left <= 0 || !valid_id(&e.id) || (e.content.trim().is_empty() && files.is_empty()) {
+        // Anyone can sign, and so say as much as a frame holds: here no more
+        // than a message has room for.
+        let long = e.content.len() > MAX_CONTENT || e.author.len() > 64 || e.channel.len() > 64;
+        if left <= 0
+            || long
+            || !valid_id(&e.id)
+            || (e.content.trim().is_empty() && files.is_empty())
+        {
             return;
         }
         let (held, arriving, transfers) = self.eph_held();
@@ -1083,9 +1091,12 @@ impl Worker {
         let moved = std::mem::take(&mut conn.eph.moved);
         let mut updates = Vec::new();
         if std::mem::take(&mut conn.eph.changed) {
+            // What there is no room for in an update are the oldest.
+            let mut items = bounds::fit(conn.eph.items.iter().rev().map(Item::shown), bounds::LOG);
+            items.reverse();
             updates.push(Update::List {
                 server: server.to_owned(),
-                items: conn.eph.items.iter().map(Item::shown).collect(),
+                items,
             });
         } else {
             for item in conn.eph.items.iter().filter(|i| moved.contains(&i.id)) {

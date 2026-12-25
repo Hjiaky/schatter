@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -48,6 +49,7 @@ import de.schatter.android.ui.app
 import de.schatter.android.ui.parts.Bar
 import de.schatter.android.ui.parts.Button
 import de.schatter.android.ui.parts.Field
+import de.schatter.android.ui.parts.Icon
 import de.schatter.android.ui.parts.Kind
 import de.schatter.android.ui.parts.Say
 import de.schatter.android.ui.parts.press
@@ -94,12 +96,11 @@ internal fun ConnState(server: Server?) {
                 Said(offline(server))
                 Button(t("sidebar.conn.tryNow"), again)
             }
-            Status.UNREACHABLE, Status.FAILED -> {
+            Status.UNREACHABLE, Status.FAILED -> if (server.changed) Changed(server) else {
                 Said(why(server))
                 // Its own words, of which only this much is taken.
                 if (server.why == "core.conn.rejectedLogin") server.detail?.let { Say(it.take(300), Modifier.widthIn(max = 420.dp), Small, look.text3, TextAlign.Center, lines = 5) }
-                if (server.changed) Button(t("sidebar.conn.trustIdentity"), { app.trust(server.address) }, kind = Kind.DANGER)
-                else Button(t("sidebar.conn.tryAgain"), again)
+                Button(t("sidebar.conn.tryAgain"), again)
             }
             Status.READY -> if (server.isGuest) Said(t("sidebar.conn.guestWait")) else {
                 Said(t("sidebar.conn.noChannels"))
@@ -117,6 +118,23 @@ private fun offline(s: Server) = t("sidebar.conn.offline", "name" to s.name, "tr
 
 @Composable
 private fun Said(text: String) = Say(text, Modifier.widthIn(max = 420.dp), color = look.text2, align = TextAlign.Center)
+
+/** Another key than before at this address: a warning that stands out from what else is said here. */
+@Composable
+private fun Changed(server: Server) {
+    val app = app
+    Column(
+        Modifier.widthIn(max = 420.dp).fillMaxWidth().background(look.dangerSoft, RoundedCornerShape(Radius)).padding(S4).semantics(mergeDescendants = true) { },
+        Arrangement.spacedBy(S3),
+    ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(S3), verticalAlignment = Alignment.CenterVertically) {
+            Icon("warning", color = look.danger)
+            Say(server.name, Modifier.weight(1f), BodyStrong, lines = 2)
+        }
+        Say(why(server))
+    }
+    Button(t("sidebar.conn.trustIdentity"), { app.trust(server.address) }, kind = Kind.DANGER)
+}
 
 /** It lets nobody in without an invite: the place to put one. */
 @Composable
@@ -177,8 +195,7 @@ internal fun Away(server: Server) {
             else -> why(server)
         }
         Say(text, Modifier.weight(1f).padding(vertical = S2), Small, look.text2, lines = 3)
-        if (server.changed) Button(t("sidebar.conn.trustIdentity"), { app.trust(server.address) }, kind = Kind.DANGER)
-        else if (!waiting) Box(Modifier.press({ app.core.retry(server.address) }).heightIn(min = Touch).padding(horizontal = S3), Alignment.Center) {
+        if (!waiting) Box(Modifier.press({ app.core.retry(server.address) }).heightIn(min = Touch).padding(horizontal = S3), Alignment.Center) {
             Say(t(if (server.status == Status.OFFLINE) "sidebar.conn.tryNow" else "sidebar.conn.tryAgain"), style = SmallStrong, lines = 1)
         }
     }
