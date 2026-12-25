@@ -18,6 +18,7 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import com.github.takahirom.roborazzi.captureRoboImage
+import de.schatter.android.core.Limits
 import de.schatter.android.core.WireJson
 import de.schatter.android.core.text
 import de.schatter.android.platform.EphemeralProvider
@@ -28,6 +29,7 @@ import de.schatter.android.ui.chat.ephAmount
 import de.schatter.android.ui.chat.ephBytes
 import de.schatter.android.ui.chat.ephDecode
 import de.schatter.android.ui.chat.ephLeft
+import de.schatter.android.ui.chat.ephMost
 import de.schatter.android.ui.chat.ephSave
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
@@ -199,6 +201,9 @@ class EphemeralTest {
 
     @Test
     fun noMoreIsReadThanThereIsRoomFor() {
+        // A server may name any number; all of it would be held in memory.
+        assertEquals(8L * 1024 * 1024, ephMost(Limits(ephFiles = Long.MAX_VALUE)))
+        assertEquals(5L, ephMost(Limits(ephFiles = 5)))
         val uri = Uri.parse("content://files/one")
         val resolver = shadowOf(compose.activity.contentResolver)
         resolver.registerInputStream(uri, ByteArrayInputStream(ByteArray(300_000)))

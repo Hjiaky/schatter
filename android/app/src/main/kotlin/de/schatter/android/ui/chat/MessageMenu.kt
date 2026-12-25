@@ -43,6 +43,7 @@ import de.schatter.android.ui.parts.MenuItem
 import de.schatter.android.ui.parts.Say
 import de.schatter.android.ui.parts.Sheet
 import de.schatter.android.ui.parts.press
+import de.schatter.android.ui.shell.managesFiles
 import de.schatter.android.ui.t
 import de.schatter.android.ui.theme.*
 import de.schatter.android.ui.tn
@@ -61,6 +62,9 @@ internal class MessageRights(server: Server, message: Message, now: Long = Syste
     val delete = server.ready && server.has("mod") && (mine || over(server, message))
     /** Its text is folded away where one has blocked its author, and is not handed out here either. */
     val copy = message.content.isNotEmpty() && message.author !in server.blocked
+
+    /** Its files in the list of the channel's, which is there for whoever manages them; in the message itself anyone has them. */
+    val files = message.files.isNotEmpty() && server.channel(message.channel)?.let { managesFiles(server, it) } == true
 
     /** Whoever may manage messages here may delete those of anyone who does not outrank them. */
     private fun over(server: Server, message: Message): Boolean {
@@ -111,7 +115,7 @@ fun BoxScope.MessageMenuSheet(server: String, message: Message) {
             if (m.reactions.isNotEmpty() && on.has("react")) {
                 MenuItem(t("android.message.reactions"), { nav.instead(Place.Reactions(server, m)) }, "smile")
             }
-            if (m.files.isNotEmpty() && on.has("files") && on.dm(m.channel) == null) {
+            if (may.files) {
                 MenuItem(tn("files.count", m.files.size), { nav.to(Place.Files(server, m.channel)) }, "file")
             }
             if (may.delete) MenuItem(t("chat.deleteMessage"), { nav.instead(deleting(app, on, m)) }, "trash", danger = true)

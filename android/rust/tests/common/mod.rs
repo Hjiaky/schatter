@@ -113,11 +113,22 @@ impl App {
 
     /// The first update for which `pick` holds, among those not asked about
     /// yet and those still to come.
-    pub async fn wait(&mut self, what: &str, mut pick: impl FnMut(&Value) -> bool) -> Value {
+    pub async fn wait(&mut self, what: &str, pick: impl FnMut(&Value) -> bool) -> Value {
+        self.wait_within(Duration::from_secs(10), what, pick).await
+    }
+
+    /// The same for what is a lot of work in a build for tests, and takes
+    /// a busy machine longer.
+    pub async fn wait_within(
+        &mut self,
+        most: Duration,
+        what: &str,
+        mut pick: impl FnMut(&Value) -> bool,
+    ) -> Value {
         if let Some(at) = self.seen.iter().position(&mut pick) {
             return self.seen.remove(at);
         }
-        let until = Instant::now() + Duration::from_secs(10);
+        let until = Instant::now() + most;
         while Instant::now() < until {
             let engine = self.engine.clone();
             let next = tokio::task::spawn_blocking(move || engine.next(Duration::from_millis(100)))

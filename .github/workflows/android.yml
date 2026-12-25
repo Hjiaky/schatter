@@ -84,11 +84,13 @@ concurrency:
 env:
   NDK: 29.0.14206865
 
+# Every job names its shell: only then does a step fail where the first part of a pipe does.
 jobs:
   rust:
     runs-on: ubuntu-latest
     defaults:
       run:
+        shell: bash
         working-directory: android/rust
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -109,6 +111,7 @@ jobs:
     runs-on: ubuntu-latest
     defaults:
       run:
+        shell: bash
         working-directory: android
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -138,6 +141,7 @@ jobs:
     runs-on: ubuntu-latest
     defaults:
       run:
+        shell: bash
         working-directory: android
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

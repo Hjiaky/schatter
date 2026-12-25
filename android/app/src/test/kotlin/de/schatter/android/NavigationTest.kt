@@ -219,6 +219,14 @@ class NavigationTest {
         compose.onNodeWithContentDescription("New text channel").assertDoesNotExist()
     }
 
+    @Test fun a_call_is_joined_from_the_menu_as_from_its_page() {
+        start("regular") { app.nav.up(Place.ChannelMenu(Water.URL, Water.QUIET)) }
+        compose.onNodeWithText("Join voice").performClick()
+        compose.waitForIdle()
+        // The microphone is not allowed: one only listens, and is shown as that.
+        assertEquals(Water.QUIET to "true", sent("join").single().let { it.text("channel") to it.text("muted") })
+    }
+
     @Test fun marking_read_and_leaving_are_asked_of_the_server() {
         start("regular") { app.nav.up(Place.ChannelMenu(Water.URL, Water.BOATS)) }
         compose.onNodeWithText("Mark as read").performClick()

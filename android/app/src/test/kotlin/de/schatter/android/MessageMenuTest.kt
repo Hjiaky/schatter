@@ -5,6 +5,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import de.schatter.android.core.FileRef
 import de.schatter.android.core.Message
 import de.schatter.android.core.Role
 import de.schatter.android.core.Server
@@ -59,6 +60,11 @@ class MessageMenuTest {
         assertTrue(MessageRights(as_(Role.REGULAR).only("send", "manage_messages"), message(app, 3)).delete)
         assertFalse(MessageRights(as_(Role.REGULAR), theirs).delete)
         assertTrue(MessageRights(as_(Role.MEMBER).only("react"), own).delete)
+
+        val filed = theirs.copy(files = listOf(FileRef("1", "a".repeat(64), "a.jpg")))
+        assertTrue(MessageRights(on.only("send", "manage_messages"), filed).files)
+        assertFalse("a list they would find empty", MessageRights(on.only("send"), filed).files)
+        assertFalse(MessageRights(on.only("send", "manage_messages"), theirs).files)
 
         val quiet = on.only("react")
         assertEquals(listOf(true, false, false), MessageRights(quiet, own).let { listOf(it.react, it.reply, it.edit) })

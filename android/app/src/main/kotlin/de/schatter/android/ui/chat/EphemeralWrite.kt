@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import de.schatter.android.core.EphPick
 import de.schatter.android.core.EphRefused
+import de.schatter.android.core.Limits
 import de.schatter.android.core.Server
 import de.schatter.android.ui.app
 import de.schatter.android.ui.parts.Button
@@ -66,6 +67,12 @@ private val TTLS = listOf(60 to "chat.eph.ttl.minute", 600 to "chat.eph.ttl.tenM
 
 /** Files one message carries at most, whatever a server says (core/src/ephemeral.rs, `MAX_FILES`). */
 private const val FILES = 10
+
+/** Bytes of all of them together, whatever a server says (`MAX_BYTES` there): they are read into memory. */
+private const val BYTES = 8L * 1024 * 1024
+
+/** What a server takes of files, as far as any client sends it. */
+internal fun ephMost(limits: Limits): Long = limits.ephFiles.coerceIn(0, BYTES)
 
 /** What is being written, for as long as the sheet is up. Never part of what the system saves of a screen. */
 private class Writing(val server: String, val channel: String) {
@@ -187,12 +194,12 @@ private suspend fun take(context: Context, server: Server, w: Writing, uris: Lis
             w.wrong = tn("chat.filesMost", count)
             break
         }
-        val room = limits.ephFiles - w.files.sumOf { it.bytes.size.toLong() }
+        val room = ephMost(limits) - w.files.sumOf { it.bytes.size.toLong() }
         val (name, bytes) = withContext(Dispatchers.IO) { ephNameOf(context, uri) to ephBytes(context, uri, room) }
         when {
             bytes == null -> w.wrong = t("core.file.notLoaded")
             bytes.isEmpty() -> w.wrong = t("chat.file.empty", "name" to name)
-            bytes.size > room -> w.wrong = t("chat.eph.tooLarge", "size" to ephAmount(limits.ephFiles))
+            bytes.size > room -> w.wrong = t("chat.eph.tooLarge", "size" to ephAmount(ephMost(limits)))
             w.files.any { it.bytes.contentEquals(bytes) } -> w.wrong = t("chat.file.duplicate")
             else -> w.files += EphPick(name, bytes)
         }

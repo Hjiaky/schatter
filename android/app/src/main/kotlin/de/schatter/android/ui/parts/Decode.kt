@@ -36,12 +36,13 @@ class Decoded(val bitmap: Bitmap, val width: Int, val height: Int, val moves: Bo
 
 private fun ByteArray.has(at: Int, text: String) = text.indices.all { getOrNull(at + it) == text[it].code.toByte() }
 
-/** What a file is by its own first bytes, whatever anyone says of it: one of the four kinds that are shown, or null. */
+/** What a file is by its own first bytes, whatever anyone says of it: one of the kinds that are shown, or null. AVIF is one where the phone decodes it (since Android 12). */
 fun pictureType(head: ByteArray): String? = when {
     head.has(0, "\u0089PNG\r\n\u001a\n") -> "image/png"
     head.has(0, "\u00ff\u00d8\u00ff") -> "image/jpeg"
     head.has(0, "GIF87a") || head.has(0, "GIF89a") -> "image/gif"
     head.has(0, "RIFF") && head.has(8, "WEBP") -> "image/webp"
+    head.has(4, "ftypavif") || head.has(4, "ftypavis") -> "image/avif"
     else -> null
 }
 

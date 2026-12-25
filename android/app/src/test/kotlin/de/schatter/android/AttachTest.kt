@@ -112,7 +112,7 @@ class AttachTest {
     @Test
     fun whatIsNotForSendingIsNotTaken() {
         // This app's own files, by a path or by its own provider: it could read them, whoever asks.
-        for (bad in listOf("file:///data/data/de.schatter.android/shared_prefs/schatter.xml", "content://${context.packageName}.files/open/x", "content://${context.packageName}/x", "http://a/b", "x")) {
+        for (bad in listOf("file:///data/data/de.schatter.android/shared_prefs/schatter.xml", "content://${context.packageName}.files/open/x", "content://${context.packageName}/x", "content://0@${context.packageName}.files/shared/x", "http://a/b", "x")) {
             app.nav.remark = null
             staged.choose(listOf(Uri.parse(bad)))
             until(bad) { app.nav.remark != null && staged.files.isEmpty() }

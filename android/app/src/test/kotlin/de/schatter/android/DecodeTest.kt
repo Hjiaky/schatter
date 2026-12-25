@@ -77,6 +77,7 @@ class DecodeTest {
         // Damaged in every place there is: a picture or none, and never more than that.
         for (at in png.indices step 7) decode(file(png.copyOf().also { it[at] = (it[at] + 1).toByte() }), box)
         assertNull(pictureType("RIFF....WAVE".toByteArray()))
+        assertEquals("image/avif", pictureType("....ftypavif".toByteArray()))
     }
 
     @Test

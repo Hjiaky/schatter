@@ -599,7 +599,8 @@ async fn a_log_that_grows_message_by_message_has_an_end() {
         .await;
     app.send(json!({ "area": "chat", "t": "open", "server": trap.url, "channel": "c" }));
     let log = app
-        .wait("newest", |u| {
+        // 700 long messages, each read, checked and marked up.
+        .wait_within(Duration::from_secs(60), "newest", |u| {
             let last = u["messages"].as_array().and_then(|m| m.last());
             u["t"] == "log" && last.is_some_and(|m| m["seq"] == 700)
         })

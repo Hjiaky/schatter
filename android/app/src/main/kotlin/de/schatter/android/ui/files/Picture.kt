@@ -235,7 +235,8 @@ private fun Head(at: Server?, server: String, slide: Slide?) = Row(
     }
     IconButton("download", t("chat.file.download", "name" to file.name), {
         onPhone { got, type ->
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            // The gallery takes nothing it does not know for a picture: that goes where the person says.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && type.startsWith("image/")) {
                 savePicture(context, got, file.name, type).also { if (it) app.nav.remark = "android.file.saved" }
             } else {
                 toPut = got

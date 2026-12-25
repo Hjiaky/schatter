@@ -124,7 +124,8 @@ class PickedFolder(private val context: Context) {
      * something this app keeps itself, would be handed out with them. Neither is taken.
      */
     private fun mayOpen(uri: Uri): Boolean {
-        val whose = uri.authority ?: return false
+        // Android takes a user's number before it (`0@…`) and goes to the same place.
+        val whose = uri.authority?.substringAfterLast('@') ?: return false
         return uri.scheme == ContentResolver.SCHEME_CONTENT && whose != context.packageName && !whose.startsWith(context.packageName + ".")
     }
 

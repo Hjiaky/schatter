@@ -347,6 +347,17 @@ class NotifierTest {
         assertEquals(1, app.inbox.unread)
     }
 
+    /** The person opened it while it was being read: the screen goes on wanting it. And one that a new message brought back is no longer put away. */
+    @Test fun whatIsOnTheScreenByThenIsNotClosed() {
+        tell("""{"area":"server","t":"status","server":"${Water.URL}","status":"offline","tries":2,"changed":false}""")
+        tell(Water.state().replace("\"last_seq\":3,\"read_seq\":2", "\"last_seq\":5,\"read_seq\":3,\"archived\":3"), Water.ready(), wait = 0)
+        assertTrue(sent("open").any { Water.DM in it })
+        app.open(Water.URL, Water.DM)
+        tell(Water.log(Water.DM, listOf(message(4, Water.olivia, "missed"), message(5, Water.olivia, "too"))))
+        assertEquals(listOf("missed", "too"), lines(Water.DM))
+        assertTrue(sent("close").none { Water.DM in it })
+    }
+
     private fun message(seq: Int, author: String, content: String) = Water.message(seq, author, content).replace(Water.GENERAL + "\",\"author", Water.DM + "\",\"author")
 
     @Test fun theLeftServerTakesItsNotificationsAlong() {

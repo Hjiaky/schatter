@@ -31,7 +31,7 @@ fun BoxScope.ChannelMenuSheet(server: String, channel: String) {
     Sheet(nav::down, shown) {
         Entries {
             if (voice && s.ready && !(call.on && call.server == server && call.channel == channel))
-                MenuItem(t("voice.people.join"), { nav.down(); app.open(server, channel); app.core.voice.join(server, channel, app.store.settings.value.joinMuted) }, "speaker")
+                MenuItem(t("voice.people.join"), { nav.down(); app.open(server, channel); app.joinVoice(server, channel) }, "speaker")
             if (s.ready && s.hasChat(c) && (s.unread(c) || c.mentions > 0)) MenuItem(t("sidebar.channel.markRead"), { nav.down(); app.core.chat.read(server, channel, c.lastSeq) }, "check")
             MenuItem(t("sidebar.channel.copyName"), { nav.down(); copy(app, shown) }, "copy")
             if (s.ready && !voice && managesFiles(s, c)) MenuItem(t("sidebar.menu.files"), { nav.to(Place.Files(server, channel)) }, "file")

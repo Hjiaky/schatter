@@ -28,6 +28,7 @@ import de.schatter.android.core.Server
 import de.schatter.android.core.ServerFrame
 import de.schatter.android.core.flag
 import de.schatter.android.core.long
+import de.schatter.android.core.putAway
 import de.schatter.android.core.text
 import de.schatter.android.ui.Nav
 import de.schatter.android.ui.Words
@@ -383,7 +384,7 @@ class Notifier(private val app: AppState) {
         val address = server.address
         missed.remove(address)?.cancel()
         if (!telling) return
-        val unread = (server.dms.filter { it.archived == null }.map { Triple(it.channel, it.readSeq ?: 0, it.lastSeq) } +
+        val unread = (server.dms.filter { !it.putAway }.map { Triple(it.channel, it.readSeq ?: 0, it.lastSeq) } +
             server.channels.filter { it.mentions > 0 || server.notifyLevel(it.id) == "all" }.mapNotNull { c -> c.readSeq?.let { Triple(c.id, it, c.lastSeq) } })
             .filter { (channel, read, last) -> server.hasChat(channel) && server.notifyLevel(channel) != "none" && last > maxOf(read, newest[address]?.get(channel) ?: 0) }
             .take(MISSED)
@@ -391,14 +392,13 @@ class Notifier(private val app: AppState) {
         missed[address] = app.scope.launch {
             for ((channel, read) in unread) {
                 val from = maxOf(read, newest[address]?.get(channel) ?: 0)
-                val open = app.nav.server == address && core.server(address)?.let(app::channelOf) == channel
                 core.chat.open(address, channel)
                 val log = withTimeoutOrNull(10_000) {
                     core.servers.map { all -> all.firstOrNull { it.address == address }?.logs?.get(channel) }
                         .first { it != null && it.loaded && (it.messages.lastOrNull()?.seq ?: 0) > from }
                 }
-                // Not the one on the screen, which goes on wanting it.
-                if (!open) core.chat.close(address, channel)
+                // Not the one on the screen by now, which goes on wanting it.
+                if (app.nav.server != address || core.server(address)?.let(app::channelOf) != channel) core.chat.close(address, channel)
                 log?.messages?.filter { it.seq > from }?.takeLast(LINES)?.forEach { came(address, it, patient = false) }
             }
         }
