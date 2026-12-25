@@ -6,5 +6,7 @@ const de: Record<keyof typeof en, string> = {
   'android.voice.connecting': 'Sprachkanal wird verbunden …',
   'android.voice.reconnecting': 'Sprachkanal wird neu verbunden …',
   'android.back': 'Zurück',
+  'android.poke.title': '{name} anstupsen',
+  'android.poke.back': 'Zurückstupsen',
 };
 export default de;

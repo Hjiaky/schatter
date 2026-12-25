@@ -7,4 +7,6 @@ export default {
   'android.voice.connecting': 'Connecting to voice…',
   'android.voice.reconnecting': 'Voice reconnecting…',
   'android.back': 'Back',
+  'android.poke.title': 'Poke {name}',
+  'android.poke.back': 'Poke back',
 };

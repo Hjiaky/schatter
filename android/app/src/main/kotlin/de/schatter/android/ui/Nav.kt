@@ -65,7 +65,8 @@ sealed interface Place {
     data class ServerSettings(val server: String) : Place
     data class Invites(val server: String) : Place
     data class Groups(val server: String) : Place
-    data class Moderation(val server: String, val user: String?) : Place
+    /** [action]: `timeout`, `kick` or `ban`, where that was chosen already for [user]. */
+    data class Moderation(val server: String, val user: String?, val action: String? = null) : Place
     data class Notifications(val server: String, val channel: String?) : Place
     // files
     data class Files(val server: String, val channel: String?) : Place
