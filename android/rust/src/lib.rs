@@ -17,6 +17,7 @@
 pub mod chat;
 pub mod engine;
 mod jni;
+mod marks;
 /// The parser of the native client, from where it lives: one reading of a
 /// message for both.
 #[allow(dead_code)]

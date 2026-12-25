@@ -47,6 +47,8 @@ data class Server(
     val info: ServerInfo? = null,
     val channels: List<Channel> = emptyList(),
     val dms: List<Dm> = emptyList(),
+    /** How many messages wait in conversations, by channel. */
+    val dmMentions: Map<String, Int> = emptyMap(),
     val groups: List<Group> = emptyList(),
     val members: Map<String, Member> = emptyMap(),
     val former: Map<String, String> = emptyMap(),
@@ -76,6 +78,12 @@ data class Server(
 
     /** Whether one may do [perm] in a channel. One the server says nothing of is allowed, as in the web client. */
     fun can(perm: String, channel: String): Boolean = channel(channel)?.can?.let { it.isEmpty() || perm in it } ?: true
+
+    /** Whether a channel is written in: a voice channel is where the server lists `voice_text`. */
+    fun hasChat(c: Channel) = c.kind != ChannelKind.VOICE || has("voice_text")
+
+    fun unread(c: Channel) = hasChat(c) && c.readSeq != null && c.lastSeq > c.readSeq
+    fun unread(d: Dm) = d.lastSeq > (d.readSeq ?: 0)
 
     /** Whether one is at least [role]. */
     fun atLeast(role: Role): Boolean = me?.let { it.role >= role } == true

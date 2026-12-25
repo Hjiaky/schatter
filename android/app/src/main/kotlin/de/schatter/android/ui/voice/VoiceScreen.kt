@@ -50,7 +50,6 @@ import de.schatter.android.core.CallStatus
 import de.schatter.android.core.Log
 import de.schatter.android.core.Server
 import de.schatter.android.core.VoiceState
-import de.schatter.android.ui.Nav
 import de.schatter.android.ui.Place
 import de.schatter.android.ui.app
 import de.schatter.android.ui.chat.Composer
@@ -58,11 +57,11 @@ import de.schatter.android.ui.chat.MessageList
 import de.schatter.android.ui.parts.Bar
 import de.schatter.android.ui.parts.Button
 import de.schatter.android.ui.parts.Icon
-import de.schatter.android.ui.parts.IconButton
 import de.schatter.android.ui.parts.Kind
 import de.schatter.android.ui.parts.Say
 import de.schatter.android.ui.parts.press
 import de.schatter.android.ui.said
+import de.schatter.android.ui.shell.MenuButton
 import de.schatter.android.ui.t
 import de.schatter.android.ui.theme.*
 import kotlinx.coroutines.flow.drop
@@ -86,7 +85,7 @@ fun ColumnScope.VoiceScreen(server: Server, channel: String) {
         onDispose { app.core.chat.close(server.address, channel) }
     }
     Bar {
-        IconButton("menu", t("sidebar.nav.open"), { app.nav.drawer = Nav.Drawer.NAV })
+        MenuButton()
         Icon("speaker", Modifier.padding(end = S2), 18.dp, look.text3)
         Say(name, Modifier.weight(1f), BodyStrong, lines = 1)
         IconButton("users", t("chat.members"), { app.nav.drawer = Nav.Drawer.MEMBERS })

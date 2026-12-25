@@ -3,6 +3,7 @@ package de.schatter.android.ui
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import de.schatter.android.core.ChannelKind
 import de.schatter.android.core.Message
 
 /** Where one is in the app. */
@@ -64,8 +65,11 @@ sealed interface Place {
     data class Person(val server: String, val user: String) : Place
     data class Poke(val server: String, val user: String) : Place
     // server
-    /** [channel] null: a new one; `""`: who may what in all channels, where one says nothing itself. */
-    data class ChannelSettings(val server: String, val channel: String?) : Place
+    /**
+     * [channel] null: a new one, of the kind [kind]; `""`: who may what in all channels, where one
+     * says nothing itself.
+     */
+    data class ChannelSettings(val server: String, val channel: String?, val kind: ChannelKind = ChannelKind.TEXT) : Place
     data class ServerSettings(val server: String) : Place
     data class Invites(val server: String) : Place
     data class Groups(val server: String) : Place

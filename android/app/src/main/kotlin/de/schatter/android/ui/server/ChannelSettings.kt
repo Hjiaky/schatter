@@ -37,11 +37,11 @@ import kotlinx.serialization.json.put
 
 /** One channel; `""`: who may what in all of them, where a channel says nothing itself; null: a new one. */
 @Composable
-fun ChannelSettingsPage(server: String, channel: String?) {
-    val s = serverFor(Place.ChannelSettings(server, channel), server) {
+fun ChannelSettingsPage(server: String, channel: String?, kind: ChannelKind = ChannelKind.TEXT) {
+    val s = serverFor(Place.ChannelSettings(server, channel, kind), server) {
         it.canManage && (channel.isNullOrEmpty() || it.channel(channel) != null)
     } ?: return
-    if (channel == null) NewChannel(s) else Channel(s, s.channel(channel))
+    if (channel == null) NewChannel(s, kind) else Channel(s, s.channel(channel))
 }
 
 private fun subjects(list: List<String>?) = list?.let { l -> JsonArray(l.map(::JsonPrimitive)) } ?: JsonNull
@@ -182,10 +182,10 @@ private fun Delete(server: Server, channel: Channel) {
 }
 
 @Composable
-private fun NewChannel(server: Server) {
+private fun NewChannel(server: Server, first: ChannelKind) {
     val app = app
     val asking = rememberAsking()
-    var kind by rememberSaveable { mutableStateOf(ChannelKind.TEXT) }
+    var kind by rememberSaveable { mutableStateOf(first) }
     var name by rememberSaveable { mutableStateOf("") }
     // Who sees it, once chosen; until then it is what applies without a list.
     var visible by rememberSaveable { mutableStateOf<Visible?>(null) }

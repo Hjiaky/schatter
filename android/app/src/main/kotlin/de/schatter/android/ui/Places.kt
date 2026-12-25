@@ -68,7 +68,7 @@ fun BoxScope.SheetOf(place: Place) = when (place) {
 /** What a page is drawn by. Back closes it, `app.nav.back()` too. */
 @Composable
 fun Page(place: Place) = when (place) {
-    is Place.ChannelSettings -> ChannelSettingsPage(place.server, place.channel)
+    is Place.ChannelSettings -> ChannelSettingsPage(place.server, place.channel, place.kind)
     is Place.ServerSettings -> ServerSettingsPage(place.server)
     is Place.Invites -> InvitesPage(place.server)
     is Place.Groups -> GroupsPage(place.server)

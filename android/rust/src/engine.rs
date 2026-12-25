@@ -26,7 +26,7 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use crate::pure::canonical;
-use crate::{chat, media, retry, voice};
+use crate::{chat, marks, media, retry, voice};
 
 /// The most servers there can be, as in the native client.
 pub const MAX_SERVERS: usize = 64;
@@ -233,6 +233,9 @@ pub struct View {
     pub channels: Option<Vec<Channel>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dms: Option<Vec<Dm>>,
+    /// How many messages wait in conversations, by channel.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dm_mentions: Option<BTreeMap<String, u32>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub groups: Option<Vec<Group>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -350,6 +353,7 @@ pub(crate) struct Conn {
     /// What changed since it was last told.
     dirty: Changed,
     pub(crate) chat: chat::Conn,
+    marks: marks::Marks,
 }
 
 impl Conn {
@@ -368,6 +372,7 @@ impl Conn {
             failures: 0,
             dirty: Changed::default(),
             chat: chat::Conn::default(),
+            marks: marks::Marks::default(),
         }
     }
 
@@ -697,12 +702,17 @@ impl Worker {
         let Some(conn) = self.conns.get_mut(&server) else {
             return;
         };
+        let blocked = ready.blocked.clone();
         // The logs of a server that was only away are kept.
         match &mut conn.state {
             Some(state) if state.me.id == ready.me.id && state.server.id == ready.server.id => {
                 state.apply(&Frame::Ready(Box::new(ready)));
             }
             state => *state = Some(State::new(ready)),
+        }
+        if let Some(state) = &mut conn.state {
+            let told = conn.marks.login(state, &blocked);
+            tell_server(conn.handle.clone(), told);
         }
         conn.dirty.all = true;
         self.tell_changes(&server).await;
@@ -819,6 +829,20 @@ impl Worker {
         conn.dirty.members |= changed.members;
         conn.dirty.channels |= changed.channels;
         conn.dirty.voice |= changed.voice;
+        if let Frame::Ready(ready) = &frame {
+            let told = conn.marks.login(state, &ready.blocked);
+            tell_server(conn.handle.clone(), told);
+        } else {
+            let seen: Vec<String> = conn.chat.at_newest(state);
+            let (marked, told) = conn
+                .marks
+                .frame(state, &frame, |c| seen.iter().any(|s| s == c));
+            tell_server(conn.handle.clone(), told.into_iter().collect());
+            if marked {
+                conn.dirty.channels = true;
+                self.flush_at.get_or_insert(Instant::now() + GATHER);
+            }
+        }
         if changed.any() && self.flush_at.is_none() {
             self.flush_at = Some(Instant::now() + GATHER);
         }
@@ -882,6 +906,7 @@ impl Worker {
             info: (all || dirty.server).then(|| state.server.clone()),
             channels: (all || dirty.channels).then(|| state.channels.clone()),
             dms: (all || dirty.channels).then(|| state.dms.clone()),
+            dm_mentions: (all || dirty.channels).then(|| conn.marks.dms.clone()),
             groups: all.then(|| state.groups.clone()),
             members: (all || dirty.members).then(|| state.members.values().cloned().collect()),
             former: (all || dirty.members).then(|| {
@@ -926,6 +951,19 @@ fn online(server: &str, ready: &Ready) -> Update {
         cases: ready.cases.clone(),
         cases_group: ready.cases_group.clone(),
     })
+}
+
+/// Sends requests nobody waits for.
+fn tell_server(handle: Option<Handle>, requests: Vec<Request>) {
+    if let Some(handle) = handle.filter(|_| !requests.is_empty()) {
+        tokio::spawn(async move {
+            for request in requests {
+                if handle.request(request).await.is_err() {
+                    break;
+                }
+            }
+        });
+    }
 }
 
 fn identities(own: Vec<Own>) -> Vec<Identity> {
