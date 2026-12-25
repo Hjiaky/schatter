@@ -16,6 +16,8 @@ import de.schatter.android.platform.Seal
 import de.schatter.android.platform.Store
 import de.schatter.android.ui.Nav
 import de.schatter.android.ui.Words
+import de.schatter.android.ui.chat.Composers
+import de.schatter.android.ui.chat.Composing
 import de.schatter.android.ui.voice.keepVolumes
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -33,6 +35,8 @@ class AppState(val context: Context, door: Door = NativeDoor, seal: Seal = Keyst
     val store = Store(context, seal)
     val core = Core(door)
     val nav = Nav()
+    /** What is being written, by channel, and the drafts of it. */
+    val composers = Composers(context, scope, core, nav)
 
     private val _identities = MutableStateFlow(store.identities { secret, name -> core.identityOf(secret, name).getOrNull() })
     /** The person's identities; the first is the one used where none is named. Empty: nobody yet. */
@@ -103,6 +107,7 @@ class AppState(val context: Context, door: Door = NativeDoor, seal: Seal = Keyst
         kept = kept.filter { it.address != address }
         store.saveServers(kept)
         core.remove(address)
+        composers.forget(address)
         if (nav.server == address) kept.firstOrNull()?.let { show(it.address) } ?: run { nav.server = null }
     }
 
@@ -127,6 +132,9 @@ class AppState(val context: Context, door: Door = NativeDoor, seal: Seal = Keyst
         nav.drawer = Nav.Drawer.NONE
         store.setLastChannel(address, channel)
     }
+
+    /** What is being written in a channel: `replyTo`, `edit` and `insert` are for whoever has something to put there. */
+    fun compose(server: String, channel: String): Composing = composers.of(server, channel)
 
     /** The channel on the screen of a server: the one opened last, or its first. */
     fun channelOf(server: Server): String? {

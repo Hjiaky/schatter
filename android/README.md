@@ -16,7 +16,7 @@ in one line that it is played on a computer.
 | `app/…/core/` | the other side of the door: `Core.kt` keeps the state as flows and sends commands, `Wire.kt` the protocol's shapes, `State.kt` the app's |
 | `app/…/platform/` | what only a phone has: storage and the Keystore, notifications, the service of a call, sound in and out |
 | `app/…/ui/` | the screens. `Nav.kt` says where one is and lists everything that can open (`Place`), `Places.kt` what draws each; `parts/` the shared controls; `theme/` colours, spaces, type |
-| `locales/` | words only this app needs |
+| `locales/` | words only this app needs; `emoji.mjs` makes the German names of the emoji |
 
 Commands go down as JSON (`{"area": "chat", "t": "say", …}`) and updates come
 up the same way. `core.ask` sends any unsigned request of the protocol and

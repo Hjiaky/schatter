@@ -13,6 +13,7 @@ export default {
   'android.route.wired': 'Headphones',
   'android.route.bluetooth': 'Bluetooth',
   'android.back': 'Back',
+  'android.composer.blocked': 'You blocked {name}. Unblock them to write here.',
   'android.screen.fill': 'Fill',
   'android.screen.fit': 'Show all',
   'android.screen.broken': 'This phone cannot show the picture.',
