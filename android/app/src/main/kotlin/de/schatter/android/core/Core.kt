@@ -290,6 +290,9 @@ class Core(private val door: Door = NativeDoor) {
     /** The network or the app is back: whatever waits tries now. */
     fun wake() = send("server", "wake")
 
+    /** Whether the app is in front of the person: what comes while it is not is not seen, and counts. */
+    fun front(on: Boolean) = send("server", "front") { put("on", on) }
+
     fun identities(all: List<Own>) = send("server", "identities") { putJsonArray("identities") { all.forEach { add(own(it)) } } }
 
     fun poke(server: String, user: String, text: String) =

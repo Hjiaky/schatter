@@ -27,6 +27,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        state.core.front(true)
         state.core.wake()
         state.phone.ask = ask
         state.phone.front()
@@ -35,6 +36,11 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         super.onDestroy()
         if (isFinishing && state.phone.ask === ask) state.phone.ask = null
+    }
+
+    override fun onStop() {
+        super.onStop()
+        state.core.front(false)
     }
 
     /** An invite shared to the app, or a notification that was tapped. */

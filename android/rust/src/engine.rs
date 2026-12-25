@@ -114,6 +114,11 @@ pub enum ServerCmd {
     },
     /// The network is back, or the app is: whatever waits tries now.
     Wake,
+    /// Whether the app is in front of the person. While it is not, what
+    /// comes into an open channel is not seen, and counts.
+    Front {
+        on: bool,
+    },
     /// The identities as they are now (made, taken in, renamed, removed).
     Identities {
         identities: Vec<Own>,
@@ -403,6 +408,8 @@ pub(crate) struct Worker {
     net_rx: mpsc::Receiver<(String, u64, Net)>,
     /// When what changed is told next.
     pub(crate) flush_at: Option<Instant>,
+    /// The app is in front of the person.
+    front: bool,
     pub(crate) voice: voice::Voice,
     pub(crate) media: media::Media,
 }
@@ -420,6 +427,7 @@ impl Worker {
             net_tx,
             net_rx,
             flush_at: None,
+            front: true,
         }
     }
 
@@ -541,6 +549,7 @@ impl Worker {
                     self.connect(&server).await;
                 }
             }
+            ServerCmd::Front { on } => self.front = on,
             ServerCmd::Wake => {
                 let waiting: Vec<String> = self
                     .conns
@@ -842,7 +851,11 @@ impl Worker {
             let told = conn.marks.login(state, &ready.blocked);
             tell_server(conn.handle.clone(), told);
         } else {
-            let seen: Vec<String> = conn.chat.at_newest(state);
+            let seen = if self.front {
+                conn.chat.at_newest(state)
+            } else {
+                Vec::new()
+            };
             let (marked, told) = conn
                 .marks
                 .frame(state, &frame, |c| seen.iter().any(|s| s == c));
