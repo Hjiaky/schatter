@@ -23,6 +23,7 @@ import de.schatter.android.platform.Store
 import de.schatter.android.platform.Tones
 import de.schatter.android.ui.Nav
 import de.schatter.android.ui.Words
+import de.schatter.android.ui.chat.Staged
 import de.schatter.android.ui.chat.Composers
 import de.schatter.android.ui.chat.Composing
 import de.schatter.android.ui.parts.Pictures
@@ -48,6 +49,8 @@ class AppState(val context: Context, door: Door = NativeDoor, seal: Seal = Keyst
     val nav = Nav()
     val sounds = OwnSounds(context.filesDir.resolve("sounds"))
     val tones = Tones(core, store.settings, scope, { notifier.telling })
+    /** Files attached and not sent yet. */
+    val staged by lazy { Staged(this) }
     /** What is being written, by channel, and the drafts of it. */
     val composers = Composers(context, scope, core, nav)
     /** The bell's list; [Inbox.unread] is how many of it. */
@@ -216,7 +219,8 @@ class AppState(val context: Context, door: Door = NativeDoor, seal: Seal = Keyst
     }
 
     /** What is being written in a channel: `replyTo`, `edit` and `insert` are for whoever has something to put there. */
-    fun compose(server: String, channel: String): Composing = composers.of(server, channel)
+    fun compose(server: String, channel: String): Composing =
+        composers.of(server, channel).also { if (it.files == null) it.files = staged.of(server, channel) }
 
     /** The channel on the screen of a server: the one opened last, or its first. */
     fun channelOf(server: Server): String? {

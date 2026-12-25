@@ -75,6 +75,9 @@ pub enum Cmd {
         ttl: u32,
         #[serde(default)]
         files: Vec<Pick>,
+        /// Photos go without where they were taken.
+        #[serde(default)]
+        strip: bool,
         #[serde(skip)]
         data: Vec<Loaded>,
     },
@@ -111,7 +114,10 @@ impl std::fmt::Debug for Loaded {
 /// Puts the bytes of its files beside a message. `Err`: the command is not
 /// one that carries them, which is a mistake of the app's.
 pub fn load(cmd: &mut engine::Cmd, bytes: Vec<Vec<u8>>) -> Result<(), String> {
-    let engine::Cmd::Ephemeral(Cmd::Say { files, data, .. }) = cmd else {
+    let engine::Cmd::Ephemeral(Cmd::Say {
+        files, data, strip, ..
+    }) = cmd
+    else {
         return Err("not a message with files".into());
     };
     if files.len() != bytes.len() || files.len() > eph::MAX_FILES {
@@ -120,6 +126,10 @@ pub fn load(cmd: &mut engine::Cmd, bytes: Vec<Vec<u8>>) -> Result<(), String> {
     *data = files
         .iter()
         .zip(bytes)
+        .map(|(pick, bytes)| {
+            let plain = strip.then(|| crate::upload::stripped_bytes(&bytes));
+            (pick, plain.flatten().unwrap_or(bytes))
+        })
         .map(|(pick, bytes)| Loaded {
             hash: eph::hash(&bytes),
             kind: kind_of(&bytes, &pick.name.0),
@@ -490,6 +500,7 @@ impl Worker {
                 ttl,
                 files,
                 data,
+                strip: _,
             } => {
                 let text = content.0.trim().to_owned();
                 let (why, limit) =
@@ -1159,4 +1170,28 @@ fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_photo_goes_without_its_place() {
+        // A JPEG of nothing but an APP1 segment and an empty scan.
+        let photo = b"\xff\xd8\xff\xe1\x00\x08Exif51\xff\xda\x00\x02\x01\xff\xd9".to_vec();
+        for (strip, there) in [(true, false), (false, true)] {
+            let mut cmd: engine::Cmd = serde_json::from_value(serde_json::json!({
+                "area": "ephemeral", "t": "say", "server": "s", "channel": "c", "id": "i",
+                "content": "", "ttl": 30, "strip": strip, "files": [{ "name": "a.jpg" }],
+            }))
+            .unwrap();
+            load(&mut cmd, vec![photo.clone()]).unwrap();
+            let engine::Cmd::Ephemeral(Cmd::Say { data, .. }) = cmd else {
+                panic!()
+            };
+            assert_eq!(data[0].data.windows(4).any(|w| w == b"Exif"), there);
+            assert_eq!(data[0].hash, eph::hash(&data[0].data));
+        }
+    }
 }

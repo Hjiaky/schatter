@@ -5,6 +5,9 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.AtomicFile
 import de.schatter.android.core.WireJson
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -14,9 +17,6 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
-import java.io.ByteArrayOutputStream
-import java.io.File
-import java.io.IOException
 
 /** A button of the soundboard that is one's own. */
 @Serializable
@@ -80,10 +80,10 @@ class OwnSounds(private val dir: File) {
 }
 
 /** A file that was picked. [data] holds one byte more than was allowed where the file is larger. */
-class Picked(val name: String, val type: String?, val data: ByteArray)
+class SoundFile(val name: String, val type: String?, val data: ByteArray)
 
 /** Reads a file another app handed over, no further than one byte past [max]; null if it cannot be read. */
-suspend fun pick(resolver: ContentResolver, uri: Uri, max: Int): Picked? = withContext(Dispatchers.IO) {
+suspend fun readSound(resolver: ContentResolver, uri: Uri, max: Int): SoundFile? = withContext(Dispatchers.IO) {
     try {
         val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
             ?.use { if (it.moveToFirst()) it.getString(0) else null } ?: ""
@@ -96,7 +96,7 @@ suspend fun pick(resolver: ContentResolver, uri: Uri, max: Int): Picked? = withC
                 out.write(piece, 0, n)
             }
         } ?: return@withContext null
-        Picked(name, resolver.getType(uri), out.toByteArray())
+        SoundFile(name, resolver.getType(uri), out.toByteArray())
     } catch (_: Exception) {
         // Whatever the other app throws: it could not be read.
         null

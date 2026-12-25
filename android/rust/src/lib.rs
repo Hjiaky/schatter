@@ -37,6 +37,7 @@ mod readmarks;
 #[path = "../../../native/src/retry.rs"]
 mod retry;
 pub mod sounds;
+pub mod upload;
 pub mod voice;
 
 pub use engine::{Cmd, Config, Engine, Update};

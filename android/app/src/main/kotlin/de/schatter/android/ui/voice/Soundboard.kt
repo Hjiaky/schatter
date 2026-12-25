@@ -52,8 +52,8 @@ import de.schatter.android.core.Sound
 import de.schatter.android.core.text
 import de.schatter.android.platform.OwnSound
 import de.schatter.android.platform.OwnSounds
-import de.schatter.android.platform.Picked
-import de.schatter.android.platform.pick
+import de.schatter.android.platform.SoundFile
+import de.schatter.android.platform.readSound
 import de.schatter.android.ui.Place
 import de.schatter.android.ui.app
 import de.schatter.android.ui.parts.Button
@@ -284,11 +284,11 @@ private fun nameLimit(s: Server) = s.info?.limits?.name?.takeIf { it > 0 } ?: NA
 
 /** Has the person choose a sound on the phone; [then] is given it, or null where it cannot be read. */
 @Composable
-private fun picker(max: Int, then: suspend (Picked?) -> Unit): () -> Unit {
+private fun picker(max: Int, then: suspend (SoundFile?) -> Unit): () -> Unit {
     val app = app
     val now by rememberUpdatedState(then)
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
-        if (uri != null) app.scope.launch { now(pick(app.context.contentResolver, uri, max)) }
+        if (uri != null) app.scope.launch { now(readSound(app.context.contentResolver, uri, max)) }
     }
     return {
         try {

@@ -170,9 +170,8 @@ val Limits.contentMax: Int get() = if (content > 0) content.coerceAtMost(64_000)
 fun lengthOf(text: String): Int = text.codePointCount(0, text.length)
 
 /**
- * The files that wait in a composer, as it needs to know them. PACKAGE "FILES" puts its own in
- * [Composing.files]; until then there are none, and the composer takes no pictures from the
- * keyboard or the clipboard.
+ * The files that wait in a composer, as it needs to know them ([StagedFiles]). Without them it takes
+ * no pictures from the keyboard or the clipboard.
  */
 interface Waiting {
     /** Something is there that has not failed. */

@@ -315,7 +315,7 @@ private fun Writing(server: Server, composing: Composing, dm: Boolean) {
                 .border(2.dp, if (focused) l.accentSoft else Color.Transparent, RoundedCornerShape(Radius)),
         ) {
             Doing(server, composing)
-            // PACKAGE "FILES": what waits to go with the message is shown here (StagedRow in Attachments.kt).
+            if (!editing) StagedRow(app.staged.of(server.address, channel))
             if (open && formats) Preview(server, composing)
             Row(verticalAlignment = Alignment.Bottom) {
                 if (!open && mayAttach) attach()

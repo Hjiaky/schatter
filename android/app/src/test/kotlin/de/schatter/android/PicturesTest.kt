@@ -25,6 +25,8 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
@@ -86,6 +88,7 @@ import java.util.Base64
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [36], qualifiers = "w411dp-h891dp-xhdpi", application = Application::class)
 class PicturesTest {
+    @get:Rule(order = Apps.FIRST) val apps = Apps()
     @get:Rule val compose = createComposeRule()
 
     private lateinit var door: FileDoor
@@ -174,6 +177,8 @@ class PicturesTest {
         draw { if (on) filePicture(app.core.server(Water.URL), FileRef("i", evening, "n"), small, 100.dp, 100.dp) }
         until("question") { door.asked(small) == 1 }
         compose.runOnIdle { on = false }
+        // The change has to reach the screen: waiting alone does not see to that in every order of the tests.
+        compose.waitForIdle()
         until("cancel") { door.sent.any { it.contains("\"cancel\"") && it.contains("thumb:$small") } }
     }
 
@@ -251,7 +256,8 @@ class PicturesTest {
         compose.onNodeWithTag("viewer").performTouchInput { swipeLeft() }
         compose.waitForIdle()
         compose.onNodeWithText("Harbour.png").assertIsDisplayed()
-        compose.onNodeWithText("Signature could not be verified").assertIsDisplayed()
+        // The message below the page says it too.
+        compose.onAllNodesWithText("Signature could not be verified").onLast().assertIsDisplayed()
         until("picture") { loaded() }
         shot("picture-unsigned")
     }

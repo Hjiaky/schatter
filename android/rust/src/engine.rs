@@ -26,7 +26,7 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use crate::pure::canonical;
-use crate::{chat, ephemeral, marks, media, retry, sounds, voice};
+use crate::{chat, ephemeral, marks, media, retry, sounds, upload, voice};
 
 /// The most servers there can be, as in the native client.
 pub const MAX_SERVERS: usize = 64;
@@ -89,6 +89,7 @@ pub enum Cmd {
     Voice(voice::Cmd),
     Media(media::Cmd),
     Sounds(sounds::Cmd),
+    Upload(upload::Cmd),
     Ephemeral(ephemeral::Cmd),
 }
 
@@ -160,6 +161,7 @@ pub enum Update {
     Voice(voice::Update),
     Media(media::Update),
     Sounds(sounds::Update),
+    Upload(upload::Update),
     Ephemeral(ephemeral::Update),
 }
 
@@ -435,6 +437,7 @@ pub(crate) struct Worker {
     pub(crate) voice: voice::Voice,
     pub(crate) media: media::Media,
     pub(crate) sounds: sounds::Sounds,
+    pub(crate) uploads: upload::Uploads,
     pub(crate) eph: ephemeral::Ephemeral,
 }
 
@@ -448,6 +451,7 @@ impl Worker {
             sounds: sounds::Sounds::new(out.clone(), sound.clone()),
             voice: voice::Voice::new(out.clone(), sound),
             media: media::Media::new(out.clone(), config.cache),
+            uploads: upload::Uploads::new(out.clone()),
             eph: ephemeral::Ephemeral::new(out.clone()),
             out,
             net_tx,
@@ -521,6 +525,7 @@ impl Worker {
             Cmd::Voice(cmd) => self.voice_command(cmd).await,
             Cmd::Media(cmd) => self.media_command(cmd).await,
             Cmd::Sounds(cmd) => self.sounds_command(cmd).await,
+            Cmd::Upload(cmd) => self.upload_command(cmd).await,
             Cmd::Ephemeral(cmd) => self.eph_command(cmd).await,
         }
     }
@@ -562,6 +567,7 @@ impl Worker {
             }
             ServerCmd::Remove { server } => {
                 if self.conns.remove(&server).is_some() {
+                    self.uploads.forget(&server);
                     self.voice_server_gone(&server).await;
                     self.media_gone(&server);
                     self.out
@@ -700,6 +706,7 @@ impl Worker {
             return;
         };
         conn.close();
+        self.uploads.line(server, None);
         let who = conn.who.clone();
         let mut options = Options::new(server);
         options.invite = conn.invite.clone();
@@ -740,6 +747,7 @@ impl Worker {
         conn.up_at = Some(Instant::now());
         conn.eph.ready(&ready);
         conn.handle = Some(session.handle());
+        self.uploads.line(&server, Some(session.handle()));
         let tx = self.net_tx.clone();
         let (key, generation) = (server.clone(), conn.generation);
         conn.task = Some(tokio::spawn(async move {
@@ -829,6 +837,7 @@ impl Worker {
             conn.failures = 0;
         }
         conn.close();
+        self.uploads.line(server, None);
         conn.failures = (conn.failures + 1).min(retry::LIMIT);
         match retry::next(conn.failures, unit()) {
             Some(wait) => {
@@ -870,8 +879,11 @@ impl Worker {
                 return;
             }
         };
-        // What the call takes is its own, and what is ephemeral too.
-        if self.voice.signal(&server, &frame) || self.eph_frame(&server, &frame).await {
+        // What the call or an upload takes is its own, and what is ephemeral too.
+        if self.voice.signal(&server, &frame)
+            || self.uploads.answer(&server, &frame)
+            || self.eph_frame(&server, &frame).await
+        {
             return;
         }
         if let Frame::Ready(ready) = &frame {

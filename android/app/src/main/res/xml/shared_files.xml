@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Only copies made to be shared: nothing else of the app's can be named by an address. -->
+<!-- Only copies made to be opened or shared, and where the camera puts a photo that is to be sent:
+     nothing else of the app's can be named by an address. -->
 <paths>
     <cache-path name="shared" path="shared/" />
+    <cache-path name="camera" path="camera/" />
 </paths>

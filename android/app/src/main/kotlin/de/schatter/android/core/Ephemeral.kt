@@ -92,11 +92,11 @@ class Ephemerals internal constructor(private val core: Core, private val door: 
     fun item(server: String, id: String): EphItem? = _all.value[server]?.firstOrNull { it.id == id }
 
     /** Sends one, shown for [ttl] seconds. Null once it is on its way and in the list, or why it is not. */
-    suspend fun say(server: String, channel: String, content: String, ttl: Int, files: List<EphPick>): EphRefused? {
+    suspend fun say(server: String, channel: String, content: String, ttl: Int, files: List<EphPick>, strip: Boolean = true): EphRefused? {
         val id = core.newId()
         val cmd = buildJsonObject {
             put("area", "ephemeral"); put("t", "say"); put("server", server); put("channel", channel); put("id", id)
-            put("content", content); put("ttl", ttl)
+            put("content", content); put("ttl", ttl); put("strip", strip)
             putJsonArray("files") { files.forEach { f -> addJsonObject { put("name", f.name); put("spoiler", f.spoiler) } } }
         }.toString()
         val answer = withTimeoutOrNull(10_000) {
