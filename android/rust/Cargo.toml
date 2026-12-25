@@ -3,6 +3,8 @@
 # its lock file nor its targets touch the server's.
 [workspace]
 resolver = "2"
+# Not a member, so that no check builds its tests (see its Cargo.toml).
+exclude = ["sound"]
 
 [package]
 name = "schatter-android"
@@ -26,6 +28,8 @@ schatter-audio = { path = "../../native/crates/audio", default-features = false 
 schatter-gate = { path = "../../native/crates/gate" }
 # The pictures out of cases.
 schatter-skin = { path = "../../native/crates/skin" }
+# Sound files of the soundboard, read by the native client's reader.
+schatter-sound = { path = "sound" }
 jni = { version = "0.21", default-features = false }
 log = "0.4"
 serde = { version = "1", features = ["derive"] }

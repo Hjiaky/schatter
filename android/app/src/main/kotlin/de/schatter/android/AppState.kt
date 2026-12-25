@@ -14,11 +14,13 @@ import de.schatter.android.core.Server
 import de.schatter.android.platform.Connected
 import de.schatter.android.platform.Inbox
 import de.schatter.android.platform.KeystoreSeal
+import de.schatter.android.platform.OwnSounds
 import de.schatter.android.platform.OwnPictures
 import de.schatter.android.platform.PhoneVoice
 import de.schatter.android.platform.Notifier
 import de.schatter.android.platform.Seal
 import de.schatter.android.platform.Store
+import de.schatter.android.platform.Tones
 import de.schatter.android.ui.Nav
 import de.schatter.android.ui.Words
 import de.schatter.android.ui.chat.Staged
@@ -27,6 +29,7 @@ import de.schatter.android.ui.chat.Composing
 import de.schatter.android.ui.parts.Pictures
 import de.schatter.android.ui.people.Pokes
 import de.schatter.android.ui.voice.keepVolumes
+import de.schatter.android.ui.voice.stopUnheard
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -44,6 +47,8 @@ class AppState(val context: Context, door: Door = NativeDoor, seal: Seal = Keyst
     val store = Store(context, seal)
     val core = Core(door)
     val nav = Nav()
+    val sounds = OwnSounds(context.filesDir.resolve("sounds"))
+    val tones = Tones(core, store.settings, scope, { notifier.telling })
     /** Files attached and not sent yet. */
     val staged by lazy { Staged(this) }
     /** What is being written, by channel, and the drafts of it. */
@@ -76,6 +81,7 @@ class AppState(val context: Context, door: Door = NativeDoor, seal: Seal = Keyst
         Words.use(store.settings.value.language)
         nav.server = store.current?.takeIf { c -> kept.any { it.address == c } } ?: kept.firstOrNull()?.address
         core.onPin = { address, id -> scope.launch { keep(address) { it.copy(pin = id) } } }
+        tones.watch()
         broken = core.start(_identities.value, kept, context.cacheDir.resolve("core").path)
         // What of the microphone is sent: once now, for the next call, and whenever it is changed.
         scope.launch { store.settings.map { it.gate }.distinctUntilChanged().collect { core.voice.gate(it.mode, it.suppress, it.threshold, it.hold, it.level) } }
@@ -91,6 +97,11 @@ class AppState(val context: Context, door: Door = NativeDoor, seal: Seal = Keyst
 
     /** What the phone does for a call. */
     val phone = PhoneVoice(context, core, store.settings, scope, remark = { nav.remark = it })
+
+    init {
+        scope.launch { core.sounds.failed.collect { nav.remark = "voice.soundboard.failed" } }
+        scope.launch { stopUnheard() }
+    }
 
     /** Joins a voice channel, asking for the microphone first; without it one listens. */
     fun joinVoice(server: String, channel: String) = phone.join(server, channel)

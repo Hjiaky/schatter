@@ -29,7 +29,7 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use crate::pure::canonical;
-use crate::{bounds, chat, ephemeral, marks, media, retry, upload, voice};
+use crate::{bounds, chat, ephemeral, marks, media, retry, sounds, upload, voice};
 
 /// The most servers there can be, as in the native client.
 pub const MAX_SERVERS: usize = 64;
@@ -106,6 +106,7 @@ pub enum Cmd {
     Chat(chat::Cmd),
     Voice(voice::Cmd),
     Media(media::Cmd),
+    Sounds(sounds::Cmd),
     Upload(upload::Cmd),
     Ephemeral(ephemeral::Cmd),
 }
@@ -177,6 +178,7 @@ pub enum Update {
     Chat(chat::Update),
     Voice(voice::Update),
     Media(media::Update),
+    Sounds(sounds::Update),
     Upload(upload::Update),
     Ephemeral(ephemeral::Update),
 }
@@ -478,6 +480,7 @@ pub(crate) struct Worker {
     front: bool,
     pub(crate) voice: voice::Voice,
     pub(crate) media: media::Media,
+    pub(crate) sounds: sounds::Sounds,
     pub(crate) uploads: upload::Uploads,
     pub(crate) eph: ephemeral::Ephemeral,
 }
@@ -490,6 +493,7 @@ impl Worker {
             timeouts: config.timeouts,
             conns: BTreeMap::new(),
             kept: config.servers,
+            sounds: sounds::Sounds::new(out.clone(), sound.clone()),
             voice: voice::Voice::new(out.clone(), sound),
             media: media::Media::new(out.clone(), config.cache),
             uploads: upload::Uploads::new(out.clone()),
@@ -565,6 +569,7 @@ impl Worker {
             Cmd::Chat(cmd) => self.chat_command(cmd).await,
             Cmd::Voice(cmd) => self.voice_command(cmd).await,
             Cmd::Media(cmd) => self.media_command(cmd).await,
+            Cmd::Sounds(cmd) => self.sounds_command(cmd).await,
             Cmd::Upload(cmd) => self.upload_command(cmd).await,
             Cmd::Ephemeral(cmd) => self.eph_command(cmd).await,
         }

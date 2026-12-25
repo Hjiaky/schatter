@@ -44,6 +44,7 @@ pub mod skin;
 #[allow(dead_code)]
 #[path = "../../../native/src/unbox.rs"]
 mod unbox;
+pub mod sounds;
 pub mod upload;
 pub mod voice;
 

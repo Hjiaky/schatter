@@ -36,6 +36,7 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
+import de.schatter.android.core.Tone
 import de.schatter.android.platform.SILENT
 import de.schatter.android.platform.Settings
 import de.schatter.android.platform.Settings.Companion.GATE_MAX
@@ -65,6 +66,7 @@ internal fun modeName(mode: String): String = when (mode) {
 @Composable
 internal fun VoicePage(levels: () -> Flow<Float> = ::micLevel) {
     val store = app.store
+    val tones = app.tones
     val s by store.settings.collectAsStateWithLifecycle()
     SettingsFrame(t("settings.tab.voice")) {
         Section {
@@ -87,8 +89,7 @@ internal fun VoicePage(levels: () -> Flow<Float> = ::micLevel) {
                 Label(t("settings.tones.volume"))
                 Slider(
                     t("settings.tones.volume"), s.cueVolume, 0.05f..1f, 0.05f, "${(s.cueVolume * 100).roundToInt()} %",
-                    // Package "soundboard and tones": `onDone` plays the tone of someone joining, at this volume.
-                    { v -> store.set { it.copy(cueVolume = v) } },
+                    { v -> store.set { it.copy(cueVolume = v) } }, onDone = { tones.play(Tone.JOIN) },
                 )
             }
             Hint(t("settings.tones.hint"))

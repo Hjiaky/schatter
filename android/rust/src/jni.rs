@@ -14,7 +14,7 @@ use jni::sys::{
 };
 
 use crate::engine::{Config, Engine};
-use crate::{pure, skin, voice};
+use crate::{pure, skin, sounds, voice};
 
 /// The one engine of the app. Held here and not as a number in Java: there
 /// is no number that could be wrong.
@@ -139,6 +139,7 @@ pub extern "system" fn Java_de_schatter_android_core_Native_ask(
         "tiers" => skin::tiers(),
         "reel" => skin::throw(),
         "plan" => skin::plan(&a, &b),
+        "tone" => sounds::tone(&a, &b),
         "id" => serde_json::json!({ "id": schatter_core::new_id().unwrap_or_default() }),
         _ => serde_json::Value::Null,
     });

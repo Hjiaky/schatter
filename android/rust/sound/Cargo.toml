@@ -1,0 +1,22 @@
+# The native client's reader of sound files (`native/src/sounds.rs`), from
+# where it lives. A crate of its own because that file's tests need the rest
+# of the native client, and a crate that is only depended on is built
+# without them.
+[package]
+name = "schatter-sound"
+description = "Sound files of anyone's, made into samples within bounds: the native client's reader"
+version = "0.3.0"
+edition = "2024"
+rust-version = "1.95"
+license = "AGPL-3.0-or-later"
+repository = "https://github.com/hjiaky/schatter"
+publish = false
+
+[lib]
+test = false
+doctest = false
+
+[dependencies]
+opus = "0.4"
+# As in native/Cargo.toml: what the server takes (Opus goes to libopus).
+symphonia = { version = "0.5", default-features = false, features = ["mp3", "wav", "flac", "vorbis", "ogg", "mkv", "isomp4", "aac", "pcm"] }

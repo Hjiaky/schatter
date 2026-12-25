@@ -12,6 +12,7 @@ use schatter_gate::{Gate, Settings};
 use tokio::sync::mpsc;
 
 use super::FRAME;
+use crate::sounds::Board;
 
 /// A pause in capture longer than this makes the gate forget what it held:
 /// it is from before.
@@ -19,8 +20,6 @@ const CAPTURE_GAP: Duration = Duration::from_millis(200);
 /// Frames of the microphone that may wait for the call: 160 ms. Late sound
 /// is worth nothing, so past them they are dropped.
 pub(super) const MIC_WAITS: usize = 8;
-/// The longest sound of the soundboard: ten seconds, as the mixer plays.
-const BOARD_MAX: usize = 48_000 * 10;
 /// The most volumes kept; one that is 1 is not kept at all.
 const MAX_VOLUMES: usize = 4096;
 /// Pictures of one screen that may wait for the phone's decoder.
@@ -75,8 +74,8 @@ pub(super) struct Shared {
     born: Instant,
     heard: AtomicU64,
     played: AtomicU64,
-    /// What is left to send of a sound of the soundboard.
-    board: Mutex<VecDeque<f32>>,
+    /// The soundboard: what plays of it is mixed in here.
+    board: Board,
     /// How loud someone is, or (`true`) the sound of their screen.
     volumes: Mutex<BTreeMap<(String, bool), f32>>,
     pub(super) stage: Stage,
@@ -131,7 +130,7 @@ impl Default for Sound {
                 born: Instant::now(),
                 heard: AtomicU64::new(0),
                 played: AtomicU64::new(0),
-                board: Mutex::new(VecDeque::new()),
+                board: Board::default(),
                 volumes: Mutex::new(BTreeMap::new()),
                 stage: Stage::default(),
             }),
@@ -160,6 +159,12 @@ impl Sound {
     pub fn speaker(&self, out: &mut [f32]) {
         let shared = &self.shared;
         shared.played.store(shared.now(), Ordering::Relaxed);
+        // 20 ms at a time through the mixer's own queue, so that it is as long
+        // as it is, and as loud as it is now.
+        let mut board = [0f32; FRAME];
+        if shared.board.hear(&mut board) {
+            shared.mixer.play_local(&board);
+        }
         shared.mixer.mix(out);
     }
 
@@ -176,46 +181,37 @@ impl Sound {
         self.shared.stage.broken(user);
     }
 
-    /// Plays a sound of the soundboard (one channel, 48 kHz, ten seconds at
-    /// most) to everyone in the call and here, in place of one that plays,
-    /// and whether or not the microphone is open. Says whether it plays:
-    /// not outside a call, nor for someone who is not passed on. While
-    /// muted it is heard here only, as in the other clients: the server
-    /// passes on nothing of someone shown as muted.
-    pub fn play(&self, samples: &[f32], gain: f32) -> bool {
+    /// Plays a sound of the soundboard (one channel, 48 kHz) to everyone in
+    /// the call and here, in place of one that plays, and whether or not the
+    /// microphone is open. Says whether it plays: not outside a call, nor for
+    /// someone who is not passed on. While muted it is heard here only, as in
+    /// the other clients: the server passes on nothing of someone shown as
+    /// muted.
+    pub fn play(&self, samples: Arc<[f32]>, gain: f32) -> bool {
         let shared = &self.shared;
         if !shared.up.load(Ordering::Relaxed) || samples.is_empty() {
             return false;
         }
-        let gain = if gain.is_finite() {
-            gain.clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let sound: Vec<f32> = samples
-            .iter()
-            .take(BOARD_MAX)
-            .map(|s| if s.is_finite() { s * gain } else { 0.0 })
-            .collect();
         shared.mixer.stop_local();
-        shared.mixer.play_local(&sound);
-        // Made before the lock is taken, and the old one freed after it:
-        // the microphone's thread looks in here every 20 ms.
-        let old = std::mem::replace(&mut *lock(&shared.board), sound.into());
-        drop(old);
+        shared.board.volume(gain);
+        shared.board.play(samples);
         true
+    }
+
+    /// How loud the soundboard is, 0 to 1: what plays takes it at once.
+    pub fn volume(&self, gain: f32) {
+        self.shared.board.volume(gain);
     }
 
     /// Stops the sound of the soundboard.
     pub fn stop(&self) {
+        self.shared.board.stop();
         self.shared.mixer.stop_local();
-        let old = std::mem::take(&mut *lock(&self.shared.board));
-        drop(old);
     }
 
     /// Whether a sound of the soundboard is still being sent.
     pub fn playing(&self) -> bool {
-        !lock(&self.shared.board).is_empty()
+        self.shared.board.sending()
     }
 
     /// A short tone (two seconds at most) heard here only, over whatever
@@ -294,13 +290,7 @@ impl Shared {
             .store(open && gate.speaking(), Ordering::Relaxed);
 
         let mut out = [0f32; FRAME];
-        let playing = try_lock(&self.board).is_some_and(|mut board| {
-            let n = board.len().min(FRAME);
-            for (to, from) in out.iter_mut().zip(board.drain(..n)) {
-                *to = from;
-            }
-            n > 0
-        });
+        let playing = self.board.send(&mut out);
         if voice && let Some(voice) = gate.sent() {
             for (to, from) in out.iter_mut().zip(voice) {
                 *to = (*to + from).clamp(-1.0, 1.0);
@@ -323,7 +313,7 @@ impl Shared {
     }
 
     pub(super) fn board_plays(&self) -> bool {
-        !lock(&self.board).is_empty()
+        self.board.sending()
     }
 
     /// Where the microphone's frames go from here on; `None`: nowhere, and
@@ -622,7 +612,7 @@ mod tests {
     #[test]
     fn without_a_call_nothing_is_taken() {
         let sound = Sound::new();
-        assert!(!sound.play(&[0.5; 480], 1.0) && !sound.playing());
+        assert!(!sound.play([0.5; 480].into(), 1.0) && !sound.playing());
         sound.mic(&[0.5; FRAME]);
         sound.mic(&[f32::NAN; 3]);
         let mut out = [1.0; FRAME * 2];
