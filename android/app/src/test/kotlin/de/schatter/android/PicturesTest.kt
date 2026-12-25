@@ -123,6 +123,8 @@ class PicturesTest {
     /** What the core says is taken on the main thread, which stands still in a test unless it is told to go. */
     private fun until(what: String, holds: () -> Boolean) = compose.waitUntil(what, 5_000) {
         shadowOf(Looper.getMainLooper()).idle()
+        // Waiting alone does not have Compose look at what changed.
+        compose.waitForIdle()
         holds()
     }
 

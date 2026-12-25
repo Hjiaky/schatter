@@ -17,6 +17,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -29,12 +30,10 @@ import org.robolectric.annotation.Config
 @Config(sdk = [36], application = WaterApp::class)
 class ConnectedTest {
     private val context = ApplicationProvider.getApplicationContext<WaterApp>()
+    @get:Rule(order = Apps.FIRST) val apps = Apps()
     private val app = context.state.also { a -> a.store.set { it.copy(language = "en") }; Words.use("en") }
 
-    @After fun down() {
-        ConnectedService.up = false
-        app.close()
-    }
+    @After fun down() { ConnectedService.up = false }
 
     private fun idle() = shadowOf(Looper.getMainLooper()).idle()
     private fun started(): Intent? = shadowOf(context).nextStartedService
