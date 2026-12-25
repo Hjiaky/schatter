@@ -397,7 +397,6 @@ pub(crate) struct Worker {
     /// When what changed is told next.
     flush_at: Option<Instant>,
     pub(crate) voice: voice::Voice,
-    #[allow(dead_code)] // until packages "pictures" and "files"
     pub(crate) media: media::Media,
 }
 
@@ -518,6 +517,7 @@ impl Worker {
             ServerCmd::Remove { server } => {
                 if self.conns.remove(&server).is_some() {
                     self.voice_server_gone(&server).await;
+                    self.media_gone(&server);
                     self.out
                         .tell(Update::Server(ServerUpdate::Removed { server }))
                         .await;
@@ -705,6 +705,7 @@ impl Worker {
         conn.dirty.all = true;
         self.tell_changes(&server).await;
         self.status(&server, Status::Ready, None, None).await;
+        self.media_up(&server);
         self.chat_up(&server).await;
         self.voice_up(&server).await;
     }
