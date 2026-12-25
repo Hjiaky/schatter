@@ -59,6 +59,9 @@ data class Server(
     val storage: Storage? = null,
     val cases: CaseState? = null,
     val casesGroup: String? = null,
+    /** The time towards the next case, and the cases that came and were not looked at (Cases.kt). */
+    val caseClock: CaseClock = CaseClock(),
+    val caseGain: CaseGain? = null,
     /** Only of channels that are, or were lately, on the screen. */
     val logs: Map<String, Log> = emptyMap(),
 ) {

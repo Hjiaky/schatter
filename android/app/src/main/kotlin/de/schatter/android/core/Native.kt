@@ -15,6 +15,8 @@ internal object Native {
     @JvmStatic external fun ask(what: String, a: String?, b: String?): String?
     @JvmStatic external fun mic(samples: FloatArray)
     @JvmStatic external fun speaker(out: FloatArray)
+    @JvmStatic external fun skin(tier: Int, seed: String, heat: Int, w: Int, h: Int, foil: Boolean, small: Boolean): IntArray?
+    @JvmStatic external fun unbox(reel: String, won: String, motion: Boolean, volume: Float): ShortArray?
 }
 
 /** What [Core] needs of the Rust side; a test of a screen puts updates of its own in. */
@@ -26,6 +28,11 @@ interface Door {
     /** The next update, or null if none came within [millis]. */
     fun next(millis: Int): String?
     fun ask(what: String, a: String? = null, b: String? = null): String?
+    /** A picture out of a case, `w` by `h` colours as `Bitmap.setPixels` takes them (android/rust/src/skin.rs, `draw`); null for what is none. Takes a while. */
+    fun skin(tier: Int, seed: String, heat: Int, w: Int, h: Int, foil: Boolean, small: Boolean): IntArray? =
+        Native.skin(tier, seed, heat, w, h, foil, small)
+    /** How an opening sounds (`sound` there): one channel, 48 kHz. Takes longer. */
+    fun unbox(reel: String, won: String, motion: Boolean, volume: Float): ShortArray? = Native.unbox(reel, won, motion, volume)
 }
 
 object NativeDoor : Door {
