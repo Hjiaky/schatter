@@ -141,7 +141,7 @@ private fun Foot(server: Server, channel: String, call: CallState, here: Boolean
     }
     Column(verticalArrangement = Arrangement.spacedBy(S2), horizontalAlignment = Alignment.CenterHorizontally) {
         hint(server, channel, call)?.let { Say(it, style = Small, color = look.text3, align = TextAlign.Center) }
-        Button(t("voice.people.join"), { app.joinCall(server.address, channel) }, Modifier.fillMaxWidth(), Kind.PRIMARY, server.ready, "speaker")
+        Button(t("voice.people.join"), { app.joinVoice(server.address, channel) }, Modifier.fillMaxWidth(), Kind.PRIMARY, server.ready, "speaker")
     }
 }
 
@@ -176,7 +176,7 @@ private fun RowScope.Line(server: Server, channel: String, name: String, folk: L
         Mic(call)
         Deafen(call)
         Leave()
-    } else Button(t("voice.people.join"), { app.joinCall(server.address, channel) }, kind = Kind.PRIMARY, enabled = server.ready)
+    } else Button(t("voice.people.join"), { app.joinVoice(server.address, channel) }, kind = Kind.PRIMARY, enabled = server.ready)
 }
 
 // ------------------------------------------------------------------ the call, wherever one is
@@ -203,23 +203,24 @@ fun CallBar(server: Server?, channel: String?) {
 
 /** Why a call ended, with the server's name in it. */
 private fun AppState.whyEnded(call: CallState): String =
-    call.why?.let { t(it, "server" to (core.server(call.server)?.name ?: "")) } ?: ""
+    call.detail?.ifBlank { null } ?: call.why?.let { t(it, "server" to (core.server(call.server)?.name ?: "")) } ?: ""
 
 /** How the call is and, with [place], where, in two lines; a tap opens its page. */
 @Composable
 private fun CallLine(call: CallState, modifier: Modifier = Modifier, inside: Modifier = Modifier, place: Boolean = true) {
     val app = app
     val servers by app.core.servers.collectAsStateWithLifecycle()
+    val held by app.phone.held.collectAsStateWithLifecycle()
     val server = servers.firstOrNull { it.address == call.server }
     val where = listOfNotNull(
-        call.microphone(server),
+        call.microphone(server, held),
         server?.channel(call.channel)?.name?.takeIf { place }, server?.name?.takeIf { place && call.server != app.nav.server },
     ).joinToString(" · ")
     Column(
         modifier.press({ app.nav.to(Place.Call) }).semantics { onClick(t("android.call.open")) { app.nav.to(Place.Call); true } }.heightIn(min = Touch).then(inside),
         Arrangement.Center,
     ) {
-        Say(call.line(server), Modifier.semantics { liveRegion = LiveRegionMode.Polite }, SmallStrong, if (call.status == CallStatus.CONNECTED) look.live else look.text2, lines = 1)
+        Say(call.line(server, held), Modifier.semantics { liveRegion = LiveRegionMode.Polite }, SmallStrong, if (call.status == CallStatus.CONNECTED && !held) look.live else look.text2, lines = 1)
         if (where.isNotEmpty()) Say(where, style = Small, color = look.text3, lines = 1)
     }
 }
@@ -247,7 +248,7 @@ private fun Mic(call: CallState) {
             if (call.muted) "mic-off" else "mic", t(if (call.muted) "sidebar.voice.unmute" else "sidebar.voice.mute"),
             {
                 haptics.performHapticFeedback(if (call.muted) HapticFeedbackType.ToggleOn else HapticFeedbackType.ToggleOff)
-                app.core.voice.mute(!call.muted)
+                app.muteVoice(!call.muted)
             },
             color = if (call.muted) look.danger else look.text2,
         )
@@ -340,6 +341,7 @@ fun VoicePanel() {
         Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
             Mic(call)
             Deafen(call)
+            RouteIcon()
             if (server?.has("sound") == true) IconButton("music", t("sidebar.voice.soundboard"), { app.nav.up(Place.Soundboard(call.server)) })
             Leave()
         }

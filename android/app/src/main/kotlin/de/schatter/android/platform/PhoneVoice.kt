@@ -70,14 +70,6 @@ class PhoneVoice(
         scope.launch {
             settings.map { MicSettings(it.echoCancellation, it.noiseSuppression, it.autoGainControl) }.distinctUntilChanged().collect { sound.settings = it }
         }
-        scope.launch {
-            // What of the microphone is sent is the core's to decide, and it is told with every call.
-            combine(core.call.map { it.on }, settings.map { Triple(it.mode, it.noiseSuppression, it.gateThreshold) }) { on, gate -> gate.takeIf { on } }
-                .distinctUntilChanged().collect { gate ->
-                    val (mode, suppress, threshold) = gate ?: return@collect
-                    core.voice.gate(when (mode) { "open" -> "open"; "ptt" -> "push"; else -> "voice" }, suppress, threshold)
-                }
-        }
         scope.launch { routes.collect { atEar() } }
     }
 
@@ -211,6 +203,15 @@ class PhoneVoice(
             // The app is not on the screen. The call goes on for as long as the phone lets it; see [front].
             Log.w("schatter", "the service of the call may not start", e)
         }
+    }
+
+    /** Ends what the phone does for a call, if there is one. Nothing is followed any more once the scope is gone. */
+    fun stop() {
+        if (on) {
+            on = false
+            end()
+        }
+        if (current === this) current = null
     }
 
     // ------------------------------------------- other calls on the phone

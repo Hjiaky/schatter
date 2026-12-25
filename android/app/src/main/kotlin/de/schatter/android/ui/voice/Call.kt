@@ -3,6 +3,7 @@ package de.schatter.android.ui.voice
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -28,12 +30,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -43,12 +48,16 @@ import de.schatter.android.core.CallStatus
 import de.schatter.android.core.LinkState
 import de.schatter.android.core.Server
 import de.schatter.android.core.VoiceState
+import de.schatter.android.platform.Route
+import de.schatter.android.platform.Routes
 import de.schatter.android.ui.Place
 import de.schatter.android.ui.app
 import de.schatter.android.ui.parts.Bar
 import de.schatter.android.ui.parts.Icon
 import de.schatter.android.ui.parts.IconButton
 import de.schatter.android.ui.parts.Say
+import de.schatter.android.ui.parts.Sheet
+import de.schatter.android.ui.parts.SheetBody
 import de.schatter.android.ui.parts.Slider
 import de.schatter.android.ui.parts.press
 import de.schatter.android.ui.t
@@ -66,6 +75,7 @@ fun CallPage() {
     val servers by app.core.servers.collectAsStateWithLifecycle()
     val speaking by app.core.speaking.collectAsStateWithLifecycle()
     val link by app.core.link.collectAsStateWithLifecycle()
+    val held by app.phone.held.collectAsStateWithLifecycle()
     // A call that ended has no page. What lies over it (a shared screen) closes itself.
     LaunchedEffect(call.on, app.nav.pages) { if (!call.on && app.nav.pages.lastOrNull() == Place.Call) app.nav.back() }
     val server = servers.firstOrNull { it.address == call.server }
@@ -87,10 +97,10 @@ fun CallPage() {
             val folk = occupants(server, call.channel)
             val tall = maxHeight > 560.dp
             if (maxHeight < 480.dp && maxWidth > maxHeight) Row(Modifier.fillMaxSize()) {
-                Folk(server, folk, call, link, speaking, fire = false, Modifier.weight(1f).fillMaxHeight())
+                Folk(server, folk, call, held, link, speaking, fire = false, Modifier.weight(1f).fillMaxHeight())
                 Controls(server, call, Modifier.width(352.dp).fillMaxHeight())
             } else Column(Modifier.fillMaxSize()) {
-                Folk(server, folk, call, link, speaking, fire = tall, Modifier.weight(1f))
+                Folk(server, folk, call, held, link, speaking, fire = tall, Modifier.weight(1f))
                 Controls(server, call, Modifier.fillMaxWidth())
             }
         }
@@ -98,7 +108,7 @@ fun CallPage() {
 }
 
 @Composable
-private fun Folk(server: Server, folk: List<VoiceState>, call: CallState, link: LinkState, speaking: Set<String>, fire: Boolean, modifier: Modifier) {
+private fun Folk(server: Server, folk: List<VoiceState>, call: CallState, held: Boolean, link: LinkState, speaking: Set<String>, fire: Boolean, modifier: Modifier) {
     val me = server.me?.id
     val others = folk.filter { it.user != me }
     val screens = screensOf(folk)
@@ -106,7 +116,7 @@ private fun Folk(server: Server, folk: List<VoiceState>, call: CallState, link: 
         item("state") {
             Column(Modifier.fillMaxWidth().padding(bottom = S3), Arrangement.spacedBy(S1), Alignment.CenterHorizontally) {
                 if (fire) Fire(folk.isNotEmpty(), folk.any { it.user in speaking }, Modifier.padding(bottom = S2))
-                Say(call.line(server), Modifier.semantics { liveRegion = LiveRegionMode.Polite }, BodyStrong, if (call.status == CallStatus.CONNECTED) look.live else look.text2, TextAlign.Center)
+                Say(call.line(server, held), Modifier.semantics { liveRegion = LiveRegionMode.Polite }, BodyStrong, if (call.status == CallStatus.CONNECTED && !held) look.live else look.text2, TextAlign.Center)
                 if (call.status == CallStatus.CONNECTED) Link(link)
             }
         }
@@ -187,6 +197,7 @@ private fun Controls(server: Server, call: CallState, modifier: Modifier) {
     val app = app
     val settings by app.store.settings.collectAsStateWithLifecycle()
     val haptics = LocalHapticFeedback.current
+    val routes by app.phone.routes.collectAsStateWithLifecycle()
     val quiet = call.silenced(server)
     val push = settings.mode == "ptt" && quiet == null
     fun toggled(on: Boolean) = haptics.performHapticFeedback(if (on) HapticFeedbackType.ToggleOn else HapticFeedbackType.ToggleOff)
@@ -199,7 +210,7 @@ private fun Controls(server: Server, call: CallState, modifier: Modifier) {
                     Silenced.MODERATOR -> t("sidebar.occupant.mutedByModerator")
                     null -> t(if (call.muted) "sidebar.voice.unmute" else "sidebar.voice.mute")
                 },
-                { toggled(call.muted); app.core.voice.mute(!call.muted) }, m, off = call.muted, enabled = quiet == null,
+                { toggled(call.muted); app.muteVoice(!call.muted) }, m, off = call.muted, enabled = quiet == null,
             )
         }
         add { m ->
@@ -208,7 +219,9 @@ private fun Controls(server: Server, call: CallState, modifier: Modifier) {
                 { toggled(call.deafened); app.core.voice.deafen(!call.deafened) }, m, off = call.deafened,
             )
         }
-        if (server.has("sound")) add { m -> Large("music", t("sidebar.voice.soundboard"), t("sidebar.voice.soundboard"), { app.nav.up(Place.Soundboard(call.server)) }, m) }
+        // Between two short names, since its own is long and may stand out over its place.
+        if (routes.all.size > 1) add { m -> RouteButton(routes, m) }
+        if (server.has("sound")) add { m -> Large("music", t("android.call.sounds"), t("sidebar.voice.soundboard"), { app.nav.up(Place.Soundboard(call.server)) }, m) }
         add { m ->
             Large("hangup", t("android.call.leave"), t("sidebar.voice.leave"), { haptics.performHapticFeedback(HapticFeedbackType.Confirm); app.core.voice.leave() }, m, end = true)
         }
@@ -224,15 +237,77 @@ private fun Controls(server: Server, call: CallState, modifier: Modifier) {
 
 /** A round button with its name below. [off]: what it stands for is switched off. */
 @Composable
-private fun Large(icon: String, name: String, label: String, onClick: () -> Unit, modifier: Modifier, off: Boolean = false, end: Boolean = false, enabled: Boolean = true) {
+private fun Large(icon: String, name: String, label: String, onClick: () -> Unit, modifier: Modifier, off: Boolean = false, end: Boolean = false, enabled: Boolean = true, waits: Boolean = false) {
     val ground = if (end) look.danger else if (off) look.dangerSoft else look.fill
-    val ink = if (end) look.onDanger else if (off) look.danger else look.text
+    val ink = if (end) look.onDanger else if (off) look.danger else if (waits) look.text3 else look.text
     Column(modifier, Arrangement.spacedBy(S1), Alignment.CenterHorizontally) {
         Box(
-            Modifier.size(60.dp).press(onClick, enabled, 30.dp, ground, if (end) look.danger.copy(alpha = 0.8f) else look.fillHover, label), Alignment.Center,
+            Modifier.size(56.dp).press(onClick, enabled, 28.dp, ground, if (end) look.danger.copy(alpha = 0.8f) else look.fillHover, label), Alignment.Center,
         ) { Icon(icon, size = 24.dp, color = ink) }
         // Large writing does not fit below them, and two rows of buttons would leave no room for the people.
-        if (LocalDensity.current.fontScale <= 1.3f) Say(name, Modifier.clearAndSetSemantics { }, Small, look.text2, TextAlign.Center, lines = 1)
+        if (LocalDensity.current.fontScale <= 1.15f) Say(name, Modifier.wrapContentWidth(unbounded = true).clearAndSetSemantics { }, Small, look.text2, TextAlign.Center, lines = 1)
+    }
+}
+
+/**
+ * Where the call is heard, by the name of it. Of two places a tap takes the other one; of more it
+ * asks which. It stands back while the phone is still on its way there (Bluetooth connects).
+ */
+@Composable
+private fun RouteButton(routes: Routes, modifier: Modifier) {
+    val to = routes.wanted ?: routes.used
+    Large("speaker", to?.let { t(it.kind.word) } ?: t("android.call.route"), routes.label(), nextRoute(routes), modifier, waits = routes.used != to)
+}
+
+/** The same without its name, for the panel. */
+@Composable
+fun RouteIcon() {
+    val app = app
+    val routes by app.phone.routes.collectAsStateWithLifecycle()
+    if (routes.all.size > 1) IconButton("speaker", routes.label(), nextRoute(routes))
+}
+
+private fun Routes.label() = t("android.call.route") + ((wanted ?: used)?.let { ": " + it.title() } ?: "")
+
+/** Of two places the other one, of more the question which. */
+@Composable
+private fun nextRoute(routes: Routes): () -> Unit {
+    val app = app
+    val haptics = LocalHapticFeedback.current
+    return {
+        haptics.performHapticFeedback(HapticFeedbackType.ToggleOn)
+        val other = routes.all.singleOrNull { it != (routes.wanted ?: routes.used) }
+        if (routes.all.size == 2 && other != null) app.phone.pick(other) else app.nav.up(Place.Routes)
+    }
+}
+
+/** What a place is called: a Bluetooth device by the name it gives itself. */
+private fun Route.title() = if (name.isEmpty()) t(kind.word) else name
+
+/** Where the call is to be heard, where there are more than two places. */
+@Composable
+fun BoxScope.RoutesSheet() {
+    val app = app
+    val routes by app.phone.routes.collectAsStateWithLifecycle()
+    // The call ended, or the phone took it: there is nothing to choose.
+    LaunchedEffect(routes.all.isEmpty()) { if (routes.all.isEmpty()) app.nav.down() }
+    Sheet(app.nav::down, t("android.call.route")) {
+        SheetBody {
+            for (route in routes.all) {
+                val on = route == (routes.wanted ?: routes.used)
+                Row(
+                    Modifier.fillMaxWidth().press({ app.phone.pick(route); app.nav.down() }, role = Role.RadioButton, ground = if (on) look.fill else Color.Transparent)
+                        .semantics { selected = on }.heightIn(min = HRow).padding(horizontal = S3, vertical = S2),
+                    Arrangement.spacedBy(S3), Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Say(route.title(), lines = 1)
+                        if (route.name.isNotEmpty()) Say(t(route.kind.word), style = Small, color = look.text3)
+                    }
+                    if (on) Icon("check", color = look.accent)
+                }
+            }
+        }
     }
 }
 
