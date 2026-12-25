@@ -34,6 +34,10 @@ data class Settings(
     val notifyReactions: Boolean = false,
     val dnd: Boolean = false,
     val stripLocation: Boolean = true,
+    /** The members beside the chat are folded away (a wide window; a narrow one has them in a drawer). */
+    val membersFolded: Boolean = false,
+    /** The server's picture above the channels is folded away. */
+    val bannerFolded: Boolean = false,
     val dmsFolded: Boolean = false,
     val archiveFolded: Boolean = true,
 )

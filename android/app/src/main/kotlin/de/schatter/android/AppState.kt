@@ -13,7 +13,6 @@ import de.schatter.android.core.Server
 import de.schatter.android.core.conversationWith
 import de.schatter.android.core.mayWriteTo
 import de.schatter.android.core.text
-import de.schatter.android.core.unread
 import de.schatter.android.platform.KeystoreSeal
 import de.schatter.android.platform.Seal
 import de.schatter.android.platform.Store
@@ -126,31 +125,40 @@ class AppState(val context: Context, door: Door = NativeDoor, seal: Seal = Keyst
         store.current = address
     }
 
+    /** A server from the rail: a channel of its own rather than the conversation that was open on it. */
+    fun showOwn(address: String) {
+        val open = nav.channels[address]
+        if (open != null && core.server(address)?.dm(open) != null) nav.channels = nav.channels - address
+        show(address)
+    }
+
+    /** The conversation last open, to come back to. */
+    private var lastDm: Pair<String, String>? = null
+
+    /**
+     * The conversations of every server, with the one last open unless something new is in it:
+     * that would be read before the person chose to look (`openDms` in the web client).
+     */
+    fun showDms() {
+        val (address, channel) = lastDm ?: (null to null)
+        val server = address?.let(core::server)
+        val dm = channel?.let { server?.dm(it) }
+        if (server != null && dm != null && !server.unread(dm)) {
+            show(address)
+            nav.channels = nav.channels + (address to dm.channel)
+        }
+        nav.dms = true
+    }
+
     /** Opens a channel, or a conversation. */
     fun open(address: String, channel: String) {
         val dm = core.server(address)?.dm(channel) != null
         show(address)
         nav.dms = dm
-        nav.drawer = Nav.Drawer.NONE
-        if (dm) {
-            nav.dm = address to channel
-            return
-        }
         nav.channels = nav.channels + (address to channel)
-        store.setLastChannel(address, channel)
-    }
-
-    /**
-     * Every server's conversations, with the one last open there if nothing new came into it since.
-     * None is opened otherwise: that would mark it read before anyone chose to look.
-     */
-    fun openDms() {
-        if (nav.dms) return
-        val (address, channel) = nav.dm ?: ("" to "")
-        val server = core.server(address)
-        val dm = server?.dm(channel)
-        if (dm != null && !server.unread(dm)) show(address) else nav.dm = null
-        nav.dms = true
+        nav.drawer = Nav.Drawer.NONE
+        // A server is come back to at a channel of its own.
+        if (dm) lastDm = address to channel else store.setLastChannel(address, channel)
     }
 
     private var asking: Job? = null
@@ -173,10 +181,9 @@ class AppState(val context: Context, door: Door = NativeDoor, seal: Seal = Keyst
         }
     }
 
-    /** The channel on the screen: in the direct messages the conversation open there, else the server's channel opened last, or its first. */
+    /** The channel on the screen of a server: the one opened last, or its first. */
     fun channelOf(server: Server): String? {
-        if (nav.dms) return nav.dm?.takeIf { it.first == server.address && server.dm(it.second) != null }?.second
-        val known = { id: String -> server.channel(id) != null }
+        val known = { id: String -> server.channel(id) != null || server.dm(id) != null }
         return nav.channels[server.address]?.takeIf(known)
             ?: store.lastChannel(server.address)?.takeIf(known)
             ?: server.channels.firstOrNull { it.kind == de.schatter.android.core.ChannelKind.TEXT }?.id

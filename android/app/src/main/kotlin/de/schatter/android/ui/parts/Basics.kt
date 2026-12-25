@@ -191,7 +191,7 @@ fun Field(
 @Composable
 fun Count(n: Int, modifier: Modifier = Modifier) {
     if (n <= 0) return
-    Box(modifier.defaultMinSize(minWidth = HCount, minHeight = HCount).clip(CircleShape).background(look.accent).padding(horizontal = 5.dp), Alignment.Center) {
+    Box(modifier.defaultMinSize(HCount, HCount).clip(CircleShape).background(look.accent).padding(horizontal = 5.dp), Alignment.Center) {
         Say(if (n > 99) "99+" else n.toString(), style = SmallStrong.copy(lineHeight = SmallStrong.fontSize), color = look.onAccent, lines = 1)
     }
 }

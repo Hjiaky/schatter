@@ -4,7 +4,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -33,7 +32,6 @@ import androidx.compose.ui.semantics.expand
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import de.schatter.android.core.Dm
@@ -43,12 +41,9 @@ import de.schatter.android.core.conversations
 import de.schatter.android.core.mentions
 import de.schatter.android.core.putAway
 import de.schatter.android.core.takeDms
-import de.schatter.android.core.unread
-import de.schatter.android.ui.Nav
 import de.schatter.android.ui.Place
 import de.schatter.android.ui.app
 import de.schatter.android.ui.parts.Avatar
-import de.schatter.android.ui.parts.Bar
 import de.schatter.android.ui.parts.Button
 import de.schatter.android.ui.parts.Count
 import de.schatter.android.ui.parts.Dot
@@ -128,7 +123,7 @@ private fun Marks(mentions: Int, unread: Boolean) {
 @Composable
 private fun Conversation(s: Server, dm: Dm, namesake: Boolean) {
     val app = app
-    val open = app.nav.dms && app.nav.dm == s.address to dm.channel
+    val open = app.nav.dms && app.nav.server == s.address && app.channelOf(s) == dm.channel
     val unread = s.unread(dm)
     Row(
         Modifier.fillMaxWidth().press(
@@ -166,17 +161,6 @@ private fun nameKey(name: String): String {
 internal fun namesakes(s: Server): Set<String> = remember(s.members, s.former) {
     (s.former + s.members.mapValues { it.value.name }).entries.groupBy({ nameKey(it.value) }, { it.key })
         .values.filter { it.size > 1 }.flatten().toSet()
-}
-
-/** What stands in place of a chat until a conversation is chosen. */
-@Composable
-fun ColumnScope.NoConversation(servers: List<Server>) {
-    val nav = app.nav
-    Bar { IconButton("menu", t("sidebar.nav.open"), { nav.drawer = Nav.Drawer.NAV }) }
-    Column(Modifier.weight(1f).fillMaxWidth().padding(S6), Arrangement.spacedBy(S4, Alignment.CenterVertically), Alignment.CenterHorizontally) {
-        if (servers.any { it.conversations().isNotEmpty() }) Say(t("sidebar.dm.pick"), color = look.text2, align = TextAlign.Center)
-        if (servers.any(::canBegin)) Button(t("sidebar.dm.new"), { nav.up(Place.NewDm) }, icon = "plus")
-    }
 }
 
 /** What one does with a conversation: a long press on its row. */

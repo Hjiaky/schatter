@@ -19,6 +19,7 @@ import de.schatter.android.ui.app
 import de.schatter.android.ui.parts.Bar
 import de.schatter.android.ui.parts.IconButton
 import de.schatter.android.ui.parts.Say
+import de.schatter.android.ui.shell.MenuButton
 import de.schatter.android.ui.t
 import de.schatter.android.ui.theme.*
 
@@ -32,7 +33,7 @@ fun ColumnScope.ChatScreen(server: Server, channel: String) {
     }
     val title = server.channel(channel)?.let { "#${it.name}" } ?: server.dm(channel)?.let { server.nameOf(it.peer) } ?: ""
     Bar {
-        IconButton("menu", t("sidebar.nav.open"), { app.nav.drawer = Nav.Drawer.NAV })
+        MenuButton()
         Column(Modifier.weight(1f)) { Say(title, style = BodyStrong, lines = 1) }
         IconButton("users", t("chat.members"), { app.nav.drawer = Nav.Drawer.MEMBERS })
     }

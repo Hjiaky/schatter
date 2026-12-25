@@ -3,6 +3,7 @@ package de.schatter.android.ui
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import de.schatter.android.core.ChannelKind
 import de.schatter.android.core.Message
 
 /** Where one is in the app. */
@@ -15,8 +16,6 @@ class Nav {
     var channels: Map<String, String> by mutableStateOf(emptyMap())
     /** The drawer shows the conversations rather than the channels of a server. */
     var dms: Boolean by mutableStateOf(false)
-    /** The conversation open there: its server's address and its channel. */
-    var dm: Pair<String, String>? by mutableStateOf(null)
     var drawer: Drawer by mutableStateOf(Drawer.NONE)
 
     /** What has come up from below, the last on top. */
@@ -64,7 +63,8 @@ sealed interface Place {
     data class Person(val server: String, val user: String) : Place
     data class Poke(val server: String, val user: String) : Place
     // server
-    data class ChannelSettings(val server: String, val channel: String?) : Place
+    /** Without a [channel] a new one is made, of the kind [kind]. */
+    data class ChannelSettings(val server: String, val channel: String?, val kind: ChannelKind = ChannelKind.TEXT) : Place
     data class ServerSettings(val server: String) : Place
     data class Invites(val server: String) : Place
     data class Groups(val server: String) : Place

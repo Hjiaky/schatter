@@ -163,11 +163,12 @@ class Core(private val door: Door = NativeDoor) {
                     info = u.read("info") ?: it.info,
                     channels = u.read("channels") ?: it.channels,
                     dms = u.read("dms") ?: it.dms,
+                    dmMentions = u.read("dm_mentions") ?: it.dmMentions,
                     groups = u.read("groups") ?: it.groups,
                     members = u.read<List<Member>>("members")?.associateBy(Member::id) ?: it.members,
                     former = u.read("former") ?: it.former,
                     voice = u.read<List<VoiceState>>("voice")?.associateBy(VoiceState::user) ?: it.voice,
-                ).tidied()
+                )
             }
             "server.removed" -> _servers.update { all -> all.filter { it.address != server } }
             "server.frame" -> {
@@ -188,7 +189,8 @@ class Core(private val door: Door = NativeDoor) {
             }
             "chat.came" -> {
                 val message = u.read<Message>("message") ?: return
-                change(server) { it.took(message) }
+                // Something came through: whoever is there takes messages again.
+                change(server) { if (message.channel in it.undelivered) it.copy(undelivered = it.undelivered - message.channel) else it }
                 _came.tryEmit(Came(server ?: return, message))
             }
             "voice.call" -> _call.value = WireJson.decodeFromJsonElement(u)
@@ -277,6 +279,9 @@ class Core(private val door: Door = NativeDoor) {
 
     /** The network or the app is back: whatever waits tries now. */
     fun wake() = send("server", "wake")
+
+    /** Whether the app is in front of the person: what comes while it is not is not seen, and counts. */
+    fun front(on: Boolean) = send("server", "front") { put("on", on) }
 
     fun identities(all: List<Own>) = send("server", "identities") { putJsonArray("identities") { all.forEach { add(own(it)) } } }
 

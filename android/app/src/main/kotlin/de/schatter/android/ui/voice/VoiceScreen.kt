@@ -8,13 +8,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import de.schatter.android.core.Server
-import de.schatter.android.ui.Nav
 import de.schatter.android.ui.app
 import de.schatter.android.ui.parts.Bar
 import de.schatter.android.ui.parts.Button
-import de.schatter.android.ui.parts.IconButton
 import de.schatter.android.ui.parts.Kind
 import de.schatter.android.ui.parts.Say
+import de.schatter.android.ui.shell.MenuButton
 import de.schatter.android.ui.t
 import de.schatter.android.ui.theme.*
 
@@ -23,7 +22,7 @@ import de.schatter.android.ui.theme.*
 fun VoiceScreen(server: Server, channel: String) {
     val app = app
     Bar {
-        IconButton("menu", t("sidebar.nav.open"), { app.nav.drawer = Nav.Drawer.NAV })
+        MenuButton()
         Say(server.channel(channel)?.name ?: "", style = BodyStrong)
     }
     Column(Modifier.padding(S5)) { Button(t("voice.people.join"), { app.core.voice.join(server.address, channel) }, Modifier.fillMaxWidth(), Kind.PRIMARY) }

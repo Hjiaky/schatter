@@ -30,13 +30,11 @@ import de.schatter.android.core.WireJson
 import de.schatter.android.core.block
 import de.schatter.android.core.conversationWith
 import de.schatter.android.core.conversations
-import de.schatter.android.core.dmMentions
-import de.schatter.android.core.dmUnread
 import de.schatter.android.core.mentions
+import de.schatter.android.core.Dm
 import de.schatter.android.core.putAway
 import de.schatter.android.core.takeDms
 import de.schatter.android.core.text
-import de.schatter.android.core.unread
 import de.schatter.android.platform.Settings
 import de.schatter.android.ui.LocalApp
 import de.schatter.android.ui.Nav
@@ -104,6 +102,15 @@ private object Harbor {
         """{"area":"server","t":"frame","server":"$URL","frame":{"t":"error","code":"$code","message":"$message"${if (ref == null) "" else ""","ref":"$ref""""}}}"""
 }
 
+private fun waiting(s: Server) = s.dms.sumOf(s::mentions)
+private fun unread(s: Server) = s.dms.any { d: Dm -> s.unread(d) }
+
+/** The conversation on the screen: its server and its channel. */
+private fun AppState.opened(): Pair<String, String>? {
+    val s = nav.server?.let(core::server)?.takeIf { nav.dms } ?: return null
+    return channelOf(s)?.takeIf { s.dm(it) != null }?.let { s.address to it }
+}
+
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [36], qualifiers = "w411dp-h891dp-xhdpi", application = android.app.Application::class)
@@ -135,7 +142,7 @@ class ConversationsTest {
     private fun until(done: () -> Boolean) = compose.waitUntil(5000) { shadowOf(Looper.getMainLooper()).idle(); done() }
 
     private fun drawer() {
-        compose.runOnUiThread { app.openDms(); app.nav.drawer = Nav.Drawer.NAV }
+        compose.runOnUiThread { app.showDms(); app.nav.drawer = Nav.Drawer.NAV }
         settle()
     }
 
@@ -156,41 +163,6 @@ class ConversationsTest {
     }
 
     // --------------------------------------------------------------- what is known
-
-    @Test
-    fun aConversationIsCountedUntilItIsRead() {
-        start()
-        val dm = { harbor().dm(Harbor.MEI)!! }
-        assertFalse(harbor().unread(dm()))
-        assertTrue(harbor().dmUnread) // the other Mei wrote while we were away; nobody counted
-        assertEquals(0, harbor().dmMentions)
-        // Not one's own, not one nobody signed, and one message once.
-        val news = listOf(Harbor.came(Harbor.MEI, Water.gus, 30), Harbor.came(Harbor.MEI, Harbor.mei, 31, verified = false),
-            Harbor.came(Harbor.MEI, Harbor.mei, 32), Harbor.came(Harbor.MEI, Harbor.mei, 32), Harbor.came(Harbor.MEI, Harbor.mei, 33))
-        tell(*news.toTypedArray(), Harbor.dms(Harbor.URL, Harbor.dm(Harbor.MEI, Harbor.mei, 33, 12))) { dm().lastSeq == 33L }
-        assertEquals(2, harbor().mentions(dm()))
-        assertEquals(2, harbor().dmMentions)
-        tell(Harbor.dms(Harbor.URL, Harbor.dm(Harbor.MEI, Harbor.mei, 33, 32))) { dm().readSeq == 32L }
-        assertEquals(1, harbor().mentions(dm()))
-        tell(Harbor.dms(Harbor.URL, Harbor.dm(Harbor.MEI, Harbor.mei, 33, 33))) { dm().readSeq == 33L }
-        assertEquals(0, harbor().dmMentions)
-        assertTrue(harbor().waiting.isEmpty())
-    }
-
-    @Test
-    fun aMessageMayComeBeforeItsConversationAndNothingGrowsWithoutEnd() {
-        start()
-        for (n in 1..200) door.tell(Harbor.came("%032d".format(n), Harbor.mei, n))
-        for (n in 1..300) door.tell(Harbor.came(Harbor.NEW, Harbor.mei, n))
-        tell(Harbor.came(Harbor.MEI, Harbor.mei, 999)) { harbor().waiting[Harbor.MEI] == listOf(999L) }
-        assertTrue(harbor().waiting.size <= 65)
-        assertTrue(harbor().waiting.values.all { it.size <= 100 })
-        // The first message of someone: the conversation is told a moment after it.
-        val first = Harbor.channel(8)
-        tell(Harbor.dms(Harbor.URL)) { harbor().waiting.isEmpty() }
-        tell(Harbor.came(first, Harbor.ada, 1000), Harbor.dms(Harbor.URL, Harbor.dm(first, Harbor.ada, 1000, null))) { harbor().dms.size == 1 }
-        assertEquals(1, harbor().dmMentions)
-    }
 
     @Test
     fun whatIsPutAwayComesBackWithANewMessage() {
@@ -233,12 +205,12 @@ class ConversationsTest {
         assertEquals(request("""{"t":"dm_open","user":"${Water.jonas}"}"""), asked().last { it.text("t") == "dm_open" })
         assertTrue(app.nav.sheets.isEmpty())
         val opened = Harbor.channel(6)
-        tell(Harbor.dms(Water.URL, Harbor.dm(Water.DM, Water.olivia, 3, 2), Harbor.dm(opened, Water.jonas, 0, null))) { app.nav.dm == Water.URL to opened }
+        tell(Harbor.dms(Water.URL, Harbor.dm(Water.DM, Water.olivia, 3, 2), Harbor.dm(opened, Water.jonas, 0, null))) { app.opened() == Water.URL to opened }
         assertTrue(app.nav.dms)
         assertEquals(Nav.Drawer.NONE, app.nav.drawer)
         // The one there is already opens at once, and asks for nothing.
         compose.runOnUiThread { app.openDm(Harbor.URL, Harbor.mei) }
-        assertEquals(Harbor.URL to Harbor.MEI, app.nav.dm)
+        assertEquals(Harbor.URL to Harbor.MEI, app.opened())
         assertEquals(1, asked().count { it.text("t") == "dm_open" })
     }
 
@@ -250,11 +222,11 @@ class ConversationsTest {
         until { asked().any { it.text("t") == "dm_open" } }
         tell(Harbor.error("blocked", "This person does not take direct messages.")) { app.nav.remark != null }
         assertEquals("This person does not take direct messages.", app.nav.remark)
-        assertNull(app.nav.dm)
+        assertNull(app.opened())
         // One that is there later, from another device, opens nothing by itself.
         tell(Harbor.state(Harbor.dm(Harbor.ADA, Harbor.ada, 1, 1))) { harbor().conversationWith(Harbor.ada) != null }
         settle()
-        assertNull(app.nav.dm)
+        assertNull(app.opened())
     }
 
     @Test
@@ -291,16 +263,16 @@ class ConversationsTest {
         compose.runOnUiThread { app.open(Water.URL, Water.BOATS); app.open(Harbor.URL, Harbor.MEI) }
         assertEquals(Harbor.MEI, app.channelOf(harbor()))
         // Back to a server: a channel of its own, never the conversation.
-        compose.runOnUiThread { app.show(Water.URL) }
+        compose.runOnUiThread { app.showOwn(Water.URL) }
         assertEquals(Water.BOATS, app.channelOf(app.core.server(Water.URL)!!))
         // And back: the conversation last open, as long as nothing new is in it.
-        compose.runOnUiThread { app.openDms() }
+        compose.runOnUiThread { app.showDms() }
         assertEquals(Harbor.URL, app.nav.server)
         assertEquals(Harbor.MEI, app.channelOf(harbor()))
-        compose.runOnUiThread { app.show(Water.URL) }
+        compose.runOnUiThread { app.showOwn(Water.URL) }
         tell(Harbor.dms(Harbor.URL, Harbor.dm(Harbor.MEI, Harbor.mei, 60, 12))) { harbor().dms.size == 1 }
-        compose.runOnUiThread { app.openDms() }
-        assertNull(app.nav.dm)
+        compose.runOnUiThread { app.showDms() }
+        assertNull(app.opened())
         settle()
         compose.onNodeWithText("Pick a conversation on the left.").assertExists()
     }
@@ -318,9 +290,8 @@ class ConversationsTest {
     // -------------------------------------------------------------------- pictures
 
     private fun news() = tell(
-        *(1..3).map { Harbor.came(Water.DM, Water.olivia, 10 + it, Water.URL) }.toTypedArray(),
-        Harbor.dms(Water.URL, Harbor.dm(Water.DM, Water.olivia, 13, 2)),
-    ) { app.core.server(Water.URL)!!.dmMentions == 3 }
+        """{"area":"server","t":"state","server":"${Water.URL}","dms":[${Harbor.dm(Water.DM, Water.olivia, 13, 2)}],"dm_mentions":{"${Water.DM}":3}}""",
+    ) { waiting(app.core.server(Water.URL)!!) == 3 }
 
     private fun list(name: String, scale: Float = 1f, settings: (Settings) -> Settings = dark) {
         start(scale = scale, settings = settings)
@@ -447,26 +418,26 @@ class ConversationsServerTest {
         until("a closed door") { !her().dmOpen }
         app.openDm(his, olivia.id)
         until("a refusal") { app.nav.remark == "This person does not take direct messages." }
-        assertNull(app.nav.dm)
+        assertNull(app.opened())
         app.core.takeDms(hers, true)
         until("an open door") { her().dmOpen }
         app.openDm(his, olivia.id)
-        until("the conversation") { app.nav.dm?.first == his }
-        val channel = app.nav.dm!!.second
+        until("the conversation") { app.opened()?.first == his }
+        val channel = app.opened()!!.second
         assertEquals(channel, app.channelOf(him()))
 
         app.core.chat.say(his, channel, "Are you there?")
-        until("the message") { her().dmMentions == 1 }
-        assertTrue(her().dmUnread)
+        until("the message") { waiting(her()) == 1 }
+        assertTrue(unread(her()))
         assertEquals(gus.id, her().dm(channel)!!.peer)
         app.core.chat.read(hers, channel, her().dm(channel)!!.lastSeq)
-        until("reading") { her().dmMentions == 0 && !her().dmUnread }
+        until("reading") { waiting(her()) == 0 && !unread(her()) }
 
         // Put away; the next message brings it back.
         app.core.putAway(hers, her().dm(channel)!!, true)
         until("the archive") { her().conversations(putAway = true).size == 1 }
         app.core.chat.say(his, channel, "Hello?")
-        until("coming back") { her().conversations().size == 1 && her().dmMentions == 1 }
+        until("coming back") { her().conversations().size == 1 && waiting(her()) == 1 }
         app.core.putAway(hers, her().dm(channel)!!, true)
         until("the archive again") { her().conversations(putAway = true).size == 1 }
         app.core.putAway(hers, her().dm(channel)!!, false)
@@ -482,7 +453,7 @@ class ConversationsServerTest {
         app.core.block(hers, gus.id, false)
         until("no block") { her().blocked.isEmpty() }
         app.core.chat.say(his, channel, "Better?")
-        until("delivery") { him().undelivered.isEmpty() && her().dmMentions == 2 }
+        until("delivery") { him().undelivered.isEmpty() && waiting(her()) == 2 }
         assertNull(dmHindrance(him(), channel))
     }
 }

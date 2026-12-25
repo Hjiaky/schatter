@@ -26,28 +26,16 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import de.schatter.android.core.Member
 import de.schatter.android.core.Server
 import de.schatter.android.core.mayWriteTo
-import de.schatter.android.ui.Place
 import de.schatter.android.ui.Words
 import de.schatter.android.ui.app
 import de.schatter.android.ui.parts.Avatar
 import de.schatter.android.ui.parts.Field
-import de.schatter.android.ui.parts.IconButton
 import de.schatter.android.ui.parts.Say
 import de.schatter.android.ui.parts.Sheet
 import de.schatter.android.ui.parts.press
 import de.schatter.android.ui.t
 import de.schatter.android.ui.theme.*
 import java.text.Collator
-
-/** Whether a conversation can be begun on a server: a guest only answers. */
-internal fun canBegin(s: Server) = s.ready && s.has("dm") && !s.isGuest
-
-/** The plus beside the title of the conversations; nothing where none can be begun. */
-@Composable
-fun NewDmButton(servers: List<Server>) {
-    val nav = app.nav
-    if (servers.any(::canBegin)) IconButton("plus", t("sidebar.dm.new"), { nav.up(Place.NewDm) })
-}
 
 /** Everyone on a server one can write to, online first, then by name. */
 @Composable
