@@ -7,4 +7,12 @@ export default {
   'android.voice.connecting': 'Connecting to voice…',
   'android.voice.reconnecting': 'Voice reconnecting…',
   'android.back': 'Back',
+  'android.sound.search': 'Find a sound',
+  'android.sound.playing': 'Playing: {name}',
+  'android.sound.stop': 'Stop',
+  'android.sound.ownHere': 'Your own sounds stay on this phone.',
+  'android.sound.notKept': 'The sound could not be kept on this phone.',
+  'android.sound.notRead': 'This file could not be read.',
+  'android.sound.hexColour': 'Any colour: #rrggbb',
+  'android.sound.slotsNote': "The sounds stay on each member's device; the owner has as many as an admin.",
 };

@@ -26,6 +26,9 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.Base64
 import kotlin.concurrent.thread
 
 /** Something a server said that is no part of its state: an answer, or news. `t` names it. */
@@ -77,6 +80,7 @@ class Core(private val door: Door = NativeDoor) {
     val chat = Chat(this)
     val voice = Voice(this)
     val media = Media(this)
+    val sounds = Sounds(this)
 
     fun server(address: String): Server? = _servers.value.firstOrNull { it.address == address }
 
@@ -189,6 +193,7 @@ class Core(private val door: Door = NativeDoor) {
             "voice.call" -> _call.value = WireJson.decodeFromJsonElement(u)
             "voice.speaking" -> _speaking.value = u.read<List<String>>("users").orEmpty().toSet()
             "voice.link" -> _link.value = WireJson.decodeFromJsonElement(u)
+            "sounds.playing", "sounds.failed" -> sounds.take(u)
             else -> if (u.text("area") == "media") _mediaNews.tryEmit(u)
         }
     }
@@ -299,6 +304,13 @@ class Core(private val door: Door = NativeDoor) {
     }
 
     fun markup(text: String): List<Node> = question("markup", text)?.let { WireJson.decodeFromJsonElement(it) } ?: emptyList()
+
+    /** A tone for when no call plays it: 48 kHz, one channel. */
+    fun tone(tone: Tone, volume: Float): ShortArray? {
+        val pcm = (question("tone", tone.wire, volume.toString()) as? JsonObject)?.text("pcm") ?: return null
+        val bytes = ByteBuffer.wrap(Base64.getUrlDecoder().decode(pcm)).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+        return ShortArray(bytes.remaining()).also(bytes::get)
+    }
 
     fun newId(): String = (question("id") as? JsonObject)?.text("id") ?: ""
 

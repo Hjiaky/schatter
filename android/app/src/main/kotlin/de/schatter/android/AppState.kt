@@ -11,8 +11,10 @@ import de.schatter.android.core.NativeDoor
 import de.schatter.android.core.Own
 import de.schatter.android.core.Server
 import de.schatter.android.platform.KeystoreSeal
+import de.schatter.android.platform.OwnSounds
 import de.schatter.android.platform.Seal
 import de.schatter.android.platform.Store
+import de.schatter.android.platform.Tones
 import de.schatter.android.ui.Nav
 import de.schatter.android.ui.Words
 import kotlinx.coroutines.CoroutineScope
@@ -31,6 +33,8 @@ class AppState(val context: Context, door: Door = NativeDoor, seal: Seal = Keyst
     val store = Store(context, seal)
     val core = Core(door)
     val nav = Nav()
+    val sounds = OwnSounds(context.filesDir.resolve("sounds"))
+    val tones = Tones(core, store.settings, scope)
 
     private val _identities = MutableStateFlow(store.identities { secret, name -> core.identityOf(secret, name).getOrNull() })
     /** The person's identities; the first is the one used where none is named. Empty: nobody yet. */
@@ -47,6 +51,9 @@ class AppState(val context: Context, door: Door = NativeDoor, seal: Seal = Keyst
         Words.use(store.settings.value.language)
         nav.server = store.current?.takeIf { c -> kept.any { it.address == c } } ?: kept.firstOrNull()?.address
         core.onPin = { address, id -> scope.launch { keep(address) { it.copy(pin = id) } } }
+        core.sounds.watch(scope)
+        tones.watch()
+        scope.launch { core.sounds.failed.collect { nav.remark = "voice.soundboard.failed" } }
         broken = core.start(_identities.value, kept, context.cacheDir.resolve("core").path)
         scope.launch {
             // The name a server goes by is kept for when it cannot be reached.
