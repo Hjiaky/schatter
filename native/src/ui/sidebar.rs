@@ -775,41 +775,19 @@ impl Client {
                 );
             }
             if v.screen {
+                row = row.pr(S1);
                 if here && !mine {
                     let u = user.clone();
-                    // The name is the long words, the tooltip the short
-                    // ones; the accent while it is watched.
                     row = row.child(
-                        parts::icon_btn_c(
-                            format!("watch-{user}"),
-                            "screen",
-                            if watching { th.accent } else { th.text_3 },
-                            th,
-                        )
-                        .size(24.0, 24.0)
-                        .label(if watching {
-                            tp("sidebar.screen.stopWatching", &[("name", &name)])
-                        } else {
-                            tp("sidebar.screen.watch", &[("name", &name)])
-                        })
-                        .help(if watching {
-                            t("sidebar.screen.stopWatchingShort")
-                        } else {
-                            t("sidebar.screen.watchShort")
-                        })
-                        .checked(watching)
-                        .on_press(move |s: &mut Client| s.toggle_watch(Some(u.clone()))),
+                        screen_button(format!("watch-{user}"), &name, watching, th)
+                            .on_press(move |s: &mut Client| s.toggle_watch(Some(u.clone()))),
                     );
                 } else {
                     let label = match v.viewers.len() {
                         0 => t("people.viewers.none"),
                         n => format!("{} · {n}", t("sidebar.occupant.sharing")),
                     };
-                    row = row.child(
-                        el().key(format!("sharing-{user}"))
-                            .help(label)
-                            .child(icon("screen", 14.0, th.live)),
-                    );
+                    row = row.child(screen_mark(format!("sharing-{user}"), th).help(label));
                 }
             }
             // Whoever sits here opens their card beside the row (their
@@ -1542,9 +1520,96 @@ pub(super) fn mic_place(mic: Option<Mic>, place: &str) -> String {
     }
 }
 
+/// The sign of a shared screen beside a name in a voice channel, and the
+/// box it stands in (`.screen` in `Sidebar.svelte`): the same where it is a
+/// button and where it only says so, so that the signs of several people
+/// stand in one line. The accent is for a screen that is being watched.
+const SCREEN_ICON: f32 = 16.0;
+const SCREEN_BOX: (f32, f32) = (28.0, H_SMALL);
+
+/// The sign as a button, in one's own call: watch what `name` shares, or
+/// stop watching it. Its name is the long words, the tooltip the short ones.
+fn screen_button(key: String, name: &str, watching: bool, th: &Theme) -> El {
+    let who = [("name", name)];
+    let (colour, label, help) = if watching {
+        (
+            th.accent,
+            tp("sidebar.screen.stopWatching", &who),
+            t("sidebar.screen.stopWatchingShort"),
+        )
+    } else {
+        (
+            th.text_3,
+            tp("sidebar.screen.watch", &who),
+            t("sidebar.screen.watchShort"),
+        )
+    };
+    parts::icon_btn_sized(key, "screen", SCREEN_ICON, colour, th)
+        .size(SCREEN_BOX.0, SCREEN_BOX.1)
+        .label(label)
+        .help(help)
+        .checked(watching)
+}
+
+/// The sign alone, where one cannot watch: another call, or oneself.
+fn screen_mark(key: String, th: &Theme) -> El {
+    el().key(key)
+        .center()
+        .size(SCREEN_BOX.0, SCREEN_BOX.1)
+        .child(icon("screen", SCREEN_ICON, th.text_3))
+}
+
 #[cfg(test)]
 mod nav_tests {
     use super::*;
+
+    /// Who shares a screen has the same sign whether it can be pressed or
+    /// not, and only a screen that is watched has it in the accent.
+    #[test]
+    fn the_sign_of_a_shared_screen_is_one_sign() {
+        fn theme() -> Theme {
+            Theme::new(&Look::default(), true)
+        }
+        fn view(_: &(), _: &mut Cx<()>) -> El {
+            let th = theme();
+            col()
+                .child(screen_mark("mark".into(), &th))
+                .child(screen_button("watch".into(), "Mo", false, &th))
+                .child(screen_button("watched".into(), "Mo", true, &th))
+        }
+        let spec = rune::AppSpec::new("signs", (200.0, 200.0), || (), view);
+        let mut rt = rune::App::new(spec).headless_runtime((200.0, 200.0), rune::Env::default());
+        rt.frame(0.0);
+        let drawn = rt.elements();
+        // The box, the icon in it (from the box's corner) and its colour.
+        let sign = |key: &str| {
+            let at = drawn
+                .iter()
+                .position(|e| e.key.as_deref() == Some(key))
+                .unwrap();
+            let (outer, icon) = (drawn[at].rect, &drawn[at + 1]);
+            assert!(icon.path.starts_with(&drawn[at].path), "{}", icon.path);
+            (
+                [outer[0], outer[2], outer[3]],
+                [
+                    icon.rect[0] - outer[0],
+                    icon.rect[1] - outer[1],
+                    icon.rect[2],
+                    icon.rect[3],
+                ],
+                icon.text_color,
+            )
+        };
+        let (mark, watch, watched) = (sign("mark"), sign("watch"), sign("watched"));
+        assert_eq!(mark.0, [0.0, 28.0, 28.0]);
+        assert_eq!(mark.1, [6.0, 6.0, 16.0, 16.0]);
+        assert_eq!(mark, watch);
+        assert_eq!((watched.0, watched.1), (mark.0, mark.1));
+        let th = theme();
+        assert_eq!(mark.2, Some(th.text_3));
+        assert_eq!(watched.2, Some(th.accent));
+        assert_ne!(mark.2, watched.2);
+    }
 
     #[test]
     fn an_open_voice_chat_shows_no_dot() {

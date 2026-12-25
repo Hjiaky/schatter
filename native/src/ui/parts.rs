@@ -209,6 +209,18 @@ pub fn icon_btn(key: impl Into<String>, name: &str, on: bool, th: &Theme) -> El 
 
 /// `.icon-btn` in a colour of its own.
 pub fn icon_btn_c(key: impl Into<String>, name: &str, colour: Color, th: &Theme) -> El {
+    icon_btn_sized(key, name, 18.0, colour, th)
+}
+
+/// [`icon_btn_c`] with its icon `size` large, where the web gives one
+/// (`<Icon size>`).
+pub fn icon_btn_sized(
+    key: impl Into<String>,
+    name: &str,
+    size: f32,
+    colour: Color,
+    th: &Theme,
+) -> El {
     el().key(key)
         .role("button")
         .focusable(true)
@@ -219,7 +231,7 @@ pub fn icon_btn_c(key: impl Into<String>, name: &str, colour: Color, th: &Theme)
         .hover_fill(th.fill)
         .hover_group()
         .cursor(Cursor::Pointer)
-        .child(icon_hover(name, 18.0, colour, th.text))
+        .child(icon_hover(name, size, colour, th.text))
 }
 
 /// What is pressed with the pointer and is no button of [`btn`]'s kind (a
