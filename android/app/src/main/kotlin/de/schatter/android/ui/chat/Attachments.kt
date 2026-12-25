@@ -1,6 +1,5 @@
 package de.schatter.android.ui.chat
 
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -16,7 +15,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -32,22 +30,25 @@ import de.schatter.android.core.FileRef
 import de.schatter.android.core.Message
 import de.schatter.android.core.Said
 import de.schatter.android.core.Server
-import de.schatter.android.core.ShownFile
-import de.schatter.android.core.filesOf
-import de.schatter.android.core.metaFiles
-import de.schatter.android.core.safeFileName
+import de.schatter.android.core.validFileName
 import de.schatter.android.ui.Place
 import de.schatter.android.ui.app
 import de.schatter.android.ui.files.Player
-import de.schatter.android.ui.files.fetch
+import de.schatter.android.ui.files.ShownFile
+import de.schatter.android.ui.files.filesOf
+import de.schatter.android.ui.files.formatBytes
 import de.schatter.android.ui.files.openFile
 import de.schatter.android.ui.files.opensAs
 import de.schatter.android.ui.files.rememberSave
-import de.schatter.android.ui.files.sizeText
-import de.schatter.android.ui.files.smallPicture
+import de.schatter.android.ui.files.safeFileName
+import de.schatter.android.ui.files.spoilerKey
+import de.schatter.android.ui.files.uncovered
 import de.schatter.android.ui.parts.Icon
 import de.schatter.android.ui.parts.IconButton
+import de.schatter.android.ui.parts.Picture
+import de.schatter.android.ui.parts.PictureState
 import de.schatter.android.ui.parts.Say
+import de.schatter.android.ui.parts.filePicture
 import de.schatter.android.ui.parts.press
 import de.schatter.android.ui.said
 import de.schatter.android.ui.t
@@ -57,17 +58,20 @@ import kotlinx.coroutines.launch
 import java.io.File
 import kotlin.math.min
 
-/** Covered files a reader has uncovered, by message and hash; until the app ends. */
-private val revealed = mutableStateMapOf<String, Boolean>()
-
+/** The most room a picture takes, and those beside each other. */
 private val WIDE = 320.dp
+private val HIGH = 300.dp
+private val LOW = 132.dp
+
+/** What may be played, as its sender named it: a kind of sound or film, and whatever else it says it is only a file (`mediaType` in files.ts). */
+private val MEDIA = Regex("(audio|video)/[a-z0-9.+-]{1,60}", RegexOption.IGNORE_CASE)
 
 /** A message's files as one line, where its text would stand and it has none: "📎 holiday.jpg", "📎 3 files". */
-fun filesLabel(meta: String?): String {
-    val files = metaFiles(meta)
+fun filesLabel(message: Message): String {
+    val files = filesOf(message)
     return when (files.size) {
         0 -> ""
-        1 -> "📎 ${safeFileName(files[0].n)}"
+        1 -> "📎 ${safeFileName(files[0].name)}"
         else -> "📎 ${tn("files.count", files.size)}"
     }
 }
@@ -75,65 +79,67 @@ fun filesLabel(meta: String?): String {
 /** What came with a message (client/src/components/Attachments.svelte): pictures side by side, sound and film played in place, the rest by name. */
 @Composable
 fun Attachments(server: Server, message: Message) {
-    val files = remember(message.meta, message.files, message.seq) { filesOf(message, pending = message.seq <= 0) }
+    val files = remember(message.meta, message.files) { filesOf(message) }
     if (files.isEmpty()) return
-    val menu = { app: de.schatter.android.AppState -> app.nav.up(Place.MessageMenu(server.address, message)) }
-    val (pictures, others) = files.filter { !it.gone }.partition { it.file.isPicture }
+    val app = app
+    val menu = { app.nav.up(Place.MessageMenu(server.address, message)) }
+    val (there, gone) = files.partition { it.id != null }
+    val (pictures, others) = there.partition { it.isPicture }
     Column(Modifier.padding(top = S1), Arrangement.spacedBy(S1)) {
-        if (pictures.size == 1) key(pictures[0].file.h) { Alone(server, message, pictures[0], menu) }
+        if (pictures.size == 1) key(pictures[0].hash) { Alone(server, message, pictures[0], menu) }
         else for (pair in pictures.chunked(2)) {
             Row(Modifier.widthIn(max = WIDE).fillMaxWidth(), Arrangement.spacedBy(S1)) {
                 // One left over is as wide as two.
-                for (f in pair) key(f.file.h) { Picture(server, message, f, Modifier.weight(1f).height(132.dp), menu) }
+                for (f in pair) key(f.hash) { Thumb(server, message, f, Modifier.weight(1f).height(LOW), WIDE, LOW, menu) }
             }
         }
-        for (f in others) key(f.file.h) { Covered(message, f, Modifier.widthIn(max = 360.dp).fillMaxWidth().height(60.dp)) { FileTile(server, f) { menu(it) } } }
-        repeat(files.count { it.gone }) { Say(t("chat.file.removed"), style = Small, color = look.text3) }
+        for (f in others) key(f.hash) { Covered(message, f, Modifier.widthIn(max = 360.dp).fillMaxWidth().height(60.dp)) { FileTile(server, message, f, menu) } }
+        // One that is on its way has no files at the server yet, so none of them is gone.
+        if (message.seq > 0) repeat(gone.size) { Say(t("chat.file.removed"), style = Small, color = look.text3) }
     }
 }
 
 /** A picture by itself: as large as it is, within a box, in its own shape unless that is a mere strip. */
 @Composable
-private fun Alone(server: Server, message: Message, f: ShownFile, menu: (de.schatter.android.AppState) -> Unit) {
-    val w = f.file.w ?: 4
-    val h = f.file.ht ?: 3
-    val shape = (w.toFloat() / h).coerceIn(0.5f, 3f)
-    val most: Dp = minOf(WIDE, 300.dp * shape)
-    val width = if (f.file.w == null) most else min(most.value, w.toFloat()).coerceAtLeast(96f).dp
-    Picture(server, message, f, Modifier.widthIn(max = width).fillMaxWidth().aspectRatio(shape), menu)
+private fun Alone(server: Server, message: Message, f: ShownFile, menu: () -> Unit) {
+    val shape = ((f.width ?: 4).toFloat() / (f.height ?: 3)).coerceIn(0.5f, 3f)
+    val most: Dp = minOf(WIDE, HIGH * shape)
+    val width = if (f.width == null) most else min(most.value, f.width.toFloat()).coerceAtLeast(96f).dp
+    Thumb(server, message, f, Modifier.widthIn(max = width).fillMaxWidth().aspectRatio(shape), WIDE, HIGH, menu)
 }
 
 @Composable
-private fun Picture(server: Server, message: Message, f: ShownFile, modifier: Modifier, menu: (de.schatter.android.AppState) -> Unit) = Covered(message, f, modifier) {
+private fun Thumb(server: Server, message: Message, f: ShownFile, modifier: Modifier, w: Dp, h: Dp, menu: () -> Unit) = Covered(message, f, modifier) {
     val app = app
-    val small by smallPicture(server, f.file.t ?: return@Covered)
+    val state = filePicture(server, FileRef(f.id ?: "", f.hash, f.name), f.thumb, w, h)
     Box(
         modifier.press(
-            { app.nav.to(Place.Picture(server.address, message, f.file.h)) }, ground = look.fill,
-            label = t("chat.file.open", "name" to f.name), onLong = { menu(app) },
+            { app.nav.to(Place.Picture(server.address, message, f.hash)) }, ground = look.fill,
+            label = t("chat.file.open", "name" to safeFileName(f.name)), onLong = menu,
         ),
         Alignment.Center,
     ) {
-        val picture = small.picture
-        val why = small.why
-        if (picture != null) Image(picture, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-        else Say(if (why != null) said(why) else t("chat.loading"), Modifier.padding(S2), Small, if (why != null) look.danger else look.text3, TextAlign.Center)
+        when (state) {
+            is PictureState.There -> Picture(state, null, Modifier.fillMaxSize(), ContentScale.Crop)
+            is PictureState.Failed -> Say(said(state.why), Modifier.padding(S2), Small, look.danger, TextAlign.Center)
+            PictureState.Loading -> Say(t("chat.loading"), Modifier.padding(S2), Small, look.text3, TextAlign.Center)
+        }
     }
 }
 
 /** What its sender covered is not there, for eyes or a screen reader, until one asks for it; [cover] is the room it takes until then. */
 @Composable
 private fun Covered(message: Message, f: ShownFile, cover: Modifier, content: @Composable () -> Unit) {
-    val at = "${message.id}:${f.file.h}"
-    if (!f.file.sp || revealed[at] == true) return content()
-    Box(cover.press({ revealed[at] = true }, ground = look.fill), Alignment.Center) {
+    val at = spoilerKey(message, f)
+    if (!f.spoiler || at in uncovered) return content()
+    Box(cover.press({ uncovered += at }, ground = look.fill), Alignment.Center) {
         Say(t("chat.spoiler.press"), Modifier.padding(S2), Small, align = TextAlign.Center)
     }
 }
 
 /** A file by name: played, opened by another app, or saved. What is played or opened was held against its hash first. */
 @Composable
-private fun FileTile(server: Server, f: ShownFile, menu: (de.schatter.android.AppState) -> Unit) {
+private fun FileTile(server: Server, message: Message, f: ShownFile, menu: () -> Unit) {
     val app = app
     val scope = rememberCoroutineScope()
     val save = rememberSave()
@@ -141,16 +147,18 @@ private fun FileTile(server: Server, f: ShownFile, menu: (de.schatter.android.Ap
     var error by remember { mutableStateOf<String?>(null) }
     var playing by remember { mutableStateOf<File?>(null) }
     var unplayable by remember { mutableStateOf(false) }
+    val name = safeFileName(f.name)
+    /** The name the server has it under, where that is another: it was renamed, or so the server says. */
+    val filed = message.files.firstOrNull { it.h == f.hash }?.n?.takeIf { it != f.name && validFileName(it) && safeFileName(it) == it }
 
     /** Has the file fetched and checked, then does [with] it what was asked. */
     fun with(what: suspend (File) -> Unit) {
-        val id = f.id
-        if (busy || id == null) return
+        if (busy) return
         busy = true
         error = null
         scope.launch {
             try {
-                what(app.core.fetch(server.address, FileRef(id, f.file.h, f.file.n)))
+                what(app.pictures.file(server.address, f.hash, f.size).getOrThrow())
             } catch (e: Said) {
                 error = e.key
             } finally {
@@ -160,34 +168,33 @@ private fun FileTile(server: Server, f: ShownFile, menu: (de.schatter.android.Ap
     }
 
     val play = { with { playing = it } }
-    val keep = { with { save(it, f.name) } }
-    val playable = (f.file.isSound || f.file.isFilm) && !unplayable
+    val keep = { with { save(it, name) } }
+    val playable = MEDIA.matches(f.type) && !unplayable
     val open = when {
         playable -> play
-        opensAs(f.name) != null -> { -> with { openFile(app.context, it, f.name) } }
+        opensAs(name) != null -> { -> with { openFile(app.context, it, name) } }
         else -> keep
     }
     Column(Modifier.widthIn(max = 360.dp).fillMaxWidth(), Arrangement.spacedBy(S1)) {
         playing?.let { file ->
-            Player(file, f.name, f.file.isFilm) {
+            Player(file, name, film = f.type.startsWith("video/", ignoreCase = true)) {
                 playing = null
                 unplayable = true
                 error = "chat.file.cannotPlay"
             }
         }
         Row(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(RadiusS)).background(look.fill)
-                .press(open, enabled = f.id != null, label = null, onLong = { menu(app) }).padding(start = S3),
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(RadiusS)).background(look.fill).press(open, onLong = menu).padding(start = S3),
             Arrangement.spacedBy(S2), Alignment.CenterVertically,
         ) {
             Icon("file", size = 24.dp)
             Column(Modifier.weight(1f).padding(vertical = S2)) {
-                Say(f.name, lines = 1)
-                f.filed?.let { Say(t("chat.file.filedAs", "name" to it), style = Small, color = look.text3, lines = 1) }
-                Say(if (busy) t("chat.file.checking") else sizeText(f.file.s), style = Small, color = look.text3, lines = 1)
+                Say(name, lines = 1)
+                if (filed != null) Say(t("chat.file.filedAs", "name" to filed), style = Small, color = look.text3, lines = 1)
+                Say(if (busy) t("chat.file.checking") else formatBytes(f.size), style = Small, color = look.text3, lines = 1)
             }
-            if (playable && playing == null) IconButton("play", t("chat.file.play", "name" to f.name), play, enabled = !busy && f.id != null)
-            IconButton("download", t("chat.file.download", "name" to f.name), keep, enabled = !busy && f.id != null)
+            if (playable && playing == null) IconButton("play", t("chat.file.play", "name" to name), play, enabled = !busy)
+            IconButton("download", t("chat.file.download", "name" to name), keep, enabled = !busy)
         }
         error?.let { Say(said(it), style = Small, color = look.danger) }
     }

@@ -7,14 +7,13 @@ import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import de.schatter.android.core.NativeDoor
 import de.schatter.android.core.Server
-import de.schatter.android.core.filesOf
 import de.schatter.android.ui.files.Listing
 import de.schatter.android.ui.files.FileEntry
+import de.schatter.android.ui.files.filesOf
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -53,7 +52,7 @@ class UploadServerTest {
 
     @After
     fun stop() {
-        app.core.stop()
+        app.close()
         server.destroy()
         data.deleteRecursively()
     }
@@ -82,21 +81,23 @@ class UploadServerTest {
 
         val staged = app.staged.of(s.address, general)
         val bytes = ByteArray(1_300_000) { (it * 31 + it / 7).toByte() }
-        staged.add(listOf(offer("tides.bin", bytes)))
-        val sending = app.scope.async { staged.send(s, general) }
-        val part = until("the upload") { sending.takeIf { it.isCompleted }?.getCompleted() }.getOrThrow()
-        app.core.chat.say(s.address, general, "", """{"files":$part}""")
+        staged.choose(listOf(offer("tides.bin", bytes)))
+        until("the upload") { true.takeIf { staged.done().size == 1 } }
+        assertTrue(app.compose(s.address, general).send())
         val message = until("the message") { app.core.server(s.address)?.logs?.get(general)?.messages?.firstOrNull() }
         assertTrue(message.verified)
         val file = filesOf(message).single()
-        assertFalse(file.gone)
-        assertEquals("tides.bin" to 1_300_000L, file.name to file.file.s)
-        assertTrue(bytes.contentEquals(File(data, "files/${file.file.h.take(2)}/${file.file.h}").readBytes()))
+        assertTrue(file.id != null)
+        assertEquals("tides.bin" to 1_300_000L, file.name to file.size)
+        // And back again, fetched and checked.
+        val fetched = app.scope.async { app.pictures.file(s.address, file.hash, file.size) }
+        until("the file") { true.takeIf { fetched.isCompleted } }
+        assertTrue(bytes.contentEquals(fetched.getCompleted().getOrThrow().readBytes()))
 
         // From the browser, into a folder: a message carries it there by itself.
         val listing = Listing(app.core, s.address)
         val looking = app.scope.launch { listing.keep(general) }
-        app.staged.loose(s.address, general).run { folderTo = "/charts"; add(listOf(offer("bay.txt", "bay".toByteArray()))) }
+        app.staged.loose(s.address, general).run { folderTo = "/charts"; choose(listOf(offer("bay.txt", "bay".toByteArray()))) }
         fun listed(name: String): FileEntry? = listing.of(general)?.firstOrNull { it.name == name }
         val bay = until("the list") { listed("bay.txt") }
         assertEquals("/charts", bay.folder)

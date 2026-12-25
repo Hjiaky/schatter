@@ -38,16 +38,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import de.schatter.android.AppState
 import de.schatter.android.core.MetaFile
-import de.schatter.android.core.Said
 import de.schatter.android.core.Server
 import de.schatter.android.core.UploadNews
 import de.schatter.android.core.WireJson
@@ -58,10 +59,7 @@ import de.schatter.android.platform.Picked
 import de.schatter.android.platform.PickedFolder
 import de.schatter.android.ui.app
 import de.schatter.android.ui.files.addressOf
-import de.schatter.android.ui.files.clearLent
-import de.schatter.android.ui.files.decodeSmall
-import de.schatter.android.ui.files.lent
-import de.schatter.android.ui.files.sizeText
+import de.schatter.android.ui.files.formatBytes
 import de.schatter.android.ui.parts.Button
 import de.schatter.android.ui.parts.Icon
 import de.schatter.android.ui.parts.IconButton
@@ -70,22 +68,28 @@ import de.schatter.android.ui.parts.MenuItem
 import de.schatter.android.ui.parts.Say
 import de.schatter.android.ui.parts.Sheet
 import de.schatter.android.ui.parts.Toggle
+import de.schatter.android.ui.parts.decode
 import de.schatter.android.ui.said
 import de.schatter.android.ui.t
 import de.schatter.android.ui.theme.*
 import de.schatter.android.ui.tn
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 
 /** Whether files can be sent there, as Chat.svelte decides it (`canAttach`): never in a conversation. */
 fun mayAttach(server: Server, channel: String): Boolean =
@@ -115,6 +119,8 @@ class StagedFile internal constructor(val key: Int, name: String, internal val f
 
     /** Neither there nor given up. One that failed does not hold a message back. */
     val waiting: Boolean get() = done == null && error == null
+
+    internal fun signed(): MetaFile? = done?.copy(sp = spoiler)
 }
 
 /** The files that wait to be sent to one channel. Used from the main thread. */
@@ -125,24 +131,32 @@ class StagedFiles internal constructor(
     val channel: String,
     /** What to do with those that got through once none is on its way; without it they wait to be sent together. */
     private val whole: ((folder: String, files: List<MetaFile>) -> Unit)? = null,
-) {
+) : Waiting {
     private val list = mutableStateListOf<StagedFile>()
     val files: List<StagedFile> get() = list
-    val waiting: Boolean get() = list.any { it.waiting }
+    override val any: Boolean get() = list.any { it.error == null }
+    override val underway: Boolean get() = list.any { it.waiting }
     /** The folder of the channel that what is added now goes to. */
     var folderTo: String = "/"
     private var keys = 0
-    /** That none is on its way, for who waits for it. */
-    private val quiet = MutableStateFlow(true)
 
     /** Takes what was chosen or shared; what cannot be sent is said and left out. */
-    fun add(uris: List<Uri>) {
+    fun choose(uris: List<Uri>) {
         for (uri in uris) {
             if (!room()) return
             add("") { max, row ->
                 row.name = folder.nameOf(uri)
                 folder.take(uri, max)
             }
+        }
+    }
+
+    /** The same for what may be read only until this returns, as what a keyboard hands over: it is opened at once. */
+    override fun add(uris: List<Uri>) {
+        for (uri in uris) {
+            if (!room()) return
+            val opened = folder.open(uri)
+            add("") { max, _ -> folder.take(uri, max, opened) }
         }
     }
 
@@ -166,7 +180,6 @@ class StagedFiles internal constructor(
     private fun add(name: String, copy: suspend (max: Long, row: StagedFile) -> Picked) {
         val row = StagedFile(keys++, name, folderTo)
         list += row
-        quiet.value = false
         row.job = app.scope.launch {
             val max = app.core.server(server)?.info?.limits?.upload ?: 0
             val picked = try {
@@ -190,7 +203,6 @@ class StagedFiles internal constructor(
     fun begin(row: StagedFile) {
         val picked = row.picked ?: return
         row.error = null
-        quiet.value = false
         row.sent = 0
         row.size = 0
         row.upload = app.core.uploads.start(server, channel, picked.file.path, picked.thumb?.path, app.store.settings.value.stripLocation) { news ->
@@ -218,8 +230,7 @@ class StagedFiles internal constructor(
     }
 
     private fun settle() {
-        quiet.value = !waiting
-        if (whole == null || waiting) return
+        if (whole == null || underway) return
         val folders = list.filter { it.done != null }.groupBy { it.folder }
         for ((to, rows) in folders) whole(to, takeOut(rows))
     }
@@ -237,28 +248,17 @@ class StagedFiles internal constructor(
         row.picked?.drop()
     }
 
-    fun clear() {
-        for (row in list.toList()) remove(row)
-    }
+    /** Those the server has, as a message's meta names them. */
+    override fun done(): List<JsonObject> = list.mapNotNull { row -> row.signed()?.let { WireJson.encodeToJsonElement(it).jsonObject } }
 
-    /**
-     * Waits until no file uploads any more and gives those that got through as the part `files` of a
-     * message's meta, `[]` if none did; they leave the row. Fails with a [Said], and keeps them, where
-     * there is no connection to say the message over.
-     */
-    suspend fun send(server: Server, channel: String): Result<String> {
-        check(server.address == this.server && channel == this.channel) { "files of another channel" }
-        quiet.first { it }
-        if (app.core.server(this.server)?.ready != true) return Result.failure(Said("core.conn.notConnected"))
-        val done = takeOut(list.filter { it.done != null })
-        // What failed has said so, and is not sent.
-        clear()
-        return Result.success(filesPart(done))
+    /** Everything goes: sent, or given up. */
+    override fun clear() {
+        for (row in list.toList()) remove(row)
     }
 
     private fun takeOut(rows: List<StagedFile>): List<MetaFile> {
         rows.forEach(::leave)
-        return rows.mapNotNull { row -> row.done?.copy(sp = row.spoiler) }
+        return rows.mapNotNull { it.signed() }
     }
 }
 
@@ -275,7 +275,7 @@ class Staged(private val app: AppState) {
     init {
         // Whatever waited when the app ended waits no more.
         folder.clear()
-        clearLent(app.context)
+        File(app.context.cacheDir, "camera").deleteRecursively()
         app.scope.launch {
             app.core.servers.collect { servers ->
                 val gone = all.keys.filter { (server, _) -> servers.none { it.address == server } }
@@ -334,10 +334,12 @@ fun StagedRow(staged: StagedFiles) {
 
 @Composable
 private fun StagedCard(staged: StagedFiles, file: StagedFile) {
-    Column(Modifier.width(248.dp).clip(RoundedCornerShape(Radius)).background(look.fill).padding(start = S2, top = S1)) {
+    Column(Modifier.width(248.dp).clip(RoundedCornerShape(Radius)).background(look.surface).padding(start = S2, top = S1)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            val small by produceState<ImageBitmap?>(null, file.picked) { value = file.picked?.thumb?.let { decodeSmall(it) } }
-            Box(Modifier.size(40.dp).clip(RoundedCornerShape(RadiusXs)).background(look.surface), Alignment.Center) {
+            val small by produceState<ImageBitmap?>(null, file.picked) {
+                value = file.picked?.thumb?.let { withContext(Dispatchers.IO) { decode(it, IntSize(160, 160)) } }?.bitmap?.asImageBitmap()
+            }
+            Box(Modifier.size(40.dp).clip(RoundedCornerShape(RadiusXs)).background(look.fill), Alignment.Center) {
                 small?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) } ?: Icon("file")
             }
             Column(Modifier.weight(1f).padding(start = S2)) {
@@ -346,7 +348,7 @@ private fun StagedCard(staged: StagedFiles, file: StagedFile) {
                 when {
                     error != null -> Say(error, style = Small, color = look.danger, lines = 2)
                     file.done == null -> Progress(if (file.size > 0) file.sent.toFloat() / file.size else 0f, file.name)
-                    else -> Say(sizeText(file.done?.s ?: 0), style = Small, color = look.text3, lines = 1)
+                    else -> Say(formatBytes(file.done?.s ?: 0), style = Small, color = look.text3, lines = 1)
                 }
             }
             IconButton("x", t("chat.file.remove", "name" to file.name), { staged.remove(file) }, size = 16.dp)
@@ -382,7 +384,7 @@ fun AttachFrom(staged: StagedFiles, onDone: () -> Unit) {
     val context = app.context
     fun chosen(uris: List<Uri>) {
         if (uris.isEmpty()) return
-        staged.add(uris)
+        staged.choose(uris)
         onDone()
     }
     val photos = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(), ::chosen)
@@ -404,7 +406,7 @@ fun AttachFrom(staged: StagedFiles, onDone: () -> Unit) {
     }
 
     fun shoot() = begin {
-        val file = File(lent(context, "camera"), "photo.jpg").also { photo = it }
+        val file = File(context.cacheDir, "camera/${UUID.randomUUID()}.jpg").also { it.parentFile?.mkdirs(); photo = it }
         camera.launch(addressOf(context, file))
     }
     val mayShoot = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { yes -> if (yes) shoot() }

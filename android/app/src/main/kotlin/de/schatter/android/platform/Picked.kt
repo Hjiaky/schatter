@@ -3,18 +3,17 @@ package de.schatter.android.platform
 import android.content.ContentResolver
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
-import android.graphics.Matrix
-import android.media.ExifInterface
 import android.net.Uri
 import android.os.Build
 import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
+import androidx.compose.ui.unit.IntSize
 import de.schatter.android.core.WireJson
-import de.schatter.android.core.safeFileName
 import de.schatter.android.core.text
-import de.schatter.android.ui.files.sizeText
+import de.schatter.android.ui.files.formatBytes
+import de.schatter.android.ui.files.safeFileName
+import de.schatter.android.ui.parts.decode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -79,17 +78,14 @@ class PickedFolder(private val context: Context) {
     /**
      * Copies what is at [uri] into the app: at most [max] bytes, never an identity, a photo in the
      * format of a few phones (HEIC) as a JPEG. Throws [NotTaken].
-     *
-     * The address may come from another app. This one opens it with its own rights, so a path, or
-     * something this app keeps itself, would be handed out with them: neither is taken.
+     * [opened] is what is there, if it is open already.
      */
-    suspend fun take(uri: Uri, max: Long): Picked = withContext(Dispatchers.IO) {
-        val own = uri.authority?.let { it == context.packageName || it.startsWith(context.packageName + ".") } != false
-        if (uri.scheme != ContentResolver.SCHEME_CONTENT || own) throw NotTaken("chat.upload.failed")
+    suspend fun take(uri: Uri, max: Long, opened: InputStream? = null): Picked = withContext(Dispatchers.IO) {
+        if (opened == null && !mayOpen(uri)) throw NotTaken("chat.upload.failed")
         val name = displayName(uri)
         val file = place()
         try {
-            val from = context.contentResolver.openInputStream(uri) ?: throw NotTaken("chat.upload.failed")
+            val from = opened ?: context.contentResolver.openInputStream(uri) ?: throw NotTaken("chat.upload.failed")
             from.use { copy(it, file, max, name) }
             made(file, name, told = context.contentResolver.getType(uri))
         } catch (e: Exception) {
@@ -116,6 +112,22 @@ class PickedFolder(private val context: Context) {
         }
     }
 
+    /** Opens what may be read only now. Null where that fails, as [take] will say. */
+    fun open(uri: Uri): InputStream? = try {
+        if (mayOpen(uri)) context.contentResolver.openInputStream(uri) else null
+    } catch (_: Exception) {
+        null
+    }
+
+    /**
+     * An address may come from another app, and this one opens it with its own rights: a path, or
+     * something this app keeps itself, would be handed out with them. Neither is taken.
+     */
+    private fun mayOpen(uri: Uri): Boolean {
+        val whose = uri.authority ?: return false
+        return uri.scheme == ContentResolver.SCHEME_CONTENT && whose != context.packageName && !whose.startsWith(context.packageName + ".")
+    }
+
     private suspend fun copy(from: InputStream, to: File, max: Long, name: String) {
         var size = 0L
         val buffer = ByteArray(64 * 1024)
@@ -125,7 +137,7 @@ class PickedFolder(private val context: Context) {
                 val n = from.read(buffer)
                 if (n < 0) break
                 size += n
-                if (size > max) throw NotTaken("chat.file.tooLarge", "name" to name, "size" to sizeText(max))
+                if (size > max) throw NotTaken("chat.file.tooLarge", "name" to name, "size" to formatBytes(max))
                 out.write(buffer, 0, n)
             }
         }
@@ -186,8 +198,11 @@ class PickedFolder(private val context: Context) {
          * The picture in [file], upright, no longer than [side] on its longest side, and the size it
          * has in full; null for what does not decode.
          */
-        private fun decoded(file: File, side: Int): Pair<Bitmap, Pair<Int, Int>>? = try {
-            if (Build.VERSION.SDK_INT >= 28) {
+        private fun decoded(file: File, side: Int): Pair<Bitmap, Pair<Int, Int>>? {
+            decode(file, IntSize(side, side))?.let { return it.bitmap to (it.width to it.height) }
+            // Of a kind no message shows, but a phone takes photos in: this one's own, so it may be read.
+            if (Build.VERSION.SDK_INT < 28) return null
+            return try {
                 var size = 0 to 0
                 val bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(file)) { decoder, info, _ ->
                     size = info.size.width to info.size.height
@@ -196,33 +211,11 @@ class PickedFolder(private val context: Context) {
                     decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
                 }
                 bitmap to size
-            } else {
-                decodedOld(file, side)
+            } catch (_: Exception) {
+                null
+            } catch (_: OutOfMemoryError) {
+                null
             }
-        } catch (_: Exception) {
-            null
-        } catch (_: OutOfMemoryError) {
-            null
-        }
-
-        private fun decodedOld(file: File, side: Int): Pair<Bitmap, Pair<Int, Int>>? {
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(file.path, bounds)
-            val longest = max(bounds.outWidth, bounds.outHeight)
-            if (longest <= 0) return null
-            val options = BitmapFactory.Options().apply { inSampleSize = max(1, Integer.highestOneBit(max(1, longest / side))) }
-            val rough = BitmapFactory.decodeFile(file.path, options) ?: return null
-            val turned = when (ExifInterface(file.path).getAttributeInt(ExifInterface.TAG_ORIENTATION, 1)) {
-                ExifInterface.ORIENTATION_ROTATE_90, ExifInterface.ORIENTATION_TRANSPOSE -> 90f
-                ExifInterface.ORIENTATION_ROTATE_180 -> 180f
-                ExifInterface.ORIENTATION_ROTATE_270, ExifInterface.ORIENTATION_TRANSVERSE -> 270f
-                else -> 0f
-            }
-            val scale = minOf(1f, side.toFloat() / max(rough.width, rough.height))
-            val upright = Matrix().apply { postScale(scale, scale); postRotate(turned) }
-            val bitmap = Bitmap.createBitmap(rough, 0, 0, rough.width, rough.height, upright, true)
-            val size = if (turned % 180f == 0f) bounds.outWidth to bounds.outHeight else bounds.outHeight to bounds.outWidth
-            return bitmap to size
         }
 
         /** What a file is: as it was said, else by the end of its name, as a browser tells it. */

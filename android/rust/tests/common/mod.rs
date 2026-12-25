@@ -48,7 +48,7 @@ pub struct App {
     pub id: String,
     /// Updates nobody asked about yet.
     seen: Vec<Value>,
-    _cache: tempfile::TempDir,
+    cache: tempfile::TempDir,
 }
 
 impl App {
@@ -65,8 +65,13 @@ impl App {
             engine: Arc::new(engine),
             id: own["id"].as_str().unwrap().to_owned(),
             seen: Vec::new(),
-            _cache: cache,
+            cache,
         }
+    }
+
+    /// The folder the engine may keep things in.
+    pub fn cache(&self) -> &std::path::Path {
+        self.cache.path()
     }
 
     /// Exactly what Kotlin sends.

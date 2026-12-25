@@ -54,14 +54,18 @@
             </intent-filter>
         </activity>
 
-        <!-- Files handed to other apps, by name: res/xml/file_paths.xml. -->
+        <!-- Hands other apps a file of this one's by an address: one that is opened or shared (ui/files/Save.kt),
+             and to the camera the place for its photo. -->
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.files"
             android:exported="false"
             android:grantUriPermissions="true">
-            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/file_paths" />
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/shared_files" />
         </provider>
+
         <!-- Keeps a call alive: with the microphone, or to listen where that is not allowed. -->
         <service
             android:name=".platform.VoiceService"

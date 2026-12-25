@@ -202,13 +202,11 @@ impl Uploads {
             _ => return false,
         };
         let waiting = locked(&self.tickets).remove(&(server.to_owned(), id.clone()));
-        let ticket = said.is_ok();
         let known = waiting.is_some();
         if let Some(waiting) = waiting {
             let _ = waiting.send(said);
         }
-        // A ticket nobody asked for is nobody's news either.
-        known || ticket
+        known
     }
 }
 

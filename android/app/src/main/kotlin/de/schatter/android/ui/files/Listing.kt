@@ -12,7 +12,6 @@ import de.schatter.android.core.Role
 import de.schatter.android.core.Server
 import de.schatter.android.core.WireJson
 import de.schatter.android.core.flag
-import de.schatter.android.core.safeFileName
 import de.schatter.android.core.text
 import de.schatter.android.core.validFolder
 import de.schatter.android.ui.Words

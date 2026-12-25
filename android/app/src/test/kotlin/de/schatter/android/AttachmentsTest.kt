@@ -33,13 +33,11 @@ import androidx.test.core.app.ApplicationProvider
 import com.github.takahirom.roborazzi.captureRoboImage
 import de.schatter.android.core.Message
 import de.schatter.android.core.WireJson
-import de.schatter.android.core.long
 import de.schatter.android.core.text
 import de.schatter.android.ui.LocalApp
 import de.schatter.android.ui.Place
 import de.schatter.android.ui.Root
 import de.schatter.android.ui.chat.Attachments
-import de.schatter.android.ui.chat.StagedRow
 import de.schatter.android.ui.theme.*
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
@@ -61,6 +59,7 @@ import java.io.File
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [36], qualifiers = "w411dp-h891dp-xhdpi", application = Application::class)
 class AttachmentsTest {
+    @get:Rule(order = Apps.FIRST) val apps = Apps()
     @get:Rule val compose = createComposeRule()
 
     private val context = ApplicationProvider.getApplicationContext<Application>()
@@ -100,17 +99,19 @@ class AttachmentsTest {
         return File(context.cacheDir, name).apply { outputStream().use { picture.compress(Bitmap.CompressFormat.PNG, 100, it) } }
     }
 
-    /** Answers every request for a file with what is in [files] by its hash. */
-    private fun answer(files: Map<String, File>) {
-        val answered = HashSet<Int>()
-        until("files") {
+    private val answered = HashSet<Int>()
+
+    /** Answers the next [n] requests for a file with what is in [files] by its hash. */
+    private fun answer(n: Int, files: Map<String, File>) {
+        val before = answered.size
+        until("$n requests for files") {
             sent().forEachIndexed { i, s ->
                 if (s.text("area") == "media" && s.text("t") == "file" && answered.add(i)) {
                     val path = files[s.text("hash")]?.path
-                    door.tell("""{"area":"media","t":"file","server":"${Water.URL}","id":"${s.text("id")}","path":${path?.let { "\"$it\"" }},"why":${if (path == null) "\"core.file.notSigned\"" else null}}""")
+                    door.tell("""{"area":"media","t":"file","server":"${Water.URL}","id":"${s.text("id")}","hash":"${s.text("hash")}","path":${path?.let { "\"$it\"" }},"why":${if (path == null) "\"core.file.notSigned\"" else null}}""")
                 }
             }
-            answered.isNotEmpty()
+            answered.size - before >= n
         }
     }
 
@@ -141,7 +142,7 @@ class AttachmentsTest {
             message("m2", picture('2', "a.jpg", 900, 1600, 'b'), picture('3', "b.jpg", 1600, 900, 'a'), picture('4', "c.jpg", 1600, 400, 'b')),
             message("m3", file('5', "tides of the winter, all of them, by day and hour.pdf", "application/pdf"), file('6', "song.ogg", "audio/ogg"), file('7', "gone.txt", "text/plain"), held = "56"),
         )
-        answer(mapOf(h('a') to water("a.png", 480, 270, 0xFF27435A.toInt(), 0xFF6E93A6.toInt()), h('b') to water("b.png", 270, 480, 0xFF3A2F4F.toInt(), 0xFFB58A6B.toInt())))
+        answer(2, mapOf(h('a') to water("a.png", 480, 270, 0xFF27435A.toInt(), 0xFF6E93A6.toInt()), h('b') to water("b.png", 270, 480, 0xFF3A2F4F.toInt(), 0xFFB58A6B.toInt())))
         until("pictures") { !shows("Loading") }
         compose.onNodeWithText("File removed").assertIsDisplayed()
         compose.onRoot().captureRoboImage("screenshots/attachments.png")
@@ -159,7 +160,7 @@ class AttachmentsTest {
         compose.waitForIdle()
         assertEquals(0, sent().count { it.text("area") == "media" })
         compose.onNodeWithText("Spoiler, press to show").performClick()
-        answer(emptyMap())
+        answer(1, emptyMap())
         until("why not") { shows("This file is not what its sender signed.") }
     }
 
@@ -171,7 +172,7 @@ class AttachmentsTest {
         compose.waitForIdle()
         assertTrue(shows("Checking…"))
         assertEquals(null, shadowOf(context).nextStartedActivity)
-        answer(mapOf(h('5') to path))
+        answer(1, mapOf(h('5') to path))
         until("opened") { shadowOf(context).peekNextStartedActivity() != null }
         val view = shadowOf(context).nextStartedActivity
         assertEquals("text/plain", view.type)
@@ -181,7 +182,7 @@ class AttachmentsTest {
 
         // Sound that turns out to be something else says so, where its player would be.
         compose.onNodeWithContentDescription("Play song.mp3").performClick()
-        answer(emptyMap())
+        answer(1, emptyMap())
         until("why not") { shows("This file is not what its sender signed.") }
     }
 
@@ -192,9 +193,13 @@ class AttachmentsTest {
         for ((name, bytes) in listOf("bay.png" to bay, "tides.pdf" to ByteArray(5000) { 1 }, "charts.zip" to ByteArray(9000) { 2 })) {
             val uri = Uri.parse("content://other.app/$name")
             shadowOf(context.contentResolver).registerInputStreamSupplier(uri) { bytes.inputStream() }
-            staged.add(listOf(uri))
+            staged.choose(listOf(uri))
         }
-        compose.setContent { Themed { StagedRow(staged) } }
+        val meta = kotlinx.serialization.json.JsonPrimitive("""{"files":[${picture('1', "bay.jpg", 1600, 900, 'a')},${file('5', "tides.pdf", "application/pdf")}]}""")
+        val held = listOf('1' to "bay.jpg", '5' to "tides.pdf").joinToString(",") { (c, n) -> """{"id":"$c","h":"${h(c)}","n":"$n"}""" }
+        door.tell(Water.log(messages = Water.talk + Water.message(10, Water.olivia, "The bay this morning.", ""","meta":$meta,"files":[$held]""")))
+        compose.setContent { Root(app) }
+        answer(1, mapOf(h('a') to water("a.png", 480, 270, 0xFF27435A.toInt(), 0xFF6E93A6.toInt())))
         fun starts() = sent().filter { it.text("t") == "start" }
         until("uploads") { starts().size == 3 }
         val id = { n: Int -> starts()[n].text("id") }
@@ -233,7 +238,7 @@ class AttachmentsTest {
             entry(4, "june.csv", "/tides/2026"), entry(5, "readme.md", "/tides"),
         )
         until("files") { shows("charts.pdf") }
-        compose.onNodeWithText("Files, 50 MB of 1.1 GB").assertIsDisplayed()
+        compose.onNodeWithText("Files, 50.0 MB of 1.1 GB").assertIsDisplayed()
         compose.onRoot().captureRoboImage("screenshots/files.png")
         compose.onNodeWithText("tides").performClick()
         compose.waitForIdle()
@@ -310,7 +315,7 @@ class AttachmentsTest {
         for (name in listOf("a.txt", "b.txt")) {
             val uri = Uri.parse("content://other.app/$name")
             shadowOf(context.contentResolver).registerInputStreamSupplier(uri) { name.byteInputStream() }
-            loose.add(listOf(uri))
+            loose.choose(listOf(uri))
         }
         open(Water.GENERAL)
         files(Water.GENERAL)
@@ -325,7 +330,7 @@ class AttachmentsTest {
         val say = sent().single { it.text("t") == "say" }
         val meta = WireJson.parseToJsonElement(say.text("meta")!!).jsonObject
         assertEquals("/tides", meta.text("dir"))
-        assertEquals(setOf("a.txt", "b.txt"), de.schatter.android.core.metaFiles(say.text("meta")).map { it.n }.toSet())
+        assertEquals(listOf("a.txt", "b.txt"), Regex(""""n":"([^"]+)"""").findAll(meta["files"].toString()).map { it.groupValues[1] }.sorted().toList())
         assertTrue(loose.files.isEmpty())
         door.tell("""{"area":"server","t":"frame","server":"${Water.URL}","frame":{"t":"error","code":"x","message":"You are writing too fast.","ref":"${say.text("id")}"}}""")
         until("refused") { app.nav.remark == "You are writing too fast." }

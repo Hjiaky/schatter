@@ -17,6 +17,8 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
@@ -229,7 +231,8 @@ class ComposerTest {
         }
         field().performClick()
         field().performTextInput("/t")
-        compose.onNodeWithText("/tide today").performClick()
+        // The first is the button under the bot's message.
+        compose.onAllNodesWithText("/tide today").onLast().performClick()
         assertEquals("/tide today", composing.field.text.toString())
         assertTrue(sent("say").isEmpty())
     }

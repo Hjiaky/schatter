@@ -29,7 +29,6 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import de.schatter.android.core.FileRef
 import de.schatter.android.core.Said
 import de.schatter.android.core.Server
 import de.schatter.android.core.validFileName
@@ -69,7 +68,7 @@ private sealed interface Ask {
 
 /** Room as the web client writes it: whole gigabytes are a thousand megabytes here. */
 private fun room(n: Long): String =
-    if (n >= 1_000_000_000) "${NumberFormat.getInstance(de.schatter.android.ui.Words.locale).apply { maximumFractionDigits = 1 }.format(n / 1e9)} GB" else sizeText(n)
+    if (n >= 1_000_000_000) "${NumberFormat.getInstance(de.schatter.android.ui.Words.locale).apply { minimumFractionDigits = 1; maximumFractionDigits = 1 }.format(n / 1e9)} GB" else formatBytes(n)
 
 /** The files of a channel in their folders, or for admins those of all channels (client/src/components/FileBrowser.svelte). */
 @Composable
@@ -129,7 +128,7 @@ private fun BoxScope.Browser(server: Server, asked: String?) {
         scope.launch {
             app.nav.remark = "chat.file.checking"
             app.nav.remark = try {
-                what(app.core.fetch(server.address, FileRef(f.id, f.hash, f.name)))
+                what(app.pictures.file(server.address, f.hash, f.size).getOrThrow())
                 null
             } catch (e: Said) {
                 e.key
@@ -188,7 +187,7 @@ private fun BoxScope.Browser(server: Server, asked: String?) {
             items(sorted(shown, server, sort.first, sort.second), { it.id }) { f ->
                 val place = if (all) server.channel(f.channel ?: "")?.let { "#${it.name}" } else null
                 Line(
-                    "file", f.shown, listOfNotNull(place, sizeText(f.size), dayText(f.ts), server.nameOf(f.uploader)).joinToString(" · "),
+                    "file", f.shown, listOfNotNull(place, formatBytes(f.size), dayText(f.ts), server.nameOf(f.uploader)).joinToString(" · "),
                     { open(f) }, onLong = { ask = Ask.Menu(f) },
                 ) { IconButton("more", t("files.actionsFor", "name" to f.shown), { ask = Ask.Menu(f) }) }
             }
@@ -226,7 +225,7 @@ private fun BoxScope.Browser(server: Server, asked: String?) {
             Column(Modifier.padding(bottom = S4)) {
                 if (opensAs(a.f.shown) != null) MenuItem(t("android.file.open"), { done(); open(a.f) }, "external")
                 MenuItem(t("files.download"), { done(); download(a.f) }, "download")
-                MenuItem(t("android.file.share"), { done(); get(a.f) { shareFile(app.context, it, a.f.shown) } }, "send")
+                MenuItem(t("android.file.share"), { done(); get(a.f) { shareWith(app.context, it, a.f.shown) } }, "send")
                 if (mine) MenuItem(t("common.rename"), { ask = Ask.Rename(a.f) }, "pencil")
                 if (mine) MenuItem(t("files.moveTo"), { ask = Ask.Move(a.f) }, "right")
                 MenuItem(t("files.showInChat"), {

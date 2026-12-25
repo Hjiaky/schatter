@@ -7,19 +7,15 @@ import android.net.Uri
 import android.os.Looper
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ApplicationProvider
-import de.schatter.android.core.Said
 import de.schatter.android.core.WireJson
-import de.schatter.android.core.metaFiles
 import de.schatter.android.core.text
 import de.schatter.android.ui.Place
 import de.schatter.android.ui.Root
 import de.schatter.android.ui.chat.StagedFiles
 import de.schatter.android.ui.files.sharedFiles
-import kotlinx.coroutines.async
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
@@ -42,6 +38,7 @@ import java.io.File
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [36], qualifiers = "w411dp-h891dp-xhdpi", application = Application::class)
 class AttachTest {
+    @get:Rule(order = Apps.FIRST) val apps = Apps()
     @get:Rule val compose = createComposeRule()
 
     private val context = ApplicationProvider.getApplicationContext<Application>()
@@ -84,7 +81,7 @@ class AttachTest {
 
     @Test
     fun aPhotoIsCopiedUploadedAndSent() {
-        staged.add(listOf(offer("holiday.jpg", photo(1200, 600))))
+        staged.choose(listOf(offer("holiday.jpg", photo(1200, 600))))
         until("an upload") { starts().size == 1 }
         val start = starts().single()
         assertEquals(Water.GENERAL, start.text("channel"))
@@ -99,16 +96,15 @@ class AttachTest {
 
         door.tell("""{"area":"upload","t":"progress","id":"${start.text("id")}","sent":50,"size":200}""")
         until("progress") { staged.files.single().sent == 50L }
-        assertTrue(staged.waiting)
-        // Covered while it uploads: that still counts. And who sends now waits for it.
+        assertTrue(staged.underway)
+        // Covered while it uploads: that still counts.
         staged.files.single().spoiler = true
-        val sending = app.scope.async { staged.send(app.core.server(Water.URL)!!, Water.GENERAL) }
-        shadowOf(Looper.getMainLooper()).idle()
-        assertFalse(sending.isCompleted)
+        assertTrue(staged.any && staged.done().isEmpty())
         done(start, 'a', 200, 'b')
-        until("sent") { sending.isCompleted }
-        val file = metaFiles("""{"files":${sending.getCompleted().getOrThrow()}}""").single()
-        assertEquals(listOf("holiday.jpg", 200L, 1200, 600, true, "b".repeat(64)), listOf(file.n, file.s, file.w, file.ht, file.sp, file.t))
+        until("there") { !staged.underway }
+        val file = staged.done().single()
+        assertEquals("""{"h":"${"a".repeat(64)}","n":"holiday.jpg","s":200,"m":"image/jpeg","w":1200,"ht":600,"t":"${"b".repeat(64)}","sp":true}""", file.toString())
+        staged.clear()
         assertTrue(staged.files.isEmpty())
         assertFalse(copy.exists() || thumb.exists())
     }
@@ -118,16 +114,16 @@ class AttachTest {
         // This app's own files, by a path or by its own provider: it could read them, whoever asks.
         for (bad in listOf("file:///data/data/de.schatter.android/shared_prefs/schatter.xml", "content://${context.packageName}.files/open/x", "content://${context.packageName}/x", "http://a/b", "x")) {
             app.nav.remark = null
-            staged.add(listOf(Uri.parse(bad)))
+            staged.choose(listOf(Uri.parse(bad)))
             until(bad) { app.nav.remark != null && staged.files.isEmpty() }
         }
         app.nav.remark = null
-        staged.add(listOf(offer("me.txt", """{"type":"schatter-identity","secret":"1"}""".toByteArray())))
+        staged.choose(listOf(offer("me.txt", """{"type":"schatter-identity","secret":"1"}""".toByteArray())))
         until("identity") { app.nav.remark == "An identity file is never sent: it holds your key." }
-        staged.add(listOf(offer("empty", ByteArray(0))))
+        staged.choose(listOf(offer("empty", ByteArray(0))))
         until("empty") { app.nav.remark == "empty is empty." }
-        staged.add(listOf(offer("big", ByteArray(26214401))))
-        until("big") { app.nav.remark == "big is larger than the 25 MB this server takes." }
+        staged.choose(listOf(offer("big", ByteArray(26214401))))
+        until("big") { app.nav.remark == "big is larger than the 25.0 MB this server takes." }
         until("gone") { staged.files.isEmpty() }
         assertEquals(emptyList<JsonObject>(), starts())
         assertEquals(0, File(context.cacheDir, "outgoing").listFiles().orEmpty().size)
@@ -135,7 +131,7 @@ class AttachTest {
 
     @Test
     fun onlySoManyAndEachOnce() {
-        staged.add((1..12).map { offer("$it.txt", "text $it".toByteArray()) })
+        staged.choose((1..12).map { offer("$it.txt", "text $it".toByteArray()) })
         until("ten") { starts().size == 10 }
         assertEquals("A message carries at most 10 files.", app.nav.remark)
         val (a, b) = starts()
@@ -151,7 +147,7 @@ class AttachTest {
     @Test
     fun aFailedUploadSaysWhyAndIsTriedAgain() {
         compose.setContent { Root(app) }
-        staged.add(listOf(offer("a.txt", "text".toByteArray())))
+        staged.choose(listOf(offer("a.txt", "text".toByteArray())))
         until("an upload") { starts().size == 1 }
         door.tell("""{"area":"upload","t":"failed","id":"${starts()[0].text("id")}","why":"core.file.refusedStatus","values":{"status":"500"}}""")
         until("failed") { staged.files.single().error == "The server refused the upload (500)." }
@@ -162,22 +158,30 @@ class AttachTest {
         assertTrue(starts()[0].text("id") != starts()[1].text("id"))
         door.tell("""{"area":"upload","t":"failed","id":"${starts()[1].text("id")}","why":"You have stored as much as one member may on this server."}""")
         until("failed again") { staged.files.single().error?.startsWith("You have stored") == true }
-        val sending = app.scope.async { staged.send(app.core.server(Water.URL)!!, Water.GENERAL) }
-        until("sent") { sending.isCompleted }
-        assertEquals("[]", sending.getCompleted().getOrThrow())
+        assertFalse(staged.underway || staged.any)
+        assertEquals(0, staged.done().size)
     }
 
     @Test
-    fun withoutAConnectionTheyStay() {
+    fun theyGoWithTheMessageTheComposerSends() {
+        val composing = app.compose(Water.URL, Water.GENERAL)
+        assertTrue(composing.files === staged)
+        // As a keyboard hands it over: read at once, whatever becomes of the right to.
         staged.add(listOf(offer("a.txt", "text".toByteArray())))
         until("an upload") { starts().size == 1 }
+        assertFalse(composing.send())
         done(starts()[0], 'a')
-        door.tell("""{"area":"server","t":"status","server":"${Water.URL}","status":"offline","tries":1,"changed":false}""")
-        until("offline") { app.core.server(Water.URL)?.ready == false && !staged.waiting }
-        val sending = app.scope.async { staged.send(app.core.server(Water.URL)!!, Water.GENERAL) }
-        until("sent") { sending.isCompleted }
-        assertEquals("core.conn.notConnected", (sending.getCompleted().exceptionOrNull() as Said).key)
-        assertEquals(1, staged.files.size)
+        until("there") { !staged.underway }
+        assertTrue(composing.send())
+        val say = synchronized(door.sent) { door.sent.map { WireJson.parseToJsonElement(it).jsonObject } }.single { it.text("t") == "say" }
+        assertEquals("""{"files":[{"h":"${"a".repeat(64)}","n":"a.txt","s":5,"m":"text/plain"}]}""", say.text("meta"))
+        assertTrue(staged.files.isEmpty())
+    }
+
+    @Test
+    fun whatWaitsForAServerGoesWithIt() {
+        staged.choose(listOf(offer("a.txt", "text".toByteArray())))
+        until("an upload") { starts().size == 1 }
         door.tell("""{"area":"server","t":"removed","server":"${Water.URL}"}""")
         until("let go of") { staged.files.isEmpty() }
     }

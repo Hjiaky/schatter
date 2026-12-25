@@ -16,10 +16,7 @@ const de: Record<keyof typeof en, string> = {
   'android.attach.camera': 'Foto aufnehmen',
   'android.attach.files': 'Dateien',
   'android.file.open': 'Öffnen',
-  'android.file.share': 'Teilen …',
   'android.file.pause': '{name} anhalten',
-  'android.file.saved': 'Gespeichert.',
-  'android.file.notSaved': 'Die Datei konnte nicht gespeichert werden.',
   'android.file.noApp': 'Dafür gibt es auf diesem Gerät keine App.',
   'android.file.onlySaved': 'Eine solche Datei wird nur gespeichert, nicht geöffnet.',
   'android.files.sort': 'Sortieren nach',
@@ -73,5 +70,10 @@ const de: Record<keyof typeof en, string> = {
   'android.reaction.take': '{emoji} zurücknehmen',
   'android.reaction.who': 'Zeigen, wer reagiert hat',
   'android.game.onComputer': 'Dieses Spiel wird am Computer gespielt.',
+  'android.file.share': 'Teilen',
+  'android.file.saved': 'Gespeichert.',
+  'android.file.notSaved': 'Das Speichern ist fehlgeschlagen.',
+  'android.file.zoomIn': 'Vergrößern',
+  'android.file.zoomOut': 'Verkleinern',
 };
 export default de;

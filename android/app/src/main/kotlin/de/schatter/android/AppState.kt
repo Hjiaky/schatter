@@ -21,6 +21,7 @@ import de.schatter.android.ui.chat.Staged
 import de.schatter.android.ui.chat.Composers
 import de.schatter.android.ui.chat.Composing
 import de.schatter.android.ui.voice.keepVolumes
+import de.schatter.android.ui.parts.Pictures
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -43,6 +44,7 @@ class AppState(val context: Context, door: Door = NativeDoor, seal: Seal = Keyst
     /** What is being written, by channel, and the drafts of it. */
     val composers = Composers(context, scope, core, nav)
     val lookups = Lookups(core, scope)
+    val pictures = Pictures(core, scope, Pictures.room(context))
 
     private val _identities = MutableStateFlow(store.identities { secret, name -> core.identityOf(secret, name).getOrNull() })
     /** The person's identities; the first is the one used where none is named. Empty: nobody yet. */
@@ -147,7 +149,8 @@ class AppState(val context: Context, door: Door = NativeDoor, seal: Seal = Keyst
     }
 
     /** What is being written in a channel: `replyTo`, `edit` and `insert` are for whoever has something to put there. */
-    fun compose(server: String, channel: String): Composing = composers.of(server, channel)
+    fun compose(server: String, channel: String): Composing =
+        composers.of(server, channel).also { if (it.files == null) it.files = staged.of(server, channel) }
 
     /** The channel on the screen of a server: the one opened last, or its first. */
     fun channelOf(server: Server): String? {
