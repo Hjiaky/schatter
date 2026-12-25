@@ -93,6 +93,7 @@ impl Line {
         let over = TestServer {
             url: self.url.clone(),
             claim: server.claim.clone(),
+            app: server.app.clone(),
             dir: tempfile::tempdir().unwrap(),
         };
         app.join(&over, ("claim", &over.claim)).await

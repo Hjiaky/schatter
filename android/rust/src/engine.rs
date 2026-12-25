@@ -26,7 +26,7 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use crate::pure::canonical;
-use crate::{chat, media, retry, upload, voice};
+use crate::{chat, marks, media, retry, upload, voice};
 
 /// The most servers there can be, as in the native client.
 pub const MAX_SERVERS: usize = 64;
@@ -235,6 +235,9 @@ pub struct View {
     pub channels: Option<Vec<Channel>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dms: Option<Vec<Dm>>,
+    /// How many messages wait in conversations, by channel.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dm_mentions: Option<BTreeMap<String, u32>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub groups: Option<Vec<Group>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -350,8 +353,9 @@ pub(crate) struct Conn {
     up_at: Option<Instant>,
     failures: u32,
     /// What changed since it was last told.
-    dirty: Changed,
+    pub(crate) dirty: Changed,
     pub(crate) chat: chat::Conn,
+    marks: marks::Marks,
 }
 
 impl Conn {
@@ -370,6 +374,7 @@ impl Conn {
             failures: 0,
             dirty: Changed::default(),
             chat: chat::Conn::default(),
+            marks: marks::Marks::default(),
         }
     }
 
@@ -381,6 +386,7 @@ impl Conn {
         self.retry_at = None;
         self.up_at = None;
         self.generation += 1;
+        self.chat.down();
     }
 }
 
@@ -398,7 +404,7 @@ pub(crate) struct Worker {
     net_tx: mpsc::Sender<(String, u64, Net)>,
     net_rx: mpsc::Receiver<(String, u64, Net)>,
     /// When what changed is told next.
-    flush_at: Option<Instant>,
+    pub(crate) flush_at: Option<Instant>,
     pub(crate) voice: voice::Voice,
     pub(crate) media: media::Media,
     pub(crate) uploads: upload::Uploads,
@@ -441,6 +447,7 @@ impl Worker {
         }
         loop {
             let retry = self.conns.values().filter_map(|c| c.retry_at).min();
+            let chat = self.chat_due();
             tokio::select! {
                 cmd = cmds.recv() => match cmd {
                     Some(cmd) => self.command(cmd).await,
@@ -471,6 +478,7 @@ impl Worker {
                     }
                 }
                 () = until(self.flush_at) => self.flush().await,
+                () = until(chat) => self.chat_time().await,
             }
         }
     }
@@ -705,12 +713,21 @@ impl Worker {
         let Some(conn) = self.conns.get_mut(&server) else {
             return;
         };
+        let blocked = ready.blocked.clone();
         // The logs of a server that was only away are kept.
         match &mut conn.state {
             Some(state) if state.me.id == ready.me.id && state.server.id == ready.server.id => {
                 state.apply(&Frame::Ready(Box::new(ready)));
             }
             state => *state = Some(State::new(ready)),
+        }
+        if let Some(state) = &mut conn.state {
+            // First what was read on this phone, then what counts as read
+            // because nobody has said: the other way round, what was missed
+            // while away would look read.
+            conn.chat.settle(state);
+            let told = conn.marks.login(state, &blocked);
+            tell_server(conn.handle.clone(), told);
         }
         conn.dirty.all = true;
         self.tell_changes(&server).await;
@@ -818,6 +835,7 @@ impl Worker {
         if let Frame::Ready(ready) = &frame {
             self.out.tell(online(&server, ready)).await;
         }
+        let live = self.chat_before(&server, &frame);
         let Some(conn) = self.conns.get_mut(&server) else {
             return;
         };
@@ -828,10 +846,25 @@ impl Worker {
         conn.dirty.members |= changed.members;
         conn.dirty.channels |= changed.channels;
         conn.dirty.voice |= changed.voice;
+        if let Frame::Ready(ready) = &frame {
+            conn.chat.settle(state);
+            let told = conn.marks.login(state, &ready.blocked);
+            tell_server(conn.handle.clone(), told);
+        } else {
+            let seen: Vec<String> = conn.chat.at_newest(state);
+            let (marked, told) = conn
+                .marks
+                .frame(state, &frame, |c| seen.iter().any(|s| s == c));
+            tell_server(conn.handle.clone(), told.into_iter().collect());
+            if marked {
+                conn.dirty.channels = true;
+                self.flush_at.get_or_insert(Instant::now() + GATHER);
+            }
+        }
         if changed.any() && self.flush_at.is_none() {
             self.flush_at = Some(Instant::now() + GATHER);
         }
-        self.chat_frame(&server, &frame, changed).await;
+        self.chat_frame(&server, &frame, changed, live).await;
         let told = matches!(
             frame,
             Frame::Ready(_)
@@ -891,6 +924,7 @@ impl Worker {
             info: (all || dirty.server).then(|| state.server.clone()),
             channels: (all || dirty.channels).then(|| state.channels.clone()),
             dms: (all || dirty.channels).then(|| state.dms.clone()),
+            dm_mentions: (all || dirty.channels).then(|| conn.marks.dms.clone()),
             groups: all.then(|| state.groups.clone()),
             members: (all || dirty.members).then(|| state.members.values().cloned().collect()),
             former: (all || dirty.members).then(|| {
@@ -935,6 +969,19 @@ fn online(server: &str, ready: &Ready) -> Update {
         cases: ready.cases.clone(),
         cases_group: ready.cases_group.clone(),
     })
+}
+
+/// Sends requests nobody waits for.
+fn tell_server(handle: Option<Handle>, requests: Vec<Request>) {
+    if let Some(handle) = handle.filter(|_| !requests.is_empty()) {
+        tokio::spawn(async move {
+            for request in requests {
+                if handle.request(request).await.is_err() {
+                    break;
+                }
+            }
+        });
+    }
 }
 
 fn identities(own: Vec<Own>) -> Vec<Identity> {

@@ -127,7 +127,7 @@ internal fun ColumnScope.OnePerson(server: Server, user: String, open: (Measure)
                     Say("${t("android.mod.banned")} ${banLine(server, ban)}", color = look.text2)
                     Button(t("dialogs.bans.lift"), { app.askToLift(server.address, user, name) { scope.launch { bans.load() } } }, Modifier.fillMaxWidth())
                 }
-                bans.asking == Asking.FAILED -> Failed { scope.launch { bans.load() } }
+                bans.asking == Loading.FAILED -> Failed { scope.launch { bans.load() } }
             }
             return@Column
         }

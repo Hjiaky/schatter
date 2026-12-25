@@ -177,6 +177,8 @@ class PicturesTest {
         draw { if (on) filePicture(app.core.server(Water.URL), FileRef("i", evening, "n"), small, 100.dp, 100.dp) }
         until("question") { door.asked(small) == 1 }
         compose.runOnIdle { on = false }
+        // The change has to reach the screen: waiting alone does not see to that in every order of the tests.
+        compose.waitForIdle()
         until("cancel") { door.sent.any { it.contains("\"cancel\"") && it.contains("thumb:$small") } }
     }
 

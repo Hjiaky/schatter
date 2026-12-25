@@ -28,7 +28,7 @@ class ModerationShots {
     private fun shot(name: String, user: String? = null, vararg press: String, light: Boolean = false, german: Boolean = false, large: Boolean = false, role: String = "admin", until: String? = null, wide: Boolean = false) {
         if (wide) RuntimeEnvironment.setQualifiers("w891dp-h411dp-land-xhdpi")
         if (large) RuntimeEnvironment.setFontScale(1.6f)
-        val app = Harbour.app(ScriptDoor(), role)
+        val app = Crew.app(ScriptDoor(), role)
         app.store.set { it.copy(theme = if (light) "moss-light" else "moss-dark", language = if (german) "de" else "en", lessMotion = true) }
         app.nav.to(Place.Moderation(Water.URL, user))
         compose.setContent { Root(app) }
@@ -50,10 +50,10 @@ class ModerationShots {
     @Test fun log() = shot("log", null, "Audit log", until = "Older entries")
     @Test fun logLight() = shot("log-de-light", null, "Protokoll", light = true, german = true, until = "Ältere Einträge")
     @Test fun logGermanLarge() = shot("log-de-large", null, "Protokoll", german = true, large = true, until = "gesperrt")
-    @Test fun person() = shot("person", Harbour.nico, role = "owner", until = "Member since")
+    @Test fun person() = shot("person", Crew.nico, role = "owner", until = "Member since")
     @Test fun personLight() = shot("person-de-light", Water.jonas, light = true, german = true, until = "Mitglied seit")
     @Test fun personLarge() = shot("person-de-large", Water.jonas, german = true, large = true, until = "Mitglied seit")
-    @Test fun gone() = shot("gone", Harbour.spam, light = true, until = "Banned")
+    @Test fun gone() = shot("gone", Crew.spam, light = true, until = "Banned")
     @Test fun above() = shot("above", Water.olivia, until = "Member since")
     @Test fun timeout() = shot("timeout", Water.mei, "Time out…", until = "Time out Mei")
     @Test fun ban() = shot("ban", Water.mei, "Ban…", until = "Joined through")
@@ -62,5 +62,5 @@ class ModerationShots {
     @Test fun purge() = shot("purge-de", Water.mei, "Sperren…", "Alle", "Sperren", german = true, light = true, until = "Auch die Nachrichten")
     @Test fun wide() = shot("wide", Water.mei, "Ban…", until = "Joined through", wide = true)
     @Test fun logWide() = shot("log-wide", null, "Audit log", light = true, until = "Mei banned", wide = true)
-    @Test fun role() = shot("role", Harbour.nico, "Make member", until = "Make member: Nico")
+    @Test fun role() = shot("role", Crew.nico, "Make member", until = "Make member: Nico")
 }

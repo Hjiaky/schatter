@@ -18,7 +18,10 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -43,13 +46,17 @@ fun Root(state: AppState) {
     val identities by state.identities.collectAsStateWithLifecycle()
     LaunchedEffect(settings.language) { Words.use(settings.language) }
     CompositionLocalProvider(LocalApp provides state) {
-        SchatterTheme(settings.theme, settings.accent, settings.lessMotion) {
+        SchatterTheme(settings.theme, settings.accent, settings.lessMotion, settings.faces) {
             Box(Modifier.fillMaxSize().background(look.surface)) {
-                if (identities.isEmpty()) Welcome() else Shell()
                 val nav = state.nav
+                // What lies under a page is not there for a screen reader, and no tap falls through to it.
+                Box(Modifier.under(nav.pages.isNotEmpty())) { if (identities.isEmpty()) Welcome() else Shell() }
                 for ((at, page) in nav.pages.withIndex()) key(at, page) {
                     BackHandler(onBack = nav::back)
-                    Box(Modifier.fillMaxSize().background(look.surface)) { Page(page) }
+                    Box(
+                        Modifier.fillMaxSize().under(at < nav.pages.lastIndex).background(look.surface)
+                            .pointerInput(Unit) { detectTapGestures { } },
+                    ) { Page(page) }
                 }
                 for ((at, sheet) in nav.sheets.withIndex()) key(at, sheet) { SheetOf(sheet) }
                 Remark(nav)
@@ -57,6 +64,8 @@ fun Root(state: AppState) {
         }
     }
 }
+
+private fun Modifier.under(another: Boolean) = if (another) clearAndSetSemantics { } else this
 
 @Composable
 private fun androidx.compose.foundation.layout.BoxScope.Remark(nav: Nav) {

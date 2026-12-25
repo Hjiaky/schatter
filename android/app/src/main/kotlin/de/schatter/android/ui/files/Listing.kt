@@ -52,9 +52,6 @@ data class FileEntry(
     val place: String get() = (if (folder == "/") "" else folder) + "/" + name
 }
 
-/** Whether a channel holds messages: a voice channel does where the server lets one write there. */
-internal fun Server.hasChat(c: Channel): Boolean = c.kind != ChannelKind.VOICE || has("voice_text")
-
 /** Channels whose files one may manage: those written in, but no conversation. */
 fun managedChannels(server: Server): List<Channel> =
     if (!server.has("files")) emptyList()

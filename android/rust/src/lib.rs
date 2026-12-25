@@ -17,6 +17,7 @@
 pub mod chat;
 pub mod engine;
 mod jni;
+mod marks;
 /// The parser of the native client, from where it lives: one reading of a
 /// message for both.
 #[allow(dead_code)]
@@ -24,6 +25,10 @@ mod jni;
 mod markup;
 pub mod media;
 pub mod pure;
+/// Where reading stopped, as the native client settles it with the server.
+#[allow(dead_code)]
+#[path = "../../../native/src/readmarks.rs"]
+mod readmarks;
 /// When a lost server is tried again: the native client's schedule, which
 /// is the web client's.
 #[allow(dead_code)]

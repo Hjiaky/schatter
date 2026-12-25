@@ -54,6 +54,12 @@
             </intent-filter>
         </activity>
 
+        <!-- Keeps a call alive: with the microphone, or to listen where that is not allowed. -->
+        <service
+            android:name=".platform.VoiceService"
+            android:exported="false"
+            android:foregroundServiceType="microphone|mediaPlayback" />
+
         <!-- Hands other apps a file of this one's by an address: one that is opened or shared (ui/files/Save.kt),
              and to the camera the place for its photo. -->
         <provider
@@ -65,11 +71,5 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/shared_files" />
         </provider>
-
-        <!-- Keeps a call alive: with the microphone, or to listen where that is not allowed. -->
-        <service
-            android:name=".platform.VoiceService"
-            android:exported="false"
-            android:foregroundServiceType="microphone|mediaPlayback" />
     </application>
 </manifest>

@@ -3,6 +3,7 @@ package de.schatter.android.ui
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import de.schatter.android.core.ChannelKind
 import de.schatter.android.core.Message
 
 /** Where one is in the app. */
@@ -53,6 +54,7 @@ sealed interface Place {
     data class ChannelMenu(val server: String, val channel: String) : Place
     data object NewDm : Place
     // chat
+    data class Topic(val server: String, val channel: String) : Place
     data class MessageMenu(val server: String, val message: Message) : Place
     data class React(val server: String, val message: Message) : Place
     data class Reactions(val server: String, val message: Message) : Place
@@ -64,7 +66,11 @@ sealed interface Place {
     data class Person(val server: String, val user: String) : Place
     data class Poke(val server: String, val user: String) : Place
     // server
-    data class ChannelSettings(val server: String, val channel: String?) : Place
+    /**
+     * [channel] null: a new one, of the kind [kind]; `""`: who may what in all channels, where one
+     * says nothing itself.
+     */
+    data class ChannelSettings(val server: String, val channel: String?, val kind: ChannelKind = ChannelKind.TEXT) : Place
     data class ServerSettings(val server: String) : Place
     data class Invites(val server: String) : Place
     data class Groups(val server: String) : Place
@@ -84,7 +90,8 @@ sealed interface Place {
     // cards
     data class Collection(val server: String) : Place
     // settings and the bell
-    data class Settings(val tab: String = "profile") : Place
+    /** [tab]: a page of the settings (SettingsPage.kt); without one, the list of them. */
+    data class Settings(val tab: String = "") : Place
     data object Inbox : Place
     /** A question before something that cannot be taken back. */
     data class Confirm(val title: String, val body: String, val action: String, val danger: Boolean = true, val run: () -> Unit) : Place

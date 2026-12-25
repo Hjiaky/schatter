@@ -22,7 +22,6 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithText
-import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
@@ -270,7 +269,6 @@ class AttachmentsTest {
 
         compose.onNodeWithContentDescription("Actions for charts.pdf").performClick()
         compose.onNodeWithText("Move to…").performClick()
-        compose.onAllNodesWithText("tides").onFirst()
         compose.mainClock.advanceTimeBy(500)
         compose.onRoot().captureRoboImage("screenshots/files-move.png")
         compose.onAllNodesWithText("tides")[1].performClick()
