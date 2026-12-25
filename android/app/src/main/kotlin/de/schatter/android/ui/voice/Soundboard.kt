@@ -70,9 +70,9 @@ import de.schatter.android.ui.parts.Slider
 import de.schatter.android.ui.parts.press
 import de.schatter.android.ui.said
 import de.schatter.android.ui.server.colourOf
-import de.schatter.android.ui.settings.NAME_MOST
-import de.schatter.android.ui.settings.cleanName
-import de.schatter.android.ui.settings.nameProblem
+import de.schatter.android.ui.NAME_MOST
+import de.schatter.android.ui.cleanName
+import de.schatter.android.ui.nameProblem
 import de.schatter.android.ui.t
 import de.schatter.android.ui.theme.*
 import kotlinx.coroutines.flow.combine

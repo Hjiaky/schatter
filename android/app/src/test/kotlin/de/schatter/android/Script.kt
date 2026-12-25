@@ -47,6 +47,12 @@ open class ScriptDoor : Door {
 class Apps : ExternalResource() {
     fun add(app: AppState): AppState = app.also { made += it }
 
+    /** The provider of files keeps where its folders are for the life of the process; each test has folders of its own. */
+    override fun before() {
+        val cache = androidx.core.content.FileProvider::class.java.getDeclaredField("sCache").apply { isAccessible = true }.get(null) as MutableMap<*, *>
+        synchronized(cache) { cache.clear() }
+    }
+
     override fun after() {
         val all = made.toList()
         made.clear()

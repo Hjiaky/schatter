@@ -168,7 +168,7 @@ class HostileTest {
             assertEquals(1, s.groups.size)
             assertEquals(1, s.voice.size)
             assertEquals(1, s.soundboard.sounds.size)
-            assertEquals(int, s.cases!!.items.single().seed)
+            assertNull("more cases than there can be: none of it is believed", s.cases)
             assertEquals(Long.MAX_VALUE, s.storage!!.used)
             assertTrue("a conversation nobody has", s.dms.isEmpty())
             val presence = core.frames.onSubscription { core.chat.open(s.address, "c") }.first { it.t == "presence" }

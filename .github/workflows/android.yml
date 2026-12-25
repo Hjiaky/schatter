@@ -32,8 +32,17 @@ on:
       - native/src/ui/markup.rs
       - native/src/readmarks.rs
       - native/src/retry.rs
+      - native/src/sounds.rs
+      - native/src/film/heads.rs
+      - native/src/unbox.rs
       - native/crates/audio/**
       - native/crates/gate/**
+      - native/crates/skin/**
+      - third_party/resvg/**
+      # And what its tests hold it to.
+      - client/public/theme.js
+      - native/tests/skins/**
+      - server/src/proto.rs
       - .github/workflows/android.yml
     tags: ['android-v*']
   pull_request:
@@ -51,8 +60,17 @@ on:
       - native/src/ui/markup.rs
       - native/src/readmarks.rs
       - native/src/retry.rs
+      - native/src/sounds.rs
+      - native/src/film/heads.rs
+      - native/src/unbox.rs
       - native/crates/audio/**
       - native/crates/gate/**
+      - native/crates/skin/**
+      - third_party/resvg/**
+      # And what its tests hold it to.
+      - client/public/theme.js
+      - native/tests/skins/**
+      - server/src/proto.rs
       - .github/workflows/android.yml
 
 permissions:
