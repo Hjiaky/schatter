@@ -12,10 +12,12 @@
 //!   links, how a text is marked up.
 //! - [`jni`] is the door itself: the functions `Native.kt` declares.
 //!
-//! Sound and pictures do not go through JSON: see [`voice`].
+//! Sound and pictures do not go through JSON: see [`voice`]. Nor do the
+//! files of ephemeral messages: see [`ephemeral`].
 
 pub mod chat;
 pub mod engine;
+pub mod ephemeral;
 mod jni;
 /// The parser of the native client, from where it lives: one reading of a
 /// message for both.

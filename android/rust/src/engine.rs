@@ -26,7 +26,7 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use crate::pure::canonical;
-use crate::{chat, media, retry, voice};
+use crate::{chat, ephemeral, media, retry, voice};
 
 /// The most servers there can be, as in the native client.
 pub const MAX_SERVERS: usize = 64;
@@ -88,6 +88,7 @@ pub enum Cmd {
     Chat(chat::Cmd),
     Voice(voice::Cmd),
     Media(media::Cmd),
+    Ephemeral(ephemeral::Cmd),
 }
 
 #[derive(Debug, Deserialize)]
@@ -149,6 +150,7 @@ pub enum Update {
     Chat(chat::Update),
     Voice(voice::Update),
     Media(media::Update),
+    Ephemeral(ephemeral::Update),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -260,6 +262,8 @@ pub struct Engine {
     cmds: mpsc::UnboundedSender<Cmd>,
     updates: Mutex<std_mpsc::Receiver<String>>,
     pub sound: voice::Sound,
+    /// The files of ephemeral messages that are here whole.
+    pub files: ephemeral::Files,
     runtime: Option<tokio::runtime::Runtime>,
 }
 
@@ -303,17 +307,27 @@ impl Engine {
             .map_err(|e| e.to_string())?;
         let sound = voice::Sound::new();
         let worker = Worker::new(config, Out(out), sound.clone());
+        let files = worker.eph.files.clone();
         runtime.spawn(worker.run(cmd_rx));
         Ok(Engine {
             cmds,
             updates: Mutex::new(updates),
             sound,
+            files,
             runtime: Some(runtime),
         })
     }
 
     pub fn send(&self, cmd: Cmd) {
         let _ = self.cmds.send(cmd);
+    }
+
+    /// [`Engine::send`] for an ephemeral message with files, whose bytes come
+    /// beside it: in JSON they would be a third larger, and in more places.
+    pub fn ephemeral(&self, mut cmd: Cmd, files: Vec<Vec<u8>>) -> Result<(), String> {
+        ephemeral::load(&mut cmd, files)?;
+        self.send(cmd);
+        Ok(())
     }
 
     /// The next update, as JSON; `None` if none came in time. For one
@@ -347,8 +361,9 @@ pub(crate) struct Conn {
     up_at: Option<Instant>,
     failures: u32,
     /// What changed since it was last told.
-    dirty: Changed,
+    pub(crate) dirty: Changed,
     pub(crate) chat: chat::Conn,
+    pub(crate) eph: ephemeral::Conn,
 }
 
 impl Conn {
@@ -367,6 +382,7 @@ impl Conn {
             failures: 0,
             dirty: Changed::default(),
             chat: chat::Conn::default(),
+            eph: ephemeral::Conn::default(),
         }
     }
 
@@ -377,6 +393,7 @@ impl Conn {
         self.handle = None;
         self.retry_at = None;
         self.up_at = None;
+        self.eph.broke_off();
         self.generation += 1;
     }
 }
@@ -399,6 +416,7 @@ pub(crate) struct Worker {
     pub(crate) voice: voice::Voice,
     #[allow(dead_code)] // until packages "pictures" and "files"
     pub(crate) media: media::Media,
+    pub(crate) eph: ephemeral::Ephemeral,
 }
 
 impl Worker {
@@ -410,6 +428,7 @@ impl Worker {
             kept: config.servers,
             voice: voice::Voice::new(out.clone(), sound),
             media: media::Media::new(out.clone(), config.cache),
+            eph: ephemeral::Ephemeral::new(out.clone()),
             out,
             net_tx,
             net_rx,
@@ -456,6 +475,7 @@ impl Worker {
                     }
                 }
                 event = self.voice.next() => self.voice_event(event).await,
+                event = self.eph.next() => self.eph_event(event),
                 () = until(retry) => {
                     let now = Instant::now();
                     let due: Vec<String> = self.conns.iter()
@@ -477,6 +497,7 @@ impl Worker {
             Cmd::Chat(cmd) => self.chat_command(cmd).await,
             Cmd::Voice(cmd) => self.voice_command(cmd).await,
             Cmd::Media(cmd) => self.media_command(cmd).await,
+            Cmd::Ephemeral(cmd) => self.eph_command(cmd).await,
         }
     }
 
@@ -533,6 +554,7 @@ impl Worker {
                 }
             }
             ServerCmd::Wake => {
+                self.eph_sweep();
                 let waiting: Vec<String> = self
                     .conns
                     .iter_mut()
@@ -668,6 +690,7 @@ impl Worker {
         if let Some(conn) = self.conns.get_mut(server) {
             conn.task = Some(task);
         }
+        self.flush_soon();
         self.status(server, Status::Connecting, None, None).await;
     }
 
@@ -679,6 +702,7 @@ impl Worker {
         conn.invite = None;
         conn.claim = None;
         conn.up_at = Some(Instant::now());
+        conn.eph.ready(&ready);
         conn.handle = Some(session.handle());
         let tx = self.net_tx.clone();
         let (key, generation) = (server.clone(), conn.generation);
@@ -750,6 +774,7 @@ impl Worker {
     /// A connection ended or did not come up: tried again after the web
     /// client's waits, then given up on until the person asks.
     async fn lost(&mut self, server: &str, detail: Option<String>) {
+        self.flush_soon();
         let Some(conn) = self.conns.get_mut(server) else {
             return;
         };
@@ -798,8 +823,8 @@ impl Worker {
                 return;
             }
         };
-        // What the call takes is its own.
-        if self.voice.signal(&server, &frame) {
+        // What the call takes is its own, and what is ephemeral too.
+        if self.voice.signal(&server, &frame) || self.eph_frame(&server, &frame).await {
             return;
         }
         if let Frame::Ready(ready) = &frame {
@@ -857,12 +882,13 @@ impl Worker {
         let servers: BTreeSet<String> = self
             .conns
             .iter()
-            .filter(|(_, c)| c.dirty.any() || c.chat.dirty())
+            .filter(|(_, c)| c.dirty.any() || c.chat.dirty() || c.eph.dirty())
             .map(|(k, _)| k.clone())
             .collect();
         for server in servers {
             self.tell_changes(&server).await;
             self.chat_flush(&server).await;
+            self.eph_flush(&server).await;
         }
     }
 
