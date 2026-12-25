@@ -1,5 +1,5 @@
 // The second half of skins.mjs (`--pixels`): pictures as Chromium draws
-// them with the web client's own styles, against src/skin.rs's.
+// them with the web client's own styles, against crates/skin's.
 //
 // Chromium draws in two ways, and they are not the same to the pixel: on a
 // graphics card, as nearly everybody's does, and without one, as a headless
