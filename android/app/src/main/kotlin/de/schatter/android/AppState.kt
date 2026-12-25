@@ -7,17 +7,29 @@ import androidx.compose.runtime.setValue
 import de.schatter.android.core.Core
 import de.schatter.android.core.Door
 import de.schatter.android.core.Kept
+import de.schatter.android.core.Lookups
 import de.schatter.android.core.NativeDoor
 import de.schatter.android.core.Own
 import de.schatter.android.core.Server
+import de.schatter.android.platform.Connected
+import de.schatter.android.platform.Inbox
 import de.schatter.android.platform.KeystoreSeal
+import de.schatter.android.platform.OwnPictures
+import de.schatter.android.platform.PhoneVoice
+import de.schatter.android.platform.Notifier
 import de.schatter.android.platform.Seal
 import de.schatter.android.platform.Store
 import de.schatter.android.ui.Nav
 import de.schatter.android.ui.Words
+import de.schatter.android.ui.chat.Composers
+import de.schatter.android.ui.chat.Composing
+import de.schatter.android.ui.parts.Pictures
+import de.schatter.android.ui.people.Pokes
+import de.schatter.android.ui.voice.keepVolumes
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -31,13 +43,26 @@ class AppState(val context: Context, door: Door = NativeDoor, seal: Seal = Keyst
     val store = Store(context, seal)
     val core = Core(door)
     val nav = Nav()
+    /** What is being written, by channel, and the drafts of it. */
+    val composers = Composers(context, scope, core, nav)
+    /** The bell's list; [Inbox.unread] is how many of it. */
+    val inbox = Inbox(context, scope)
+    val connected = Connected(this)
+    val lookups = Lookups(core, scope)
+    val pictures = Pictures(core, scope, Pictures.room(context))
+    val pokes = Pokes(this)
 
     private fun kept() = store.identities { secret, name -> core.identityOf(secret, name).getOrNull() }
     private val _identities = MutableStateFlow(kept())
     /** The person's identities; the first is the one used where none is named. Empty: nobody yet. */
     val identities: StateFlow<List<Own>> = _identities.asStateFlow()
 
-    private var kept: List<Kept> = store.servers { core.link(it).getOrNull()?.address }
+    val notifier = Notifier(this)
+
+    private var kept: List<Kept> by mutableStateOf(store.servers { core.link(it).getOrNull()?.address })
+
+    /** What each identity looks like, as chosen on this phone. */
+    val ownPictures = OwnPictures(context.filesDir.resolve("own"), core, scope)
 
     /** The core could not be started: what it said. */
     var broken: String? by mutableStateOf(null)
@@ -49,11 +74,33 @@ class AppState(val context: Context, door: Door = NativeDoor, seal: Seal = Keyst
         nav.server = store.current?.takeIf { c -> kept.any { it.address == c } } ?: kept.firstOrNull()?.address
         core.onPin = { address, id -> scope.launch { keep(address) { it.copy(pin = id) } } }
         broken = core.start(_identities.value, kept, context.cacheDir.resolve("core").path)
+        // What of the microphone is sent: once now, for the next call, and whenever it is changed.
+        scope.launch { store.settings.map { it.gate }.distinctUntilChanged().collect { core.voice.gate(it.mode, it.suppress, it.threshold, it.hold, it.level) } }
+        connected.start()
+        notifier.start()
         scope.launch {
             // The name a server goes by is kept for when it cannot be reached.
             core.servers.map { all -> all.mapNotNull { s -> s.info?.let { s.address to it.name } } }.distinctUntilChanged()
                 .collect { named -> for ((address, name) in named) if (kept.none { it.address == address && it.name == name }) keep(address) { it.copy(name = name) } }
         }
+        scope.launch { keepVolumes() }
+    }
+
+    /** What the phone does for a call. */
+    val phone = PhoneVoice(context, core, store.settings, scope, remark = { nav.remark = it })
+
+    /** Joins a voice channel, asking for the microphone first; without it one listens. */
+    fun joinVoice(server: String, channel: String) = phone.join(server, channel)
+
+    /** Mutes or unmutes; whoever only listened is asked for the microphone again. */
+    fun muteVoice(on: Boolean) = phone.mute(on)
+
+    /** Ends all of it: the call, its sound, the core. A phone ends the whole process; a test has the next app in the same one. */
+    fun close() {
+        phone.stop()
+        connected.stop()
+        scope.cancel()
+        core.stop()
     }
 
     private fun keep(address: String, change: (Kept) -> Kept) {
@@ -86,6 +133,20 @@ class AppState(val context: Context, door: Door = NativeDoor, seal: Seal = Keyst
         core.identities(all)
     }
 
+    /** The identity that goes to a server. */
+    fun goesTo(address: String): Own? = _identities.value.let { all ->
+        val who = kept.firstOrNull { it.address == address }?.who
+        all.firstOrNull { it.id == who } ?: all.firstOrNull()
+    }
+
+    /** From now on a server is joined as [who], or as the first identity. A call there ends: it was someone else's. */
+    fun use(address: String, who: String?) {
+        if (kept.none { it.address == address }) return
+        keep(address) { it.copy(who = who) }
+        if (core.call.value.let { it.on && it.server == address }) core.voice.leave()
+        core.add(address, who = who ?: "")
+    }
+
     // ---------------------------------------------------------------- servers
 
     /** Goes to a server, taking it into the list if it is new. */
@@ -101,6 +162,7 @@ class AppState(val context: Context, door: Door = NativeDoor, seal: Seal = Keyst
         kept = kept.filter { it.address != address }
         store.saveServers(kept)
         core.remove(address)
+        composers.forget(address)
         if (nav.server == address) kept.firstOrNull()?.let { show(it.address) } ?: run { nav.server = null }
     }
 
@@ -116,6 +178,31 @@ class AppState(val context: Context, door: Door = NativeDoor, seal: Seal = Keyst
         store.current = address
     }
 
+    /** A server from the rail: a channel of its own rather than the conversation that was open on it. */
+    fun showOwn(address: String) {
+        val open = nav.channels[address]
+        if (open != null && core.server(address)?.dm(open) != null) nav.channels = nav.channels - address
+        show(address)
+    }
+
+    /** The conversation last open, to come back to. */
+    private var lastDm: Pair<String, String>? = null
+
+    /**
+     * The conversations of every server, with the one last open unless something new is in it:
+     * that would be read before the person chose to look (`openDms` in the web client).
+     */
+    fun showDms() {
+        val (address, channel) = lastDm ?: (null to null)
+        val server = address?.let(core::server)
+        val dm = channel?.let { server?.dm(it) }
+        if (server != null && dm != null && !server.unread(dm)) {
+            show(address)
+            nav.channels = nav.channels + (address to dm.channel)
+        }
+        nav.dms = true
+    }
+
     /** Opens a channel, or a conversation. */
     fun open(address: String, channel: String) {
         val dm = core.server(address)?.dm(channel) != null
@@ -123,8 +210,12 @@ class AppState(val context: Context, door: Door = NativeDoor, seal: Seal = Keyst
         nav.dms = dm
         nav.channels = nav.channels + (address to channel)
         nav.drawer = Nav.Drawer.NONE
-        store.setLastChannel(address, channel)
+        // A server is come back to at a channel of its own.
+        if (dm) lastDm = address to channel else store.setLastChannel(address, channel)
     }
+
+    /** What is being written in a channel: `replyTo`, `edit` and `insert` are for whoever has something to put there. */
+    fun compose(server: String, channel: String): Composing = composers.of(server, channel)
 
     /** The channel on the screen of a server: the one opened last, or its first. */
     fun channelOf(server: Server): String? {

@@ -8,12 +8,12 @@
 //! Kotlin reads it into (`Wire.kt`): one that is would cost the whole
 //! update. Lists that are drawn by an id hold each id once.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::hash::Hash;
 use std::io;
 
 use schatter_core::State;
-use schatter_core::state::{Changed, Log};
+use schatter_core::state::Changed;
 use schatter_core::wire::{
     CaseCounts, Frame, Limits, Message, Ready, ServerInfo, Soundboard, Storage,
 };
@@ -86,7 +86,7 @@ pub(crate) fn size<T: Serialize>(value: &T) -> usize {
 }
 
 /// Those of `items` that have room in `most` bytes, the first ones first.
-fn fit<T: Serialize>(items: impl IntoIterator<Item = T>, most: usize) -> Vec<T> {
+pub(crate) fn fit<T: Serialize>(items: impl IntoIterator<Item = T>, most: usize) -> Vec<T> {
     let mut left = most;
     items
         .into_iter()
@@ -108,7 +108,8 @@ fn once<T, K: Eq + Hash>(items: &mut Vec<T>, key: impl Fn(&T) -> K) {
 }
 
 /// What changed of a server, as Kotlin is told it.
-pub(crate) fn view(state: &State, dirty: Changed) -> View {
+/// `mentions`: how many messages wait in conversations.
+pub(crate) fn view(state: &State, dirty: Changed, mentions: &BTreeMap<String, u32>) -> View {
     let all = dirty.all;
     let members = all || dirty.members;
     let channels = all || dirty.channels;
@@ -123,6 +124,10 @@ pub(crate) fn view(state: &State, dirty: Changed) -> View {
             list
         }),
         dms: channels.then(|| fit(state.dms.iter().cloned(), LIST)),
+        dm_mentions: channels.then(|| {
+            let counts = mentions.iter().map(|(id, n)| (id.clone(), (*n).min(INT)));
+            fit(counts, SHORT).into_iter().collect()
+        }),
         groups: all.then(|| {
             let mut list = state.groups.clone();
             once(&mut list, |g| g.id.clone());
@@ -191,7 +196,7 @@ fn limits(l: Limits) -> Limits {
 
 /// What comes with a login beside the state.
 pub(crate) struct Login {
-    pub prefs: std::collections::BTreeMap<String, String>,
+    pub prefs: BTreeMap<String, String>,
     pub blocked: Vec<String>,
     pub soundboard: Soundboard,
     pub storage: Option<Storage>,
@@ -234,6 +239,12 @@ pub(crate) fn frame(frame: &mut Frame) {
         Frame::Bans { bans } => once(bans, |b| b.user.clone()),
         Frame::Audit { entries, .. } => once(entries, |e| e.id.clone()),
         Frame::Members { members } => once(members, |m| m.id.clone()),
+        Frame::Messages { messages, .. } => {
+            once(messages, |m| m.id.clone());
+            for m in messages {
+                *m = message(m);
+            }
+        }
         Frame::Reactions { items, .. } => once(items, |r| (r.user.clone(), r.emoji.clone())),
         Frame::DmSettings { blocked, .. } => once(blocked, String::clone),
         Frame::Invites { invites } => {
@@ -260,31 +271,4 @@ pub(crate) fn message(m: &Message) -> Message {
         reaction.n = reaction.n.min(INT);
     }
     m
-}
-
-/// The messages of a log that have room in an update, made with `shown`,
-/// and whether there are older and newer ones. Those furthest from where
-/// the person reads go: the oldest, or in a log that was read backwards
-/// (newer ones are missing already) the newest.
-pub(crate) fn log<T: Serialize>(log: &Log, shown: impl Fn(&Message) -> T) -> (Vec<T>, bool, bool) {
-    let mut left = LOG;
-    let mut take = |m: &Message| {
-        let one = shown(m);
-        left = left.checked_sub(size(&one))?;
-        Some(one)
-    };
-    let mut kept: Vec<T> = if log.more_after {
-        log.messages.iter().map_while(&mut take).collect()
-    } else {
-        log.messages.iter().rev().map_while(&mut take).collect()
-    };
-    if !log.more_after {
-        kept.reverse();
-    }
-    let cut = kept.len() < log.messages.len();
-    (
-        kept,
-        log.more_before || (cut && !log.more_after),
-        log.more_after,
-    )
 }

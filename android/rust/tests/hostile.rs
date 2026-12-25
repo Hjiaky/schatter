@@ -451,6 +451,13 @@ async fn kotlin_is_handed_nothing_it_cannot_read() {
         let file = json!({"id": "f", "h": "", "n": ""});
         m["files"] = json!([file, file]);
         say(&mut ws, json!({"t": "message", "m": m})).await;
+        let mut again = message(&user, 1, "x");
+        again["reactions"] = json!([{"e": "a", "n": int}]);
+        say(
+            &mut ws,
+            json!({"t": "messages", "channel": "c", "messages": [again, again]}),
+        )
+        .await;
         let invite = json!({"code": "a", "created_by": "b", "created_at": i64::MAX,
                             "uses": int, "max_uses": int});
         say(
@@ -499,6 +506,13 @@ async fn kotlin_is_handed_nothing_it_cannot_read() {
     );
     assert_eq!(came["message"]["files"].as_array().unwrap().len(), 1);
     assert_eq!(came["message"]["verified"], false);
+
+    let looked_up = app
+        .wait("messages", |u| u["frame"]["t"] == "messages")
+        .await;
+    let messages = looked_up["frame"]["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0]["reactions"][0]["n"], INT);
 
     let invites = app.wait("invites", |u| u["frame"]["t"] == "invites").await;
     assert_eq!(invites["frame"]["invites"].as_array().unwrap().len(), 1);
@@ -558,6 +572,128 @@ async fn a_server_of_any_size_fits_into_an_update() {
     assert!(messages.len() > 100 && messages.len() < 1200);
     assert_eq!(messages.last().unwrap()["seq"], 1200, "the newest stay");
     assert_eq!(log["more_before"], true, "and that there are older is said");
+}
+
+/// What comes one by one ends where a page does, and is told as what changed:
+/// `App` holds what Kotlin would, and panics where the two sides differ.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_log_that_grows_message_by_message_has_an_end() {
+    let trap = trap(|mut ws| async move {
+        let user = let_in(&mut ws).await;
+        while hear(&mut ws).await["t"] != "history" {}
+        say(
+            &mut ws,
+            json!({"t": "history", "channel": "c", "messages": [], "more": false}),
+        )
+        .await;
+        for seq in 1..=700 {
+            let m = message(&user, seq, &"long ".repeat(2000));
+            say(&mut ws, json!({"t": "message", "m": m})).await;
+        }
+        park(ws).await;
+    })
+    .await;
+    let mut app = App::start("Olivia");
+    add(&app, &trap.url);
+    app.wait("login", |u| is_status(u, &trap.url, "ready"))
+        .await;
+    app.send(json!({ "area": "chat", "t": "open", "server": trap.url, "channel": "c" }));
+    let log = app
+        .wait("newest", |u| {
+            let last = u["messages"].as_array().and_then(|m| m.last());
+            u["t"] == "log" && last.is_some_and(|m| m["seq"] == 700)
+        })
+        .await;
+    assert!(log["changes"].is_object(), "not told whole each time");
+    let held = log["messages"].as_array().unwrap();
+    let bytes: usize = held.iter().map(|m| m.to_string().len()).sum();
+    assert!(held.len() > 100 && bytes < MOST / 2 + 100_000, "{bytes}");
+    let seqs: Vec<i64> = held.iter().map(|m| m["seq"].as_i64().unwrap()).collect();
+    assert!(seqs.windows(2).all(|w| w[1] == w[0] + 1), "none is missing");
+    assert_eq!(log["more_before"], true);
+}
+
+/// Everyone may sign: a server can have as many authors as it likes.
+#[tokio::test(flavor = "multi_thread")]
+async fn ephemeral_messages_fit_into_an_update() {
+    let trap = trap(|mut ws| async move {
+        let_in(&mut ws).await;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap();
+        let ts = i64::try_from(now.as_millis()).unwrap();
+        let mut n = 0u32;
+        let mut eph = |author: u8, content: &str| {
+            n += 1;
+            let author = Identity::from_secret([author; 32], "");
+            let id = format!("{n:032x}");
+            let sig = author.sign(&schatter_proto::ephemeral_payload(
+                key().id(),
+                "c",
+                &id,
+                ts,
+                600,
+                "",
+                content,
+            ));
+            json!({"t": "eph", "e": {"id": id, "channel": "c", "author": author.id(), "ts": ts,
+                   "ttl": 600, "content": content, "sig": sig, "at": ts}})
+        };
+        say(&mut ws, eph(100, &"far too long ".repeat(20_000))).await;
+        let text = "*a* `b` ".repeat(7_000);
+        for author in 101..=109 {
+            for _ in 0..20 {
+                say(&mut ws, eph(author, &text)).await;
+            }
+        }
+        say(&mut ws, eph(110, "the last")).await;
+        park(ws).await;
+    })
+    .await;
+    let mut app = App::start("Olivia");
+    add(&app, &trap.url);
+    let list = app
+        .wait("list", |u| {
+            let last = u["items"].as_array().and_then(|i| i.last());
+            u["area"] == "ephemeral" && last.is_some_and(|i| i["content"] == "the last")
+        })
+        .await;
+    let items = list["items"].as_array().unwrap();
+    assert!(items.len() > 1 && list.to_string().len() < MOST);
+    let long = |u: &Value| {
+        let content = |i: &Value| i["content"].as_str().unwrap_or("").len() > 65_536;
+        u["items"].as_array().is_some_and(|i| i.iter().any(content))
+    };
+    assert!(!app.seen().iter().any(long));
+}
+
+/// A new channel is answered with how far it is read: to a server that makes
+/// them without end and reads nothing, only so often.
+#[tokio::test(flavor = "multi_thread")]
+async fn channels_without_end_hold_up_nobody() {
+    let honest = server().await;
+    let deaf = trap(|mut ws| async move {
+        let user = challenge(&mut ws).await;
+        let mut frame = ready(key().id(), &user);
+        frame["server"]["features"] = json!(["act", "read"]);
+        say(&mut ws, frame).await;
+        for n in 0u64.. {
+            let channel = json!({"id": format!("{:032x}", n % 3000), "name": "n",
+                                 "kind": "text", "last_seq": n});
+            if !say(&mut ws, json!({"t": "channel", "channel": channel})).await {
+                return;
+            }
+        }
+    })
+    .await;
+    let mut app = App::start("Olivia");
+    let general = app.join(&honest, ("claim", &honest.claim)).await;
+    add(&app, &deaf.url);
+    app.wait("login", |u| is_status(u, &deaf.url, "ready"))
+        .await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let took = talks(&mut app, &honest.url, &general, "still here").await;
+    assert!(took < Duration::from_secs(5), "{took:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

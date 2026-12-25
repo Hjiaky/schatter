@@ -15,22 +15,16 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.core.app.ApplicationProvider
-import com.google.zxing.BarcodeFormat
-import com.google.zxing.qrcode.QRCodeWriter
 import de.schatter.android.core.Server
 import de.schatter.android.platform.Seal
 import de.schatter.android.ui.Nav
 import de.schatter.android.ui.Place
 import de.schatter.android.ui.Root
-import de.schatter.android.ui.setup.NameProblem
-import de.schatter.android.ui.setup.Qr
 import de.schatter.android.ui.setup.addServer
 import de.schatter.android.ui.setup.begin
-import de.schatter.android.ui.setup.cleanName
 import de.schatter.android.ui.setup.cover
-import de.schatter.android.ui.setup.inviteCode
+import de.schatter.android.ui.shell.codeOf
 import de.schatter.android.ui.setup.linkIn
-import de.schatter.android.ui.setup.nameProblem
 import de.schatter.android.ui.setup.readIdentity
 import de.schatter.android.ui.setup.takeIdentity
 import de.schatter.android.ui.t
@@ -44,18 +38,18 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import java.util.Random
 
 /** The first start, adding a server and what is said while there is none. */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [36], qualifiers = "w411dp-h891dp-xhdpi", application = Application::class)
 class SetupTest {
+    @get:Rule(order = Apps.FIRST) val apps = Apps()
     @get:Rule val compose = createComposeRule()
     private val context = ApplicationProvider.getApplicationContext<Application>()
     private val door = ScriptDoor()
 
-    private fun nobody() = AppState(context, door, OpenSeal)
+    private fun nobody() = apps.add(AppState(context, door, OpenSeal))
     private fun show(app: AppState) {
         compose.setContent { Root(app) }
         compose.waitForIdle()
@@ -69,23 +63,6 @@ class SetupTest {
     private fun type(label: String, text: String) = compose.onNode(hasSetTextAction()).performTextReplacement(text).also { compose.waitForIdle() }
     /** What was sent of an area and kind, in short. */
     private fun sent(t: String) = door.sent.filter { "\"t\":\"$t\"" in it }
-
-    // ------------------------------------------------------------ names
-
-    @Test
-    fun aNameIsWhatAServerTakes() {
-        assertEquals("Ada Lovelace", cleanName("  Ada \n  Lovelace\t"))
-        assertEquals("a b", cleanName("a\u0007b"))
-        assertEquals("", cleanName(" \u3000\u00a0"))
-        assertNull(nameProblem("Ada"))
-        assertEquals(NameProblem.EMPTY, nameProblem(" \u3000"))
-        // Characters as the server counts them: an emoji is one.
-        assertNull(nameProblem("\uD83D\uDE00".repeat(32)))
-        assertEquals(NameProblem.LONG, nameProblem("\uD83D\uDE00".repeat(33)))
-        for (bad in listOf("a\u200bb", "\u202egnp", "a\u2066b", "\uD83D\uDC68\u200D\uD83D\uDC69", "a\uDB40\uDC41b", "\u3164")) {
-            assertEquals(NameProblem.INVISIBLE, nameProblem(bad))
-        }
-    }
 
     // ----------------------------------------------------------- welcome
 
@@ -142,10 +119,10 @@ class SetupTest {
     fun anIdentityThatDoesNotOpenIsSaidAndTriedAgain() {
         nobody().begin("Gus")
         var shut = true
-        val app = AppState(context, door, object : Seal {
+        val app = apps.add(AppState(context, door, object : Seal {
             override fun seal(text: String) = text
             override fun open(sealed: String) = if (shut) error("the Keystore is busy") else sealed
-        })
+        }))
         show(app)
         compose.onNodeWithText(t("core.identity.setAsideTitle")).assertIsDisplayed()
         press("sidebar.conn.tryAgain")
@@ -166,8 +143,8 @@ class SetupTest {
         assertEquals("chat.example", app.linkIn("  chat.example "))
         assertEquals("no link here", app.linkIn("no link here"))
         assertEquals(4000, app.linkIn("x".repeat(100_000)).length)
-        assertEquals("abc", inviteCode(" https://chat.example/#invite=abc&x=1"))
-        assertEquals("abc", inviteCode(" abc\n"))
+        assertEquals("abc", codeOf(" https://chat.example/#invite=abc&x=1"))
+        assertEquals("abc", codeOf(" abc\n"))
     }
 
     @Test
@@ -229,34 +206,6 @@ class SetupTest {
     }
 
     // ----------------------------------------------------- a QR code
-
-    /** A code as a camera sees it: [margin] around it, lines longer than the picture is wide, noise. */
-    private fun picture(text: String, inverted: Boolean = false, margin: Int = 60): Triple<ByteArray, Int, Int> {
-        val code = QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, 300, 300)
-        val side = 300 + 2 * margin
-        val stride = side + 13
-        val noise = Random(1)
-        val luma = ByteArray(stride * (side - 1) + side)
-        for (y in 0 until side) for (x in 0 until side) {
-            val dark = x - margin in 0 until 300 && y - margin in 0 until 300 && code.get(x - margin, y - margin)
-            luma[y * stride + x] = ((if (dark != inverted) 40 else 200) + noise.nextInt(30)).toByte()
-        }
-        return Triple(luma, side, stride)
-    }
-
-    @Test
-    fun aCodeIsReadAndNothingElseIs() {
-        val link = "https://chat.example/#invite=abcDEF_-123"
-        for (inverted in listOf(false, true)) {
-            val (luma, side, stride) = picture(link, inverted)
-            assertEquals(link, Qr.read(luma, side, side, stride))
-        }
-        assertNull(Qr.read(ByteArray(640 * 480) { (it * 31 % 251).toByte() }, 640, 480))
-        // A buffer shorter than it says, or none.
-        assertNull(Qr.read(ByteArray(10), 640, 480))
-        assertNull(Qr.read(ByteArray(0), 0, 0))
-        assertNull(Qr.read(ByteArray(100), 10, 10, 5))
-    }
 
     /** Where the middle of the picture and its upper edge end up, however the phone is held. */
     @Test

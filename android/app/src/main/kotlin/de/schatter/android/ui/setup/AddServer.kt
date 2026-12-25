@@ -33,6 +33,7 @@ import de.schatter.android.core.Own
 import de.schatter.android.core.Said
 import de.schatter.android.ui.Nav
 import de.schatter.android.ui.app
+import de.schatter.android.ui.fingerprint
 import de.schatter.android.ui.parts.Avatar
 import de.schatter.android.ui.parts.Button
 import de.schatter.android.ui.parts.Field

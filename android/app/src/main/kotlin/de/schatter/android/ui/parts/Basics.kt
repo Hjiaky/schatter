@@ -43,7 +43,10 @@ import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -91,9 +94,10 @@ fun Modifier.press(
     val source = remember { MutableInteractionSource() }
     val down by source.collectIsPressedAsState()
     return this
+        // The ground fades too, or a button that cannot be pressed looks as if it could.
+        .alpha(if (enabled) 1f else 0.5f)
         .clip(RoundedCornerShape(radius))
         .background(if (down && enabled) pressed else ground)
-        .alpha(if (enabled) 1f else 0.5f)
         .combinedClickable(source, indication = null, enabled = enabled, role = role, onLongClick = onLong, onClick = onClick)
         .then(if (label != null) Modifier.semantics { contentDescription = label } else Modifier)
 }
@@ -122,12 +126,12 @@ fun Button(
         else -> l.fillHover
     }
     Row(
-        modifier.press(onClick, enabled, ground = ground, pressed = pressed).heightIn(min = HControl).padding(horizontal = S4),
+        modifier.press(onClick, enabled, ground = ground, pressed = pressed).heightIn(min = HControl).padding(horizontal = S4, vertical = S1),
         horizontalArrangement = Arrangement.spacedBy(S2, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (icon != null) Icon(icon, color = ink)
-        // Large type and long words take a second line rather than an ellipsis.
+        // Two lines: with large writing one does not hold a sentence.
         Say(text, color = ink, align = TextAlign.Center, lines = 2)
     }
 }
@@ -192,7 +196,7 @@ fun Field(
 @Composable
 fun Count(n: Int, modifier: Modifier = Modifier) {
     if (n <= 0) return
-    Box(modifier.height(HCount).defaultMinSize(minWidth = HCount).clip(CircleShape).background(look.accent).padding(horizontal = 5.dp), Alignment.Center) {
+    Box(modifier.defaultMinSize(HCount, HCount).clip(CircleShape).background(look.accent).padding(horizontal = 5.dp), Alignment.Center) {
         Say(if (n > 99) "99+" else n.toString(), style = SmallStrong.copy(lineHeight = SmallStrong.fontSize), color = look.onAccent, lines = 1)
     }
 }
@@ -206,7 +210,7 @@ fun Dot(modifier: Modifier = Modifier, color: Color = look.accent) = Box(modifie
 fun Toggle(text: String, on: Boolean, onChange: (Boolean) -> Unit, modifier: Modifier = Modifier, hint: String? = null, enabled: Boolean = true) {
     val l = look
     Row(
-        modifier.fillMaxWidth().press({ onChange(!on) }, enabled, role = Role.Switch).heightIn(min = Touch).padding(vertical = S2),
+        modifier.fillMaxWidth().press({ onChange(!on) }, enabled, role = Role.Switch).semantics { toggleableState = ToggleableState(on) }.heightIn(min = Touch).padding(vertical = S2),
         Arrangement.spacedBy(S4), Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
@@ -227,7 +231,7 @@ fun <T> Segments(options: List<Pair<T, String>>, chosen: T, onChoose: (T) -> Uni
         for ((value, text) in options) {
             val on = value == chosen
             Box(
-                Modifier.weight(1f).press({ onChoose(value) }, radius = RadiusXs, ground = if (on) l.surface else Color.Transparent, role = Role.RadioButton).heightIn(min = 36.dp),
+                Modifier.weight(1f).press({ onChoose(value) }, radius = RadiusXs, ground = if (on) l.surface else Color.Transparent, role = Role.RadioButton).semantics { selected = on }.heightIn(min = 36.dp),
                 Alignment.Center,
             ) { Say(text, style = Small, color = if (on) l.text else l.text2, align = TextAlign.Center, lines = 2) }
         }

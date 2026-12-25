@@ -2,6 +2,7 @@
 //! JSON out.
 #![allow(dead_code)]
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -13,6 +14,8 @@ use serde_json::{Value, json};
 pub struct TestServer {
     pub url: String,
     pub claim: String,
+    /// The server itself: what is put into its database was always there.
+    pub app: Arc<schatter_server::app::App>,
     _dir: tempfile::TempDir,
 }
 
@@ -31,10 +34,12 @@ pub async fn server() -> TestServer {
     .unwrap();
     let url = format!("http://{}", server.addr);
     let claim = server.claim_token.clone().unwrap();
+    let app = server.app.clone();
     tokio::spawn(server.serve(std::future::pending()));
     TestServer {
         url,
         claim,
+        app,
         _dir: dir,
     }
 }
@@ -43,9 +48,12 @@ pub async fn server() -> TestServer {
 pub struct App {
     pub engine: Arc<Engine>,
     pub id: String,
+    pub secret: String,
     /// Updates nobody asked about yet.
     seen: Vec<Value>,
-    _cache: tempfile::TempDir,
+    /// The logs told, by channel, kept up as Kotlin keeps them.
+    logs: HashMap<String, Value>,
+    cache: tempfile::TempDir,
 }
 
 impl App {
@@ -68,9 +76,16 @@ impl App {
         App {
             engine: Arc::new(engine),
             id: own["id"].as_str().unwrap().to_owned(),
+            secret: own["secret"].as_str().unwrap().to_owned(),
             seen: Vec::new(),
-            _cache: cache,
+            logs: HashMap::new(),
+            cache,
         }
+    }
+
+    /// The folder the engine may keep things in.
+    pub fn cache(&self) -> &std::path::Path {
+        self.cache.path()
     }
 
     /// Exactly what Kotlin sends.
@@ -82,6 +97,11 @@ impl App {
     /// Updates nobody asked about yet.
     pub fn seen(&self) -> &[Value] {
         &self.seen
+    }
+
+    /// Lets go of the updates nobody asked about: from here on, only news.
+    pub fn forget(&mut self) {
+        self.seen.clear();
     }
 
     /// The first update for which `pick` holds, among those not asked about
@@ -97,7 +117,7 @@ impl App {
                 .await
                 .unwrap();
             if let Some(text) = next {
-                let update: Value = serde_json::from_str(&text).unwrap();
+                let update = self.whole(serde_json::from_str(&text).unwrap());
                 if pick(&update) {
                     return update;
                 }
@@ -105,6 +125,40 @@ impl App {
             }
         }
         panic!("no {what}; saw {:#?}", self.seen);
+    }
+
+    /// An update of a log that says only what changed as one that says all
+    /// of it (`"t": "log"`), so that a test asks one question; `changes`
+    /// is what was told. Panics where the two sides would hold different
+    /// messages.
+    fn whole(&mut self, update: Value) -> Value {
+        let Some(channel) = update["channel"].as_str().map(str::to_owned) else {
+            return update;
+        };
+        if update["area"] != "chat" || !matches!(update["t"].as_str(), Some("log" | "changes")) {
+            return update;
+        }
+        let mut log = update.clone();
+        if update["t"] == "changes" {
+            let held = &self.logs[&channel]["messages"];
+            let gone = update["gone"].as_array().unwrap();
+            let mut messages: Vec<Value> = held.as_array().unwrap().clone();
+            messages.retain(|m| !gone.contains(&m["id"]));
+            let at = update["at"].as_array().unwrap();
+            for (at, m) in at.iter().zip(update["messages"].as_array().unwrap()) {
+                let at = usize::try_from(at.as_u64().unwrap()).unwrap();
+                match messages.get_mut(at) {
+                    Some(there) if there["id"] == m["id"] => *there = m.clone(),
+                    _ => messages.insert(at, m.clone()),
+                }
+            }
+            assert_eq!(messages.len() as u64, update["total"].as_u64().unwrap());
+            log["t"] = json!("log");
+            log["messages"] = json!(messages);
+            log["changes"] = update;
+        }
+        self.logs.insert(channel, log.clone());
+        log
     }
 
     /// Joins, and gives the id of the channel `general`.

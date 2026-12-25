@@ -12,7 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::mpsc as std_mpsc;
 use std::sync::{Arc, Mutex};
-use std::task::Poll;
+use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use schatter_core::state::Changed;
@@ -29,7 +29,7 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use crate::pure::canonical;
-use crate::{bounds, chat, media, retry, voice};
+use crate::{bounds, chat, ephemeral, marks, media, retry, voice};
 
 /// The most servers there can be, as in the native client.
 pub const MAX_SERVERS: usize = 64;
@@ -45,6 +45,10 @@ const TURNS: usize = 2;
 /// as long as that took: one whose state is huge, or changes without end,
 /// leaves most of the time to the others.
 const REST: u32 = 4;
+/// How many times a server is being told something nobody waits for, and how
+/// much of it goes into its queue at a time.
+const TELLS: usize = 8;
+const TELLS_AT_ONCE: usize = 64;
 /// How long changes are gathered before they are told: a frame of a screen.
 const GATHER: Duration = Duration::from_millis(16);
 /// How long a connection has to hold before a loss starts the waits anew.
@@ -102,6 +106,7 @@ pub enum Cmd {
     Chat(chat::Cmd),
     Voice(voice::Cmd),
     Media(media::Cmd),
+    Ephemeral(ephemeral::Cmd),
 }
 
 #[derive(Debug, Deserialize)]
@@ -128,6 +133,11 @@ pub enum ServerCmd {
     },
     /// The network is back, or the app is: whatever waits tries now.
     Wake,
+    /// Whether the app is in front of the person. While it is not, what
+    /// comes into an open channel is not seen, and counts.
+    Front {
+        on: bool,
+    },
     /// The identities as they are now (made, taken in, renamed, removed).
     Identities {
         identities: Vec<Own>,
@@ -147,8 +157,11 @@ pub enum ServerCmd {
         id: Option<String>,
         action: Action,
     },
+    /// `id` comes back in the frame `poked`, or as `ref` of an `error`.
     Poke {
         server: String,
+        #[serde(default)]
+        id: Option<String>,
         user: String,
         #[serde(default)]
         text: String,
@@ -163,6 +176,7 @@ pub enum Update {
     Chat(chat::Update),
     Voice(voice::Update),
     Media(media::Update),
+    Ephemeral(ephemeral::Update),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -223,7 +237,8 @@ pub enum ServerUpdate {
         server: String,
     },
     /// A frame that is an answer, or news no part of the state holds: every
-    /// frame of the protocol (`Frame`) but messages, voice and `ready`.
+    /// frame of the protocol (`Frame`) but new messages, history, voice and
+    /// `ready`.
     Frame {
         server: String,
         frame: Box<Frame>,
@@ -246,6 +261,9 @@ pub struct View {
     pub channels: Option<Vec<Channel>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dms: Option<Vec<Dm>>,
+    /// How many messages wait in conversations, by channel.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dm_mentions: Option<BTreeMap<String, u32>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub groups: Option<Vec<Group>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -293,6 +311,8 @@ pub struct Engine {
     cmds: mpsc::UnboundedSender<Cmd>,
     updates: Mutex<std_mpsc::Receiver<Told>>,
     pub sound: voice::Sound,
+    /// The files of ephemeral messages that are here whole.
+    pub files: ephemeral::Files,
     runtime: Option<tokio::runtime::Runtime>,
 }
 
@@ -330,17 +350,27 @@ impl Engine {
             .map_err(|e| e.to_string())?;
         let sound = voice::Sound::new();
         let worker = Worker::new(config, out, sound.clone());
+        let files = worker.eph.files.clone();
         runtime.spawn(worker.run(cmd_rx));
         Ok(Engine {
             cmds,
             updates: Mutex::new(updates),
             sound,
+            files,
             runtime: Some(runtime),
         })
     }
 
     pub fn send(&self, cmd: Cmd) {
         let _ = self.cmds.send(cmd);
+    }
+
+    /// [`Engine::send`] for an ephemeral message with files, whose bytes come
+    /// beside it: in JSON they would be a third larger, and in more places.
+    pub fn ephemeral(&self, mut cmd: Cmd, files: Vec<Vec<u8>>) -> Result<(), String> {
+        ephemeral::load(&mut cmd, files)?;
+        self.send(cmd);
+        Ok(())
     }
 
     /// The next update, as JSON; `None` if none came in time. For one
@@ -378,10 +408,14 @@ pub(crate) struct Conn {
     /// again by itself.
     removed: Option<String>,
     /// What changed since it was last told.
-    dirty: Changed,
+    pub(crate) dirty: Changed,
     /// Until when its changes wait ([`REST`]).
     rests: Option<Instant>,
+    /// See [`tell_server`].
+    telling: Arc<Semaphore>,
     pub(crate) chat: chat::Conn,
+    marks: marks::Marks,
+    pub(crate) eph: ephemeral::Conn,
 }
 
 impl Conn {
@@ -401,7 +435,10 @@ impl Conn {
             removed: None,
             dirty: Changed::default(),
             rests: None,
+            telling: Arc::new(Semaphore::new(TELLS)),
             chat: chat::Conn::default(),
+            marks: marks::Marks::default(),
+            eph: ephemeral::Conn::default(),
         }
     }
 
@@ -413,7 +450,9 @@ impl Conn {
         self.removed = None;
         self.retry_at = None;
         self.up_at = None;
+        self.eph.broke_off();
         self.generation += 1;
+        self.chat.down();
     }
 }
 
@@ -432,10 +471,12 @@ pub(crate) struct Worker {
     net_tx: mpsc::Sender<(String, u64, Net)>,
     net_rx: mpsc::Receiver<(String, u64, Net)>,
     /// When what changed is told next.
-    flush_at: Option<Instant>,
+    pub(crate) flush_at: Option<Instant>,
+    /// The app is in front of the person.
+    front: bool,
     pub(crate) voice: voice::Voice,
-    #[allow(dead_code)] // until packages "pictures" and "files"
     pub(crate) media: media::Media,
+    pub(crate) eph: ephemeral::Ephemeral,
 }
 
 impl Worker {
@@ -448,10 +489,12 @@ impl Worker {
             kept: config.servers,
             voice: voice::Voice::new(out.clone(), sound),
             media: media::Media::new(out.clone(), config.cache),
+            eph: ephemeral::Ephemeral::new(out.clone()),
             out,
             net_tx,
             net_rx,
             flush_at: None,
+            front: true,
         }
     }
 
@@ -475,6 +518,7 @@ impl Worker {
         }
         loop {
             let retry = self.conns.values().filter_map(|c| c.retry_at).min();
+            let chat = self.chat_due();
             tokio::select! {
                 cmd = cmds.recv() => match cmd {
                     Some(cmd) => self.command(cmd).await,
@@ -494,6 +538,7 @@ impl Worker {
                     }
                 }
                 event = self.voice.next() => self.voice_event(event).await,
+                event = self.eph.next() => self.eph_event(event),
                 () = until(retry) => {
                     let now = Instant::now();
                     let due: Vec<String> = self.conns.iter()
@@ -505,6 +550,7 @@ impl Worker {
                     }
                 }
                 () = until(self.flush_at) => self.flush().await,
+                () = until(chat) => self.chat_time().await,
             }
         }
     }
@@ -515,6 +561,7 @@ impl Worker {
             Cmd::Chat(cmd) => self.chat_command(cmd).await,
             Cmd::Voice(cmd) => self.voice_command(cmd).await,
             Cmd::Media(cmd) => self.media_command(cmd).await,
+            Cmd::Ephemeral(cmd) => self.eph_command(cmd).await,
         }
     }
 
@@ -556,6 +603,7 @@ impl Worker {
             ServerCmd::Remove { server } => {
                 if self.conns.remove(&server).is_some() {
                     self.voice_server_gone(&server).await;
+                    self.media_gone(&server);
                 }
                 // Also where nothing ran: an address that could not be
                 // gone to stands in the list like any other.
@@ -572,7 +620,9 @@ impl Worker {
                     self.connect(&server).await;
                 }
             }
+            ServerCmd::Front { on } => self.front = on,
             ServerCmd::Wake => {
+                self.eph_sweep();
                 let waiting: Vec<String> = self
                     .conns
                     .iter_mut()
@@ -598,9 +648,10 @@ impl Worker {
                     }
                 }
             }
+            // What these send goes at once or not at all, as in a chat.
             ServerCmd::Ask { server, request } => {
                 if let Some(handle) = self.handle(&server) {
-                    tokio::spawn(async move { handle.request(request).await });
+                    let _ = at_once(handle.request(request));
                 }
             }
             ServerCmd::Act { server, id, action } => {
@@ -612,27 +663,29 @@ impl Worker {
                     .get(&server)
                     .and_then(|c| c.state.as_ref())
                     .is_some_and(|s| s.server.has("act"));
-                let out = self.out.clone();
-                tokio::spawn(async move {
-                    let reference = id.clone();
-                    let done = match (signed, id) {
-                        (false, _) => handle.act_unsigned(&action).await,
-                        (true, Some(id)) => handle.act_as(&id, &action).await,
-                        (true, None) => handle.act(&action).await.map(drop),
+                let done = match (signed, &id) {
+                    (false, _) => at_once(handle.act_unsigned(&action)),
+                    (true, Some(id)) => at_once(handle.act_as(id, &action)),
+                    (true, None) => at_once(async { handle.act(&action).await.map(drop) }),
+                };
+                if let Err(e) = done {
+                    self.out.tell(refusal(&server, id, &e)).await;
+                }
+            }
+            ServerCmd::Poke {
+                server,
+                id,
+                user,
+                text,
+            } => {
+                if let Some(handle) = self.handle(&server) {
+                    let done = match &id {
+                        Some(id) => at_once(handle.poke_as(id, &user, &text)),
+                        None => at_once(async { handle.poke(&user, &text).await.map(drop) }),
                     };
                     if let Err(e) = done {
-                        out.tell(refusal(&server, reference, &e)).await;
+                        self.out.tell(refusal(&server, id, &e)).await;
                     }
-                });
-            }
-            ServerCmd::Poke { server, user, text } => {
-                if let Some(handle) = self.handle(&server) {
-                    let out = self.out.clone();
-                    tokio::spawn(async move {
-                        if let Err(e) = handle.poke(&user, &text).await {
-                            out.tell(refusal(&server, None, &e)).await;
-                        }
-                    });
                 }
             }
         }
@@ -678,6 +731,7 @@ impl Worker {
     }
 
     async fn connect(&mut self, server: &str) {
+        self.voice_down(server).await;
         let Some(conn) = self.conns.get_mut(server) else {
             return;
         };
@@ -709,6 +763,7 @@ impl Worker {
         if let Some(conn) = self.conns.get_mut(server) {
             conn.task = Some(task);
         }
+        self.flush_soon();
         self.status(server, Status::Connecting, None, None).await;
     }
 
@@ -720,6 +775,7 @@ impl Worker {
         conn.invite = None;
         conn.claim = None;
         conn.up_at = Some(Instant::now());
+        conn.eph.ready(&ready);
         conn.handle = Some(session.handle());
         let tx = self.net_tx.clone();
         let (key, generation) = (server.clone(), conn.generation);
@@ -742,6 +798,7 @@ impl Worker {
         let Some(conn) = self.conns.get_mut(&server) else {
             return;
         };
+        let blocked = ready.blocked.clone();
         // The logs of a server that was only away are kept.
         match &mut conn.state {
             Some(state) if state.me.id == ready.me.id && state.server.id == ready.server.id => {
@@ -749,9 +806,18 @@ impl Worker {
             }
             state => *state = Some(State::new(ready)),
         }
+        if let Some(state) = &mut conn.state {
+            // First what was read on this phone, then what counts as read
+            // because nobody has said: the other way round, what was missed
+            // while away would look read.
+            conn.chat.settle(state);
+            let told = conn.marks.login(state, &blocked);
+            tell_server(conn.handle.clone(), &conn.telling, told);
+        }
         conn.dirty.all = true;
         self.tell_changes(&server).await;
         self.status(&server, Status::Ready, None, None).await;
+        self.media_up(&server);
         self.chat_up(&server).await;
         self.voice_up(&server).await;
     }
@@ -805,6 +871,7 @@ impl Worker {
         if let Some(conn) = self.conns.get_mut(server) {
             conn.close();
         }
+        self.flush_soon();
         self.voice_server_gone(server).await;
         self.status(server, Status::Failed, Some(why), detail).await;
     }
@@ -812,6 +879,8 @@ impl Worker {
     /// A connection ended or did not come up: tried again after the web
     /// client's waits, then given up on until the person asks.
     async fn lost(&mut self, server: &str, detail: Option<String>) {
+        self.flush_soon();
+        self.voice_down(server).await;
         let Some(conn) = self.conns.get_mut(server) else {
             return;
         };
@@ -877,13 +946,14 @@ impl Worker {
                 return;
             }
         };
-        // What the call takes is its own.
-        if self.voice.signal(&server, &frame) {
+        // What the call takes is its own, and what is ephemeral too.
+        if self.voice.signal(&server, &frame) || self.eph_frame(&server, &frame).await {
             return;
         }
         if let Frame::Ready(ready) = &frame {
             self.out.tell(online(&server, ready)).await;
         }
+        let live = self.chat_before(&server, &frame);
         let Some(conn) = self.conns.get_mut(&server) else {
             return;
         };
@@ -901,17 +971,35 @@ impl Worker {
         conn.dirty.members |= changed.members;
         conn.dirty.channels |= changed.channels;
         conn.dirty.voice |= changed.voice;
-        if changed.any() {
+        if let Frame::Ready(ready) = &frame {
+            conn.chat.settle(state);
+            let told = conn.marks.login(state, &ready.blocked);
+            tell_server(conn.handle.clone(), &conn.telling, told);
+        } else {
+            let seen = if self.front {
+                conn.chat.at_newest(state)
+            } else {
+                Vec::new()
+            };
+            let (marked, told) = conn
+                .marks
+                .frame(state, &frame, |c| seen.iter().any(|s| s == c));
+            conn.dirty.channels |= marked;
+            tell_server(
+                conn.handle.clone(),
+                &conn.telling,
+                told.into_iter().collect(),
+            );
+        }
+        if conn.dirty.any() {
             self.flush_soon();
         }
-        self.chat_frame(&server, &frame, changed).await;
+        self.chat_frame(&server, &frame, changed, live).await;
         let told = matches!(
             frame,
             Frame::Ready(_)
                 | Frame::Message { .. }
                 | Frame::History { .. }
-                | Frame::Messages { .. }
-                | Frame::Edited { .. }
                 | Frame::Member { .. }
                 | Frame::Channel { .. }
                 | Frame::Server { .. }
@@ -944,7 +1032,7 @@ impl Worker {
         let servers: BTreeSet<String> = self
             .conns
             .iter()
-            .filter(|(_, c)| c.dirty.any() || c.chat.dirty())
+            .filter(|(_, c)| c.dirty.any() || c.chat.dirty() || c.eph.dirty())
             .map(|(k, _)| k.clone())
             .collect();
         for server in servers {
@@ -958,6 +1046,7 @@ impl Worker {
             }
             self.tell_changes(&server).await;
             self.chat_flush(&server).await;
+            self.eph_flush(&server).await;
             if let Some(conn) = self.conns.get_mut(&server) {
                 conn.rests = Some(Instant::now() + begun.elapsed() * REST);
             }
@@ -972,7 +1061,7 @@ impl Worker {
         let Some(state) = conn.state.as_ref().filter(|_| dirty.any()) else {
             return;
         };
-        let state = Box::new(bounds::view(state, dirty));
+        let state = Box::new(bounds::view(state, dirty, &conn.marks.dms));
         self.out
             .tell(Update::Server(ServerUpdate::State {
                 server: server.to_owned(),
@@ -984,16 +1073,14 @@ impl Worker {
 
 /// Sends now or not at all. Requests wait in a queue of 256 for a server to
 /// take them; one that takes none must not have the worker, and with it
-/// every other server, wait beside it.
-pub(crate) async fn at_once(sent: impl Future<Output = Result<(), Error>>) -> Result<(), Error> {
-    let mut sent = std::pin::pin!(tokio::task::unconstrained(sent));
-    std::future::poll_fn(|cx| {
-        Poll::Ready(match sent.as_mut().poll(cx) {
-            Poll::Ready(done) => done,
-            Poll::Pending => Err(Error::Timeout("the server takes nothing")),
-        })
-    })
-    .await
+/// every other server, wait beside it, nor have a task made for each that
+/// waits.
+pub(crate) fn at_once(sent: impl Future<Output = Result<(), Error>>) -> Result<(), Error> {
+    let sent = std::pin::pin!(tokio::task::unconstrained(sent));
+    match sent.poll(&mut Context::from_waker(Waker::noop())) {
+        Poll::Ready(done) => done,
+        Poll::Pending => Err(Error::Timeout("the server takes nothing")),
+    }
 }
 
 /// Why an address is not one to go to, in the words the web client has.
@@ -1039,6 +1126,30 @@ fn online(server: &str, ready: &Ready) -> Update {
         cases: login.cases,
         cases_group: ready.cases_group.clone(),
     })
+}
+
+/// Sends requests nobody waits for, in their order. `telling` bounds how
+/// often this is under way for one server: past that it takes none, and
+/// what is not told now is found missing at the next login.
+fn tell_server(handle: Option<Handle>, telling: &Arc<Semaphore>, requests: Vec<Request>) {
+    let Some(handle) = handle.filter(|_| !requests.is_empty()) else {
+        return;
+    };
+    let Ok(turn) = telling.clone().try_acquire_owned() else {
+        return;
+    };
+    tokio::spawn(async move {
+        let _turn = turn;
+        for some in requests.chunks(TELLS_AT_ONCE) {
+            for request in some {
+                if handle.request(request.clone()).await.is_err() {
+                    return;
+                }
+            }
+            // The queue is also for what the person sends meanwhile.
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    });
 }
 
 fn identities(own: Vec<Own>) -> Vec<Identity> {

@@ -28,7 +28,9 @@ on:
       - client/src/lib/themes.ts
       - client/src/components/Icon.svelte
       - client/src/data/emoji.json
+      - CHANGELOG.md
       - native/src/ui/markup.rs
+      - native/src/readmarks.rs
       - native/src/retry.rs
       - native/crates/audio/**
       - native/crates/gate/**
@@ -45,7 +47,9 @@ on:
       - client/src/lib/themes.ts
       - client/src/components/Icon.svelte
       - client/src/data/emoji.json
+      - CHANGELOG.md
       - native/src/ui/markup.rs
+      - native/src/readmarks.rs
       - native/src/retry.rs
       - native/crates/audio/**
       - native/crates/gate/**

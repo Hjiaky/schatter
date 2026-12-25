@@ -20,11 +20,12 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
-/** Pictures of the first start and of every state of a connection, in screenshots/setup-*.png, for a person to look at. */
+/** Pictures of the first start, of adding a server and of a server with another key (NavigationShots has the other states), in screenshots/setup-*.png, for a person to look at. */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [36], qualifiers = "w411dp-h891dp-xhdpi", application = Application::class)
 class SetupScreens {
+    @get:Rule(order = Apps.FIRST) val apps = Apps()
     @get:Rule val compose = createComposeRule()
     private val context = ApplicationProvider.getApplicationContext<Application>()
     private val door = ScriptDoor()
@@ -41,7 +42,7 @@ class SetupScreens {
         compose.onRoot().captureRoboImage("screenshots/setup-$name.png")
     }
 
-    private fun nobody() = AppState(context, door, OpenSeal)
+    private fun nobody() = apps.add(AppState(context, door, OpenSeal))
     private fun large() = RuntimeEnvironment.setFontScale(1.8f)
 
     @Test fun welcome() = shot("welcome", dark, nobody())
@@ -50,10 +51,10 @@ class SetupScreens {
 
     private fun unreadable(): AppState {
         nobody().begin("Gus")
-        return AppState(context, door, object : Seal {
+        return apps.add(AppState(context, door, object : Seal {
             override fun seal(text: String) = text
             override fun open(sealed: String) = error("shut")
-        })
+        }))
     }
     @Test fun unreadableDark() = shot("unreadable", dark, unreadable())
     @Test fun unreadableGerman() { large(); shot("unreadable-german-large", german, unreadable()) }
@@ -92,13 +93,7 @@ class SetupScreens {
     private val changed = ""","why":"core.conn.identityChanged""""
 
     @Test fun none() = shot("none", dark, nobody().apply { begin("Gus") })
-    @Test fun connecting() = state("connecting", dark, "connecting")
-    @Test fun offline() = state("offline", dark, "offline")
-    @Test fun unreachable() = state("unreachable", light, "unreachable", ""","why":"core.conn.unreachable"""")
-    @Test fun invite() = state("invite", dark, "needs_invite", ""","why":"core.conn.inviteOnly"""")
-    @Test fun refused() = state("refused", light, "failed", ""","why":"core.conn.rejectedLogin","detail":"You are banned from this server until Friday."""")
     @Test fun changed() = state("changed", dark, "failed", changed)
     @Test fun changedLight() = state("changed-light", light, "failed", changed, over = true)
     @Test fun changedGerman() { large(); state("changed-german-large", german, "failed", changed) }
-    @Test fun awayOverAChat() = state("line", dark, "offline", over = true)
 }

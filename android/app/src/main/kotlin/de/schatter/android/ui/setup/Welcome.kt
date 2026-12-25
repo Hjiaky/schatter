@@ -41,7 +41,13 @@ import androidx.compose.ui.unit.dp
 import de.schatter.android.AppState
 import de.schatter.android.R
 import de.schatter.android.core.Said
+import de.schatter.android.ui.NAME_FIELD
+import de.schatter.android.ui.NAME_MOST
 import de.schatter.android.ui.app
+import de.schatter.android.ui.cleanName
+import de.schatter.android.ui.fingerprint
+import de.schatter.android.ui.nameError
+import de.schatter.android.ui.nameProblem
 import de.schatter.android.ui.parts.Button
 import de.schatter.android.ui.parts.Field
 import de.schatter.android.ui.parts.Kind
@@ -65,7 +71,7 @@ fun Welcome() {
     var wrong by remember { mutableStateOf<String?>(null) }
     var unreadable by remember { mutableStateOf(app.store.unreadable) }
     // What a server would refuse is said here, while it can still be changed.
-    val problem = if (name.isBlank()) null else nameError(name)
+    val problem = if (name.isBlank()) null else nameError(cleanName(name), NAME_MOST)
     val scope = rememberCoroutineScope()
     val context = app.context
     val choose = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -129,7 +135,7 @@ private fun Unreadable(onAgain: () -> Unit) = Column(
 /** Starts as [typed], with the key out of a file if there is one, or a new one. What went wrong, or null. */
 internal fun AppState.begin(typed: String): String? {
     val clean = cleanName(typed)
-    nameError(clean)?.let { return it }
+    nameError(clean, NAME_MOST)?.let { return it }
     val own = store.taken?.copy(name = clean) ?: core.newIdentity(clean).getOrElse { return t((it as? Said)?.key ?: "core.identity.damaged") }
     store.taken = null
     setIdentities(listOf(own))
@@ -143,7 +149,7 @@ internal fun AppState.begin(typed: String): String? {
 internal fun AppState.takeIdentity(file: String?): String? {
     val own = file?.let(core::importIdentity)?.getOrElse { return t((it as? Said)?.key ?: "core.identity.notFile") }
         ?: return t("core.identity.notFile")
-    if (nameProblem(own.name) == null) {
+    if (nameProblem(own.name, NAME_MOST) == null) {
         store.taken = null
         setIdentities(listOf(own))
     } else {

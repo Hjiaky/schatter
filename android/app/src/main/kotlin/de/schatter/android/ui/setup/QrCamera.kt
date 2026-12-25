@@ -19,6 +19,7 @@ import android.util.Log
 import android.util.Size
 import android.view.Surface
 import android.view.TextureView
+import de.schatter.android.ui.parts.Qr
 import kotlin.math.abs
 import kotlin.math.max
 

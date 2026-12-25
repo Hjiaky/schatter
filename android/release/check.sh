@@ -20,6 +20,13 @@ trap 'rm -rf "$work"' EXIT
 wrong() { echo "::error::$1"; exit 1; }
 test $# -gt 0 || wrong "no APK was named"
 
+grep -rl Serializable "$here/app/src/main/kotlin" | sort | while read -r file; do
+  awk '/^package / { package = $2 }
+    /@(kotlinx\.serialization\.)?Serializable/ { on = 1 }
+    on && match($0, /class [A-Za-z]+/) { if ($0 !~ /enum class/) print package "." substr($0, RSTART + 6, RLENGTH - 6); on = 0 }' "$file"
+done > "$work/types.txt"
+test -s "$work/types.txt" || wrong "no type is read from JSON"
+
 for apk in "$@"; do
   name=$(basename "$apk")
   rm -rf "$work/apk" && mkdir "$work/apk"
@@ -50,14 +57,11 @@ for apk in "$@"; do
     grep -qx "Java_de_schatter_android_core_Native_$f" "$work/exported.txt" || wrong "$name: the core has no $f"
   done
 
-  # A reader for each type the app reads JSON into. They are renamed; the
-  # mapping says that they are there.
-  for file in core/Wire.kt core/State.kt core/Core.kt platform/Settings.kt; do
-    for type in $(awk '/^@(kotlinx\.serialization\.)?Serializable/ { on = 1; next } on && match($0, /data class [A-Za-z]+/) { print substr($0, RSTART + 11, RLENGTH - 11); on = 0 } !/^@/ { on = 0 }' \
-      "$here/app/src/main/kotlin/de/schatter/android/$file"); do
-      grep -qE "^de\.schatter\.android\.(core|platform)\.$type\\\$\\\$serializer -> " "$mapping" || wrong "$type: its serializer was shrunk away"
-    done
-  done
+  # A reader for each type the app reads JSON into, wherever it stands. They
+  # are renamed; the mapping says that they are there. (An enum has none.)
+  while read -r type; do
+    grep -qE "^${type%.*}\\.([A-Za-z]+\\\$)*${type##*.}\\\$\\\$serializer -> " "$mapping" || wrong "$type: its serializer was shrunk away"
+  done < "$work/types.txt"
 
   cert=$("$tools/apksigner" verify --print-certs "$apk" | sed -n 's/.*certificate SHA-256 digest: //p' | head -1)
   test -n "$cert" || wrong "$name: not signed"
