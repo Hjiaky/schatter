@@ -125,10 +125,10 @@ val Server.casesCounting: Boolean
     get() = ready && casesOn && atLeast(Role.REGULAR) && !casesDone && voice[me?.id]?.channel != null
 
 /** Starts or stops the clock where that changed. */
-internal fun Server.clocked(now: Long = SystemClock.elapsedRealtime()): Server = when (casesCounting) {
-    (caseClock.since != null) -> this
-    true -> copy(caseClock = caseClock.copy(since = now))
-    false -> copy(caseClock = CaseClock(caseClock.at(now)))
+internal fun Server.clocked(now: Long = SystemClock.elapsedRealtime()): Server {
+    val counting = casesCounting
+    if (counting == (caseClock.since != null)) return this
+    return copy(caseClock = if (counting) caseClock.copy(since = now) else CaseClock(caseClock.at(now)))
 }
 
 /** After a `cases` frame, taken whole or not at all. */

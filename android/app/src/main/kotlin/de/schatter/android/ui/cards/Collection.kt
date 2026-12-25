@@ -232,7 +232,7 @@ private fun BoxScope.Collection(server: Server) {
         wide("how") { How(server) }
         wide("mine") { Mine(server, cases.worn != null) }
         wide("shelf") {
-            Column(Modifier.padding(top = S4), Arrangement.spacedBy(S2)) {
+            Column(Modifier.fillMaxWidth().padding(top = S4), Arrangement.spacedBy(S2)) {
                 Heading(if (room != null) t("cases.items.titleOf", "count" to items.size, "max" to room) else t("cases.items.title", "count" to items.size))
                 Say(t(if (items.isEmpty()) "cases.items.none" else "cases.items.hint"), style = Small, color = look.text2)
                 if (items.size > 1) {

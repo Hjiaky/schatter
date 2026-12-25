@@ -128,7 +128,8 @@ private fun Give(server: Server, user: String, onOther: (() -> Unit)?) {
     val live = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
     when {
         !server.casesOn -> Say(t("cases.gift.off"), live, Small, look.text2)
-        wrong != null -> Say(said(wrong), live, Small, look.danger)
+        // What a server says instead may be as long as it likes.
+        wrong != null -> Say(said(wrong), live, Small, look.danger, lines = 6)
         told != null -> Say(tn("cases.gift.given", told, "name" to server.nameOf(user)), live, Small, look.text2)
         else -> Say(t("cases.gift.note"), style = Small, color = look.text2)
     }
