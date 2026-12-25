@@ -21,7 +21,7 @@
 // pictures have to come out as its do.
 #![allow(clippy::approx_constant)]
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::sync::mpsc;
 
@@ -1071,9 +1071,14 @@ pub fn lay_gloss(rgba: &mut [u8], w: u32, h: u32, at: [f32; 2], seen: f32) {
 
 // ------------------------------------------------------------ painting
 
-/// Pictures the window keeps; beyond that the one drawn longest ago goes.
-/// A large one is 600 × 192 × 4 bytes, so this is under 60 MB at worst.
-pub const MAX_KEPT: usize = 128;
+/// Pictures the window keeps, and the bytes of all of them; beyond either
+/// the one drawn longest ago goes. The bytes are what costs (128 of the
+/// largest, 600 × 192 × 4). The number has to hold everything one drawing
+/// asks for: an opening's strip and a shelf several windows tall, some two
+/// hundred small ones. With fewer, each drawing would push out what the
+/// next one shows, and all of them would flicker.
+pub const MAX_KEPT: usize = 1024;
+pub const MAX_KEPT_BYTES: usize = 128 * 600 * 192 * 4;
 /// Pictures waiting to be made: one more is asked for at a later drawing.
 pub const MAX_WAITING: usize = 32;
 
@@ -1089,6 +1094,13 @@ pub struct Wanted {
     pub small: bool,
 }
 
+impl Wanted {
+    /// The bytes of the picture once it is made.
+    fn bytes(&self) -> usize {
+        self.w.clamp(1, MAX_SIDE.0) as usize * self.h.clamp(1, MAX_SIDE.1) as usize * 4
+    }
+}
+
 type Job = (Wanted, Pixels);
 
 /// The pictures out of cases the window has, and the thread that makes
@@ -1097,8 +1109,10 @@ type Job = (Wanted, Pixels);
 /// thread fills, and the window is drawn again by Rune when it is.
 #[derive(Default)]
 pub struct Painter {
-    known: HashMap<Wanted, Pixels>,
-    used: VecDeque<Wanted>,
+    /// Each with when it was last asked for, by `clock`.
+    known: HashMap<Wanted, (Pixels, u64)>,
+    bytes: usize,
+    clock: u64,
     jobs: Option<mpsc::SyncSender<Job>>,
     /// The thread could not be started: nothing is asked of it again.
     broken: bool,
@@ -1108,23 +1122,25 @@ impl Painter {
     /// The picture `wanted`, empty until it is made. `None` when there is
     /// no room to ask for it now: it is asked for at a later drawing.
     pub fn want(&mut self, wanted: Wanted) -> Option<Pixels> {
-        if let Some(at) = self.used.iter().position(|w| *w == wanted) {
-            self.used.remove(at);
-            self.used.push_back(wanted.clone());
-            return self.known.get(&wanted).cloned();
+        self.clock += 1;
+        if let Some((pixels, used)) = self.known.get_mut(&wanted) {
+            *used = self.clock;
+            return Some(pixels.clone());
         }
         let pixels = Pixels::new();
         if !self.ask(wanted.clone(), pixels.clone()) {
             return None;
         }
-        while self.known.len() >= MAX_KEPT {
-            let Some(oldest) = self.used.pop_front() else {
+        self.bytes += wanted.bytes();
+        while self.known.len() >= MAX_KEPT || self.bytes > MAX_KEPT_BYTES {
+            let oldest = self.known.iter().min_by_key(|(_, (_, used))| *used);
+            let Some(oldest) = oldest.map(|(wanted, _)| wanted.clone()) else {
                 break;
             };
             self.known.remove(&oldest);
+            self.bytes -= oldest.bytes();
         }
-        self.known.insert(wanted.clone(), pixels.clone());
-        self.used.push_back(wanted);
+        self.known.insert(wanted, (pixels.clone(), self.clock));
         Some(pixels)
     }
 
@@ -1543,24 +1559,68 @@ mod tests {
         }
     }
 
+    fn wanted(seed: u32, w: u32, h: u32) -> Wanted {
+        Wanted {
+            look: Look::of_item(0, seed, 0).unwrap(),
+            w,
+            h,
+            foil: true,
+            small: false,
+        }
+    }
+
+    /// A painter whose pictures are taken by nobody: what it keeps does
+    /// not hang on how fast they are made.
+    fn unpainted() -> (Painter, mpsc::Receiver<Job>) {
+        let (tx, rx) = mpsc::sync_channel(MAX_KEPT * 4);
+        let painter = Painter {
+            jobs: Some(tx),
+            ..Painter::default()
+        };
+        (painter, rx)
+    }
+
     #[test]
     fn the_painter_keeps_no_more_than_its_share() {
-        let mut painter = Painter::default();
-        let mut asked = 0;
-        for seed in 0..(MAX_KEPT as u32 * 3) {
-            let wanted = Wanted {
-                look: Look::of_item(0, seed, 0).unwrap(),
-                w: 4,
-                h: 2,
-                foil: true,
-                small: false,
-            };
-            if painter.want(wanted).is_some() {
-                asked += 1;
+        // Many small ones, by their number; large ones, by their bytes.
+        for (w, h) in [(4, 2), (600, 192)] {
+            let (mut painter, _jobs) = unpainted();
+            for seed in 0..(MAX_KEPT as u32 * 3) {
+                assert!(painter.want(wanted(seed, w, h)).is_some());
+                assert!(painter.kept() <= MAX_KEPT);
+                let bytes: usize = painter.known.keys().map(Wanted::bytes).sum();
+                assert_eq!(bytes, painter.bytes);
+                assert!(bytes <= MAX_KEPT_BYTES);
             }
-            assert!(painter.kept() <= MAX_KEPT);
+            assert!(painter.kept() >= 128);
         }
-        assert!(asked >= MAX_WAITING);
+    }
+
+    /// What one drawing asks for is still there at the next: the strip of
+    /// an opening (54 as it flies past, 15 at their size) and the shelf
+    /// under it, five windows of rows on a large screen at twice the
+    /// density. (With room for 128 in all, each drawing pushed out what
+    /// the next one showed, and the whole shelf flickered.)
+    #[test]
+    fn what_is_drawn_together_is_kept_together() {
+        let (mut painter, _jobs) = unpainted();
+        let drawing: Vec<Wanted> = (0..54)
+            .map(|n| wanted(n, 75, 26))
+            .chain((0..15).map(|n| wanted(n, 300, 104)))
+            .chain((1000..1200).map(|n| wanted(n, 282, 90)))
+            .chain([wanted(1, 600, 192)])
+            .collect();
+        for w in &drawing {
+            painter.want(w.clone()).unwrap();
+        }
+        assert!(drawing.iter().all(|w| painter.known.contains_key(w)));
+        // The one drawn longest ago goes first.
+        painter.want(drawing[0].clone()).unwrap();
+        while painter.known.contains_key(&drawing[1]) {
+            let n = 5000 + painter.clock as u32;
+            painter.want(wanted(n, 600, 192)).unwrap();
+        }
+        assert!(painter.known.contains_key(&drawing[0]));
     }
 
     /// Marble whose noise (seed 514) draws a gradient of (0, 0): resvg

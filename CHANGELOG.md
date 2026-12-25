@@ -14,6 +14,8 @@ the server and gets the same changes as soon as the server is updated.
   when it takes long.
 - "Ask me which screen again" asks at once while you are sharing, and
   otherwise says that it will the next time.
+- The pictures of a large collection no longer flicker while a case is
+  opened.
 
 ## 0.1.14 (2026-12-23)
 

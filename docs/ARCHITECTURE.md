@@ -2399,7 +2399,10 @@ draw the pictures out of cases as Chromium does
   as its identity (`Conn::who`) and sends a name, a picture or a card's
   picture only to that identity's servers; another identity for a server
   is a new connection. The window's `me` for a server is the key the core
-  held the server to (`ready.me`). An identity's file (`.schatter-identity`
+  held the server to (`ready.me`). Where that is someone else than before,
+  the window keeps nothing of the one before (`Server::gone_to_as`), and
+  the worker leaves the call, or the one still being joined, before it
+  connects (`voice_ends_on`). An identity's file (`.schatter-identity`
   as this program writes it, JSON as the web client does) is told by what
   is in it, never by its name: dropped anywhere, picked as an attachment
   or for the file browser, it is held back and never sent, and offered to

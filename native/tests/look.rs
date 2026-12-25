@@ -1329,6 +1329,92 @@ async fn a_case_open_and_idle() {
 /// Delete in the question a sound's Delete asks, at the board's foot.
 const DELETE_SOUND: (u32, u32) = (672, 842);
 
+/// The pictures on the shelf stay while cases are opened, one after
+/// another: an opening asks for some seventy of its own, and what is kept
+/// of them must not push out those that are on screen (reported from use,
+/// 2026-12-25: every one of them flickered).
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a display with a window manager and xdotool: run ./e2e.sh"]
+async fn the_shelf_keeps_its_pictures_while_cases_are_opened() {
+    let _alone = ONE_WINDOW.lock().await;
+    let scratch = std::env::temp_dir().join(format!("schatter-shelf-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::create_dir_all(&scratch).unwrap();
+    let (url, claim) = server(scratch.join("server"), "Harbour").await;
+    let claim = claim.unwrap();
+    let mut app = App::start(
+        &["--address", &url, "--claim", &claim, "--name", "Mo"],
+        &scratch.join("app"),
+    );
+    app.expect("in", |l| l.starts_with("TRACE cases n=")).await;
+    drop(app);
+    let wrote = Command::new("python3")
+        .arg("-c")
+        .arg(
+            "import sqlite3,sys\n\
+             c=sqlite3.connect(sys.argv[1])\n\
+             u=c.execute('SELECT id FROM users').fetchone()[0]\n\
+             c.executemany('INSERT INTO items (id,user,tier,seed,heat,at) VALUES (?,?,?,?,?,?)',\n\
+             [('it%03d'%i,u,i%4,7919*(i+1),(i*37)%1000,i) for i in range(160)])\n\
+             c.execute('UPDATE users SET cases=5')\n\
+             c.commit()",
+        )
+        .arg(scratch.join("server").join("schatter.db"))
+        .status()
+        .unwrap();
+    assert!(wrote.success());
+    let mut app = App::start(&[], &scratch.join("app"));
+    app.expect("the items", |l| {
+        l.starts_with("TRACE cases n=") && l.contains(" items=160 ")
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    click(392, 905);
+    app.expect("the collection", |l| l == "TRACE dialog collection")
+        .await;
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    screenshot("shelf-0");
+    // The rows of the shelf that are whole on screen, where its pictures
+    // are: how many of its points are the ground a picture not made yet
+    // leaves (`surface_rail`), told by the picture before the opening.
+    let shot = scratch.join("shelf.png");
+    let look = || {
+        let done = Command::new("import")
+            .args(["-window", "root", "-crop", "590x155+342+608", "+repage"])
+            .arg(&shot)
+            .status()
+            .unwrap();
+        assert!(done.success());
+        image::open(&shot).unwrap().to_rgb8()
+    };
+    let before = look();
+    click(OPEN_CASE.0, OPEN_CASE.1);
+    let began = Instant::now();
+    let mut looks = 0;
+    // What was in it comes to the front of the shelf after some seven
+    // seconds: until then nothing on the shelf changes.
+    while began.elapsed() < Duration::from_secs(5) {
+        let now = look();
+        looks += 1;
+        let other = before
+            .pixels()
+            .zip(now.pixels())
+            .filter(|(a, b)| a.0.iter().zip(b.0).any(|(a, b)| a.abs_diff(b) > 12))
+            .count();
+        assert!(
+            other * 50 < (now.width() * now.height()) as usize,
+            "{other} points of the shelf are others {} ms after the case was opened",
+            began.elapsed().as_millis()
+        );
+    }
+    assert!(looks > 10, "looked {looks} times");
+    app.expect("what was in it", |l| l.starts_with("TRACE case opened "))
+        .await;
+    screenshot("shelf-1");
+    drop(app);
+    let _ = std::fs::remove_dir_all(&scratch);
+}
+
 /// "Show collection" in the news of cases, under its words, which do not
 /// leave it room beside them.
 const NEWS_SHOW: (u32, u32) = (826, 160);
