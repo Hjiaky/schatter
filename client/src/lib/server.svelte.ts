@@ -56,7 +56,7 @@ import {
   type VoiceState,
 } from './protocol';
 import { commandsIn } from './commands';
-import { CHECKED_MAX, SLOWED, THUMB_MAX, bodyUpTo, filedAs, filesLabel, mediaType, parseMetaFiles, pictureType, safeFileName, sentType, sha256Hex, stripMetadata, thumbnail } from './files';
+import { CHECKED_MAX, SLOWED, THUMB_MAX, bodyUpTo, filedAs, filesLabel, heldType, mediaType, parseMetaFiles, pictureType, safeFileName, sentType, sha256Hex, stripMetadata, thumbnail } from './files';
 import { NO_CASES, applyCases, mendMember, readCases, readCasesGroup, readGain, readItem } from './cases';
 import { CHANNEL_ID, MSG_ID, USER_ID, readFrame } from './frames';
 import { snippet } from './inbox';
@@ -2470,7 +2470,7 @@ export class ServerConn {
       at: ts,
       until: ts + ttl * 1000,
       // What we send, we can see: the type comes from the bytes, as for every file shown.
-      files: listed.map((f, i) => ({ ...f, got: 0, url: URL.createObjectURL(new Blob([bytes[i]], { type: pictureType(bytes[i]) })) })),
+      files: listed.map((f, i) => ({ ...f, got: 0, url: URL.createObjectURL(new Blob([bytes[i]], { type: heldType(bytes[i], f) })) })),
       mine: true,
       sending: true,
     });
@@ -2688,7 +2688,7 @@ export class ServerConn {
       f.error = t('core.file.notSigned');
       return;
     }
-    f.url = URL.createObjectURL(new Blob([bytes], { type: pictureType(bytes) }));
+    f.url = URL.createObjectURL(new Blob([bytes], { type: heldType(bytes, f) }));
     this.ephKept += f.s;
     if (item.files.every((x) => x.url || x.error)) this.ephParts.delete(item.id);
   }

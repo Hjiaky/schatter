@@ -1,6 +1,6 @@
 // Self-check for src/lib/files.ts: `node scripts/files.check.mjs`.
 import assert from 'node:assert/strict';
-import { safeFileName, sha256Hex, stripMetadata, validFileName, validFolder, folderTree, parseMetaFiles, pictureType, filesLabel, bodyUpTo, mediaType, playedType, sentType, filedAs, CHECKED_MAX } from '../src/lib/files.ts';
+import { safeFileName, sha256Hex, stripMetadata, validFileName, validFolder, folderTree, parseMetaFiles, pictureType, filesLabel, bodyUpTo, mediaType, playedType, heldType, sentType, filedAs, CHECKED_MAX } from '../src/lib/files.ts';
 
 const u8 = (...a) => Uint8Array.from(a.flatMap((x) => (typeof x === 'number' ? [x] : [...x])));
 const seg = (marker, body) => u8(0xff, marker, (body.length + 2) >> 8, (body.length + 2) & 255, body);
@@ -226,6 +226,11 @@ for (const [m, name, played] of [
 ]) {
   assert.equal(playedType(m, name), played, `${m} ${name}`);
 }
+// What an ephemeral message brought: a picture by its bytes, sound and film as anywhere, never a page.
+assert.equal(heldType(u8([...'\x89PNG'].map((c) => c.charCodeAt(0))), { m: 'audio/mpeg', n: 'a.mp3' }), 'image/png');
+assert.equal(heldType(u8(1, 2, 3), { m: 'application/octet-stream', n: 'a.flac' }), 'audio/flac');
+assert.equal(heldType(u8(1, 2, 3), { m: 'text/html', n: 'a.html' }), 'application/octet-stream');
+assert.equal(heldType(u8(1, 2, 3), { m: 'text/html', n: 'a.mp4' }), 'application/octet-stream');
 assert.equal(sentType({ type: '', name: 'a.flac' }), 'audio/flac');
 assert.equal(sentType({ type: 'text/plain', name: 'a.flac' }), 'text/plain');
 assert.equal(sentType({ type: '', name: 'a.bin' }), 'application/octet-stream');

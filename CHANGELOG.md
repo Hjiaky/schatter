@@ -25,6 +25,9 @@ the server and gets the same changes as soon as the server is updated.
   when they were sent from the Rust client, and an M4A plays as a sound,
   not as a black film. A sound or film sent without its type is played by
   the ending of its name, also in messages already sent. In both clients.
+- A sound or film in an ephemeral message plays there too, with the
+  download beside the player, and stops when the message goes. In both
+  clients.
 
 **Screens**
 - A screen you watch can be taken out into a window of its own, made as

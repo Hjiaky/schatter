@@ -349,7 +349,8 @@ sender                     server                          everyone here now
   hashes, and holds at most 64 MB of incoming files, 128 MB of files in all,
   200 messages and 20 from any one author. It keeps everything in
   the tab's memory, counts the time down, and forgets it when the time is up,
-  when it is dismissed, or when the page is reloaded. A notification for one
+  when it is dismissed, or when the page is reloaded. A sound or film among
+  the files plays from there, and ends with its message. A notification for one
   never says what it says: the system keeps notifications longer.
 - The Rust core checks the same before it passes one on: a signature that
   does not hold is reported as forged, one from another time is dropped
@@ -362,7 +363,10 @@ sender                     server                          everyone here now
   signed sizes and 8 MB, checking each against its hash
   (`ephemeral::Incoming`). The native client holds them in memory like
   the web client (64 MB on their way in, 128 MB of whole files, 200
-  messages a server), counts the time down from when the author signed
+  messages a server), plays a sound or film of theirs from there on the
+  players of the chat (`Cmd::PlayHeld`: a copy of 8 MB at most for each of
+  the three) and ends it with its message, also in the large view, counts
+  the time down from when the author signed
   it, shows each once while it runs even if a server passes it on again,
   writes a file only where the person saves it, and is written in with
   Ctrl+E.

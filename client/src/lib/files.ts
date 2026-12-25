@@ -271,6 +271,15 @@ export function playedType(m: unknown, name: string): string | null {
   return sound ?? FILMS.get(ending) ?? null;
 }
 
+/**
+ * The type a file held whole is shown or played as: a picture by its own first bytes, a sound or
+ * film as in any message, all else an opaque file. Never a page.
+ */
+export function heldType(bytes: Uint8Array, f: { m: string; n: string }): string {
+  const picture = pictureType(bytes);
+  return picture.startsWith('image/') ? picture : (playedType(f.m, f.n) ?? picture);
+}
+
 /** The type a file is sent under: the browser's word for it, else by its name, else none in particular. */
 export function sentType(file: { type: string; name: string }): string {
   return (file.type || playedType('', file.name) || 'application/octet-stream').slice(0, 100);

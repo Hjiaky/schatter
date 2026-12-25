@@ -1,6 +1,9 @@
 <script lang="ts">
   import { SvelteSet } from 'svelte/reactivity';
-  import type { EphItem, ServerConn } from '../lib/server.svelte';
+  import type { EphFile, EphItem, ServerConn } from '../lib/server.svelte';
+  import { app } from '../lib/app.svelte';
+  import { speakers } from '../lib/devices';
+  import { playedType } from '../lib/files';
   import { formatBytes } from '../lib/util';
   import { t, tn } from '../lib/i18n.svelte';
   import { person } from '../lib/people.svelte';
@@ -12,6 +15,18 @@
   let { conn, e, now, nameOf }: { conn: ServerConn; e: EphItem; now: number; nameOf: (id: string) => string } = $props();
 
   const revealed = new SvelteSet<number>();
+  // Sound and film play from what was checked as it came, held in this tab; with the message
+  // their players go, and so does what they play.
+  const playing = new SvelteSet<number>();
+  /** What the browser could not play: said so, and not offered again. */
+  const unplayable = new SvelteSet<number>();
+  const kindOf = (f: EphFile) => playedType(f.m, f.n);
+  function failed(i: number, ev: Event) {
+    const error = (ev.currentTarget as HTMLMediaElement).error;
+    if (!error || error.code === error.MEDIA_ERR_ABORTED) return;
+    playing.delete(i);
+    unplayable.add(i);
+  }
   const two = (n: number) => String(n).padStart(2, '0');
   const left = $derived.by(() => {
     const s = Math.max(0, Math.ceil((e.until - now) / 1000));
@@ -74,6 +89,11 @@
                 <button class="picture" data-testid="eph-image" aria-label={t('chat.file.open', { name: f.n })} onclick={() => (viewing = String(i))}>
                   <img src={f.url} alt={f.n} />
                 </button>
+              {:else if f.url && playing.has(i) && kindOf(f)?.startsWith('video/')}
+                <!-- svelte-ignore a11y_media_has_caption -->
+                <video controls autoplay src={f.url} use:speakers={app.settings.data.outputDevice} data-testid="eph-video" onerror={(ev) => failed(i, ev)}></video>
+              {:else if f.url && playing.has(i)}
+                <audio controls autoplay src={f.url} use:speakers={app.settings.data.outputDevice} data-testid="eph-audio" onerror={(ev) => failed(i, ev)}></audio>
               {/if}
               <div class="tile">
                 <Icon name="file" size={24} />
@@ -85,12 +105,18 @@
                 {:else}
                   <span class="hint">{formatBytes(f.s)}</span>
                 {/if}
+                {#if f.url && kindOf(f) && !playing.has(i) && !unplayable.has(i)}
+                  <button class="icon-btn" data-testid="eph-play" aria-label={t('chat.file.play', { name: f.n })} onclick={() => playing.add(i)}>
+                    <Icon name="play" />
+                  </button>
+                {/if}
                 {#if f.url}
                   <a class="icon-btn" data-testid="eph-download" aria-label={t('chat.file.download', { name: f.n })} href={f.url} download={f.n}>
                     <Icon name="download" />
                   </a>
                 {/if}
               </div>
+              {#if unplayable.has(i)}<span class="error-text" data-testid="eph-unplayable">{t('chat.file.cannotPlay')}</span>{/if}
             </div>
             {#if covered}
               <button class="cover" onclick={() => revealed.add(i)}>{t('chat.spoiler.reveal')}</button>
@@ -233,6 +259,10 @@
     max-width: 100%;
     max-height: 300px;
     border-radius: var(--radius-s);
+  }
+
+  video {
+    max-width: min(100%, 420px);
   }
 
   .tile {

@@ -1842,6 +1842,91 @@ async fn a_sound_without_a_type_in_the_chat() {
     app.expect("over", |l| l == "TRACE play done").await;
 }
 
+/// The play button on the tile of a film in an ephemeral message, and the
+/// one of its player that shows it large.
+const EPH_PLAY: (u32, u32) = (685, 826);
+const EPH_LARGE: (u32, u32) = (796, 778);
+
+/// A film in an ephemeral message: played from the bytes that came, large
+/// too, and over with its message when that has had its time, the large
+/// view closed and the window a window again.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a display with a window manager and xdotool: run ./e2e.sh"]
+async fn a_film_in_an_ephemeral_message() {
+    let _alone = ONE_WINDOW.lock().await;
+    let scratch = std::env::temp_dir().join(format!("schatter-ephfilm-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::create_dir_all(&scratch).unwrap();
+    let (url, claim) = server(scratch.join("server"), "Reel").await;
+    let olivia = Identity::generate("Olivia").unwrap();
+    let mut options = Options::new(&url);
+    options.claim = claim;
+    let (mut session, ready) = Session::connect(&olivia, &options).await.unwrap();
+    let general = ready
+        .channels
+        .iter()
+        .find(|c| c.kind == ChannelKind::Text)
+        .unwrap()
+        .id
+        .clone();
+    session
+        .act(&Action::InviteCreate {
+            max_uses: None,
+            expires_in: None,
+        })
+        .await
+        .unwrap();
+    let invite = wait(&mut session, "an invite", |f| match f {
+        Frame::Invite { code } => Some(code.clone()),
+        _ => None,
+    })
+    .await;
+    let mut app = App::start(
+        &["--address", &url, "--invite", &invite, "--name", "Mo"],
+        &scratch.join("app"),
+    );
+    app.expect("online", |l| l.starts_with("TRACE online Reel"))
+        .await;
+    app.expect("ready", |l| l.starts_with("TRACE ready")).await;
+
+    // Sent without a type: played by its name, as in any message.
+    let film = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/films/look.mp4")).unwrap();
+    let file = schatter_core::ephemeral::File {
+        name: "reel.mp4".into(),
+        size: film.len() as u64,
+        hash: schatter_core::ephemeral::hash(&film),
+        mime: "application/octet-stream".into(),
+        spoiler: false,
+    };
+    let eph = session.ephemeral(&general, "", &[file], 25).await.unwrap();
+    wait(&mut session, "it sent", |f| {
+        matches!(f, Frame::EphSent { id, relay: true, .. } if *id == eph).then_some(())
+    })
+    .await;
+    session.eph_piece(&eph, 0, 0, &film).await.unwrap();
+    app.expect("the film whole", |l| {
+        l == format!("TRACE eph-file reel.mp4 {}", film.len())
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    screenshot("eph-1-tile");
+    click(EPH_PLAY.0, EPH_PLAY.1);
+    app.expect("playing", |l| l == "TRACE play playing").await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    screenshot("eph-2-playing");
+    click(EPH_LARGE.0, EPH_LARGE.1);
+    app.expect("large", |l| l == "TRACE dialog film").await;
+    app.expect("full screen", |l| l == "TRACE film full screen")
+        .await;
+    // The view closes with the message, and the player ends right after.
+    app.expect("a window again", |l| l == "TRACE film window")
+        .await;
+    app.expect("over with its message", |l| l == "TRACE play stopped")
+        .await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    screenshot("eph-3-gone");
+}
+
 /// Cards: the picture behind one's own, decided here before and brought
 /// to the server when it says who Mo is; a card that opens when the
 /// pointer rests on someone, with its arrow, and goes when it leaves; the

@@ -149,6 +149,8 @@ pub struct MsgRow {
 /// An ephemeral message, ready to draw. Its text is drawn as a message's.
 pub struct EphRow {
     pub m: MsgRow,
+    /// The server it came from.
+    pub server: Key,
     /// Its time left, `m:ss` or `h:mm:ss`.
     pub left: String,
     pub files: Vec<EphFileRow>,
@@ -170,7 +172,21 @@ pub struct EphFileRow {
     pub covered: bool,
     /// A picture that came: drawn small, its size in its file.
     pub picture: Option<(Pixels, u32, u32)>,
+    /// A sound (or, `true`, a film) that came and can be played.
+    pub film: Option<bool>,
+    /// What it is played as ([`eph_key`]), and how that stands.
+    pub key: String,
+    pub played: Option<Played>,
 }
+
+/// What a file of an ephemeral message is played as. Its author too: an
+/// id can be another's, taken again.
+pub(super) fn eph_key(server: &str, author: &str, id: &str, file: usize) -> String {
+    format!("{EPH_KEY}{server} {author} {id} {file}")
+}
+
+/// How such a key starts, as no message's does.
+pub(super) const EPH_KEY: &str = "eph ";
 
 /// How long an ephemeral message can be asked to be shown.
 pub const EPH_TTLS: [(u32, &str); 4] = [
@@ -3395,6 +3411,7 @@ impl EphRow {
         for f in &self.files {
             (&f.name, f.got, f.data.is_some(), &f.error, f.covered).hash(&mut h);
             f.picture.as_ref().map(|(_, w, h)| (*w, *h)).hash(&mut h);
+            (f.film, format!("{:?}", f.played)).hash(&mut h);
         }
         (&self.status, &self.failed, self.sending).hash(&mut h);
         h.finish()
@@ -3506,7 +3523,16 @@ impl Client {
                     Some((pixels, w, h))
                 })
                 .flatten();
+                // By what its sender signed, as in any message.
+                let film = (!covered && f.data.is_some())
+                    .then(|| crate::fetch::played_type(&f.mime, &f.name))
+                    .flatten()
+                    .map(|m| m.starts_with("video/"));
+                let play = eph_key(key, &e.author, &e.id, i);
                 EphFileRow {
+                    film,
+                    played: film.and_then(|_| self.more.played.get(&play).cloned()),
+                    key: play,
                     name: f.name.clone(),
                     size: f.size,
                     got: f.got,
@@ -3533,6 +3559,7 @@ impl Client {
         });
         let mut row = EphRow {
             m,
+            server: key.to_owned(),
             left: countdown(e.until.saturating_duration_since(now)),
             files,
             status,
@@ -3896,7 +3923,15 @@ fn eph_message(e: Rc<EphRow>, th: &Theme) -> El {
                 .max_w(360.0)
                 .radius(RADIUS_S)
                 .fill(th.surface)
-                .child(icon("file", 20.0, th.text_3))
+                .child(icon(
+                    if f.film == Some(false) {
+                        "music"
+                    } else {
+                        "file"
+                    },
+                    20.0,
+                    th.text_3,
+                ))
                 .child(parts::small(f.name.clone(), th.text).truncate())
                 .child(
                     parts::small(
@@ -3921,6 +3956,23 @@ fn eph_message(e: Rc<EphRow>, th: &Theme) -> El {
                         }),
                 );
             } else if let Some(data) = &f.data {
+                if let Some(film) = f.film {
+                    let (key, held) = (f.key.clone(), data.clone());
+                    tile = tile.children(super::rich::play_button(
+                        &format!("eph-{id}-{i}"),
+                        &f.key,
+                        &f.name,
+                        f.played.as_ref(),
+                        th,
+                        move |s| {
+                            s.send(Cmd::PlayHeld {
+                                id: key.clone(),
+                                film,
+                                data: held.clone(),
+                            })
+                        },
+                    ));
+                }
                 let (name, data) = (f.name.clone(), data.clone());
                 tile = tile.child(
                     parts::icon_btn(format!("chat-eph-save-{id}-{i}"), "download", false, th)
@@ -3930,7 +3982,33 @@ fn eph_message(e: Rc<EphRow>, th: &Theme) -> El {
                         }),
                 );
             }
-            files = files.child(tile);
+            let film = f.film == Some(true);
+            let player = match &f.played {
+                Some(Played::Now(now)) => Some(super::rich::player_box(
+                    &format!("eph-{id}-{i}"),
+                    now,
+                    film.then(|| super::film::FilmView {
+                        id: f.key.clone(),
+                        name: f.name.clone(),
+                        size: f.size,
+                        save: super::viewer::Save::Eph {
+                            server: e.server.clone(),
+                            id: id.clone(),
+                            author: e.m.author.clone(),
+                            file: i,
+                        },
+                    }),
+                    th,
+                )),
+                _ => None,
+            };
+            files = files.child(super::rich::with_player(
+                player,
+                film,
+                tile,
+                f.played.as_ref(),
+                th,
+            ));
         }
         body = body.child(files);
     }

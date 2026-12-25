@@ -3770,9 +3770,47 @@ impl Client {
         }
     }
 
-    /// Lets go of the pictures of ephemeral messages that are gone, and
-    /// closes the viewer on one: nothing of them outlasts them.
+    /// What of ephemeral messages plays, or was asked to, and is gone with
+    /// its message, by its key ([`chat::eph_key`]).
+    fn gone_eph_plays(&self) -> Vec<String> {
+        let mut keys: Vec<String> = self
+            .more
+            .played
+            .keys()
+            .cloned()
+            .chain(self.players.iter().filter_map(|p| p.look().map(|l| l.id)))
+            .filter(|k| k.starts_with(chat::EPH_KEY))
+            .collect();
+        keys.sort();
+        keys.dedup();
+        if !keys.is_empty() {
+            let here: std::collections::HashSet<String> = self
+                .servers
+                .iter()
+                .flat_map(|s| s.ephemeral.iter().map(move |e| (s, e)))
+                .flat_map(|(s, e)| {
+                    (0..e.files.len()).map(move |i| chat::eph_key(&s.key, &e.author, &e.id, i))
+                })
+                .collect();
+            keys.retain(|k| !here.contains(k));
+        }
+        keys
+    }
+
+    /// Lets go of the pictures of ephemeral messages that are gone, ends
+    /// what plays of them, and closes the viewer or the film on one:
+    /// nothing of them outlasts them.
     pub(super) fn forget_gone_eph(&mut self) {
+        for key in self.gone_eph_plays() {
+            if matches!(&self.dialog, Some(Dialog::Film(v)) if v.id == key) {
+                self.dialog = None;
+            }
+            // What plays goes from the map once its player has ended.
+            if !matches!(self.more.played.get(&key), Some(chat::Played::Now(_))) {
+                self.more.played.remove(&key);
+            }
+            self.send(Cmd::StopFile(key));
+        }
         let here = |servers: &[Server], w: &Wanted| match w {
             Wanted::Eph {
                 server, id, author, ..
@@ -6698,6 +6736,9 @@ mod tests {
         assert!(s.eph_file("x", "mallory", 0).is_none());
         assert!(s.eph_file("x", "alice", 0).is_some());
         assert!(s.eph_file("x", "alice", 1).is_none());
+        // Nor does what plays of the one stand under the other.
+        let key = |author: &str| chat::eph_key("https://s", author, "x", 0);
+        assert_ne!(key("alice"), key("mallory"));
     }
 
     // fix-08: R15-9, on the picture cache from main.

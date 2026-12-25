@@ -279,6 +279,13 @@ pub enum Cmd {
     PlayFile(Option<PlayFile>),
     /// Stops the file of the chat `id` that plays, or is on its way.
     StopFile(String),
+    /// Plays a sound or a film the window holds (an ephemeral message's,
+    /// checked against its signed hash as it came), under this id.
+    PlayHeld {
+        id: String,
+        film: bool,
+        data: Arc<Vec<u8>>,
+    },
     /// A sound of the soundboard, from the server's files or from one's
     /// own, at a volume of 0 to 1.
     PlaySound {
@@ -3132,6 +3139,7 @@ impl Worker {
             Cmd::PlayFile(Some(file)) => self.play_file(file),
             Cmd::PlayFile(None) => self.stop_files(),
             Cmd::StopFile(id) => self.stop_file(&id),
+            Cmd::PlayHeld { id, film, data } => self.play_held(id, film, data),
             Cmd::PlaySound { sound, volume } => self.play_sound(sound, volume),
             Cmd::SoundVolume(volume) => self.sound_volume(volume),
             Cmd::Silenced(silenced) => {
@@ -3559,6 +3567,46 @@ impl Worker {
         }
     }
 
+    /// Before the file `id` is asked for: it starts over, and the one asked
+    /// for longest ago makes way where as many as play are on their way.
+    fn make_way(&mut self, id: &str) {
+        self.stop_file(id);
+        if self.files_asked.len() >= schatter_audio::FILES {
+            let (_, oldest) = self.files_asked[0].clone();
+            self.stop_file(&oldest);
+        }
+    }
+
+    /// The file `id` is on its way to a player, under the number returned.
+    fn file_asked(&mut self, id: &str) -> u64 {
+        self.file_gen = self.file_gen.wrapping_add(1);
+        self.files_asked.push((self.file_gen, id.to_owned()));
+        self.tell(Update::FilePlay {
+            id: id.to_owned(),
+            how: Playing::Checking,
+        });
+        self.file_gen
+    }
+
+    /// Plays a file of an ephemeral message, whose bytes are in memory and
+    /// go nowhere else: 8 MB at most, and as many at once as any
+    /// ([`Self::play_file`]).
+    fn play_held(&mut self, id: String, film: bool, data: Arc<Vec<u8>>) {
+        self.make_way(&id);
+        let gen_ = self.file_asked(&id);
+        let side = self.side_tx.clone();
+        tokio::spawn(async move {
+            // A copy: the player takes a file's bytes apart in place.
+            let bytes = Arc::unwrap_or_clone(data);
+            let media = if film {
+                crate::film::Media::Film(bytes)
+            } else {
+                crate::film::Media::Sound(bytes)
+            };
+            let _ = side.send(Side::FileDecoded(gen_, id, Ok(media))).await;
+        });
+    }
+
     /// Plays a sound or a film of a message: fetched whole, up to
     /// [`film::SOUND_BYTES`] (a film [`film::FILM_BYTES`]), held to the
     /// hash its author signed, then read and decoded on a player's
@@ -3569,11 +3617,7 @@ impl Worker {
     /// over. Never the server's word for what it is: what its sender said
     /// (`film`) chooses the decoder, and the bytes have to be that.
     fn play_file(&mut self, file: PlayFile) {
-        self.stop_file(&file.id);
-        if self.files_asked.len() >= schatter_audio::FILES {
-            let (_, oldest) = self.files_asked[0].clone();
-            self.stop_file(&oldest);
-        }
+        self.make_way(&file.id);
         let failed = |this: &mut Self, why: &str| {
             this.tell(Update::FilePlay {
                 id: file.id.clone(),
@@ -3604,13 +3648,7 @@ impl Worker {
             schatter_core::http::encode(&fetch::safe_name(&file.name)),
             schatter_core::http::encode(&conn.file_key)
         );
-        self.file_gen = self.file_gen.wrapping_add(1);
-        let gen_ = self.file_gen;
-        self.files_asked.push((gen_, file.id.clone()));
-        self.tell(Update::FilePlay {
-            id: file.id.clone(),
-            how: Playing::Checking,
-        });
+        let gen_ = self.file_asked(&file.id);
         let (side, tasks) = (self.side_tx.clone(), self.file_tasks.clone());
         tasks.fetch_add(1, Ordering::Relaxed);
         tokio::spawn(async move {

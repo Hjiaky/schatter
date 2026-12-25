@@ -789,6 +789,80 @@ fn pictures_of(m: &MsgRow) -> Vec<Shown> {
         .collect()
 }
 
+/// The button on a tile that plays its file (`play`), or stops it where
+/// it plays; none while it is on its way.
+pub fn play_button(
+    place: &str,
+    id: &str,
+    name: &str,
+    played: Option<&Played>,
+    th: &Theme,
+    play: impl Fn(&mut Client) + 'static,
+) -> Option<El> {
+    match played {
+        Some(Played::Checking) => None,
+        Some(Played::Now(_)) => {
+            let id = id.to_owned();
+            Some(
+                parts::icon_btn(format!("stop-{place}"), "x", false, th)
+                    .named(tp("native.file.stop", &[("name", name)]))
+                    .on_press(move |s: &mut Client| s.send(crate::net::Cmd::StopFile(id.clone()))),
+            )
+        }
+        _ => Some(
+            parts::icon_btn(format!("play-{place}"), "play", false, th)
+                .named(tp("chat.file.play", &[("name", name)]))
+                .on_press_tx(move |s: &mut Client, _| play(s)),
+        ),
+    }
+}
+
+/// The player of a file: a film (`view`) with its picture, a sound's
+/// controls as wide as the tile, so that its seek bar is not shorter than
+/// its volume.
+pub fn player_box(
+    place: &str,
+    now: &super::film::Now,
+    view: Option<super::film::FilmView>,
+    th: &Theme,
+) -> El {
+    match view {
+        Some(view) => super::film::film_box(place, now, view, th),
+        None => row()
+            .w(360.0)
+            .px(S2)
+            .py(S1)
+            .radius(RADIUS_S)
+            .fill(th.surface)
+            .child(super::film::controls(place, now, false, None, th.text, th)),
+    }
+}
+
+/// A file's tile under its player, as the web's, and why it did not play
+/// below them.
+pub fn with_player(
+    player: Option<El>,
+    film: bool,
+    tile: El,
+    played: Option<&Played>,
+    th: &Theme,
+) -> El {
+    let failed = match played {
+        Some(Played::Failed(why)) => Some(why.clone()),
+        _ => None,
+    };
+    col()
+        .max_w(if film && player.is_some() {
+            super::film::FILM_W
+        } else {
+            360.0
+        })
+        .gap(S1)
+        .children(player)
+        .child(tile)
+        .children(failed.map(|why| parts::small(why, th.danger).wrap()))
+}
+
 /// The files of a message: pictures as pictures, the rest as tiles.
 pub fn files(m: &MsgRow, th: &Theme) -> El {
     let mut out = row().flex_wrap().gap(S2).pt(S1);
@@ -968,6 +1042,7 @@ pub fn files(m: &MsgRow, th: &Theme) -> El {
                         .key(format!("file-checking-{}-{i}", m.id)),
                 );
             }
+            let place = format!("{}-{i}", m.id);
             if playable {
                 let file = crate::net::PlayFile {
                     id: key.clone(),
@@ -977,35 +1052,21 @@ pub fn files(m: &MsgRow, th: &Theme) -> El {
                     name: f.name.clone(),
                     size: f.size,
                 };
-                match &f.played {
-                    Some(Played::Checking) => {}
-                    Some(Played::Now(_)) => {
-                        let id = key.clone();
-                        tile = tile.child(
-                            parts::icon_btn(format!("stop-{}-{i}", m.id), "x", false, th)
-                                .named(tp("native.file.stop", &[("name", &f.name)]))
-                                .on_press(move |s: &mut Client| {
-                                    s.send(crate::net::Cmd::StopFile(id.clone()))
-                                }),
-                        );
-                    }
-                    _ => {
-                        tile = tile.child(
-                            parts::icon_btn(format!("play-{}-{i}", m.id), "play", false, th)
-                                .named(tp("chat.file.play", &[("name", &f.name)]))
-                                .on_press_tx(move |s: &mut Client, _| {
-                                    if let Some((server, _)) = s.rows_for.clone() {
-                                        s.send(crate::net::Cmd::PlayFile(Some(
-                                            crate::net::PlayFile {
-                                                server,
-                                                ..file.clone()
-                                            },
-                                        )));
-                                    }
-                                }),
-                        );
-                    }
-                }
+                tile = tile.children(play_button(
+                    &place,
+                    &key,
+                    &f.name,
+                    f.played.as_ref(),
+                    th,
+                    move |s| {
+                        if let Some((server, _)) = s.rows_for.clone() {
+                            s.send(crate::net::Cmd::PlayFile(Some(crate::net::PlayFile {
+                                server,
+                                ..file.clone()
+                            })));
+                        }
+                    },
+                ));
             }
             let at = key.clone();
             tile = tile.child(
@@ -1024,50 +1085,20 @@ pub fn files(m: &MsgRow, th: &Theme) -> El {
                         }
                     }),
             );
-            let failed = match &f.played {
-                Some(Played::Failed(why)) => Some(why.clone()),
-                _ => None,
-            };
-            let place = format!("{}-{i}", m.id);
-            // A film above its tile, as the web's video; a sound's
-            // controls too, as wide as the tile, so that its seek bar is
-            // not shorter than its volume.
-            let shown = now.filter(|_| film).map(|n| {
-                super::film::film_box(
-                    &place,
-                    n,
-                    super::film::FilmView {
-                        id: key.clone(),
-                        name: f.name.clone(),
-                        size: f.size,
+            let player = now.map(|n| {
+                let view = film.then(|| super::film::FilmView {
+                    id: key.clone(),
+                    name: f.name.clone(),
+                    size: f.size,
+                    save: Save::File {
                         server: String::new(),
                         hash: f.hash.clone(),
+                        size: f.size,
                     },
-                    th,
-                )
+                });
+                player_box(&place, n, view, th)
             });
-            let heard = now.filter(|_| !film).map(|n| {
-                row()
-                    .w(360.0)
-                    .px(S2)
-                    .py(S1)
-                    .radius(RADIUS_S)
-                    .fill(th.surface)
-                    .child(super::film::controls(&place, n, false, None, th.text, th))
-            });
-            out = out.child(
-                col()
-                    .max_w(if shown.is_some() {
-                        super::film::FILM_W
-                    } else {
-                        360.0
-                    })
-                    .gap(S1)
-                    .children(shown)
-                    .children(heard)
-                    .child(tile)
-                    .children(failed.map(|why| parts::small(why, th.danger).wrap())),
-            );
+            out = out.child(with_player(player, film, tile, f.played.as_ref(), th));
         }
     }
     out
