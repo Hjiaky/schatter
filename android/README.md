@@ -12,7 +12,7 @@ in one line that it is played on a computer.
 
 | Path | What it is |
 |---|---|
-| `rust/` | the crate behind JNI, a workspace of its own. `engine.rs` runs a connection per server and gathers what changed; `chat.rs`, `voice.rs`, `media.rs` are an area each, with its commands and updates; `pure.rs` answers questions that need no server; `jni.rs` is the door |
+| `rust/` | the crate behind JNI, a workspace of its own. `engine.rs` runs a connection per server and gathers what changed; `chat.rs`, `voice.rs`, `media.rs` are an area each, with its commands and updates; `skin.rs` draws the pictures out of cases with the native client's crate (`native/crates/skin`); `pure.rs` answers questions that need no server; `jni.rs` is the door |
 | `app/…/core/` | the other side of the door: `Core.kt` keeps the state as flows and sends commands, `Wire.kt` the protocol's shapes, `State.kt` the app's |
 | `app/…/platform/` | what only a phone has: storage and the Keystore, notifications, the service of a call, sound in and out |
 | `app/…/ui/` | the screens. `Nav.kt` says where one is and lists everything that can open (`Place`), `Places.kt` what draws each; `parts/` the shared controls; `theme/` colours, spaces, type |

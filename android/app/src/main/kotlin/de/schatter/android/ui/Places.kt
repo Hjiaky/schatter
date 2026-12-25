@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import de.schatter.android.ui.cards.CollectionPage
+import de.schatter.android.ui.cards.GiftCasesSheet
 import de.schatter.android.ui.chat.AttachSheet
 import de.schatter.android.ui.chat.EmojiSheet
 import de.schatter.android.ui.chat.EphemeralSheet
@@ -59,6 +60,7 @@ fun BoxScope.SheetOf(place: Place) = when (place) {
     is Place.Poke -> PokeSheet(place.server, place.user)
     is Place.Notifications -> NotificationsSheet(place.server, place.channel)
     is Place.Soundboard -> SoundboardSheet(place.server)
+    is Place.GiftCases -> GiftCasesSheet(place.server, place.user)
     is Place.Confirm -> ConfirmSheet(place)
     else -> error("$place is a page")
 }

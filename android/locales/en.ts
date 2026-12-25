@@ -7,4 +7,6 @@ export default {
   'android.voice.connecting': 'Connecting to voice…',
   'android.voice.reconnecting': 'Voice reconnecting…',
   'android.back': 'Back',
+  'android.cases.fewer': 'One fewer',
+  'android.cases.more': 'One more',
 };

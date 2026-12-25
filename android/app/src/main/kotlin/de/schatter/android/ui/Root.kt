@@ -23,6 +23,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import de.schatter.android.AppState
+import de.schatter.android.ui.cards.CaseNews
 import de.schatter.android.ui.parts.Say
 import de.schatter.android.ui.setup.Welcome
 import de.schatter.android.ui.shell.Shell
@@ -52,6 +53,7 @@ fun Root(state: AppState) {
                     Box(Modifier.fillMaxSize().background(look.surface)) { Page(page) }
                 }
                 for ((at, sheet) in nav.sheets.withIndex()) key(at, sheet) { SheetOf(sheet) }
+                CaseNews(Modifier.align(Alignment.TopCenter))
                 Remark(nav)
             }
         }

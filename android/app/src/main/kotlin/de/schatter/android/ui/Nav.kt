@@ -76,6 +76,8 @@ sealed interface Place {
     data object Call : Place
     // cards
     data class Collection(val server: String) : Place
+    /** The owner gives cases: to [user], or to someone chosen there. */
+    data class GiftCases(val server: String, val user: String? = null) : Place
     // settings and the bell
     data class Settings(val tab: String = "profile") : Place
     data object Inbox : Place
