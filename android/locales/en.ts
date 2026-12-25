@@ -7,4 +7,5 @@ export default {
   'android.voice.connecting': 'Connecting to voice…',
   'android.voice.reconnecting': 'Voice reconnecting…',
   'android.back': 'Back',
+  'android.composer.blocked': 'You blocked {name}. Unblock them to write here.',
 };
