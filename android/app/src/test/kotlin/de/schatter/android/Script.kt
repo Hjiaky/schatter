@@ -7,6 +7,7 @@ import de.schatter.android.platform.Seal
 import java.util.Collections
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import org.junit.rules.ExternalResource
 
 /** There is no Keystore in a test. */
 object OpenSeal : Seal {
@@ -32,6 +33,33 @@ class ScriptDoor : Door {
 }
 
 /**
+ * Ends the apps a test made, so that nothing of them plays on into the tests after it: they share a
+ * process. A class that makes one has this as a rule; [Water.app] enters its own, others go
+ * through [add]. It is around the screen's rule, which lets go of the app first.
+ *
+ *     @get:Rule(order = Apps.FIRST) val apps = Apps()
+ */
+class Apps : ExternalResource() {
+    fun add(app: AppState): AppState = app.also { made += it }
+
+    override fun after() {
+        val all = made.toList()
+        made.clear()
+        all.forEach(AppState::close)
+        val until = System.currentTimeMillis() + 5000
+        while (Thread.getAllStackTraces().keys.any { it.name == "schatter-player" || it.name == "schatter-recorder" }) {
+            check(System.currentTimeMillis() < until) { "the sound of a call goes on" }
+            Thread.sleep(5)
+        }
+    }
+
+    companion object {
+        const val FIRST = -2
+        internal val made = mutableListOf<AppState>()
+    }
+}
+
+/**
  * A server with a few people in it, for pictures of screens and for trying them: `Still Water`,
  * as in the README of the project. `gus` is who holds the phone.
  */
@@ -54,7 +82,8 @@ object Water {
     fun member(id: String, name: String, role: String = "regular", online: Boolean = true, more: String = "") =
         """{"id":"$id","name":"$name","role":"$role","online":$online$more}"""
 
-    const val FEATURES = """["act","mention","read","reply","react","files","dm","archive","poke","soundboard","avatar","card","cases","voice_text","bots","ephemeral","acl","notify","guests","skin","icon","dm_settings","presence"]"""
+    /** All a server has today (server/src/proto.rs, `FEATURES`). */
+    const val FEATURES = """["msg2","act","mod","edit","reply","react","read","mention","acl","dm","presence","avatar","sound","files","codecs","archive","eph","poke","table","table_switch","voice_text","card","cases","cases_switch","regular","screen_title","guests","files_all","bot"]"""
 
     fun online() = """{"area":"server","t":"online","server":"$URL","id":"${"f".repeat(64)}","who":"$gus","prefs":{},"blocked":[],"dm_open":true,"soundboard":{"slots":{"member":0,"mod":4,"admin":8},"sounds":[]},"storage":{"used":52428800,"quota":1073741824},"cases":null,"cases_group":null}"""
 
@@ -94,12 +123,13 @@ object Water {
     fun log(channel: String = GENERAL, messages: List<String> = talk) =
         """{"area":"chat","t":"log","server":"$URL","channel":"$channel","messages":$messages,"more_before":false,"more_after":false,"loaded":true}"""
 
-    /** The app, with this server in it and Gus logged in. */
+    /** The app, with this server in it and Gus logged in. The test has [Apps] as a rule, which ends it. */
     fun app(context: Context, door: ScriptDoor): AppState {
         context.getSharedPreferences("schatter", Context.MODE_PRIVATE).edit()
             .putString("identity.sealed", "1".repeat(64)).putString("identity.name", "Gus")
             .putString("servers", """[{"base":"$URL","name":"Still Water"}]""").commit()
         val app = AppState(context, door, OpenSeal)
+        Apps.made += app
         for (u in listOf(online(), state(), ready(), log())) door.tell(u)
         val until = System.currentTimeMillis() + 5000
         while (app.core.server(URL)?.logs?.containsKey(GENERAL) != true) {

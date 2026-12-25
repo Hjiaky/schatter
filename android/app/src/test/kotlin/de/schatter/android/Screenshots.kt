@@ -19,6 +19,7 @@ import org.robolectric.annotation.GraphicsMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [36], qualifiers = "w411dp-h891dp-xhdpi", application = android.app.Application::class)
 class Screenshots {
+    @get:Rule(order = Apps.FIRST) val apps = Apps()
     @get:Rule val compose = createComposeRule()
 
     private fun shot(name: String, settings: (Settings) -> Settings = { it.copy(theme = "moss-dark") }, before: (AppState) -> Unit = {}) {
@@ -38,7 +39,7 @@ class Screenshots {
 
     @Test fun welcome() {
         val context = ApplicationProvider.getApplicationContext<android.app.Application>()
-        val app = AppState(context, ScriptDoor(), OpenSeal)
+        val app = apps.add(AppState(context, ScriptDoor(), OpenSeal))
         app.store.set { it.copy(theme = "moss-dark") }
         compose.setContent { Root(app) }
         compose.onRoot().captureRoboImage("screenshots/welcome.png")

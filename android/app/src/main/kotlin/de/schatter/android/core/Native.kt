@@ -1,6 +1,6 @@
 package de.schatter.android.core
 
-/** The door to the Rust core (android/rust/src/jni.rs). Only [NativeDoor] goes through it. */
+/** The door to the Rust core (android/rust/src/jni.rs). Only [NativeDoor] goes through it, and `NativeSound`. */
 internal object Native {
     init {
         // The unit tests bring the library built for their own machine.
@@ -15,7 +15,16 @@ internal object Native {
     @JvmStatic external fun ask(what: String, a: String?, b: String?): String?
     @JvmStatic external fun mic(samples: FloatArray)
     @JvmStatic external fun speaker(out: FloatArray)
+
+    /** The next picture of a watched screen; waits [millis], a second at most. For one thread. */
+    @JvmStatic external fun picture(millis: Int): ScreenPicture?
 }
+
+/**
+ * An encoded picture of [user]'s screen: [mime] is `video/x-vnd.on2.vp8` or `video/avc` (with start
+ * codes), [key] says that it can be shown without the ones before it. Made in Rust.
+ */
+class ScreenPicture(val user: String, val mime: String, val key: Boolean, val data: ByteArray)
 
 /** What [Core] needs of the Rust side; a test of a screen puts updates of its own in. */
 interface Door {
