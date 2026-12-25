@@ -340,10 +340,11 @@ class ConversationsTest {
         de.schatter.android.ui.Words.use(app.store.settings.value.language)
         for (u in listOf(Harbor.online(""""${Harbor.mei}","${Harbor.ada}","${Harbor.gone}""""), Harbor.state(), Harbor.ready())) door.tell(u)
         until { app.core.server(Harbor.URL)?.ready == true }
+        val theme = app.store.settings.value.theme
         compose.setContent {
             val density = LocalDensity.current
             CompositionLocalProvider(LocalDensity provides Density(density.density, scale), LocalApp provides app) {
-                SchatterTheme(app.store.settings.value.theme) {
+                SchatterTheme(theme) {
                     Box(Modifier.fillMaxSize().background(look.surface).padding(24.dp)) { DmSettings(harbor()) }
                 }
             }

@@ -39,12 +39,12 @@ mod readmarks;
 #[path = "../../../native/src/retry.rs"]
 mod retry;
 pub mod skin;
+pub mod sounds;
 /// When what happens in the opening of a case, and how it sounds: the
 /// native client's, which is the web client's (`client/src/lib/unbox.ts`).
 #[allow(dead_code)]
 #[path = "../../../native/src/unbox.rs"]
 mod unbox;
-pub mod sounds;
 pub mod upload;
 pub mod voice;
 
