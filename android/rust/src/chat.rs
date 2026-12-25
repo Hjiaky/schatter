@@ -425,7 +425,7 @@ impl Worker {
                     state.log(&channel).is_some_and(|log| log.loaded)
                 });
                 if !loaded && !conn.chat.fetches.contains_key(&channel) {
-                    self.fetch(&server, &channel, What::Newest);
+                    self.fetch_page(&server, &channel, What::Newest);
                 }
                 self.flush_soon();
             }
@@ -448,7 +448,7 @@ impl Worker {
                         }
                 }) {
                     let what = if newer { What::After } else { What::Before };
-                    self.fetch(&server, &channel, what);
+                    self.fetch_page(&server, &channel, what);
                 }
             }
             Cmd::Around {
@@ -460,7 +460,7 @@ impl Worker {
                     .log(&server, &channel)
                     .is_some_and(|log| log.loaded && log.messages.iter().any(|m| m.id == id));
                 if !held {
-                    self.fetch(&server, &channel, What::Around(id));
+                    self.fetch_page(&server, &channel, What::Around(id));
                 }
             }
             Cmd::Newest { server, channel } => self.newest(&server, &channel),
@@ -564,7 +564,7 @@ impl Worker {
 
     /// Has a page sent for, after the one that is on its way. A page
     /// further up or down is not queued: whoever is there asks again.
-    fn fetch(&mut self, server: &str, channel: &str, what: What) {
+    fn fetch_page(&mut self, server: &str, channel: &str, what: What) {
         let Some(conn) = self.conns.get_mut(server) else {
             return;
         };
@@ -646,7 +646,7 @@ impl Worker {
             .and_then(|c| c.chat.fetches.get(channel))
             .is_some_and(|f| f.what.anew() || f.then.is_some());
         if !there || leaving {
-            self.fetch(server, channel, What::Newest);
+            self.fetch_page(server, channel, What::Newest);
         }
     }
 
@@ -681,7 +681,7 @@ impl Worker {
         let newest = messages.last().map_or(i64::MIN, |m| m.seq);
         live.retain(|m| m.seq > newest && !more_after);
         if let Some(what) = fetch.then.or(nothing.then_some(What::Newest)) {
-            self.fetch(server, channel, what);
+            self.fetch_page(server, channel, what);
         }
         live
     }
@@ -878,7 +878,7 @@ impl Worker {
             self.send_for(server, &channel);
         }
         for (channel, what) in wanted {
-            self.fetch(server, &channel, what);
+            self.fetch_page(server, &channel, what);
         }
         for (channel, ids) in lost {
             for ids in ids.chunks(NAMES) {
@@ -1061,7 +1061,7 @@ impl Worker {
             .cloned()
             .collect();
         for channel in gone {
-            self.fetch(server, &channel, What::Newest);
+            self.fetch_page(server, &channel, What::Newest);
         }
         if self
             .conns

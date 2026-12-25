@@ -52,6 +52,8 @@ import de.schatter.android.core.Server
 import de.schatter.android.core.VoiceState
 import de.schatter.android.ui.Place
 import de.schatter.android.ui.app
+import de.schatter.android.ui.parts.IconButton
+import de.schatter.android.ui.Nav
 import de.schatter.android.ui.chat.Composer
 import de.schatter.android.ui.chat.MessageList
 import de.schatter.android.ui.parts.Bar

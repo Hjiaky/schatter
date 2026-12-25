@@ -51,7 +51,7 @@ import java.util.TimeZone
 import kotlin.concurrent.thread
 
 /** A server with moderation in it, that answers what a page of it asks. */
-internal object Harbour {
+internal object Crew {
     const val ROPES = "0000000000000000000000000000000a"
     val nico = "1".repeat(64)
     val ada = "2".repeat(64)
@@ -151,7 +151,7 @@ class ModerationTest {
     private fun until(holds: () -> Boolean) = compose.waitUntil(8000) { compose.waitForIdle(); holds() }
     private fun press(what: String) = compose.onAllNodesWithText(what).onLast().performClick()
 
-    private fun open(user: String? = null, app: AppState = Harbour.app(door), language: String = "en"): AppState {
+    private fun open(user: String? = null, app: AppState = Crew.app(door), language: String = "en"): AppState {
         app.store.set { it.copy(language = language, theme = "moss-dark", lessMotion = true) }
         app.nav.to(Place.Moderation(Water.URL, user))
         compose.setContent { Root(app) }
@@ -175,13 +175,13 @@ class ModerationTest {
         """{"k":"timeout","user":"${Water.jonas}","until":${Water.AT}}""" to "timed out Jonas until Dec 25, 2025, 6:40:00 PM",
         """{"k":"timeout","user":"${Water.jonas}","until":${Water.AT},"reason":"too loud"}""" to "timed out Jonas until Dec 25, 2025, 6:40:00 PM — too loud",
         """{"k":"timeout","user":"${Water.jonas}","until":null}""" to "ended the timeout of Jonas",
-        """{"k":"kick","user":"${Harbour.old}"}""" to "kicked Old Tom from the server",
-        """{"k":"kick","user":"${Harbour.old}","reason":"r"}""" to "kicked Old Tom from the server — r",
-        """{"k":"ban","user":"${Harbour.spam}"}""" to "banned 33333333",
-        """{"k":"ban","user":"${Harbour.old}","reason":"r"}""" to "banned Old Tom — r",
-        """{"k":"ban","user":"${Harbour.old}","purge":3600}""" to "banned Old Tom and deleted their recent messages",
-        """{"k":"ban","user":"${Harbour.old}","purge":3600,"reason":"r","block_addr":true}""" to "banned Old Tom and deleted their recent messages — r",
-        """{"k":"unban","user":"${Harbour.old}"}""" to "lifted the ban on Old Tom",
+        """{"k":"kick","user":"${Crew.old}"}""" to "kicked Old Tom from the server",
+        """{"k":"kick","user":"${Crew.old}","reason":"r"}""" to "kicked Old Tom from the server — r",
+        """{"k":"ban","user":"${Crew.spam}"}""" to "banned 33333333",
+        """{"k":"ban","user":"${Crew.old}","reason":"r"}""" to "banned Old Tom — r",
+        """{"k":"ban","user":"${Crew.old}","purge":3600}""" to "banned Old Tom and deleted their recent messages",
+        """{"k":"ban","user":"${Crew.old}","purge":3600,"reason":"r","block_addr":true}""" to "banned Old Tom and deleted their recent messages — r",
+        """{"k":"unban","user":"${Crew.old}"}""" to "lifted the ban on Old Tom",
         """{"k":"voice_mute","user":"${Water.mei}","on":true}""" to "muted Mei in voice",
         """{"k":"voice_mute","user":"${Water.mei}","on":false}""" to "let Mei speak again",
         """{"k":"voice_kick","user":"${Water.mei}"}""" to "disconnected Mei from voice",
@@ -198,7 +198,7 @@ class ModerationTest {
         """{"k":"channel_update","id":"${Water.BOATS}","position":3}""" to "moved the channel boats in the list",
         """{"k":"channel_update","id":"x","position":3}""" to "moved a channel that no longer exists",
         """{"k":"channel_update","id":"${Water.BOATS}","position":3,"topic":"t"}""" to "changed a channel",
-        """{"k":"acl_set","channel":"${Water.BOATS}","perm":"send","subjects":["r:mod","g:${Harbour.ROPES}","u:${Water.mei}","g:gone"]}""" to
+        """{"k":"acl_set","channel":"${Water.BOATS}","perm":"send","subjects":["r:mod","g:${Crew.ROPES}","u:${Water.mei}","g:gone"]}""" to
             "changed access to the channel boats — Write messages: Moderators and up, Ropes, Mei, a deleted group",
         """{"k":"acl_set","channel":"${Water.BOATS}","perm":"view","subjects":null}""" to "changed access to the channel boats — See the channel: the default again",
         """{"k":"acl_set","channel":"x","perm":"view","subjects":["r:member"]}""" to
@@ -207,15 +207,15 @@ class ModerationTest {
             "changed the access defaults for all channels — Delete others' messages: Moderators and up",
         """{"k":"acl_set","channel":"","perm":"fly","subjects":null}""" to "changed an access list",
         """{"k":"group_create","name":"Crew"}""" to "created the group Crew",
-        """{"k":"group_update","id":"${Harbour.ROPES}","name":"Crew"}""" to "renamed a group to Crew",
-        """{"k":"group_update","id":"${Harbour.ROPES}","name":"Crew","color":"#ffffff"}""" to "renamed a group to Crew and changed its colour",
-        """{"k":"group_update","id":"${Harbour.ROPES}","color":"#ffffff"}""" to "changed the colour of the group Ropes",
+        """{"k":"group_update","id":"${Crew.ROPES}","name":"Crew"}""" to "renamed a group to Crew",
+        """{"k":"group_update","id":"${Crew.ROPES}","name":"Crew","color":"#ffffff"}""" to "renamed a group to Crew and changed its colour",
+        """{"k":"group_update","id":"${Crew.ROPES}","color":"#ffffff"}""" to "changed the colour of the group Ropes",
         """{"k":"group_update","id":"x","color":"#ffffff"}""" to "changed the colour of a group that no longer exists",
         """{"k":"group_update","id":"x"}""" to "changed a group",
         """{"k":"group_delete","id":"x"}""" to "deleted a group",
-        """{"k":"group_member","group":"${Harbour.ROPES}","user":"${Water.mei}","on":true}""" to "added Mei to the group Ropes",
+        """{"k":"group_member","group":"${Crew.ROPES}","user":"${Water.mei}","on":true}""" to "added Mei to the group Ropes",
         """{"k":"group_member","group":"x","user":"${Water.mei}","on":true}""" to "added Mei to a group that no longer exists",
-        """{"k":"group_member","group":"${Harbour.ROPES}","user":"${Water.mei}","on":false}""" to "removed Mei from the group Ropes",
+        """{"k":"group_member","group":"${Crew.ROPES}","user":"${Water.mei}","on":false}""" to "removed Mei from the group Ropes",
         """{"k":"group_member","group":"x","user":"${Water.mei}","on":false}""" to "removed Mei from a group that no longer exists",
         """{"k":"server_update","name":"Rough Water"}""" to "renamed the server to Rough Water",
         """{"k":"server_update","invites_by":"member"}""" to "allowed every member to create invites",
@@ -229,7 +229,7 @@ class ModerationTest {
         """{"k":"cases","on":true}""" to "switched cases on",
         """{"k":"cases","on":false}""" to "switched cases off",
         """{"k":"cases","on":true,"group":"x"}""" to "changed the settings for cases",
-        """{"k":"cases","group":"${Harbour.ROPES}"}""" to "let the group Ropes earn cases",
+        """{"k":"cases","group":"${Crew.ROPES}"}""" to "let the group Ropes earn cases",
         """{"k":"cases","group":"x"}""" to "let a group earn cases that no longer exists",
         """{"k":"cases","group":""}""" to "let no group earn cases any more",
         """{"k":"case_gift","user":"${Water.mei}","n":3}""" to "gave Mei cases: 3",
@@ -243,7 +243,7 @@ class ModerationTest {
 
     @Test
     fun everyActionIsASentenceInBothLanguages() {
-        val server = Harbour.server()
+        val server = Crew.server()
         val marks = setOf("signed", "badSignature", "unsigned", "older", "empty").map { "dialogs.audit.$it" }
         for (language in listOf("en", "de")) {
             Words.use(language)
@@ -278,7 +278,7 @@ class ModerationTest {
 
     @Test
     fun whatNobodyCanReadIsSaidToBeThat() {
-        val server = Harbour.server()
+        val server = Crew.server()
         Words.use("en")
         val unknown = "did something this version of Schatter does not know"
         for (act in listOf(
@@ -320,11 +320,11 @@ class ModerationTest {
     fun aServerThatPagesForeverIsAskedOnlyWhenPressed() {
         var pages = 0
         // Says each time that there is more, at the same place, with an entry given twice.
-        val app = Harbour.app(door) { t, _ ->
+        val app = Crew.app(door) { t, _ ->
             if (t != "audit_get") null
             else {
                 pages++
-                val e = Harbour.entry(20, Water.mei, """{"k":"leave"}""")
+                val e = Crew.entry(20, Water.mei, """{"k":"leave"}""")
                 """{"t":"audit","more":true,"next":20,"entries":[$e,$e]}"""
             }
         }
@@ -363,7 +363,7 @@ class ModerationTest {
         compose.onNode(hasText("Olivia made Mei a moderator") and hasText("· signed", substring = true)).assertExists()
         compose.onNodeWithText("does not know", substring = true).assertExists()
         // Who is banned is no member: their name is asked for.
-        assertTrue(door.asked("members_get").any { Harbour.spam in it.toString() })
+        assertTrue(door.asked("members_get").any { Crew.spam in it.toString() })
     }
 
     // ------------------------------------------------------------------- people
@@ -375,7 +375,7 @@ class ModerationTest {
         compose.onAllNodesWithText("Make member").onFirst().performClick()
         until { door.acts().isNotEmpty() }
         // Those who are here come first.
-        assertEquals("""{"k":"role","user":"${Harbour.nico}","role":"regular"}""", door.acts()[0].toString())
+        assertEquals("""{"k":"role","user":"${Crew.nico}","role":"regular"}""", door.acts()[0].toString())
         compose.onNodeWithText("End timeout").performScrollTo().performClick()
         until { door.acts().size == 2 }
         assertEquals("""{"k":"timeout","user":"${Water.jonas}","until":null}""", door.acts()[1].toString())
@@ -392,13 +392,13 @@ class ModerationTest {
         assertTrue(door.acts().isEmpty())
         press("Lift")
         until { door.acts().isNotEmpty() && door.asked("bans_get").size == 2 }
-        assertEquals("""{"k":"unban","user":"${Harbour.spam}"}""", door.acts().single().toString())
+        assertEquals("""{"k":"unban","user":"${Crew.spam}"}""", door.acts().single().toString())
     }
 
     @Test
     fun aListOfBansWithTheSamePersonTwiceDoesNoHarm() {
-        val b = """{"user":"${Harbour.spam}","name":"A\nB","by":"","at":-1,"until":${Long.MIN_VALUE}}"""
-        open(app = Harbour.app(door) { t, _ -> if (t == "bans_get") """{"t":"bans","bans":[$b,$b,7,{"user":null}]}""" else null })
+        val b = """{"user":"${Crew.spam}","name":"A\nB","by":"","at":-1,"until":${Long.MIN_VALUE}}"""
+        open(app = Crew.app(door) { t, _ -> if (t == "bans_get") """{"t":"bans","bans":[$b,$b,7,{"user":null}]}""" else null })
         press("Bans")
         compose.until("A B")
         assertEquals(1, compose.onAllNodesWithText("Lift").fetchSemanticsNodes().size)
@@ -440,7 +440,7 @@ class ModerationTest {
 
     @Test
     fun whatTheServerRefusesIsSaidAndCanBeTriedAgain() {
-        val app = open(Water.mei, Harbour.app(door) { t, r -> if (t == "act") """{"t":"error","code":"forbidden","message":"You may not do that.","ref":"${'$'}ref"}""" else Harbour.usual(t, r) })
+        val app = open(Water.mei, Crew.app(door) { t, r -> if (t == "act") """{"t":"error","code":"forbidden","message":"You may not do that.","ref":"${'$'}ref"}""" else Crew.usual(t, r) })
         press("Kick from server…")
         compose.until("Kick Mei from server")
         press("Kick from server")
@@ -451,13 +451,13 @@ class ModerationTest {
 
     @Test
     fun aRoleIsGivenAfterSayingWhatItMeans() {
-        open(Harbour.nico)
+        open(Crew.nico)
         compose.onNodeWithText("Make moderator").performScrollTo().performClick()
         compose.until("Make moderator: Nico")
         assertTrue(door.acts().isEmpty())
         press("Make moderator")
         until { door.acts().isNotEmpty() }
-        assertEquals("""{"k":"role","user":"${Harbour.nico}","role":"mod"}""", door.acts().single().toString())
+        assertEquals("""{"k":"role","user":"${Crew.nico}","role":"mod"}""", door.acts().single().toString())
     }
 
     @Test
@@ -469,31 +469,31 @@ class ModerationTest {
 
     @Test
     fun aMemberSeesNoModeration() {
-        open(app = Harbour.app(door, "regular"))
+        open(app = Crew.app(door, "regular"))
         compose.onNodeWithText("Only moderators can do this.").assertExists()
         assertTrue(door.asked("bans_get").isEmpty() && door.asked("audit_get").isEmpty())
     }
 
     @Test
     fun whoMayDoWhatToWhom() {
-        val all = listOf(Water.gus, Water.olivia, Water.mei, Water.jonas, Harbour.nico)
-        fun may(role: String) = Harbour.server(role).let { s -> all.filter { canModerate(s, it) } to all.associateWith { u -> roleSteps(s, u).map { it.role } }.filterValues { it.isNotEmpty() } }
+        val all = listOf(Water.gus, Water.olivia, Water.mei, Water.jonas, Crew.nico)
+        fun may(role: String) = Crew.server(role).let { s -> all.filter { canModerate(s, it) } to all.associateWith { u -> roleSteps(s, u).map { it.role } }.filterValues { it.isNotEmpty() } }
         assertEquals(listOf<String>() to emptyMap<String, List<Role>>(), may("regular"))
-        assertEquals(listOf(Water.jonas, Harbour.nico) to mapOf(Water.jonas to listOf(Role.MEMBER), Harbour.nico to listOf(Role.REGULAR)), may("mod"))
+        assertEquals(listOf(Water.jonas, Crew.nico) to mapOf(Water.jonas to listOf(Role.MEMBER), Crew.nico to listOf(Role.REGULAR)), may("mod"))
         assertEquals(
-            listOf(Water.mei, Water.jonas, Harbour.nico) to mapOf(
-                Water.mei to listOf(Role.REGULAR), Water.jonas to listOf(Role.MEMBER, Role.MOD), Harbour.nico to listOf(Role.REGULAR, Role.MOD),
+            listOf(Water.mei, Water.jonas, Crew.nico) to mapOf(
+                Water.mei to listOf(Role.REGULAR), Water.jonas to listOf(Role.MEMBER, Role.MOD), Crew.nico to listOf(Role.REGULAR, Role.MOD),
             ),
             may("admin"),
         )
-        val owner = Harbour.server("owner")
+        val owner = Crew.server("owner")
         assertEquals(listOf(Role.ADMIN, Role.REGULAR), roleSteps(owner, Water.mei).map { it.role })
         assertFalse(canSetRole(owner, Water.mei, Role.OWNER) || canSetRole(owner, Water.gus, Role.MOD) || canBan(owner, Water.gus))
         // Someone who is no member ranks lowest, but has no role to change.
-        assertTrue(canBan(owner, Harbour.spam))
-        assertFalse(canSetRole(owner, Harbour.spam, Role.MOD))
+        assertTrue(canBan(owner, Crew.spam))
+        assertFalse(canSetRole(owner, Crew.spam, Role.MOD))
         // What each step will mean has words.
-        for (s in listOf(owner, Harbour.server("owner", guests = false))) for (u in all) for (step in roleSteps(s, u)) {
+        for (s in listOf(owner, Crew.server("owner", guests = false))) for (u in all) for (step in roleSteps(s, u)) {
             assertTrue(step.what, Words.find(step.what) != null && Words.find(step.label) != null)
         }
     }
