@@ -317,7 +317,8 @@ class PeopleTest {
         start(Crowd.state(members = Crowd.members(Crowd.me("owner")) + List(2000) { Water.member(Crowd.key(it + 0x10000), "Person $it", online = false) })) {
             it.nav.drawer = Nav.Drawer.MEMBERS
         }
-        until { compose.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().size == 2 }
+        // The chat below the open list is not there for a reader, and its field neither.
+        until { compose.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().size == 1 }
         field().performTextReplacement("person 1999")
         compose.waitForIdle()
         compose.onNode(hasText("Person 1999") and !hasSetTextAction()).assertExists()
