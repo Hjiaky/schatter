@@ -1,6 +1,6 @@
-//! Pictures and files: fetched into the app's cache, sent from the phone.
+//! Pictures and files, fetched into the app's cache; [`crate::upload`] sends.
 //!
-//! NOT BUILT YET, but for the shape (packages "pictures" and "files"). What
+//! NOT BUILT YET, but for the shape (package "pictures"). What
 //! arrives is a server's: it is checked against its hash where there is
 //! one, has an end, and is only ever named by a hash of what was asked for.
 
@@ -25,17 +25,6 @@ pub enum Cmd {
         hash: String,
         name: String,
     },
-    /// Sends the file at `path` (a copy of the app's own) for a message.
-    Upload {
-        server: String,
-        channel: String,
-        /// The app's own name for it, which every word about it carries.
-        id: String,
-        path: String,
-    },
-    Cancel {
-        id: String,
-    },
 }
 
 #[derive(Debug, Serialize)]
@@ -53,19 +42,6 @@ pub enum Update {
         id: String,
         path: Option<String>,
         why: Option<&'static str>,
-    },
-    Progress {
-        id: String,
-        done: u64,
-        size: u64,
-    },
-    Uploaded {
-        id: String,
-        hash: String,
-    },
-    UploadFailed {
-        id: String,
-        why: &'static str,
     },
 }
 

@@ -13,30 +13,33 @@ use serde_json::{Value, json};
 pub struct TestServer {
     pub url: String,
     pub claim: String,
-    _dir: tempfile::TempDir,
+    /// Where it keeps what it is sent.
+    pub dir: tempfile::TempDir,
 }
 
 pub async fn server() -> TestServer {
+    server_with(&[]).await
+}
+
+/// [`server`] with more of its settings.
+pub async fn server_with(more: &[&str]) -> TestServer {
     let dir = tempfile::tempdir().unwrap();
     let data = format!("--data-dir={}", dir.path().display());
-    let server = Server::bind(Config::parse_from([
+    let usual = [
         "schatter",
         "--listen=127.0.0.1:0",
         "--voice-port=0",
         "--voice-ip=127.0.0.1",
         "--guest-mode=off",
         &data,
-    ]))
-    .await
-    .unwrap();
+    ];
+    let server = Server::bind(Config::parse_from(usual.iter().chain(more)))
+        .await
+        .unwrap();
     let url = format!("http://{}", server.addr);
     let claim = server.claim_token.clone().unwrap();
     tokio::spawn(server.serve(std::future::pending()));
-    TestServer {
-        url,
-        claim,
-        _dir: dir,
-    }
+    TestServer { url, claim, dir }
 }
 
 /// The app without its window.

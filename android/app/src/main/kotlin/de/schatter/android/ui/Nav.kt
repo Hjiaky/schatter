@@ -69,6 +69,8 @@ sealed interface Place {
     data class Notifications(val server: String, val channel: String?) : Place
     // files
     data class Files(val server: String, val channel: String?) : Place
+    /** Files shared from another app: where to. */
+    data class SendTo(val files: List<android.net.Uri>) : Place
     data class Picture(val server: String, val message: Message, val file: String) : Place
     // voice
     data class Soundboard(val server: String) : Place

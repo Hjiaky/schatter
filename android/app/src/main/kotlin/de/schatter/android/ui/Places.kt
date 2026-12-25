@@ -15,6 +15,7 @@ import de.schatter.android.ui.chat.ReactSheet
 import de.schatter.android.ui.chat.ReactionsSheet
 import de.schatter.android.ui.files.FilesPage
 import de.schatter.android.ui.files.PicturePage
+import de.schatter.android.ui.files.SendToSheet
 import de.schatter.android.ui.parts.Button
 import de.schatter.android.ui.parts.Kind
 import de.schatter.android.ui.parts.Say
@@ -59,6 +60,7 @@ fun BoxScope.SheetOf(place: Place) = when (place) {
     is Place.Poke -> PokeSheet(place.server, place.user)
     is Place.Notifications -> NotificationsSheet(place.server, place.channel)
     is Place.Soundboard -> SoundboardSheet(place.server)
+    is Place.SendTo -> SendToSheet(place.files)
     is Place.Confirm -> ConfirmSheet(place)
     else -> error("$place is a page")
 }

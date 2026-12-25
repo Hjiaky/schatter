@@ -26,7 +26,7 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use crate::pure::canonical;
-use crate::{chat, media, retry, voice};
+use crate::{chat, media, retry, upload, voice};
 
 /// The most servers there can be, as in the native client.
 pub const MAX_SERVERS: usize = 64;
@@ -88,6 +88,7 @@ pub enum Cmd {
     Chat(chat::Cmd),
     Voice(voice::Cmd),
     Media(media::Cmd),
+    Upload(upload::Cmd),
 }
 
 #[derive(Debug, Deserialize)]
@@ -149,6 +150,7 @@ pub enum Update {
     Chat(chat::Update),
     Voice(voice::Update),
     Media(media::Update),
+    Upload(upload::Update),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -399,6 +401,7 @@ pub(crate) struct Worker {
     pub(crate) voice: voice::Voice,
     #[allow(dead_code)] // until packages "pictures" and "files"
     pub(crate) media: media::Media,
+    pub(crate) uploads: upload::Uploads,
 }
 
 impl Worker {
@@ -410,6 +413,7 @@ impl Worker {
             kept: config.servers,
             voice: voice::Voice::new(out.clone(), sound),
             media: media::Media::new(out.clone(), config.cache),
+            uploads: upload::Uploads::new(out.clone()),
             out,
             net_tx,
             net_rx,
@@ -477,6 +481,7 @@ impl Worker {
             Cmd::Chat(cmd) => self.chat_command(cmd).await,
             Cmd::Voice(cmd) => self.voice_command(cmd).await,
             Cmd::Media(cmd) => self.media_command(cmd).await,
+            Cmd::Upload(cmd) => self.upload_command(cmd).await,
         }
     }
 
@@ -517,6 +522,7 @@ impl Worker {
             }
             ServerCmd::Remove { server } => {
                 if self.conns.remove(&server).is_some() {
+                    self.uploads.forget(&server);
                     self.voice_server_gone(&server).await;
                     self.out
                         .tell(Update::Server(ServerUpdate::Removed { server }))
@@ -642,6 +648,7 @@ impl Worker {
             return;
         };
         conn.close();
+        self.uploads.line(server, None);
         let who = conn.who.clone();
         let mut options = Options::new(server);
         options.invite = conn.invite.clone();
@@ -680,6 +687,7 @@ impl Worker {
         conn.claim = None;
         conn.up_at = Some(Instant::now());
         conn.handle = Some(session.handle());
+        self.uploads.line(&server, Some(session.handle()));
         let tx = self.net_tx.clone();
         let (key, generation) = (server.clone(), conn.generation);
         conn.task = Some(tokio::spawn(async move {
@@ -757,6 +765,7 @@ impl Worker {
             conn.failures = 0;
         }
         conn.close();
+        self.uploads.line(server, None);
         conn.failures = (conn.failures + 1).min(retry::LIMIT);
         match retry::next(conn.failures, unit()) {
             Some(wait) => {
@@ -798,8 +807,8 @@ impl Worker {
                 return;
             }
         };
-        // What the call takes is its own.
-        if self.voice.signal(&server, &frame) {
+        // What the call or an upload takes is its own.
+        if self.voice.signal(&server, &frame) || self.uploads.answer(&server, &frame) {
             return;
         }
         if let Frame::Ready(ready) = &frame {

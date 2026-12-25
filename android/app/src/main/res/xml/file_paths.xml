@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What another app can be given an address of, and nothing else of this one's: a copy of a file
+     that is opened or shared, and the place the camera puts a photo at (ui/files/OpenSave.kt). -->
+<paths>
+    <cache-path name="open" path="open/" />
+    <cache-path name="camera" path="camera/" />
+</paths>
