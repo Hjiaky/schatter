@@ -16,6 +16,9 @@ const de: Record<keyof typeof en, string> = {
   'voice.tile.allFull': 'Alle Bildschirme im Vollbild',
   'voice.tile.leaveFull': 'Vollbild verlassen',
   'voice.tile.fullScreen': 'Vollbild',
+  'voice.tile.apart': 'In eigenem Fenster zeigen',
+  'voice.tile.back': 'Zurück in die App',
+  'voice.tile.apartRefused': 'Es ließ sich kein Fenster öffnen. Erlaube Pop-ups für diese Seite.',
   'voice.tile.stopWatchingLabel': 'Bildschirm von {name} nicht mehr ansehen',
   'voice.tile.stopWatching': 'Nicht mehr ansehen',
 

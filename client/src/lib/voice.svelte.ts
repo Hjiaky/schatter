@@ -291,6 +291,8 @@ export class Voice {
   screens = $state.raw<Record<string, MediaStream>>({});
   /** user id -> the watched screen carries audio. */
   screenHasAudio = $state<Record<string, boolean>>({});
+  /** Watched screens whose sound was switched off here; kept while a screen moves between windows. */
+  screenMuted = $state<Record<string, boolean>>({});
   /** Short, passing remark shown in the voice panel (e.g. sharing failed). */
   notice = $state<string | null>(null);
   /** What our share sends, measured every two seconds; null when not sharing or not yet known. */
@@ -1374,6 +1376,7 @@ export class Voice {
     this.watching = {};
     this.screens = {};
     this.screenHasAudio = {};
+    this.screenMuted = {};
     this.knownScreens.clear();
     for (const user of [...this.screenBoosts.keys()]) this.dropScreenBoost(user);
     this.screenEls.clear();
@@ -1507,6 +1510,7 @@ export class Voice {
     delete this.watching[user];
     this.screenEls.delete(user);
     delete this.screenHasAudio[user];
+    delete this.screenMuted[user];
     this.dropScreenBoost(user);
     if (user in this.screens) {
       const { [user]: _gone, ...rest } = this.screens;

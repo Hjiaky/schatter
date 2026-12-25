@@ -1031,6 +1031,7 @@ Things the task asked about that do **not exist in the Electron client either** 
 | Sound controls only where the screen has sound | ScreenTile.svelte:24, 88 | ui/screens.rs:75-78 | present |  |  |
 | Deafen silences screen sound too | voice.svelte.ts:652-653 | net.rs:3830-3850 (`capture`/mixer); crates/audio/src/mixer.rs | present |  |  |
 | Full screen for one tile (button, double click), leave full screen | ScreenTile.svelte:57-60, 80, 127-135 | ui/screens.rs:107-120, 141-144; ui.rs:3130-3156 | present |  |  |
+| A watched screen in a window of its own, of any size, and back (button; closing it) | lib/apart.svelte.ts; ScreenTile.svelte | ui/apart.rs; stage.rs (`apart`) | present | both the same; keys pressed in it do in native what they do in the program's window; the web client's are the browser's |  |
 | All watched screens in full screen together | ScreenStage.svelte:10, 26; ScreenTile.svelte:116-126 | ui/screens.rs:91-106; ui.rs:3130 | present |  |  |
 | Pointer hidden on a full screen while the controls are gone | ScreenTile.svelte:247-249 (`.tile.full:not(.active) { cursor: none }`) | none (the controls fade, ui/screens.rs:276-294; the pointer stays) | present | ui/screens.rs `tile_cursor`: hidden once the pointer rests on a full screen |  |
 | Escape leaves full screen | browser | ui.rs:4581-4583 | present |  |  |

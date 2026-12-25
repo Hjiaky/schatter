@@ -5,6 +5,7 @@
   // front of it. The controls of a call stay where they are, under the channel list; from
   // here one can join, and start watching.
   // docs/design/identity.md, section 9.1.
+  import { apart } from '../lib/apart.svelte';
   import { app } from '../lib/app.svelte';
   import { t } from '../lib/i18n.svelte';
   import type { Channel, VoiceState } from '../lib/protocol';
@@ -94,7 +95,7 @@
   const middle = $derived(size.dy + size.disc / 2);
 
   // A watched screen needs the room, and the channel list still says who is there.
-  const watching = $derived(here && Object.keys(voice.watching).length > 0);
+  const watching = $derived(here && Object.keys(voice.watching).some((user) => !apart.has(user)));
 </script>
 
 {#snippet person(o: VoiceState, disc: number)}

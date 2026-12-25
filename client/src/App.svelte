@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { apart } from './lib/apart.svelte';
   import { app } from './lib/app.svelte';
   import { wholeWhenCut } from './lib/actions';
   import { tabTitle } from './lib/attention';
@@ -45,6 +46,9 @@
   $effect(() => {
     document.documentElement.toggleAttribute('data-less-motion', !!app.settings.data.lessMotion);
   });
+
+  // A screen no longer watched, or no longer shared, takes its own window with it.
+  $effect(() => apart.keep(Object.keys(app.voice.watching)));
 
   // Speaking counts as being there, like typing and clicking do.
   $effect(() => {

@@ -800,6 +800,11 @@
     msgMenu = { channel: channel.id, id: m.id, row, at: pointOf(e), anchor: target instanceof HTMLElement ? target : row };
   }
 
+  /** Selects every message that is loaded; copied, each has its name and time (`onCopy`). */
+  function selectAll() {
+    if (scroller) window.getSelection()?.selectAllChildren(scroller);
+  }
+
   // What the menu holds, as the toolbar has it.
   const mayReply = $derived(canWrite && conn.has('reply'));
   const mayReact = $derived(canReact && conn.has('react'));
@@ -1058,6 +1063,11 @@
     onclose={() => (msgMenu = null)}
   >
     {#snippet children(pick)}
+      {#if text}
+        <button class="menu-item" role="menuitem" data-testid="mm-copy-text" onclick={() => pick(() => void copyText(text))}>{t('chat.copyText')}</button>
+        <button class="menu-item" role="menuitem" data-testid="mm-select-all" onclick={() => pick(selectAll)}>{t('chat.selectAll')}</button>
+        <hr />
+      {/if}
       {#if mayReply}
         <button class="menu-item" role="menuitem" data-testid="mm-reply" onclick={() => pick(() => startReply(m))}>{t('chat.reply')}</button>
       {/if}
@@ -1071,9 +1081,6 @@
         >
           {t('chat.reactionAdd')}
         </button>
-      {/if}
-      {#if text}
-        <button class="menu-item" role="menuitem" data-testid="mm-copy-text" onclick={() => pick(() => void copyText(text))}>{t('chat.copyText')}</button>
       {/if}
       {#if canEdit(m)}
         <button class="menu-item" role="menuitem" data-testid="mm-edit" onclick={() => pick(() => startEdit(m))}>{t('chat.editMessage')}</button>

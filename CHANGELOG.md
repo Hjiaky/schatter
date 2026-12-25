@@ -18,8 +18,15 @@ the server and gets the same changes as soon as the server is updated.
 **Chat**
 - Ctrl+C copies the text you selected, also when it is all of a message.
   The name and the time are only added where more than one message is
-  selected. In the Rust client too, where "Copy text" and "Select all" now
-  stand first in the menu of a message.
+  selected. In the Rust client too.
+- "Copy text" and "Select all" stand first in the menu of a message, in
+  both clients.
+
+**Screens**
+- A screen you watch can be taken out into a window of its own, made as
+  large or small as you like: the button with the arrow on it. That works
+  for each screen you watch, and it is then gone from the app. Close the
+  window and it is back. In the browser, the app and the Rust client.
 
 **Rust client**
 - Whoever watches your screen sees it as it is now. A share of more than

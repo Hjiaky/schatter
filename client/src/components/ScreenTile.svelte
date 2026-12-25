@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { apart as windows, mayOpen, opensAt } from '../lib/apart.svelte';
   import { app } from '../lib/app.svelte';
   import { t } from '../lib/i18n.svelte';
   import { isolated } from '../lib/protocol';
@@ -12,18 +13,23 @@
     conn,
     single,
     onfullall,
+    apart = false,
   }: {
     user: string;
     conn: ServerConn;
     single: boolean;
     /** Put every watched screen on the full screen together; absent when there is only one. */
     onfullall?: () => void;
+    /** It has a window to itself, whose document is not the page's. */
+    apart?: boolean;
   } = $props();
 
   const voice = app.voice;
   const stream = $derived(voice.screens[user]);
   const hasAudio = $derived(!!voice.screenHasAudio[user]);
   const percent = $derived(Math.round(app.settings.screenVolumeOf(user) * 100));
+  /** The call's, not the tile's: a screen that moves into a window of its own gets another tile. */
+  const muted = $derived(!!voice.screenMuted[user]);
   const name = $derived(conn.memberName(user));
   /** What they say the screen shows: text of theirs, never markup. */
   const title = $derived(conn.voice[user]?.title);
@@ -31,7 +37,6 @@
 
   let tile = $state<HTMLElement>();
   let video = $state<HTMLVideoElement>();
-  let muted = $state(false);
   let full = $state(false);
 
   // The element plays whatever stream belongs to this tile.
@@ -43,9 +48,25 @@
     if (next) void el.play().catch(() => {});
   });
 
+  // A browser lets a new window play no sound before it was pressed in, and stops a picture with
+  // sound there. So in a window of its own the picture is silent, and the page plays the sound.
+  let sound = $state.raw<HTMLAudioElement>();
+  $effect(() => {
+    if (!apart || !stream) return;
+    const el = new Audio();
+    el.srcObject = stream;
+    void el.play().catch(() => {});
+    sound = el;
+    return () => {
+      el.pause();
+      el.srcObject = null;
+    };
+  });
+
   // How loud it plays is the call's business: past 100 % the sound does not come from the element.
   $effect(() => {
-    if (video) voice.playScreen(user, video, muted);
+    const el = apart ? sound : video;
+    if (el) voice.playScreen(user, el, muted);
   });
 
   // The controls lie over the picture, so they go away when the pointer rests.
@@ -59,21 +80,34 @@
   $effect(() => () => clearTimeout(idle));
 
   function toggleFull() {
-    if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
+    const doc = tile?.ownerDocument;
+    if (doc?.fullscreenElement) void doc.exitFullscreen().catch(() => {});
     else void tile?.requestFullscreen?.().catch(() => {});
   }
-</script>
 
-<!-- Full when this tile is on the full screen, or the stage around it is. -->
-<svelte:document
-  onfullscreenchange={() => (full = !!tile && !!document.fullscreenElement?.contains(tile))}
-/>
+  // Full when this tile is on the full screen, or the stage around it is; in whatever window it is.
+  $effect(() => {
+    const el = tile;
+    const doc = el?.ownerDocument;
+    if (!el || !doc) return;
+    const changed = () => (full = !!doc.fullscreenElement?.contains(el));
+    doc.addEventListener('fullscreenchange', changed);
+    return () => doc.removeEventListener('fullscreenchange', changed);
+  });
+
+  function takeOut() {
+    if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
+    if (!windows.open(user, conn, opensAt(video?.videoWidth ?? 0, video?.videoHeight ?? 0)))
+      conn.notice = t('voice.tile.apartRefused');
+  }
+</script>
 
 <figure
   class="tile"
   class:single
   class:full
   class:active
+  class:apart
   bind:this={tile}
   data-testid="screen-tile-{user}"
   onpointermove={wake}
@@ -81,7 +115,7 @@
   onpointerleave={() => (active = false)}
 >
   <!-- svelte-ignore a11y_media_has_caption -->
-  <video bind:this={video} autoplay playsinline ondblclick={toggleFull}></video>
+  <video bind:this={video} autoplay playsinline muted={apart} ondblclick={toggleFull}></video>
   {#if !stream}
     <span class="breath wait" aria-label={t('voice.tile.waiting')}></span>
   {/if}
@@ -102,7 +136,7 @@
           title={t('voice.tile.volume', { name, percent })}
           value={percent}
           oninput={(e) => {
-            muted = false;
+            voice.screenMuted[user] = false;
             voice.setScreenVolume(user, Number(e.currentTarget.value) / 100);
           }}
         />
@@ -112,7 +146,7 @@
           aria-pressed={muted}
           aria-label={muted ? t('voice.tile.unmuteLabel', { name }) : t('voice.tile.muteLabel', { name })}
           title={muted ? t('voice.tile.unmute') : t('voice.tile.mute')}
-          onclick={() => (muted = !muted)}
+          onclick={() => (voice.screenMuted[user] = !muted)}
         >
           <Icon name={muted || voice.deafened ? 'speaker-off' : 'speaker'} size={16} />
         </button>
@@ -126,6 +160,17 @@
           onclick={onfullall}
         >
           <Icon name="tiles" size={16} />
+        </button>
+      {/if}
+      {#if apart || mayOpen()}
+        <button
+          class="icon-btn"
+          data-testid={apart ? `screen-back-${user}` : `screen-apart-${user}`}
+          aria-label={apart ? t('voice.tile.back') : t('voice.tile.apart')}
+          title={apart ? t('voice.tile.back') : t('voice.tile.apart')}
+          onclick={() => (apart ? windows.end(user) : takeOut())}
+        >
+          <Icon name={apart ? 'popin' : 'popout'} size={16} />
         </button>
       {/if}
       <button
@@ -234,14 +279,23 @@
   /* On the full screen (alone, or with the others) the picture fills its place.
      Laid over the tile: a height in percent of a row sized by its content is no
      limit, and the picture would grow past the bottom of the screen. */
-  .tile.full {
-    height: 100%;
+  .tile.apart {
+    height: 100vh;
+  }
+
+  .tile.full,
+  .tile.apart {
     min-height: 0;
     border-radius: 0;
     background: var(--media);
   }
 
-  .tile.full video {
+  .tile.full {
+    height: 100%;
+  }
+
+  .tile.full video,
+  .tile.apart video {
     position: absolute;
     inset: 0;
     height: 100%;

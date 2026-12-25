@@ -273,6 +273,34 @@ fn xdotool(args: &[&str]) {
     assert!(status.success(), "xdotool {args:?}");
 }
 
+/// The button on a tile that takes its screen out into a window.
+const APART: (u32, u32) = (1152, 161);
+
+/// The id of the window whose title is like `name`.
+fn window_named(name: &str) -> Option<String> {
+    let out = Command::new("xdotool")
+        .args(["search", "--onlyvisible", "--name", name])
+        .output()
+        .ok()?;
+    let ids = String::from_utf8(out.stdout).ok()?;
+    ids.lines().next().map(str::to_owned)
+}
+
+/// How large the window `id` is.
+fn size_of(id: &str) -> (u32, u32) {
+    let out = Command::new("xdotool")
+        .args(["getwindowgeometry", "--shell", id])
+        .output()
+        .expect("xdotool is installed");
+    let out = String::from_utf8_lossy(&out.stdout).into_owned();
+    let of = |name: &str| {
+        out.lines()
+            .find_map(|l| l.strip_prefix(name)?.parse().ok())
+            .unwrap_or(0)
+    };
+    (of("WIDTH="), of("HEIGHT="))
+}
+
 fn screenshot(name: &str) {
     if let Some(dir) = std::env::var_os("E2E_SHOTS") {
         let path = std::path::Path::new(&dir).join(format!("{name}.png"));
@@ -1586,6 +1614,69 @@ async fn the_program_from_the_outside() {
     })
     .await;
     screenshot("5-watching-blue");
+    // Taken out into a window of its own: gone from this one, made as large
+    // as that window is, at whatever size that is given.
+    let made = |l: &str| -> Option<(u32, u32)> {
+        let rest = l.strip_prefix(&format!("TRACE made {olivia8} "))?;
+        let size = rest.split(' ').find_map(|p| p.strip_prefix("size="))?;
+        let (w, h) = size.split_once('x')?;
+        Some((w.parse().ok()?, h.parse().ok()?))
+    };
+    xdotool(&["mousemove", "900", "400"]);
+    std::thread::sleep(Duration::from_millis(300));
+    screenshot("5a-tile-controls");
+    click(APART.0, APART.1);
+    app.expect(&mut bot, "her screen in a window of its own", |l| {
+        l == format!("TRACE apart {olivia8} open")
+    })
+    .await;
+    std::thread::sleep(Duration::from_millis(1500));
+    screenshot("5a-apart");
+    let apart = window_named("^Olivia.*Schatter$").expect("the window of her screen");
+    for (width, height, most) in [("420", "500", (420, 237)), ("900", "240", (427, 240))] {
+        xdotool(&["windowsize", &apart, width, height]);
+        std::thread::sleep(Duration::from_millis(700));
+        app.forget();
+        let line = app
+            .expect(&mut bot, "her screen made at the window's size", |l| {
+                made(l).is_some_and(|(w, h)| w.abs_diff(most.0) <= 2 && h.abs_diff(most.1) <= 2)
+            })
+            .await;
+        println!("  {width}x{height}: {line}");
+    }
+    screenshot("5a-apart-small");
+    // A double click fills the screen with it, Escape goes back.
+    xdotool(&["mousemove", "--window", &apart, "450", "120"]);
+    std::thread::sleep(Duration::from_millis(300));
+    app.forget();
+    xdotool(&["click", "--repeat", "2", "--delay", "80", "1"]);
+    // Made no larger than it was sent.
+    app.expect(&mut bot, "her screen filling the screen", |l| {
+        made(l).is_some_and(|size| size == (640, 360))
+    })
+    .await;
+    assert_eq!(size_of(&apart), (1600, 1000), "the full screen's size");
+    screenshot("5a-apart-full");
+    app.forget();
+    xdotool(&["key", "Escape"]);
+    app.expect(&mut bot, "her screen in its window again", |l| {
+        made(l).is_some_and(|(w, h)| w.abs_diff(427) <= 2 && h.abs_diff(240) <= 2)
+    })
+    .await;
+    // Closed, it stands in the program's window again.
+    xdotool(&["windowfocus", "--sync", &apart]);
+    xdotool(&["key", "alt+F4"]);
+    app.expect(&mut bot, "her screen back in the window", |l| {
+        l == format!("TRACE apart {olivia8} closed")
+    })
+    .await;
+    app.forget();
+    app.expect(&mut bot, "her screen drawn here again", |l| {
+        made(l).is_some_and(|(w, h)| (w, h) == (640, 360))
+    })
+    .await;
+    std::thread::sleep(Duration::from_millis(500));
+    screenshot("5a-back");
     // A double click on it fills the screen with it; Escape goes back.
     xdotool(&["mousemove", "900", "400"]);
     xdotool(&["click", "--repeat", "2", "--delay", "80", "1"]);

@@ -21,6 +21,10 @@
 //!   minimised ([`Stage::frame`]), so that a window that says nothing
 //!   still comes back to a picture.
 //!
+//! A screen can stand in a window of its own ([`Stage::apart`]): then that
+//! window's frames count for it, and what the program's window shows or
+//! hides does not.
+//!
 //! The picture's buffer goes back and forth between the decoder and Rune
 //! ([`Pixels::replace`]): a screen that plays allocates nothing.
 
@@ -67,7 +71,17 @@ struct Inner {
     hidden: AtomicBool,
     /// Views the window built.
     views: AtomicU64,
+    /// By user: the screens in windows of their own.
+    apart: Mutex<HashMap<String, Apart>>,
     counts: Counts,
+}
+
+/// The window a screen has to itself: the frames it drew, and whether the
+/// last was kept from the screen.
+#[derive(Clone, Copy, Default)]
+struct Apart {
+    frames: u64,
+    hidden: bool,
 }
 
 /// What became of the pictures decoded, for the trace and the tests.
@@ -145,6 +159,44 @@ impl Stage {
         self.0.hidden.store(!drawn, Ordering::Relaxed);
     }
 
+    /// `user`'s screen goes into a window of its own (`on`), or back into
+    /// the program's. Its next picture is made at once, for wherever it is
+    /// drawn from now on.
+    pub fn apart(&self, user: &str, on: bool) {
+        {
+            let mut apart = self.0.apart.lock().unwrap_or_else(|e| e.into_inner());
+            if on {
+                apart.insert(user.to_owned(), Apart::default());
+            } else {
+                apart.remove(user);
+            }
+        }
+        if let Some(shown) = self.lock().get_mut(user) {
+            shown.drawn = (0, 0);
+            shown.frame = u64::MAX;
+        }
+    }
+
+    /// [`Stage::frame`], of the window `user`'s screen has to itself.
+    pub fn apart_frame(&self, user: &str, drawn: bool) {
+        let mut apart = self.0.apart.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(window) = apart.get_mut(user) {
+            window.frames += u64::from(drawn);
+            window.hidden = !drawn;
+        }
+    }
+
+    fn window_of(&self, user: &str) -> Option<Apart> {
+        let apart = self.0.apart.lock().unwrap_or_else(|e| e.into_inner());
+        apart.get(user).copied()
+    }
+
+    /// The frames drawn by the window `user`'s screen is in.
+    fn frames_of(&self, user: &str) -> u64 {
+        self.window_of(user)
+            .map_or_else(|| self.0.frames.load(Ordering::Acquire), |w| w.frames)
+    }
+
     /// The window begins to build its view; the screens it puts in it say
     /// so with [`Stage::drawn_at`] or [`Stage::in_view`].
     pub fn begin_view(&self) {
@@ -190,6 +242,8 @@ impl Stage {
             return None;
         }
         let counts = &self.0.counts;
+        let window = self.window_of(user);
+        let frames = self.frames_of(user);
         let mut screens = self.lock();
         let Some(shown) = screens.get_mut(user) else {
             // The first picture: made, to be laid out.
@@ -201,9 +255,13 @@ impl Stage {
             });
         };
         let resized = (shown.width, shown.height) != (width, height);
-        let frames = self.0.frames.load(Ordering::Acquire);
-        let unseen = shown.view != self.0.views.load(Ordering::Relaxed)
-            || self.0.hidden.load(Ordering::Relaxed);
+        let unseen = match window {
+            Some(window) => window.hidden,
+            None => {
+                shown.view != self.0.views.load(Ordering::Relaxed)
+                    || self.0.hidden.load(Ordering::Relaxed)
+            }
+        };
         if !resized {
             if unseen {
                 if shown.set.elapsed() < UNSEEN_EVERY {
@@ -250,7 +308,7 @@ impl Stage {
             Some(px) => (px[0], px[1], px[2]),
             None => return false,
         };
-        let frame = self.0.frames.load(Ordering::Acquire);
+        let frame = self.frames_of(user);
         let laid_out_anew = {
             let mut screens = self.lock();
             // Under the lock: whoever takes the picture down clears `live`
@@ -514,6 +572,41 @@ mod tests {
         stage.in_view("a");
         stage.frame(true);
         assert!(decoded(&stage, "a", (64, 36), &live).is_some());
+    }
+
+    #[test]
+    fn a_screen_in_a_window_of_its_own_follows_that_window() {
+        let stage = Stage::default();
+        let live = AtomicBool::new(true);
+        assert!(decoded(&stage, "a", (64, 36), &live).is_some());
+        stage.begin_view();
+        stage.in_view("a");
+        stage.drawn_at("a", 16.0, 9.0);
+        stage.apart("a", true);
+        // At once, though the program's window drew nothing since, and not
+        // at the size it had there.
+        assert_eq!(decoded(&stage, "a", (64, 36), &live), Some((64, 36)));
+        // The program's window: another view, frames, covered. None of it
+        // is this screen's.
+        stage.begin_view();
+        stage.frame(true);
+        assert_eq!(decoded(&stage, "a", (64, 36), &live), None);
+        stage.frame(false);
+        stage.drawn_at("a", 32.0, 18.0);
+        stage.apart_frame("a", true);
+        assert_eq!(decoded(&stage, "a", (64, 36), &live), Some((32, 18)));
+        // Its own window covered: once a second at most.
+        stage.apart_frame("a", false);
+        assert_eq!(decoded(&stage, "a", (64, 36), &live), None);
+        assert_eq!(stage.counts().unseen.load(Ordering::Relaxed), 1);
+        // Back in the program's window, at once again.
+        stage.frame(true);
+        stage.in_view("a");
+        stage.apart("a", false);
+        assert_eq!(decoded(&stage, "a", (64, 36), &live), Some((64, 36)));
+        // One that is not in a window of its own has none to hear from.
+        stage.apart_frame("b", true);
+        assert!(stage.window_of("b").is_none());
     }
 
     #[test]

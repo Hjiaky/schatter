@@ -39,7 +39,7 @@ Automated, and not repeated here (the counts are those of 2026-12-02):
 - `pnpm --dir client check` (after `pnpm --dir client install`): the types; no style outside the
   design tokens; each of the nine themes readable with any accent; every text translated, none
   written into markup.
-- In `e2e/`, each a real server and Chromium driven by Playwright: `node e2e/smoke.mjs` (111
+- In `e2e/`, each a real server and Chromium driven by Playwright: `node e2e/smoke.mjs` (119
   steps in two to three browsers, with fake microphone and screen); `node e2e/older.mjs` (14
   steps: the same client against a server that lists only `act` of its features, and one that
   lists none, as older servers would; nothing is offered or asked for that such a server does
@@ -196,6 +196,11 @@ Nothing here can be checked by a program on the real server.
   after the pointer stops; so does the pointer.
 - [ ] **All screens in full screen.** With two screens watched, the button with two panes puts
   both on the full screen side by side. Escape leaves it.
+- [ ] **A screen in a window of its own.** The button with the arrow on a watched screen, for two of
+  them: each has a window, and neither is in the app any more. Made tiny, wide and tall, moved to
+  another monitor: the picture stays whole. Volume, mute, full screen and stop work in it. Closed, or
+  its button with the arrow back: the screen is in the app again. The sharer stops: it closes. Both
+  clients; in the web client also in Firefox and in the desktop app.
 - [ ] **Red dot on the tab.** In a call and not muted, or sharing a screen: the tab's icon has a
   red dot. Muted and not sharing, or out of the call: it is gone.
 - [ ] **Screen share with sound.** A shares a browser tab with audio. B hears it.
@@ -546,9 +551,9 @@ theme, `node e2e/smoke.mjs --shots DIR --theme ID` pictures of the app in one.
 
 Build the client first (`pnpm --dir client build`), then in `desktop/`: `npm install`, `npm start`.
 `npm run check` is the automated part. It starts the unpacked app with `--auto` and fails unless
-each of its 24 checks prints `ok`: origin, bridge, the sender of every message to the main
+each of its 27 checks prints `ok`: origin, bridge, the sender of every message to the main
 process, permissions, the client rendered, the graphics-card switch being kept, full screen for
-the app's own page only, screen-source order, which programs' sound a share links, navigation,
+the app's own page only, screen-source order, which programs' sound a share links, navigation, the empty window a watched screen is given,
 the camera refused, a bounded list of shown notifications, CSP, single instance, tray image, the words of the menus, global keys (taken,
 refused, sent, and the rule for them), notifications, the taskbar blinking, the update, and close
 hides. It needs a display (CI gives it one with `xvfb-run -a`). Where Electron's sandbox cannot
