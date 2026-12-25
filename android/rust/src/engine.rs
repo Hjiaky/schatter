@@ -638,6 +638,7 @@ impl Worker {
     }
 
     async fn connect(&mut self, server: &str) {
+        self.voice_down(server).await;
         let Some(conn) = self.conns.get_mut(server) else {
             return;
         };
@@ -750,6 +751,7 @@ impl Worker {
     /// A connection ended or did not come up: tried again after the web
     /// client's waits, then given up on until the person asks.
     async fn lost(&mut self, server: &str, detail: Option<String>) {
+        self.voice_down(server).await;
         let Some(conn) = self.conns.get_mut(server) else {
             return;
         };

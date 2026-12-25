@@ -2578,6 +2578,7 @@ version = "0.3.0"
 dependencies = [
  "android_logger",
  "clap",
+ "futures-util",
  "jni",
  "log",
  "schatter-audio",
@@ -2589,6 +2590,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "tokio-tungstenite 0.30.0",
  "url",
 ]
 

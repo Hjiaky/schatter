@@ -1,6 +1,10 @@
 package de.schatter.android
 
+import de.schatter.android.core.CallStatus
+import de.schatter.android.core.ChannelKind
 import de.schatter.android.core.Core
+import de.schatter.android.core.Native
+import de.schatter.android.core.ScreenPicture
 import de.schatter.android.core.Status
 import de.schatter.android.core.text
 import kotlinx.coroutines.flow.first
@@ -69,5 +73,26 @@ class ServerTest {
             core.servers.mapNotNull { all -> all.first().channels.firstOrNull { it.name == "boats" } }.first()
             assertEquals("audit", core.askFor(s.address, "audit_get", "audit")?.text("t"))
         }
+    }
+
+    @Test
+    fun aCallIsJoinedAndLeft() = runBlocking {
+        val gus = core.newIdentity("Gus").getOrThrow()
+        assertNull(core.start(listOf(gus), emptyList(), data.resolve("cache").path))
+        val link = core.link(claim).getOrThrow()
+        core.add(link.address, link.invite, link.claim)
+        withTimeout(20_000) {
+            val s = core.servers.mapNotNull { all -> all.firstOrNull { it.status == Status.READY && it.info != null } }.first()
+            core.voice.join(s.address, s.channels.first { it.kind == ChannelKind.VOICE }.id, muted = true)
+            assertTrue(core.call.first { it.status == CallStatus.CONNECTED }.muted)
+            Native.mic(FloatArray(960))
+            Native.speaker(FloatArray(1920))
+            assertNull(Native.picture(0))
+            core.voice.leave()
+            core.call.first { !it.on }
+        }
+        // As Rust makes it (`Native_picture` in jni.rs).
+        ScreenPicture::class.java.getConstructor(String::class.java, String::class.java, Boolean::class.java, ByteArray::class.java)
+        Unit
     }
 }
