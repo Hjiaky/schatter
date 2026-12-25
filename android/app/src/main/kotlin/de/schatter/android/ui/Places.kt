@@ -32,6 +32,7 @@ import de.schatter.android.ui.settings.NotificationsSheet
 import de.schatter.android.ui.settings.SettingsPage
 import de.schatter.android.ui.setup.AddServerSheet
 import de.schatter.android.ui.shell.ChannelMenuSheet
+import de.schatter.android.ui.shell.DmMenuSheet
 import de.schatter.android.ui.shell.NewDmSheet
 import de.schatter.android.ui.shell.ServerMenuSheet
 import de.schatter.android.ui.shell.UserMenuSheet
@@ -49,6 +50,7 @@ fun BoxScope.SheetOf(place: Place) = when (place) {
     is Place.UserMenu -> UserMenuSheet()
     is Place.ChannelMenu -> ChannelMenuSheet(place.server, place.channel)
     is Place.NewDm -> NewDmSheet()
+    is Place.DmMenu -> DmMenuSheet(place.server, place.channel)
     is Place.MessageMenu -> MessageMenuSheet(place.server, place.message)
     is Place.React -> ReactSheet(place.server, place.message)
     is Place.Reactions -> ReactionsSheet(place.server, place.message)

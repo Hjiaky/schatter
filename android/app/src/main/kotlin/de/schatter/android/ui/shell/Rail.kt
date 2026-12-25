@@ -41,7 +41,7 @@ fun Rail(servers: List<Server>) {
             .verticalScroll(rememberScrollState()).padding(vertical = S2),
         Arrangement.spacedBy(S2), Alignment.CenterHorizontally,
     ) {
-        Box(Modifier.size(Touch).press({ nav.dms = true }, radius = if (nav.dms) RadiusL else 22.dp, ground = if (nav.dms) look.accent else look.fill, label = t("sidebar.section.directMessages")), Alignment.Center) {
+        Box(Modifier.size(Touch).press(app::openDms, radius = if (nav.dms) RadiusL else 22.dp, ground = if (nav.dms) look.accent else look.fill, label = t("sidebar.section.directMessages")), Alignment.Center) {
             Icon("chat", color = if (nav.dms) look.onAccent else look.text2)
         }
         for (s in servers) {

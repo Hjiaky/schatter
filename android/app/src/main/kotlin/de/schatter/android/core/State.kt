@@ -61,6 +61,10 @@ data class Server(
     val casesGroup: String? = null,
     /** Only of channels that are, or were lately, on the screen. */
     val logs: Map<String, Log> = emptyMap(),
+    /** Messages to us in conversations that came and were not read, by `seq` (Conversations.kt). */
+    val waiting: Map<String, List<Long>> = emptyMap(),
+    /** Conversations whose other side did not take what was last written there. */
+    val undelivered: Set<String> = emptySet(),
 ) {
     val name: String get() = info?.name ?: savedName.ifEmpty { address.substringAfter("://") }
     val ready: Boolean get() = status == Status.READY

@@ -56,6 +56,7 @@ fun Shell() {
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().safeDrawingPadding()) {
             when {
+                nav.dms && channel == null -> NoConversation(servers)
                 server == null || channel == null || server.info == null -> ConnState(server)
                 server.channel(channel)?.kind == ChannelKind.VOICE -> VoiceScreen(server, channel)
                 else -> ChatScreen(server, channel)

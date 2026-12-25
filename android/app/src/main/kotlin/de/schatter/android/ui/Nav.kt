@@ -15,6 +15,8 @@ class Nav {
     var channels: Map<String, String> by mutableStateOf(emptyMap())
     /** The drawer shows the conversations rather than the channels of a server. */
     var dms: Boolean by mutableStateOf(false)
+    /** The conversation open there: its server's address and its channel. */
+    var dm: Pair<String, String>? by mutableStateOf(null)
     var drawer: Drawer by mutableStateOf(Drawer.NONE)
 
     /** What has come up from below, the last on top. */
@@ -50,6 +52,7 @@ sealed interface Place {
     data object UserMenu : Place
     data class ChannelMenu(val server: String, val channel: String) : Place
     data object NewDm : Place
+    data class DmMenu(val server: String, val channel: String) : Place
     // chat
     data class MessageMenu(val server: String, val message: Message) : Place
     data class React(val server: String, val message: Message) : Place

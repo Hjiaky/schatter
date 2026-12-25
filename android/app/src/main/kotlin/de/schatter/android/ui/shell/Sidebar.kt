@@ -1,6 +1,7 @@
 package de.schatter.android.ui.shell
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -40,8 +41,10 @@ fun Sidebar(servers: List<Server>, server: Server?) {
     val app = app
     Column(Modifier.fillMaxHeight().statusBarsPadding().navigationBarsPadding()) {
         Bar(Modifier.padding(start = S3)) {
-            if (app.nav.dms) Say(t("sidebar.section.directMessages"), style = BodyStrong)
-            else if (server != null) Row(
+            if (app.nav.dms) {
+                Say(t("sidebar.section.directMessages"), Modifier.weight(1f).padding(horizontal = S1), BodyStrong, lines = 1)
+                NewDmButton(servers)
+            } else if (server != null) Row(
                 Modifier.weight(1f).press({ app.nav.up(Place.ServerMenu(server.address)) }).heightIn(min = Touch).padding(horizontal = S2),
                 Arrangement.spacedBy(S2), Alignment.CenterVertically,
             ) {
@@ -49,8 +52,9 @@ fun Sidebar(servers: List<Server>, server: Server?) {
                 Icon("chevron", size = 16.dp)
             }
         }
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = S2)) {
-            if (server != null && !app.nav.dms) {
+        if (app.nav.dms) Box(Modifier.weight(1f)) { Conversations(servers) }
+        else Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = S2)) {
+            if (server != null) {
                 Channels(server, ChannelKind.TEXT, t("sidebar.section.text"))
                 Channels(server, ChannelKind.VOICE, t("sidebar.section.voice"))
             }

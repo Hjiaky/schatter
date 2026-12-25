@@ -151,6 +151,7 @@ class Core(private val door: Door = NativeDoor) {
                         storage = u.read("storage"),
                         cases = u.read("cases"),
                         casesGroup = u.text("cases_group"),
+                        undelivered = emptySet(),
                     )
                 }
                 val id = u.text("id")
@@ -166,7 +167,7 @@ class Core(private val door: Door = NativeDoor) {
                     members = u.read<List<Member>>("members")?.associateBy(Member::id) ?: it.members,
                     former = u.read("former") ?: it.former,
                     voice = u.read<List<VoiceState>>("voice")?.associateBy(VoiceState::user) ?: it.voice,
-                )
+                ).tidied()
             }
             "server.removed" -> _servers.update { all -> all.filter { it.address != server } }
             "server.frame" -> {
@@ -185,7 +186,11 @@ class Core(private val door: Door = NativeDoor) {
                 )
                 change(server) { it.copy(logs = it.logs + (channel to log)) }
             }
-            "chat.came" -> _came.tryEmit(Came(server ?: return, u.read("message") ?: return))
+            "chat.came" -> {
+                val message = u.read<Message>("message") ?: return
+                change(server) { it.took(message) }
+                _came.tryEmit(Came(server ?: return, message))
+            }
             "voice.call" -> _call.value = WireJson.decodeFromJsonElement(u)
             "voice.speaking" -> _speaking.value = u.read<List<String>>("users").orEmpty().toSet()
             "voice.link" -> _link.value = WireJson.decodeFromJsonElement(u)
@@ -203,6 +208,9 @@ class Core(private val door: Door = NativeDoor) {
             }
             "dm_settings" -> change(server) {
                 it.copy(blocked = f.read<List<String>>("blocked").orEmpty().toSet(), dmOpen = f.flag("dm_open"))
+            }
+            "error" -> if (f.text("code") == "blocked") chat.saidIn(f.text("ref"))?.let { channel ->
+                change(server) { if (it.dm(channel) == null) it else it.copy(undelivered = it.undelivered + channel) }
             }
         }
     }
@@ -325,9 +333,16 @@ class Chat internal constructor(private val core: Core) {
     fun around(server: String, channel: String, id: String) = to("around", server, channel) { put("id", id) }
     fun newest(server: String, channel: String) = to("newest", server, channel)
 
+    /** Where what was said last went, by the message's id: an `error` names no channel. */
+    private val said = object : LinkedHashMap<String, String>() {
+        override fun removeEldestEntry(eldest: Map.Entry<String, String>) = size > 64
+    }
+    internal fun saidIn(id: String?): String? = synchronized(said) { said[id] }
+
     /** Returns the message's id: an `error` frame with it as `ref` says that it was refused. */
     fun say(server: String, channel: String, content: String, meta: String? = null): String {
         val id = core.newId()
+        synchronized(said) { said[id] = channel }
         to("say", server, channel) { put("id", id); put("content", content); put("meta", meta) }
         return id
     }

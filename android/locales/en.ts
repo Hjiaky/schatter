@@ -7,4 +7,9 @@ export default {
   'android.voice.connecting': 'Connecting to voice…',
   'android.voice.reconnecting': 'Voice reconnecting…',
   'android.back': 'Back',
+  'android.dm.blocked': 'You have blocked {name}.',
+  'android.dm.blockedPeople': 'Blocked',
+  'android.dm.gone': '{name} is no longer a member of this server. You can read here, but not write.',
+  'android.dm.nobodyBlocked': 'You have not blocked anyone on this server.',
+  'android.dm.undelivered': 'Your last message to {name} could not be delivered.',
 };
