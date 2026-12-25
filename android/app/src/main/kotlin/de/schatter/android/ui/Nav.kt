@@ -36,6 +36,8 @@ class Nav {
     fun down() { sheets = sheets.dropLast(1) }
     fun to(place: Place) { sheets = emptyList(); pages = pages + place }
     fun back() { pages = pages.dropLast(1) }
+    /** Closes a page that ends by itself, also when another lies over it. */
+    fun close(place: Place) { pages = pages.filter { it != place } }
 }
 
 /**
