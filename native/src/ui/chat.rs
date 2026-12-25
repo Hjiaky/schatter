@@ -134,6 +134,12 @@ pub struct MsgRow {
     pub names: BTreeMap<String, String>,
     pub me: String,
     pub revealed: Vec<String>,
+    /// By a program, as an admin of the server said.
+    pub bot: bool,
+    /// The commands a bot offers under it, and whether one may be pressed:
+    /// a press writes in the channel.
+    pub cmds: Vec<String>,
+    pub can_say: bool,
     /// An invitation to a game, and what can be done about it here.
     pub game: Option<super::game::RowGame>,
     /// Stands for all of the above, to tell rows that changed.
@@ -235,6 +241,8 @@ pub struct More {
     /// written (`Pick.group`): typing the word does not count.
     pub picked_all: bool,
     pub picked_here: bool,
+    /// When a bot's button was last pressed (`ui/commands.rs`).
+    pub pressed: Option<Instant>,
     /// Which panel lies over the window (`app.drawer`).
     pub drawer: Drawer,
     /// How wide the window was when it was last drawn, in points of the
@@ -1389,6 +1397,13 @@ impl Client {
                 names,
                 me: me.clone(),
                 revealed,
+                bot: state.is_bot(&m.author),
+                cmds: if pend.is_none() {
+                    state.commands_of(m)
+                } else {
+                    Vec::new()
+                },
+                can_say: can_write,
                 game: if pend.is_none() {
                     self.row_game(&key, m, m.verified)
                 } else {
@@ -1647,31 +1662,12 @@ impl Client {
             self.say_notice(t("core.msg.metaTooBig"));
             return false;
         }
-        let Ok(id) = schatter_core::new_id() else {
+        if !self.say_now(&key, &channel, text, meta, tx) {
             return false;
-        };
-        // Back to the present, where the message will be.
-        if s.newer_missing(&channel) {
-            self.jump_present(&key, &channel, tx);
         }
         if let Some(s) = self.server_mut(&key) {
-            s.pending.push(Pending {
-                id: id.clone(),
-                channel: channel.clone(),
-                text: text.clone(),
-                meta: meta.clone(),
-                at: Instant::now(),
-                failed: None,
-            });
             s.drafts.remove(&channel);
         }
-        self.send(Cmd::Say {
-            server: key.clone(),
-            channel: channel.clone(),
-            id,
-            text,
-            meta,
-        });
         self.attachments
             .retain(|a| !(a.server == key && a.channel == channel && a.dir.is_none()));
         self.replying = None;
@@ -1679,6 +1675,44 @@ impl Client {
         self.more.picked_all = false;
         self.more.picked_here = false;
         self.rebuild();
+        true
+    }
+
+    /// Sends `text` as a message of ours and shows it as on its way. What
+    /// stands in the line is not touched. Says whether it went.
+    pub(super) fn say_now(
+        &mut self,
+        key: &Key,
+        channel: &str,
+        text: String,
+        meta: Option<String>,
+        tx: &mut Tx,
+    ) -> bool {
+        let Ok(id) = schatter_core::new_id() else {
+            return false;
+        };
+        // Back to the present, where the message will be.
+        if self.server(key).is_some_and(|s| s.newer_missing(channel)) {
+            self.jump_present(key, channel, tx);
+        }
+        let Some(s) = self.server_mut(key) else {
+            return false;
+        };
+        s.pending.push(Pending {
+            id: id.clone(),
+            channel: channel.to_owned(),
+            text: text.clone(),
+            meta: meta.clone(),
+            at: Instant::now(),
+            failed: None,
+        });
+        self.send(Cmd::Say {
+            server: key.clone(),
+            channel: channel.to_owned(),
+            id,
+            text,
+            meta,
+        });
         true
     }
 
@@ -3267,14 +3301,27 @@ impl Client {
                     .on_press_tx(|s: &mut Client, tx| s.send_line(tx)),
             );
         }
+        // With a line of commands above it the two are one box, as the
+        // web's composer is with its line of formats.
+        let commands = self.command_line(key, channel);
+        if commands.is_some() {
+            bar = bar.corners([0.0, 0.0, RADIUS, RADIUS]);
+        }
+        // It has a key, or a list that opens above it would make it another
+        // box, and the line in it would lose the keys.
+        let mut whole = col()
+            .key("chat-composer-box")
+            .w_full()
+            .children(commands)
+            .child(bar);
         if ring {
-            bar = bar.child(
-                el().pin(Some(-4.0), Some(-4.0), Some(-4.0), Some(-4.0))
+            whole = whole.child(
+                el().pin(Some(-2.0), Some(-2.0), Some(-2.0), Some(-2.0))
                     .radius(RADIUS + 2.0)
                     .border(2.0, th.accent_soft),
             );
         }
-        footer.child(bar)
+        footer.child(whole)
     }
 
     /// Sends what stands in the line, and empties it if it went.
@@ -3333,6 +3380,8 @@ impl MsgRow {
         self.names.hash(&mut h);
         self.revealed.hash(&mut h);
         self.game.hash(&mut h);
+        (self.bot, self.can_say).hash(&mut h);
+        self.cmds.hash(&mut h);
         h.finish()
     }
 }
@@ -3392,6 +3441,9 @@ impl Client {
                 .shared_of(state)
                 .contains(&e.author)
                 .then(|| short_id(&e.author)),
+            bot: state.is_bot(&e.author),
+            cmds: Vec::new(),
+            can_say: false,
             face: None,
             face_hash: state.members.get(&e.author).and_then(|m| m.avatar.clone()),
             head: true,
@@ -3687,6 +3739,7 @@ fn eph_message(e: Rc<EphRow>, th: &Theme) -> El {
                     size: 36.0,
                     online: true,
                     speaking: false,
+                    bot: e.m.bot,
                 },
                 th,
             ))
@@ -3719,6 +3772,7 @@ fn eph_message(e: Rc<EphRow>, th: &Theme) -> El {
                 }),
         )
         .children(e.m.tag.clone().map(|tag| name_tag(tag, th)))
+        .children(e.m.bot.then(|| bot_tag(th.text_3)))
         .child(
             row()
                 .key(format!("chat-eph-tag-{id}"))
@@ -4000,6 +4054,11 @@ pub(super) fn name_tag(tag: String, th: &Theme) -> El {
         .help(t("people.sameName"))
 }
 
+/// "bot", beside the name of one.
+fn bot_tag(colour: Color) -> El {
+    parts::small(t("people.bot"), colour).nowrap().pb(1.0)
+}
+
 fn mode_bar(label: String, extra: Option<El>, th: &Theme) -> El {
     row()
         .center_y()
@@ -4124,6 +4183,7 @@ fn message(m: Rc<MsgRow>, th: &Theme) -> El {
                         size: 36.0,
                         online: true,
                         speaking: false,
+                        bot: m.bot,
                     },
                     th,
                 ))
@@ -4186,6 +4246,7 @@ fn message(m: Rc<MsgRow>, th: &Theme) -> El {
                         })
                 })
                 .children(m.tag.clone().map(|tag| name_tag(tag, th)))
+                .children(m.bot.then(|| bot_tag(quiet)))
                 .child(
                     parts::small(m.time.clone(), quiet)
                         .key(format!("chat-time-{}", m.id))
@@ -4252,6 +4313,9 @@ fn message(m: Rc<MsgRow>, th: &Theme) -> El {
         }
         if let Some(game) = &m.game {
             body = body.child(super::game::invitation(&m.id, game, th));
+        }
+        if !m.cmds.is_empty() {
+            body = body.child(super::commands::under(&m, th));
         }
     }
     // On a line of its own only where it has no words to follow: after

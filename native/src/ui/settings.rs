@@ -776,6 +776,7 @@ impl Client {
                             size: 32.0,
                             online: true,
                             speaking: false,
+                            bot: false,
                         },
                         th,
                     ))
@@ -974,6 +975,7 @@ impl Client {
                     size: 56.0,
                     online: true,
                     speaking: false,
+                    bot: false,
                 },
                 th,
             ))

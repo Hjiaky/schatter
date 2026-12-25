@@ -11,6 +11,7 @@ pub mod card;
 pub mod cases;
 pub mod chat;
 pub mod colour;
+pub mod commands;
 pub mod copy;
 pub mod dialogs;
 pub mod emoji;
@@ -3798,6 +3799,14 @@ impl Client {
             self.pictures.borrow().known.get(wanted),
             Some(Pic::Missing(_))
         )
+    }
+
+    /// Whether someone is a program and not a person, as an admin of the
+    /// server said.
+    pub fn is_bot(&self, server: &str, user: &str) -> bool {
+        self.server(server)
+            .and_then(|s| s.state.as_ref())
+            .is_some_and(|st| st.is_bot(user))
     }
 
     /// The picture of a member of a server, if they have one.

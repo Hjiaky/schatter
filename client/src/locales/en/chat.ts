@@ -46,6 +46,8 @@ export default {
   'chat.send': 'Send',
   'chat.attach': 'Attach files',
   'chat.format': 'Formatting',
+  'chat.commands': 'Commands',
+  'chat.commandsOf': 'Commands of {name}',
   'chat.format.bold': 'bold',
   'chat.format.italic': 'italic',
   'chat.format.spoiler': 'spoiler',

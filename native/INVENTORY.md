@@ -1437,6 +1437,18 @@ Things the brief asked about that the Svelte client itself does **not** have (so
 | Note "Your invitation." | GI:25 | native/src/ui/game.rs:55-56 | present | - | - |
 | Note "You are at this table." | GI:26; app:976-978 (true also while waiting) | native/src/ui/game.rs:57-65 (also while `waiting`) | present | - | - |
 
+### Commands.svelte, lib/commands.ts and what else shows a bot
+
+Added on 2026-12-24, after the counts at the top were taken.
+
+| Feature | Electron (file:line) | Native (file:line) | Status | What is missing | Size |
+|---|---|---|---|---|---|
+| A bot is a robot everywhere: square eyes by its key, an antenna, a mouth that moves while it speaks | Avatar.svelte; util.ts (`botEyes`) | ui/parts.rs (`robot`), ui/theme.rs (`bot_eyes`) | present | - | - |
+| "bot" by the name in the chat, in the members list and on the card | Chat.svelte, Members.svelte, UserCard.svelte | ui/chat.rs (`bot_tag`), ui/members.rs | present | - | - |
+| "Mark as a bot" / "Not a bot" in a person's menu; the log's sentences | PersonCard.svelte, Moderation.svelte | ui/members.rs (`card-bot`), ui/dialogs.rs | present | - | - |
+| Commands under a bot's signed message; a press sends exactly that, a double click once | Commands.svelte | ui/commands.rs (`under`, `say_command`) | present | - | - |
+| Commands listed while a `/` is typed; a press writes, does not send | Chat.svelte (`listed`), commands.ts (`commandsFor`) | ui/commands.rs (`command_line`, `for_draft`) | present | - | - |
+
 ### GamePanel.svelte and lib/game/*
 
 | Feature | Electron (file:line) | Native (file:line) | Status | What is missing | Size |

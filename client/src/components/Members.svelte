@@ -72,7 +72,7 @@
               data-testid="member-{m.id}"
               use:person={{ conn, id: m.id }}
             >
-              <Avatar id={m.id} name={m.name} size={28} dim={!m.online} src={conn.pictureUrl(m.avatar)} />
+              <Avatar id={m.id} name={m.name} size={28} dim={!m.online} src={conn.pictureUrl(m.avatar)} bot={m.bot} />
               <span class="truncate">{m.name}</span>
               {#if conn.nameTag(m.id)}
                 <span class="mono hint" data-testid="name-key" title={t('people.sameName')}>{conn.nameTag(m.id)}</span>
@@ -80,6 +80,9 @@
               {#each conn.groups.filter((g) => m.groups?.includes(g.id)) as g (g.id)}
                 <span class="swatch small" title={g.name} style:background={cssColour(g.color)}></span>
               {/each}
+              {#if m.bot}
+                <span class="role">{t('people.bot')}</span>
+              {/if}
               {#if timedOut(m)}
                 <span class="role">{t('people.timedOut')}</span>
               {:else if rankOf(m.role) > rankOf('regular')}

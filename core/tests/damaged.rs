@@ -36,10 +36,10 @@ fn frames() -> Vec<String> {
     let user = "ab".repeat(32);
     let sig = "cd".repeat(64);
     let server = format!(
-        r##"{{"id":"{user}","name":"S","open":false,"version":"0.1.0","build":"abc","features":["act","msg2","guests"],"limits":{{"content":4000,"meta":4096,"name":32,"channel_name":48,"server_name":48,"reason":200,"avatar":262144,"avatar_side":1024,"upload":100000000,"upload_chunk":524288,"files_per_msg":10,"screen_mbit":8,"card":262144,"card_width":1536,"card_height":512,"cases":200,"items":640,"case_minutes":30,"cases_daily":4,"case_gift":10}},"member_invites":false,"guests":true,"icon":"aa","desktop":{{"version":"1.0.0"}},"native":{{"version":"0.2.0","linux":{{"url":"/desktop/schatter-native-0.2.0-x86_64.AppImage","sha256":"ab","size":3}}}}}}"##
+        r##"{{"id":"{user}","name":"S","open":false,"version":"0.1.0","build":"abc","features":["act","msg2","guests"],"limits":{{"content":4000,"meta":4096,"name":32,"channel_name":48,"server_name":48,"reason":200,"avatar":262144,"avatar_side":1024,"upload":100000000,"upload_chunk":524288,"files_per_msg":10,"screen_mbit":8,"card":262144,"card_width":1536,"card_height":512,"cases":200,"items":640,"case_minutes":30,"cases_daily":4,"case_gift":10,"commands":8,"command":48}},"member_invites":false,"guests":true,"icon":"aa","desktop":{{"version":"1.0.0"}},"native":{{"version":"0.2.0","linux":{{"url":"/desktop/schatter-native-0.2.0-x86_64.AppImage","sha256":"ab","size":3}}}}}}"##
     );
     let member = format!(
-        r##"{{"id":"{user}","name":"Mo","role":"mod","online":true,"muted_until":5,"groups":["g1"],"avatar":"aa","card":"{user}","skin":{{"tier":4,"seed":4294967295,"heat":1000}}}}"##
+        r##"{{"id":"{user}","name":"Mo","role":"mod","online":true,"bot":true,"muted_until":5,"groups":["g1"],"avatar":"aa","card":"{user}","skin":{{"tier":4,"seed":4294967295,"heat":1000}}}}"##
     );
     let channel = r##"{"id":"c1","name":"general","kind":"text","position":1,"last_seq":4,"read_seq":2,"mentions":1,"topic":"t","can":["view","send"],"restricted":true,"guests":true}"##;
     let message = format!(
@@ -104,7 +104,7 @@ fn frames() -> Vec<String> {
         format!(r##"{{"t":"server","server":{server}}}"##),
         r##"{"t":"invite","code":"abc"}"##.into(),
         r##"{"t":"acted","id":"act0000000000000001"}"##.into(),
-        format!(r##"{{"t":"members","members":[{{"id":"{user}","name":"n","gone":true}}]}}"##),
+        format!(r##"{{"t":"members","members":[{{"id":"{user}","name":"n","gone":true,"bot":true}}]}}"##),
         format!(
             r##"{{"t":"deleted","channel":"c1","id":"m","by":"{user}","ts":5,"sig":"{sig}"}}"##
         ),

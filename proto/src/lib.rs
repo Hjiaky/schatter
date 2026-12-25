@@ -201,6 +201,32 @@ pub fn screen_title_ok(title: &str) -> bool {
         })
 }
 
+/// Commands a bot's message can offer as buttons (`cmds` in its `meta`),
+/// and characters in one, the `/` included. Pressing one sends exactly its
+/// text, so it is short enough to be read whole on a button.
+pub const MAX_COMMANDS: usize = 8;
+pub const MAX_COMMAND_LEN: usize = 48;
+
+/// Whether `s` is a command a bot may put on a button. Whoever presses it
+/// says exactly this text in their own name, so it has to be read for what
+/// it is: a `/` and a letter or digit, then at most [`MAX_COMMAND_LEN`]
+/// characters in all, on one line, with nothing invisible and no white
+/// space but single spaces between words. A server holds a bot to this and
+/// a client holds the server to it.
+pub fn command_ok(s: &str) -> bool {
+    let mut chars = s.chars();
+    // Four bytes are the most one character takes.
+    s.len() <= MAX_COMMAND_LEN * 4
+        && s.chars().count() <= MAX_COMMAND_LEN
+        && chars.next() == Some('/')
+        && chars.next().is_some_and(char::is_alphanumeric)
+        && !s.ends_with(' ')
+        && !s.contains("  ")
+        && !s
+            .chars()
+            .any(|c| c.is_control() || is_invisible(c) || (c.is_whitespace() && c != ' '))
+}
+
 /// Verify `sig_hex` over `payload` by the key `pubkey_hex`.
 pub fn verify(pubkey_hex: &str, payload: &str, sig_hex: &str) -> bool {
     if !is_hex(pubkey_hex, 64) || !is_hex(sig_hex, 128) {
@@ -384,6 +410,57 @@ mod tests {
             edit_payload("srv", "c", "i", 1, "", "Don't\ndo it"),
             edit_payload("srv", "c", "i", 1, "\nDon't", "do it"),
         );
+    }
+
+    /// The same list is in `client/scripts/commands.check.mjs`: a button
+    /// one side takes and the other does not would be a message that
+    /// cannot be sent, or a bot whose buttons are missing.
+    #[test]
+    fn commands_read_as_what_they_are() {
+        let longest = format!("/{}", "ß".repeat(47));
+        for good in [
+            "/s",
+            "/status",
+            "/stumm 1h",
+            "/größe",
+            "/7",
+            "/a **b** @c",
+            "/状態",
+            &longest,
+        ] {
+            assert!(command_ok(good), "{good:?}");
+        }
+        let long = format!("{longest}x");
+        for bad in [
+            "",
+            "/",
+            "status",
+            " /status",
+            "/ status",
+            "//status",
+            "/-x",
+            "/status ",
+            "/a  b",
+            "/a\nb",
+            "/a\rb",
+            "/a\tb",
+            "/a\0b",
+            "/a\u{7f}b",
+            "/a\u{85}b",
+            "/a\u{a0}b",
+            "/a\u{3000}b",
+            "/a\u{2028}b",
+            "/a\u{202e}b",
+            "/a\u{2066}b",
+            "/a\u{200b}b",
+            "/a\u{200d}b",
+            "/a\u{3164}b",
+            "/a\u{feff}",
+            "/\u{1f980}",
+            &long,
+        ] {
+            assert!(!command_ok(bad), "{bad:?}");
+        }
     }
 
     #[test]

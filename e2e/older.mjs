@@ -189,7 +189,7 @@ try {
     await offersOnly(olivia, 'the card of a member', ['person-card', 'member-menu'], [/^presence/, 'member-message', 'member-poke', 'voice-volume']);
     await olivia.keyboard.press('Escape');
     await olivia.getByTestId(`member-${gusId}`).click({ button: 'right' });
-    await offersOnly(olivia, 'the menu of a member', ['make-admin', 'member-copy-id'], [/^presence/, 'member-message', 'member-block', /^member-group-/, /^mod-/, 'make-mod']);
+    await offersOnly(olivia, 'the menu of a member', ['make-admin', 'member-copy-id'], [/^presence/, 'member-message', 'member-block', /^member-group-/, /^mod-/, 'make-mod', 'make-bot']);
     await olivia.keyboard.press('Escape');
     for (const [name, page] of [['Olivia', olivia], ['Gus', gus]]) {
       await offersOnly(page, `the lists of ${name}`, ['channel-general', 'channel-Lounge'], [/^channel-settings-/, /^open-files/, /^open-chat-/, /^dm-/, /^dms-/, /^archive-/]);

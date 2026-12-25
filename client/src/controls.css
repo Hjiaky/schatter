@@ -197,6 +197,30 @@
   color: var(--danger);
 }
 
+/* A quiet button that shows what it types, as it is typed: a format in the
+   composer, a command of a bot. The signs (.mark) stand back from the words. */
+.typed {
+  padding: 2px var(--s2);
+  border-radius: var(--radius-s);
+  font-size: var(--fs-s);
+  color: var(--text-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  transition:
+    background var(--dur) var(--ease),
+    color var(--dur) var(--ease);
+}
+
+.typed:hover:not(:disabled) {
+  background: var(--fill-hover);
+  color: var(--text);
+}
+
+.typed .mark {
+  font-family: var(--mono);
+  color: var(--text-3);
+}
+
 /* How many: unread mentions on a server or a channel. */
 .count {
   flex: none;

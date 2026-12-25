@@ -5,6 +5,16 @@ the server and gets the same changes as soon as the server is updated.
 
 ## Unreleased
 
+**Bots**
+- An admin can mark a member as a bot, in the menu of a person. A bot is
+  always shown as a robot, with square eyes and an antenna, and has no
+  picture of its own.
+- A bot can put commands under its messages, as buttons that look like the
+  line of formats. A press sends exactly what is on the button as your own
+  message, for everyone in the channel to see.
+- Type `/` to see the commands of the bots in a channel.
+- All of this is in the Rust client too.
+
 **Rust client**
 - Changing the identity for a server takes hold at once: nothing of the
   one before stays in the window (who is in the voice channel, what you

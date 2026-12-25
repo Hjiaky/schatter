@@ -1029,6 +1029,8 @@ struct Conn {
     /// Whether this person is a guest there (from `ready`): a guest's
     /// picture is not taken.
     guest: bool,
+    /// Whether this person is a bot there: a bot has no picture of its own.
+    bot: bool,
     /// What the server calls itself, once known.
     name: String,
     /// The key of the identity that goes to this server; empty for the
@@ -1061,6 +1063,7 @@ impl Conn {
             features: Vec::new(),
             has_avatar: false,
             guest: false,
+            bot: false,
             name: String::new(),
             who: String::new(),
         }
@@ -2126,7 +2129,7 @@ impl Worker {
             return;
         };
         let own = self.own_on(server);
-        if !held.0 && own.avatar.is_some() && conn.takes("avatar", true) {
+        if !held.0 && !conn.bot && own.avatar.is_some() && conn.takes("avatar", true) {
             let data = own.avatar.clone();
             self.send_to(server, |handle| async move {
                 let _ = handle.request(Request::SetAvatar { data }).await;
@@ -2171,6 +2174,7 @@ impl Worker {
         conn.features = ready.server.features.clone();
         conn.has_avatar = ready.me.avatar.is_some();
         conn.guest = ready.server.is_guest(ready.me.role);
+        conn.bot = ready.me.bot;
         conn.name = crate::store::saved_name(&ready.server.name);
         conn.handle = Some(session.handle());
         let tx = self.net_tx.clone();
@@ -2269,6 +2273,7 @@ impl Worker {
                             conn.file_key = ready.file_key.clone();
                             conn.features = ready.server.features.clone();
                             conn.has_avatar = ready.me.avatar.is_some();
+                            conn.bot = ready.me.bot;
                             let guest = ready.server.is_guest(ready.me.role);
                             let was_guest = std::mem::replace(&mut conn.guest, guest);
                             // Someone who was a guest brings their pictures
@@ -2713,7 +2718,7 @@ impl Worker {
                     if self
                         .conns
                         .get(&server)
-                        .is_some_and(|c| c.takes("avatar", avatar.is_some()))
+                        .is_some_and(|c| !c.bot && c.takes("avatar", avatar.is_some()))
                     {
                         let data = avatar.clone();
                         self.send_to(&server, |handle| async move {

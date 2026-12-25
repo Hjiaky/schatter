@@ -771,6 +771,7 @@ impl Client {
                         size: disc,
                         online: true,
                         speaking,
+                        bot: self.is_bot(key, user),
                     },
                     th,
                 ))

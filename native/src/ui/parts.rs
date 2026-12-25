@@ -844,6 +844,32 @@ pub struct Face<'a> {
     pub size: f32,
     pub online: bool,
     pub speaking: bool,
+    /// A program: always a robot, whatever picture there is and whether or
+    /// not faces are shown.
+    pub bot: bool,
+}
+
+/// A bot's face, on a disc `size` wide: as round as everyone's, with
+/// square eyes and an antenna that stands out over the edge
+/// (`Avatar.svelte`, drawn there on 36 by 36).
+fn robot(disc: El, user: &str, size: f32, speaking: bool, th: &Theme) -> El {
+    let k = size / 36.0;
+    let ground = person(user);
+    let part = |x: f32, y: f32, w: f32, h: f32| el().absolute(x * k, y * k).size(w * k, h * k);
+    let mouth = bot_mouth(speaking);
+    let mut disc = disc
+        .child(part(16.75, -4.0, 2.5, 6.0).fill(ground))
+        .child(part(15.0, -7.5, 6.0, 6.0).radius(3.0 * k).fill(ground))
+        .fill(ground);
+    for eye in bot_eyes(user) {
+        // An outline is drawn half in and half out of its line on the web.
+        disc = disc.child(if eye.hollow {
+            part(eye.x - 1.0, eye.y - 1.0, eye.w + 2.0, eye.h + 2.0).border(2.0 * k, th.on_media)
+        } else {
+            part(eye.x, eye.y, eye.w, eye.h).fill(th.on_media)
+        });
+    }
+    disc.child(part(13.5, 24.0 - mouth / 2.0, 9.0, mouth).fill(th.on_media))
 }
 
 pub fn avatar(face: Face<'_>, th: &Theme) -> El {
@@ -853,6 +879,7 @@ pub fn avatar(face: Face<'_>, th: &Theme) -> El {
         base = base.opacity(0.45);
     }
     let base = match &face.picture {
+        _ if face.bot => robot(base, face.user, size, face.speaking && !th.still, th),
         Some(picture) => base.pixels_fit(picture, SurfaceFit::Fill),
         None => {
             // `.face`: three signs need a little less room than two letters.

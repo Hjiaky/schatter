@@ -452,6 +452,42 @@ try {
     assert.equal(c.conn.status, 'ready');
   });
 
+  // --- bots: who is one is the server's word, what they offer is their own ------------------------
+  await check('commands are offered only from a bot that signed them', async () => {
+    const c = await connect();
+    const member = (who, more) => c.ws.deliver({ t: 'member', member: { id: who.pub, name: 'Robo', role: 'member', online: true, ...more } });
+    const meta = JSON.stringify({ cmds: ['/status'] });
+    const say = async (who, signed = true) => {
+      const [id, ts] = [newId(), Date.now()];
+      const sig = signed ? signHex(who, P.messagePayloadV2(SERVER.pub, GENERAL, id, ts, meta, 'x')) : BAD_SIG;
+      c.ws.deliver({ t: 'message', m: { seq: 200 + (say.n = (say.n ?? 0) + 1), id, channel: GENERAL, author: who.pub, content: 'x', meta, ts, at: ts, sig } });
+      await settle();
+      return c.conn.logs[GENERAL].items.find((m) => m.id === id);
+    };
+    c.conn.ensureHistory(GENERAL);
+    c.ws.deliver({ t: 'history', channel: GENERAL, messages: [], more: false });
+    // A person's, however well signed, are none; and only `true` makes a bot.
+    member(OLIVIA, {});
+    const first = await say(OLIVIA);
+    assert.equal(first.verified, true);
+    assert.equal(c.conn.offers(first), false);
+    for (const bot of [1, 'true', {}, null]) {
+      member(OLIVIA, { bot });
+      assert.equal(c.conn.isBot(OLIVIA.pub), false);
+    }
+    member(OLIVIA, { bot: true });
+    assert.equal(c.conn.isBot(OLIVIA.pub), true);
+    assert.equal(c.conn.offers(first), true);
+    // Words the server puts in a bot's mouth are not.
+    const forged = await say(OLIVIA, false);
+    assert.equal(forged.verified, false);
+    assert.equal(c.conn.offers(forged), false);
+    // One who left stays a bot by name, and offers nothing more.
+    member(OLIVIA, { bot: true, gone: true });
+    assert.equal(c.conn.isBot(OLIVIA.pub), true);
+    assert.equal(c.conn.offers(first), false);
+  });
+
   // --- R16-6: unasked answers -------------------------------------------------------------------
   await check('R16-6 an audit page nobody asked for is not kept', async () => {
     const c = await connect();

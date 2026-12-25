@@ -306,6 +306,7 @@ impl Client {
                             size: 28.0,
                             online: m.online,
                             speaking,
+                            bot: m.bot,
                         },
                         th,
                     ))
@@ -331,6 +332,7 @@ impl Client {
                             // The group's name where its colour is.
                             .map(|(c, group)| parts::swatch(c, true, th).help(group)),
                     )
+                    .children(m.bot.then(|| small(t("people.bot"), th.text_3).nowrap()))
                     .children(label.map(|l| small(l, th.text_3).nowrap()))
                     // The press that closes the card decides here too: on
                     // release it would find it closed and open it again.
@@ -587,6 +589,10 @@ impl Client {
                             .nowrap()
                             .help(user.to_owned()),
                     )
+                    .children(
+                        self.is_bot(key, user)
+                            .then(|| small(t("people.bot"), th.text_3).nowrap()),
+                    )
                     .children(role.map(|r| small(r, th.text_3).nowrap()))
                     .children(swatches)
                     // What does not fit beside the key goes under it,
@@ -615,6 +621,7 @@ impl Client {
                             size: 64.0,
                             online: online || m.is_none(),
                             speaking,
+                            bot: self.is_bot(key, user),
                         },
                         th,
                     )),
@@ -944,6 +951,7 @@ impl Client {
         let presence = s.presence.get(user).cloned();
         let in_voice = state.voice.get(user).cloned();
         let can_manage = s.can_manage();
+        let knows_bots = s.has("bot");
         let outranks = me.role > m.role;
         let regular = has_regular(state);
         let timed_out = m.muted_until.is_some_and(|u| u > time::now_ms());
@@ -1174,6 +1182,33 @@ impl Client {
                 }),
             );
         }
+        // Whether they are a program: an admin's word, about someone below.
+        if !mine && knows_bots && me.role >= Role::Admin && outranks {
+            let is_bot = m.bot;
+            let (k, u2) = (k.clone(), u.clone());
+            out.push(
+                item(
+                    "card-bot",
+                    if is_bot {
+                        t("people.removeBot")
+                    } else {
+                        t("people.makeBot")
+                    },
+                    false,
+                )
+                .on_press(move |this: &mut Client| {
+                    this.act(
+                        &k,
+                        Action::Bot {
+                            user: u2.clone(),
+                            on: !is_bot,
+                        },
+                        Acting::Other,
+                    );
+                    this.menu = None;
+                }),
+            );
+        }
         // Groups.
         if can_manage && acl && !groups.is_empty() {
             out.push(
@@ -1384,6 +1419,7 @@ impl Client {
                                             size: 32.0,
                                             online: true,
                                             speaking: false,
+                                            bot: self.is_bot(&s.key, &p.from),
                                         },
                                         th,
                                     ))
@@ -1569,6 +1605,7 @@ mod tests {
             role: Role::Member,
             online,
             gone: false,
+            bot: false,
             muted_until: None,
             groups: Vec::new(),
             avatar: None,
