@@ -43,7 +43,7 @@ fun JsonObject.flag(key: String): Boolean = (this[key] as? JsonPrimitive)?.boole
 /**
  * What the app knows, kept up from the Rust core's updates, and what it can ask of it. The state
  * is held here and nowhere else; screens read [servers] and call the functions of an area
- * ([chat], [voice], [media]) or [ask] and [act].
+ * ([chat], [voice], [media], [uploads]) or [ask] and [act].
  *
  * A new kind of update is one more branch in [take]; a new command is a function in its area.
  */
@@ -77,6 +77,7 @@ class Core(private val door: Door = NativeDoor) {
     val chat = Chat(this)
     val voice = Voice(this)
     val media = Media(this)
+    val uploads = Uploads(this)
     val ephemeral = Ephemerals(this, door)
 
     fun server(address: String): Server? = _servers.value.firstOrNull { it.address == address }
@@ -201,6 +202,7 @@ class Core(private val door: Door = NativeDoor) {
             }
             "chat.unsent" -> change(server) { it.copy(unsent = u.read("messages") ?: emptyList()) }
             "chat.came" -> _came.tryEmit(Came(server ?: return, u.read("message") ?: return))
+            "upload.progress", "upload.done", "upload.failed" -> uploads.take(u)
             "voice.call" -> _call.value = WireJson.decodeFromJsonElement(u)
             "voice.speaking" -> _speaking.value = u.read<List<String>>("users").orEmpty().toSet()
             "voice.link" -> _link.value = WireJson.decodeFromJsonElement(u)
@@ -464,9 +466,6 @@ class Media internal constructor(private val core: Core) {
     /** [thumb]: `ref.h` is a thumbnail's hash; [size]: what its sender signed, more is not taken. */
     fun file(server: String, ref: FileRef, thumb: Boolean = false, size: Long? = null) =
         core.send("media", "file") { put("server", server); put("id", ref.id); put("hash", ref.h); put("thumb", thumb); put("size", size) }
-
-    fun upload(server: String, channel: String, id: String, path: String) =
-        core.send("media", "upload") { put("server", server); put("channel", channel); put("id", id); put("path", path) }
 
     fun cancel(id: String) = core.send("media", "cancel") { put("id", id) }
 }

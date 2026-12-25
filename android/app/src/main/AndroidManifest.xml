@@ -49,6 +49,13 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="text/plain" />
             </intent-filter>
+            <!-- Files shared from another app, to be sent. -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
         </activity>
 
         <!-- Keeps a call alive: with the microphone, or to listen where that is not allowed. -->
@@ -57,7 +64,8 @@
             android:exported="false"
             android:foregroundServiceType="microphone|mediaPlayback" />
 
-        <!-- Hands a file that is shared to the app it is shared with (ui/files/Save.kt), and no other. -->
+        <!-- Hands other apps a file of this one's by an address: one that is opened or shared (ui/files/Save.kt),
+             and to the camera the place for its photo. -->
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.files"

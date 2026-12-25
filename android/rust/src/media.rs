@@ -1,4 +1,4 @@
-//! Pictures and files: fetched into the app's cache, sent from the phone.
+//! Pictures and files, fetched into the app's cache; [`crate::upload`] sends.
 //!
 //! What arrives is a server's: it goes straight to the disk, never past its
 //! bound, and is only there once it had the hash it was asked for by. That
@@ -93,14 +93,6 @@ pub enum Cmd {
         #[serde(default)]
         size: Option<u64>,
     },
-    /// Sends the file at `path` (a copy of the app's own) for a message.
-    Upload {
-        server: String,
-        channel: String,
-        /// The app's own name for it, which every word about it carries.
-        id: String,
-        path: String,
-    },
     /// Whoever asked by `id` no longer needs it. Nothing is told of it.
     Cancel { id: String },
 }
@@ -122,19 +114,6 @@ pub enum Update {
         hash: String,
         path: Option<String>,
         why: Option<&'static str>,
-    },
-    Progress {
-        id: String,
-        done: u64,
-        size: u64,
-    },
-    Uploaded {
-        id: String,
-        hash: String,
-    },
-    UploadFailed {
-        id: String,
-        why: &'static str,
     },
 }
 
@@ -424,7 +403,6 @@ impl Worker {
                 self.fetch(key, path, size, Asker::File(id)).await;
             }
             // Package "files".
-            Cmd::Upload { .. } => {}
             Cmd::Cancel { id } => {
                 let asker = Asker::File(id);
                 self.media.0.state().jobs.retain(|_, job| {

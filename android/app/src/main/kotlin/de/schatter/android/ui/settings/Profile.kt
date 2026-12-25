@@ -229,7 +229,8 @@ private fun PictureChoice(own: Own, on: List<Server>) {
         }
     }
     wrong?.let { Told(Note(it, true)) }
-    Hint(if (guest) t("settings.picture.guest") else if (app.identities.value.size > 1) t("android.settings.pictureHint") else t("settings.picture.hint"))
+    val identities by app.identities.collectAsStateWithLifecycle()
+    Hint(if (guest) t("settings.picture.guest") else if (identities.size > 1) t("android.settings.pictureHint") else t("settings.picture.hint"))
 }
 
 /** The picture behind the top of one's card: chosen, seen, removed, as the picture above; where a server takes one. */
