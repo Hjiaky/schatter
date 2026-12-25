@@ -6,5 +6,8 @@ export default {
   'android.voice.muted': 'In voice, muted',
   'android.voice.connecting': 'Connecting to voice…',
   'android.voice.reconnecting': 'Voice reconnecting…',
+  'android.chat.unreadFrom': 'New messages',
+  'android.chat.new_one': '{count} new message',
+  'android.chat.new_other': '{count} new messages',
   'android.back': 'Back',
 };
