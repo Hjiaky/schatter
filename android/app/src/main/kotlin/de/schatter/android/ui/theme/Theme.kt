@@ -1,5 +1,7 @@
 package de.schatter.android.ui.theme
 
+import androidx.compose.foundation.text.selection.LocalTextSelectionColors
+import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -166,5 +168,8 @@ fun SchatterTheme(theme: String = "system", accent: Accent? = null, calm: Boolea
         val id = if (Themes.any { it.id == theme }) theme else if (dark) "moss-dark" else "moss-light"
         Look(Themes.first { it.id == id }, accent)
     }
-    CompositionLocalProvider(LocalLook provides worn, LocalCalm provides calm, content = content)
+    CompositionLocalProvider(
+        LocalLook provides worn, LocalCalm provides calm,
+        LocalTextSelectionColors provides TextSelectionColors(worn.accent, worn.accent.copy(alpha = 0.32f)), content = content,
+    )
 }
