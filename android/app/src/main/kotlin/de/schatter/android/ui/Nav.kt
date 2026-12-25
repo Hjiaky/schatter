@@ -61,6 +61,7 @@ sealed interface Place {
     data class Person(val server: String, val user: String) : Place
     data class Poke(val server: String, val user: String) : Place
     // server
+    /** [channel] null: a new one; `""`: who may what in all channels, where one says nothing itself. */
     data class ChannelSettings(val server: String, val channel: String?) : Place
     data class ServerSettings(val server: String) : Place
     data class Invites(val server: String) : Place
