@@ -5,10 +5,13 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import de.schatter.android.ui.Root
 
 class MainActivity : ComponentActivity() {
     private val state get() = (application as SchatterApp).state
+    private val permissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { state.phone.answered() }
+    private val ask: (Array<String>) -> Unit = { permissions.launch(it) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -25,6 +28,13 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         state.core.wake()
+        state.phone.ask = ask
+        state.phone.front()
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        if (isFinishing && state.phone.ask === ask) state.phone.ask = null
     }
 
     /** An invite shared to the app, or a notification that was tapped. */

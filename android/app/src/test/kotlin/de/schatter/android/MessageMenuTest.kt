@@ -12,10 +12,10 @@ import de.schatter.android.core.WireJson
 import de.schatter.android.core.text
 import de.schatter.android.ui.Place
 import de.schatter.android.ui.Root
-import de.schatter.android.ui.chat.May
+import de.schatter.android.ui.chat.MessageRights
+import de.schatter.android.ui.chat.copied
 import de.schatter.android.ui.chat.given
 import de.schatter.android.ui.chat.with
-import de.schatter.android.ui.chat.wordsOf
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
@@ -33,6 +33,7 @@ import org.robolectric.annotation.GraphicsMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [36], qualifiers = "w411dp-h891dp-xhdpi", application = android.app.Application::class)
 class MessageMenuTest {
+    @get:Rule(order = Apps.FIRST) val apps = Apps()
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private val door = ScriptDoor()
 
@@ -48,45 +49,59 @@ class MessageMenuTest {
         fun as_(role: Role, change: (Server) -> Server = { it }) = change(on.copy(me = on.me!!.copy(role = role)))
         fun Server.only(vararg can: String) = copy(channels = channels.map { it.copy(can = can.toList()) })
 
-        assertTrue(May(on, own).edit)
-        assertFalse(May(on, theirs).edit)
+        assertTrue(MessageRights(on, own).edit)
+        assertFalse(MessageRights(on, theirs).edit)
         // Mei is a moderator: an admin outranks them, another moderator does not.
-        assertTrue(May(as_(Role.ADMIN), theirs).delete)
-        assertFalse(May(as_(Role.MOD), theirs).delete)
+        assertTrue(MessageRights(as_(Role.ADMIN), theirs).delete)
+        assertFalse(MessageRights(as_(Role.MOD), theirs).delete)
         // With access lists it takes the right to manage messages too.
-        assertFalse(May(as_(Role.ADMIN).only("send", "react"), theirs).delete)
-        assertTrue(May(as_(Role.REGULAR).only("send", "manage_messages"), message(app, 3)).delete)
-        assertFalse(May(as_(Role.REGULAR), theirs).delete)
-        assertTrue(May(as_(Role.MEMBER).only("react"), own).delete)
+        assertFalse(MessageRights(as_(Role.ADMIN).only("send", "react"), theirs).delete)
+        assertTrue(MessageRights(as_(Role.REGULAR).only("send", "manage_messages"), message(app, 3)).delete)
+        assertFalse(MessageRights(as_(Role.REGULAR), theirs).delete)
+        assertTrue(MessageRights(as_(Role.MEMBER).only("react"), own).delete)
 
         val quiet = on.only("react")
-        assertEquals(listOf(true, false, false), May(quiet, own).let { listOf(it.react, it.reply, it.edit) })
+        assertEquals(listOf(true, false, false), MessageRights(quiet, own).let { listOf(it.react, it.reply, it.edit) })
         val out = on.copy(me = on.me!!.copy(mutedUntil = System.currentTimeMillis() + 60_000))
-        assertEquals(listOf(false, false, false, true), May(out, own).let { listOf(it.react, it.reply, it.edit, it.copy) })
-        assertFalse(May(on.copy(blocked = setOf(Water.mei)), theirs).copy)
-        assertFalse(May(on.copy(status = de.schatter.android.core.Status.OFFLINE), own).delete)
+        assertEquals(listOf(false, false, false, true), MessageRights(out, own).let { listOf(it.react, it.reply, it.edit, it.copy) })
+        assertFalse(MessageRights(on.copy(blocked = setOf(Water.mei)), theirs).copy)
+        assertFalse(MessageRights(on.copy(status = de.schatter.android.core.Status.OFFLINE), own).delete)
     }
 
     @Test
     fun aTextIsCopiedAsItReads() {
         val app = EphemeralWater.app(door)
         val on = server(app)
-        assertEquals("> Who is in?\nMe.\ntide --at dawn\n06:42", wordsOf(message(app, 9).blocks, on))
-        assertEquals("On my way, joining from the phone with cake", wordsOf(message(app, 7).blocks, on))
-        assertEquals("@Gus are you joining? We are in Lounge.", wordsOf(message(app, 8).blocks, on))
+        assertEquals("> Who is in?\nMe.\ntide --at dawn\n06:42", copied(message(app, 9).blocks, on))
+        assertEquals("On my way, joining from the phone with cake", copied(message(app, 7).blocks, on))
+        assertEquals("@Gus are you joining? We are in Lounge.", copied(message(app, 8).blocks, on))
     }
 
     @Test
     fun aReactionIsGivenAndTakenBack() {
         val app = EphemeralWater.app(door)
         compose.setContent { Root(app) }
-        for ((label, on) in listOf("👍, 2 reactions" to "false", "🎉, 0 reactions" to "true")) {
+        for ((label, on) in listOf("Take back 👍" to "false", "React with 🎉" to "true")) {
             app.nav.up(Place.MessageMenu(Water.URL, message(app, 4)))
             compose.waitForIdle()
             compose.onNodeWithContentDescription(label).performClick()
             compose.waitForIdle()
             assertTrue(app.nav.sheets.isEmpty())
             assertEquals(on, sent().last { it.text("t") == "react" }.text("on"))
+        }
+    }
+
+    @Test
+    fun aReplyAndAnEditGoToTheComposer() {
+        val app = EphemeralWater.app(door)
+        compose.setContent { Root(app) }
+        for ((what, seq) in listOf("Reply" to 5L, "Edit message" to 7L)) {
+            app.nav.up(Place.MessageMenu(Water.URL, message(app, seq)))
+            compose.waitForIdle()
+            compose.onNodeWithText(what).performClick()
+            compose.waitForIdle()
+            val writing = app.compose(Water.URL, Water.GENERAL)
+            assertEquals(message(app, seq).id, (if (seq == 5L) writing.replying else writing.editing)?.id)
         }
     }
 

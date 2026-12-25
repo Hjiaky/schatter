@@ -8,8 +8,8 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use jni::JNIEnv;
-use jni::objects::{JByteArray, JClass, JFloatArray, JObjectArray, JString};
-use jni::sys::{jbyteArray, jint, jlong, jstring};
+use jni::objects::{JByteArray, JClass, JFloatArray, JObject, JObjectArray, JString};
+use jni::sys::{jbyteArray, jint, jlong, jobject, jstring};
 
 use crate::engine::{Config, Engine};
 use crate::{pure, voice};
@@ -245,4 +245,44 @@ pub extern "system" fn Java_de_schatter_android_core_Native_speaker(
         quietly((), || engine.sound.speaker(&mut frame));
     }
     let _ = env.set_float_array_region(&out, 0, &frame);
+}
+
+/// The next picture of a watched screen, waiting for it for `millis` at
+/// most and never longer than a second; null if none came.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_de_schatter_android_core_Native_picture(
+    mut env: JNIEnv,
+    _: JClass,
+    millis: jint,
+) -> jobject {
+    let within = Duration::from_millis(u64::try_from(millis).unwrap_or(0));
+    let picture = engine().and_then(|e| quietly(None, || e.sound.picture(within)));
+    let Some(picture) = picture else {
+        return std::ptr::null_mut();
+    };
+    let mut made = || -> jni::errors::Result<jobject> {
+        let user = env.new_string(&picture.user)?;
+        let mime = env.new_string(picture.mime)?;
+        let data = env.byte_array_from_slice(&picture.data)?;
+        let made = env.new_object(
+            "de/schatter/android/core/ScreenPicture",
+            "(Ljava/lang/String;Ljava/lang/String;Z[B)V",
+            &[
+                (&user).into(),
+                (&mime).into(),
+                picture.key.into(),
+                (&JObject::from(data)).into(),
+            ],
+        )?;
+        Ok(made.into_raw())
+    };
+    made().unwrap_or_else(|e| {
+        // Most likely there is no memory for it: the next one may fit.
+        log::error!("a picture was not handed over: {e}");
+        let _ = env.exception_clear();
+        if let Some(engine) = engine() {
+            engine.sound.lost(&picture.user);
+        }
+        std::ptr::null_mut()
+    })
 }

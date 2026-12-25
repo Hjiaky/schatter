@@ -1,5 +1,7 @@
 package de.schatter.android.ui.theme
 
+import androidx.compose.foundation.text.selection.LocalTextSelectionColors
+import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -111,6 +113,12 @@ fun oklch(l: Double, c: Double, h: Double): Color {
     )
 }
 
+// A film is not themed (tokens.css, --media): black behind it, white writing on it.
+val Media = Color.Black
+val OnMedia = Color.White
+/** Behind what is written over a picture. */
+val MediaScrim = Color.Black.copy(alpha = 0.7f)
+
 /** Space, a 4/8 scale. */
 val S1 = 4.dp
 val S2 = 8.dp
@@ -160,5 +168,8 @@ fun SchatterTheme(theme: String = "system", accent: Accent? = null, calm: Boolea
         val id = if (Themes.any { it.id == theme }) theme else if (dark) "moss-dark" else "moss-light"
         Look(Themes.first { it.id == id }, accent)
     }
-    CompositionLocalProvider(LocalLook provides worn, LocalCalm provides calm, content = content)
+    CompositionLocalProvider(
+        LocalLook provides worn, LocalCalm provides calm,
+        LocalTextSelectionColors provides TextSelectionColors(worn.accent, worn.accent.copy(alpha = 0.32f)), content = content,
+    )
 }

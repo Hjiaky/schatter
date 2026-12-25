@@ -171,7 +171,14 @@ data class ReactionCount(val e: String, val n: Int, val me: Boolean = false)
 
 /** A part of a marked up text: see `markup` in android/rust/src/pure.rs. */
 @Serializable
-data class Node(val t: String, val text: String = "", val id: String = "", val c: List<Node> = emptyList())
+data class Node(
+    val t: String,
+    val text: String = "",
+    val id: String = "",
+    val c: List<Node> = emptyList(),
+    /** What a link opens. */
+    val href: String = "",
+)
 
 @Serializable
 data class Message(

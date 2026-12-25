@@ -36,6 +36,8 @@ class Nav {
     fun down() { sheets = sheets.dropLast(1) }
     fun to(place: Place) { sheets = emptyList(); pages = pages + place }
     fun back() { pages = pages.dropLast(1) }
+    /** Closes a page that ends by itself, also when another lies over it. */
+    fun close(place: Place) { pages = pages.filter { it != place } }
 }
 
 /**
@@ -57,7 +59,8 @@ sealed interface Place {
     data class Attach(val server: String, val channel: String) : Place
     data class Ephemeral(val server: String, val channel: String) : Place
     data class EphemeralPicture(val server: String, val message: String, val file: Int) : Place
-    data class Emoji(val pick: (String) -> Unit) : Place
+    /** [search]: with the keyboard up, to type what it is called. */
+    data class Emoji(val pick: (String) -> Unit, val search: Boolean = false) : Place
     // people
     data class Person(val server: String, val user: String) : Place
     data class Poke(val server: String, val user: String) : Place
@@ -75,6 +78,8 @@ sealed interface Place {
     data class Soundboard(val server: String) : Place
     data class Screen(val user: String) : Place
     data object Call : Place
+    /** Where the call is heard. */
+    data object Routes : Place
     // cards
     data class Collection(val server: String) : Place
     // settings and the bell

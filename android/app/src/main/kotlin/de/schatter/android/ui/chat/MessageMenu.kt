@@ -31,12 +31,10 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import de.schatter.android.AppState
 import de.schatter.android.core.Message
-import de.schatter.android.core.Node
 import de.schatter.android.core.Role
 import de.schatter.android.core.Server
 import de.schatter.android.core.text
 import de.schatter.android.ui.Place
-import de.schatter.android.ui.Words
 import de.schatter.android.ui.app
 import de.schatter.android.ui.parts.Avatar
 import de.schatter.android.ui.parts.Icon
@@ -48,14 +46,12 @@ import de.schatter.android.ui.parts.press
 import de.schatter.android.ui.t
 import de.schatter.android.ui.theme.*
 import de.schatter.android.ui.tn
-import java.text.DateFormat
-import java.util.Date
 
 /** The first of what the web client's picker offers (client/src/components/EmojiPicker.svelte, `QUICK`): as many as fit. */
 private val QUICK = listOf("👍", "❤️", "😂", "🎉", "😮", "😢")
 
 /** What one may do with a message: what its buttons and its menu in the web client ask (Chat.svelte, `canDelete` in server.svelte.ts). */
-internal class May(server: Server, message: Message, now: Long = System.currentTimeMillis()) {
+internal class MessageRights(server: Server, message: Message, now: Long = System.currentTimeMillis()) {
     private val mine = message.author == server.me?.id
     private val active = server.ready && (server.me?.mutedUntil ?: 0) <= now
     private val write = active && server.can("send", message.channel)
@@ -93,20 +89,20 @@ fun BoxScope.MessageMenuSheet(server: String, message: Message) {
         app.core.frames.collect { if (it.server == server && it.t == "deleted" && it.frame.text("id") == message.id) nav.down() }
     }
     if (on == null) return
-    val may = May(on, m)
+    val may = MessageRights(on, m)
     var selecting by remember { mutableStateOf(false) }
     Sheet(nav::down, t("chat.menu", "name" to on.nameOf(m.author)), heading = false) {
         Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(bottom = S3)) {
             Head(on, m)
-            if (selecting) return@Column Selecting(wordsOf(m.blocks, on))
+            if (selecting) return@Column Selecting(copied(m.blocks, on))
             if (may.react) Quick(on, m)
-            if (may.reply) MenuItem(t("chat.reply"), { nav.down(); app.startReply(server, m) }, "reply")
-            if (may.edit) MenuItem(t("chat.editMessage"), { nav.down(); app.startEdit(server, m) }, "pencil")
+            if (may.reply) MenuItem(t("chat.reply"), { nav.down(); app.compose(server, m.channel).replyTo(m) }, "reply")
+            if (may.edit) MenuItem(t("chat.editMessage"), { nav.down(); app.compose(server, m.channel).edit(m) }, "pencil")
             if (may.copy) {
                 val context = LocalContext.current
                 MenuItem(t("chat.copyText"), {
                     nav.down()
-                    copyText(context, wordsOf(m.blocks, on))
+                    copyText(context, copied(m.blocks, on))
                     // From Android 13 the system says so itself.
                     if (Build.VERSION.SDK_INT < 33) nav.remark = "common.copied"
                 }, "copy")
@@ -122,11 +118,6 @@ fun BoxScope.MessageMenuSheet(server: String, message: Message) {
         }
     }
 }
-
-// Package "composer": a reply and an edit are written there. Once `app.compose(server, channel)` is
-// here, these two lines are all that has to change.
-private fun AppState.startReply(server: String, message: Message) = Unit // compose(server, message.channel).replyTo(message)
-private fun AppState.startEdit(server: String, message: Message) = Unit // compose(server, message.channel).edit(message)
 
 private fun deleting(app: AppState, on: Server, m: Message) = Place.Confirm(
     t("chat.delete.title"),
@@ -147,8 +138,8 @@ private fun Head(server: Server, m: Message) {
         Avatar(server, m.author, 36.dp)
         Column(Modifier.weight(1f)) {
             Say(name, style = BodyStrong, lines = 1)
-            Say(full(m.at), style = Small, color = look.text3)
-            m.edit?.let { Say(t("chat.editedAt", "time" to full(it.ts)), style = Small, color = look.text3) }
+            Say(Times.full(m.at), style = Small, color = look.text3)
+            m.edit?.let { Say(t("chat.editedAt", "time" to Times.full(it.ts)), style = Small, color = look.text3) }
         }
         Icon("right", size = 16.dp, color = look.text3)
     }
@@ -158,17 +149,14 @@ private fun Head(server: Server, m: Message) {
     }
 }
 
-/** A time to the second, as `formatFull` in client/src/lib/util.ts. */
-private fun full(ms: Long): String = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.MEDIUM, Words.locale).format(Date(ms))
-
 /** A press gives a reaction, or takes back one's own; the last one leads to all the others. */
 @Composable
 private fun Quick(server: Server, m: Message) {
     val app = app
+    val chips = chips(m, app.lookups.reactions(server.address, m.id), server.me?.id)
     Row(Modifier.fillMaxWidth().padding(horizontal = S4, vertical = S2), Arrangement.SpaceBetween, Alignment.CenterVertically) {
         for (emoji in QUICK) {
-            val known = m.reactions.firstOrNull { it.e == emoji }
-            val mine = known?.me == true
+            val mine = chips.any { it.emoji == emoji && it.me }
             Box(
                 Modifier.sizeIn(minWidth = Touch, minHeight = Touch).press(
                     {
@@ -176,7 +164,7 @@ private fun Quick(server: Server, m: Message) {
                         app.nav.down()
                     },
                     radius = Touch / 2, ground = if (mine) look.chipOn else Color.Transparent,
-                    label = tn("chat.reactionCount", known?.n ?: 0, "emoji" to emoji),
+                    label = t(if (mine) "android.reaction.take" else "android.reaction.give", "emoji" to emoji),
                 ),
                 Alignment.Center,
             ) { Say(emoji, style = Large, lines = 1) }
@@ -190,12 +178,6 @@ private fun Quick(server: Server, m: Message) {
 private fun ColumnScope.Selecting(text: String) = SelectionContainer(Modifier.padding(horizontal = S5, vertical = S3)) {
     Say(text, Modifier.fillMaxWidth())
 }
-
-/** A text as it reads, line by line: marks dropped, quotes kept as "> " (`blocksText` in client/src/lib/copy.ts). */
-internal fun wordsOf(blocks: List<Node>, server: Server): String = blocks.joinToString("\n") { b ->
-    val text = plain(b, server)
-    if (b.t == "quote") text.lines().joinToString("\n") { if (it.isEmpty()) ">" else "> $it" } else text
-}.trim()
 
 private fun copyText(context: Context, text: String) =
     context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("", text))

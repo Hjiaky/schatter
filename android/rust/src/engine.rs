@@ -211,7 +211,8 @@ pub enum ServerUpdate {
         server: String,
     },
     /// A frame that is an answer, or news no part of the state holds: every
-    /// frame of the protocol (`Frame`) but messages, voice and `ready`.
+    /// frame of the protocol (`Frame`) but new messages, history, voice and
+    /// `ready`.
     Frame {
         server: String,
         frame: Box<Frame>,
@@ -660,6 +661,7 @@ impl Worker {
     }
 
     async fn connect(&mut self, server: &str) {
+        self.voice_down(server).await;
         let Some(conn) = self.conns.get_mut(server) else {
             return;
         };
@@ -775,6 +777,7 @@ impl Worker {
     /// client's waits, then given up on until the person asks.
     async fn lost(&mut self, server: &str, detail: Option<String>) {
         self.flush_soon();
+        self.voice_down(server).await;
         let Some(conn) = self.conns.get_mut(server) else {
             return;
         };
@@ -849,8 +852,6 @@ impl Worker {
             Frame::Ready(_)
                 | Frame::Message { .. }
                 | Frame::History { .. }
-                | Frame::Messages { .. }
-                | Frame::Edited { .. }
                 | Frame::Member { .. }
                 | Frame::Channel { .. }
                 | Frame::Server { .. }

@@ -98,12 +98,13 @@ private fun EphemeralCard(server: Server, item: EphItem, now: Long) {
                 ) {
                     Avatar(server, item.author, 28.dp)
                     Say(name, Modifier.weight(1f, fill = false), BodyStrong, lines = 1)
+                    SameNames.tag(server, item.author)?.let { Say(it, style = Mono, color = look.text3, lines = 1) }
                     if (server.isBot(item.author)) Say(t("people.bot"), style = Small, color = look.text3, lines = 1)
                 }
                 TimeLeft(item, now)
             }
             if (item.content.isNotEmpty()) IconButton("copy", t("chat.copyText"), {
-                copySecret(context, wordsOf(item.blocks, server))
+                copySecret(context, copied(item.blocks, server))
                 app.nav.remark = "common.copied"
             }, size = 18.dp)
             IconButton("x", t("chat.eph.dismiss"), { app.core.ephemeral.dismiss(server.address, item.id) }, size = 18.dp)

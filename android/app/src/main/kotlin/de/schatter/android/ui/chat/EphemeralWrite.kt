@@ -108,11 +108,11 @@ fun BoxScope.EphemeralSheet(server: String, channel: String) {
             val dm = on.dm(channel) != null
             Say(t(if (dm) "chat.eph.modeDm" else "chat.eph.mode"), style = Small, color = look.text2)
             val label = on.channel(channel)?.let { "#${it.name}" } ?: on.dm(channel)?.let { on.nameOf(it.peer) } ?: ""
-            val most = on.info?.limits?.content ?: 4000
+            val most = on.info?.limits?.contentMax ?: 4000
             NothingLearned {
                 Field(w.text, { w.text = it }, Modifier.fillMaxWidth(), placeholder = t("chat.eph.placeholder", "label" to label), lines = 8, enabled = !w.busy)
             }
-            val length = w.text.trim().let { it.codePointCount(0, it.length) }
+            val length = lengthOf(w.text.trim())
             if (length > most - 400) Say("${most - length}", style = Small, color = if (length > most) look.danger else look.text3)
 
             for (file in w.files) Picked(file, { w.files = w.files.map { if (it === file) EphPick(it.name, it.bytes, !it.spoiler) else it } }) {
