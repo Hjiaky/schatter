@@ -138,7 +138,7 @@
         if (!body && eph?.files.length)
           body = eph.files.length === 1 ? `📎 ${eph.files[0].n}` : `📎 ${tn('files.count', eph.files.length)}`;
       }
-      parts.push({ name: conn.memberName(found.author), time: formatTime(found.at), text: body, whole: got.whole });
+      parts.push({ name: conn.memberName(found.author), time: formatTime(found.at), text: body, selected: got.text });
     }
     const out = formatCopy(parts);
     if (!out) return;

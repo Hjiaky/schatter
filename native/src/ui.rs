@@ -1296,6 +1296,7 @@ pub struct Client {
     share_window: Option<String>,
     /// The desktop was told to ask for the screen again, and nothing was
     /// shared since: the share menu says so.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     share_asks: bool,
     /// The programs that play sound, by name, each with what it plays, as
     /// last known while the share menu was open; `None` where they cannot

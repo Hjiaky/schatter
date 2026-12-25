@@ -803,8 +803,9 @@ async fn the_program_from_the_outside() {
     assert_eq!(pasted.content, "cut and pasted");
     // Text to select, as on the web: dragged across, the last message
     // stays selected (the line to write in does not take the keys back
-    // from it), Ctrl+C copies it, and pasted into the line it is sent
-    // again, with whose it was, as the web copies a whole message.
+    // from it), Ctrl+C copies its text, without whose it was or when
+    // though all of it is taken, and pasted into the line it is sent
+    // again.
     std::thread::sleep(Duration::from_millis(1500));
     xdotool(&["mousemove", "497", "839"]);
     std::thread::sleep(Duration::from_millis(200));
@@ -829,11 +830,7 @@ async fn the_program_from_the_outside() {
             _ => None,
         })
         .await;
-    assert!(
-        copied.content.starts_with("Mo (") && copied.content.ends_with("): cut and pasted"),
-        "copied as {:?}",
-        copied.content
-    );
+    assert_eq!(copied.content, "cut and pasted");
     // A right click on a message opens its menu at the pointer; its
     // "Copy text" takes what it says, sent here again.
     std::thread::sleep(Duration::from_millis(1500));
@@ -845,7 +842,7 @@ async fn the_program_from_the_outside() {
         .await;
     std::thread::sleep(Duration::from_millis(400));
     screenshot("2d-message-menu");
-    click(650, 741);
+    click(650, 624);
     app.expect(&mut bot, "the message's text copied", |l| {
         l == "TRACE copied message"
     })
@@ -879,7 +876,7 @@ async fn the_program_from_the_outside() {
         .await;
     std::thread::sleep(Duration::from_millis(400));
     screenshot("2e-selection-menu");
-    click(579, 588);
+    click(579, 624);
     app.expect(&mut bot, "the selection copied", |l| {
         l == "TRACE copied selection"
     })
@@ -896,7 +893,9 @@ async fn the_program_from_the_outside() {
         })
         .await;
     assert!(
-        part.content.starts_with("Mo") && again.content.starts_with(&part.content),
+        part.content.starts_with("cut")
+            && part.content.len() < again.content.len()
+            && again.content.starts_with(&part.content),
         "a part of {:?} copied as {:?}",
         again.content,
         part.content

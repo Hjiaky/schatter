@@ -1709,13 +1709,13 @@ impl Client {
         }
     }
 
-    /// Copy and Select all, for a selection outside the messages, where
+    /// Copy text and Select all, for a selection outside the messages, where
     /// the desktop draws no menu of its own.
     fn selection_menu(&self, selected: &str, all: &str) -> Vec<El> {
         let th = &self.th;
         let (selected, all) = (selected.to_owned(), all.to_owned());
         vec![
-            parts::menu_item("sel-copy", None, t("common.copy"), false, th)
+            parts::menu_item("sel-copy", None, t("native.menu.copyText"), false, th)
                 .px(S2)
                 .on_press_tx(move |s: &mut Client, tx| {
                     tx.copy(selected.clone());

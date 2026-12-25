@@ -15,6 +15,12 @@ the server and gets the same changes as soon as the server is updated.
 - Type `/` to see the commands of the bots in a channel.
 - All of this is in the Rust client too.
 
+**Chat**
+- Ctrl+C copies the text you selected, also when it is all of a message.
+  The name and the time are only added where more than one message is
+  selected. In the Rust client too, where "Copy text" and "Select all" now
+  stand first in the menu of a message.
+
 **Rust client**
 - Whoever watches your screen sees it as it is now. A share of more than
   some six megabits a second fell further and further behind, after some

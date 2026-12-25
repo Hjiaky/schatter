@@ -228,6 +228,8 @@ pub enum Cmd {
     ShareOptions(ShareOptions),
     /// Lets go of the screen the desktop remembers (Wayland's portal): a
     /// share that runs asks which one at once, any other when it starts.
+    // Only Linux has a desktop that is asked.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     AskScreen,
     Watch {
         user: String,

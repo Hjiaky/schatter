@@ -4587,15 +4587,28 @@ impl Client {
         // Groups of entries, with a line between two.
         let mut groups: Vec<Vec<El>> = Vec::new();
         let mut out = Vec::new();
-        if let Some(sel) = &menu.selection {
-            let sel = sel.clone();
-            out.push(item("copy-sel", t("common.copy"), false).on_press_tx(
-                move |s: &mut Client, tx| {
-                    s.trace(|| "copied selection".into());
-                    tx.copy(sel.clone());
-                    s.menu = None;
-                },
-            ));
+        // First what copying is asked for most: what is selected, as
+        // Ctrl+C takes it, else what the message says.
+        let name_of = |id: &str| {
+            m.names
+                .get(id)
+                .cloned()
+                .unwrap_or_else(|| id.chars().take(8).collect())
+        };
+        let (text, what) = match &menu.selection {
+            Some(sel) => (sel.clone(), "selection"),
+            None => (super::copy::blocks_text(&m.blocks, &name_of), "message"),
+        };
+        if !text.trim().is_empty() {
+            out.push(
+                item("copy-text", t("native.menu.copyText"), false).on_press_tx(
+                    move |s: &mut Client, tx| {
+                        s.trace(|| format!("copied {what}"));
+                        tx.copy(text.clone());
+                        s.menu = None;
+                    },
+                ),
+            );
             out.push(
                 item("select-all", t("native.menu.selectAll"), false).on_press_tx(
                     |s: &mut Client, tx| {
@@ -4673,24 +4686,6 @@ impl Client {
                     s.pick_reaction(id.clone(), opener, tx);
                 },
             ));
-        }
-        let name_of = |id: &str| {
-            m.names
-                .get(id)
-                .cloned()
-                .unwrap_or_else(|| id.chars().take(8).collect())
-        };
-        let written = super::copy::blocks_text(&m.blocks, &name_of);
-        if !written.trim().is_empty() {
-            out.push(
-                item("copy-text", t("native.menu.copyText"), false).on_press_tx(
-                    move |s: &mut Client, tx| {
-                        s.trace(|| "copied message".into());
-                        tx.copy(written.clone());
-                        s.menu = None;
-                    },
-                ),
-            );
         }
         if m.can_edit {
             let id = m.id.clone();
