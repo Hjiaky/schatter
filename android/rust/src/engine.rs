@@ -26,8 +26,7 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use crate::pure::canonical;
-use crate::{chat, ephemeral, media, retry, voice};
-use crate::{chat, marks, media, retry, voice};
+use crate::{chat, ephemeral, marks, media, retry, voice};
 
 /// The most servers there can be, as in the native client.
 pub const MAX_SERVERS: usize = 64;
