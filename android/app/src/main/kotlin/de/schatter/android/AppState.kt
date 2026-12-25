@@ -15,6 +15,7 @@ import de.schatter.android.platform.Seal
 import de.schatter.android.platform.Store
 import de.schatter.android.ui.Nav
 import de.schatter.android.ui.Words
+import de.schatter.android.ui.voice.keepVolumes
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -53,6 +54,7 @@ class AppState(val context: Context, door: Door = NativeDoor, seal: Seal = Keyst
             core.servers.map { all -> all.mapNotNull { s -> s.info?.let { s.address to it.name } } }.distinctUntilChanged()
                 .collect { named -> for ((address, name) in named) if (kept.none { it.address == address && it.name == name }) keep(address) { it.copy(name = name) } }
         }
+        scope.launch { keepVolumes() }
     }
 
     private fun keep(address: String, change: (Kept) -> Kept) {

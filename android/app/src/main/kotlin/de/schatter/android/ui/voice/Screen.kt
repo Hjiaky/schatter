@@ -125,8 +125,6 @@ val LocalPictures = staticCompositionLocalOf<Pictures> { CorePictures }
 /** What the pictures are drawn on; a test has no decoder of a phone. */
 internal val LocalPane = staticCompositionLocalOf<@Composable (ScreenDecoder, Modifier) -> Unit> { { decoder, modifier -> Pane(decoder, modifier) } }
 
-/** As loud as a screen may be made (MAX_VOLUME in client/src/lib/settings.svelte.ts). */
-private const val MAX_VOLUME = 2f
 /** The controls lie over the picture, so they go away when nobody touches them. */
 private const val REST_MS = 3000L
 /** Names read out or listed at most: a server says who watches. */

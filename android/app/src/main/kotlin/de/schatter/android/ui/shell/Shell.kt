@@ -38,6 +38,7 @@ import de.schatter.android.ui.parts.Say
 import de.schatter.android.ui.people.MemberList
 import de.schatter.android.ui.t
 import de.schatter.android.ui.theme.*
+import de.schatter.android.ui.voice.CallBar
 import de.schatter.android.ui.voice.VoiceScreen
 
 /**
@@ -55,6 +56,7 @@ fun Shell() {
 
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+            CallBar(server, channel)
             when {
                 server == null || channel == null || server.info == null -> ConnState(server)
                 server.channel(channel)?.kind == ChannelKind.VOICE -> VoiceScreen(server, channel)
