@@ -2235,7 +2235,17 @@ try {
   };
   // The window goes with the press, which the browser then cannot say went well.
   const closedBy = (page, id) => Promise.all([page.waitForEvent('close'), page.getByTestId(id).click().catch(() => {})]);
+  // Silent before it is taken out, silent there and silent when it is back.
+  const silent = async (page) => {
+    await tile(page, oliviaId).hover();
+    return (await page.getByTestId(`screen-mute-${oliviaId}`).getAttribute('aria-pressed')) === 'true';
+  };
+  await tile(gus, oliviaId).hover();
+  await gus.getByTestId(`screen-mute-${oliviaId}`).click();
   let out = await takeOut();
+  if (!(await silent(out))) throw new Error('a silenced screen is heard again in its window');
+  // Full screen in it is not tried here: headless Chromium refuses it to a window a page opened,
+  // where one with a screen grants it. desktop/check.mjs asks for it, docs/testing.md has it by hand.
   if (await gus.getByTestId('screen-stage').count()) throw new Error('the stage stays though its only screen was taken out');
   for (const size of [{ width: 420, height: 500 }, { width: 900, height: 240 }]) {
     await out.setViewportSize(size);
@@ -2256,6 +2266,8 @@ try {
   if (!(await looks(out)) || (await looks(out)) !== (await looks(gus))) throw new Error("the screen's window does not look like the page");
   await out.close();
   await playing(gus, oliviaId);
+  if (!(await silent(gus))) throw new Error('a silenced screen is heard again when it is back');
+  await gus.getByTestId(`screen-mute-${oliviaId}`).click();
   out = await takeOut();
   await tile(out, oliviaId).hover();
   await closedBy(out, `screen-back-${oliviaId}`);

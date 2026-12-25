@@ -28,6 +28,8 @@
   const stream = $derived(voice.screens[user]);
   const hasAudio = $derived(!!voice.screenHasAudio[user]);
   const percent = $derived(Math.round(app.settings.screenVolumeOf(user) * 100));
+  /** The call's, not the tile's: a screen that moves into a window of its own gets another tile. */
+  const muted = $derived(!!voice.screenMuted[user]);
   const name = $derived(conn.memberName(user));
   /** What they say the screen shows: text of theirs, never markup. */
   const title = $derived(conn.voice[user]?.title);
@@ -35,7 +37,6 @@
 
   let tile = $state<HTMLElement>();
   let video = $state<HTMLVideoElement>();
-  let muted = $state(false);
   let full = $state(false);
 
   // The element plays whatever stream belongs to this tile.
@@ -135,7 +136,7 @@
           title={t('voice.tile.volume', { name, percent })}
           value={percent}
           oninput={(e) => {
-            muted = false;
+            voice.screenMuted[user] = false;
             voice.setScreenVolume(user, Number(e.currentTarget.value) / 100);
           }}
         />
@@ -145,7 +146,7 @@
           aria-pressed={muted}
           aria-label={muted ? t('voice.tile.unmuteLabel', { name }) : t('voice.tile.muteLabel', { name })}
           title={muted ? t('voice.tile.unmute') : t('voice.tile.mute')}
-          onclick={() => (muted = !muted)}
+          onclick={() => (voice.screenMuted[user] = !muted)}
         >
           <Icon name={muted || voice.deafened ? 'speaker-off' : 'speaker'} size={16} />
         </button>

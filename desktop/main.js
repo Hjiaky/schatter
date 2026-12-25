@@ -235,6 +235,11 @@ const allowed = new Set(['media', 'display-capture', 'notifications', 'fullscree
 // in `mediaTypes`, a check names one `mediaType`.
 const camera = (details) => details?.mediaType === 'video' || (Array.isArray(details?.mediaTypes) && details.mediaTypes.includes('video'));
 const permit = (permission, url, details) => allowed.has(permission) && isOurs(url) && !(permission === 'media' && camera(details));
+// A watched screen's window (`isScreenWindow`) is an empty page, whose address says nothing of
+// whose it is: which window asks does, and full screen is all one of them may have.
+const screenWindows = new WeakSet();
+const permitIn = (wc, permission, url, details) =>
+  screenWindows.has(wc) ? permission === 'fullscreen' : permit(permission, url, details);
 
 // Notifications kept for their click and to replace one with the same tag. `close` is not
 // emitted in every case (Windows' Action Center), so the oldest go past this many (review R18-8).
@@ -534,8 +539,8 @@ function start() {
       }
     });
 
-    ses.setPermissionRequestHandler((_wc, permission, cb, details) => cb(permit(permission, details.requestingUrl, details)));
-    ses.setPermissionCheckHandler((_wc, permission, origin, details) => permit(permission, origin, details));
+    ses.setPermissionRequestHandler((wc, permission, cb, details) => cb(permitIn(wc, permission, details.requestingUrl, details)));
+    ses.setPermissionCheckHandler((wc, permission, origin, details) => permitIn(wc, permission, origin, details));
     const wayland = process.platform === 'linux' && process.env.XDG_SESSION_TYPE === 'wayland';
     ses.setDisplayMediaRequestHandler(async (req, cb) => {
       if (!isOurs(req.frame?.url)) return cb({});
@@ -731,6 +736,7 @@ function start() {
       return { action: 'deny' };
     });
     win.webContents.on('did-create-window', (screen) => {
+      screenWindows.add(screen.webContents);
       screen.webContents.on('will-navigate', (e) => e.preventDefault());
       screen.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
       // It goes with the program's window.
@@ -1003,10 +1009,16 @@ async function runChecks(win) {
         `['x', 'schatter-screen-', 'schatter-screen-1x'].map((n) => window.open('', n)).concat(window.open('/', 'schatter-screen-3')).some((w) => w)`,
       ),
     );
+    // Full screen as its button asks for it, and nothing else that has to be asked for.
+    const inIt = (js) => screen.webContents.executeJavaScript(js, true);
+    const full = await within('full screen', inIt(`document.body.requestFullscreen().then(() => 'full', (e) => String(e))`));
+    const notes = await within('notifications', inIt(`Notification.requestPermission()`));
     const closed = new Promise((resolve) => screen.once('closed', resolve));
     await within('closing', run('window.__screen.close()'));
     await within('the end', closed);
     if (inside !== 'about:blank,drawn,true') return `inside: ${inside}`;
+    if (full !== 'full') return `full screen: ${full}`;
+    if (notes === 'granted') return 'it may show notifications';
     return others ? 'another window was opened' : '';
   });
   await check('csp', async () => {

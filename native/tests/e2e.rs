@@ -286,6 +286,21 @@ fn window_named(name: &str) -> Option<String> {
     ids.lines().next().map(str::to_owned)
 }
 
+/// How large the window `id` is.
+fn size_of(id: &str) -> (u32, u32) {
+    let out = Command::new("xdotool")
+        .args(["getwindowgeometry", "--shell", id])
+        .output()
+        .expect("xdotool is installed");
+    let out = String::from_utf8_lossy(&out.stdout).into_owned();
+    let of = |name: &str| {
+        out.lines()
+            .find_map(|l| l.strip_prefix(name)?.parse().ok())
+            .unwrap_or(0)
+    };
+    (of("WIDTH="), of("HEIGHT="))
+}
+
 fn screenshot(name: &str) {
     if let Some(dir) = std::env::var_os("E2E_SHOTS") {
         let path = std::path::Path::new(&dir).join(format!("{name}.png"));
@@ -1630,6 +1645,24 @@ async fn the_program_from_the_outside() {
         println!("  {width}x{height}: {line}");
     }
     screenshot("5a-apart-small");
+    // A double click fills the screen with it, Escape goes back.
+    xdotool(&["mousemove", "--window", &apart, "450", "120"]);
+    std::thread::sleep(Duration::from_millis(300));
+    app.forget();
+    xdotool(&["click", "--repeat", "2", "--delay", "80", "1"]);
+    // Made no larger than it was sent.
+    app.expect(&mut bot, "her screen filling the screen", |l| {
+        made(l).is_some_and(|size| size == (640, 360))
+    })
+    .await;
+    assert_eq!(size_of(&apart), (1600, 1000), "the full screen's size");
+    screenshot("5a-apart-full");
+    app.forget();
+    xdotool(&["key", "Escape"]);
+    app.expect(&mut bot, "her screen in its window again", |l| {
+        made(l).is_some_and(|(w, h)| w.abs_diff(427) <= 2 && h.abs_diff(240) <= 2)
+    })
+    .await;
     // Closed, it stands in the program's window again.
     xdotool(&["windowfocus", "--sync", &apart]);
     xdotool(&["key", "alt+F4"]);
