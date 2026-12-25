@@ -1,5 +1,6 @@
 package de.schatter.android
 
+import android.media.AudioDeviceInfo
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onRoot
 import androidx.test.core.app.ApplicationProvider
@@ -8,6 +9,7 @@ import de.schatter.android.platform.Settings
 import de.schatter.android.ui.Nav
 import de.schatter.android.ui.Place
 import de.schatter.android.ui.Root
+import org.junit.After
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -21,15 +23,20 @@ import org.robolectric.annotation.GraphicsMode
 @Config(sdk = [36], qualifiers = "w411dp-h891dp-xhdpi", application = android.app.Application::class)
 class VoiceScreenshots {
     @get:Rule val compose = createComposeRule()
+    private val door = ScriptDoor()
 
+    @After fun hangUp() = Voices.hangUp(door)
+
+    private val phone = intArrayOf(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER, AudioDeviceInfo.TYPE_BUILTIN_EARPIECE)
     private val few = listOf(Voices.one(Water.gus), Voices.one(Water.olivia), Voices.one(Water.mei, more = ""","muted":true"""), Voices.one(Water.tide, more = ""","listen_only":true"""))
     private val said = Water.log(Water.LOUNGE, listOf(
         Water.message(1, Water.mei, "The wind turns at noon."),
         Water.message(2, Water.olivia, "Then we go before. Come in and talk?"),
     ).map { it.replace(Water.GENERAL, Water.LOUNGE) })
 
-    private fun shot(name: String, vararg updates: String, theme: String = "moss-dark", settings: (Settings) -> Settings = { it }, before: (AppState) -> Unit) {
-        val door = ScriptDoor()
+    private fun shot(name: String, vararg updates: String, theme: String = "moss-dark", devices: IntArray = phone, settings: (Settings) -> Settings = { it }, before: (AppState) -> Unit) {
+        Voices.allowMicrophone()
+        Voices.devices(*devices)
         val app = Water.app(ApplicationProvider.getApplicationContext(), door)
         app.store.set { settings(it.copy(theme = theme, language = "en")) }
         var done = false
@@ -61,6 +68,7 @@ class VoiceScreenshots {
     @Test fun call() = shot("call", *on, settings = { it.copy(volumes = mapOf(Water.olivia to 1.4f, Water.mei to 0.6f)) }, before = ::page)
     @Test fun callContrast() = shot("call-contrast", *on, theme = "contrast-dark", before = ::page)
     @Test fun callPush() = shot("call-push", state, Voices.call(deafened = true), Voices.link(260f, 0.12f), theme = "plum", settings = { it.copy(mode = "ptt") }, before = ::page)
+    @Test fun routes() = shot("routes", *on, theme = "tide", devices = phone + AudioDeviceInfo.TYPE_WIRED_HEADSET + AudioDeviceInfo.TYPE_BLE_HEADSET) { page(it); it.nav.up(Place.Routes) }
     @Test fun elsewhere() = shot("elsewhere", *on, theme = "tide", before = { it.open(Water.URL, Water.QUIET) })
     @Test fun noText() = shot("no-text", Voices.state(few.drop(1)) { it.replace("\"voice_text\",", "") }, theme = "slate", before = ::lounge)
 
@@ -84,6 +92,8 @@ class VoiceScreenshots {
     @Test fun bigWriting() = shot("large-de", many, Voices.call(), theme = "slate", settings = german, before = ::lounge)
     @Config(qualifiers = "w360dp-h640dp-xhdpi", fontScale = 1.6f)
     @Test fun callBigWriting() = shot("call-large-de", many, Voices.call(), Voices.link(38f, 0f), settings = { german(it).copy(mode = "ptt") }, before = ::page)
+    @Config(qualifiers = "w360dp-h640dp-xhdpi")
+    @Test fun callSmall() = shot("call-small-de", *on, theme = "dawn", settings = german, before = ::page)
     @Config(qualifiers = "w360dp-h640dp-xhdpi")
     @Test fun small() = shot("small", Voices.state(few.drop(1)), before = ::lounge)
     @Config(qualifiers = "w800dp-h360dp-land-xhdpi")

@@ -25,6 +25,8 @@ export default {
   'android.call.talking': 'The others hear you',
   'android.call.mic': 'Mic',
   'android.call.sound': 'Sound',
+  'android.call.sounds': 'Sounds',
+  'android.call.route': 'Where you hear the call',
   'android.call.leave': 'Leave',
   'android.call.link.good': 'Good connection',
   'android.call.link.weak': 'Weak connection',

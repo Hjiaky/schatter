@@ -24,6 +24,8 @@ const de: Record<keyof typeof en, string> = {
   'android.call.talking': 'Die anderen hören dich',
   'android.call.mic': 'Mikrofon',
   'android.call.sound': 'Ton',
+  'android.call.sounds': 'Sounds',
+  'android.call.route': 'Wo du das Gespräch hörst',
   'android.call.leave': 'Verlassen',
   'android.call.link.good': 'Gute Verbindung',
   'android.call.link.weak': 'Schwache Verbindung',
