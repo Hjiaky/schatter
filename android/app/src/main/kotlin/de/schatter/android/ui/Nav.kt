@@ -82,6 +82,10 @@ sealed interface Place {
     // settings and the bell
     data class Settings(val tab: String = "profile") : Place
     data object Inbox : Place
+    /** How this phone notifies, and whether it stays connected. */
+    data object Notify : Place
+    /** Told once: what the app does while it is closed. */
+    data object WhileAway : Place
     /** A question before something that cannot be taken back. */
     data class Confirm(val title: String, val body: String, val action: String, val danger: Boolean = true, val run: () -> Unit) : Place
 }

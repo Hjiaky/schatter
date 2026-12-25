@@ -33,6 +33,8 @@ data class Settings(
     val notifyPreview: Boolean = true,
     val notifyReactions: Boolean = false,
     val dnd: Boolean = false,
+    /** Keep the connections while the app is closed (platform/Connected.kt). */
+    val stayConnected: Boolean = false,
     val stripLocation: Boolean = true,
     val dmsFolded: Boolean = false,
     val archiveFolded: Boolean = true,

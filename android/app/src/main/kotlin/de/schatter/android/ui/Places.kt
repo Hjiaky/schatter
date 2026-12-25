@@ -29,7 +29,9 @@ import de.schatter.android.ui.server.ModerationPage
 import de.schatter.android.ui.server.ServerSettingsPage
 import de.schatter.android.ui.settings.InboxPage
 import de.schatter.android.ui.settings.NotificationsSheet
+import de.schatter.android.ui.settings.NotifySheet
 import de.schatter.android.ui.settings.SettingsPage
+import de.schatter.android.ui.settings.WhileAwaySheet
 import de.schatter.android.ui.setup.AddServerSheet
 import de.schatter.android.ui.shell.ChannelMenuSheet
 import de.schatter.android.ui.shell.NewDmSheet
@@ -59,6 +61,8 @@ fun BoxScope.SheetOf(place: Place) = when (place) {
     is Place.Poke -> PokeSheet(place.server, place.user)
     is Place.Notifications -> NotificationsSheet(place.server, place.channel)
     is Place.Soundboard -> SoundboardSheet(place.server)
+    is Place.Notify -> NotifySheet()
+    is Place.WhileAway -> WhileAwaySheet()
     is Place.Confirm -> ConfirmSheet(place)
     else -> error("$place is a page")
 }
