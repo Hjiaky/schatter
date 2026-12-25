@@ -27,6 +27,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -75,6 +76,9 @@ import de.schatter.android.ui.cleanName
 import de.schatter.android.ui.nameProblem
 import de.schatter.android.ui.t
 import de.schatter.android.ui.theme.*
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
@@ -143,17 +147,22 @@ fun BoxScope.SoundboardSheet(server: String) = Sheet(app.nav::down, t("people.so
     var opened by remember { mutableStateOf<Opened?>(null) }
     var problem by remember { mutableStateOf<String?>(null) }
     var asked by remember { mutableStateOf(false) }
+    var awaiting by remember { mutableStateOf<Job?>(null) }
     // What the server refuses it says in an error of its own, which names no request.
     LaunchedEffect(server) {
         app.core.frames.collect { f ->
             if (asked && f.server == server && f.t == "error" && f.frame.text("ref") == null) {
                 problem = f.frame.text("message")?.take(300)
                 asked = false
+                awaiting?.cancel()
             }
         }
     }
+    val scope = rememberCoroutineScope()
     val ask: (String, JsonObjectBuilder.() -> Unit) -> Unit = { what, fields ->
         problem = null
+        // It stands here then, and is not a remark as well: from before it is asked.
+        if (!asked) scope.launch(start = CoroutineStart.UNDISPATCHED) { app.core.awaiting(server) { awaitCancellation() } }.also { awaiting = it }
         asked = true
         app.core.ask(server, what, fields)
     }

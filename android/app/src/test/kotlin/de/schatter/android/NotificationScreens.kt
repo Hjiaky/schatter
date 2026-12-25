@@ -75,7 +75,7 @@ class NotificationScreens {
         compose.onNodeWithText("Olivia wrote to you").performClick()
         settle()
         assertEquals(emptyList<Place>(), app.nav.pages)
-        assertEquals(Water.DM, app.nav.channels[Water.URL])
+        assertEquals(Water.URL to Water.DM, app.nav.dm)
         assertTrue(app.nav.dms)
     }
 

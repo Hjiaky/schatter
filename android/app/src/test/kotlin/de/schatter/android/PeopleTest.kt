@@ -182,7 +182,7 @@ class PeopleTest {
         press("Message")
         assertEquals(listOf(action("""{"t":"dm_open","user":"${Water.mei}"}""")), door.requests("dm_open"))
         tell(Crowd.state(dms = """[{"channel":"${Water.DM}","peer":"${Water.mei}"}]"""))
-        until { app.nav.channels[Water.URL] == Water.DM }
+        until { app.nav.dm == Water.URL to Water.DM }
         assertTrue(app.nav.dms && app.nav.sheets.isEmpty())
 
         app.nav.up(Place.Person(Water.URL, Water.mei))

@@ -232,6 +232,7 @@ class ServerPagesTest {
         compose.onAllNodes(hasScrollToNodeAction()).onLast().performScrollToNode(hasText("Jonas"))
         find("Jonas").performClick()
         assertEquals("""{"k":"group_member","group":"${Pages.COOKS}","user":"${Water.jonas}","on":true}""", acted("group_member", "No.").toString())
-        compose.onAllNodes(hasScrollToNodeAction()).onLast().performScrollToNode(hasText("No."))
+        // The answer is taken a moment after it was told.
+        until { runCatching { compose.onAllNodes(hasScrollToNodeAction()).onLast().performScrollToNode(hasText("No.")) }.isSuccess }
     }
 }

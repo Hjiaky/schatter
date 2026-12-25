@@ -97,6 +97,8 @@ data class Server(
     val caseGain: CaseGain? = null,
     /** Only of channels that are, or were lately, on the screen. */
     val logs: Map<String, Log> = emptyMap(),
+    /** Conversations whose other side did not take what was last written there. */
+    val undelivered: Set<String> = emptySet(),
     val unsent: List<Unsent> = emptyList(),
 ) {
     val name: String get() = info?.name ?: savedName.ifEmpty { address.substringAfter("://") }

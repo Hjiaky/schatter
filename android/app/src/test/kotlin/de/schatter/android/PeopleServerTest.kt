@@ -10,7 +10,6 @@ import de.schatter.android.core.Status
 import de.schatter.android.core.text
 import de.schatter.android.ui.people.MemberInfo
 import de.schatter.android.ui.people.Presence
-import de.schatter.android.ui.people.openDm
 import de.schatter.android.ui.people.readOrNull
 import de.schatter.android.ui.people.rights
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -145,7 +144,7 @@ class PeopleServerTest {
         assertEquals("through whose invite", listOf(code, gus.id), listOf(info.invite, info.invitedBy))
 
         app.openDm(theirs, gus.id)
-        until("a conversation") { app.nav.channels[theirs] }
-        assertEquals(gus.id, at(theirs)!!.dm(app.nav.channels.getValue(theirs))?.peer)
+        val (there, channel) = until("a conversation") { app.nav.dm }
+        assertEquals(theirs to gus.id, there to at(theirs)!!.dm(channel)?.peer)
     }
 }

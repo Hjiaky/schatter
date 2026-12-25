@@ -11,6 +11,8 @@ import de.schatter.android.core.Lookups
 import de.schatter.android.core.NativeDoor
 import de.schatter.android.core.Own
 import de.schatter.android.core.Server
+import de.schatter.android.core.conversationWith
+import de.schatter.android.core.text
 import de.schatter.android.platform.Connected
 import de.schatter.android.platform.Inbox
 import de.schatter.android.platform.KeystoreSeal
@@ -28,18 +30,27 @@ import de.schatter.android.ui.chat.Composers
 import de.schatter.android.ui.chat.Composing
 import de.schatter.android.ui.parts.Pictures
 import de.schatter.android.ui.people.Pokes
+import de.schatter.android.ui.people.canReach
 import de.schatter.android.ui.voice.keepVolumes
 import de.schatter.android.ui.voice.stopUnheard
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapNotNull
+import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.put
 
 /** Everything the app holds, made once in [SchatterApp]. Used from the main thread. */
 class AppState(val context: Context, door: Door = NativeDoor, seal: Seal = KeystoreSeal()) {
@@ -87,6 +98,14 @@ class AppState(val context: Context, door: Door = NativeDoor, seal: Seal = Keyst
         scope.launch { store.settings.map { it.gate }.distinctUntilChanged().collect { core.voice.gate(it.mode, it.suppress, it.threshold, it.hold, it.level) } }
         connected.start()
         notifier.start()
+        scope.launch {
+            // What a server refuses without saying what is said to the person, as on the web.
+            core.frames.collect { f ->
+                if (f.t == "error" && f.frame.text("ref") == null && !f.awaited) {
+                    nav.remark = if (f.frame.text("code") == "guest") "core.guest.refused" else f.frame.text("message") ?: f.frame.text("code")
+                }
+            }
+        }
         scope.launch {
             // The name a server goes by is kept for when it cannot be reached.
             core.servers.map { all -> all.mapNotNull { s -> s.info?.let { s.address to it.name } } }.distinctUntilChanged()
@@ -192,28 +211,16 @@ class AppState(val context: Context, door: Door = NativeDoor, seal: Seal = Keyst
         store.current = address
     }
 
-    /** A server from the rail: a channel of its own rather than the conversation that was open on it. */
-    fun showOwn(address: String) {
-        val open = nav.channels[address]
-        if (open != null && core.server(address)?.dm(open) != null) nav.channels = nav.channels - address
-        show(address)
-    }
-
-    /** The conversation last open, to come back to. */
-    private var lastDm: Pair<String, String>? = null
-
     /**
-     * The conversations of every server, with the one last open unless something new is in it:
-     * that would be read before the person chose to look (`openDms` in the web client).
+     * Every server's conversations, with the one last open there if nothing new came into it since.
+     * None is opened otherwise: that would mark it read before anyone chose to look.
      */
-    fun showDms() {
-        val (address, channel) = lastDm ?: (null to null)
-        val server = address?.let(core::server)
-        val dm = channel?.let { server?.dm(it) }
-        if (server != null && dm != null && !server.unread(dm)) {
-            show(address)
-            nav.channels = nav.channels + (address to dm.channel)
-        }
+    fun openDms() {
+        if (nav.dms) return
+        val (address, channel) = nav.dm ?: ("" to "")
+        val server = core.server(address)
+        val dm = server?.dm(channel)
+        if (dm != null && !server.unread(dm)) show(address) else nav.dm = null
         nav.dms = true
     }
 
@@ -222,19 +229,53 @@ class AppState(val context: Context, door: Door = NativeDoor, seal: Seal = Keyst
         val dm = core.server(address)?.dm(channel) != null
         show(address)
         nav.dms = dm
-        nav.channels = nav.channels + (address to channel)
         nav.drawer = Nav.Drawer.NONE
-        // A server is come back to at a channel of its own.
-        if (dm) lastDm = address to channel else store.setLastChannel(address, channel)
+        // A server is come back to at a channel of its own, never at a conversation.
+        if (dm) {
+            nav.dm = address to channel
+            return
+        }
+        nav.channels = nav.channels + (address to channel)
+        store.setLastChannel(address, channel)
+    }
+
+    private var asking: Job? = null
+
+    /**
+     * Shows the conversation with [user], beginning it if there is none: then it opens once the
+     * server says that it is there, and what the server says instead is a remark. Whatever lies
+     * over the chat goes when it opens.
+     */
+    fun openDm(server: String, user: String) {
+        asking?.cancel()
+        val on = core.server(server) ?: return
+        fun show(channel: String) {
+            while (nav.sheets.isNotEmpty()) nav.down()
+            while (nav.pages.isNotEmpty()) nav.back()
+            open(server, channel)
+        }
+        on.conversationWith(user)?.let { return show(it.channel) }
+        if (!on.canReach(user)) return
+        asking = scope.launch {
+            val there = core.servers.mapNotNull { all -> all.firstOrNull { it.address == server }?.conversationWith(user)?.channel }
+            val refused = core.frames.onSubscription { core.ask(server, "dm_open") { put("user", user) } }
+                .filter { it.server == server && it.t == "error" && it.frame.text("ref") == null }.map { null }
+            val channel = withTimeoutOrNull(10_000) { merge(there, refused).first() ?: "" }
+            if (channel == null) nav.remark = "core.conn.noResponse" else if (channel != "") show(channel)
+        }
     }
 
     /** What is being written in a channel: `replyTo`, `edit` and `insert` are for whoever has something to put there. */
     fun compose(server: String, channel: String): Composing =
         composers.of(server, channel).also { if (it.files == null) it.files = staged.of(server, channel) }
 
-    /** The channel on the screen of a server: the one opened last, or its first. */
+    /**
+     * The channel on the screen: in the direct messages the conversation open there, or none; else
+     * the server's channel opened last, or its first.
+     */
     fun channelOf(server: Server): String? {
-        val known = { id: String -> server.channel(id) != null || server.dm(id) != null }
+        if (nav.dms) return nav.dm?.takeIf { it.first == server.address && server.dm(it.second) != null }?.second
+        val known = { id: String -> server.channel(id) != null }
         return nav.channels[server.address]?.takeIf(known)
             ?: store.lastChannel(server.address)?.takeIf(known)
             ?: server.channels.firstOrNull { it.kind == de.schatter.android.core.ChannelKind.TEXT }?.id

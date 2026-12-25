@@ -7,6 +7,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import de.schatter.android.ui.Place
 import de.schatter.android.ui.app
 import de.schatter.android.ui.parts.Toggle
+import de.schatter.android.ui.shell.DmSettings
 import de.schatter.android.ui.t
 
 /** The tab `messages` of SettingsDialog.svelte. The blinking icon of a taskbar is nothing a phone has. */
@@ -23,7 +24,8 @@ internal fun MessagesPage() {
             Column { for (server in choosing) Opens(server.name, { app.nav.up(Place.Notifications(server.address, null)) }, icon = "bell") }
             Hint(t("android.settings.messages.whichHint"))
         }
-        // Who may write to one, a section for each server: `DmSettings(server)` of package "conversations" goes here.
+        val writing = choosing.filter { it.has("dm") }
+        for (server in writing) Section(if (writing.size > 1) t("sidebar.section.directMessages") + " · " + server.name else t("sidebar.section.directMessages")) { DmSettings(server) }
         Section(t("settings.messages.photos")) {
             Toggle(t("settings.messages.location"), s.stripLocation, { on -> store.set { it.copy(stripLocation = on) } })
         }

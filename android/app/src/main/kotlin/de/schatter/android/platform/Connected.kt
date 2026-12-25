@@ -29,6 +29,7 @@ import de.schatter.android.MainActivity
 import de.schatter.android.R
 import de.schatter.android.SchatterApp
 import de.schatter.android.core.Server
+import de.schatter.android.core.putAway
 import de.schatter.android.core.Status
 import de.schatter.android.ui.Place
 import de.schatter.android.ui.t
@@ -163,7 +164,7 @@ class Connected(private val app: AppState) {
 }
 
 /** Unread, and said to us: a conversation, or a channel with mentions. */
-private fun Server.wroteToUs() = channels.any { it.mentions > 0 } || dms.any { it.archived == null && it.lastSeq > (it.readSeq ?: 0) }
+private fun Server.wroteToUs() = channels.any { it.mentions > 0 } || dms.any { !it.putAway && unread(it) }
 
 /**
  * Keeps the app running and so its connections. It does nothing itself: the core has them.

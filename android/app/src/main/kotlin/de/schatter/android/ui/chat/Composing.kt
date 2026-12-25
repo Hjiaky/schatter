@@ -205,10 +205,6 @@ class Composing internal constructor(private val all: Composers, val server: Str
 
     var files: Waiting? by mutableStateOf(null)
 
-    /** Why the server does not deliver what is written here, in its words, until something is written again. */
-    var refused: String? by mutableStateOf(null)
-        internal set
-
     /** The field is to take the keyboard, as soon as it is on the screen. */
     internal var wanted: Boolean by mutableStateOf(false)
 
@@ -308,8 +304,7 @@ class Composing internal constructor(private val all: Composers, val server: Str
         if (limits.meta > 0 && meta != null && meta.toByteArray().size > limits.meta) return fail(t("core.msg.metaTooBig"))
         // Writing something means being back in the present.
         if (on.logs[channel]?.moreAfter == true) core.chat.newest(server, channel)
-        all.said.put(core.chat.say(server, channel, content, meta), this)
-        refused = null
+        core.chat.say(server, channel, content, meta)
         files?.clear()
         replying = null
         set("", emptyList())
@@ -350,8 +345,6 @@ class Composers(context: Context, scope: CoroutineScope, internal val core: Core
 
     /** Edits on their way: the text by server and message. */
     internal val edits: MutableMap<String, String> = Few(20)
-    /** Messages on their way, by id. */
-    internal val said: MutableMap<String, Composing> = Few(20)
 
     /** How high the keyboard was, in pixels: what takes its place is as high. */
     internal var keyboard = 0
@@ -363,8 +356,6 @@ class Composers(context: Context, scope: CoroutineScope, internal val core: Core
                 val ref = f.frame.text("ref") ?: return@collect
                 val why = (f.frame.text("message") ?: f.frame.text("code") ?: "").take(300)
                 edits.remove("${f.server}\n$ref")?.let { refusedEdit(f.server, ref, it, why) }
-                // Nothing written here arrives: said where it is written, not only on the message.
-                said.remove(ref)?.let { if (f.frame.text("code") == "blocked") it.refused = why }
             }
         }
     }

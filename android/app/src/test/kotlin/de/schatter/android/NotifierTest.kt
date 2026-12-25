@@ -385,7 +385,7 @@ class NotifierTest {
         app.connected.inFront.value = true
         drawn()
         settle()
-        assertEquals(Water.DM, app.nav.channels[Water.URL])
+        assertEquals(Water.URL to Water.DM, app.nav.dm)
         assertTrue(app.nav.dms)
         assertEquals(0, all().size)
         assertEquals(0, app.inbox.unread)

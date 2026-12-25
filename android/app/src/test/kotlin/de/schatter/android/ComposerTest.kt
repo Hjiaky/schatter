@@ -207,7 +207,13 @@ class ComposerTest {
         compose.onAllNodesWithTag("composer").assertCountEquals(1)
         tell("""{"area":"server","t":"frame","server":"${Water.URL}","frame":{"t":"dm_settings","blocked":["${Water.olivia}"],"dm_open":true}}""") { app.core.server(Water.URL)!!.blocked.isNotEmpty() }
         compose.waitForIdle()
-        compose.onNodeWithText("You blocked Olivia. Unblock them to write here.").assertExists()
+        // It is said, and one can write all the same, as on the web.
+        compose.onNodeWithText("You have blocked Olivia.").assertExists()
+        compose.onAllNodesWithTag("composer").assertCountEquals(1)
+        // Nobody is there any more to read it.
+        tell(Water.state().replace(Water.member(Water.olivia, "Olivia", "owner") + ",", "").replace(""""former":{}""", """"former":{"${Water.olivia}":"Olivia"}""")) { Water.olivia !in app.core.server(Water.URL)!!.members }
+        compose.waitForIdle()
+        compose.onNodeWithText("Olivia is no longer a member of this server. You can read here, but not write.").assertExists()
         compose.onAllNodesWithTag("composer").assertCountEquals(0)
     }
 
@@ -218,11 +224,11 @@ class ComposerTest {
         send().performClick()
         val id = sent("say").single().text("id")
         tell("""{"area":"server","t":"frame","server":"${Water.URL}","frame":{"t":"error","code":"blocked","message":"This message cannot be delivered.","ref":"$id"}}""") {
-            app.compose(Water.URL, Water.DM).refused != null
+            app.core.server(Water.URL)!!.undelivered.isNotEmpty()
         }
         compose.waitForIdle()
-        compose.onNodeWithText("This message cannot be delivered.").assertExists()
-        assertNull(composing.refused)
+        compose.onNodeWithText("Your last message to Olivia could not be delivered.").assertExists()
+        compose.onAllNodesWithTag("composer").assertCountEquals(1)
     }
 
     @Test

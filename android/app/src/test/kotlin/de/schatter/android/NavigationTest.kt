@@ -185,11 +185,11 @@ class NavigationTest {
         start { app.open(Water.URL, Water.BOATS); app.open(Water.URL, Water.DM) }
         val water = { app.core.server(Water.URL)!! }
         assertTrue(app.nav.dms)
-        compose.runOnUiThread { app.showOwn(Water.URL) }
+        compose.runOnUiThread { app.show(Water.URL) }
         assertEquals(Water.BOATS, app.channelOf(water()))
         // Something new is in it: it is not opened, and so read, before one chose to look.
-        compose.runOnUiThread { app.showDms() }
-        assertEquals(Water.BOATS, app.channelOf(water()))
+        compose.runOnUiThread { app.openDms() }
+        assertNull(app.channelOf(water()))
         compose.waitForIdle()
         compose.onNodeWithText("Pick a conversation on the left.").assertIsDisplayed()
     }
@@ -320,7 +320,7 @@ class NavigationTest {
     private fun north(status: String, more: String = "") {
         door.tell(Harbour.status(Harbour.NORTH, status, more = more))
         until { app.core.server(Harbour.NORTH)?.status?.name?.lowercase() == status }
-        app.showOwn(Harbour.NORTH)
+        app.show(Harbour.NORTH)
     }
 
     @Test fun an_invite_is_taken_as_a_link_or_a_code() {

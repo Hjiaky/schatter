@@ -32,7 +32,12 @@ import java.util.Base64
 import kotlin.concurrent.thread
 
 /** Something a server said that is no part of its state: an answer, or news. `t` names it. */
-class ServerFrame(val server: String, val frame: JsonObject) {
+class ServerFrame(
+    val server: String,
+    val frame: JsonObject,
+    /** Someone waits for a refusal that names nothing, and says it where it belongs ([Core.awaiting]). */
+    val awaited: Boolean = false,
+) {
     val t: String get() = frame.text("t") ?: ""
 }
 
@@ -161,6 +166,7 @@ class Core(private val door: Door = NativeDoor) {
                         cases = cases,
                         caseClock = CaseClock(cases?.ms ?: 0),
                         casesGroup = u.text("cases_group"),
+                        undelivered = emptySet(),
                     )
                 }
                 val id = u.text("id")
@@ -187,7 +193,7 @@ class Core(private val door: Door = NativeDoor) {
                 val frame = u["frame"]?.jsonObject ?: return
                 if (server == null) return
                 frameState(server, frame)
-                _frames.tryEmit(ServerFrame(server, frame))
+                _frames.tryEmit(ServerFrame(server, frame, (awaited[server] ?: 0) > 0))
             }
             "chat.log" -> {
                 val channel = u.text("channel") ?: return
@@ -208,7 +214,12 @@ class Core(private val door: Door = NativeDoor) {
                 change(server) { it.with(channel, Log(next, u.flag("more_before"), u.flag("more_after"), u.flag("loaded")), fresh) }
             }
             "chat.unsent" -> change(server) { it.copy(unsent = u.read("messages") ?: emptyList()) }
-            "chat.came" -> _came.tryEmit(Came(server ?: return, u.read("message") ?: return))
+            "chat.came" -> {
+                val message = u.read<Message>("message") ?: return
+                // Something came through: whoever is there takes messages again.
+                change(server) { if (message.channel in it.undelivered) it.copy(undelivered = it.undelivered - message.channel) else it }
+                _came.tryEmit(Came(server ?: return, message))
+            }
             "upload.progress", "upload.done", "upload.failed" -> uploads.take(u)
             "voice.call" -> _call.value = WireJson.decodeFromJsonElement(u)
             "voice.speaking" -> _speaking.value = u.read<List<String>>("users").orEmpty().toSet()
@@ -243,6 +254,21 @@ class Core(private val door: Door = NativeDoor) {
                 it.copy(blocked = f.read<List<String>>("blocked").orEmpty().toSet(), dmOpen = f.flag("dm_open"))
             }
             "cases" -> change(server) { it.withCases(f) }
+            "error" -> if (f.text("code") == "blocked") chat.wentTo(f.text("ref"))?.let { channel ->
+                change(server) { if (it.dm(channel) == null) it else it.copy(undelivered = it.undelivered + channel) }
+            }
+        }
+    }
+
+    private val awaited = java.util.concurrent.ConcurrentHashMap<String, Int>()
+
+    /** While [block] runs, what the server refuses without saying what is its to show, and no remark. */
+    suspend fun <T> awaiting(server: String, block: suspend () -> T): T {
+        awaited.merge(server, 1, Int::plus)
+        try {
+            return block()
+        } finally {
+            awaited.merge(server, -1, Int::plus)
         }
     }
 
@@ -419,12 +445,19 @@ class Chat internal constructor(private val core: Core) {
 
     fun newest(server: String, channel: String) = to("newest", server, channel)
 
+    /** Where what was said last went, by the message's id: an `error` names no channel. */
+    private val went = object : LinkedHashMap<String, String>() {
+        override fun removeEldestEntry(eldest: Map.Entry<String, String>) = size > 64
+    }
+    internal fun wentTo(id: String?): String? = synchronized(went) { went[id] }
+
     /**
      * Returns the message's id. Until the server has it, it is in [Server.unsent], and stays there
      * with the reason if it is refused or lost ([again], [discard]).
      */
     fun say(server: String, channel: String, content: String, meta: String? = null): String {
         val id = core.newId()
+        synchronized(went) { went[id] = channel }
         to("say", server, channel) { put("id", id); put("content", content); put("meta", meta) }
         _said.value = Spot(server, channel, id)
         return id

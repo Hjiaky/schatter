@@ -99,6 +99,7 @@ import de.schatter.android.core.Limits
 import de.schatter.android.core.Message
 import de.schatter.android.core.Node
 import de.schatter.android.core.Server
+import de.schatter.android.core.isGone
 import de.schatter.android.ui.Place
 import de.schatter.android.ui.Words
 import de.schatter.android.ui.app
@@ -107,6 +108,7 @@ import de.schatter.android.ui.parts.Icon
 import de.schatter.android.ui.parts.IconButton
 import de.schatter.android.ui.parts.Say
 import de.schatter.android.ui.parts.press
+import de.schatter.android.ui.shell.dmHindrance
 import de.schatter.android.ui.t
 import de.schatter.android.ui.theme.Body
 import de.schatter.android.ui.theme.DUR
@@ -159,12 +161,14 @@ fun Composer(server: Server, channel: String) {
     val peer = server.dm(channel)?.peer
     val shut = when {
         until != null -> t("chat.timedOut", "until" to DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT, Words.locale).format(Date(until)))
-        peer != null && peer in server.blocked -> t("android.composer.blocked", "name" to server.nameOf(peer))
+        peer != null && server.isGone(peer) -> dmHindrance(server, channel)
         !server.can("send", channel) -> t("chat.readOnly")
         else -> null
     }
     Column(Modifier.fillMaxWidth().padding(top = S2)) {
         if (shut != null) Note(shut, until != null)
+        // Whom one has blocked can still be written to, and who took nothing may take the next.
+        if (shut == null) dmHindrance(server, channel)?.let { Note(it) }
         if (server.isGuest && peer == null) Note(t("chat.guest.note"))
         if (shut == null) key(composing) { Writing(server, composing, server.dm(channel) != null) }
     }
@@ -280,7 +284,6 @@ private fun Writing(server: Server, composing: Composing, dm: Boolean) {
         return true
     }
 
-    composing.refused?.let { Note(it, wrong = true) }
     when {
         !server.ready -> Note(t("core.conn.notConnected"))
         left < 0 -> Note(t("chat.message.tooLong"), wrong = true)

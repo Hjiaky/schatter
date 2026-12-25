@@ -10,6 +10,7 @@ import de.schatter.android.platform.OwnPictures
 import de.schatter.android.platform.prepareAvatar
 import de.schatter.android.platform.prepareCard
 import de.schatter.android.platform.sha256
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -74,7 +75,7 @@ class SettingsServerTest {
         until("card and name") { it.me?.card == sha256(band) && it.me?.name == "Gustav" }
 
         // Three changes at once are as many as it takes: the fourth it refuses, and that is said.
-        app.heeding { app.ownPictures.set(gus.id, OwnPictures.AVATAR, null) }
+        app.scope.launch { app.ownPictures.set(gus.id, OwnPictures.AVATAR, null) }
         until("the refusal") { app.nav.remark != null }
         assertEquals(sha256(face), app.core.servers.value.single().me?.avatar)
         // Five seconds later it takes one more.

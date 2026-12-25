@@ -15,18 +15,6 @@ import kotlinx.serialization.json.put
 // `SetName`, `AddIdentity`, `RemoveIdentity`): the first goes to every server no other was chosen
 // for, and is never removed.
 
-/**
- * Does something a server answers only by refusing (a name, a picture: it takes a few of them and
- * then one every five seconds), and says so if one does.
- */
-fun AppState.heeding(act: suspend () -> Unit) {
-    scope.launch {
-        val no = withTimeoutOrNull(5000) { core.frames.first { it.t == "error" && it.frame.text("ref") == null } } ?: return@launch
-        nav.remark = if (no.frame.text("code") == "guest") "core.guest.refused" else no.frame.text("message") ?: no.frame.text("code")
-    }
-    scope.launch { act() }
-}
-
 /** The most identities the core takes (`MAX_IDENTITIES` in android/rust/src/engine.rs). */
 const val MAX_IDENTITIES = 32
 
@@ -41,7 +29,8 @@ fun AppState.rename(id: String, raw: String): Boolean {
     val name = cleanName(raw)
     if (store.unreadable || nameProblem(name, nameLimit(id)) != null) return false
     setIdentities(identities.value.map { if (it.id == id) it.copy(name = name) else it })
-    heeding { for (s in whereIs(id)) core.ask(s.address, "set_name") { put("name", name) } }
+    // A server answers a name only by refusing it, which is a remark (AppState).
+    scope.launch { for (s in whereIs(id)) core.ask(s.address, "set_name") { put("name", name) } }
     return true
 }
 

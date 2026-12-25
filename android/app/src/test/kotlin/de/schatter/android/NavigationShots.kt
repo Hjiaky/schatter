@@ -56,8 +56,8 @@ class NavigationShots {
         until { app.core.speaking.value.isNotEmpty() }
         app.nav.drawer = Nav.Drawer.NAV
     }
-    @Test fun dms() = shot("dms") { app, _ -> app.showDms(); app.nav.drawer = Nav.Drawer.NAV }
-    @Test fun pick() = shot("dms-pick") { app, _ -> app.showDms() }
+    @Test fun dms() = shot("dms") { app, _ -> app.openDms(); app.nav.drawer = Nav.Drawer.NAV }
+    @Test fun pick() = shot("dms-pick") { app, _ -> app.openDms() }
     @Test fun server() = shot("menu-server") { app, _ -> app.nav.drawer = Nav.Drawer.NAV; app.nav.up(Place.ServerMenu(Water.URL)) }
     @Test fun channel() = shot("menu-channel") { app, _ -> app.nav.drawer = Nav.Drawer.NAV; app.nav.up(Place.ChannelMenu(Water.URL, Water.BOATS)) }
     @Test fun user() = shot("menu-user") { app, _ -> app.nav.drawer = Nav.Drawer.NAV; app.nav.up(Place.UserMenu) }
@@ -91,7 +91,7 @@ class NavigationShots {
         shot("conn-$name", settings = { it.copy(theme = if (light) "dawn" else "slate", language = if (light) "de" else "en") }) { app, door ->
             door.tell(Harbour.status(Harbour.NORTH, status, more = more))
             until { app.core.server(Harbour.NORTH)?.status?.name?.lowercase() == status }
-            app.showOwn(Harbour.NORTH)
+            app.show(Harbour.NORTH)
         }
 
     @Test fun connecting() = conn("connecting", "connecting", "")

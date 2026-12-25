@@ -662,7 +662,7 @@ class Notifier(private val app: AppState) {
         if (channel == null) return app.show(server)
         val known = core.server(server)?.hasChat(channel) == true
         app.open(server, channel)
-        fun there() = app.nav.server == server && app.nav.channels[server] == channel
+        fun there() = app.nav.server == server && if (app.nav.dms) app.nav.dm == server to channel else app.nav.channels[server] == channel
         if (!known || message != null) app.scope.launch {
             // The app may have been started by this very tap, and know no channels yet.
             val states = core.servers.map { all -> all.firstOrNull { it.address == server } }

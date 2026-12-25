@@ -56,7 +56,6 @@ import de.schatter.android.core.Said
 import de.schatter.android.core.Server
 import de.schatter.android.fileNameOf
 import de.schatter.android.forgetIdentity
-import de.schatter.android.heeding
 import de.schatter.android.keepIdentity
 import de.schatter.android.nameLimit
 import de.schatter.android.platform.NoPicture
@@ -187,7 +186,7 @@ private fun picking(own: Own, what: String, told: (String?) -> Unit): () -> Unit
     val app = app
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         // In the app's own scope: leaving the page does not undo the choice.
-        if (uri != null) app.heeding { told(app.wear(own, what, uri)) }
+        if (uri != null) app.scope.launch { told(app.wear(own, what, uri)) }
     }
     return {
         told(null)
@@ -231,7 +230,7 @@ private fun PictureChoice(own: Own, on: List<Server>) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(S2), verticalArrangement = Arrangement.spacedBy(S2)) {
             if (!guest) Button(t("settings.picture.choose"), choose)
             if (kept[own.id]?.avatar != null || on.any { it.me?.avatar != null }) {
-                Button(t("common.remove"), { wrong = null; app.heeding { app.ownPictures.set(own.id, OwnPictures.AVATAR, null) } }, kind = Kind.QUIET)
+                Button(t("common.remove"), { wrong = null; app.scope.launch { app.ownPictures.set(own.id, OwnPictures.AVATAR, null) } }, kind = Kind.QUIET)
             }
         }
     }
@@ -259,7 +258,7 @@ private fun CardChoice(own: Own, on: List<Server>) {
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(S2), verticalArrangement = Arrangement.spacedBy(S2)) {
             Button(t("settings.card.choose"), choose)
-            if (set) Button(t("common.remove"), { wrong = null; app.heeding { app.ownPictures.set(own.id, OwnPictures.CARD, null) } }, kind = Kind.QUIET)
+            if (set) Button(t("common.remove"), { wrong = null; app.scope.launch { app.ownPictures.set(own.id, OwnPictures.CARD, null) } }, kind = Kind.QUIET)
         }
         wrong?.let { Told(Note(it, true)) }
         Hint(if (set) t("settings.card.hintSet") else t("settings.card.hint"))

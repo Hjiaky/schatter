@@ -199,7 +199,7 @@ suspend fun Core.setIcon(server: String, file: ByteArray?): String? {
     fun done() = server(server)?.info?.icon == hash
     // The server says nothing to a picture it has already.
     if (done()) return null
-    val said = withTimeoutOrNull(20_000) {
+    val said = awaiting(server) { withTimeoutOrNull(20_000) {
         merge(
             servers.filter { done() }.map { null },
             // The request has no id: what is refused now is this.
@@ -207,7 +207,7 @@ suspend fun Core.setIcon(server: String, file: ByteArray?): String? {
                 .filter { it.server == server && it.t == "error" && it.frame.text("ref") == null }
                 .map { it.frame.text("message") ?: it.frame.text("code") ?: "" },
         ).map { Result.success(it) }.first()
-    }
+    } }
     return if (said == null) "core.conn.noResponse" else said.getOrNull()
 }
 
