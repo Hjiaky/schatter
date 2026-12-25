@@ -55,6 +55,7 @@ import de.schatter.android.ui.app
 import de.schatter.android.ui.parts.IconButton
 import de.schatter.android.ui.Nav
 import de.schatter.android.ui.chat.Composer
+import de.schatter.android.ui.chat.EphemeralStrip
 import de.schatter.android.ui.chat.MessageList
 import de.schatter.android.ui.parts.Bar
 import de.schatter.android.ui.parts.Button
@@ -114,6 +115,7 @@ fun ColumnScope.VoiceScreen(server: Server, channel: String) {
             }
             if (written) {
                 MessageList(server, channel, server.logs[channel] ?: Log(), Modifier.weight(1f))
+                EphemeralStrip(server, channel)
                 Composer(server, channel)
             }
         }

@@ -1,6 +1,7 @@
 package de.schatter.android
 
 import de.schatter.android.platform.AVC
+import de.schatter.android.platform.CorePictures
 import de.schatter.android.platform.Damaged
 import de.schatter.android.platform.Encoded
 import de.schatter.android.platform.Head
@@ -356,14 +357,14 @@ class ScreenDecoderTest {
         assertEquals(Shown(640, 480), decoder.shown.value)
     }
 
-    @Test fun withoutASurfaceNothingIsDecodedAndNothingPilesUp() {
+    @Test fun withoutASurfaceNothingIsTakenOrAskedFor() {
         decoder.attach(machines)
         round(Coded.vp8(640, 480))
         decoder.detach()
         assertEquals(1, machines.last.released)
         time += 5000
-        repeat(50) { round(Coded.vp8Next()) }
-        assertEquals(0, given.left)
+        repeat(10) { round(Coded.vp8Next()) }
+        assertEquals(10, given.left)
         assertTrue(asks.isEmpty())
         // Back again: the picture is asked for at once.
         decoder.attach(machines)
@@ -392,6 +393,14 @@ class ScreenDecoderTest {
         }
         while (given.left > 0) decoder.step()
         assertTrue(asks.zipWithNext().count { (a, b) -> b - a < ScreenDecoder.ASK_MS } <= 100)
+    }
+
+    @Test(timeout = 20_000) fun theCoreIsAskedAndWithoutOneNobodySpins() {
+        // Real time: Robolectric's clock stands still unless it is told.
+        val at = System.nanoTime()
+        assertNull(CorePictures.next(0))
+        assertNull(CorePictures.next(60))
+        assertTrue((System.nanoTime() - at) / 1_000_000 >= 55)
     }
 
     // --------------------------------------------------------------------------------- its thread

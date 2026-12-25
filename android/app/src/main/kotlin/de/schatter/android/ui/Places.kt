@@ -9,6 +9,7 @@ import androidx.compose.ui.Modifier
 import de.schatter.android.ui.cards.CollectionPage
 import de.schatter.android.ui.chat.AttachSheet
 import de.schatter.android.ui.chat.EmojiSheet
+import de.schatter.android.ui.chat.EphemeralPicturePage
 import de.schatter.android.ui.chat.EphemeralSheet
 import de.schatter.android.ui.chat.MessageMenuSheet
 import de.schatter.android.ui.chat.ReactSheet
@@ -30,7 +31,9 @@ import de.schatter.android.ui.server.ModerationPage
 import de.schatter.android.ui.server.ServerSettingsPage
 import de.schatter.android.ui.settings.InboxPage
 import de.schatter.android.ui.settings.NotificationsSheet
+import de.schatter.android.ui.settings.NotifySheet
 import de.schatter.android.ui.settings.SettingsPage
+import de.schatter.android.ui.settings.WhileAwaySheet
 import de.schatter.android.ui.setup.AddServerSheet
 import de.schatter.android.ui.shell.ChannelMenuSheet
 import de.schatter.android.ui.shell.NewDmSheet
@@ -62,6 +65,8 @@ fun BoxScope.SheetOf(place: Place) = when (place) {
     is Place.Poke -> PokeSheet(place.server, place.user)
     is Place.Notifications -> NotificationsSheet(place.server, place.channel)
     is Place.Soundboard -> SoundboardSheet(place.server)
+    is Place.Notify -> NotifySheet()
+    is Place.WhileAway -> WhileAwaySheet()
     is Place.Routes -> RoutesSheet()
     is Place.Confirm -> ConfirmSheet(place)
     else -> error("$place is a page")
@@ -74,9 +79,10 @@ fun Page(place: Place) = when (place) {
     is Place.ServerSettings -> ServerSettingsPage(place.server)
     is Place.Invites -> InvitesPage(place.server)
     is Place.Groups -> GroupsPage(place.server)
-    is Place.Moderation -> ModerationPage(place.server, place.user)
+    is Place.Moderation -> ModerationPage(place.server, place.user, place.action)
     is Place.Files -> FilesPage(place.server, place.channel)
     is Place.Picture -> PicturePage(place.server, place.message, place.file)
+    is Place.EphemeralPicture -> EphemeralPicturePage(place.server, place.message, place.file)
     is Place.Screen -> ScreenPage(place.user)
     is Place.Call -> CallPage()
     is Place.Collection -> CollectionPage(place.server)

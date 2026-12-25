@@ -34,6 +34,8 @@ data class Settings(
     val notifyPreview: Boolean = true,
     val notifyReactions: Boolean = false,
     val dnd: Boolean = false,
+    /** Keep the connections while the app is closed (platform/Connected.kt). */
+    val stayConnected: Boolean = false,
     val stripLocation: Boolean = true,
     /** The members beside the chat are folded away (a wide window; a narrow one has them in a drawer). */
     val membersFolded: Boolean = false,

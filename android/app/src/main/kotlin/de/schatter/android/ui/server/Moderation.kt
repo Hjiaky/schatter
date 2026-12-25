@@ -1,5 +1,8 @@
 package de.schatter.android.ui.server
 
+import de.schatter.android.ui.people.hasRegular
+import de.schatter.android.ui.people.canSetRole
+import de.schatter.android.ui.people.canModerate
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -55,11 +58,11 @@ import kotlinx.serialization.json.put
  * one person, which in the web client is their menu and its dialogs.
  */
 @Composable
-fun ModerationPage(server: String, user: String?) {
+fun ModerationPage(server: String, user: String?, action: String? = null) {
     val app = app
     val servers by app.core.servers.collectAsStateWithLifecycle()
     val s = servers.firstOrNull { it.address == server }
-    var measure by rememberSaveable { mutableStateOf<Measure?>(null) }
+    var measure by rememberSaveable { mutableStateOf(Measure.entries.firstOrNull { it.k == action }) }
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().safeDrawingPadding()) {
             Bar {
@@ -67,7 +70,7 @@ fun ModerationPage(server: String, user: String?) {
                 Say(t("dialogs.moderation.title"), Modifier.weight(1f), BodyStrong, lines = 1)
             }
             when {
-                s == null || !moderates(s) -> Hint(t("android.mod.notYours"), Modifier.padding(horizontal = S4))
+                s == null || !s.canModerate -> Hint(t("android.mod.notYours"), Modifier.padding(horizontal = S4))
                 user == null -> Overview(s)
                 else -> OnePerson(s, user) { measure = it }
             }
@@ -125,7 +128,7 @@ internal fun banLine(server: Server, b: Ban): String {
 
 /** Who only joined and was not made a member yet: those here first. */
 internal fun guestsOf(server: Server): List<Member> =
-    if (!hasRegular(server)) emptyList()
+    if (!server.hasRegular) emptyList()
     else server.members.values.filter { it.role == Role.MEMBER && !it.gone }.sortedWith(compareByDescending<Member> { it.online }.thenBy { it.name.lowercase() })
 
 @Composable
@@ -193,7 +196,7 @@ private fun PersonRow(server: Server, m: Member, line: String, button: @Composab
 }
 
 private fun LazyListScope.people(app: AppState, server: Server, timedOut: List<Member>, guests: List<Member>) {
-    if (hasRegular(server)) {
+    if (server.hasRegular) {
         item(key = "guests") {
             Column {
                 Heading(t("people.group.guests"), S2)

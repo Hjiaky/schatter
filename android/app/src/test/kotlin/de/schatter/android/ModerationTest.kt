@@ -1,5 +1,8 @@
 package de.schatter.android
 
+import de.schatter.android.ui.people.canBan
+import de.schatter.android.ui.people.canSetRole
+import de.schatter.android.ui.people.canModerate
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.hasText
@@ -22,9 +25,6 @@ import de.schatter.android.ui.Place
 import de.schatter.android.ui.Root
 import de.schatter.android.ui.Words
 import de.schatter.android.ui.server.Measure
-import de.schatter.android.ui.server.canBan
-import de.schatter.android.ui.server.canModerate
-import de.schatter.android.ui.server.canSetRole
 import de.schatter.android.ui.server.describe
 import de.schatter.android.ui.server.fieldsOf
 import de.schatter.android.ui.server.olderFrom

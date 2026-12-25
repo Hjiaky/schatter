@@ -305,9 +305,9 @@ class MessageListTest {
     @Test
     fun aLogThatDoesNotFitIsAskedForAnew() {
         show(1..50, screen = true)
-        assertEquals(1, sent("open").size)
+        assertEquals(1, sent("open").count { Water.GENERAL in it })
         door.tell(changes(listOf(70), listOf(m(70)), 71))
-        compose.waitUntil(5000) { sent("open").size == 2 }
+        compose.waitUntil(5000) { sent("open").count { Water.GENERAL in it } == 2 }
         assertEquals(50, log.messages.size)
     }
 

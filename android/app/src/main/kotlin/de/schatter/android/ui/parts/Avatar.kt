@@ -22,6 +22,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
@@ -73,6 +74,22 @@ fun initials(name: String): String {
     return (first(parts.first()) + if (parts.size > 1) first(parts.last()) else "").uppercase()
 }
 
+/** What someone's face or initials stand on. */
+fun groundOf(user: String) = Color.hsl(20f + (hueOf(user) / 2f).roundToInt(), 0.16f, 0.42f)
+
+/** The robot a bot is drawn as, over the whole of what is drawn on; its aerial stands out above. */
+fun DrawScope.robot(user: String, mouth: String = "_") = scale(size.width / 36f, pivot = Offset.Zero) {
+    val ground = groundOf(user)
+    drawLine(ground, Offset(18f, -4f), Offset(18f, 2f), 2.5f)
+    drawCircle(ground, 3f, Offset(18f, -4.5f))
+    drawCircle(ground, 18f, Offset(18f, 18f))
+    for (e in BOT_EYES[hueOf(user) % BOT_EYES.size]) {
+        drawRect(Color.White, Offset(e.x, e.y), Size(e.w, e.h), style = if (e.hollow) Stroke(2f) else Fill)
+    }
+    val open = BOT_MOUTH.getValue(mouth)
+    drawRect(Color.White, Offset(13.5f, 24f - open / 2), Size(9f, open))
+}
+
 /** Someone's picture; without one, their face, or their initials where [faces] is off. A bot is always a robot. */
 @Composable
 fun Avatar(server: Server?, user: String, size: Dp, modifier: Modifier = Modifier, speaking: Boolean = false, dim: Boolean = false, faces: Boolean = LocalFaces.current) {
@@ -88,24 +105,13 @@ fun Avatar(server: Server?, user: String, size: Dp, modifier: Modifier = Modifie
         }
     }
     val mouth = if (frame < 0) "_" else TALKING[frame]
-    val ground = Color.hsl(20f + (hueOf(user) / 2f).roundToInt(), 0.16f, 0.42f)
+    val ground = groundOf(user)
     Box(
         modifier.size(size).alpha(if (dim) 0.45f else 1f)
             .then(if (speaking) Modifier.border(2.dp, look.accent, CircleShape).padding(3.dp) else Modifier),
         Alignment.Center,
     ) {
-        if (member?.bot == true) return@Box Canvas(Modifier.fillMaxSize()) {
-            scale(this.size.width / 36f, pivot = Offset.Zero) {
-                drawLine(ground, Offset(18f, -4f), Offset(18f, 2f), 2.5f)
-                drawCircle(ground, 3f, Offset(18f, -4.5f))
-                drawCircle(ground, 18f, Offset(18f, 18f))
-                for (e in BOT_EYES[hueOf(user) % BOT_EYES.size]) {
-                    drawRect(Color.White, Offset(e.x, e.y), Size(e.w, e.h), style = if (e.hollow) Stroke(2f) else Fill)
-                }
-                val open = BOT_MOUTH.getValue(mouth)
-                drawRect(Color.White, Offset(13.5f, 24f - open / 2), Size(9f, open))
-            }
-        }
+        if (member?.bot == true) return@Box Canvas(Modifier.fillMaxSize()) { robot(user, mouth) }
         Box(Modifier.fillMaxSize().clip(CircleShape).background(ground), Alignment.Center) {
             when {
                 picture != null -> Image(picture, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)

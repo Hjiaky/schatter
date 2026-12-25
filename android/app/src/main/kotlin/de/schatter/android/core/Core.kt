@@ -81,6 +81,7 @@ class Core(private val door: Door = NativeDoor) {
     val voice = Voice(this)
     val media = Media(this)
     val sounds = Sounds(this)
+    val ephemeral = Ephemerals(this, door)
 
     fun server(address: String): Server? = _servers.value.firstOrNull { it.address == address }
 
@@ -120,7 +121,8 @@ class Core(private val door: Door = NativeDoor) {
             take(WireJson.parseToJsonElement(text).jsonObject)
         } catch (e: Exception) {
             // One update that cannot be read is one update less, not the end of the app.
-            Logcat.e("schatter", "an update cannot be read", e)
+            // What went wrong would quote what someone wrote.
+            Logcat.e("schatter", "an update cannot be read: ${e.javaClass.simpleName}")
         }
     }
 
@@ -173,7 +175,10 @@ class Core(private val door: Door = NativeDoor) {
                     voice = u.read<List<VoiceState>>("voice")?.associateBy(VoiceState::user) ?: it.voice,
                 )
             }
-            "server.removed" -> _servers.update { all -> all.filter { it.address != server } }
+            "server.removed" -> {
+                _servers.update { all -> all.filter { it.address != server } }
+                ephemeral.forget(server ?: return)
+            }
             "server.frame" -> {
                 val frame = u["frame"]?.jsonObject ?: return
                 if (server == null) return
@@ -203,8 +208,11 @@ class Core(private val door: Door = NativeDoor) {
             "voice.call" -> _call.value = WireJson.decodeFromJsonElement(u)
             "voice.speaking" -> _speaking.value = u.read<List<String>>("users").orEmpty().toSet()
             "voice.link" -> _link.value = WireJson.decodeFromJsonElement(u)
-            "sounds.playing", "sounds.failed" -> sounds.take(u)
-            else -> if (u.text("area") == "media") _mediaNews.tryEmit(u)
+            else -> when (u.text("area")) {
+                "media" -> _mediaNews.tryEmit(u)
+                "ephemeral" -> ephemeral.take(u)
+                "sounds" -> sounds.take(u)
+            }
         }
     }
 
@@ -267,16 +275,21 @@ class Core(private val door: Door = NativeDoor) {
      */
     suspend fun act(server: String, k: String, fields: JsonObjectBuilder.() -> Unit = {}): String? {
         val id = newId()
+        return confirmed(server, id, "acted") {
+            send("server", "act") {
+                put("server", server); put("id", id); put("action", buildJsonObject { put("k", k); fields() })
+            }
+        }
+    }
+
+    /** [ask]s under [id], and waits for the frame [yes] with it (null) or for what was said instead. */
+    private suspend fun confirmed(server: String, id: String, yes: String, ask: () -> Unit): String? {
         val answer = withTimeoutOrNull(10_000) {
-            frames.onSubscription {
-                send("server", "act") {
-                    put("server", server); put("id", id); put("action", buildJsonObject { put("k", k); fields() })
-                }
-            }.first {
-                it.server == server && ((it.t == "acted" && it.frame.text("id") == id) || (it.t == "error" && it.frame.text("ref") == id))
+            frames.onSubscription { ask() }.first {
+                it.server == server && ((it.t == yes && it.frame.text("id") == id) || (it.t == "error" && it.frame.text("ref") == id))
             }
         } ?: return "core.conn.noResponse"
-        return if (answer.t == "acted") null else answer.frame.text("message") ?: answer.frame.text("code") ?: ""
+        return if (answer.t == yes) null else answer.frame.text("message") ?: answer.frame.text("code") ?: ""
     }
 
     // --------------------------------------------------------------- servers
@@ -295,10 +308,18 @@ class Core(private val door: Door = NativeDoor) {
     /** The network or the app is back: whatever waits tries now. */
     fun wake() = send("server", "wake")
 
+    /** Whether the app is in front of the person: what comes while it is not is not seen, and counts. */
+    fun front(on: Boolean) = send("server", "front") { put("on", on) }
+
     fun identities(all: List<Own>) = send("server", "identities") { putJsonArray("identities") { all.forEach { add(own(it)) } } }
 
-    fun poke(server: String, user: String, text: String) =
-        send("server", "poke") { put("server", server); put("user", user); put("text", text) }
+    /** Asks [user] for their attention. Returns null when it reached them, or what was said instead. */
+    suspend fun poke(server: String, user: String, text: String): String? {
+        val id = newId()
+        return confirmed(server, id, "poked") {
+            send("server", "poke") { put("server", server); put("id", id); put("user", user); put("text", text) }
+        }
+    }
 
     // ------------------------------------------------------- without a server
 

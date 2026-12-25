@@ -44,7 +44,7 @@ android_logger = { version = "0.15", default-features = false }
 tempfile = "3"
 schatter-server = { path = "../../server" }
 clap = { version = "4", features = ["derive", "env"] }
-# A server that lies (`tests/voice.rs`).
+# Servers that lie (`tests/ephemeral.rs`, `tests/voice.rs`).
 futures-util = "0.3"
 tokio-tungstenite = "0.30"
 

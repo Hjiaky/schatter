@@ -26,7 +26,7 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use crate::pure::canonical;
-use crate::{chat, marks, media, retry, sounds, voice};
+use crate::{chat, ephemeral, marks, media, retry, sounds, voice};
 
 /// The most servers there can be, as in the native client.
 pub const MAX_SERVERS: usize = 64;
@@ -89,6 +89,7 @@ pub enum Cmd {
     Voice(voice::Cmd),
     Media(media::Cmd),
     Sounds(sounds::Cmd),
+    Ephemeral(ephemeral::Cmd),
 }
 
 #[derive(Debug, Deserialize)]
@@ -115,6 +116,11 @@ pub enum ServerCmd {
     },
     /// The network is back, or the app is: whatever waits tries now.
     Wake,
+    /// Whether the app is in front of the person. While it is not, what
+    /// comes into an open channel is not seen, and counts.
+    Front {
+        on: bool,
+    },
     /// The identities as they are now (made, taken in, renamed, removed).
     Identities {
         identities: Vec<Own>,
@@ -134,8 +140,11 @@ pub enum ServerCmd {
         id: Option<String>,
         action: Action,
     },
+    /// `id` comes back in the frame `poked`, or as `ref` of an `error`.
     Poke {
         server: String,
+        #[serde(default)]
+        id: Option<String>,
         user: String,
         #[serde(default)]
         text: String,
@@ -151,6 +160,7 @@ pub enum Update {
     Voice(voice::Update),
     Media(media::Update),
     Sounds(sounds::Update),
+    Ephemeral(ephemeral::Update),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -266,6 +276,8 @@ pub struct Engine {
     cmds: mpsc::UnboundedSender<Cmd>,
     updates: Mutex<std_mpsc::Receiver<String>>,
     pub sound: voice::Sound,
+    /// The files of ephemeral messages that are here whole.
+    pub files: ephemeral::Files,
     runtime: Option<tokio::runtime::Runtime>,
 }
 
@@ -309,17 +321,27 @@ impl Engine {
             .map_err(|e| e.to_string())?;
         let sound = voice::Sound::new();
         let worker = Worker::new(config, Out(out), sound.clone());
+        let files = worker.eph.files.clone();
         runtime.spawn(worker.run(cmd_rx));
         Ok(Engine {
             cmds,
             updates: Mutex::new(updates),
             sound,
+            files,
             runtime: Some(runtime),
         })
     }
 
     pub fn send(&self, cmd: Cmd) {
         let _ = self.cmds.send(cmd);
+    }
+
+    /// [`Engine::send`] for an ephemeral message with files, whose bytes come
+    /// beside it: in JSON they would be a third larger, and in more places.
+    pub fn ephemeral(&self, mut cmd: Cmd, files: Vec<Vec<u8>>) -> Result<(), String> {
+        ephemeral::load(&mut cmd, files)?;
+        self.send(cmd);
+        Ok(())
     }
 
     /// The next update, as JSON; `None` if none came in time. For one
@@ -356,6 +378,7 @@ pub(crate) struct Conn {
     pub(crate) dirty: Changed,
     pub(crate) chat: chat::Conn,
     marks: marks::Marks,
+    pub(crate) eph: ephemeral::Conn,
 }
 
 impl Conn {
@@ -375,6 +398,7 @@ impl Conn {
             dirty: Changed::default(),
             chat: chat::Conn::default(),
             marks: marks::Marks::default(),
+            eph: ephemeral::Conn::default(),
         }
     }
 
@@ -385,6 +409,7 @@ impl Conn {
         self.handle = None;
         self.retry_at = None;
         self.up_at = None;
+        self.eph.broke_off();
         self.generation += 1;
         self.chat.down();
     }
@@ -405,9 +430,12 @@ pub(crate) struct Worker {
     net_rx: mpsc::Receiver<(String, u64, Net)>,
     /// When what changed is told next.
     pub(crate) flush_at: Option<Instant>,
+    /// The app is in front of the person.
+    front: bool,
     pub(crate) voice: voice::Voice,
     pub(crate) media: media::Media,
     pub(crate) sounds: sounds::Sounds,
+    pub(crate) eph: ephemeral::Ephemeral,
 }
 
 impl Worker {
@@ -420,10 +448,12 @@ impl Worker {
             sounds: sounds::Sounds::new(out.clone(), sound.clone()),
             voice: voice::Voice::new(out.clone(), sound),
             media: media::Media::new(out.clone(), config.cache),
+            eph: ephemeral::Ephemeral::new(out.clone()),
             out,
             net_tx,
             net_rx,
             flush_at: None,
+            front: true,
         }
     }
 
@@ -467,6 +497,7 @@ impl Worker {
                     }
                 }
                 event = self.voice.next() => self.voice_event(event).await,
+                event = self.eph.next() => self.eph_event(event),
                 () = until(retry) => {
                     let now = Instant::now();
                     let due: Vec<String> = self.conns.iter()
@@ -490,6 +521,7 @@ impl Worker {
             Cmd::Voice(cmd) => self.voice_command(cmd).await,
             Cmd::Media(cmd) => self.media_command(cmd).await,
             Cmd::Sounds(cmd) => self.sounds_command(cmd).await,
+            Cmd::Ephemeral(cmd) => self.eph_command(cmd).await,
         }
     }
 
@@ -546,7 +578,9 @@ impl Worker {
                     self.connect(&server).await;
                 }
             }
+            ServerCmd::Front { on } => self.front = on,
             ServerCmd::Wake => {
+                self.eph_sweep();
                 let waiting: Vec<String> = self
                     .conns
                     .iter_mut()
@@ -599,12 +633,21 @@ impl Worker {
                     }
                 });
             }
-            ServerCmd::Poke { server, user, text } => {
+            ServerCmd::Poke {
+                server,
+                id,
+                user,
+                text,
+            } => {
                 if let Some(handle) = self.handle(&server) {
                     let out = self.out.clone();
                     tokio::spawn(async move {
-                        if let Err(e) = handle.poke(&user, &text).await {
-                            out.tell(refusal(&server, None, &e)).await;
+                        let done = match &id {
+                            Some(id) => handle.poke_as(id, &user, &text).await,
+                            None => handle.poke(&user, &text).await.map(drop),
+                        };
+                        if let Err(e) = done {
+                            out.tell(refusal(&server, id, &e)).await;
                         }
                     });
                 }
@@ -683,6 +726,7 @@ impl Worker {
         if let Some(conn) = self.conns.get_mut(server) {
             conn.task = Some(task);
         }
+        self.flush_soon();
         self.status(server, Status::Connecting, None, None).await;
     }
 
@@ -694,6 +738,7 @@ impl Worker {
         conn.invite = None;
         conn.claim = None;
         conn.up_at = Some(Instant::now());
+        conn.eph.ready(&ready);
         conn.handle = Some(session.handle());
         let tx = self.net_tx.clone();
         let (key, generation) = (server.clone(), conn.generation);
@@ -775,6 +820,7 @@ impl Worker {
     /// A connection ended or did not come up: tried again after the web
     /// client's waits, then given up on until the person asks.
     async fn lost(&mut self, server: &str, detail: Option<String>) {
+        self.flush_soon();
         self.voice_down(server).await;
         let Some(conn) = self.conns.get_mut(server) else {
             return;
@@ -824,8 +870,8 @@ impl Worker {
                 return;
             }
         };
-        // What the call takes is its own.
-        if self.voice.signal(&server, &frame) {
+        // What the call takes is its own, and what is ephemeral too.
+        if self.voice.signal(&server, &frame) || self.eph_frame(&server, &frame).await {
             return;
         }
         if let Frame::Ready(ready) = &frame {
@@ -847,7 +893,11 @@ impl Worker {
             let told = conn.marks.login(state, &ready.blocked);
             tell_server(conn.handle.clone(), told);
         } else {
-            let seen: Vec<String> = conn.chat.at_newest(state);
+            let seen = if self.front {
+                conn.chat.at_newest(state)
+            } else {
+                Vec::new()
+            };
             let (marked, told) = conn
                 .marks
                 .frame(state, &frame, |c| seen.iter().any(|s| s == c));
@@ -897,12 +947,13 @@ impl Worker {
         let servers: BTreeSet<String> = self
             .conns
             .iter()
-            .filter(|(_, c)| c.dirty.any() || c.chat.dirty())
+            .filter(|(_, c)| c.dirty.any() || c.chat.dirty() || c.eph.dirty())
             .map(|(k, _)| k.clone())
             .collect();
         for server in servers {
             self.tell_changes(&server).await;
             self.chat_flush(&server).await;
+            self.eph_flush(&server).await;
         }
     }
 

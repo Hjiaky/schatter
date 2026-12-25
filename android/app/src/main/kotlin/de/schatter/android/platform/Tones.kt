@@ -28,6 +28,8 @@ class Tones(
     private val core: Core,
     private val settings: StateFlow<Settings>,
     private val scope: CoroutineScope,
+    /** Whether a poke is told by a notification, which has a sound of its own. */
+    private val told: () -> Boolean = { false },
     private val ring: suspend (ShortArray) -> Unit = ::ring,
 ) {
     /** Plays one, unless tones are off or nothing is to disturb. */
@@ -47,7 +49,7 @@ class Tones(
         scope.launch {
             var last: Long? = null
             core.frames.collect { f ->
-                if (f.t != "poke" || f.frame.text("from") in core.server(f.server)?.blocked.orEmpty()) return@collect
+                if (f.t != "poke" || told() || f.frame.text("from") in core.server(f.server)?.blocked.orEmpty()) return@collect
                 // Each is shown; heard is one every other second, however many a server passes on.
                 val now = SystemClock.elapsedRealtime()
                 if (last.let { it == null || now - it >= POKE_EVERY }) {

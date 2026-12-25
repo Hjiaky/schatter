@@ -96,7 +96,8 @@ class TonesTest {
     private val core = Core(door)
     private val settings = MutableStateFlow(Settings(cueVolume = 1f))
     private val rung = LinkedBlockingQueue<ShortArray>()
-    private val tones = Tones(core, settings, scope) { rung += it }
+    private var told = false
+    private val tones = Tones(core, settings, scope, { told }) { rung += it }
 
     @After fun stop() {
         scope.cancel()
@@ -130,6 +131,10 @@ class TonesTest {
         core.takeText(Water.online().replace("\"blocked\":[]", "\"blocked\":[\"mallory\"]"))
         val poke = { from: String -> core.takeText("""{"area":"server","t":"frame","server":"$url","frame":{"t":"poke","id":"1","from":"$from","ts":1,"text":"","sig":""}}""") }
         poke("mallory")
+        // The notification of it rings, and that is enough.
+        told = true
+        poke("olivia")
+        told = false
         assertEquals(null, rung.poll(300, TimeUnit.MILLISECONDS))
         // One knock for many at once.
         repeat(20) { poke("olivia") }
