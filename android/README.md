@@ -40,6 +40,9 @@ the core reads messages with `native/`'s parser. So they cannot fall behind.
   long press is the right click; nothing one presses is lower than `Touch`.
 - Only the names of `ui/theme` and the parts of `ui/parts`: no colour, size or
   text style of a screen's own, and no Material.
+- The bar of a screen in the middle starts with `MenuButton()` (`ui/shell`): it
+  opens the list, and is not there where a wide window has the list in view.
+  Whatever moves sideways inside takes the finger from the drawers by itself.
 - Everything one can press says what it does to a screen reader; motion stops
   where `LocalCalm` says so.
 - Comments and commit messages as in the rest of the repository: plain
