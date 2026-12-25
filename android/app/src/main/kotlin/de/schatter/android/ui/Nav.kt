@@ -54,6 +54,7 @@ sealed interface Place {
     data class ChannelMenu(val server: String, val channel: String) : Place
     data object NewDm : Place
     // chat
+    data class Topic(val server: String, val channel: String) : Place
     data class MessageMenu(val server: String, val message: Message) : Place
     data class React(val server: String, val message: Message) : Place
     data class Reactions(val server: String, val message: Message) : Place

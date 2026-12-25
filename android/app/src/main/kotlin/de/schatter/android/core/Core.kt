@@ -184,14 +184,33 @@ class Core(private val door: Door = NativeDoor) {
                     moreAfter = u.flag("more_after"),
                     loaded = u.flag("loaded"),
                 )
-                change(server) { it.copy(logs = it.logs + (channel to log)) }
+                change(server) { it.with(channel, log, log.messages) }
             }
+            "chat.changes" -> {
+                val channel = u.text("channel") ?: return
+                val fresh: List<Message> = u.read("messages") ?: emptyList()
+                val next = server(server ?: return)?.logs?.get(channel)
+                    ?.changed(u.read<Set<String>>("gone").orEmpty(), u.read("at") ?: emptyList(), fresh, u["total"]?.jsonPrimitive?.intOrNull ?: -1)
+                    ?: return chat.anew(server, channel)
+                change(server) { it.with(channel, Log(next, u.flag("more_before"), u.flag("more_after"), u.flag("loaded")), fresh) }
+            }
+            "chat.unsent" -> change(server) { it.copy(unsent = u.read("messages") ?: emptyList()) }
             "chat.came" -> _came.tryEmit(Came(server ?: return, u.read("message") ?: return))
             "voice.call" -> _call.value = WireJson.decodeFromJsonElement(u)
             "voice.speaking" -> _speaking.value = u.read<List<String>>("users").orEmpty().toSet()
             "voice.link" -> _link.value = WireJson.decodeFromJsonElement(u)
             else -> if (u.text("area") == "media") _mediaNews.tryEmit(u)
         }
+    }
+
+    /** With [log] for [channel]. Of the logs of channels that were on the screen the last few are held. */
+    private fun Server.with(channel: String, log: Log, fresh: List<Message>): Server {
+        val rest = logs - channel
+        return copy(
+            logs = (if (rest.size >= HELD_LOGS) rest - rest.keys.first() else rest) + (channel to log),
+            // Confirmed: not for a moment there twice, until the core says that it no longer waits.
+            unsent = if (unsent.isEmpty()) unsent else unsent.filterNot { u -> fresh.any { it.id == u.id && it.author == me?.id } },
+        )
     }
 
     /** What a frame changes that the core's own state does not hold. */
@@ -306,6 +325,9 @@ class Core(private val door: Door = NativeDoor) {
     private fun own(o: Own) = buildJsonObject { put("secret", o.secret); put("name", o.name) }
 }
 
+/** Logs held of a server: more than can be open at once (`MAX_OPEN` in android/rust/src/chat.rs). */
+private const val HELD_LOGS = 7
+
 /** What went wrong, as a key of the words (`t(key)`). */
 class Said(val key: String) : Exception(key)
 
@@ -315,23 +337,64 @@ data class Link(val address: String, val invite: String?, val claim: String?)
 @kotlinx.serialization.Serializable
 data class Kept(val address: String, val name: String = "", val pin: String? = null, val who: String? = null)
 
+/** A message in a channel: one to go to, or one just said. */
+class Spot(val server: String, val channel: String, val id: String)
+
 /** Messages (android/rust/src/chat.rs). */
 class Chat internal constructor(private val core: Core) {
     private fun to(t: String, server: String, channel: String, fields: JsonObjectBuilder.() -> Unit = {}) =
         core.send("chat", t) { put("server", server); put("channel", channel); fields() }
 
-    fun open(server: String, channel: String) = to("open", server, channel)
-    fun close(server: String, channel: String) = to("close", server, channel)
+    /** What is on the screen. */
+    private val opened = java.util.concurrent.ConcurrentHashMap.newKeySet<Pair<String, String>>()
+
+    private val _jump = MutableStateFlow<Spot?>(null)
+    /** The message the list of its channel is to go to, until it is there ([jumped]). */
+    val jump: StateFlow<Spot?> = _jump.asStateFlow()
+
+    private val _said = MutableStateFlow<Spot?>(null)
+    /** What was said last: whoever says something is back at the newest. */
+    val said: StateFlow<Spot?> = _said.asStateFlow()
+
+    fun open(server: String, channel: String) { opened += server to channel; to("open", server, channel) }
+    fun close(server: String, channel: String) { opened -= server to channel; to("close", server, channel) }
+
+    /** Has an open log told whole again: an update did not fit what is held. */
+    internal fun anew(server: String, channel: String) { if (server to channel in opened) to("open", server, channel) }
+
     fun more(server: String, channel: String, newer: Boolean = false) = to("more", server, channel) { put("newer", newer) }
-    fun around(server: String, channel: String, id: String) = to("around", server, channel) { put("id", id) }
+
+    /** Goes to a message of a channel that is open or being opened: it is loaded, scrolled to and lights up. */
+    fun around(server: String, channel: String, id: String) {
+        _jump.value = Spot(server, channel, id)
+        to("around", server, channel) { put("id", id) }
+    }
+
+    fun jumped(to: Spot) { _jump.compareAndSet(to, null) }
+
+    /** Where one is in an open channel: the place of the oldest message in view, null at the newest. */
+    fun place(server: String, channel: String, seq: Long?) = to("place", server, channel) { put("seq", seq) }
+
     fun newest(server: String, channel: String) = to("newest", server, channel)
 
-    /** Returns the message's id: an `error` frame with it as `ref` says that it was refused. */
+    /**
+     * Returns the message's id. Until the server has it, it is in [Server.unsent], and stays there
+     * with the reason if it is refused or lost ([again], [discard]).
+     */
     fun say(server: String, channel: String, content: String, meta: String? = null): String {
         val id = core.newId()
         to("say", server, channel) { put("id", id); put("content", content); put("meta", meta) }
+        _said.value = Spot(server, channel, id)
         return id
     }
+
+    /** Sends one that did not get through again. */
+    fun again(server: String, m: Unsent) {
+        core.send("chat", "again") { put("server", server); put("id", m.id) }
+        _said.value = Spot(server, m.channel, m.id)
+    }
+
+    fun discard(server: String, m: Unsent) = core.send("chat", "discard") { put("server", server); put("id", m.id) }
 
     fun edit(server: String, channel: String, id: String, content: String, meta: String? = null) =
         to("edit", server, channel) { put("id", id); put("content", content); put("meta", meta) }
@@ -341,6 +404,7 @@ class Chat internal constructor(private val core: Core) {
     fun react(server: String, channel: String, id: String, emoji: String, on: Boolean) =
         to("react", server, channel) { put("id", id); put("emoji", emoji); put("on", on) }
 
+    /** Read up to [seq]; further back than before, it is unread again from there, on this phone. */
     fun read(server: String, channel: String, seq: Long) = to("read", server, channel) { put("seq", seq) }
 }
 

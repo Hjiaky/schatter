@@ -13,6 +13,7 @@ import de.schatter.android.ui.chat.EphemeralSheet
 import de.schatter.android.ui.chat.MessageMenuSheet
 import de.schatter.android.ui.chat.ReactSheet
 import de.schatter.android.ui.chat.ReactionsSheet
+import de.schatter.android.ui.chat.TopicSheet
 import de.schatter.android.ui.files.FilesPage
 import de.schatter.android.ui.files.PicturePage
 import de.schatter.android.ui.parts.Button
@@ -50,6 +51,7 @@ fun BoxScope.SheetOf(place: Place) = when (place) {
     is Place.UserMenu -> UserMenuSheet()
     is Place.ChannelMenu -> ChannelMenuSheet(place.server, place.channel)
     is Place.NewDm -> NewDmSheet()
+    is Place.Topic -> TopicSheet(place.server, place.channel)
     is Place.MessageMenu -> MessageMenuSheet(place.server, place.message)
     is Place.React -> ReactSheet(place.server, place.message)
     is Place.Reactions -> ReactionsSheet(place.server, place.message)

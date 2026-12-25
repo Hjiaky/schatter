@@ -25,6 +25,10 @@ mod marks;
 mod markup;
 pub mod media;
 pub mod pure;
+/// Where reading stopped, as the native client settles it with the server.
+#[allow(dead_code)]
+#[path = "../../../native/src/readmarks.rs"]
+mod readmarks;
 /// When a lost server is tried again: the native client's schedule, which
 /// is the web client's.
 #[allow(dead_code)]
