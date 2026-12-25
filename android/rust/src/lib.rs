@@ -8,12 +8,14 @@
 //!   updates ([`Update`]), both as JSON, so that a field added on one side
 //!   needs no glue on the other. Each area of the client has a module of its
 //!   own with its own commands and updates.
+//! - `bounds` holds what is handed over to what a phone can take in.
 //! - [`pure`] are questions with an answer and no connection: identities,
 //!   links, how a text is marked up.
 //! - [`jni`] is the door itself: the functions `Native.kt` declares.
 //!
 //! Sound and pictures do not go through JSON: see [`voice`].
 
+mod bounds;
 pub mod chat;
 pub mod engine;
 mod jni;

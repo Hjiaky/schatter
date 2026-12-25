@@ -8,8 +8,8 @@ use schatter_core::wire::{Frame, Message, Request};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::engine::{self, Worker, refusal};
-use crate::pure;
+use crate::engine::{self, Worker, at_once, refusal};
+use crate::{bounds, pure};
 
 /// Messages asked for at a time.
 const PAGE: u32 = 60;
@@ -196,9 +196,7 @@ impl Worker {
                 let (Some(handle), Some(id)) = (self.handle(&server), id) else {
                     return;
                 };
-                let done = handle
-                    .say_as(&id, &channel, &content, meta.as_deref())
-                    .await;
+                let done = at_once(handle.say_as(&id, &channel, &content, meta.as_deref())).await;
                 if let Err(e) = done {
                     self.out.tell(refusal(&server, Some(id), &e)).await;
                 }
@@ -211,7 +209,8 @@ impl Worker {
                 meta,
             } => {
                 if let Some(handle) = self.handle(&server)
-                    && let Err(e) = handle.edit(&channel, &id, &content, meta.as_deref()).await
+                    && let Err(e) =
+                        at_once(handle.edit(&channel, &id, &content, meta.as_deref())).await
                 {
                     self.out.tell(refusal(&server, Some(id), &e)).await;
                 }
@@ -222,7 +221,7 @@ impl Worker {
                 id,
             } => {
                 if let Some(handle) = self.handle(&server)
-                    && let Err(e) = handle.delete(&channel, &id).await
+                    && let Err(e) = at_once(handle.delete(&channel, &id)).await
                 {
                     self.out.tell(refusal(&server, Some(id), &e)).await;
                 }
@@ -235,7 +234,7 @@ impl Worker {
                 on,
             } => {
                 if let Some(handle) = self.handle(&server)
-                    && let Err(e) = handle.react(&channel, &id, &emoji, on).await
+                    && let Err(e) = at_once(handle.react(&channel, &id, &emoji, on)).await
                 {
                     self.out.tell(refusal(&server, Some(id), &e)).await;
                 }
@@ -246,7 +245,7 @@ impl Worker {
                 seq,
             } => {
                 if let Some(handle) = self.handle(&server) {
-                    let _ = handle.request(Request::Read { channel, seq }).await;
+                    let _ = at_once(handle.request(Request::Read { channel, seq })).await;
                 }
             }
         }
@@ -343,11 +342,12 @@ impl Worker {
         for channel in changed {
             let empty = Log::default();
             let log = state.log(&channel).unwrap_or(&empty);
+            let (messages, more_before, more_after) = bounds::log(log, |m| shown(state, m));
             logs.push(Update::Log {
                 server: server.to_owned(),
-                messages: log.messages.iter().map(|m| shown(state, m)).collect(),
-                more_before: log.more_before,
-                more_after: log.more_after,
+                messages,
+                more_before,
+                more_after,
                 loaded: log.loaded,
                 channel,
             });
@@ -362,6 +362,6 @@ fn shown(state: &schatter_core::State, m: &Message) -> Shown {
     Shown {
         blocks: pure::markup(&m.content),
         commands: state.commands_of(m),
-        message: m.clone(),
+        message: bounds::message(m),
     }
 }
