@@ -8,8 +8,8 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use jni::JNIEnv;
-use jni::objects::{JClass, JFloatArray, JObject, JString};
-use jni::sys::{jint, jobject, jstring};
+use jni::objects::{JByteArray, JClass, JFloatArray, JObject, JObjectArray, JString};
+use jni::sys::{jbyteArray, jint, jlong, jobject, jstring};
 
 use crate::engine::{Config, Engine};
 use crate::{pure, voice};
@@ -136,6 +136,80 @@ pub extern "system" fn Java_de_schatter_android_core_Native_ask(
         _ => serde_json::Value::Null,
     });
     write(&mut env, &answer.to_string())
+}
+
+/// Sends an ephemeral message with its files, one array each. Null, or what
+/// is wrong with it.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_de_schatter_android_core_Native_ephemeral(
+    mut env: JNIEnv,
+    _: JClass,
+    cmd: JString,
+    files: JObjectArray,
+) -> jstring {
+    let Some(engine) = engine() else {
+        return write(&mut env, "not started");
+    };
+    let cmd = read(&mut env, &cmd).unwrap_or_default();
+    let done = serde_json::from_str(&cmd)
+        .map_err(|e| e.to_string())
+        .and_then(|cmd| {
+            let files = arrays(&mut env, &files).ok_or("the files cannot be taken")?;
+            quietly(Err("failed".into()), || engine.ephemeral(cmd, files))
+        });
+    match done {
+        Ok(()) => std::ptr::null_mut(),
+        Err(why) => write(&mut env, &why),
+    }
+}
+
+/// The bytes in `files`, if they are no more than one message carries.
+fn arrays(env: &mut JNIEnv, files: &JObjectArray) -> Option<Vec<Vec<u8>>> {
+    use schatter_core::ephemeral::{MAX_BYTES, MAX_FILES};
+    let count = env.get_array_length(files).ok()?;
+    if usize::try_from(count).ok()? > MAX_FILES {
+        return None;
+    }
+    let mut out = Vec::new();
+    let mut total = 0u64;
+    for at in 0..count {
+        let file = JByteArray::from(env.get_object_array_element(files, at).ok()?);
+        total += u64::try_from(env.get_array_length(&file).ok()?).ok()?;
+        if total > MAX_BYTES {
+            return None;
+        }
+        out.push(env.convert_byte_array(&file).ok()?);
+        // Up to eight megabytes each: not kept until the function is over.
+        let _ = env.delete_local_ref(file);
+    }
+    Some(out)
+}
+
+/// Up to `len` bytes of a file of an ephemeral message; null once it is gone.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_de_schatter_android_core_Native_ephemeralRead(
+    mut env: JNIEnv,
+    _: JClass,
+    server: JString,
+    id: JString,
+    file: jint,
+    at: jlong,
+    len: jint,
+) -> jbyteArray {
+    let null = std::ptr::null_mut();
+    let (Some(server), Some(id)) = (read(&mut env, &server), read(&mut env, &id)) else {
+        return null;
+    };
+    let (Ok(file), Ok(at), Ok(len)) = (
+        usize::try_from(file),
+        u64::try_from(at),
+        usize::try_from(len),
+    ) else {
+        return null;
+    };
+    let read = engine().and_then(|e| quietly(None, || e.files.read(&server, &id, file, at, len)));
+    read.and_then(|bytes| env.byte_array_from_slice(&bytes).ok())
+        .map_or(null, |a| a.into_raw())
 }
 
 /// 20 ms of the microphone.

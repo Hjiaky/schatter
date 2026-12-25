@@ -163,4 +163,12 @@ export default {
   'android.file.zoomOut': 'Zoom out',
   'android.poke.title': 'Poke {name}',
   'android.poke.back': 'Poke back',
+  'android.message.select': 'Select text',
+  'android.message.reactions': 'Reactions',
+  'android.message.reactionsNone': 'Nobody has reacted to this message.',
+  'android.eph.explain':
+    'Only for those who were online when it was sent. The server does not store it; here it is gone when the time runs out or the app ends.',
+  'android.eph.open': 'Open',
+  'android.eph.elsewhere': 'It opens in another app, which gets to read it and may keep it.',
+  'android.eph.noApp': 'No app on this phone can do that.',
 };

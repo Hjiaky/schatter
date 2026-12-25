@@ -68,6 +68,7 @@ fun ColumnScope.ChatScreen(server: Server, channel: String) {
         }
     }
     MessageList(server, channel, server.logs[channel] ?: Log(), Modifier.weight(1f))
+    EphemeralStrip(server, channel)
     Composer(server, channel)
 }
 

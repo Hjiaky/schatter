@@ -15,6 +15,8 @@ internal object Native {
     @JvmStatic external fun ask(what: String, a: String?, b: String?): String?
     @JvmStatic external fun mic(samples: FloatArray)
     @JvmStatic external fun speaker(out: FloatArray)
+    @JvmStatic external fun ephemeral(cmd: String, files: Array<ByteArray>): String?
+    @JvmStatic external fun ephemeralRead(server: String, id: String, file: Int, at: Long, length: Int): ByteArray?
 
     /** The next picture of a watched screen; waits [millis], a second at most. For one thread. */
     @JvmStatic external fun picture(millis: Int): ScreenPicture?
@@ -35,6 +37,9 @@ interface Door {
     /** The next update, or null if none came within [millis]. */
     fun next(millis: Int): String?
     fun ask(what: String, a: String? = null, b: String? = null): String?
+    /** [send] for an ephemeral message, whose files go beside it. */
+    fun ephemeral(cmd: String, files: Array<ByteArray>): String? = send(cmd)
+    fun ephemeralRead(server: String, id: String, file: Int, at: Long, length: Int): ByteArray? = null
 }
 
 object NativeDoor : Door {
@@ -43,4 +48,6 @@ object NativeDoor : Door {
     override fun send(cmd: String) = Native.send(cmd)
     override fun next(millis: Int) = Native.next(millis)
     override fun ask(what: String, a: String?, b: String?) = Native.ask(what, a, b)
+    override fun ephemeral(cmd: String, files: Array<ByteArray>) = Native.ephemeral(cmd, files)
+    override fun ephemeralRead(server: String, id: String, file: Int, at: Long, length: Int) = Native.ephemeralRead(server, id, file, at, length)
 }

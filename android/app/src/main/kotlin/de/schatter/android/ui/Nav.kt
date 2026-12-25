@@ -60,6 +60,7 @@ sealed interface Place {
     data class Reactions(val server: String, val message: Message) : Place
     data class Attach(val server: String, val channel: String) : Place
     data class Ephemeral(val server: String, val channel: String) : Place
+    data class EphemeralPicture(val server: String, val message: String, val file: Int) : Place
     /** [search]: with the keyboard up, to type what it is called. */
     data class Emoji(val pick: (String) -> Unit, val search: Boolean = false) : Place
     // people

@@ -77,6 +77,7 @@ class Core(private val door: Door = NativeDoor) {
     val chat = Chat(this)
     val voice = Voice(this)
     val media = Media(this)
+    val ephemeral = Ephemerals(this, door)
 
     fun server(address: String): Server? = _servers.value.firstOrNull { it.address == address }
 
@@ -116,7 +117,8 @@ class Core(private val door: Door = NativeDoor) {
             take(WireJson.parseToJsonElement(text).jsonObject)
         } catch (e: Exception) {
             // One update that cannot be read is one update less, not the end of the app.
-            Logcat.e("schatter", "an update cannot be read", e)
+            // What went wrong would quote what someone wrote.
+            Logcat.e("schatter", "an update cannot be read: ${e.javaClass.simpleName}")
         }
     }
 
@@ -169,7 +171,10 @@ class Core(private val door: Door = NativeDoor) {
                     voice = u.read<List<VoiceState>>("voice")?.associateBy(VoiceState::user) ?: it.voice,
                 )
             }
-            "server.removed" -> _servers.update { all -> all.filter { it.address != server } }
+            "server.removed" -> {
+                _servers.update { all -> all.filter { it.address != server } }
+                ephemeral.forget(server ?: return)
+            }
             "server.frame" -> {
                 val frame = u["frame"]?.jsonObject ?: return
                 if (server == null) return
@@ -199,7 +204,10 @@ class Core(private val door: Door = NativeDoor) {
             "voice.call" -> _call.value = WireJson.decodeFromJsonElement(u)
             "voice.speaking" -> _speaking.value = u.read<List<String>>("users").orEmpty().toSet()
             "voice.link" -> _link.value = WireJson.decodeFromJsonElement(u)
-            else -> if (u.text("area") == "media") _mediaNews.tryEmit(u)
+            else -> when (u.text("area")) {
+                "media" -> _mediaNews.tryEmit(u)
+                "ephemeral" -> ephemeral.take(u)
+            }
         }
     }
 

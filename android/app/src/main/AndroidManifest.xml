@@ -63,5 +63,12 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/shared_files" />
         </provider>
+
+        <!-- A file of an ephemeral message for another app to look at: out of memory, and only while the message is here. -->
+        <provider
+            android:name=".platform.EphemeralProvider"
+            android:authorities="${applicationId}.ephemeral"
+            android:exported="false"
+            android:grantUriPermissions="true" />
     </application>
 </manifest>
