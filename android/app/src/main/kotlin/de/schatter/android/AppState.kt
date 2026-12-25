@@ -12,11 +12,14 @@ import de.schatter.android.core.Own
 import de.schatter.android.core.Server
 import de.schatter.android.platform.KeystoreSeal
 import de.schatter.android.platform.OwnSounds
+import de.schatter.android.platform.PhoneVoice
 import de.schatter.android.platform.Seal
 import de.schatter.android.platform.Store
 import de.schatter.android.platform.Tones
 import de.schatter.android.ui.Nav
 import de.schatter.android.ui.Words
+import de.schatter.android.ui.voice.keepVolumes
+import de.schatter.android.ui.voice.stopUnheard
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -51,16 +54,29 @@ class AppState(val context: Context, door: Door = NativeDoor, seal: Seal = Keyst
         Words.use(store.settings.value.language)
         nav.server = store.current?.takeIf { c -> kept.any { it.address == c } } ?: kept.firstOrNull()?.address
         core.onPin = { address, id -> scope.launch { keep(address) { it.copy(pin = id) } } }
-        core.sounds.watch(scope)
         tones.watch()
-        scope.launch { core.sounds.failed.collect { nav.remark = "voice.soundboard.failed" } }
         broken = core.start(_identities.value, kept, context.cacheDir.resolve("core").path)
         scope.launch {
             // The name a server goes by is kept for when it cannot be reached.
             core.servers.map { all -> all.mapNotNull { s -> s.info?.let { s.address to it.name } } }.distinctUntilChanged()
                 .collect { named -> for ((address, name) in named) if (kept.none { it.address == address && it.name == name }) keep(address) { it.copy(name = name) } }
         }
+        scope.launch { keepVolumes() }
     }
+
+    /** What the phone does for a call. */
+    val phone = PhoneVoice(context, core, store.settings, scope, remark = { nav.remark = it })
+
+    init {
+        scope.launch { core.sounds.failed.collect { nav.remark = "voice.soundboard.failed" } }
+        scope.launch { stopUnheard() }
+    }
+
+    /** Joins a voice channel, asking for the microphone first; without it one listens. */
+    fun joinVoice(server: String, channel: String) = phone.join(server, channel)
+
+    /** Mutes or unmutes; whoever only listened is asked for the microphone again. */
+    fun muteVoice(on: Boolean) = phone.mute(on)
 
     private fun keep(address: String, change: (Kept) -> Kept) {
         if (kept.none { it.address == address }) return

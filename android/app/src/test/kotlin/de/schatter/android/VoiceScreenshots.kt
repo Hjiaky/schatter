@@ -1,0 +1,93 @@
+package de.schatter.android
+
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onRoot
+import androidx.test.core.app.ApplicationProvider
+import com.github.takahirom.roborazzi.captureRoboImage
+import de.schatter.android.platform.Settings
+import de.schatter.android.ui.Nav
+import de.schatter.android.ui.Place
+import de.schatter.android.ui.Root
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+/** Pictures of the voice stage, in screenshots/voice-*.png: for a person to look at, nothing is compared. */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [36], qualifiers = "w411dp-h891dp-xhdpi", application = android.app.Application::class)
+class VoiceScreenshots {
+    @get:Rule val compose = createComposeRule()
+
+    private val few = listOf(Voices.one(Water.gus), Voices.one(Water.olivia), Voices.one(Water.mei, more = ""","muted":true"""), Voices.one(Water.tide, more = ""","listen_only":true"""))
+    private val said = Water.log(Water.LOUNGE, listOf(
+        Water.message(1, Water.mei, "The wind turns at noon."),
+        Water.message(2, Water.olivia, "Then we go before. Come in and talk?"),
+    ).map { it.replace(Water.GENERAL, Water.LOUNGE) })
+
+    private fun shot(name: String, vararg updates: String, theme: String = "moss-dark", settings: (Settings) -> Settings = { it }, before: (AppState) -> Unit) {
+        val door = ScriptDoor()
+        val app = Water.app(ApplicationProvider.getApplicationContext(), door)
+        app.store.set { settings(it.copy(theme = theme, language = "en")) }
+        var done = false
+        app.core.onPin = { _, _ -> done = true }
+        for (u in updates.toList() + said + Water.online()) door.tell(u)
+        val until = System.currentTimeMillis() + 5000
+        while (!done && System.currentTimeMillis() < until) Thread.sleep(5)
+        before(app)
+        compose.setContent { Root(app) }
+        compose.mainClock.advanceTimeBy(1000)
+        compose.waitForIdle()
+        compose.onRoot().captureRoboImage("screenshots/voice-$name.png")
+    }
+
+    private fun lounge(app: AppState) = app.open(Water.URL, Water.LOUNGE)
+    private fun page(app: AppState) = app.nav.to(Place.Call)
+
+    private val state = Voices.state(few)
+    private val on = arrayOf(state, Voices.call(), Voices.speaking(Water.olivia), Voices.link(38f, 0.002f))
+
+    @Test fun outside() = shot("outside", Voices.state(few.drop(1)), before = ::lounge)
+    @Test fun empty() = shot("empty", Voices.state(emptyList()), theme = "dawn", before = ::lounge)
+    @Test fun inside() = shot("inside", *on, before = ::lounge)
+    @Test fun insideLight() = shot("inside-light", *on, theme = "moss-light", before = ::lounge)
+    @Test fun bar() = shot("bar", *on, before = { })
+    @Test fun barLight() = shot("bar-paper", *on, theme = "paper", before = { })
+    @Test fun panel() = shot("panel", *on, before = { it.nav.drawer = Nav.Drawer.NAV })
+    @Test fun panelEnded() = shot("panel-ended", state, Voices.call("idle", why = "voice.err.connectFailed"), before = { it.nav.drawer = Nav.Drawer.NAV })
+    @Test fun call() = shot("call", *on, settings = { it.copy(volumes = mapOf(Water.olivia to 1.4f, Water.mei to 0.6f)) }, before = ::page)
+    @Test fun callContrast() = shot("call-contrast", *on, theme = "contrast-dark", before = ::page)
+    @Test fun callPush() = shot("call-push", state, Voices.call(deafened = true), Voices.link(260f, 0.12f), theme = "plum", settings = { it.copy(mode = "ptt") }, before = ::page)
+    @Test fun elsewhere() = shot("elsewhere", *on, theme = "tide", before = { it.open(Water.URL, Water.QUIET) })
+    @Test fun noText() = shot("no-text", Voices.state(few.drop(1)) { it.replace("\"voice_text\",", "") }, theme = "slate", before = ::lounge)
+
+    private val sharing = Voices.state(few.take(2) + listOf(
+        Voices.one(Water.mei, more = ""","screen":true,"title":"Charts for Friday","viewers":["${Water.olivia}","${Water.gus}"]"""),
+        Voices.one(Water.jonas, more = ""","deafened":true,"muted":true"""),
+    ))
+    @Test fun screen() = shot("screen", sharing, Voices.call(), before = ::lounge)
+    @Test fun callScreen() = shot("call-screen", sharing, Voices.call(muted = true), theme = "oxblood", before = ::page)
+
+    /** Many people, long names, German. */
+    private val names = listOf("Maximiliane von und zu Hohenschwangau", "Bartholomäus-Friedrich", "Åse", "李小龍", "xX_Dunkler_Ritter_Xx", "Wolf", "Frau Dr. Schmidt-Rottluff", "Ida", "Enno", "Fritzi", "Lasse", "Ole", "Ragna", "Tjark")
+    private val folk = names.mapIndexed { i, n -> (i + 10).toString().padStart(64, '7') to n }
+    private val many = Voices.state(folk.mapIndexed { i, (id, _) -> Voices.one(id, more = if (i % 3 == 0) ""","muted":true""" else if (i == 1) ""","screen":true,"title":"Ein sehr langer Titel, der nirgends ganz hinpasst"""" else "") } + Voices.one(Water.gus)) {
+        it.replace("\"members\":[", "\"members\":[" + folk.joinToString("") { (id, n) -> Water.member(id, n) + "," }).replace("\"Lounge\"", "\"Wohnzimmer am Ende des langen Flurs\"")
+    }
+    private val german: (Settings) -> Settings = { it.copy(language = "de") }
+    @Test fun many() = shot("many-de", many, Voices.call(), Voices.speaking(folk[1].first, folk[3].first), settings = german, before = ::lounge)
+    @Test fun callMany() = shot("call-many-de", many, Voices.call(status = "reconnecting"), theme = "moss-light", settings = german, before = ::page)
+    @Config(qualifiers = "w360dp-h640dp-xhdpi", fontScale = 1.6f)
+    @Test fun bigWriting() = shot("large-de", many, Voices.call(), theme = "slate", settings = german, before = ::lounge)
+    @Config(qualifiers = "w360dp-h640dp-xhdpi", fontScale = 1.6f)
+    @Test fun callBigWriting() = shot("call-large-de", many, Voices.call(), Voices.link(38f, 0f), settings = { german(it).copy(mode = "ptt") }, before = ::page)
+    @Config(qualifiers = "w360dp-h640dp-xhdpi")
+    @Test fun small() = shot("small", Voices.state(few.drop(1)), before = ::lounge)
+    @Config(qualifiers = "w800dp-h360dp-land-xhdpi")
+    @Test fun lying() = shot("lying", *on, before = ::lounge)
+    @Config(qualifiers = "w800dp-h360dp-land-xhdpi")
+    @Test fun callLying() = shot("call-lying", *on, before = ::page)
+}

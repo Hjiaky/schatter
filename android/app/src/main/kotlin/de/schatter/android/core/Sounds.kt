@@ -1,15 +1,11 @@
 package de.schatter.android.core
 
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.put
 
@@ -62,22 +58,4 @@ class Sounds internal constructor(private val core: Core) {
 
     /** A tone through the call one is in, heard here only. */
     fun tone(tone: Tone, volume: Float) = core.send("sounds", "tone") { put("tone", tone.wire); put("volume", volume) }
-
-    /** Nobody hears one in this call: the channel lets one only listen, or a moderator muted one. */
-    fun silenced(call: CallState, server: Server): Boolean {
-        val v = server.voice[server.me?.id] ?: return false
-        return call.server == server.address && v.channel == call.channel &&
-            (v.listenOnly || v.gagged || !server.can("speak", call.channel))
-    }
-
-    /** Whether the soundboard of [server] can play: one is in a call there, and heard. */
-    fun canPlay(call: CallState, server: Server): Boolean =
-        call.status == CallStatus.CONNECTED && call.server == server.address && !silenced(call, server)
-
-    /** A sound ends with the call, and when nobody hears one any more. */
-    internal fun watch(scope: CoroutineScope) = scope.launch {
-        combine(core.call, core.servers, playing) { call, servers, key ->
-            key != null && servers.none { canPlay(call, it) }
-        }.distinctUntilChanged().collect { unheard -> if (unheard) stop() }
-    }
 }

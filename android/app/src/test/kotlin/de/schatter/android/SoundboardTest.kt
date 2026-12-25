@@ -40,6 +40,7 @@ import de.schatter.android.ui.voice.soundName
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -112,7 +113,8 @@ class SoundboardTest {
         override fun delete(uri: Uri, s: String?, a: Array<out String>?) = 0
     }
 
-    private fun open(vararg updates: String, own: List<OwnSound> = emptyList(), theme: String = "moss-dark") {
+    private fun open(vararg updates: String, own: List<OwnSound> = emptyList(), theme: String = "moss-dark", microphone: Boolean = true) {
+        if (microphone) shadowOf(ApplicationProvider.getApplicationContext<android.app.Application>()).grantPermissions(android.Manifest.permission.RECORD_AUDIO)
         app = Water.app(ApplicationProvider.getApplicationContext(), door)
         app.store.set { it.copy(theme = theme) }
         runBlocking { own.forEach { app.sounds.add(it, byteArrayOf(1)) } }
@@ -122,6 +124,9 @@ class SoundboardTest {
         compose.mainClock.advanceTimeBy(1000)
         compose.waitForIdle()
     }
+
+    /** A call that is left on would go on playing beside the tests that come after. */
+    @After fun hangUp() = tell(call("idle"))
 
     /** Tells the app something and waits until it was taken. */
     private fun tell(update: String) {
@@ -195,6 +200,12 @@ class SoundboardTest {
         compose.onNodeWithText("Fog horn").assertIsEnabled()
     }
 
+    @Test fun withoutAMicrophoneNothingWouldBeSent() {
+        open(board(), voice(), call(), microphone = false)
+        compose.onNodeWithText("The microphone is not allowed", substring = true).assertExists()
+        compose.onNodeWithText("Fog horn").assertIsNotEnabled()
+    }
+
     @Test fun oneWhoIsSilencedIsToldAndWhatPlaysStops() {
         open(board(), voice(), call())
         tell("""{"area":"sounds","t":"playing","key":"${Water.URL} ${file(1)}"}""")
@@ -209,7 +220,7 @@ class SoundboardTest {
         tell("""{"area":"sounds","t":"playing","key":null}""")
         tell("""{"area":"sounds","t":"playing","key":"${Water.URL} ${file(1)}"}""")
         assertEquals(1, sent("sounds", "stop").size)
-        tell("""{"area":"voice","t":"call","status":"idle","server":"","channel":"","muted":false,"deafened":false,"watching":[]}""")
+        tell(call("idle"))
         assertEquals(2, sent("sounds", "stop").size)
     }
 

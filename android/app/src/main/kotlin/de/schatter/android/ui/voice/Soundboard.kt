@@ -7,19 +7,16 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.horizontalDrag
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -28,7 +25,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -36,26 +32,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.ProgressBarRangeInfo
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import de.schatter.android.AppState
+import de.schatter.android.core.CallState
+import de.schatter.android.core.CallStatus
 import de.schatter.android.core.Role
 import de.schatter.android.core.Server
 import de.schatter.android.core.Sound
@@ -77,13 +68,16 @@ import de.schatter.android.ui.parts.Say
 import de.schatter.android.ui.parts.Segments
 import de.schatter.android.ui.parts.Sheet
 import de.schatter.android.ui.parts.SheetBody
+import de.schatter.android.ui.parts.Slider
 import de.schatter.android.ui.parts.press
 import de.schatter.android.ui.said
 import de.schatter.android.ui.t
 import de.schatter.android.ui.theme.*
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.put
-import kotlin.math.roundToInt
 
 /** The colours a new sound takes in turn, so that a fresh board is not all one colour: the web client's. */
 internal val SOUND_COLOURS = listOf("#b4553d", "#c08a2e", "#5f7a3a", "#3f7d74", "#44689c", "#7a5a9c", "#a14a78", "#6b6257")
@@ -126,6 +120,24 @@ private fun nameProblem(name: String, max: Int): String? = when {
     else -> null
 }
 
+/**
+ * Why a sound of [server]'s soundboard would reach nobody, a key of the words; null where it is
+ * heard. It goes the way of one's voice, so it needs the microphone, muted or not.
+ */
+internal fun AppState.unheard(call: CallState, server: Server, held: Boolean): String? = when {
+    call.status != CallStatus.CONNECTED || call.server != server.address -> "people.sound.join"
+    call.silenced(server) != null -> "people.sound.silenced"
+    held -> "android.voice.held"
+    !phone.mayRecord -> "android.voice.noMic"
+    else -> null
+}
+
+/** Ends a sound with the call it plays into, and when nobody hears it there any more. */
+suspend fun AppState.stopUnheard() =
+    combine(core.call, core.servers, phone.held, core.sounds.playing) { call, servers, held, key ->
+        key != null && servers.firstOrNull { it.address == call.server }.let { it == null || unheard(call, it, held) != null }
+    }.distinctUntilChanged().collect { unheard -> if (unheard) core.sounds.stop() }
+
 /** What is open for changing: one's own sound, or the server's. */
 private sealed interface Opened {
     data class Own(val id: String) : Opened
@@ -155,7 +167,7 @@ fun BoxScope.SoundboardSheet(server: String) = Sheet(app.nav::down, t("people.so
             }
         }
     }
-    val ask: (String, kotlinx.serialization.json.JsonObjectBuilder.() -> Unit) -> Unit = { what, fields ->
+    val ask: (String, JsonObjectBuilder.() -> Unit) -> Unit = { what, fields ->
         problem = null
         asked = true
         app.core.ask(server, what, fields)
@@ -187,7 +199,7 @@ private fun Board(
     own: List<OwnSound>,
     editing: Boolean,
     problem: String?,
-    ask: (String, kotlinx.serialization.json.JsonObjectBuilder.() -> Unit) -> Unit,
+    ask: (String, JsonObjectBuilder.() -> Unit) -> Unit,
     say: (String?) -> Unit,
     open: (Opened) -> Unit,
 ) {
@@ -196,7 +208,9 @@ private fun Board(
     val playing by app.core.sounds.playing.collectAsStateWithLifecycle()
     val settings by app.store.settings.collectAsStateWithLifecycle()
     var search by remember { mutableStateOf("") }
-    val canPlay = app.core.sounds.canPlay(call, s)
+    val held by app.phone.held.collectAsStateWithLifecycle()
+    val why = app.unheard(call, s, held)
+    val canPlay = why == null
     val manage = s.atLeast(Role.ADMIN)
     val slots = s.soundboard.slots.let {
         when (s.me?.role) {
@@ -209,13 +223,13 @@ private fun Board(
 
     // Who hears it, before a press plays it to them; or why nobody does.
     val channel = s.channel(call.channel)?.name
-    if (!canPlay) Say(t(if (app.core.sounds.silenced(call, s)) "people.sound.silenced" else "people.sound.join"), style = Small, color = look.text2)
+    if (why != null) Say(said(why), style = Small, color = look.text2)
     else if (channel != null) Say(t("people.sound.playsTo", "channel" to channel), style = Small, color = look.text2, lines = 1)
     if (problem != null) Say(said(problem), Modifier.semantics { liveRegion = LiveRegionMode.Polite }, Small, look.danger)
 
     Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(S3), Alignment.CenterVertically) {
         Icon("speaker")
-        Slider(settings.soundVolume, t("people.soundboardVolume"), Modifier.weight(1f), app.core.sounds::volume) { v -> app.store.set { it.copy(soundVolume = v) } }
+        Slider(settings.soundVolume, { v -> app.store.set { it.copy(soundVolume = v) }; app.core.sounds.volume(v) }, t("people.soundboardVolume"), Modifier.weight(1f))
     }
 
     val now = playing?.let { key -> own.firstOrNull { app.sounds.path(it) == key }?.name ?: s.soundboard.sounds.firstOrNull { app.core.sounds.key(s.address, it) == key }?.name }
@@ -331,7 +345,7 @@ private val PAD = 64.dp
 @Composable
 private fun RowScope.Pad(name: String, colour: String?, on: Boolean, enabled: Boolean, onLong: (() -> Unit)?, onClick: () -> Unit) {
     val colour = hexColour(colour) ?: hexColour(SOUND_COLOURS.last())!!
-    val ground = if (enabled) colour else colour.copy(alpha = 0.45f)
+    val ground = if (enabled) colour else colour.copy(alpha = 0.45f).compositeOver(look.surface)
     // What plays draws in a little, for a ring that stands off its colour, whatever that is.
     val ring = if (on) Modifier.border(2.dp, look.text, RoundedCornerShape(Radius)).padding(S1) else Modifier
     Box(
@@ -339,7 +353,7 @@ private fun RowScope.Pad(name: String, colour: String?, on: Boolean, enabled: Bo
             .press(onClick, enabled, ground = ground, pressed = colour.copy(alpha = 0.7f), onLong = onLong)
             .semantics { selected = on }.padding(horizontal = S2),
         Alignment.Center,
-    ) { Say(name, style = SmallStrong, color = inkOn(colour), align = TextAlign.Center, lines = 2) }
+    ) { Say(name, style = SmallStrong, color = inkOn(ground), align = TextAlign.Center, lines = 2) }
 }
 
 // ---------------------------------------------------------------- changing
@@ -352,7 +366,7 @@ private fun EditorHead(title: String, close: () -> Unit) =
     }
 
 @Composable
-private fun androidx.compose.foundation.layout.ColumnScope.OwnEditor(sound: OwnSound, say: (String?) -> Unit, problem: String?, close: () -> Unit) {
+private fun ColumnScope.OwnEditor(sound: OwnSound, say: (String?) -> Unit, problem: String?, close: () -> Unit) {
     val app = app
     var name by remember(sound) { mutableStateOf(sound.name) }
     var colour by remember(sound) { mutableStateOf(sound.color) }
@@ -376,10 +390,10 @@ private fun androidx.compose.foundation.layout.ColumnScope.OwnEditor(sound: OwnS
 }
 
 @Composable
-private fun androidx.compose.foundation.layout.ColumnScope.SharedEditor(
+private fun ColumnScope.SharedEditor(
     s: Server,
     sound: Sound,
-    ask: (String, kotlinx.serialization.json.JsonObjectBuilder.() -> Unit) -> Unit,
+    ask: (String, JsonObjectBuilder.() -> Unit) -> Unit,
     problem: String?,
     close: () -> Unit,
 ) {
@@ -469,43 +483,3 @@ fun SoundSlotsField(s: Server, save: (SoundSlots) -> Unit) = Column(Modifier.pad
     val next = SoundSlots(member, mod, admin)
     if (typed != of(now)) Button(t("common.save"), { typed = of(next); if (next != now) save(next) }, Modifier.fillMaxWidth(), Kind.PRIMARY)
 }
-
-/** How loud, 0 to 1. [onMove] while it is moved, [onSet] when it was let go. */
-@Composable
-private fun Slider(value: Float, label: String, modifier: Modifier = Modifier, onMove: (Float) -> Unit = {}, onSet: (Float) -> Unit) {
-    var moved by remember(value) { mutableFloatStateOf(value) }
-    val move by rememberUpdatedState(onMove)
-    val set by rememberUpdatedState(onSet)
-    val l = look
-    Box(
-        modifier.heightIn(min = Touch).height(Touch)
-            .semantics {
-                contentDescription = label
-                progressBarRangeInfo = ProgressBarRangeInfo(moved, 0f..1f, 19)
-                setProgress { v -> val to = whole(v); moved = to; move(to); set(to); true }
-            }
-            .pointerInput(Unit) {
-                awaitEachGesture {
-                    val at = { x: Float -> val r = KNOB.toPx(); moved = whole((x - r) / (size.width - 2 * r)); move(moved) }
-                    val down = awaitFirstDown()
-                    down.consume()
-                    at(down.position.x)
-                    horizontalDrag(down.id) { it.consume(); at(it.position.x) }
-                    set(moved)
-                }
-            }
-            .drawBehind {
-                val r = KNOB.toPx()
-                val (y, h) = size.height / 2 to 4.dp.toPx()
-                val x = r + (size.width - 2 * r) * moved
-                drawRoundRect(l.fillHover, Offset(r, y - h / 2), Size(size.width - 2 * r, h), CornerRadius(h))
-                drawRoundRect(l.accent, Offset(r, y - h / 2), Size(x - r, h), CornerRadius(h))
-                drawCircle(l.accent, r, Offset(x, y))
-            },
-    )
-}
-
-private val KNOB = 10.dp
-
-/** Whole per cents, as the web client's slider has them. */
-private fun whole(v: Float) = if (v.isNaN()) 0f else (v.coerceIn(0f, 1f) * 100).roundToInt() / 100f
