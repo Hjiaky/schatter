@@ -171,12 +171,16 @@ fn share(options: &Options, told: &Told, taker: &mut impl Taker) -> Result<(), S
             taker.preview(schatter_video::fit(seen, w, h));
         }
         let wanted = MadeFor::of(&how, (seen.width, seen.height));
-        let whole = told.whole.swap(false, Ordering::Relaxed);
+        let room = taker.room();
+        // Asked for while there is no room, it is still to come after.
+        let whole = room && told.whole.swap(false, Ordering::Relaxed);
         // The screen changed its size, or something else about the share
         // was chosen otherwise: a new encoder, which starts with a whole
         // picture.
         let other = encoder.as_ref().is_none_or(|(made, _)| *made != wanted);
-        if whole || owed || other || sent.is_none_or(|at| at.elapsed() >= STILL_EVERY) {
+        if !room {
+            second.skipped += u32::from(owed || other);
+        } else if whole || owed || other || sent.is_none_or(|at| at.elapsed() >= STILL_EVERY) {
             // To its size and to the encoder's colours in one pass, on a
             // few threads, into the picture that was there before.
             let began = Instant::now();

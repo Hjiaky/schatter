@@ -16,6 +16,10 @@ the server and gets the same changes as soon as the server is updated.
 - All of this is in the Rust client too.
 
 **Rust client**
+- Whoever watches your screen sees it as it is now. A share of more than
+  some six megabits a second fell further and further behind, after some
+  minutes by a minute. What the connection does not carry is left out, not
+  shown later.
 - Changing the identity for a server takes hold at once: nothing of the
   one before stays in the window (who is in the voice channel, what you
   may do, conversations), and a call it was in ends.

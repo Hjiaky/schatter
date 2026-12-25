@@ -36,6 +36,8 @@ struct Party {
     tracks: HashMap<TrackId, (TrackKind, Source)>,
     ended: Vec<TrackId>,
     heard: HashMap<TrackId, Vec<Arc<[u8]>>>,
+    /// The time each frame of sound was stamped with, at 48 kHz.
+    stamps: HashMap<TrackId, Vec<u64>>,
     screen: Option<bool>,
     screen_ended: bool,
     sharing: bool,
@@ -64,6 +66,7 @@ impl Party {
             tracks: HashMap::new(),
             ended: Vec::new(),
             heard: HashMap::new(),
+            stamps: HashMap::new(),
             screen: None,
             screen_ended: false,
             sharing: false,
@@ -96,8 +99,12 @@ impl Party {
                         assert!(self.tracks.insert(track, (kind, source)).is_none());
                     }
                     Some(VoiceEvent::TrackEnded { track }) => self.ended.push(track),
-                    Some(VoiceEvent::Audio { track, data, .. })
-                    | Some(VoiceEvent::Video { track, data, .. }) => {
+                    Some(VoiceEvent::Audio { track, data, time, .. }) => {
+                        assert!(self.tracks.contains_key(&track), "media on a track never told");
+                        self.stamps.entry(track).or_default().push(time);
+                        self.heard.entry(track).or_default().push(data);
+                    }
+                    Some(VoiceEvent::Video { track, data, .. }) => {
                         assert!(self.tracks.contains_key(&track), "media on a track never told");
                         self.heard.entry(track).or_default().push(data);
                     }
@@ -518,6 +525,68 @@ async fn a_share_that_follows_the_estimate_finds_room() {
     eprintln!("found in {:?}: {:?}", began.elapsed(), olivia.estimates);
 }
 
+/// Whoever watches a screen sees it as it is now. More than six megabits
+/// a second used to wait in the sender, a millisecond's timer for every
+/// packet, and after some minutes the picture was a minute old (reported
+/// from use, 2026-12-25). The same share again after a pause in its sound:
+/// the sound is stamped with the pause, as the pictures are.
+#[tokio::test]
+async fn a_share_of_many_bits_is_seen_as_it_happens() {
+    let (server, olivia_id, mut owner, ready) = with_owner().await;
+    let lounge = channel(&ready, ChannelKind::Voice);
+    let (_mo_id, mo_client, _) = join(&server, &mut owner, "Mo").await;
+    let mut olivia = Party::new(owner, &lounge, 400.0).await;
+    let mut mo = Party::new(mo_client, &lounge, 1300.0).await;
+    until(&mut olivia, &mut mo, "both up", |o, m| {
+        o.connected && m.connected
+    })
+    .await;
+    olivia.call.start_screen(true).await.unwrap();
+    olivia.sharing = true;
+    olivia.picture = 20_000; // fifty a second: 8 Mbit/s
+    olivia.call.want_bitrate(16_000_000);
+    until(&mut olivia, &mut mo, "the screen slots", |o, _| {
+        o.screen.is_some()
+    })
+    .await;
+    mo.call.watch(olivia_id.id(), true).await.unwrap();
+    let source = Source::Screen(olivia_id.id().to_owned());
+    let mut behind = Vec::new();
+    for _ in 0..10 {
+        tokio::join!(
+            olivia.run(Duration::from_secs(1)),
+            mo.run(Duration::from_secs(1))
+        );
+        let last = numbers(mo.frames(TrackKind::Video, &source), "screen ")
+            .last()
+            .copied()
+            .unwrap_or(0);
+        behind.push(olivia.n.saturating_sub(last) * 20);
+    }
+    eprintln!("behind, in ms: {behind:?}");
+    // It was 2700 and growing by 250 with every second.
+    let late = behind[5..].iter().filter(|ms| **ms > 1000).count();
+    assert!(late <= 1, "{behind:?}");
+
+    let sound = mo.track(TrackKind::Audio, &source).expect("its sound");
+    olivia.sharing = false;
+    let before = *mo.stamps[&sound].last().unwrap();
+    tokio::join!(
+        olivia.run(Duration::from_secs(2)),
+        mo.run(Duration::from_secs(2))
+    );
+    olivia.sharing = true;
+    tokio::join!(
+        olivia.run(Duration::from_millis(500)),
+        mo.run(Duration::from_millis(500))
+    );
+    let after = mo.stamps[&sound]
+        .iter()
+        .copied()
+        .find(|t| *t > before + 48_000);
+    assert!(after.is_some(), "the pause was not in the sound's time");
+}
+
 /// A sharer whose way to the server is narrow: the connection by hand
 /// ([`Voice`] on a socket of the test's), with every datagram it sends
 /// put through a line that carries so many bits a second, holds a fifth
@@ -538,6 +607,13 @@ struct Narrow {
     picture: usize,
     estimates: Vec<(std::time::Instant, u64)>,
     n: u32,
+    /// Pictures of this size whatever the estimate says, as a share that
+    /// does not follow it; the longest one waited to go out, and how often
+    /// a whole one was asked for.
+    stubborn: Option<usize>,
+    behind: Duration,
+    asked: usize,
+    whole: bool,
 }
 
 impl Narrow {
@@ -565,6 +641,10 @@ impl Narrow {
             picture: 3375,
             estimates: Vec::new(),
             n: 0,
+            stubborn: None,
+            behind: Duration::ZERO,
+            asked: 0,
+            whole: true,
         }
     }
 
@@ -594,6 +674,10 @@ impl Narrow {
                 Output::Event(VoiceEvent::Estimate(bits)) => {
                     self.estimates.push((std::time::Instant::now(), bits));
                     self.picture = (bits as usize * 9 / 10 / 8 / 50).clamp(200, 20_000);
+                }
+                Output::Event(VoiceEvent::KeyframeWanted) => {
+                    self.asked += 1;
+                    self.whole = true;
                 }
                 Output::Event(VoiceEvent::Closed(why)) => panic!("closed: {why}"),
                 Output::Event(_) => {}
@@ -644,9 +728,14 @@ impl Narrow {
                     self.n += 1;
                     let _ = self.voice.send_voice(now, &[0x5a; 80], FRAME as u32);
                     if self.screen {
-                        let mut frame = vec![if self.n.is_multiple_of(25) { 0x10 } else { 0x11 }, 2, 0];
-                        frame.resize(self.picture, 0x5a);
+                        let whole = match self.stubborn {
+                            Some(_) => std::mem::take(&mut self.whole),
+                            None => self.n.is_multiple_of(25),
+                        };
+                        let mut frame = vec![if whole { 0x10 } else { 0x11 }, 2, 0];
+                        frame.resize(self.stubborn.unwrap_or(self.picture), 0x5a);
                         let _ = self.voice.send_screen_video(now, VideoCodec::Vp8, &frame);
+                        self.behind = self.behind.max(self.voice.screen_behind(now));
                     }
                 }
             }
@@ -664,6 +753,59 @@ impl Narrow {
             .or(self.estimates.last().map(|(_, bits)| *bits))
             .unwrap_or(0)
     }
+}
+
+/// A share that sends four times what its way carries is not kept for
+/// later: what would be seen late is left out, a whole picture is asked for
+/// and the share goes on from there, over and over.
+#[tokio::test]
+async fn what_the_way_does_not_carry_is_left_out_and_not_shown_late() {
+    let (server, olivia_id, mut owner, ready) = with_owner().await;
+    let lounge = channel(&ready, ChannelKind::Voice);
+    let (_mo_id, mo_client, _) = join(&server, &mut owner, "Mo").await;
+    let mut olivia = Narrow::new(owner, &lounge).await;
+    let mut mo = Party::new(mo_client, &lounge, 1300.0).await;
+    let both = async |o: &mut Narrow, m: &mut Party, time: Duration| {
+        tokio::join!(o.run(time), m.run(time));
+    };
+    olivia.line = Some(2_000_000);
+    olivia.stubborn = Some(20_000); // fifty a second: 8 Mbit/s
+    let start = Request::ScreenStart {
+        audio: false,
+        title: None,
+    };
+    for n in 0..100 {
+        if n == 0 {
+            olivia.client.handle().request(start.clone()).await.unwrap();
+        }
+        if olivia.screen && mo.connected {
+            break;
+        }
+        both(&mut olivia, &mut mo, Duration::from_millis(100)).await;
+        if olivia.connected && !olivia.screen {
+            olivia.client.handle().request(start.clone()).await.unwrap();
+        }
+    }
+    assert!(olivia.screen && mo.connected);
+    olivia.voice.want_bitrate(8_000_000).unwrap();
+    mo.call.watch(olivia_id.id(), true).await.unwrap();
+    both(&mut olivia, &mut mo, Duration::from_secs(6)).await;
+    let source = Source::Screen(olivia_id.id().to_owned());
+    let half = mo.frames(TrackKind::Video, &source).len();
+    both(&mut olivia, &mut mo, Duration::from_secs(6)).await;
+    let pictures = mo.frames(TrackKind::Video, &source).len();
+    eprintln!(
+        "waited at most {:?}, whole ones asked for {}, pictures {half} then {pictures}",
+        olivia.behind, olivia.asked
+    );
+    assert!(olivia.behind > Duration::from_millis(500), "nothing waited");
+    assert!(
+        olivia.behind < Duration::from_secs(3),
+        "{:?}",
+        olivia.behind
+    );
+    assert!(olivia.asked >= 2, "{}", olivia.asked);
+    assert!(pictures > half, "the screen stopped: {half}, {pictures}");
 }
 
 /// The estimate is of the connection there is: on a way that carries two

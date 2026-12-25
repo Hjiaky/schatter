@@ -782,3 +782,65 @@ fn asking_for_the_card_gives_a_picture_either_way() {
         if did.hardware { "card" } else { "processor" }
     );
 }
+
+/// Takes pictures only while there is room for them.
+struct Room {
+    room: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pictures: std::sync::mpsc::Sender<bool>,
+    seconds: std::sync::mpsc::Sender<u32>,
+}
+
+impl schatter_share::Taker for Room {
+    fn picture(&mut self, _codec: Codec, _frame: Vec<u8>, whole: bool) {
+        let _ = self.pictures.send(whole);
+    }
+
+    fn room(&mut self) -> bool {
+        self.room.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn second(&mut self, did: schatter_share::Second) {
+        let _ = self.seconds.send(did.skipped);
+    }
+
+    fn failed(&mut self, why: String) {
+        panic!("{why}");
+    }
+}
+
+/// Without room for a picture none is made to wait, though the screen
+/// changes; those left out are counted, a whole one asked for meanwhile
+/// is not forgotten, and with room again the share goes on.
+#[test]
+fn no_picture_is_made_that_would_have_to_wait() {
+    use std::sync::atomic::Ordering;
+    let Some((_alone, desk)) = desk() else { return };
+    let room = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let (picture_tx, pictures) = std::sync::mpsc::channel();
+    let (second_tx, seconds) = std::sync::mpsc::channel();
+    let taker = Room {
+        room: room.clone(),
+        pictures: picture_tx,
+        seconds: second_tx,
+    };
+    let share = Share::start(options(), how(), taker, |_| {}).unwrap();
+    assert_eq!(pictures.recv_timeout(Duration::from_secs(10)), Ok(true));
+    room.store(false, Ordering::Relaxed);
+    // The one that was being made meanwhile.
+    std::thread::sleep(Duration::from_millis(300));
+    while pictures.try_recv().is_ok() {}
+    while seconds.try_recv().is_ok() {}
+    share.whole_picture();
+    for n in 0..25 {
+        desk.blink(n % 2 == 0);
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(pictures.try_iter().count(), 0, "made with no room for it");
+    assert!(seconds.try_iter().sum::<u32>() > 0, "not said");
+    room.store(true, Ordering::Relaxed);
+    assert_eq!(
+        pictures.recv_timeout(Duration::from_secs(5)),
+        Ok(true),
+        "the whole one that was asked for"
+    );
+}

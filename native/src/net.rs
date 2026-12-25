@@ -1126,6 +1126,15 @@ struct Track {
     budget: AudioBudget,
 }
 
+/// How many milliseconds the pictures of a share wait before they go out,
+/// as the call says it ([`Call::screen_behind`]): the call's own number,
+/// another's once the share goes on in another call.
+type Behind = Arc<std::sync::Mutex<Arc<std::sync::atomic::AtomicU32>>>;
+
+/// With pictures waiting longer than this, a share makes no more of them:
+/// they would be seen late, and the ones after them later still.
+const SHARE_WAITS: u32 = 100;
+
 /// The share of the screen: what runs is `schatter_share`'s, what it sends
 /// of what the connection carries is decided here.
 struct Share {
@@ -1143,6 +1152,8 @@ struct Share {
     fps: u32,
     /// What it looks at, and how: what a share has to be made again for.
     options: ShareOptions,
+    /// How far behind the call it goes into is ([`Behind`]).
+    behind: Behind,
 }
 
 impl Share {
@@ -4679,6 +4690,7 @@ impl Worker {
         let kept = self.parked.take().map(|(share, _)| share);
         call.share = Some(match kept.filter(|share| share.fits(&options)) {
             Some(mut share) => {
+                *share.behind.lock().unwrap_or_else(|e| e.into_inner()) = call.call.screen_behind();
                 share.tune(&options, rate, ceiling);
                 share.encode_in(codec);
                 share.whole_picture();
@@ -4690,12 +4702,12 @@ impl Worker {
             }
             None => share_on_a_thread(
                 self.side_tx.clone(),
-                rate,
-                ceiling,
+                (rate, ceiling),
                 options,
                 codec,
                 self.stage.clone(),
                 self.store.clone(),
+                Arc::new(std::sync::Mutex::new(call.call.screen_behind())),
             ),
         });
     }
@@ -5738,12 +5750,12 @@ static SHARES: AtomicUsize = AtomicUsize::new(0);
 #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
 fn share_on_a_thread(
     side: mpsc::Sender<Side>,
-    mut rate: Rate,
-    ceiling: u32,
+    (mut rate, ceiling): (Rate, u32),
     options: ShareOptions,
     codec: VideoCodec,
     stage: Stage,
     store: Arc<Store>,
+    behind: Behind,
 ) -> Share {
     #[cfg(test)]
     SHARES.fetch_add(1, Ordering::SeqCst);
@@ -5796,6 +5808,7 @@ fn share_on_a_thread(
         #[cfg(target_os = "linux")]
         store,
         live: AtomicBool::new(true),
+        behind: behind.clone(),
     };
     let running = schatter_share::Share::start(what, how, taker, sound)
         .inspect_err(|why| {
@@ -5810,6 +5823,7 @@ fn share_on_a_thread(
         ceiling,
         fps: options.fps.clamp(1, 60),
         options,
+        behind,
     }
 }
 
@@ -5822,9 +5836,15 @@ struct ToTheCall {
     #[cfg(target_os = "linux")]
     store: Arc<Store>,
     live: AtomicBool,
+    behind: Behind,
 }
 
 impl schatter_share::Taker for ToTheCall {
+    fn room(&mut self) -> bool {
+        let behind = self.behind.lock().unwrap_or_else(|e| e.into_inner());
+        behind.load(Ordering::Relaxed) <= SHARE_WAITS
+    }
+
     fn picture(&mut self, codec: Codec, frame: Vec<u8>, _whole: bool) {
         let codec = match codec {
             Codec::Vp8 => VideoCodec::Vp8,

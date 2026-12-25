@@ -1706,7 +1706,18 @@ draw the pictures out of cases as Chromium does
   1.5 s, not in its first five seconds; held,
   it gives up pictures, and it is let go after ten seconds with half its
   bit rate or more, 30 s after it was held at the earliest and twice as
-  long each time it fell again (four minutes at most). Who encodes is
+  long each time it fell again (four minutes at most). A screen is watched
+  for what happens on it now, so nothing of it is kept for later, in
+  either kind: while the oldest packet of its pictures has waited more
+  than 100 ms to go out (`Call::screen_behind`), the share makes no
+  picture (`Taker::room`), and the next one shows the screen as it is
+  then. Should pictures wait for half a second all the same, the core takes
+  no more of them until those have gone, and asks for a whole one to go on
+  from. What waits is str0m's queue, sent at the pace of the estimate; the
+  core tells it the time after each packet without a timer in between,
+  whose shortest wait would hold a share to some six megabits a second.
+  The sound's time runs on through its pauses, as the pictures' does: a
+  browser would hold the pictures back for a sound that lags. Who encodes is
   behind one interface (`crates/video/src/encode.rs`): OpenH264
   (`encoder.rs`), or the graphics card where the settings ask for it (off unless
   switched on, as in the desktop app; a share that runs follows the

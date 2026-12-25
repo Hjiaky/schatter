@@ -18,7 +18,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -215,6 +215,12 @@ pub struct Voice {
     voice_samples: u64,
     sound_samples: u64,
     video_began: Option<Instant>,
+    sound_began: Option<Instant>,
+    /// Pictures of the screen are left out until the ones that wait have
+    /// gone and a whole one comes ([`SCREEN_LATE`]); and when one was last
+    /// asked for.
+    screen_cut: bool,
+    whole_asked: Option<Instant>,
     queued: VecDeque<VoiceEvent>,
     dead: Option<String>,
     /// The server's addresses, from its candidates, and the m-lines it has
@@ -285,6 +291,9 @@ impl Voice {
             voice_samples: 0,
             sound_samples: 0,
             video_began: None,
+            sound_began: None,
+            screen_cut: false,
+            whole_asked: None,
             queued: VecDeque::new(),
             dead: None,
             remote: HashSet::new(),
@@ -649,8 +658,53 @@ impl Voice {
         })
     }
 
+    /// How long the oldest packet of this client's screen that has not
+    /// gone out has waited: how far behind whoever watches is, from this
+    /// side alone. Whoever makes the pictures should leave some out while
+    /// it is more than a few of them take; past [`SCREEN_LATE`] they are
+    /// left out here.
+    pub fn screen_behind(&mut self, now: Instant) -> Duration {
+        let Some(slots) = self.screen else {
+            return Duration::ZERO;
+        };
+        let mut api = self.rtc.direct_api();
+        api.stream_tx_by_mid(slots.video, None)
+            .and_then(|stream| stream.queue_info())
+            .filter(|queue| queue.packet_count() > 0)
+            .and_then(|queue| queue.first_unsent())
+            .map_or(Duration::ZERO, |since| now.saturating_duration_since(since))
+    }
+
+    /// Whether a picture of the screen is to be left out: a screen is
+    /// watched for what happens on it now, so what the way does not carry
+    /// is dropped and never kept for later. What follows a picture left
+    /// out builds on it, so a whole one is asked for and waited for.
+    fn leaves_out(&mut self, now: Instant, codec: VideoCodec, frame: &[u8]) -> bool {
+        let behind = self.screen_behind(now);
+        self.screen_cut |= behind > SCREEN_LATE;
+        if !self.screen_cut {
+            return false;
+        }
+        if behind > SCREEN_AGAIN {
+            return true;
+        }
+        if is_whole(codec, frame) {
+            self.screen_cut = false;
+            self.whole_asked = None;
+            return false;
+        }
+        let asked = self.whole_asked;
+        if asked.is_none_or(|at| now.saturating_duration_since(at) >= WHOLE_EVERY) {
+            self.whole_asked = Some(now);
+            self.queued.push_back(VoiceEvent::KeyframeWanted);
+        }
+        true
+    }
+
     /// Sends one frame of this client's screen (H.264 with start codes).
     /// Only between [`VoiceEvent::ScreenReady`] and [`VoiceEvent::ScreenEnded`].
+    /// One that would only be seen late is left out
+    /// ([`Voice::screen_behind`]).
     pub fn send_screen_video(
         &mut self,
         now: Instant,
@@ -661,6 +715,9 @@ impl Voice {
             let slots = v
                 .screen
                 .ok_or(Error::Invalid("no screen share is set up"))?;
+            if v.leaves_out(now, codec, frame) {
+                return Ok(());
+            }
             let began = *v.video_began.get_or_insert(now);
             let time: MediaTime = now.saturating_duration_since(began).into();
             v.write(slots.video, |p| fits(p, codec), now, time, frame)
@@ -668,12 +725,22 @@ impl Voice {
     }
 
     /// Sends one Opus frame of the screen's sound, `samples` at 48 kHz.
+    /// After a pause (nothing played, frames lost before this) it is
+    /// stamped with the time it is sent at: counted on from the frame
+    /// before, the sound would lag behind the pictures by every pause
+    /// there was, and a browser holds the pictures back for it.
     pub fn send_screen_audio(&mut self, now: Instant, frame: &[u8], samples: u32) -> Result<()> {
         self.guarded(|v| {
             let mid = v
                 .screen
                 .and_then(|s| s.audio)
                 .ok_or(Error::Invalid("no screen sound is set up"))?;
+            let began = *v.sound_began.get_or_insert(now);
+            let since = now.saturating_duration_since(began).as_millis();
+            let real = u64::try_from(since).unwrap_or(u64::MAX).saturating_mul(48);
+            if real > v.sound_samples.saturating_add(SOUND_PAUSE) {
+                v.sound_samples = real;
+            }
             let time = MediaTime::new(v.sound_samples, Frequency::FORTY_EIGHT_KHZ);
             v.sound_samples = v.sound_samples.saturating_add(u64::from(samples));
             v.write(mid, |p| p.spec().codec == Codec::Opus, now, time, frame)
@@ -910,6 +977,34 @@ enum Cmd {
     Leave,
 }
 
+/// How long a picture of the screen may wait to be sent: with one that has
+/// waited longer, no more are taken until those have gone. And when they
+/// count as gone.
+const SCREEN_LATE: Duration = Duration::from_millis(500);
+const SCREEN_AGAIN: Duration = Duration::from_millis(50);
+/// How often a whole picture is asked for while none comes.
+const WHOLE_EVERY: Duration = Duration::from_secs(1);
+/// How far the screen's sound may fall behind the clock, in samples,
+/// before that is a pause: more than frames come unevenly by.
+const SOUND_PAUSE: u64 = 4_800;
+
+/// Whether a frame can be shown without the ones before it.
+fn is_whole(codec: VideoCodec, frame: &[u8]) -> bool {
+    match codec {
+        VideoCodec::Vp8 => frame.first().is_some_and(|b| b & 1 == 0),
+        // A NAL unit of type 5 (IDR) after a start code.
+        VideoCodec::H264 => frame
+            .windows(4)
+            .any(|w| matches!(w, [0, 0, 1, nal] if nal & 0x1f == 5)),
+    }
+}
+
+/// How many packets go out one after another before the call looks at what
+/// came in meanwhile.
+const AT_ONCE: u32 = 64;
+/// A wait too short for a timer.
+const SOON: Duration = Duration::from_micros(20);
+
 /// Events waiting to be taken, and commands waiting to be run. Media that
 /// finds its queue full is dropped: late sound is worth nothing.
 const CALL_QUEUE: usize = 512;
@@ -929,6 +1024,8 @@ pub struct Call {
     /// Set when signalling found the command queue full: the call has
     /// missed something it had to take, and the task ends it.
     overrun: Arc<AtomicBool>,
+    /// [`Call::screen_behind`].
+    behind: Arc<AtomicU32>,
 }
 
 impl Call {
@@ -971,6 +1068,7 @@ impl Call {
         let (cmds, cmd_rx) = mpsc::channel(CALL_QUEUE);
         let (event_tx, events) = mpsc::channel(CALL_QUEUE);
         let overrun = Arc::new(AtomicBool::new(false));
+        let behind = Arc::new(AtomicU32::new(0));
         let task = tokio::spawn(run(
             voice,
             socket,
@@ -978,6 +1076,7 @@ impl Call {
             cmd_rx,
             event_tx,
             overrun.clone(),
+            behind.clone(),
         ));
         Ok(Call {
             handle: handle.clone(),
@@ -985,6 +1084,7 @@ impl Call {
             events,
             task,
             overrun,
+            behind,
         })
     }
 
@@ -1029,6 +1129,13 @@ impl Call {
         let _ = self
             .cmds
             .try_send(Cmd::Voice(frame.to_vec(), samples, Some(at)));
+    }
+
+    /// How far behind this client's screen is, in milliseconds, kept up to
+    /// date while the call runs ([`Voice::screen_behind`]): for whoever
+    /// makes the pictures, to make none that would have to wait.
+    pub fn screen_behind(&self) -> Arc<AtomicU32> {
+        self.behind.clone()
     }
 
     pub fn send_screen_video(&self, codec: VideoCodec, frame: &[u8]) {
@@ -1131,6 +1238,7 @@ async fn run(
     mut cmds: mpsc::Receiver<Cmd>,
     events: mpsc::Sender<VoiceEvent>,
     overrun: Arc<AtomicBool>,
+    behind: Arc<AtomicU32>,
 ) {
     let began = Instant::now();
     let mut connected = false;
@@ -1146,8 +1254,21 @@ async fn run(
             voice.fail("overrun");
         }
         // Everything the engine has to say, then wait for what comes first.
+        // The engine wants to be told the time after every packet it sends
+        // by its pace. That is not waited for with a timer, whose shortest
+        // wait is a millisecond or two: a packet each would be all that
+        // ever went out, some six megabits a second, and whatever more a
+        // screen made would wait here, longer and longer.
+        let mut told = 0;
         let wake = loop {
             match voice.poll() {
+                Output::Wait(at) if told < AT_ONCE && at <= Instant::now() + SOON => {
+                    told += 1;
+                    while Instant::now() < at {
+                        std::hint::spin_loop();
+                    }
+                    voice.tick(Instant::now());
+                }
                 Output::Wait(at) => break at,
                 Output::Transmit { to, data } => {
                     // Real-time media: if the socket is full, drop.
@@ -1177,6 +1298,10 @@ async fn run(
                 }
             }
         };
+        let late = voice.screen_behind(Instant::now()).as_millis();
+        behind.store(u32::try_from(late).unwrap_or(u32::MAX), Ordering::Relaxed);
+        // More is to go out at once: only what is there already is taken.
+        let at_once = told >= AT_ONCE;
         if !connected && began.elapsed() > CONNECT_WITHIN {
             voice.fail("timeout");
             continue;
@@ -1235,6 +1360,7 @@ async fn run(
                     voice.fail("the session is closed");
                 }
             },
+            _ = tokio::task::yield_now(), if at_once => voice.tick(Instant::now()),
             _ = tokio::time::sleep_until(wake) => voice.tick(Instant::now()),
         }
     }
@@ -1253,6 +1379,21 @@ mod tests {
             estimate: Bitrate::from(bits),
             can_probe: true,
         })
+    }
+
+    #[test]
+    fn a_whole_picture_is_told_by_its_bytes() {
+        use VideoCodec::{H264, Vp8};
+        assert!(is_whole(Vp8, &[0x10, 2, 0]) && !is_whole(Vp8, &[0x11, 2, 0]));
+        // Its parameters, then an IDR; a slice that builds on others.
+        assert!(is_whole(
+            H264,
+            &[0, 0, 0, 1, 0x67, 1, 0, 0, 1, 0x68, 1, 0, 0, 1, 0x65, 9]
+        ));
+        assert!(!is_whole(H264, &[0, 0, 0, 1, 0x41, 0x65, 5]));
+        for codec in [Vp8, H264] {
+            assert!(!is_whole(codec, &[]) && !is_whole(codec, &[1]));
+        }
     }
 
     /// An estimate comes out of what a server acknowledges, as often as it
