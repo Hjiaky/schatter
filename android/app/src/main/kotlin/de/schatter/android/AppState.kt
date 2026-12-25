@@ -11,6 +11,7 @@ import de.schatter.android.core.NativeDoor
 import de.schatter.android.core.Own
 import de.schatter.android.core.Server
 import de.schatter.android.platform.KeystoreSeal
+import de.schatter.android.platform.PhoneVoice
 import de.schatter.android.platform.Seal
 import de.schatter.android.platform.Store
 import de.schatter.android.ui.Nav
@@ -56,6 +57,15 @@ class AppState(val context: Context, door: Door = NativeDoor, seal: Seal = Keyst
         }
         scope.launch { keepVolumes() }
     }
+
+    /** What the phone does for a call. */
+    val phone = PhoneVoice(context, core, store.settings, scope, remark = { nav.remark = it })
+
+    /** Joins a voice channel, asking for the microphone first; without it one listens. */
+    fun joinVoice(server: String, channel: String) = phone.join(server, channel)
+
+    /** Mutes or unmutes; whoever only listened is asked for the microphone again. */
+    fun muteVoice(on: Boolean) = phone.mute(on)
 
     private fun keep(address: String, change: (Kept) -> Kept) {
         if (kept.none { it.address == address }) return

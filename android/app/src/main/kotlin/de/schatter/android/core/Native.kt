@@ -1,6 +1,6 @@
 package de.schatter.android.core
 
-/** The door to the Rust core (android/rust/src/jni.rs). Only [NativeDoor] goes through it. */
+/** The door to the Rust core (android/rust/src/jni.rs). Only [NativeDoor] goes through it, and `NativeSound`. */
 internal object Native {
     init {
         // The unit tests bring the library built for their own machine.

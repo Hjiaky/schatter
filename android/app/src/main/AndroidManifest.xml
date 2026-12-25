@@ -8,6 +8,10 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <!-- A call one only listens to, without the microphone. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <!-- A call goes on with the screen off, which it is with the phone at the ear. -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- Older Androids: Bluetooth headsets for voice. -->
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
 
@@ -41,6 +45,10 @@
             </intent-filter>
         </activity>
 
-        <!-- Package "voice on the phone": the service that keeps a call alive goes here (type microphone). -->
+        <!-- Keeps a call alive: with the microphone, or to listen where that is not allowed. -->
+        <service
+            android:name=".platform.VoiceService"
+            android:exported="false"
+            android:foregroundServiceType="microphone|mediaPlayback" />
     </application>
 </manifest>
