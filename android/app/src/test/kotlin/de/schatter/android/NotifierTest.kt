@@ -379,6 +379,8 @@ class NotifierTest {
         val open = shadowOf(talk(Water.DM)!!.contentIntent).savedIntent
         assertEquals(MainActivity::class.java.name, open.component!!.className)
         app.nav.to(de.schatter.android.ui.Place.Inbox)
+        // What waits breathes for ever, and an activity made here waits for the screen to come to rest.
+        app.store.set { it.copy(lessMotion = true) }
         Robolectric.buildActivity(MainActivity::class.java, open).setup()
         app.connected.inFront.value = true
         drawn()

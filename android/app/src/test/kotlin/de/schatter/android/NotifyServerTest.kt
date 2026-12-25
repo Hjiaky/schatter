@@ -1,5 +1,6 @@
 package de.schatter.android
 
+import org.junit.Rule
 import android.app.Notification
 import android.app.NotificationManager
 import android.app.RemoteInput
@@ -38,6 +39,7 @@ class RealApp : SchatterApp() {
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = RealApp::class)
 class NotifyServerTest {
+    @get:Rule(order = Apps.FIRST) val apps = Apps()
     private val context = ApplicationProvider.getApplicationContext<RealApp>()
     private val manager = context.getSystemService(NotificationManager::class.java)
     private lateinit var process: Process

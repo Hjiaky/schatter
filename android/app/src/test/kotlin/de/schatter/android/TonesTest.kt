@@ -38,6 +38,7 @@ import java.util.concurrent.TimeUnit
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = android.app.Application::class)
 class TonesTest {
+    @get:Rule(order = Apps.FIRST) val apps = Apps()
     private val url = Water.URL
     private fun call(status: CallStatus = CallStatus.CONNECTED, channel: String = "c", muted: Boolean = false, deafened: Boolean = false) =
         CallState(status, url, channel, muted, deafened)
