@@ -29,6 +29,11 @@ class ScriptDoor : Door {
     override fun send(cmd: String): String? { sent += cmd; return null }
     override fun next(millis: Int): String? = updates.poll(millis.toLong(), TimeUnit.MILLISECONDS)
     override fun ask(what: String, a: String?, b: String?) = NativeDoor.ask(what, a, b)
+
+    /** Files of ephemeral messages, by message and place in it. */
+    val files = java.util.concurrent.ConcurrentHashMap<Pair<String, Int>, ByteArray>()
+    override fun ephemeralRead(server: String, id: String, file: Int, at: Long, length: Int): ByteArray? =
+        files[id to file]?.let { it.copyOfRange(minOf(at, it.size.toLong()).toInt(), minOf(at + length, it.size.toLong()).toInt()) }
 }
 
 /**

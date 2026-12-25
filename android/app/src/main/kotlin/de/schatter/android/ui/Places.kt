@@ -9,6 +9,7 @@ import androidx.compose.ui.Modifier
 import de.schatter.android.ui.cards.CollectionPage
 import de.schatter.android.ui.chat.AttachSheet
 import de.schatter.android.ui.chat.EmojiSheet
+import de.schatter.android.ui.chat.EphemeralPicturePage
 import de.schatter.android.ui.chat.EphemeralSheet
 import de.schatter.android.ui.chat.MessageMenuSheet
 import de.schatter.android.ui.chat.ReactSheet
@@ -73,6 +74,7 @@ fun Page(place: Place) = when (place) {
     is Place.Moderation -> ModerationPage(place.server, place.user)
     is Place.Files -> FilesPage(place.server, place.channel)
     is Place.Picture -> PicturePage(place.server, place.message, place.file)
+    is Place.EphemeralPicture -> EphemeralPicturePage(place.server, place.message, place.file)
     is Place.Screen -> ScreenPage(place.user)
     is Place.Call -> CallPage()
     is Place.Collection -> CollectionPage(place.server)

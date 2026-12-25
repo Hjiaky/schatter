@@ -37,6 +37,7 @@ fun ColumnScope.ChatScreen(server: Server, channel: String) {
         IconButton("users", t("chat.members"), { app.nav.drawer = Nav.Drawer.MEMBERS })
     }
     MessageList(server, channel, server.logs[channel] ?: Log(), Modifier.weight(1f))
+    EphemeralStrip(server, channel)
     Composer(server, channel)
 }
 
