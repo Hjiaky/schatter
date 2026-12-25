@@ -24,7 +24,13 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        state.core.front(true)
         state.core.wake()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        state.core.front(false)
     }
 
     /** An invite shared to the app, or a notification that was tapped. */

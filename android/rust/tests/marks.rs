@@ -85,4 +85,10 @@ async fn a_mention_and_a_conversation_count_until_they_are_read() {
         })
         .await;
     assert!(state["dm_mentions"].get(&dm).is_none());
+
+    // But not with the app in the background, though the channel is open.
+    gus.send(json!({ "area": "server", "t": "front", "on": false }));
+    olivia.send(say(&url, &dm, "four", None));
+    gus.wait("one waiting", |u| u["dm_mentions"][&dm] == 1)
+        .await;
 }
