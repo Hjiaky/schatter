@@ -1000,8 +1000,9 @@ fn is_whole(codec: VideoCodec, frame: &[u8]) -> bool {
 }
 
 /// How many packets go out one after another before the call looks at what
-/// came in meanwhile.
-const AT_ONCE: u32 = 64;
+/// came in meanwhile: what the server acknowledges is what the next ones
+/// are paced by.
+const AT_ONCE: u32 = 16;
 /// A wait too short for a timer.
 const SOON: Duration = Duration::from_micros(20);
 
