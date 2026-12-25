@@ -263,8 +263,9 @@ private fun Occupant(server: Server, v: VoiceState, call: CallState) {
         if (v.screen && here && v.user != server.me?.id) {
             val watching = v.user in call.watching
             IconButton("screen", t(if (watching) "sidebar.screen.stopWatching" else "sidebar.screen.watch", "name" to name), {
-                app.core.voice.watch(v.user, !watching)
-                if (!watching) {
+                // The page asks for the screen itself.
+                if (watching) app.core.voice.watch(v.user, false)
+                else {
                     nav.drawer = Drawer.NONE
                     nav.to(Place.Screen(v.user))
                 }

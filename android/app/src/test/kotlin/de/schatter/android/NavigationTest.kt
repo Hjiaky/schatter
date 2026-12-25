@@ -83,8 +83,8 @@ class NavigationTest {
         row("boats").assertIsDisplayed()
         touch { pull(0.8f, -0.6f, 600) }
         assertEquals(Drawer.NONE, drawer)
-        // And on: the members come from the other side.
-        touch { pull(0.8f, -0.5f, 600) }
+        // And on: the members come from the other side. Over a message that pull answers it.
+        touch { pull(0.8f, -0.5f, 600, y = 0.03f) }
         assertEquals(Drawer.MEMBERS, drawer)
         touch { pull(0.4f, 0.55f, 600) }
         assertEquals("one pull moves one drawer", Drawer.NONE, drawer)
@@ -347,7 +347,7 @@ class NavigationTest {
             until { app.core.server(Water.URL)?.status == Status.OFFLINE }
         }
         compose.mainClock.advanceTimeBy(2000)
-        compose.onNodeWithText("#general").assertIsDisplayed()
+        compose.onNodeWithText("Then let us not disturb it.").assertIsDisplayed()
         compose.onNodeWithText("Try now").performClick()
         assertEquals(Water.URL, sent("retry").single().text("server"))
     }

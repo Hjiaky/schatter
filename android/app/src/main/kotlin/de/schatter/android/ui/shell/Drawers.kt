@@ -36,6 +36,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.paneTitle
@@ -253,16 +254,20 @@ fun BoxScope.DrawerLayer(drawers: Drawers, leftWidth: Dp, rightWidth: Dp, left: 
 
 /** Drawn before it is wanted, so that the first pull does not wait for it; not there while it is shut. */
 @Composable
-private fun BoxScope.Panel(drawers: Drawers, side: Int, width: Dp, title: String, content: @Composable () -> Unit) = Box(
-    Modifier.align(if (side > 0) AbsoluteAlignment.CenterLeft else AbsoluteAlignment.CenterRight)
-        .layout { measurable, constraints ->
-            val placeable = measurable.measure(constraints)
-            layout(placeable.width, placeable.height) {
-                val out = (drawers.at * side).coerceAtLeast(0f)
-                if (out > 0f) placeable.placeWithLayer((-(1 - out) * side * placeable.width).roundToInt(), 0)
+private fun BoxScope.Panel(drawers: Drawers, side: Int, width: Dp, title: String, content: @Composable () -> Unit) {
+    // A screen reader is told nothing of a list nobody has opened.
+    val shut by remember(drawers, side) { derivedStateOf { drawers.at * side <= 0f } }
+    Box(
+        Modifier.align(if (side > 0) AbsoluteAlignment.CenterLeft else AbsoluteAlignment.CenterRight)
+            .layout { measurable, constraints ->
+                val placeable = measurable.measure(constraints)
+                layout(placeable.width, placeable.height) {
+                    val out = (drawers.at * side).coerceAtLeast(0f)
+                    if (out > 0f) placeable.placeWithLayer((-(1 - out) * side * placeable.width).roundToInt(), 0)
+                }
             }
-        }
-        .width(width).fillMaxHeight().background(look.surfaceSide)
-        .pointerInput(Unit) { detectTapGestures { } }
-        .semantics { paneTitle = title },
-) { content() }
+            .width(width).fillMaxHeight().background(look.surfaceSide)
+            .pointerInput(Unit) { detectTapGestures { } }
+            .then(if (shut) Modifier.clearAndSetSemantics { } else Modifier.semantics { paneTitle = title }),
+    ) { content() }
+}

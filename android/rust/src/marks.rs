@@ -113,7 +113,7 @@ fn settle(state: &mut State, id: &str) -> Option<Request> {
 }
 
 /// Whether a message calls `me`: the server says so, or its author did.
-fn pings(m: &Message, me: &str) -> bool {
+pub(crate) fn pings(m: &Message, me: &str) -> bool {
     if m.ping {
         return true;
     }

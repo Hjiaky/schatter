@@ -714,13 +714,14 @@ impl Worker {
             state => *state = Some(State::new(ready)),
         }
         if let Some(state) = &mut conn.state {
+            // First what was read on this phone, then what counts as read
+            // because nobody has said: the other way round, what was missed
+            // while away would look read.
+            conn.chat.settle(state);
             let told = conn.marks.login(state, &blocked);
             tell_server(conn.handle.clone(), told);
         }
         conn.dirty.all = true;
-        if let Some(state) = &mut conn.state {
-            conn.chat.settle(state);
-        }
         self.tell_changes(&server).await;
         self.status(&server, Status::Ready, None, None).await;
         self.media_up(&server);
@@ -837,6 +838,7 @@ impl Worker {
         conn.dirty.channels |= changed.channels;
         conn.dirty.voice |= changed.voice;
         if let Frame::Ready(ready) = &frame {
+            conn.chat.settle(state);
             let told = conn.marks.login(state, &ready.blocked);
             tell_server(conn.handle.clone(), told);
         } else {

@@ -25,7 +25,7 @@ use serde_json::Value;
 use tokio::time::Instant;
 
 use crate::engine::{self, Worker, refusal};
-use crate::{pure, readmarks};
+use crate::{marks, pure, readmarks};
 
 /// Messages asked for at a time: the most a server gives.
 const PAGE: u32 = 50;
@@ -268,7 +268,9 @@ impl Conn {
 
     /// The channels on the screen that show their newest message.
     pub(crate) fn at_newest(&self, state: &schatter_core::State) -> Vec<String> {
-        let newest = |c: &&String| state.log(c).is_none_or(|log| !log.more_after);
+        let newest = |c: &&String| {
+            !self.places.contains_key(*c) && state.log(c).is_none_or(|log| !log.more_after)
+        };
         self.open.iter().filter(newest).cloned().collect()
     }
 
@@ -1258,6 +1260,9 @@ fn shown(state: &State, m: &Message) -> Shown {
     for r in &mut message.reactions {
         r.n = r.n.min(i32::MAX as u32);
     }
+    // The server says whom a message calls only when it is read again; its
+    // author said so at once.
+    message.ping |= m.verified && m.author != state.me.id && marks::pings(m, &state.me.id);
     Shown {
         blocks: pure::markup(&m.content),
         commands: state.commands_of(m),
