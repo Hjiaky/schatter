@@ -935,7 +935,7 @@ Things the task asked about that do **not exist in the Electron client either** 
 | Per-person local mute | none (volume 0 only) | none (volume 0 only) | present | same on both | |
 | Moderator: mute in voice / disconnect from voice | PersonCard.svelte:669-672 | ui/members.rs:1032-1061 (menu and card of the occupant) | present |  |  |
 | Watch / stop watching a screen (button on the occupant, only in the same call) | Sidebar.svelte:505-524; voice.svelte.ts:623-638 | ui/sidebar.rs:583-608; ui.rs:3159 | present |  |  |
-| "Sharing a screen" mark where one cannot watch (not in the call, or oneself) | Sidebar.svelte:525-529 | ui/sidebar.rs:609-619 | present |  |  |
+| "Sharing a screen" mark where one cannot watch (not in the call, or oneself) | Sidebar.svelte:525-529 | ui/sidebar.rs (`screen_mark`) | present | the same sign as the button above, in size, place and colour; the accent only for a screen that is watched |  |
 | At most N screens watched | no limit (64 streams, voice.svelte.ts:1926) | ui.rs (`MAX_WATCHED`, 6, notice `native.watch.most`), net.rs `MAX_DECODERS` | differs | deliberate: each watched screen is a decoder thread of its own that decodes every frame, and six of 1280 × 720 at 30 take 120 % of a core and the window draws 54 frames a second with them (`RELEASE.md` → What it costs); a call holds up to 50 others who may all share, and `docs/ARCHITECTURE.md` → The native client names six decoders as the most a server can make this client run. The browser decodes on the graphics card and has its own end | - |
 
 ### Sidebar.svelte: voice panel
