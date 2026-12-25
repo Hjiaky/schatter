@@ -34,7 +34,7 @@ import de.schatter.android.platform.OwnSound
 import de.schatter.android.platform.OwnSounds
 import de.schatter.android.ui.Place
 import de.schatter.android.ui.Root
-import de.schatter.android.ui.voice.hexColour
+import de.schatter.android.ui.server.colourOf
 import de.schatter.android.ui.voice.inkOn
 import de.schatter.android.ui.voice.soundName
 import kotlinx.coroutines.runBlocking
@@ -43,7 +43,6 @@ import kotlinx.serialization.json.jsonObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -339,22 +338,9 @@ class SoundboardTest {
         shot("soundboard-member")
     }
 
-    @Test fun theOwnerSaysHowManyEachRoleKeeps() {
-        open(board(), Water.state(me = Water.member(Water.gus, "Gus", "owner")), own = mine)
-        press("Edit")
-        field("Members").performScrollTo().performTextReplacement("99x")
-        shot("soundboard-slots")
-        compose.onNodeWithText("Save").performScrollTo().performClick()
-        val slots = asked("sound_slots").single()
-        assertEquals(listOf("64", "4", "8"), listOf("member", "mod", "admin").map { slots.s(it) })
-    }
-
     @Test fun aColourAndANameAreHeldToWhatTheyMayBe() {
-        assertNull(hexColour("url(x)"))
-        assertNull(hexColour("#12345"))
-        assertNull(hexColour(null))
-        assertEquals(androidx.compose.ui.graphics.Color.White, inkOn(hexColour("#44689c")!!))
-        assertFalse(inkOn(hexColour("#F2E6C8")!!) == androidx.compose.ui.graphics.Color.White)
+        assertEquals(androidx.compose.ui.graphics.Color.White, inkOn(colourOf("#44689c")!!))
+        assertFalse(inkOn(colourOf("#F2E6C8")!!) == androidx.compose.ui.graphics.Color.White)
         // Words are loaded with the app.
         open(board())
         assertEquals("Ship bell", soundName("Ship\n bell.ogg", 32))

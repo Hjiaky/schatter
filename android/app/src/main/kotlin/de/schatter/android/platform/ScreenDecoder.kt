@@ -1,5 +1,6 @@
 package de.schatter.android.platform
 
+import de.schatter.android.core.Native
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaCodecList
@@ -41,15 +42,9 @@ interface Pictures {
     fun next(millis: Int): Encoded?
 }
 
-/**
- * The core's pictures. The voice engine (android/rust/src/voice.rs) has no door for them yet:
- * `Native.picture` goes in here, and nothing else changes.
- */
+/** The core's pictures. After a lost one it gives nothing more of that screen until the next key picture. */
 object CorePictures : Pictures {
-    override fun next(millis: Int): Encoded? {
-        if (millis > 0) Thread.sleep(millis.toLong())
-        return null
-    }
+    override fun next(millis: Int): Encoded? = Native.picture(millis)?.let { Encoded(it.user, it.mime, it.data) }
 }
 
 // ------------------------------------------------------------------- what a picture says of itself

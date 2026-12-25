@@ -40,7 +40,6 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -50,7 +49,6 @@ import de.schatter.android.core.CallStatus
 import de.schatter.android.core.Role
 import de.schatter.android.core.Server
 import de.schatter.android.core.Sound
-import de.schatter.android.core.SoundSlots
 import de.schatter.android.core.text
 import de.schatter.android.platform.OwnSound
 import de.schatter.android.platform.OwnSounds
@@ -71,6 +69,10 @@ import de.schatter.android.ui.parts.SheetBody
 import de.schatter.android.ui.parts.Slider
 import de.schatter.android.ui.parts.press
 import de.schatter.android.ui.said
+import de.schatter.android.ui.server.colourOf
+import de.schatter.android.ui.settings.NAME_MOST
+import de.schatter.android.ui.settings.cleanName
+import de.schatter.android.ui.settings.nameProblem
 import de.schatter.android.ui.t
 import de.schatter.android.ui.theme.*
 import kotlinx.coroutines.flow.combine
@@ -87,14 +89,8 @@ private val MORE_COLOURS = listOf(
     "#bf4040", "#bf8040", "#bfbf40", "#80bf40", "#40bf40", "#40bf80", "#40bfbf", "#4080bf", "#4040bf", "#8040bf", "#bf40bf", "#bf4080",
 )
 
-private const val MAX_SLOTS = 64
-
 /** From here on a search is quicker than looking. */
 private const val MANY = 9
-
-/** A server's `#rrggbb`, and nothing else a server may say (client/src/lib/colour.ts). */
-internal fun hexColour(value: String?): Color? =
-    value?.takeIf { Regex("#[0-9a-fA-F]{6}").matches(it) }?.let { Color(0xFF000000 or it.drop(1).toLong(16)) }
 
 /** What writing on [ground] is read in: white, or near black where white would not stand out. */
 internal fun inkOn(ground: Color): Color {
@@ -107,17 +103,6 @@ internal fun soundName(file: String, max: Int): String {
     val clean = cleanName(file.substringBeforeLast('.', file))
     val short = clean.substring(0, clean.offsetByCodePoints(0, minOf(max, clean.codePointCount(0, clean.length))))
     return cleanName(short).takeIf { nameProblem(it, max) == null } ?: t("people.sound.defaultName")
-}
-
-/** A name as it is sent (client/src/lib/util.ts): what breaks a line is a space, a run of them one. */
-private fun cleanName(raw: String) = raw.replace(Regex("[\\x00-\\x1f\\x7f-\\x9f]"), " ").replace(Regex("[\\s\\p{Z}]+"), " ").trim()
-
-/** Why a server that allows [max] characters would refuse a name, or null. */
-private fun nameProblem(name: String, max: Int): String? = when {
-    name.isEmpty() -> t("core.name.empty")
-    name.codePointCount(0, name.length) > max -> t("core.name.long", "max" to max)
-    name.codePoints().anyMatch { Character.getType(it) == Character.FORMAT.toInt() } -> t("core.name.invisible")
-    else -> null
 }
 
 /**
@@ -252,7 +237,7 @@ private fun Board(
                 file == null -> "android.sound.notRead"
                 type != null && !type.startsWith("audio/") && !type.startsWith("video/") -> "people.sound.notAudio"
                 file.data.size > OwnSounds.MAX_BYTES -> t("people.sound.localTooLarge", "mb" to OwnSounds.MAX_BYTES / 1024 / 1024)
-                !app.sounds.add(OwnSound(app.core.newId(), soundName(file.name, 32), SOUND_COLOURS[own.size % SOUND_COLOURS.size]), file.data) -> "android.sound.notKept"
+                !app.sounds.add(OwnSound(app.core.newId(), soundName(file.name, NAME_MOST), SOUND_COLOURS[own.size % SOUND_COLOURS.size]), file.data) -> "android.sound.notKept"
                 else -> null
             },
         )
@@ -293,12 +278,9 @@ private fun Board(
     if (shared.isEmpty() && !manage) Say(t("people.sound.noneForRole"), style = Small, color = look.text3)
     if (search.isNotBlank() && own.none { found(it.name) } && shared.none { found(it.name) })
         Say(t("chat.emoji.none"), style = Small, color = look.text2)
-    if (editing && s.atLeast(Role.OWNER)) SoundSlotsField(s) { slots ->
-        ask("sound_slots") { put("member", slots.member); put("mod", slots.mod); put("admin", slots.admin) }
-    }
 }
 
-private fun nameLimit(s: Server) = s.info?.limits?.name?.takeIf { it > 0 } ?: 32
+private fun nameLimit(s: Server) = s.info?.limits?.name?.takeIf { it > 0 } ?: NAME_MOST
 
 /** Has the person choose a sound on the phone; [then] is given it, or null where it cannot be read. */
 @Composable
@@ -344,7 +326,7 @@ private val PAD = 64.dp
 
 @Composable
 private fun RowScope.Pad(name: String, colour: String?, on: Boolean, enabled: Boolean, onLong: (() -> Unit)?, onClick: () -> Unit) {
-    val colour = hexColour(colour) ?: hexColour(SOUND_COLOURS.last())!!
+    val colour = colourOf(colour) ?: colourOf(SOUND_COLOURS.last())!!
     val ground = if (enabled) colour else colour.copy(alpha = 0.45f).compositeOver(look.surface)
     // What plays draws in a little, for a ring that stands off its colour, whatever that is.
     val ring = if (on) Modifier.border(2.dp, look.text, RoundedCornerShape(Radius)).padding(S1) else Modifier
@@ -373,10 +355,10 @@ private fun ColumnScope.OwnEditor(sound: OwnSound, say: (String?) -> Unit, probl
     EditorHead(sound.name, close)
     SheetBody {
         if (problem != null) Say(said(problem), Modifier.semantics { liveRegion = LiveRegionMode.Polite }, Small, look.danger)
-        Field(name, { name = it.take(32) }, label = t("common.name"))
+        Field(name, { name = it.take(NAME_MOST) }, label = t("common.name"))
         ColourField(colour) { colour = it }
         val next = sound.copy(name = name.trim().ifEmpty { sound.name }, color = colour)
-        Finish(next != sound && hexColour(colour) != null, {
+        Finish(next != sound && colourOf(colour) != null, {
             app.scope.launch { if (app.sounds.put(next)) close() else say("android.sound.notKept") }
         }) {
             app.nav.up(
@@ -404,7 +386,8 @@ private fun ColumnScope.SharedEditor(
     var role by remember(sound) { mutableStateOf(sound.role) }
     // What the server would refuse in a new name is said here and not sent.
     val clean = cleanName(name)
-    val wrong = if (clean == sound.name) null else nameProblem(clean, nameLimit(s))
+    val max = nameLimit(s)
+    val wrong = if (clean == sound.name) null else nameProblem(clean, max)?.let { t(it, "max" to max) }
     EditorHead(sound.name, close)
     SheetBody {
         val said = wrong ?: problem
@@ -419,7 +402,7 @@ private fun ColumnScope.SharedEditor(
             )
         }
         val changed = clean != sound.name || colour != before || role != sound.role
-        Finish(changed && wrong == null && hexColour(colour) != null, {
+        Finish(changed && wrong == null && colourOf(colour) != null, {
             ask("sound_update") {
                 put("id", sound.id); put("name", clean); put("role", role.name.lowercase())
                 // A sound without a colour of its own stays without one until it is given one.
@@ -451,35 +434,15 @@ private fun ColourField(colour: String, onChange: (String) -> Unit) = Column(ver
         for (hex in row) {
             val on = hex.equals(colour, ignoreCase = true)
             Box(Modifier.size(Touch).press({ onChange(hex) }, radius = Touch / 2, label = hex, role = androidx.compose.ui.semantics.Role.RadioButton).semantics { selected = on }, Alignment.Center) {
-                Box(Modifier.size(32.dp).clip(CircleShape).background(hexColour(hex)!!), Alignment.Center) {
-                    if (on) Icon("check", color = inkOn(hexColour(hex)!!))
+                Box(Modifier.size(32.dp).clip(CircleShape).background(colourOf(hex)!!), Alignment.Center) {
+                    if (on) Icon("check", color = inkOn(colourOf(hex)!!))
                 }
             }
         }
         repeat(7 - row.size) { Spacer(Modifier.size(Touch)) }
     }
     Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(S3), Alignment.CenterVertically) {
-        Box(Modifier.size(HControl).clip(RoundedCornerShape(RadiusS)).background(hexColour(colour) ?: look.fill))
+        Box(Modifier.size(HControl).clip(RoundedCornerShape(RadiusS)).background(colourOf(colour) ?: look.fill))
         Field(colour, { onChange(it.trim().take(7).lowercase()) }, Modifier.weight(1f), placeholder = t("android.sound.hexColour"), keyboard = KeyboardOptions(autoCorrectEnabled = false))
     }
-}
-
-/** How many sounds of their own each role may keep: the owner's to set (client/src/components/Dialogs.svelte). */
-@Composable
-fun SoundSlotsField(s: Server, save: (SoundSlots) -> Unit) = Column(Modifier.padding(top = S2), Arrangement.spacedBy(S2)) {
-    val now = s.soundboard.slots
-    val of = { slots: SoundSlots -> listOf(slots.member, slots.mod, slots.admin).map(Int::toString) }
-    var typed by remember(now) { mutableStateOf(of(now)) }
-    Say(t("dialogs.sound.lead"), style = BodyStrong)
-    Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(S3)) {
-        for ((at, role) in listOf("dialogs.sound.members", "dialogs.sound.mods", "dialogs.sound.admins").withIndex())
-            Field(
-                typed[at], { v -> typed = typed.toMutableList().also { it[at] = v.filter(Char::isDigit).take(2) } },
-                Modifier.weight(1f), label = t(role), keyboard = KeyboardOptions(keyboardType = KeyboardType.Number),
-            )
-    }
-    Say(t("android.sound.slotsNote"), style = Small, color = look.text3)
-    val (member, mod, admin) = typed.map { (it.toIntOrNull() ?: 0).coerceAtMost(MAX_SLOTS) }
-    val next = SoundSlots(member, mod, admin)
-    if (typed != of(now)) Button(t("common.save"), { typed = of(next); if (next != now) save(next) }, Modifier.fillMaxWidth(), Kind.PRIMARY)
 }
