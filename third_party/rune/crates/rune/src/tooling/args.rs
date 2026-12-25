@@ -352,8 +352,15 @@ pub fn without_relaunch_drops(args: Vec<std::ffi::OsString>) -> Vec<std::ffi::Os
 /// parsed and this returns `false`. An app that passes `App::args` asks
 /// `Args::parse_from(..).headless()` instead.
 pub fn is_headless() -> bool {
-    static HEADLESS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *HEADLESS.get_or_init(|| Args::parse_process().headless())
+}
+
+static HEADLESS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+/// An app runs with `args`: what it was told is what counts from here on, not the process's
+/// arguments, which an app that passes `App::args` has kept for itself (Schatter's change 9).
+pub(crate) fn runs_with(args: &Args) {
+    HEADLESS.set(args.headless()).ok();
 }
 
 pub(super) const HELP: &str = "usage: <app> [window]

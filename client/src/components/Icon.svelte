@@ -27,6 +27,8 @@
     screen: 'M4 5h16a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zM8 21h8M12 17v4',
     expand: 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5',
     tiles: 'M4 5h7v14H4zM13 5h7v14h-7z',
+    popout: 'M14 4h6v6M20 4l-8 8M18 14v6H4V6h6',
+    popin: 'M20 4l-8 8M12 6v6h6M18 15v5H4V6h5',
     eye: 'M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z',
     music: 'M9 18V6l10-2v12M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM19 16a3 3 0 1 1-6 0 3 3 0 0 1 6 0z',
     'speaker-off': 'M11 5 6 9H3v6h3l5 4V5zM16 9.5l5 5M21 9.5l-5 5',

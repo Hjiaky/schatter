@@ -15,6 +15,9 @@ export default {
   'voice.tile.allFull': 'All screens in full screen',
   'voice.tile.leaveFull': 'Leave full screen',
   'voice.tile.fullScreen': 'Full screen',
+  'voice.tile.apart': 'In a window of its own',
+  'voice.tile.back': 'Back into the app',
+  'voice.tile.apartRefused': 'Could not open a window. Allow pop-ups for this page.',
   'voice.tile.stopWatchingLabel': 'Stop watching the screen of {name}',
   'voice.tile.stopWatching': 'Stop watching',
 

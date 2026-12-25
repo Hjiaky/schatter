@@ -496,6 +496,9 @@ function setupTray(win) {
   });
 }
 
+/** Whether the page asks for one of the windows it draws a watched screen in: empty, by its name. */
+const isScreenWindow = (url, name) => (url === '' || url === 'about:blank') && /^schatter-screen-\d{1,9}$/.test(name);
+
 function start() {
   let win;
   app.on('second-instance', () => {
@@ -710,9 +713,30 @@ function start() {
       e.preventDefault();
       external(url);
     });
-    win.webContents.setWindowOpenHandler(({ url }) => {
+    win.webContents.setWindowOpenHandler(({ url, frameName }) => {
+      // An empty window for a watched screen (`client/src/lib/apart.svelte.ts`), and nothing else:
+      // it is drawn in by the page, and loads nothing itself.
+      if (isScreenWindow(url, frameName))
+        return {
+          action: 'allow',
+          overrideBrowserWindowOptions: {
+            backgroundColor: '#000000',
+            autoHideMenuBar: true,
+            icon: ICON,
+            minWidth: 200,
+            minHeight: 120,
+          },
+        };
       external(url);
       return { action: 'deny' };
+    });
+    win.webContents.on('did-create-window', (screen) => {
+      screen.webContents.on('will-navigate', (e) => e.preventDefault());
+      screen.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+      // It goes with the program's window.
+      const close = () => screen.isDestroyed() || screen.destroy();
+      win.once('closed', close);
+      screen.once('closed', () => win.isDestroyed() || win.removeListener('closed', close));
     });
     win.on('focus', () => win.flashFrame(false));
     setupTray(win);
@@ -951,6 +975,39 @@ async function runChecks(win) {
     run(`location.href = '/?x'`);
     const url = await Promise.race([done, new Promise((r) => setTimeout(() => r('nothing'), 3000))]);
     return url === ORIGIN + '/?x' ? '' : `in-origin navigation went to ${url}`;
+  });
+  await check('screen-window', async () => {
+    // An empty window by the name the page gives a watched screen's, which it draws in; by no
+    // other name and with no address, and that window opens none itself.
+    const within = (what, promise) =>
+      Promise.race([promise, new Promise((_, no) => setTimeout(() => no(new Error(`${what}: no answer`)), 3000))]);
+    const pressed = (js) => wc.executeJavaScript(js, true);
+    const made = new Promise((resolve) => wc.once('did-create-window', resolve));
+    const opened = await within(
+      'opening',
+      pressed(`window.__screen = window.open('', 'schatter-screen-1', 'popup,width=320,height=180'); !!window.__screen`),
+    );
+    if (!opened) return 'refused';
+    const screen = await within('the window', made);
+    const inside = await within(
+      'drawing',
+      run(`(() => {
+        const d = window.__screen.document;
+        d.body.textContent = 'drawn';
+        return [d.location.href, d.body.textContent, window.__screen.open('', 'schatter-screen-2') === null].join();
+      })()`),
+    );
+    const others = await within(
+      'other windows',
+      pressed(
+        `['x', 'schatter-screen-', 'schatter-screen-1x'].map((n) => window.open('', n)).concat(window.open('/', 'schatter-screen-3')).some((w) => w)`,
+      ),
+    );
+    const closed = new Promise((resolve) => screen.once('closed', resolve));
+    await within('closing', run('window.__screen.close()'));
+    await within('the end', closed);
+    if (inside !== 'about:blank,drawn,true') return `inside: ${inside}`;
+    return others ? 'another window was opened' : '';
   });
   await check('csp', async () => {
     const got = await run(`fetch('/').then((r) => r.headers.get('content-security-policy'))`);

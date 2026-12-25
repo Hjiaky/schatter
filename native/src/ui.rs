@@ -7,6 +7,7 @@
 //! passes on, and draws from those. What a server sends is shown, never
 //! obeyed, and cut to lengths a window can show.
 
+pub mod apart;
 pub mod card;
 pub mod cases;
 pub mod chat;
@@ -1309,6 +1310,12 @@ pub struct Client {
     /// The screens being watched, at most [`MAX_WATCHED`], and the picture
     /// of each that is drawn.
     watching: Vec<String>,
+    /// Those of them that stand in windows of their own; how many such
+    /// windows were opened, for their keys; and the stage's changes they
+    /// were last told of.
+    apart: Vec<apart::Window>,
+    apart_opened: u64,
+    apart_seen: u64,
     /// One screen large, the others left out of the stage.
     stage_focus: Option<String>,
     /// The watched screens fill the window, which fills the screen.
@@ -1659,6 +1666,9 @@ impl Client {
             levels: HashMap::new(),
             heard: HashSet::new(),
             watching: Vec::new(),
+            apart: Vec::new(),
+            apart_opened: 0,
+            apart_seen: 0,
             stage_focus: None,
             stage_full: false,
             dialog: None,
@@ -3887,7 +3897,7 @@ impl Client {
     /// The watched screens over the whole screen, `user`'s alone or all
     /// of them, or back into the window.
     pub(crate) fn fill_screen(&mut self, user: Option<String>, on: bool, tx: &mut Tx) {
-        self.stage_full = on && !self.watching.is_empty();
+        self.stage_full = on && !self.watched_here().is_empty();
         // One screen alone belongs to the full screen: in the window the
         // tiles stand beside each other, as on the web.
         self.stage_focus = if self.stage_full { user } else { None };
@@ -4648,7 +4658,7 @@ impl Client {
             }
         }
         // Nothing left to fill the screen with: back into the window.
-        if self.stage_full && self.watching.is_empty() {
+        if self.stage_full && self.watched_here().is_empty() {
             self.fill_screen(None, false, tx);
             changed = true;
         }
@@ -4867,6 +4877,7 @@ impl Client {
             changed = true;
         }
         changed |= self.cases_poll(tx);
+        self.apart_turn();
         changed
     }
 
@@ -4928,6 +4939,7 @@ impl Client {
             self.trace(|| "closed to the tray".into());
             CloseResponse::Defer
         } else {
+            self.close_apart();
             CloseResponse::Close
         }
     }

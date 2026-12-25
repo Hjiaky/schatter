@@ -1063,6 +1063,18 @@ these differences:
   no viewers.
   Who watches is no secret: the sharer's `voice_state` lists them in `viewers`
   for everyone who sees the channel.
+- **In a window of its own.** Either client takes a watched screen out into
+  a window, one for each, and leaves it out of its own; closing the window
+  puts it back, and it closes with the watch. Nothing of it reaches the
+  server. The web client draws the same tile into an empty page
+  (`lib/apart.svelte.ts`, `window.open` of `about:blank`, which has the
+  page's origin and its content security policy); the picture there is
+  silent and the page plays the sound, since a browser starts no sound in a
+  window nobody pressed in. The desktop app opens such a window by its name
+  alone and no other. The native client's window (`ui/apart.rs`) has a state
+  of its own and no call: the program's window hands it what stands over
+  the picture, and does what is pressed in it. Its frames, not the program
+  window's, pace the pictures made for it (`stage.rs`).
 - **Keyframes.** When someone starts watching, the server asks the sharer's
   encoder for a keyframe so the picture appears at once; viewers' own
   keyframe requests are passed on too. A keyframe costs every viewer some

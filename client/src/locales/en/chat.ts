@@ -28,6 +28,7 @@ export default {
   'chat.reply': 'Reply',
   'chat.deleteMessage': 'Delete message',
   'chat.copyText': 'Copy text',
+  'chat.selectAll': 'Select all',
   'chat.menu': 'Message from {name}',
   'chat.sendAgain': 'Send again',
   'chat.discard': 'Discard',

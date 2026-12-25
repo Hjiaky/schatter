@@ -252,7 +252,7 @@ try {
   const messageMenu = gus.getByTestId('message-menu');
   await messageMenu.waitFor();
   const entries = await messageMenu.getByRole('menuitem').evaluateAll((all) => all.map((b) => b.dataset.testid));
-  if (entries.join() !== 'mm-reply,mm-react,mm-copy-text') throw new Error(`the menu of someone else's message holds ${entries}`);
+  if (entries.join() !== 'mm-copy-text,mm-select-all,mm-reply,mm-react') throw new Error(`the menu of someone else's message holds ${entries}`);
   await messageMenu.getByTestId('mm-reply').click();
   await messageMenu.waitFor({ state: 'detached' });
   await gus.getByTestId('replying').waitFor();
@@ -1504,6 +1504,8 @@ try {
   // through the connection, as a screen will. The owner gives two cases, the server rolls
   // what is in one, what is worn and an uploaded picture are told to everyone, and what is
   // thrown away is gone for everyone.
+  // When Gus last changed his card here, for the screens below to wait on his budget.
+  let cardsSetAt = 0;
   {
     const mine = (page) => page.evaluate(() => JSON.parse(JSON.stringify(window.__schatter.active.cases)));
     if (!(await olivia.evaluate(() => window.__schatter.active.casesOn && window.__schatter.active.canSwitchCases))) {
@@ -1565,6 +1567,7 @@ try {
 
     await gus.evaluate(() => window.__schatter.active.setCard(null));
     await olivia.waitForFunction((id) => window.__schatter.active.cardOf(id) === undefined, gusId);
+    cardsSetAt = Date.now();
     await gus.evaluate((id) => window.__schatter.active.dropItem(id), item.id);
     await olivia.waitForFunction((id) => window.__schatter.active.skinOf(id) === undefined, gusId);
     await gus.waitForFunction((id) => !window.__schatter.active.cases.items.some((i) => i.id === id), item.id);
@@ -1656,6 +1659,10 @@ try {
       }),
       'base64',
     );
+    // Choosing and removing a picture is two more on the member's profile budget (three, one
+    // back every five seconds), two of which went just above. How long the opening in between
+    // takes is the animation's business, so the budget is waited for rather than counted on.
+    await gus.waitForTimeout(Math.max(0, cardsSetAt + 10_000 - Date.now()));
     await gus.getByTestId('open-settings').click();
     await gus.getByTestId('settings-tab-profile').click();
     await gus.getByTestId('card-file').setInputFiles({ name: 'band.png', mimeType: 'image/png', buffer: band });
@@ -2213,6 +2220,54 @@ try {
   await gus.setViewportSize({ width: 1280, height: 800 });
   if (cut) throw new Error(`the screen is cut off in full screen: ${cut}`);
   step('full screen shows the whole picture');
+
+  // Taken out into a window of its own: gone from the page, whole at any size, in the page's look;
+  // back in the page however that window closes; and ceasing to watch in it closes it.
+  const takeOut = async () => {
+    await tile(gus, oliviaId).hover();
+    const [out] = await Promise.all([gus.waitForEvent('popup'), gus.getByTestId(`screen-apart-${oliviaId}`).click()]);
+    out.on('pageerror', (e) => {
+      throw new Error(`[screen window] page error: ${e.message}`);
+    });
+    await tile(gus, oliviaId).waitFor({ state: 'detached' });
+    await playing(out, oliviaId);
+    return out;
+  };
+  // The window goes with the press, which the browser then cannot say went well.
+  const closedBy = (page, id) => Promise.all([page.waitForEvent('close'), page.getByTestId(id).click().catch(() => {})]);
+  let out = await takeOut();
+  if (await gus.getByTestId('screen-stage').count()) throw new Error('the stage stays though its only screen was taken out');
+  for (const size of [{ width: 420, height: 500 }, { width: 900, height: 240 }]) {
+    await out.setViewportSize(size);
+    await out.waitForTimeout(200);
+    const fits = await out.evaluate(() => {
+      const b = document.querySelector('video').getBoundingClientRect();
+      const page = document.documentElement;
+      return {
+        fills: Math.abs(b.width - innerWidth) < 2 && Math.abs(b.height - innerHeight) < 2 && b.top > -1 && b.left > -1,
+        still: page.scrollHeight <= innerHeight && page.scrollWidth <= innerWidth,
+      };
+    });
+    if (!fits.fills || !fits.still) throw new Error(`the screen in a window of ${size.width}x${size.height}: ${JSON.stringify(fits)}`);
+  }
+  await tile(out, oliviaId).hover();
+  await shot(out, 'screen-apart');
+  const looks = (page) => page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--accent').trim());
+  if (!(await looks(out)) || (await looks(out)) !== (await looks(gus))) throw new Error("the screen's window does not look like the page");
+  await out.close();
+  await playing(gus, oliviaId);
+  out = await takeOut();
+  await tile(out, oliviaId).hover();
+  await closedBy(out, `screen-back-${oliviaId}`);
+  await playing(gus, oliviaId);
+  out = await takeOut();
+  await tile(out, oliviaId).hover();
+  await closedBy(out, `screen-close-${oliviaId}`);
+  await gus.waitForTimeout(300);
+  if (await gus.evaluate(() => Object.keys(window.__schatter.voice.watching).length)) throw new Error('still watched after it was stopped in its window');
+  await gus.getByTestId(`screen-watch-${oliviaId}`).click();
+  await playing(gus, oliviaId);
+  step('a watched screen moves into a window of its own, of any size, and back');
 
   // Two shared screens, and both on the full screen together.
   await shareAs(gus, 'detail');

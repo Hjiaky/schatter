@@ -1305,6 +1305,7 @@ impl<S: 'static> App<S> {
             Some(argv) => Args::parse_from(argv),
             None => Args::parse(),
         };
+        crate::tooling::runs_with(&args);
         if args.headless() {
             #[cfg(any(feature = "tooling", debug_assertions))]
             {

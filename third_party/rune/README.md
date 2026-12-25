@@ -139,6 +139,15 @@ opened, from the first start and, with `single_instance`, from a later
 one. Its test is in `open_url/instance/file_uri_tests.rs`, which
 `native/rune-tests.sh` runs.
 
+**9. A second window in a program with arguments of its own** (`runs_with`
+in `tooling/args.rs`, called in `App::try_run_start`). `open_window` asks
+`is_headless`, which read the process's arguments for Rune's flags, also
+where the app had said with `App::args` that they are not: a debug build
+of Schatter started with `--trace` ended with "--trace needs a value" when
+a watched screen was taken out into a window. What the app runs with
+answers now. A release build reads none of them and never ended.
+`native/tests/e2e.rs` opens such a window in a program so started.
+
 The first three commits were made as a trial on another branch and taken
 over as they were; the names of their subjects are from then. Another
 change, a streaming picture drawn from its own buffer instead of a copy

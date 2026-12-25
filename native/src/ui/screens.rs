@@ -22,15 +22,17 @@ use super::{Client, cut, isolated};
 use crate::net::Cmd;
 
 impl Client {
-    pub(super) fn stage_view(&self, cx: &mut Cx<Client>) -> Option<El> {
-        if self.watching.is_empty() {
+    pub(super) fn stage_view(&self, _cx: &mut Cx<Client>) -> Option<El> {
+        // Those in windows of their own are not here.
+        let here = self.watched_here();
+        if here.is_empty() {
             return None;
         }
+        let several = here.len() > 1;
         let users: Vec<String> = match &self.stage_focus {
-            Some(user) if self.watching.contains(user) => vec![user.clone()],
-            _ => self.watching.clone(),
+            Some(user) if here.contains(user) => vec![user.clone()],
+            _ => here,
         };
-        let several = self.watching.len() > 1;
         // Up to three beside each other; more stand in two rows.
         let per_row = if users.len() > 3 {
             users.len().div_ceil(2)
@@ -48,19 +50,19 @@ impl Client {
         for users in users.chunks(per_row.max(1)) {
             let mut tiles = row().grow(1.0).min_h(0.0).w_full().gap(S2);
             for user in users {
-                tiles = tiles.child(self.tile(user, several, cx));
+                tiles = tiles.child(self.tile(user, several));
             }
             rows = rows.child(tiles);
         }
         Some(rows)
     }
 
-    fn tile(&self, user: &str, several: bool, cx: &mut Cx<Client>) -> El {
-        let th = &self.th;
+    /// Whose screen it is, and what the share is called, if its sharer
+    /// said: words of theirs, as text, in the sentence the web client puts
+    /// them into.
+    pub(super) fn screen_words(&self, user: &str) -> (String, Option<String>) {
         let state = self.voice_server_state();
         let name = state.map(|s| cut(&s.name_of(user), 64)).unwrap_or_default();
-        // What the share is called, if its sharer said: words of theirs, as
-        // text, in the sentence the web client puts them into.
         let caption = state
             .and_then(|s| s.voice.get(user))
             .and_then(|v| v.title.as_deref())
@@ -70,6 +72,12 @@ impl Client {
                     &[("name", &name), ("title", &isolated(&cut(title, 64)))],
                 )
             });
+        (name, caption)
+    }
+
+    fn tile(&self, user: &str, several: bool) -> El {
+        let th = &self.th;
+        let (name, caption) = self.screen_words(user);
         let (viewers, viewers_tip) = self.viewers_of(user);
         // The controls lie over the picture and go away when the pointer
         // rests (`ScreenTile.svelte`).
@@ -109,10 +117,19 @@ impl Client {
             None => small(t("voice.tile.waiting"), th.on_media).opacity(0.7),
         };
         let focused = self.stage_focus.as_deref() == Some(user);
-        let sound = self
-            .screen_sound
-            .contains(user)
-            .then(|| self.sound_controls(user, &name, cx));
+        let sound = self.screen_sound.contains(user).then(|| {
+            let volume = self.prefs.screen_volumes.get(user).copied();
+            let muted = self.screen_muted.contains(user);
+            let (u, u2) = (user.to_owned(), user.to_owned());
+            sound_controls(
+                user,
+                &name,
+                (volume.unwrap_or(1.0), muted, self.deafened),
+                th,
+                move |s: &mut Client, volume| s.set_screen_volume(&u, volume),
+                move |s: &mut Client| s.mute_screen(&u2),
+            )
+        });
         let u2 = user.to_owned();
         let (u3, u4) = (user.to_owned(), user.to_owned());
         let full = self.stage_full;
@@ -141,7 +158,14 @@ impl Client {
                     }),
             );
         }
+        let u6 = user.to_owned();
         buttons = buttons
+            .child(
+                parts::icon_btn_c(format!("apart-{user}"), "popout", th.on_media, th)
+                    .fill(th.media_scrim)
+                    .named(t("voice.tile.apart"))
+                    .on_press_tx(move |s: &mut Client, tx| s.take_apart(&u6, tx)),
+            )
             .child(
                 parts::icon_btn_c(format!("full-{user}"), "expand", th.on_media, th)
                     .fill(th.media_scrim)
@@ -210,76 +234,22 @@ impl Client {
             .child(buttons.opacity(shown))
     }
 
-    /// The volume of a screen's sound, and muting it (`ScreenTile.svelte`):
-    /// the number, a slider from 0 to 200 % in steps of 5, the speaker.
-    fn sound_controls(&self, user: &str, name: &str, _cx: &mut Cx<Client>) -> El {
-        let th = &self.th;
+    /// Mutes the sound of `user`'s screen, or lets it be heard again.
+    pub(super) fn mute_screen(&mut self, user: &str) {
+        let muted = !self.screen_muted.remove(user);
+        if muted {
+            self.screen_muted.insert(user.to_owned());
+        }
         let volume = self.prefs.screen_volumes.get(user).copied().unwrap_or(1.0);
-        let percent = (volume * 100.0).round() as i32;
-        let muted = self.screen_muted.contains(user);
-        let tip = tp(
-            "voice.tile.volume",
-            &[("name", name), ("percent", &percent.to_string())],
-        );
-        let (u, u2) = (user.to_owned(), user.to_owned());
-        let mut controls = row()
-            .center_y()
-            .gap(S1)
-            .px(S1)
-            .radius(RADIUS_S)
-            .fill(th.media_scrim);
-        controls = controls.child(small(
-            tp("voice.tile.percent", &[("percent", &percent.to_string())]),
-            th.on_media,
-        ));
-        controls = controls.child(
-            parts::slider(format!("svol-{user}"), volume / 2.0, th)
-                .w(88.0)
-                .label(tip.clone())
-                .help(tip)
-                .on_drag(move |c: &mut Client, drag: &mut rune::Drag, _tx| {
-                    c.set_screen_volume(&u, parts::slider_part(drag.x, drag.w) * 2.0);
-                })
-                .on_step(move |c: &mut Client, by, _tx| {
-                    let now = c.prefs.screen_volumes.get(&u2).copied().unwrap_or(1.0);
-                    c.set_screen_volume(&u2, now + by as f32 * 0.05);
-                }),
-        );
-        let u = user.to_owned();
-        controls.child(
-            parts::icon_btn_c(
-                format!("smute-{user}"),
-                // Deafened, nothing of it is heard either.
-                if muted || self.deafened {
-                    "speaker-off"
-                } else {
-                    "speaker"
-                },
-                if muted { th.danger } else { th.on_media },
-                th,
-            )
-            .named(if muted {
-                tp("voice.tile.unmuteLabel", &[("name", name)])
-            } else {
-                tp("voice.tile.muteLabel", &[("name", name)])
-            })
-            .on_press(move |s: &mut Client| {
-                let muted = !s.screen_muted.remove(&u);
-                if muted {
-                    s.screen_muted.insert(u.clone());
-                }
-                let volume = s.prefs.screen_volumes.get(&u).copied().unwrap_or(1.0);
-                s.send(Cmd::SetScreenVolume {
-                    user: u.clone(),
-                    volume: if muted { 0.0 } else { volume },
-                });
-            }),
-        )
+        self.send(Cmd::SetScreenVolume {
+            user: user.to_owned(),
+            volume: if muted { 0.0 } else { volume },
+        });
     }
 
     /// The volume of a screen's sound, 0 to 200 % in steps of 5; moving it
     /// takes the mute away, as the web's slider does.
-    fn set_screen_volume(&mut self, user: &str, volume: f32) {
+    pub(super) fn set_screen_volume(&mut self, user: &str, volume: f32) {
         let v = stepped_volume(volume);
         let was_muted = self.screen_muted.remove(user);
         if !was_muted && self.prefs.screen_volumes.get(user).copied().unwrap_or(1.0) == v {
@@ -297,7 +267,7 @@ impl Client {
 
     /// Who watches `user`'s screen: their names (cut) and what the count
     /// says to the pointer that rests on it (`Viewers.svelte`).
-    fn viewers_of(&self, user: &str) -> (Vec<String>, String) {
+    pub(super) fn viewers_of(&self, user: &str) -> (Vec<String>, String) {
         let viewers: Vec<String> = self
             .voice_server_state()
             .and_then(|s| s.voice.get(user).map(|v| (s, v)))
@@ -462,10 +432,69 @@ impl Client {
     }
 }
 
+/// The volume of a screen's sound, and muting it (`ScreenTile.svelte`):
+/// the number, a slider from 0 to 200 % in steps of 5, the speaker. In
+/// whatever window (`S`) the screen is: `set` is told how loud, `mute`
+/// that the speaker was pressed.
+pub(super) fn sound_controls<S: 'static>(
+    user: &str,
+    name: &str,
+    (volume, muted, deafened): (f32, bool, bool),
+    th: &Theme,
+    set: impl Fn(&mut S, f32) + Clone + 'static,
+    mute: impl Fn(&mut S) + 'static,
+) -> El {
+    let percent = (volume * 100.0).round() as i32;
+    let tip = tp(
+        "voice.tile.volume",
+        &[("name", name), ("percent", &percent.to_string())],
+    );
+    let step = set.clone();
+    row()
+        .center_y()
+        .gap(S1)
+        .px(S1)
+        .radius(RADIUS_S)
+        .fill(th.media_scrim)
+        .child(small(
+            tp("voice.tile.percent", &[("percent", &percent.to_string())]),
+            th.on_media,
+        ))
+        .child(
+            parts::slider(format!("svol-{user}"), volume / 2.0, th)
+                .w(88.0)
+                .label(tip.clone())
+                .help(tip)
+                .on_drag(move |s: &mut S, drag: &mut rune::Drag, _tx| {
+                    set(s, parts::slider_part(drag.x, drag.w) * 2.0);
+                })
+                .on_step(move |s: &mut S, by, _tx| step(s, volume + by as f32 * 0.05)),
+        )
+        .child(
+            parts::icon_btn_c(
+                format!("smute-{user}"),
+                // Deafened, nothing of it is heard either.
+                if muted || deafened {
+                    "speaker-off"
+                } else {
+                    "speaker"
+                },
+                if muted { th.danger } else { th.on_media },
+                th,
+            )
+            .named(if muted {
+                tp("voice.tile.unmuteLabel", &[("name", name)])
+            } else {
+                tp("voice.tile.muteLabel", &[("name", name)])
+            })
+            .on_press(move |s: &mut S| mute(s)),
+        )
+}
+
 /// How long the pointer rests on a screen before its controls go.
 /// The pointer over a screen: on the full screen it is hidden once it has
 /// rested, with the controls (`.tile.full:not(.active)`, `ScreenTile.svelte`).
-fn tile_cursor(full: bool, awake: bool) -> Cursor {
+pub(super) fn tile_cursor(full: bool, awake: bool) -> Cursor {
     if full && !awake {
         Cursor::Hidden
     } else {
@@ -473,7 +502,7 @@ fn tile_cursor(full: bool, awake: bool) -> Cursor {
     }
 }
 
-const STAGE_REST: Duration = Duration::from_millis(2500);
+pub(super) const STAGE_REST: Duration = Duration::from_millis(2500);
 
 // ------------------------------------------------------- the voice stage
 
@@ -662,7 +691,7 @@ impl Client {
             return None;
         }
         let here = self.here(key, channel);
-        if here && !self.watching.is_empty() {
+        if here && !self.watched_here().is_empty() {
             return None;
         }
         let mut people = state.voices_in(channel).take(MAX_ON_STAGE).peekable();
@@ -684,7 +713,7 @@ impl Client {
         let th = &self.th;
         let state = self.server(key)?.state.as_ref()?;
         let here = self.here(key, &c.id);
-        if here && !self.watching.is_empty() {
+        if here && !self.watched_here().is_empty() {
             return None;
         }
         let me = state.me.id.clone();
@@ -1041,7 +1070,7 @@ mod stage_tests {
 
 /// A slider's volume as it is kept: from nothing to twice, in steps of 5 %
 /// (`step="5"` of the web's range), and 100 % where it is no number.
-fn stepped_volume(volume: f32) -> f32 {
+pub(super) fn stepped_volume(volume: f32) -> f32 {
     if volume.is_finite() {
         (volume.clamp(0.0, 2.0) * 20.0).round() / 20.0
     } else {

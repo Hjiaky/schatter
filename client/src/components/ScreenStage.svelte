@@ -1,10 +1,12 @@
 <script lang="ts">
+  import { apart } from '../lib/apart.svelte';
   import { app } from '../lib/app.svelte';
   import { t } from '../lib/i18n.svelte';
   import ScreenTile from './ScreenTile.svelte';
 
   const voice = app.voice;
-  const users = $derived(Object.keys(voice.watching));
+  // Those in windows of their own are not here.
+  const users = $derived(Object.keys(voice.watching).filter((user) => !apart.has(user)));
 
   let stage = $state<HTMLElement>();
   const fullAll = () => void stage?.requestFullscreen?.().catch(() => {});

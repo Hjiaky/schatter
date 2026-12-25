@@ -8,6 +8,15 @@ strings that get signed, which server and core both take from there, and
 `native/README.md`, and never run `cargo update` there). How it works and
 why is in `docs/ARCHITECTURE.md`; read it before changing the protocol.
 
+## Both clients, always together
+
+The web client (`client/`, also inside `desktop/`) and the native one
+(`native/`) are two clients of equal rank. A feature, a change to how
+something behaves and a fix of what both have go into both in the same
+change, with a test in each and the same words (`client/src/locales`, which
+`native/` reads too). Where one cannot have it (a system's own dialog, say),
+say so and why, in `native/INVENTORY.md` and when reporting the work.
+
 ## The server trusts no client
 
 Schatter is free software, so clients other than the one in this repository
