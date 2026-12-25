@@ -24,6 +24,8 @@ const de: Record<keyof typeof en, string> = {
   'android.call.talking': 'Die anderen hören dich',
   'android.call.mic': 'Mikrofon',
   'android.call.sound': 'Ton',
+  'android.call.sounds': 'Sounds',
+  'android.call.route': 'Wo du das Gespräch hörst',
   'android.call.leave': 'Verlassen',
   'android.call.link.good': 'Gute Verbindung',
   'android.call.link.weak': 'Schwache Verbindung',
@@ -80,5 +82,14 @@ const de: Record<keyof typeof en, string> = {
   'android.away.leave': 'Nur solange die App offen ist',
   'android.away.leaveHint': 'Was geschrieben wurde, siehst du, wenn du Schatter öffnest.',
   'android.away.later': 'Das lässt sich hinter der Glocke ändern.',
+  'android.link.open': '{link} öffnen',
+  'android.link.failed': 'Keine App hier öffnet diesen Link.',
+  'android.message.menu': 'Menü öffnen',
+  'android.message.original': 'Zur ursprünglichen Nachricht',
+  'android.message.unveil': 'Spoiler zeigen',
+  'android.reaction.give': 'Mit {emoji} reagieren',
+  'android.reaction.take': '{emoji} zurücknehmen',
+  'android.reaction.who': 'Zeigen, wer reagiert hat',
+  'android.game.onComputer': 'Dieses Spiel wird am Computer gespielt.',
 };
 export default de;

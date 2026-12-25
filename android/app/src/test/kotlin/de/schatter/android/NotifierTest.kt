@@ -19,6 +19,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -42,9 +43,10 @@ class NotifierTest {
     private val manager = context.getSystemService(NotificationManager::class.java)
     private lateinit var app: AppState
     private var marks = 0
+    @get:Rule val apps = Apps()
 
     @Before fun behind() {
-        app = context.state
+        app = apps.add(context.state)
         app.store.set { it.copy(language = "en") }
         de.schatter.android.ui.Words.use("en")
         app.connected.inFront.value = false
@@ -359,7 +361,7 @@ class NotifierTest {
         app.inbox.save()
         // Another start, over what is in the shade.
         val door = ScriptDoor()
-        val again = Water.app(context, door)
+        val again = apps.add(Water.app(context, door))
         shadowOf(Looper.getMainLooper()).idle()
         assertEquals(listOf("one"), lines(Water.DM))
         assertEquals("Olivia", style(talk(Water.DM)!!).messages[0].person!!.name)

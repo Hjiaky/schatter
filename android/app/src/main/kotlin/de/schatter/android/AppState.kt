@@ -7,6 +7,7 @@ import androidx.compose.runtime.setValue
 import de.schatter.android.core.Core
 import de.schatter.android.core.Door
 import de.schatter.android.core.Kept
+import de.schatter.android.core.Lookups
 import de.schatter.android.core.NativeDoor
 import de.schatter.android.core.Own
 import de.schatter.android.core.Server
@@ -25,6 +26,7 @@ import de.schatter.android.ui.voice.keepVolumes
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -43,6 +45,7 @@ class AppState(val context: Context, door: Door = NativeDoor, seal: Seal = Keyst
     /** The bell's list; [Inbox.unread] is how many of it. */
     val inbox = Inbox(context, scope)
     val connected = Connected(this)
+    val lookups = Lookups(core, scope)
 
     private val _identities = MutableStateFlow(store.identities { secret, name -> core.identityOf(secret, name).getOrNull() })
     /** The person's identities; the first is the one used where none is named. Empty: nobody yet. */
@@ -80,6 +83,14 @@ class AppState(val context: Context, door: Door = NativeDoor, seal: Seal = Keyst
 
     /** Mutes or unmutes; whoever only listened is asked for the microphone again. */
     fun muteVoice(on: Boolean) = phone.mute(on)
+
+    /** Ends all of it: the call, its sound, the core. A phone ends the whole process; a test has the next app in the same one. */
+    fun close() {
+        phone.stop()
+        connected.stop()
+        scope.cancel()
+        core.stop()
+    }
 
     private fun keep(address: String, change: (Kept) -> Kept) {
         if (kept.none { it.address == address }) return

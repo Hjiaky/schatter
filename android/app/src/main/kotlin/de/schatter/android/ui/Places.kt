@@ -40,6 +40,7 @@ import de.schatter.android.ui.shell.UserMenuSheet
 import de.schatter.android.ui.theme.S3
 import de.schatter.android.ui.theme.look
 import de.schatter.android.ui.voice.CallPage
+import de.schatter.android.ui.voice.RoutesSheet
 import de.schatter.android.ui.voice.ScreenPage
 import de.schatter.android.ui.voice.SoundboardSheet
 
@@ -63,6 +64,7 @@ fun BoxScope.SheetOf(place: Place) = when (place) {
     is Place.Soundboard -> SoundboardSheet(place.server)
     is Place.Notify -> NotifySheet()
     is Place.WhileAway -> WhileAwaySheet()
+    is Place.Routes -> RoutesSheet()
     is Place.Confirm -> ConfirmSheet(place)
     else -> error("$place is a page")
 }

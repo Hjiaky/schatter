@@ -53,7 +53,7 @@ class NotifyServerTest {
     }
 
     @After fun stop() {
-        app.core.stop()
+        app.close()
         process.destroy()
         data.deleteRecursively()
     }

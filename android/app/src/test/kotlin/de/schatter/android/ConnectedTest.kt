@@ -31,7 +31,10 @@ class ConnectedTest {
     private val context = ApplicationProvider.getApplicationContext<WaterApp>()
     private val app = context.state.also { a -> a.store.set { it.copy(language = "en") }; Words.use("en") }
 
-    @After fun down() { ConnectedService.up = false }
+    @After fun down() {
+        ConnectedService.up = false
+        app.close()
+    }
 
     private fun idle() = shadowOf(Looper.getMainLooper()).idle()
     private fun started(): Intent? = shadowOf(context).nextStartedService

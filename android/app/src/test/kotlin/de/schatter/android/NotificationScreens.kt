@@ -34,12 +34,13 @@ import java.io.File
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [36], qualifiers = "w411dp-h891dp-xhdpi", application = Application::class)
 class NotificationScreens {
+    @get:Rule(order = Apps.FIRST) val apps = Apps()
     @get:Rule val compose = createComposeRule()
     private val door = ScriptDoor()
     private lateinit var app: AppState
 
     private fun show(theme: String = "moss-dark", language: String = "en", before: (AppState) -> Unit) {
-        app = Water.app(ApplicationProvider.getApplicationContext(), door)
+        app = apps.add(Water.app(ApplicationProvider.getApplicationContext(), door))
         app.store.set { it.copy(theme = theme, language = language) }
         before(app)
         compose.setContent { Root(app) }

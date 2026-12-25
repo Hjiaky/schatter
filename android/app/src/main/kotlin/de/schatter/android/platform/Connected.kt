@@ -70,18 +70,30 @@ class Connected(private val app: AppState) {
     val wanted: Boolean
         get() = app.store.settings.value.stayConnected && app.identities.value.isNotEmpty() && app.core.servers.value.isNotEmpty()
 
-    fun start() {
-        // Resumed, not only started: a call in a small window over other apps shows no chat.
-        ProcessLifecycleOwner.get().lifecycle.addObserver(LifecycleEventObserver { _, e ->
-            if (e == Lifecycle.Event.ON_RESUME) inFront.value = true
-            if (e == Lifecycle.Event.ON_PAUSE) inFront.value = false
-        })
-        val told = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) { app.scope.launch { online.value = true; wake() } }
-            override fun onLost(network: Network) { app.scope.launch { online.value = false } }
-        }
+    // Resumed, not only started: a call in a small window over other apps shows no chat.
+    private val watch = LifecycleEventObserver { _, e ->
+        if (e == Lifecycle.Event.ON_RESUME) inFront.value = true
+        if (e == Lifecycle.Event.ON_PAUSE) inFront.value = false
+    }
+    private val network = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) { app.scope.launch { online.value = true; wake() } }
+        override fun onLost(network: Network) { app.scope.launch { online.value = false } }
+    }
+
+    /** With [AppState.close]. */
+    fun stop() {
+        ProcessLifecycleOwner.get().lifecycle.removeObserver(watch)
         try {
-            context.getSystemService(ConnectivityManager::class.java)?.registerDefaultNetworkCallback(told)
+            context.getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(network)
+        } catch (_: IllegalArgumentException) {
+            // It never was.
+        }
+    }
+
+    fun start() {
+        ProcessLifecycleOwner.get().lifecycle.addObserver(watch)
+        try {
+            context.getSystemService(ConnectivityManager::class.java)?.registerDefaultNetworkCallback(network)
         } catch (e: RuntimeException) {
             // More callbacks than Android allows an app, or a phone that will not say: the core's own waits remain.
             Log.w("schatter", "nobody tells when the network is back", e)
