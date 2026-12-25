@@ -74,7 +74,7 @@ fun Page(place: Place) = when (place) {
     is Place.ServerSettings -> ServerSettingsPage(place.server)
     is Place.Invites -> InvitesPage(place.server)
     is Place.Groups -> GroupsPage(place.server)
-    is Place.Moderation -> ModerationPage(place.server, place.user)
+    is Place.Moderation -> ModerationPage(place.server, place.user, place.action)
     is Place.Files -> FilesPage(place.server, place.channel)
     is Place.Picture -> PicturePage(place.server, place.message, place.file)
     is Place.Screen -> ScreenPage(place.user)

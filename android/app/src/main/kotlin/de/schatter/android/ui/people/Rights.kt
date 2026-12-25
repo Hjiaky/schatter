@@ -93,3 +93,26 @@ private fun Server.roleChanges(mine: Role, theirs: Role): List<RoleChange> = bui
         else -> {}
     }
 }
+
+/** Whether one may act on [user]: only on someone below oneself. Who is no member ranks lowest. */
+internal fun canModerate(server: Server, user: String): Boolean {
+    val me = server.me ?: return false
+    return server.canModerate && user != me.id && me.role > (server.members[user]?.role ?: Role.UNKNOWN)
+}
+
+internal fun canBan(server: Server, user: String): Boolean = canModerate(server, user)
+
+/** Whether one may give [user] the role [role]: moderators make members and guests, admins the rest, each only below themselves. */
+internal fun canSetRole(server: Server, user: String, role: Role): Boolean {
+    val me = server.me ?: return false
+    val theirs = server.members[user]?.role ?: return false
+    if (!canModerate(server, user) || role >= me.role || role == theirs) return false
+    return when (role) {
+        Role.MEMBER -> true
+        Role.REGULAR -> server.hasRegular
+        // Above: only an admin is above a moderator, only the owner above an admin.
+        Role.MOD, Role.ADMIN -> true
+        // Handing a server over is not offered, as in the web client.
+        Role.OWNER, Role.UNKNOWN -> false
+    }
+}
