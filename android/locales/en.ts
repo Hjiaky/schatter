@@ -153,4 +153,9 @@ export default {
   'android.settings.about.included': 'This app',
   'android.settings.about.folded': 'Folded',
   'android.settings.about.unfolded': 'Unfolded',
+  'android.file.share': 'Share',
+  'android.file.saved': 'Saved.',
+  'android.file.notSaved': 'It could not be saved.',
+  'android.file.zoomIn': 'Zoom in',
+  'android.file.zoomOut': 'Zoom out',
 };

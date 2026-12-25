@@ -156,5 +156,10 @@ const de: Record<keyof typeof en, string> = {
   'android.settings.about.included': 'Diese App',
   'android.settings.about.folded': 'Zugeklappt',
   'android.settings.about.unfolded': 'Aufgeklappt',
+  'android.file.share': 'Teilen',
+  'android.file.saved': 'Gespeichert.',
+  'android.file.notSaved': 'Das Speichern ist fehlgeschlagen.',
+  'android.file.zoomIn': 'Vergrößern',
+  'android.file.zoomOut': 'Verkleinern',
 };
 export default de;
