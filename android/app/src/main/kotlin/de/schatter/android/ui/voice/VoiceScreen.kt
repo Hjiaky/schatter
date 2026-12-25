@@ -341,6 +341,7 @@ fun VoicePanel() {
         Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
             Mic(call)
             Deafen(call)
+            RouteIcon()
             if (server?.has("sound") == true) IconButton("music", t("sidebar.voice.soundboard"), { app.nav.up(Place.Soundboard(call.server)) })
             Leave()
         }

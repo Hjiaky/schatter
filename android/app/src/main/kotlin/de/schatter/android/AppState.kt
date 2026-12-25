@@ -20,6 +20,7 @@ import de.schatter.android.ui.voice.keepVolumes
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -66,6 +67,13 @@ class AppState(val context: Context, door: Door = NativeDoor, seal: Seal = Keyst
 
     /** Mutes or unmutes; whoever only listened is asked for the microphone again. */
     fun muteVoice(on: Boolean) = phone.mute(on)
+
+    /** Ends all of it: the call, its sound, the core. A phone ends the whole process; a test has the next app in the same one. */
+    fun close() {
+        phone.stop()
+        scope.cancel()
+        core.stop()
+    }
 
     private fun keep(address: String, change: (Kept) -> Kept) {
         if (kept.none { it.address == address }) return

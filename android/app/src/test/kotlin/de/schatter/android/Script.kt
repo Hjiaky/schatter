@@ -7,6 +7,7 @@ import de.schatter.android.platform.Seal
 import java.util.Collections
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import org.junit.rules.ExternalResource
 
 /** There is no Keystore in a test. */
 object OpenSeal : Seal {
@@ -29,6 +30,33 @@ class ScriptDoor : Door {
     override fun send(cmd: String): String? { sent += cmd; return null }
     override fun next(millis: Int): String? = updates.poll(millis.toLong(), TimeUnit.MILLISECONDS)
     override fun ask(what: String, a: String?, b: String?) = NativeDoor.ask(what, a, b)
+}
+
+/**
+ * Ends the apps a test made, so that nothing of them plays on into the tests after it: they share a
+ * process. A class that makes one has this as a rule; [Water.app] enters its own, others go
+ * through [add]. It is around the screen's rule, which lets go of the app first.
+ *
+ *     @get:Rule(order = Apps.FIRST) val apps = Apps()
+ */
+class Apps : ExternalResource() {
+    fun add(app: AppState): AppState = app.also { made += it }
+
+    override fun after() {
+        val all = made.toList()
+        made.clear()
+        all.forEach(AppState::close)
+        val until = System.currentTimeMillis() + 5000
+        while (Thread.getAllStackTraces().keys.any { it.name == "schatter-player" || it.name == "schatter-recorder" }) {
+            check(System.currentTimeMillis() < until) { "the sound of a call goes on" }
+            Thread.sleep(5)
+        }
+    }
+
+    companion object {
+        const val FIRST = -2
+        internal val made = mutableListOf<AppState>()
+    }
 }
 
 /**
@@ -95,12 +123,13 @@ object Water {
     fun log(channel: String = GENERAL, messages: List<String> = talk) =
         """{"area":"chat","t":"log","server":"$URL","channel":"$channel","messages":$messages,"more_before":false,"more_after":false,"loaded":true}"""
 
-    /** The app, with this server in it and Gus logged in. */
+    /** The app, with this server in it and Gus logged in. The test has [Apps] as a rule, which ends it. */
     fun app(context: Context, door: ScriptDoor): AppState {
         context.getSharedPreferences("schatter", Context.MODE_PRIVATE).edit()
             .putString("identity.sealed", "1".repeat(64)).putString("identity.name", "Gus")
             .putString("servers", """[{"base":"$URL","name":"Still Water"}]""").commit()
         val app = AppState(context, door, OpenSeal)
+        Apps.made += app
         for (u in listOf(online(), state(), ready(), log())) door.tell(u)
         val until = System.currentTimeMillis() + 5000
         while (app.core.server(URL)?.logs?.containsKey(GENERAL) != true) {

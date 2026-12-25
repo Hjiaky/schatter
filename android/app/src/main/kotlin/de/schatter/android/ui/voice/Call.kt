@@ -255,18 +255,30 @@ private fun Large(icon: String, name: String, label: String, onClick: () -> Unit
  */
 @Composable
 private fun RouteButton(routes: Routes, modifier: Modifier) {
-    val app = app
     val to = routes.wanted ?: routes.used
+    Large("speaker", to?.let { t(it.kind.word) } ?: t("android.call.route"), routes.label(), nextRoute(routes), modifier, waits = routes.used != to)
+}
+
+/** The same without its name, for the panel. */
+@Composable
+fun RouteIcon() {
+    val app = app
+    val routes by app.phone.routes.collectAsStateWithLifecycle()
+    if (routes.all.size > 1) IconButton("speaker", routes.label(), nextRoute(routes))
+}
+
+private fun Routes.label() = t("android.call.route") + ((wanted ?: used)?.let { ": " + it.title() } ?: "")
+
+/** Of two places the other one, of more the question which. */
+@Composable
+private fun nextRoute(routes: Routes): () -> Unit {
+    val app = app
     val haptics = LocalHapticFeedback.current
-    Large(
-        "speaker", to?.let { t(it.kind.word) } ?: t("android.call.route"), t("android.call.route") + (to?.let { ": " + it.title() } ?: ""),
-        {
-            haptics.performHapticFeedback(HapticFeedbackType.ToggleOn)
-            val other = routes.all.singleOrNull { it != to }
-            if (routes.all.size == 2 && other != null) app.phone.pick(other) else app.nav.up(Place.Routes)
-        },
-        modifier, waits = routes.used != to,
-    )
+    return {
+        haptics.performHapticFeedback(HapticFeedbackType.ToggleOn)
+        val other = routes.all.singleOrNull { it != (routes.wanted ?: routes.used) }
+        if (routes.all.size == 2 && other != null) app.phone.pick(other) else app.nav.up(Place.Routes)
+    }
 }
 
 /** What a place is called: a Bluetooth device by the name it gives itself. */

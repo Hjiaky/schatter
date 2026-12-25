@@ -9,7 +9,6 @@ import de.schatter.android.platform.Settings
 import de.schatter.android.ui.Nav
 import de.schatter.android.ui.Place
 import de.schatter.android.ui.Root
-import org.junit.After
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -22,10 +21,8 @@ import org.robolectric.annotation.GraphicsMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [36], qualifiers = "w411dp-h891dp-xhdpi", application = android.app.Application::class)
 class VoiceScreenshots {
+    @get:Rule(order = Apps.FIRST) val apps = Apps()
     @get:Rule val compose = createComposeRule()
-    private val door = ScriptDoor()
-
-    @After fun hangUp() = Voices.hangUp(door)
 
     private val phone = intArrayOf(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER, AudioDeviceInfo.TYPE_BUILTIN_EARPIECE)
     private val few = listOf(Voices.one(Water.gus), Voices.one(Water.olivia), Voices.one(Water.mei, more = ""","muted":true"""), Voices.one(Water.tide, more = ""","listen_only":true"""))
@@ -37,6 +34,7 @@ class VoiceScreenshots {
     private fun shot(name: String, vararg updates: String, theme: String = "moss-dark", devices: IntArray = phone, settings: (Settings) -> Settings = { it }, before: (AppState) -> Unit) {
         Voices.allowMicrophone()
         Voices.devices(*devices)
+        val door = ScriptDoor()
         val app = Water.app(ApplicationProvider.getApplicationContext(), door)
         app.store.set { settings(it.copy(theme = theme, language = "en")) }
         var done = false

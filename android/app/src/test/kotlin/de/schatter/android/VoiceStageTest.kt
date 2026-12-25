@@ -3,7 +3,6 @@ package de.schatter.android
 import android.Manifest
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
-import android.os.Looper
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
@@ -25,7 +24,6 @@ import de.schatter.android.ui.Root
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -55,17 +53,6 @@ object Voices {
         Class.forName("android.media.AudioPort").getDeclaredField("mName").apply { isAccessible = true }.set(port, "Olivia’s buds")
     }
 
-    /** Ends the call and waits until its sound is gone, which would play on into the tests after this one. */
-    fun hangUp(door: ScriptDoor) {
-        door.tell(call("idle"))
-        val until = System.currentTimeMillis() + 5000
-        while (Thread.getAllStackTraces().keys.any { it.name == "schatter-player" || it.name == "schatter-recorder" }) {
-            check(System.currentTimeMillis() < until) { "the sound of the call goes on" }
-            shadowOf(Looper.getMainLooper()).idle()
-            Thread.sleep(5)
-        }
-    }
-
     fun heardAt(): Int? = audio().communicationDevice?.type
 
     fun phoneRings(on: Boolean) { audio().mode = if (on) AudioManager.MODE_RINGTONE else AudioManager.MODE_NORMAL }
@@ -87,11 +74,10 @@ object Voices {
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], qualifiers = "w411dp-h891dp-xhdpi", application = android.app.Application::class)
 class VoiceStageTest {
+    @get:Rule(order = Apps.FIRST) val apps = Apps()
     @get:Rule val compose = createComposeRule()
     private val door = ScriptDoor()
     private lateinit var app: AppState
-
-    @After fun hangUp() = Voices.hangUp(door)
 
     private fun start(vararg updates: String, settings: (Settings) -> Settings = { it }) {
         Voices.allowMicrophone()
@@ -257,6 +243,10 @@ class VoiceStageTest {
         press("Where you hear the call: Earpiece")
         assertEquals(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER, Voices.heardAt())
         compose.runOnIdle { assertEquals(emptyList<Place>(), app.nav.sheets) }
+        // The panel has it too.
+        compose.runOnUiThread { app.nav.back(); app.nav.drawer = Nav.Drawer.NAV }
+        press("Where you hear the call: Loudspeaker")
+        assertEquals(AudioDeviceInfo.TYPE_BUILTIN_EARPIECE, Voices.heardAt())
     }
 
     @Test
@@ -300,6 +290,14 @@ class VoiceStageTest {
         assertEquals(1, sent().size)
         compose.onNodeWithText("The others hear you").performTouchInput { up() }
         assertEquals(json("""{"t":"talk","on":false}"""), sent().last())
+    }
+
+    @Test
+    fun theCoreIsToldThatTheMicrophoneIsHeldOpen() {
+        start(inLounge, Voices.call(), settings = { it.copy(mode = "ptt") })
+        compose.waitForIdle()
+        val gates = door.sent.toList().filter { "\"gate\"" in it }.map { json(it)["mode"]?.jsonPrimitive?.content }
+        assertEquals("push", gates.last())
     }
 
     @Test
