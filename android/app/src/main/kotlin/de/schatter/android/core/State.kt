@@ -98,6 +98,8 @@ data class CallState(
     val deafened: Boolean = false,
     val watching: List<String> = emptyList(),
     val why: String? = null,
+    /** What the server said when it refused: to be shown in place of [why]. */
+    val detail: String? = null,
 ) {
     val on: Boolean get() = status != CallStatus.IDLE
 }

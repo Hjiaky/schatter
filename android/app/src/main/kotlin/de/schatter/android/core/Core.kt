@@ -357,9 +357,14 @@ class Voice internal constructor(private val core: Core) {
     fun volume(user: String, gain: Float, screen: Boolean = false) =
         core.send("voice", "volume") { put("user", user); put("screen", screen); put("gain", gain) }
 
-    /** [mode]: `open`, `voice` or `push`; [threshold] in dB above silence. */
-    fun gate(mode: String, suppress: Boolean, threshold: Float) =
-        core.send("voice", "gate") { put("mode", mode); put("suppress", suppress); put("threshold", threshold) }
+    /**
+     * [mode]: `open`, `voice` or `push`; [threshold] in dBFS and [hold] in milliseconds as in the
+     * settings; [level]: a quiet voice is raised.
+     */
+    fun gate(mode: String, suppress: Boolean, threshold: Float, hold: Int = 300, level: Boolean = true) =
+        core.send("voice", "gate") {
+            put("mode", mode); put("suppress", suppress); put("threshold", threshold); put("hold", hold); put("level", level)
+        }
 
     fun talk(on: Boolean) = core.send("voice", "talk") { put("on", on) }
     fun keyframe(user: String) = core.send("voice", "keyframe") { put("user", user) }
