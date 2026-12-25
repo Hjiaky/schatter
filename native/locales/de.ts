@@ -45,6 +45,8 @@ export default {
     'Was zum Teilen gewählt war, ist nicht mehr da. Wähle neu: „Bildschirm teilen“, dann „Ändern“ in der ersten Zeile seines Menüs.',
   'native.share.windowNote':
     'Ein Fenster wird als der Teil des Bildschirms geteilt, den es bedeckt: Was darüber liegt, wird ebenfalls geteilt.',
+  'native.file.window': 'Wähle die Datei im Dateifenster deines Systems. Es kann einen Moment dauern, bis es aufgeht.',
+  'native.file.noWindow': 'Das Dateifenster deines Systems ließ sich nicht öffnen: {why}.',
   'native.file.pictures': 'Bilder (PNG, JPEG, GIF)',
   'native.keyName.leftSuper': 'Super links',
   'native.keyName.rightSuper': 'Super rechts',
@@ -58,7 +60,8 @@ export default {
   'native.share.portal': 'Was du beim Teilen wählst (dein Desktop fragt)',
   'native.share.portalAsk': 'Wieder fragen, welcher Bildschirm',
   'native.share.portalAskNote':
-    'Dein Desktop merkt sich den gewählten Bildschirm. Beim nächsten Teilen fragt er wieder.',
+    'Dein Desktop merkt sich den gewählten Bildschirm. Während du teilst, fragt er sofort neu, sonst beim nächsten Teilen.',
+  'native.share.portalAsks': 'Vergessen. Beim nächsten Teilen fragt dein Desktop wieder.',
   'native.people.details': 'Details',
   'native.game.off': 'Spiele mit anderen sind auf diesem Server abgeschaltet.',
   'native.game.join': 'Mitspielen',

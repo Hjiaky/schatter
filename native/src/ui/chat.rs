@@ -2406,7 +2406,7 @@ impl Client {
         tx.open_files(
             rune::FileDialogOptions::default(),
             |s: &mut Client, picked, tx| {
-                if let Ok(Some(paths)) = picked {
+                if let Some(paths) = s.file_picked(picked) {
                     s.attach(paths, tx);
                 }
             },
@@ -3664,7 +3664,7 @@ impl Client {
             ..Default::default()
         };
         tx.save_file(options, move |s: &mut Client, picked, _| {
-            if let Ok(Some(to)) = picked {
+            if let Some(to) = s.file_picked(picked) {
                 s.send(Cmd::SaveBytes { name, data, to });
             }
         });

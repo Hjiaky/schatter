@@ -315,8 +315,22 @@ impl Client {
                 }),
         };
         tx.open_file(picture_files(), move |this: &mut Client, picked, _tx| {
-            let Ok(Some(path)) = picked else {
-                return;
+            let path = match picked {
+                Ok(Some(path)) => path,
+                Ok(None) => return,
+                Err(e) => {
+                    let why = super::no_file_window(&e);
+                    let said = match whose {
+                        PictureFor::Me => {
+                            this.profile_note(NoteAbout::Picture, Some((true, why.clone())))
+                        }
+                        PictureFor::Server(_) => this.server_icon_error(&whose, Some(why.clone())),
+                    };
+                    if !said {
+                        this.say_notice(why);
+                    }
+                    return;
+                }
             };
             this.server_icon_error(&whose, None);
             let square = matches!(whose, PictureFor::Me);
@@ -402,7 +416,7 @@ impl Client {
                 ..FileDialogOptions::default()
             },
             move |this: &mut Client, picked, _tx| {
-                let Ok(Some(path)) = picked else {
+                let Some(path) = this.picked_identity(picked) else {
                     return;
                 };
                 match crate::store::write_private(&path, text.as_bytes()) {
@@ -429,18 +443,32 @@ impl Client {
         );
     }
 
+    /// The file picked for an identity, to read or to write: the word that
+    /// it is being chosen goes, and why no file window came is said there.
+    fn picked_identity(&mut self, picked: rune::FileDialogResult) -> Option<std::path::PathBuf> {
+        self.profile_note(NoteAbout::Identity, None);
+        match picked {
+            Ok(picked) => picked,
+            Err(e) => {
+                self.profile_say(NoteAbout::Identity, true, super::no_file_window(&e));
+                None
+            }
+        }
+    }
+
     /// Asks for an identity's file (one this program wrote, or the web
     /// client's), and offers to keep it.
     fn import_identity(&mut self, tx: &mut Tx) {
+        // Some desktops take many seconds to open it the first time.
+        self.profile_note(NoteAbout::Identity, Some((false, t("native.file.window"))));
         tx.open_file(
             // What is in it decides, not its name: both kinds are offered.
             FileDialogOptions::default()
                 .filter(t("native.identity.fileKind"), &[IDENTITY_EXT, "json"]),
             move |this: &mut Client, picked, tx| {
-                let Ok(Some(path)) = picked else {
+                let Some(path) = this.picked_identity(picked) else {
                     return;
                 };
-                this.profile_note(NoteAbout::Identity, None);
                 match read_identity_file(&path) {
                     Ok(text) => this.offer_identity(&text, tx),
                     Err(why) => this.profile_say(NoteAbout::Identity, true, why),
@@ -629,12 +657,19 @@ impl Client {
 
     /// Asks for an identity's file at the first start.
     pub(super) fn welcome_file(&mut self, tx: &mut Tx) {
+        self.welcome_said = Some((false, t("native.file.window")));
         tx.open_file(
             FileDialogOptions::default()
                 .filter(t("native.identity.fileKind"), &[IDENTITY_EXT, "json"]),
             |this: &mut Client, picked, tx| {
-                let Ok(Some(path)) = picked else {
-                    return;
+                this.welcome_said = None;
+                let path = match picked {
+                    Ok(Some(path)) => path,
+                    Ok(None) => return,
+                    Err(e) => {
+                        this.welcome_said = Some((true, super::no_file_window(&e)));
+                        return;
+                    }
                 };
                 match read_identity_file(&path) {
                     Ok(text) => this.welcome_identity(&text, tx),

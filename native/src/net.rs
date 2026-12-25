@@ -226,6 +226,9 @@ pub enum Cmd {
     Share(bool),
     /// How the screen is shared: a share that runs follows.
     ShareOptions(ShareOptions),
+    /// Lets go of the screen the desktop remembers (Wayland's portal): a
+    /// share that runs asks which one at once, any other when it starts.
+    AskScreen,
     Watch {
         user: String,
         on: bool,
@@ -1831,7 +1834,7 @@ impl Worker {
         }
         // Every server in the rail, at once.
         for (address, _) in self.store.list() {
-            self.add(&address, None, None, None);
+            self.add(&address, None, None, None).await;
         }
         self.tell_selves();
         let mut levels = tokio::time::interval(Duration::from_millis(200));
@@ -1911,7 +1914,7 @@ impl Worker {
     }
 
     /// Puts a server into the rail of this run and connects to it.
-    fn add(
+    async fn add(
         &mut self,
         address: &str,
         invite: Option<String>,
@@ -1962,6 +1965,11 @@ impl Worker {
             .unwrap_or_default();
         let who = self.own(&who).identity.id().to_owned();
         let first = who == self.first.identity.id();
+        let stored = if first { "" } else { who.as_str() };
+        // A call there is the other's: they leave it before they go.
+        if self.conns.get(&address).is_some_and(|c| c.who != stored) {
+            self.voice_ends_on(std::slice::from_ref(&address)).await;
+        }
         let conn = self
             .conns
             .entry(address.clone())
@@ -2502,7 +2510,7 @@ impl Worker {
                 who,
             } => {
                 let asked = who.is_some();
-                self.add(&address, invite, claim, who);
+                self.add(&address, invite, claim, who).await;
                 if let Ok(address) = crate::store::canonical(&address)
                     && let Some(conn) = self.conns.get(&address)
                 {
@@ -2629,15 +2637,7 @@ impl Worker {
                 self.others.retain(|o| o.identity.id() != identity.id());
                 let servers = self.servers_of(&was);
                 self.first.identity = identity;
-                if self
-                    .call
-                    .as_ref()
-                    .is_some_and(|c| servers.contains(&c.server))
-                {
-                    self.forget_voice();
-                    self.end_call().await;
-                    self.voice_status();
-                }
+                self.voice_ends_on(&servers).await;
                 for server in servers {
                     self.reconnect(&server);
                 }
@@ -2671,15 +2671,7 @@ impl Worker {
                     return;
                 }
                 self.others.remove(at);
-                if self
-                    .call
-                    .as_ref()
-                    .is_some_and(|c| servers.contains(&c.server))
-                {
-                    self.forget_voice();
-                    self.end_call().await;
-                    self.voice_status();
-                }
+                self.voice_ends_on(&servers).await;
                 for server in servers {
                     if let Some(conn) = self.conns.get_mut(&server) {
                         conn.who = String::new();
@@ -2703,11 +2695,7 @@ impl Worker {
                 if let Err(e) = self.store.set_identity_for(&server, stored.as_deref()) {
                     self.tell(Update::Notice(e));
                 }
-                if self.call.as_ref().is_some_and(|c| c.server == server) {
-                    self.forget_voice();
-                    self.end_call().await;
-                    self.voice_status();
-                }
+                self.voice_ends_on(std::slice::from_ref(&server)).await;
                 self.reconnect(&server);
                 self.tell_selves();
             }
@@ -3036,6 +3024,20 @@ impl Worker {
                 }
             }
             Cmd::ShareOptions(options) => self.share_with(options),
+            Cmd::AskScreen => {
+                #[cfg(target_os = "linux")]
+                if let Err(why) = self.store.set_portal_token(None) {
+                    self.tell(Update::Notice(why));
+                }
+                // One that waits for a call looks at what was chosen before.
+                self.parked = None;
+                if let Some(call) = &mut self.call
+                    && call.share.take().is_some()
+                {
+                    self.begin_share();
+                    self.trace(|| "share asks again".into());
+                }
+            }
             Cmd::SetScreenVolume { user, volume } => {
                 let volume = if volume.is_finite() {
                     volume.clamp(0.0, 2.0)
@@ -4755,6 +4757,20 @@ impl Worker {
         }
     }
 
+    /// Someone else goes to `servers` from now on: a call there is left,
+    /// and one still being joined is no longer wanted, so that whoever
+    /// comes does not find themselves in a voice channel unasked.
+    async fn voice_ends_on(&mut self, servers: &[Key]) {
+        let on = |server: &Key| servers.contains(server);
+        if self.call.as_ref().is_some_and(|c| on(&c.server))
+            || self.want_voice.as_ref().is_some_and(|(s, _)| on(s))
+        {
+            self.forget_voice();
+            self.end_call().await;
+            self.voice_status();
+        }
+    }
+
     async fn end_call(&mut self) {
         self.share_stopping = false;
         if let Some(mut call) = self.call.take() {
@@ -6423,7 +6439,7 @@ mod tests {
     }
 
     /// One that anyone may join, beside the person who claims it.
-    async fn open_server(dir: &std::path::Path) -> (String, Option<String>) {
+    pub(super) async fn open_server(dir: &std::path::Path) -> (String, Option<String>) {
         server_with(dir, &["--open"]).await
     }
 
@@ -7655,6 +7671,110 @@ mod fix_08 {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Another identity goes to the server while the first is in a call
+    /// there: the first is out of the voice channel, for everyone, and is
+    /// not left sitting in it (reported from use, 2026-12-25).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn whoever_is_changed_in_a_call_is_out_of_the_voice_channel() {
+        use schatter_core::wire::ChannelKind;
+        let dir = scratch("identity-in-call");
+        let (url, claim) = super::tests::open_server(&dir.join("one")).await;
+        let store = Arc::new(Store::at(&dir.join("me")).unwrap());
+        let first = store.identity("Mo").unwrap();
+        let mo = first.id().to_owned();
+        let other = Identity::generate("Pia").unwrap();
+        let pia = other.id().to_owned();
+        // SAFETY: tests of this module set it to the same value.
+        unsafe { std::env::set_var("SCHATTER_AUDIO", "null") };
+        let (cmds, mut updates) = start(
+            first,
+            store,
+            Stage::default(),
+            crate::film::Players::default(),
+            Settings::default(),
+            false,
+        );
+        cmds.send(Cmd::Connect {
+            address: url.clone(),
+            invite: None,
+            claim,
+            who: None,
+        })
+        .unwrap();
+        let ready = online(&mut updates, Duration::from_secs(20)).await;
+        let voice = ready
+            .channels
+            .iter()
+            .find(|c| c.kind == ChannelKind::Voice)
+            .unwrap()
+            .id
+            .clone();
+        cmds.send(Cmd::AddIdentity(other)).unwrap();
+        // Someone else on the server, who sees who is in the channel.
+        let watcher = Identity::generate("Wim").unwrap();
+        let (mut seen, _) =
+            schatter_core::Session::connect(&watcher, &schatter_core::Options::new(&url))
+                .await
+                .unwrap();
+        let mut here = (mo.clone(), pia.clone());
+        // Several times: in a call, and while it is still being joined.
+        for round in 0..12 {
+            cmds.send(Cmd::JoinVoice {
+                server: url.clone(),
+                channel: voice.clone(),
+            })
+            .unwrap();
+            if round % 3 != 2 {
+                assert!(connected(&mut updates, &url).await, "no call");
+            }
+            // Both ways there are: "use here", and the server added again
+            // as someone else.
+            cmds.send(if round % 2 == 0 {
+                Cmd::UseIdentity {
+                    server: url.clone(),
+                    who: here.1.clone(),
+                }
+            } else {
+                Cmd::Connect {
+                    address: url.clone(),
+                    invite: None,
+                    claim: None,
+                    who: Some(here.1.clone()),
+                }
+            })
+            .unwrap();
+            let ready = online(&mut updates, Duration::from_secs(20)).await;
+            assert_eq!(ready.me.id, here.1);
+            let mut state = schatter_core::State::new((*ready).clone());
+            // As the window has it, two seconds on.
+            let until = tokio::time::Instant::now() + Duration::from_secs(2);
+            while let Ok(update) = tokio::time::timeout_at(until, updates.recv()).await {
+                if let Some(Update::Frame { frame, .. }) = update {
+                    state.apply(&frame);
+                }
+            }
+            let left: Vec<_> = state.voices_in(&voice).map(|v| v.user.clone()).collect();
+            assert_eq!(left, Vec::<String>::new(), "round {round}: still in voice");
+            here = (here.1, here.0);
+        }
+        // And for the other, who saw each come and go.
+        let mut inside = std::collections::BTreeSet::new();
+        while let Ok(Some(event)) =
+            tokio::time::timeout(Duration::from_millis(500), seen.next()).await
+        {
+            if let schatter_core::Event::Frame(Frame::VoiceState { state }) = event {
+                if state.channel.is_some() {
+                    inside.insert(state.user);
+                } else {
+                    inside.remove(&state.user);
+                }
+            }
+        }
+        assert!(inside.is_empty(), "still in voice for another: {inside:?}");
+        drop(cmds);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Passes everything on to `upstream`, until what is returned with
     /// its address is called: that cuts every connection there is.
     fn cuttable(upstream: std::net::SocketAddr) -> (std::net::SocketAddr, impl Fn()) {
@@ -7785,6 +7905,18 @@ mod fix_08 {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         shared(&mut updates, 400).await.expect("no share after it");
+        // Told to ask for the screen again while it is shared: at once,
+        // not only the next time (reported from use, 2026-12-25).
+        let before = SHARES.load(Ordering::SeqCst);
+        cmds.send(Cmd::AskScreen).unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while SHARES.load(Ordering::SeqCst) == before {
+            assert!(tokio::time::Instant::now() < deadline, "not asked again");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        shared(&mut updates, 400)
+            .await
+            .expect("no share once asked");
         cmds.send(Cmd::Share(false)).unwrap();
     }
 

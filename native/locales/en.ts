@@ -46,6 +46,8 @@ export default {
     'What was chosen to share is not there any more. Choose again: “Share your screen”, then “Change” in the first line of its menu.',
   'native.share.windowNote':
     'A window is shared as the part of the screen it covers: whatever lies over it is shared too.',
+  'native.file.window': 'Choose the file in your system’s file window. It can take a moment to open.',
+  'native.file.noWindow': 'Your system’s file window could not be opened: {why}.',
   'native.file.pictures': 'Pictures (PNG, JPEG, GIF)',
   'native.keyName.leftSuper': 'Left Super',
   'native.keyName.rightSuper': 'Right Super',
@@ -59,7 +61,8 @@ export default {
   'native.share.portal': 'What you choose when you start sharing (your desktop asks)',
   'native.share.portalAsk': 'Ask me which screen again',
   'native.share.portalAskNote':
-    'Your desktop remembers the screen you chose. The next share asks again.',
+    'Your desktop remembers the screen you chose. While you are sharing it asks again at once, otherwise the next time you share.',
+  'native.share.portalAsks': 'Forgotten. Your desktop asks again the next time you share.',
   'native.people.details': 'Details',
   'native.game.off': 'Games with others are switched off on this server.',
   'native.game.join': 'Join the game',

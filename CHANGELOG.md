@@ -3,6 +3,18 @@
 The version number belongs to the desktop app. The web client is served by
 the server and gets the same changes as soon as the server is updated.
 
+## Unreleased
+
+**Rust client**
+- Changing the identity for a server takes hold at once: nothing of the
+  one before stays in the window (who is in the voice channel, what you
+  may do, conversations), and a call it was in ends.
+- Import a file and every other button that asks for a file say so when
+  the system's file window cannot be opened, and that it is on its way
+  when it takes long.
+- "Ask me which screen again" asks at once while you are sharing, and
+  otherwise says that it will the next time.
+
 ## 0.1.14 (2026-12-23)
 
 **Rust client**

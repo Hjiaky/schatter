@@ -1405,7 +1405,7 @@ impl Client {
         tx.open_files(
             FileDialogOptions::default(),
             move |s: &mut Client, paths, tx| {
-                if let Ok(Some(paths)) = paths {
+                if let Some(paths) = s.file_picked(paths) {
                     s.upload_into(server, channel, folder, paths, tx);
                 }
             },
@@ -1992,13 +1992,18 @@ impl Client {
                     th,
                 )
                 .on_press(|this: &mut Client| {
-                    if let Err(why) = this.store.set_portal_token(None) {
-                        log::info!("the screen's token is not let go: {why}");
-                    }
-                    this.trace(|| "share asks again".into());
+                    // One that runs asks at once; else that it will is
+                    // said below, as nothing else is to be seen of it.
+                    this.share_asks = !this.voice.sharing;
+                    this.send(Cmd::AskScreen);
                 }),
             );
-            targets_list = targets_list.child(parts::hint(t("native.share.portalAskNote"), th));
+            let note = if self.share_asks && !self.voice.sharing {
+                "native.share.portalAsks"
+            } else {
+                "native.share.portalAskNote"
+            };
+            targets_list = targets_list.child(parts::hint(t(note), th));
         }
         // Text or a game: asked where sharing starts, as the web client
         // asks it, and taken by a share that runs.
