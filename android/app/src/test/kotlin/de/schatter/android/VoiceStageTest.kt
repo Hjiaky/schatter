@@ -1,5 +1,9 @@
 package de.schatter.android
 
+import android.Manifest
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import android.os.Looper
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
@@ -21,6 +25,7 @@ import de.schatter.android.ui.Root
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -28,10 +33,43 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.AudioDeviceInfoBuilder
+import org.robolectric.util.ReflectionHelpers
 
 /** People in voice, and updates of a call, for the tests and the pictures of the voice stage. */
 object Voices {
+    fun allowMicrophone() = shadowOf(ApplicationProvider.getApplicationContext<android.app.Application>()).grantPermissions(Manifest.permission.RECORD_AUDIO)
+
+    private fun audio() = ApplicationProvider.getApplicationContext<android.app.Application>().getSystemService(AudioManager::class.java)
+
+    /** What the call can be heard at, for a call that starts after this. */
+    fun devices(vararg types: Int) = shadowOf(audio()).setAvailableCommunicationDevices(types.mapIndexed(::device))
+
+    /** Robolectric gives every device the same id, and no name. */
+    private fun device(at: Int, type: Int): AudioDeviceInfo = AudioDeviceInfoBuilder.newBuilder().setType(type).build().also {
+        val handle = Class.forName("android.media.AudioHandle").getDeclaredConstructor(Int::class.java).apply { isAccessible = true }.newInstance(at + 1)
+        val port = ReflectionHelpers.getField<Any>(it, "mPort")
+        Class.forName("android.media.AudioPort").getDeclaredField("mHandle").apply { isAccessible = true }.set(port, handle)
+        Class.forName("android.media.AudioPort").getDeclaredField("mName").apply { isAccessible = true }.set(port, "Olivia’s buds")
+    }
+
+    /** Ends the call and waits until its sound is gone, which would play on into the tests after this one. */
+    fun hangUp(door: ScriptDoor) {
+        door.tell(call("idle"))
+        val until = System.currentTimeMillis() + 5000
+        while (Thread.getAllStackTraces().keys.any { it.name == "schatter-player" || it.name == "schatter-recorder" }) {
+            check(System.currentTimeMillis() < until) { "the sound of the call goes on" }
+            shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(5)
+        }
+    }
+
+    fun heardAt(): Int? = audio().communicationDevice?.type
+
+    fun phoneRings(on: Boolean) { audio().mode = if (on) AudioManager.MODE_RINGTONE else AudioManager.MODE_NORMAL }
+
     /** [Water.state] of a server that has a soundboard, which that one leaves out. */
     fun state(voice: List<String>, change: (String) -> String = { it }) = change(Water.state(voice.toString()).replace("\"soundboard\",", "\"sound\","))
 
@@ -53,7 +91,10 @@ class VoiceStageTest {
     private val door = ScriptDoor()
     private lateinit var app: AppState
 
+    @After fun hangUp() = Voices.hangUp(door)
+
     private fun start(vararg updates: String, settings: (Settings) -> Settings = { it }) {
+        Voices.allowMicrophone()
         app = Water.app(ApplicationProvider.getApplicationContext(), door)
         app.store.set { settings(it.copy(theme = "moss-dark", language = "en")) }
         compose.setContent { Root(app) }
@@ -70,11 +111,11 @@ class VoiceStageTest {
         compose.waitForIdle()
     }
 
-    /** What was sent to the call, without its area. */
+    /** What was sent to the call, without its area and what is said of the microphone by itself. */
     private fun sent(): List<JsonObject> {
         compose.waitForIdle()
         return synchronized(door.sent) { door.sent.map { WireJson.parseToJsonElement(it).jsonObject } }
-            .filter { it["area"]?.jsonPrimitive?.content == "voice" }.map { JsonObject(it - "area") }
+            .filter { it["area"]?.jsonPrimitive?.content == "voice" && it["t"]?.jsonPrimitive?.content != "gate" }.map { JsonObject(it - "area") }
     }
 
     private fun json(text: String) = WireJson.parseToJsonElement(text).jsonObject
@@ -204,6 +245,47 @@ class VoiceStageTest {
         tell(Voices.call(status = "idle"))
         tell(Voices.call())
         assertEquals(setOf(olivia, mei), sent().drop(2).toSet())
+    }
+
+    @Test
+    fun ofTwoPlacesToHearTheCallATapTakesTheOther() {
+        Voices.devices(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER, AudioDeviceInfo.TYPE_BUILTIN_EARPIECE)
+        start(inLounge, Voices.call())
+        compose.runOnUiThread { app.nav.to(Place.Call) }
+        press("Where you hear the call: Loudspeaker")
+        assertEquals(AudioDeviceInfo.TYPE_BUILTIN_EARPIECE, Voices.heardAt())
+        press("Where you hear the call: Earpiece")
+        assertEquals(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER, Voices.heardAt())
+        compose.runOnIdle { assertEquals(emptyList<Place>(), app.nav.sheets) }
+    }
+
+    @Test
+    fun ofMoreItAsksWhich() {
+        Voices.devices(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER, AudioDeviceInfo.TYPE_BUILTIN_EARPIECE, AudioDeviceInfo.TYPE_WIRED_HEADSET)
+        start(inLounge, Voices.call())
+        compose.runOnUiThread { app.nav.to(Place.Call) }
+        press("Where you hear the call: Headphones")
+        compose.onNodeWithText("Earpiece").performClick()
+        assertEquals(AudioDeviceInfo.TYPE_BUILTIN_EARPIECE, Voices.heardAt())
+        compose.runOnIdle { assertEquals(emptyList<Place>(), app.nav.sheets) }
+        // The choice goes with the call.
+        press("Where you hear the call: Earpiece")
+        compose.runOnIdle { assertEquals(listOf<Place>(Place.Routes), app.nav.sheets) }
+        tell(Voices.call(status = "idle"))
+        compose.runOnIdle { assertEquals(emptyList<Place>(), app.nav.sheets) }
+    }
+
+    @Test
+    fun aCallOnHoldSaysSoAndTheMicrophoneTakesItBack() {
+        Voices.phoneRings(true)
+        start(inLounge, Voices.call())
+        tell(Voices.call(muted = true, deafened = true))
+        compose.onNodeWithText("On hold while the phone is busy").assertExists()
+        compose.onNodeWithText("Voice connected").assertDoesNotExist()
+        Voices.phoneRings(false)
+        press("Unmute")
+        compose.onNodeWithText("On hold while the phone is busy").assertDoesNotExist()
+        assertEquals(json("""{"t":"mute","on":false}"""), sent().last())
     }
 
     @Test

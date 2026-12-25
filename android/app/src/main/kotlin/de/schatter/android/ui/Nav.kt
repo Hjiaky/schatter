@@ -74,6 +74,8 @@ sealed interface Place {
     data class Soundboard(val server: String) : Place
     data class Screen(val user: String) : Place
     data object Call : Place
+    /** Where the call is heard. */
+    data object Routes : Place
     // cards
     data class Collection(val server: String) : Place
     // settings and the bell
