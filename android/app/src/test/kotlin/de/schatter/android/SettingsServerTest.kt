@@ -1,5 +1,6 @@
 package de.schatter.android
 
+import org.junit.Rule
 import android.app.Application
 import android.graphics.Bitmap
 import androidx.test.core.app.ApplicationProvider
@@ -28,6 +29,7 @@ import java.nio.file.Files
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [36], application = Application::class)
 class SettingsServerTest {
+    @get:Rule(order = Apps.FIRST) val apps = Apps()
     private val data = Files.createTempDirectory("schatter-settings").toFile()
     private val process = ProcessBuilder(
         System.getProperty("schatter.server"), "--listen", "127.0.0.1:0", "--voice-port", "0", "--voice-ip", "127.0.0.1",

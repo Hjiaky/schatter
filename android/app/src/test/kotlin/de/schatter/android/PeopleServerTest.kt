@@ -1,5 +1,6 @@
 package de.schatter.android
 
+import org.junit.Rule
 import android.app.Application
 import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
@@ -37,6 +38,7 @@ import java.nio.file.Files
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = Application::class)
 class PeopleServerTest {
+    @get:Rule(order = Apps.FIRST) val apps = Apps()
     private lateinit var server: Process
     private lateinit var data: File
     private lateinit var claim: String

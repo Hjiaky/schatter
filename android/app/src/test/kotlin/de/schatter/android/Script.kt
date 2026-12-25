@@ -1,6 +1,7 @@
 package de.schatter.android
 
 import android.content.Context
+import android.os.Looper
 import de.schatter.android.core.Door
 import de.schatter.android.core.NativeDoor
 import de.schatter.android.platform.Seal
@@ -8,6 +9,8 @@ import java.util.Collections
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import org.junit.rules.ExternalResource
+import org.robolectric.Shadows.shadowOf
+import java.time.Duration
 
 /** There is no Keystore in a test. */
 object OpenSeal : Seal {
@@ -47,6 +50,12 @@ open class ScriptDoor : Door {
 class Apps : ExternalResource() {
     fun add(app: AppState): AppState = app.also { made += it }
 
+    /** The provider of files keeps where its folders are for the life of the process; each test has folders of its own. */
+    override fun before() {
+        val cache = androidx.core.content.FileProvider::class.java.getDeclaredField("sCache").apply { isAccessible = true }.get(null) as MutableMap<*, *>
+        synchronized(cache) { cache.clear() }
+    }
+
     override fun after() {
         val all = made.toList()
         made.clear()
@@ -56,6 +65,10 @@ class Apps : ExternalResource() {
             check(System.currentTimeMillis() < until) { "the sound of a call goes on" }
             Thread.sleep(5)
         }
+        // Compose tells what changed through one queue for the whole process. What a test leaves
+        // waiting on the main thread is thrown away with that thread, and the queue then waits for
+        // it for ever: in every test after this one a change would go unseen until something idles.
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100))
     }
 
     companion object {
