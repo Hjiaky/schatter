@@ -347,7 +347,7 @@ pub(crate) struct Conn {
     up_at: Option<Instant>,
     failures: u32,
     /// What changed since it was last told.
-    dirty: Changed,
+    pub(crate) dirty: Changed,
     pub(crate) chat: chat::Conn,
 }
 
@@ -378,6 +378,7 @@ impl Conn {
         self.retry_at = None;
         self.up_at = None;
         self.generation += 1;
+        self.chat.down();
     }
 }
 
@@ -395,7 +396,7 @@ pub(crate) struct Worker {
     net_tx: mpsc::Sender<(String, u64, Net)>,
     net_rx: mpsc::Receiver<(String, u64, Net)>,
     /// When what changed is told next.
-    flush_at: Option<Instant>,
+    pub(crate) flush_at: Option<Instant>,
     pub(crate) voice: voice::Voice,
     #[allow(dead_code)] // until packages "pictures" and "files"
     pub(crate) media: media::Media,
@@ -437,6 +438,7 @@ impl Worker {
         }
         loop {
             let retry = self.conns.values().filter_map(|c| c.retry_at).min();
+            let chat = self.chat_due();
             tokio::select! {
                 cmd = cmds.recv() => match cmd {
                     Some(cmd) => self.command(cmd).await,
@@ -467,6 +469,7 @@ impl Worker {
                     }
                 }
                 () = until(self.flush_at) => self.flush().await,
+                () = until(chat) => self.chat_time().await,
             }
         }
     }
@@ -703,6 +706,9 @@ impl Worker {
             state => *state = Some(State::new(ready)),
         }
         conn.dirty.all = true;
+        if let Some(state) = &mut conn.state {
+            conn.chat.settle(state);
+        }
         self.tell_changes(&server).await;
         self.status(&server, Status::Ready, None, None).await;
         self.chat_up(&server).await;
@@ -805,6 +811,7 @@ impl Worker {
         if let Frame::Ready(ready) = &frame {
             self.out.tell(online(&server, ready)).await;
         }
+        let live = self.chat_before(&server, &frame);
         let Some(conn) = self.conns.get_mut(&server) else {
             return;
         };
@@ -818,7 +825,7 @@ impl Worker {
         if changed.any() && self.flush_at.is_none() {
             self.flush_at = Some(Instant::now() + GATHER);
         }
-        self.chat_frame(&server, &frame, changed).await;
+        self.chat_frame(&server, &frame, changed, live).await;
         let told = matches!(
             frame,
             Frame::Ready(_)
