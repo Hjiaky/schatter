@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What an Android before 12 shows until the first picture is drawn; later ones make the same of the icon. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@color/ground" />
+    <item android:width="96dp" android:height="96dp" android:drawable="@drawable/mark" android:gravity="center" />
+</layer-list>

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  A server is wherever its operator runs it, often on a home network without a certificate, and
+  the web client connects to http:// addresses too. The login and every message are signed, and
+  the server proves its key at each connect, so plain HTTP is read by others but not forged.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

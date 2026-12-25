@@ -179,9 +179,16 @@ impl State {
         self.groups.retain(Group::fits);
         self.groups.truncate(MAX_GROUPS);
         let mut seen = HashSet::new();
+        // A conversation just opened has nothing in it yet, and a server
+        // lists only those that have: it stays for as long as its other
+        // person does.
+        let opened = std::mem::take(&mut self.dms)
+            .into_iter()
+            .filter(|d| d.last_seq == 0 && self.members.contains_key(&d.peer));
         self.dms = ready
             .dms
             .into_iter()
+            .chain(opened)
             .filter(|d| d.fits() && seen.insert(d.channel.clone()))
             .take(MAX_DMS)
             .collect();
@@ -480,12 +487,19 @@ impl State {
                     c.read_seq = Some(*seq);
                     c.mentions = 0;
                     changed.channels = true;
+                } else if let Some(d) = self.dms.iter_mut().find(|d| d.channel == *channel) {
+                    d.read_seq = Some(*seq);
+                    changed.channels = true;
                 }
             }
             Frame::Message { m } => {
                 if m.fits() && self.knows_channel(&m.channel) {
                     if let Some(c) = self.channels.iter_mut().find(|c| c.id == m.channel) {
                         c.last_seq = c.last_seq.max(m.seq);
+                        changed.channels = true;
+                    } else if let Some(d) = self.dms.iter_mut().find(|d| d.channel == m.channel) {
+                        // What brings it back from the archive, too.
+                        d.last_seq = d.last_seq.max(m.seq);
                         changed.channels = true;
                     }
                     // A channel without a log gets one only while there
