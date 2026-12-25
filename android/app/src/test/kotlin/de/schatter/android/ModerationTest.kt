@@ -139,6 +139,7 @@ internal fun ScriptDoor.asked(t: String): List<JsonObject> = sent.toList().map {
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [36], qualifiers = "w411dp-h891dp-xhdpi", application = android.app.Application::class)
 class ModerationTest {
+    @get:Rule(order = Apps.FIRST) val apps = Apps()
     @get:Rule val compose = createComposeRule()
     private val door = ScriptDoor()
 

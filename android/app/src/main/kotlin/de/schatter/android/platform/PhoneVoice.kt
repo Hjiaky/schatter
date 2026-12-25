@@ -213,6 +213,15 @@ class PhoneVoice(
         }
     }
 
+    /** Ends what the phone does for a call, if there is one. Nothing is followed any more once the scope is gone. */
+    fun stop() {
+        if (on) {
+            on = false
+            end()
+        }
+        if (current === this) current = null
+    }
+
     // ------------------------------------------- other calls on the phone
 
     /** Another app has the sound for a while: it rings, or records. */

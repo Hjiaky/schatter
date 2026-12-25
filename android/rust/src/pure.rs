@@ -4,7 +4,7 @@
 use schatter_core::{Address, Identity};
 use serde_json::{Value, json};
 
-use crate::markup::{Block, Inline, parse};
+use crate::markup::{Block, Inline, parse, target};
 
 /// The longest link or address read.
 const MAX_LINK: usize = 2048;
@@ -95,7 +95,8 @@ pub fn link(text: &str) -> Value {
 
 /// A text as the tree it is drawn from. `t` names the kind of each part:
 /// blocks `p`, `quote` (both with `c`), `pre` (`text`); inside them `text`,
-/// `link`, `code` (`text`), `mention` (`id`), `b`, `i`, `spoiler` (`c`).
+/// `link`, `code` (`text`), `mention` (`id`), `b`, `i`, `spoiler` (`c`). A
+/// link's `text` shows its host for what it is, and `href` is what it opens.
 pub fn markup(text: &str) -> Value {
     parse(text)
         .iter()
@@ -112,7 +113,7 @@ fn inline(parts: &[Inline]) -> Value {
         .iter()
         .map(|part| match part {
             Inline::Text(text) => json!({ "t": "text", "text": text }),
-            Inline::Link(text) => json!({ "t": "link", "text": text }),
+            Inline::Link(text) => json!({ "t": "link", "text": text, "href": target(text) }),
             Inline::Code(text) => json!({ "t": "code", "text": text }),
             Inline::Mention(id) => json!({ "t": "mention", "id": id }),
             Inline::Bold(c) => json!({ "t": "b", "c": inline(c) }),
@@ -163,5 +164,8 @@ mod tests {
         assert_eq!(tree[0]["t"], "p");
         assert_eq!(tree[0]["c"][0]["c"][0]["text"], "a");
         assert_eq!(tree[0]["c"][2]["text"], "b");
+        let link = &markup("https://\u{430}pple.com/a|b")[0]["c"][0];
+        assert_eq!(link["text"], "https://xn--pple-43d.com/a|b");
+        assert_eq!(link["href"], "https://xn--pple-43d.com/a%7Cb");
     }
 }

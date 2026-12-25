@@ -38,6 +38,7 @@ import de.schatter.android.ui.shell.UserMenuSheet
 import de.schatter.android.ui.theme.S3
 import de.schatter.android.ui.theme.look
 import de.schatter.android.ui.voice.CallPage
+import de.schatter.android.ui.voice.RoutesSheet
 import de.schatter.android.ui.voice.ScreenPage
 import de.schatter.android.ui.voice.SoundboardSheet
 
@@ -54,11 +55,12 @@ fun BoxScope.SheetOf(place: Place) = when (place) {
     is Place.Reactions -> ReactionsSheet(place.server, place.message)
     is Place.Attach -> AttachSheet(place.server, place.channel)
     is Place.Ephemeral -> EphemeralSheet(place.server, place.channel)
-    is Place.Emoji -> EmojiSheet(place.pick)
+    is Place.Emoji -> EmojiSheet(place.pick, place.search)
     is Place.Person -> PersonSheet(place.server, place.user)
     is Place.Poke -> PokeSheet(place.server, place.user)
     is Place.Notifications -> NotificationsSheet(place.server, place.channel)
     is Place.Soundboard -> SoundboardSheet(place.server)
+    is Place.Routes -> RoutesSheet()
     is Place.Confirm -> ConfirmSheet(place)
     else -> error("$place is a page")
 }

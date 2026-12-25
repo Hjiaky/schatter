@@ -2,7 +2,6 @@ package de.schatter.android.ui.voice
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
-import de.schatter.android.AppState
 import de.schatter.android.core.CallState
 import de.schatter.android.core.CallStatus
 import de.schatter.android.core.Server
@@ -56,8 +55,8 @@ fun CallState.isIn(server: String, channel: String) = on && this.server == serve
 fun CallState.silenced(server: Server?): Silenced? =
     server?.me?.let { server.voice[it.id] }?.takeIf { on && it.channel == channel }?.let(server::silenced)
 
-/** How the call is, in words. */
-fun CallState.line(server: Server?): String = t(
+/** How the call is, in words; [held]: the phone is busy with another one. */
+fun CallState.line(server: Server?, held: Boolean): String = if (held) t("android.voice.held") else t(
     when (status) {
         CallStatus.CONNECTED -> when (silenced(server)) {
             Silenced.CHANNEL -> "sidebar.voice.listenOnly"
@@ -70,17 +69,9 @@ fun CallState.line(server: Server?): String = t(
 )
 
 /** What the microphone does, while that is the person's own choice and the call is there to hear it. */
-fun CallState.microphone(server: Server?): String? = when {
-    status != CallStatus.CONNECTED || silenced(server) != null -> null
+fun CallState.microphone(server: Server?, held: Boolean): String? = when {
+    held || status != CallStatus.CONNECTED || silenced(server) != null -> null
     deafened -> t("sidebar.voice.stateDeafened")
     muted -> t("sidebar.voice.stateMuted")
     else -> t("sidebar.voice.stateOn")
 }
-
-/**
- * Joins a voice channel, out of the one the person is in.
- *
- * TODO(voice on the phone): `AppState.joinVoice` takes this over, which asks for the microphone first.
- */
-fun AppState.joinCall(server: String, channel: String) =
-    core.voice.join(server, channel, muted = if (core.call.value.on) core.call.value.muted else store.settings.value.joinMuted)
