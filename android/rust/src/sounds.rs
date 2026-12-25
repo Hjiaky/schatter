@@ -8,14 +8,14 @@
 //! same one again stops it, as in the web client (`playSound` in
 //! `voice.svelte.ts`).
 //!
-//! The call meets this in the [`Board`]: `voice.rs` has it add what plays to
-//! what is sent and to what is heard. Whether a sound may be played at all
-//! (in a call, and heard there) is asked where the button is, in Kotlin.
+//! The call meets this in the [`Board`], which `voice/sound.rs` mixes into
+//! what is sent and what is heard; it plays only while one is in a call and
+//! passed on there.
 
 use std::collections::VecDeque;
 use std::io::Read;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use schatter_core::http::{self, Limits};
 use schatter_sound::{MAX_BYTES, decode};
@@ -25,6 +25,7 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinHandle;
 
 use crate::engine::{self, Out, Worker};
+use crate::voice::Sound;
 
 const RATE: usize = 48_000;
 /// Samples kept decoded for the next press, all sounds together: nearly
@@ -35,10 +36,6 @@ const WITHIN: Duration = Duration::from_secs(30);
 /// Files read at once. A press that is overtaken ends the fetching at once,
 /// but not a decoder that runs.
 const DECODING: usize = 2;
-/// Tones waiting at most, and how late one may still begin: what comes when
-/// nobody fetches sound says nothing any more once somebody does.
-const MAX_TONES: usize = 8;
-const LATE: Duration = Duration::from_secs(1);
 /// Given to a sound past its length before it ends: what is sent runs a
 /// little behind the clock.
 const TAIL: Duration = Duration::from_millis(200);
@@ -184,32 +181,34 @@ fn part(volume: f32) -> f32 {
 
 // ------------------------------------------------------------ in the call
 
-/// What plays now, between the call and whoever starts and stops it. Cheap
-/// to clone, and never waits for more than a copy of 20 ms.
-#[derive(Clone, Default)]
-pub struct Board(Arc<Mutex<Now>>);
+/// What plays now, between the call and whoever starts and stops it. Never
+/// waits for more than a copy of 20 ms.
+#[derive(Default)]
+pub(crate) struct Board(Mutex<Now>);
 
 #[derive(Default)]
 struct Now {
     sound: Option<Clip>,
     volume: f32,
-    tones: VecDeque<(Instant, Vec<f32>, usize)>,
 }
 
 struct Clip {
-    samples: Arc<Vec<f32>>,
+    samples: Arc<[f32]>,
     /// How far it was sent, and heard here: the microphone and the
     /// loudspeaker ask for their own 20 ms each.
     sent: usize,
     heard: usize,
 }
 
-/// The samples from `at` on, as many as `n`; `at` moves past them.
-fn next<'a>(samples: &'a [f32], at: &mut usize, n: usize) -> &'a [f32] {
-    let from = (*at).min(samples.len());
-    let to = from.saturating_add(n).min(samples.len());
-    *at = to;
-    &samples[from..to]
+/// Puts the samples from `at` on into `frame`, as loud as `volume`, and moves
+/// `at` past them. Says whether there were any.
+fn fill(frame: &mut [f32], samples: &[f32], at: &mut usize, volume: f32) -> bool {
+    let left = samples.get(*at..).unwrap_or_default();
+    for (to, s) in frame.iter_mut().zip(left) {
+        *to = s * volume;
+    }
+    *at += left.len().min(frame.len());
+    !left.is_empty()
 }
 
 impl Board {
@@ -217,81 +216,50 @@ impl Board {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Adds the soundboard to `frame`, 20 ms of one channel about to be
-    /// sent, and says whether it did: then the frame is to be sent even
-    /// where the gate is shut or one is muted (and is silence before).
-    pub fn send(&self, frame: &mut [f32]) -> bool {
-        let mut now = self.now();
-        let volume = now.volume;
-        let Some(clip) = &mut now.sound else {
-            return false;
-        };
-        let samples = next(&clip.samples, &mut clip.sent, frame.len());
-        for (to, s) in frame.iter_mut().zip(samples) {
-            *to = (*to + s * volume).clamp(-1.0, 1.0);
-        }
-        !samples.is_empty()
+    /// Puts the next 20 ms to be sent into `frame`, which is silence. Says
+    /// whether there are any: then they are sent even where the gate is shut.
+    pub(crate) fn send(&self, frame: &mut [f32]) -> bool {
+        let now = &mut *self.now();
+        now.sound
+            .as_mut()
+            .is_some_and(|c| fill(frame, &c.samples, &mut c.sent, now.volume))
     }
 
-    /// Whether the soundboard has something to send: one's own voice counts
-    /// as speaking then.
-    pub fn sending(&self) -> bool {
+    /// The same for what is heard here. It goes on for one who is deafened,
+    /// for whom the mixer is silent.
+    pub(crate) fn hear(&self, frame: &mut [f32]) -> bool {
+        let now = &mut *self.now();
+        now.sound
+            .as_mut()
+            .is_some_and(|c| fill(frame, &c.samples, &mut c.heard, now.volume))
+    }
+
+    /// Whether something is still to be sent.
+    pub(crate) fn sending(&self) -> bool {
         self.now()
             .sound
             .as_ref()
             .is_some_and(|c| c.sent < c.samples.len())
     }
 
-    /// Adds to `out`, 20 ms of two channels in turn, what is heard here: the
-    /// soundboard, which goes on unheard for one who is deafened, and the
-    /// tones, which say so to them too.
-    pub fn hear(&self, out: &mut [f32], deafened: bool) {
-        let mut now = self.now();
-        let volume = now.volume;
-        let mut add = |samples: &[f32], gain: f32| {
-            for (to, s) in out.as_chunks_mut::<2>().0.iter_mut().zip(samples) {
-                for channel in to {
-                    *channel = (*channel + s * gain).clamp(-1.0, 1.0);
-                }
-            }
-        };
-        let frames = crate::voice::FRAME;
-        if let Some(clip) = &mut now.sound {
-            let samples = next(&clip.samples, &mut clip.heard, frames);
-            if !deafened {
-                add(samples, volume);
-            }
-        }
-        now.tones
-            .retain(|(asked, _, at)| *at > 0 || asked.elapsed() < LATE);
-        for (_, samples, at) in &mut now.tones {
-            add(next(samples, at, frames), 1.0);
-        }
-        now.tones.retain(|(_, samples, at)| *at < samples.len());
-    }
-
-    fn play(&self, samples: Arc<Vec<f32>>) {
-        self.now().sound = Some(Clip {
+    pub(crate) fn play(&self, samples: Arc<[f32]>) {
+        let clip = Clip {
             samples,
             sent: 0,
             heard: 0,
-        });
+        };
+        // The one before is let go of after the lock.
+        let old = self.now().sound.replace(clip);
+        drop(old);
     }
 
-    fn stop(&self) {
-        self.now().sound = None;
+    pub(crate) fn stop(&self) {
+        let old = self.now().sound.take();
+        drop(old);
     }
 
-    fn volume(&self, volume: f32) {
+    pub(crate) fn volume(&self, volume: f32) {
         self.now().volume = part(volume);
-    }
-
-    fn tone(&self, tone: Tone, volume: f32) {
-        let samples = tone.samples(volume);
-        let mut now = self.now();
-        if now.tones.len() < MAX_TONES {
-            now.tones.push_back((Instant::now(), samples, 0));
-        }
     }
 }
 
@@ -302,7 +270,7 @@ pub(crate) struct Sounds(Arc<Shared>);
 
 struct Shared {
     out: Out,
-    board: Board,
+    sound: Sound,
     /// Held while what plays changes and is told, so that Kotlin hears it in
     /// the order it happened.
     control: tokio::sync::Mutex<Control>,
@@ -316,7 +284,7 @@ struct Control {
     /// What brings it, or waits for its end. Ended by whatever comes after.
     task: Option<JoinHandle<()>>,
     /// Decoded already, the one played last at the end.
-    kept: VecDeque<(String, Arc<Vec<f32>>)>,
+    kept: VecDeque<(String, Arc<[f32]>)>,
 }
 
 /// Where a sound is.
@@ -326,10 +294,10 @@ enum From {
 }
 
 impl Sounds {
-    pub(crate) fn new(out: Out, board: Board) -> Self {
+    pub(crate) fn new(out: Out, sound: Sound) -> Self {
         Self(Arc::new(Shared {
             out,
-            board,
+            sound,
             control: Default::default(),
             decoding: Arc::new(Semaphore::new(DECODING)),
         }))
@@ -338,7 +306,7 @@ impl Sounds {
 
 impl Drop for Sounds {
     fn drop(&mut self) {
-        self.0.board.stop();
+        self.0.sound.stop();
     }
 }
 
@@ -354,7 +322,6 @@ impl Shared {
         if same {
             return self.tell(Update::Playing { key: None }).await;
         }
-        self.board.volume(volume);
         control.playing = Some(key.clone());
         self.tell(Update::Playing {
             key: Some(key.clone()),
@@ -362,7 +329,7 @@ impl Shared {
         .await;
         if let Some(at) = control.kept.iter().position(|(k, _)| *k == key) {
             if let Some((key, samples)) = control.kept.remove(at) {
-                self.start(&mut control, key, samples);
+                self.start(&mut control, key, samples, volume).await;
             }
             return;
         }
@@ -376,7 +343,7 @@ impl Shared {
             // it is had here, this is still the sound that is wanted.
             let mut control = this.control.lock().await;
             match read {
-                Some(samples) => this.start(&mut control, key, samples),
+                Some(samples) => this.start(&mut control, key, samples, volume).await,
                 None => {
                     control.playing = None;
                     this.tell(Update::Playing { key: None }).await;
@@ -391,7 +358,7 @@ impl Shared {
         if let Some(task) = control.task.take() {
             task.abort();
         }
-        self.board.stop();
+        self.sound.stop();
         control.playing = None;
     }
 
@@ -412,29 +379,39 @@ impl Shared {
         }
     }
 
-    /// Plays `samples`, keeps them, and has them end when they are over: by
+    /// Keeps `samples`, plays them, and has them end when they are over: by
     /// the clock, because nobody may be fetching them.
-    fn start(self: &Arc<Self>, control: &mut Control, key: String, samples: Arc<Vec<f32>>) {
-        let length = Duration::from_secs_f64(samples.len() as f64 / RATE as f64);
-        self.board.play(samples.clone());
-        control.kept.push_back((key, samples));
+    async fn start(
+        self: &Arc<Self>,
+        control: &mut Control,
+        key: String,
+        samples: Arc<[f32]>,
+        volume: f32,
+    ) {
+        control.kept.push_back((key, samples.clone()));
         while control.kept.len() > 1
             && control.kept.iter().map(|(_, s)| s.len()).sum::<usize>() > MAX_KEPT
         {
             control.kept.pop_front();
         }
+        let length = Duration::from_secs_f64(samples.len() as f64 / RATE as f64);
+        // The call may have ended while it was on its way.
+        if !self.sound.play(samples, volume) {
+            control.playing = None;
+            return self.tell(Update::Playing { key: None }).await;
+        }
         let this = self.clone();
         control.task = Some(tokio::spawn(async move {
             tokio::time::sleep(length + TAIL).await;
             let mut control = this.control.lock().await;
-            this.board.stop();
+            this.sound.stop();
             control.playing = None;
             this.tell(Update::Playing { key: None }).await;
         }));
     }
 
     /// The sound itself, or `None` for whatever is wrong with it.
-    async fn read(&self, from: From) -> Option<Arc<Vec<f32>>> {
+    async fn read(&self, from: From) -> Option<Arc<[f32]>> {
         let fetched = match &from {
             From::Server { server, file } => {
                 if !schatter_proto::is_hex(file, 64) {
@@ -467,7 +444,7 @@ impl Shared {
                     data
                 }
             };
-            decode(&data).ok().filter(|s| !s.is_empty()).map(Arc::new)
+            decode(&data).ok().filter(|s| !s.is_empty()).map(Into::into)
         })
         .await
         .ok()?
@@ -496,9 +473,9 @@ impl Worker {
                 sounds.play(key, from, volume).await;
             }
             Cmd::Stop => sounds.stop().await,
-            Cmd::Volume { volume } => sounds.board.volume(volume),
+            Cmd::Volume { volume } => sounds.sound.volume(volume),
             Cmd::Forget { key } => sounds.forget(&key).await,
-            Cmd::Tone { tone, volume } => sounds.board.tone(tone, volume),
+            Cmd::Tone { tone, volume } => sounds.sound.cue(tone.samples(volume).into()),
         }
     }
 }
@@ -551,81 +528,36 @@ mod tests {
     }
 
     #[test]
-    fn a_sound_goes_to_the_others_and_to_oneself() {
+    fn a_sound_is_sent_and_heard_each_at_its_own_pace() {
         let board = Board::default();
-        let mut mic = [0.25f32; FRAME];
-        assert!(!board.send(&mut mic));
-        assert_eq!(mic, [0.25; FRAME]);
+        let mut frame = [0f32; FRAME];
+        assert!(!board.send(&mut frame) && !board.hear(&mut frame) && !board.sending());
 
         board.volume(0.5);
-        board.play(Arc::new(vec![0.5; FRAME + 10]));
+        board.play(vec![0.5; FRAME + 10].into());
         assert!(board.sending());
-        // With the voice, and without one.
-        assert!(board.send(&mut mic));
-        assert_eq!(mic, [0.5; FRAME]);
+        assert!(board.send(&mut frame));
+        assert_eq!(frame, [0.25; FRAME]);
         let mut rest = [0f32; FRAME];
         assert!(board.send(&mut rest));
         assert_eq!((rest[9], rest[10]), (0.25, 0.0));
-        assert!(!board.sending());
-        assert!(!board.send(&mut rest));
+        assert!(!board.sending() && !board.send(&mut rest));
 
-        // Heard at its own pace, in both ears, louder at once.
-        let mut out = [0.1f32; FRAME * 2];
-        board.hear(&mut out, false);
-        assert_eq!(out, [0.35; FRAME * 2]);
+        // Heard from its start, and louder at once.
+        assert!(board.hear(&mut frame));
+        assert_eq!(frame, [0.25; FRAME]);
         board.volume(7.0);
-        let mut out = [0.1f32; FRAME * 2];
-        board.hear(&mut out, false);
-        assert_eq!((out[19], out[20]), (0.6, 0.1));
+        let mut rest = [0f32; FRAME];
+        assert!(board.hear(&mut rest));
+        assert_eq!((rest[9], rest[10]), (0.5, 0.0));
+        assert!(!board.hear(&mut rest));
 
-        // Never beyond what a sample can be.
-        board.play(Arc::new(vec![1.0; FRAME]));
-        let mut mic = [0.9f32; FRAME];
-        board.send(&mut mic);
-        assert_eq!(peak(&mic), 1.0);
-
-        board.play(Arc::new(vec![1.0; FRAME]));
+        board.play(vec![1.0; FRAME].into());
         board.stop();
-        assert!(!board.send(&mut [0.0; FRAME]));
-    }
-
-    #[test]
-    fn one_who_is_deafened_hears_the_tones_and_no_sound() {
-        let board = Board::default();
-        board.volume(1.0);
-        board.play(Arc::new(vec![1.0; FRAME * 2]));
-        let mut out = [0f32; FRAME * 2];
-        board.hear(&mut out, true);
-        assert_eq!(peak(&out), 0.0);
-        board.tone(Tone::Deafen, 1.0);
-        board.hear(&mut out, true);
-        assert!(peak(&out) > 0.1);
-        // It went on meanwhile: there is nothing left to hear of it.
-        let mut out = [0f32; FRAME * 2];
-        board.now().tones.clear();
-        board.hear(&mut out, false);
-        assert_eq!(peak(&out), 0.0);
-    }
-
-    #[test]
-    fn tones_have_an_end_and_are_not_heard_late() {
-        let board = Board::default();
-        for _ in 0..100 {
-            board.tone(Tone::Join, 1.0);
-        }
-        assert_eq!(board.now().tones.len(), MAX_TONES);
-        for tone in &mut board.now().tones {
-            tone.0 -= LATE;
-        }
-        let mut out = [0f32; FRAME * 2];
-        board.hear(&mut out, false);
-        assert_eq!(peak(&out), 0.0);
-        assert!(board.now().tones.is_empty());
-
-        board.tone(Tone::Join, 1.0);
-        for _ in 0..8 {
-            board.hear(&mut out, false);
-        }
-        assert!(board.now().tones.is_empty());
+        assert!(!board.send(&mut frame) && !board.hear(&mut frame));
+        board.play(vec![1.0; FRAME].into());
+        board.volume(f32::NAN);
+        assert!(board.send(&mut frame));
+        assert_eq!(peak(&frame), 0.0);
     }
 }

@@ -6,7 +6,7 @@ mod common;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use common::{App, server};
+use common::{App, TestServer, server};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -46,13 +46,40 @@ fn base64(data: &[u8]) -> String {
     out
 }
 
-/// What is sent and what is heard in the next 20 ms, as their peaks.
-fn moment(app: &App) -> (f32, f32) {
-    let peak = |s: &[f32]| s.iter().fold(0f32, |m, s| m.max(s.abs()));
-    let (mut mic, mut ear) = ([0f32; FRAME], [0f32; FRAME * 2]);
-    app.engine.sound.board.send(&mut mic);
-    app.engine.sound.speaker(&mut ear);
-    (peak(&mic), peak(&ear))
+/// How loud the next 100 ms are that are heard here.
+fn heard(app: &App) -> f32 {
+    let mut out = [0f32; FRAME * 2];
+    let mut peak = 0f32;
+    for _ in 0..5 {
+        app.engine.sound.speaker(&mut out);
+        peak = out.iter().fold(peak, |m, s| m.max(s.abs()));
+    }
+    peak
+}
+
+/// Olivia, alone in a voice channel of a server of hers.
+async fn in_call(server: &TestServer) -> (App, String) {
+    let mut olivia = App::start("Olivia");
+    olivia.join(server, ("claim", &server.claim)).await;
+    olivia.send(json!({ "area": "server", "t": "act", "server": server.url,
+        "action": { "k": "channel_create", "name": "den", "kind": "voice" } }));
+    let den = |u: &Value| {
+        let made = u["channels"]
+            .as_array()?
+            .iter()
+            .find(|c| c["name"] == "den")?;
+        Some(made["id"].as_str()?.to_owned())
+    };
+    let state = olivia.wait("the channel", |u| den(u).is_some()).await;
+    let den = den(&state).unwrap();
+    enter(&mut olivia, server, &den).await;
+    (olivia, den)
+}
+
+async fn enter(app: &mut App, server: &TestServer, channel: &str) {
+    app.send(json!({ "area": "voice", "t": "join", "server": server.url, "channel": channel }));
+    app.wait("a call", |u| u["t"] == "call" && u["status"] == "connected")
+        .await;
 }
 
 /// Waits for word of what plays: a key, or null for nothing.
@@ -69,29 +96,39 @@ async fn failed(app: &mut App, key: &str) {
         u["area"] == "sounds" && u["t"] == "failed" && u["key"] == key
     })
     .await;
-    assert_eq!(moment(app), (0.0, 0.0), "{key}");
+    assert!(!app.engine.sound.playing() && heard(app) == 0.0, "{key}");
 }
 
 /// Waits until the sound that was asked for is there to be sent.
 async fn begun(app: &App) {
     let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while !app.engine.sound.board.sending() {
+    while !app.engine.sound.playing() {
         assert!(std::time::Instant::now() < until, "nothing plays");
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     }
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_sound_of_the_server_is_added_played_and_stopped() {
+async fn a_sound_of_the_server_is_added_played_to_everyone_and_stopped() {
     let server = server().await;
     let url = server.url.clone();
-    let mut olivia = App::start("Olivia");
-    olivia.join(&server, ("claim", &server.claim)).await;
+    let (mut olivia, den) = in_call(&server).await;
+    let invite = olivia.invite(&server).await;
+    let mut gus = App::start("Gus");
+    gus.join(&server, ("invite", &invite)).await;
+    enter(&mut gus, &server, &den).await;
 
     // Added as the app adds it: a request, answered by everything anew.
     let ask =
         |request: Value| json!({ "area": "server", "t": "ask", "server": url, "request": request });
-    let file = wav(48_000);
+    olivia.send(ask(json!({ "t": "sound_add", "name": "Horn",
+        "role": "member", "data": base64(b"not a sound") })));
+    olivia
+        .wait("a refusal", |u| {
+            u["frame"]["t"] == "error" && u["frame"].get("ref").is_none_or(Value::is_null)
+        })
+        .await;
+    let file = wav(96_000);
     olivia.send(ask(
         json!({ "t": "sound_add", "name": "Horn", "color": "#b4553d",
         "role": "member", "data": base64(&file) }),
@@ -107,21 +144,39 @@ async fn a_sound_of_the_server_is_added_played_and_stopped() {
         json!({ "area": "sounds", "t": "play", "key": key, "server": url,
             "file": sound["file"], "volume": volume })
     };
-    assert_eq!(moment(&olivia), (0.0, 0.0));
+    assert_eq!(heard(&olivia), 0.0);
     olivia.send(play("horn", 0.5));
     playing(&mut olivia, json!("horn")).await;
     begun(&olivia).await;
-    let (sent, heard) = moment(&olivia);
-    assert!((0.2..0.3).contains(&sent), "{sent}");
-    assert!((0.2..0.3).contains(&heard), "{heard}");
+    let here = heard(&olivia);
+    assert!((0.2..0.3).contains(&here), "{here}");
+    // Her own microphone says nothing: what Gus hears is the sound.
+    let mut there = Vec::new();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let mut out = [0f32; FRAME * 2];
+        gus.engine.sound.speaker(&mut out);
+        there.extend(out.chunks(2).map(|s| s[0]));
+        let last = &there[there.len().saturating_sub(9_600)..];
+        if last.len() == 9_600 && schatter_audio::purity(last, 440.0) > 0.9 {
+            break;
+        }
+        assert!(std::time::Instant::now() < until, "Gus hears nothing of it");
+        tokio::time::sleep(std::time::Duration::from_millis(18)).await;
+    }
 
-    // Louder at once, and the same one again stops it.
+    // Again, and louder while it plays; the same one once more stops it.
+    olivia.send(json!({ "area": "sounds", "t": "stop" }));
+    playing(&mut olivia, Value::Null).await;
+    olivia.send(play("horn", 0.5));
+    playing(&mut olivia, json!("horn")).await;
+    begun(&olivia).await;
     olivia.send(json!({ "area": "sounds", "t": "volume", "volume": 1.0 }));
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    assert!(moment(&olivia).0 > 0.4);
+    assert!(heard(&olivia) > 0.4);
     olivia.send(play("horn", 1.0));
     playing(&mut olivia, Value::Null).await;
-    assert_eq!(moment(&olivia), (0.0, 0.0));
+    assert!(!olivia.engine.sound.playing() && heard(&olivia) == 0.0);
 
     // By name, or because it is gone.
     olivia.send(play("horn", 1.0));
@@ -157,20 +212,28 @@ async fn a_sound_ends_by_itself_and_another_takes_its_place() {
     let dir = tempfile::tempdir().unwrap();
     let path = |name: &str| dir.path().join(name).display().to_string();
     std::fs::write(path("short"), wav(4_800)).unwrap();
-    std::fs::write(path("long"), wav(480_000)).unwrap();
+    std::fs::write(path("long"), wav(48_000 * 31)).unwrap();
     std::fs::write(path("text"), "not a sound").unwrap();
     std::fs::write(path("large"), vec![0; schatter_sound::MAX_BYTES + 1]).unwrap();
-    let mut gus = App::start("Gus");
     let play = |name: &str| {
         json!({ "area": "sounds", "t": "play", "key": name,
         "path": path(name), "volume": 1.0 })
     };
 
-    // Nobody fetches it here: it ends all the same.
+    // Outside a call nothing plays, and nothing waits for the next one.
+    let server = server().await;
+    let mut early = App::start("Mei");
+    early.send(play("long"));
+    playing(&mut early, json!("long")).await;
+    playing(&mut early, Value::Null).await;
+    assert!(!early.engine.sound.playing());
+
+    // Nobody plays what is to be heard here: it ends all the same.
+    let (mut gus, _) = in_call(&server).await;
     gus.send(play("short"));
     playing(&mut gus, json!("short")).await;
     playing(&mut gus, Value::Null).await;
-    assert_eq!(moment(&gus), (0.0, 0.0));
+    assert!(!gus.engine.sound.playing());
 
     gus.send(play("long"));
     gus.send(play("short"));
@@ -178,7 +241,21 @@ async fn a_sound_ends_by_itself_and_another_takes_its_place() {
     playing(&mut gus, Value::Null).await;
     // Only the second one ended: the first was overtaken without a word.
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-    assert_eq!(moment(&gus), (0.0, 0.0));
+    assert!(!gus.engine.sound.playing());
+
+    // As long as a sound may be, and heard here to its end.
+    gus.send(play("long"));
+    playing(&mut gus, json!("long")).await;
+    begun(&gus).await;
+    let mut out = [0f32; FRAME * 2];
+    let mut loud = 0;
+    for _ in 0..50 * 40 {
+        gus.engine.sound.speaker(&mut out);
+        loud += usize::from(out.iter().any(|s| s.abs() > 0.1));
+    }
+    assert_eq!(loud, 50 * schatter_sound::MAX_SECONDS);
+    gus.send(json!({ "area": "sounds", "t": "stop" }));
+    playing(&mut gus, Value::Null).await;
 
     for bad in ["text", "large", "missing"] {
         gus.send(play(bad));
@@ -255,7 +332,8 @@ async fn what_a_lying_server_hands_out_as_a_sound_is_not_played() {
     let names: Vec<String> = files.iter().map(|(hash, _)| hash.clone()).collect();
     let asked = Arc::new(AtomicUsize::new(0));
     let url = liar(files, asked.clone()).await;
-    let mut gus = App::start("Gus");
+    let server = server().await;
+    let (mut gus, _) = in_call(&server).await;
     // It need not let anyone in: it is in the list.
     gus.send(json!({ "area": "server", "t": "add", "address": url }));
     let play = |server: &str, file: &str| {
@@ -282,7 +360,7 @@ async fn what_a_lying_server_hands_out_as_a_sound_is_not_played() {
         gus.send(play(&url, &names[0]));
         playing(&mut gus, json!(names[0])).await;
         begun(&gus).await;
-        assert!(moment(&gus).0 > 0.4);
+        assert!(heard(&gus) > 0.4);
         gus.send(json!({ "area": "sounds", "t": "stop" }));
         playing(&mut gus, Value::Null).await;
     }
@@ -295,9 +373,8 @@ async fn a_tone_is_heard_and_not_sent() {
     gus.send(json!({ "area": "sounds", "t": "tone", "tone": "join", "volume": 1.0 }));
     let mut loudest = 0f32;
     for _ in 0..50 {
-        let (sent, heard) = moment(&gus);
-        assert_eq!(sent, 0.0);
-        loudest = loudest.max(heard);
+        loudest = loudest.max(heard(&gus));
+        assert!(!gus.engine.sound.playing());
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     }
     assert!(loudest > 0.4, "{loudest}");

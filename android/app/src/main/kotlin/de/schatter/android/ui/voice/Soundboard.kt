@@ -122,7 +122,7 @@ private fun nameProblem(name: String, max: Int): String? = when {
 
 /**
  * Why a sound of [server]'s soundboard would reach nobody, a key of the words; null where it is
- * heard. It goes the way of one's voice, so it needs the microphone, muted or not.
+ * heard. Without a microphone one is muted, and a server passes on nothing of whoever is.
  */
 internal fun AppState.unheard(call: CallState, server: Server, held: Boolean): String? = when {
     call.status != CallStatus.CONNECTED || call.server != server.address -> "people.sound.join"
