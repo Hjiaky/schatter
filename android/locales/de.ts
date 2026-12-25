@@ -51,5 +51,14 @@ const de: Record<keyof typeof en, string> = {
   'android.mod.removeAdminBody': '{name} verliert dann die Rechte eines Admins und eines Moderators.',
   'android.mod.purgeTitle': 'Auch die Nachrichten löschen?',
   'android.mod.purgeBody': '{name} wird gesperrt, und was die Person in Kanälen geschrieben hat, wird für alle gelöscht. Deine Wahl: {span}. Die Sperre lässt sich aufheben, die Nachrichten kommen nicht zurück.',
+  'android.link.open': '{link} öffnen',
+  'android.link.failed': 'Keine App hier öffnet diesen Link.',
+  'android.message.menu': 'Menü öffnen',
+  'android.message.original': 'Zur ursprünglichen Nachricht',
+  'android.message.unveil': 'Spoiler zeigen',
+  'android.reaction.give': 'Mit {emoji} reagieren',
+  'android.reaction.take': '{emoji} zurücknehmen',
+  'android.reaction.who': 'Zeigen, wer reagiert hat',
+  'android.game.onComputer': 'Dieses Spiel wird am Computer gespielt.',
 };
 export default de;

@@ -209,7 +209,8 @@ pub enum ServerUpdate {
         server: String,
     },
     /// A frame that is an answer, or news no part of the state holds: every
-    /// frame of the protocol (`Frame`) but messages, voice and `ready`.
+    /// frame of the protocol (`Frame`) but new messages, history, voice and
+    /// `ready`.
     Frame {
         server: String,
         frame: Box<Frame>,
@@ -824,8 +825,6 @@ impl Worker {
             Frame::Ready(_)
                 | Frame::Message { .. }
                 | Frame::History { .. }
-                | Frame::Messages { .. }
-                | Frame::Edited { .. }
                 | Frame::Member { .. }
                 | Frame::Channel { .. }
                 | Frame::Server { .. }

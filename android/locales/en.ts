@@ -52,4 +52,13 @@ export default {
   'android.mod.removeAdminBody': '{name} will lose the rights of an admin and of a moderator.',
   'android.mod.purgeTitle': 'Delete their messages as well?',
   'android.mod.purgeBody': '{name} is banned, and what they wrote in channels is deleted for everyone. You chose: {span}. The ban can be lifted, but the messages do not come back.',
+  'android.link.open': 'Open {link}',
+  'android.link.failed': 'No app here opens this link.',
+  'android.message.menu': 'Open menu',
+  'android.message.original': 'Go to the original message',
+  'android.message.unveil': 'Show spoilers',
+  'android.reaction.give': 'React with {emoji}',
+  'android.reaction.take': 'Take back {emoji}',
+  'android.reaction.who': 'Show who reacted',
+  'android.game.onComputer': 'This game is played on a computer.',
 };
