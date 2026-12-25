@@ -111,6 +111,12 @@ fun oklch(l: Double, c: Double, h: Double): Color {
     )
 }
 
+// A film is not themed (tokens.css, --media): black behind it, white writing on it.
+val Media = Color.Black
+val OnMedia = Color.White
+/** Behind what is written over a picture. */
+val MediaScrim = Color.Black.copy(alpha = 0.7f)
+
 /** Space, a 4/8 scale. */
 val S1 = 4.dp
 val S2 = 8.dp

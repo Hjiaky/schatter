@@ -7,4 +7,7 @@ export default {
   'android.voice.connecting': 'Connecting to voice…',
   'android.voice.reconnecting': 'Voice reconnecting…',
   'android.back': 'Back',
+  'android.screen.fill': 'Fill',
+  'android.screen.fit': 'Show all',
+  'android.screen.broken': 'This phone cannot show the picture.',
 };
