@@ -7,6 +7,7 @@ import androidx.compose.runtime.setValue
 import de.schatter.android.core.Core
 import de.schatter.android.core.Door
 import de.schatter.android.core.Kept
+import de.schatter.android.core.Lookups
 import de.schatter.android.core.NativeDoor
 import de.schatter.android.core.Own
 import de.schatter.android.core.Server
@@ -31,6 +32,7 @@ class AppState(val context: Context, door: Door = NativeDoor, seal: Seal = Keyst
     val store = Store(context, seal)
     val core = Core(door)
     val nav = Nav()
+    val lookups = Lookups(core, scope)
 
     private val _identities = MutableStateFlow(store.identities { secret, name -> core.identityOf(secret, name).getOrNull() })
     /** The person's identities; the first is the one used where none is named. Empty: nobody yet. */
