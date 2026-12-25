@@ -141,6 +141,8 @@ export interface Member {
   online: boolean;
   /** Set in the `member` frame that says someone is no longer a member. */
   gone?: boolean;
+  /** A program, not a person: an admin said so (feature `bot`). */
+  bot?: boolean;
   /** Timed out until then (unix ms): may read, may not take part. */
   muted_until?: number;
   /** Ids of the groups the member is in. */
@@ -271,12 +273,15 @@ export interface MemberName {
   id: string;
   name: string;
   gone?: boolean;
+  bot?: boolean;
 }
 
 /** What an `act` frame can state. Sent as compact JSON, signed as sent. */
 export type Action =
   | { k: 'leave' }
   | { k: 'role'; user: string; role: Role }
+  /** Says that a member is a program, or takes it back: admins, about someone below them (feature `bot`). */
+  | { k: 'bot'; user: string; on: boolean }
   | { k: 'timeout'; user: string; until: number | null; reason?: string }
   | { k: 'kick'; user: string; reason?: string }
   | { k: 'ban'; user: string; until?: number; reason?: string; purge?: number; block_addr?: boolean }
@@ -366,6 +371,8 @@ export interface MetaFields {
   files?: MetaFile[];
   /** Folder the files start in; `/` when missing. */
   dir?: string;
+  /** Commands a bot offers as buttons under the message (`commands.ts` reads them). */
+  cmds?: string[];
   /** An invitation to a game at a table (`game/invitation.ts` reads it). */
   game?: { v: number; name: string; wasm: string; table: string; channel: string; seats: number };
 }

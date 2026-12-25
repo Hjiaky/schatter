@@ -741,6 +741,7 @@ impl Client {
                         size: 24.0,
                         online: true,
                         speaking,
+                        bot: self.is_bot(key, &user),
                     },
                     th,
                 ))
@@ -1218,6 +1219,7 @@ impl Client {
                     size: 32.0,
                     online: true,
                     speaking,
+                    bot: false,
                 },
                 th,
             ))

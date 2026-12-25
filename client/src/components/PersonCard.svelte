@@ -379,6 +379,7 @@
       key={fingerprint(id)}
       fullKey={id}
       src={conn.avatarOf(id)}
+      bot={conn.isBot(id)}
       background={conn.cardOf(id)}
       seed={look.seed}
       tier={look.tier}
@@ -639,6 +640,11 @@
             {t('people.removeMod')}
           </button>
         {/if}
+      {/if}
+      {#if conn.has('bot') && conn.canManage && !aboutSelf && rankOf(about.role) < myRank}
+        <button class="menu-item" role="menuitem" data-testid={about.bot ? 'remove-bot' : 'make-bot'} onclick={() => act(() => conn.setBot(id, !about.bot))}>
+          {about.bot ? t('people.removeBot') : t('people.makeBot')}
+        </button>
       {/if}
       {#if conn.canManage && conn.groups.length > 0}
         <p class="label groups-head">{t('people.groups')}</p>

@@ -155,6 +155,7 @@ export function readMember(v: unknown, limits: NameLimits = NAME_LIMITS): Member
   if (!uid) return undefined;
   const m: Member = { id: uid, name: readName(v.name, limits.name, shortOf(uid)), role: role(v.role) ?? 'member', online: v.online === true };
   if (v.gone === true) m.gone = true;
+  if (v.bot === true) m.bot = true;
   const until = time(v.muted_until);
   if (until !== undefined) m.muted_until = until;
   const groups = list(v.groups, shortId, 256);
@@ -173,6 +174,7 @@ function readMemberName(v: unknown, limits: NameLimits): MemberName | undefined 
   if (!uid) return undefined;
   const m: MemberName = { id: uid, name: readName(v.name, limits.name, shortOf(uid)) };
   if (v.gone === true) m.gone = true;
+  if (v.bot === true) m.bot = true;
   return m;
 }
 

@@ -121,6 +121,8 @@ pub struct State {
     log_use: Vec<String>,
     /// Names of people who wrote here and are no longer members.
     former: HashMap<String, String>,
+    /// Which of them were bots.
+    former_bots: HashSet<String>,
     /// Bytes of `members` and of `voice`, as weighed here.
     members_bytes: usize,
     voice_bytes: usize,
@@ -140,6 +142,7 @@ impl State {
             logs: HashMap::new(),
             log_use: Vec::new(),
             former: HashMap::new(),
+            former_bots: HashSet::new(),
             members_bytes: 0,
             voice_bytes: 0,
         };
@@ -291,6 +294,26 @@ impl State {
         user.chars().take(8).collect()
     }
 
+    /// Whether this is, or was when they left, a program and not a person,
+    /// as an admin of this server said.
+    pub fn is_bot(&self, user: &str) -> bool {
+        match self.members.get(user) {
+            Some(member) => member.bot,
+            None => self.former_bots.contains(user),
+        }
+    }
+
+    /// The commands to offer as buttons under a message: those a bot, who
+    /// is one here now, signed. Pressing one is to send exactly its text,
+    /// so that nobody is made to say what they did not see.
+    pub fn commands_of(&self, message: &Message) -> Vec<String> {
+        if message.verified && self.members.get(&message.author).is_some_and(|m| m.bot) {
+            crate::wire::commands_in(message.meta.as_deref())
+        } else {
+            Vec::new()
+        }
+    }
+
     /// The names of people who are no longer members, by key: what an old
     /// message's author was called. With the members' they tell people of
     /// one name apart.
@@ -372,7 +395,7 @@ impl State {
             Frame::Member { member } => {
                 if member.gone {
                     if let Some(old) = self.take_member(&member.id) {
-                        self.remember(&old.id, &old.name);
+                        self.remember(&old.id, &old.name, old.bot);
                     }
                     changed.voice = self.take_voice(&member.id);
                 } else if self.members.len() < MAX_MEMBERS || self.members.contains_key(&member.id)
@@ -389,7 +412,7 @@ impl State {
             Frame::Members { members } => {
                 for m in members {
                     if m.id.len() <= crate::wire::MAX_ID && m.name.len() <= crate::wire::MAX_NAME {
-                        self.remember(&m.id, &m.name);
+                        self.remember(&m.id, &m.name, m.bot);
                     }
                 }
                 changed.members = true;
@@ -719,11 +742,17 @@ impl State {
         }
     }
 
-    fn remember(&mut self, id: &str, name: &str) {
+    fn remember(&mut self, id: &str, name: &str, bot: bool) {
         // As many former names as there are authors in the logs at most;
         // the bound keeps a server from growing it by naming strangers.
         if self.former.len() < 10_000 || self.former.contains_key(id) {
             self.former.insert(id.to_owned(), name.to_owned());
+            // No more of these than of the names.
+            if bot {
+                self.former_bots.insert(id.to_owned());
+            } else {
+                self.former_bots.remove(id);
+            }
         }
     }
 }
@@ -881,6 +910,7 @@ mod tests {
             role: Role::Member,
             online: true,
             gone: false,
+            bot: false,
             muted_until: None,
             groups: vec![],
             avatar: None,

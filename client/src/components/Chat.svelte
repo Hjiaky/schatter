@@ -19,6 +19,7 @@
   import { limitOf, type Channel } from '../lib/protocol';
   import { REACT_NAMES, type EphItem, type ServerConn, type ShownReaction, type UiMessage } from '../lib/server.svelte';
   import { parseMarkup, plainText } from '../lib/markup';
+  import { commandsFor, commandsIn } from '../lib/commands';
   import { FORMATS, format, formatted, type Format } from '../lib/format';
   import { blocksText, formatCopy, selectedIn, type CopyPart } from '../lib/copy';
   import { t, tn } from '../lib/i18n.svelte';
@@ -33,6 +34,7 @@
   import Icon from './Icon.svelte';
   import Attachments from './Attachments.svelte';
   import ContextMenu, { ours, pointOf, type Point } from './ContextMenu.svelte';
+  import Commands from './Commands.svelte';
   import GameInvite from './GameInvite.svelte';
   import GameMenu from './GameMenu.svelte';
   import GamePanel from './GamePanel.svelte';
@@ -136,7 +138,7 @@
         if (!body && eph?.files.length)
           body = eph.files.length === 1 ? `📎 ${eph.files[0].n}` : `📎 ${tn('files.count', eph.files.length)}`;
       }
-      parts.push({ name: conn.memberName(found.author), time: formatTime(found.at), text: body, whole: got.whole });
+      parts.push({ name: conn.memberName(found.author), time: formatTime(found.at), text: body, selected: got.text });
     }
     const out = formatCopy(parts);
     if (!out) return;
@@ -672,6 +674,35 @@
     return formatted(content) ? content : null;
   });
 
+  // A draft that starts with `/`: the commands the bots here offer that go on from it stand where
+  // the formats do. A press writes one down; sending it stays a step of its own.
+  const listed = $derived.by(() => {
+    if (!draft.startsWith('/') || eph || editing) return [];
+    return commandsFor(draft, items.filter((m) => conn.offers(m) && !conn.blocked.includes(m.author)).map((m) => commandsIn(m.meta)));
+  });
+
+  function write(command: string) {
+    const el = input;
+    if (!el) return;
+    el.focus();
+    el.setSelectionRange(0, el.value.length);
+    // As typing would, so that it can be undone; see `mark`.
+    if (!document.execCommand('insertText', false, command)) el.value = command;
+    draft = el.value;
+    suggest = null;
+  }
+
+  /** A press on a bot's button: exactly what is on it, said by us in the channel. The draft stays. */
+  function say(command: string) {
+    if (log?.moreAfter) conn.present(channel.id);
+    try {
+      conn.sendMessage(channel.id, command);
+      stick = true;
+    } catch (e) {
+      conn.notice = e instanceof Error ? e.message : t('chat.message.notSent');
+    }
+  }
+
   function toggleFormats() {
     app.settings.data.formatsFolded = !app.settings.data.formatsFolded;
     app.settings.save();
@@ -879,7 +910,7 @@
           {#if head}
             <!-- The picture is a second way to the author's card, for the pointer; the name is the button. -->
             <span class="face" data-testid="author-face" use:person={{ conn, id: m.author, hover: false, quiet: true }}>
-              <Avatar id={m.author} name={conn.memberName(m.author)} size={36} src={conn.avatarOf(m.author)} />
+              <Avatar id={m.author} name={conn.memberName(m.author)} size={36} src={conn.avatarOf(m.author)} bot={conn.isBot(m.author)} />
             </span>
           {/if}
         </div>
@@ -889,6 +920,9 @@
               <span class="author truncate" data-testid="author" use:person={{ conn, id: m.author, hover: false }}>{conn.memberName(m.author)}</span>
               {#if conn.nameTag(m.author)}
                 <span class="mono hint" data-testid="author-key" title={t('people.sameName')}>{conn.nameTag(m.author)}</span>
+              {/if}
+              {#if conn.isBot(m.author)}
+                <span class="hint" data-testid="author-bot">{t('people.bot')}</span>
               {/if}
               <time datetime={new Date(m.at).toISOString()} title={formatFull(m.at)}>{formatTime(m.at)}</time>
             </div>
@@ -922,6 +956,9 @@
           {/if}
           <Attachments {conn} message={m} />
           <GameInvite {conn} {m} />
+          {#if m.meta && conn.offers(m) && !(conn.blocked.includes(m.author) && !unfolded[m.id])}
+            <Commands {conn} {m} disabled={!canWrite} {say} />
+          {/if}
           {#if m.reactions?.length}
             <div class="reactions">
               {#each m.reactions as r (r.e)}
@@ -1167,7 +1204,16 @@
     ondragover={(e) => canAttach && e.preventDefault()}
     ondrop={onDrop}
   >
-    {#if !app.settings.data.formatsFolded}
+    {#if listed.length}
+      <div class="above">
+        <div class="formats" role="toolbar" aria-label={t('chat.commands')} data-testid="command-line">
+          {#each listed as c (c)}
+            <!-- The pointer does not take the focus: the writing goes on. -->
+            <button class="typed" data-testid="command-write" onpointerdown={(e) => e.preventDefault()} onclick={() => write(c)}><span class="mark">/</span>{c.slice(1)}</button>
+          {/each}
+        </div>
+      </div>
+    {:else if !app.settings.data.formatsFolded}
       <div class="above" id="formats">
         {#if drafted !== null}
           <div class="draft text scroll" role="status" aria-label={t('chat.formatPreview')} data-testid="format-preview">
@@ -1177,7 +1223,7 @@
         <div class="formats" role="toolbar" aria-label={t('chat.format')} data-testid="formats">
           {#each FORMATS as f (f.id)}
             <!-- The pointer does not take the focus: the selection in the composer stays. -->
-            <button data-testid="format-{f.id}" aria-label={t(`chat.format.${f.id}`)} onpointerdown={(e) => e.preventDefault()} onclick={() => mark(f.id)}>
+            <button class="typed" data-testid="format-{f.id}" aria-label={t(`chat.format.${f.id}`)} onpointerdown={(e) => e.preventDefault()} onclick={() => mark(f.id)}>
               <span class="mark">{f.open}</span><span class="word" data-format={f.id}>{t(`chat.format.${f.id}`)}</span><span class="mark">{f.close}</span>
             </button>
           {/each}
@@ -1669,25 +1715,9 @@
     padding: 0 var(--s2) var(--s2);
   }
 
-  .formats button {
-    padding: 2px var(--s2);
-    border-radius: var(--radius-s);
-    font-size: var(--fs-s);
-    color: var(--text-2);
-    white-space: pre;
-    transition:
-      background var(--dur) var(--ease),
-      color var(--dur) var(--ease);
-  }
-
-  .formats button:hover {
+  /* On ground that is a step up already, a pressed-on button steps back down. */
+  .formats .typed:hover {
     background: var(--fill);
-    color: var(--text);
-  }
-
-  .mark {
-    font-family: var(--mono);
-    color: var(--text-3);
   }
 
   .word[data-format='bold'] {

@@ -23,6 +23,48 @@ lto = "thin"
 codegen-units = 4
 strip = true
 
+# What encrypts every packet of a call. Unoptimised, a tenth of the way a
+# share finds on one machine keeps a processor busy: in the tests of
+# core/tests/voice.rs, where the server and both clients share a thread,
+# datagrams were then lost for want of time to read them, and the estimate of
+# the way fell as it should on a way that loses them. (Optimised, none is
+# lost, with every processor busy with something else too.) Their checks of
+# overflow stay.
+[profile.dev.package.str0m]
+opt-level = 3
+[profile.dev.package.str0m-rust-crypto]
+opt-level = 3
+[profile.dev.package.aes]
+opt-level = 3
+[profile.dev.package.aes-gcm]
+opt-level = 3
+[profile.dev.package.cipher]
+opt-level = 3
+[profile.dev.package.ctr]
+opt-level = 3
+[profile.dev.package.ghash]
+opt-level = 3
+[profile.dev.package.polyval]
+opt-level = 3
+[profile.dev.package.universal-hash]
+opt-level = 3
+[profile.dev.package.sha1]
+opt-level = 3
+[profile.dev.package.hmac]
+opt-level = 3
+[profile.dev.package.digest]
+opt-level = 3
+[profile.dev.package.block-buffer]
+opt-level = 3
+[profile.dev.package.inout]
+opt-level = 3
+[profile.dev.package.hybrid-array]
+opt-level = 3
+[profile.dev.package.typenum]
+opt-level = 3
+[profile.dev.package.subtle]
+opt-level = 3
+
 # The rules of CLAUDE.md that a machine can hold the code to: nothing a
 # client or a server sends may end the process, so nothing is unwrapped
 # or expected on the way (tests may: `clippy.toml`). That nothing is indexed

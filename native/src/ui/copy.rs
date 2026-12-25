@@ -1,10 +1,11 @@
 //! What copying a selection of the list of messages puts on the clipboard,
 //! as the web client copies it (`client/src/lib/copy.ts`, `onCopy` in
-//! `Chat.svelte`): a part of one message's text as it is; anything more as
-//! one line a message, "Name (time): text", where a message that is taken
-//! whole reads as it was written (quotes with their `> `, code as typed,
-//! mentions as `@Name`), a message of files alone as "📎 name", and a
-//! message with nothing selected in it is left out. Rune hands the
+//! `Chat.svelte`): what is selected in one message, all of it or a part, as
+//! it is, without a name or a time; over more than one, one line a message,
+//! "Name (time): text", where a message that is taken whole reads as it was
+//! written (quotes with their `> `, code as typed, mentions as `@Name`), a
+//! message of files alone as "📎 name", and a message with nothing selected
+//! in it is left out. Rune hands the
 //! selected pieces of text (`selection_copy`); what these make of them is
 //! decided here, and testable.
 
@@ -178,7 +179,8 @@ pub fn copied(rows: &[Row], pieces: &[Piece<'_>]) -> Option<String> {
             .position(|r| said(r).is_some_and(|s| s.row.id == id))
     };
     let (from, to) = (place(first)?, place(last)?);
-    let mut parts: Vec<(String, String, String, bool)> = Vec::new();
+    // Name, time and text of each, and what is selected as it is.
+    let mut parts: Vec<(String, String, String, String)> = Vec::new();
     for row in rows.get(from..=to.max(from))? {
         let Some(s) = said(row) else { continue };
         let m = s.row;
@@ -188,7 +190,7 @@ pub fn copied(rows: &[Row], pieces: &[Piece<'_>]) -> Option<String> {
                 .cloned()
                 .unwrap_or_else(|| id.chars().take(8).collect())
         };
-        let (text, whole) = match found.get(m.id.as_str()) {
+        let (text, selected) = match found.get(m.id.as_str()) {
             Some(list) => {
                 // All of it is taken when every block that has text is.
                 let blocks = m.blocks.len();
@@ -199,35 +201,36 @@ pub fn copied(rows: &[Row], pieces: &[Piece<'_>]) -> Option<String> {
                             .filter(|b| !matches!(b, Block::Paragraph(n) | Block::Quote(n) if n.is_empty()))
                             .count(),
                     );
+                let texts: Vec<&str> = list.iter().map(|(_, p)| p.text).collect();
+                let selected = texts.join("\n");
                 if whole {
                     let mut body = blocks_text(&m.blocks, &name_of);
                     if tidy(&body).is_empty() {
                         body = files_label(&s.files);
                     }
-                    (body, true)
+                    (body, selected)
                 } else {
-                    let joined: Vec<&str> = list.iter().map(|(_, p)| p.text).collect();
-                    (joined.join("\n"), false)
+                    (selected.clone(), selected)
                 }
             }
             // A message the selection runs over without a text of its own
             // to take: the files it carries, as they are named.
             None if from < to && !has_text(m) && !s.files.is_empty() => {
-                (files_label(&s.files), true)
+                let label = files_label(&s.files);
+                (label.clone(), label)
             }
             None => continue,
         };
-        parts.push((m.name.clone(), m.time.clone(), tidy(&text), whole));
+        parts.push((m.name.clone(), m.time.clone(), tidy(&text), selected));
     }
     parts.retain(|p| !p.2.is_empty());
-    let out = if parts.len() == 1 && !parts[0].3 {
-        parts.remove(0).2
-    } else {
-        parts
+    let out = match parts.as_slice() {
+        [(_, _, _, selected)] => selected.clone(),
+        many => many
             .iter()
             .map(|(name, time, text, _)| format!("{name} ({time}): {text}"))
             .collect::<Vec<_>>()
-            .join("\n")
+            .join("\n"),
     };
     (!out.is_empty()).then_some(out)
 }
@@ -320,16 +323,23 @@ mod tests {
     }
 
     #[test]
-    fn a_part_of_one_message_is_copied_as_it_is() {
+    fn what_is_selected_in_one_message_is_copied_as_it_is() {
         let a = msg("a", "Mo", "10:00", "hello there");
         let rows = vec![Row::Msg(Rc::new(a))];
         let list = [("p-a-0".to_owned(), "ello th".to_owned(), false)];
         assert_eq!(copied(&rows, &pieces(&list)).unwrap(), "ello th");
-        // The whole of one message is still a line of its own, with who and when.
+        // All of it too: no name and no time.
         let list = [("p-a-0".to_owned(), "hello there".to_owned(), true)];
+        assert_eq!(copied(&rows, &pieces(&list)).unwrap(), "hello there");
+        // Of several blocks, what is seen of them; code with its spaces.
+        let b = msg("b", "Mo", "10:00", "> quoted\n```\n  a\n\n\n  b\n```");
+        let rows = vec![Row::Msg(Rc::new(b))];
+        let Row::Msg(b) = &rows[0] else {
+            unreachable!()
+        };
         assert_eq!(
-            copied(&rows, &pieces(&list)).unwrap(),
-            "Mo (10:00): hello there"
+            copied(&rows, &pieces(&whole_of(b))).unwrap(),
+            "quoted\n  a\n\n\n  b"
         );
     }
 
@@ -378,13 +388,16 @@ mod tests {
         let id = "ab".repeat(32);
         let mut a = msg("a", "Mo", "10:00", &format!("hi <@{id}>!\n\n\n\nbye  "));
         a.names.insert(id, "Ines".into());
-        let rows = vec![Row::Msg(Rc::new(a))];
-        let Row::Msg(a) = &rows[0] else {
+        let b = msg("b", "Mo", "10:01", "yes");
+        let rows = vec![Row::Msg(Rc::new(a)), Row::Msg(Rc::new(b))];
+        let (Row::Msg(a), Row::Msg(b)) = (&rows[0], &rows[1]) else {
             unreachable!()
         };
+        let mut list = whole_of(a);
+        list.extend(whole_of(b));
         assert_eq!(
-            copied(&rows, &pieces(&whole_of(a))).unwrap(),
-            "Mo (10:00): hi @Ines!\n\nbye"
+            copied(&rows, &pieces(&list)).unwrap(),
+            "Mo (10:00): hi @Ines!\n\nbye\nMo (10:01): yes"
         );
         assert_eq!(copied(&rows, &[]), None);
         // A key that is no message's is not copied from.

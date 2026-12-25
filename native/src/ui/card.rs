@@ -256,7 +256,7 @@ impl Client {
         tx.open_file(
             super::settings::picture_files(),
             move |this: &mut Client, picked, _tx| {
-                let Ok(Some(path)) = picked else {
+                let Some(path) = this.file_picked(picked) else {
                     return;
                 };
                 this.own.card_error = None;

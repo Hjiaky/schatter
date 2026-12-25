@@ -49,6 +49,8 @@ const de: Record<keyof typeof en, string> = {
   'chat.send': 'Senden',
   'chat.attach': 'Dateien anhängen',
   'chat.format': 'Formatierung',
+  'chat.commands': 'Befehle',
+  'chat.commandsOf': 'Befehle von {name}',
   'chat.format.bold': 'fett',
   'chat.format.italic': 'kursiv',
   'chat.format.spoiler': 'Spoiler',

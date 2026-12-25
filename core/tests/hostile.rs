@@ -4588,3 +4588,91 @@ async fn a_server_that_cannot_decide_who_is_a_guest_costs_nothing() {
     assert_eq!(state.me.role, Role::Regular);
     assert!(state.channel("c").unwrap().guests && state.groups.is_empty());
 }
+
+#[tokio::test]
+async fn commands_are_offered_only_where_a_bot_signed_them() {
+    use schatter_core::State;
+    let author = me();
+    let id = author.id().to_owned();
+    let options = server(move |mut ws| async move {
+        let key = me();
+        handshake(&mut ws, &key).await;
+        let message = |n: u32, meta: &Value, honest: bool| {
+            let (id, meta) = (format!("msg{n:016}"), meta.to_string());
+            let signed = if honest { &*meta } else { "{}" };
+            let sig = author.sign(&schatter_proto::message_payload_v2(
+                key.id(),
+                "c",
+                &id,
+                5,
+                signed,
+                "x",
+            ));
+            json!({"t": "message", "m": {"seq": n, "id": id, "channel": "c",
+                   "author": author.id(), "content": "x", "meta": meta,
+                   "ts": 5, "at": 5, "sig": sig}})
+        };
+        let member = |more: Value| {
+            let mut m = json!({"id": author.id(), "name": "Robo", "role": "member"});
+            m.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            json!({"t": "member", "member": m})
+        };
+        let fine = json!({"cmds": ["/status", "/mute 1h"]});
+        // A person's, a bot's, a bot's that the server made up, and lists
+        // no honest server passes on.
+        say(&mut ws, member(json!({}))).await;
+        say(&mut ws, message(1, &fine, true)).await;
+        say(&mut ws, member(json!({"bot": true}))).await;
+        say(&mut ws, message(2, &fine, true)).await;
+        say(&mut ws, message(3, &fine, false)).await;
+        let nine: Vec<String> = (0..9).map(|n| format!("/c{n}")).collect();
+        for (n, cmds) in (4..).zip([
+            json!(nine),
+            json!("/status"),
+            json!(null),
+            json!([7]),
+            json!(["/a", "/a"]),
+            json!(["/a", "I resign"]),
+            json!(["/a\u{202e}b"]),
+            json!(["/a\nb"]),
+            json!(vec!["/a"; 100_000]),
+        ]) {
+            say(&mut ws, message(n, &json!({ "cmds": cmds }), true)).await;
+        }
+        // One who left stays a bot by name, and offers nothing.
+        say(&mut ws, member(json!({"bot": true, "gone": true}))).await;
+        park(ws).await;
+    })
+    .await;
+    let (mut session, first) = connect(&options).await.unwrap();
+    let mut state = State::new(first);
+    state.use_log("c");
+    let mut offered = Vec::new();
+    loop {
+        // One too large to be a message is reported and not passed on.
+        let Event::Frame(frame) = next(&mut session).await else {
+            continue;
+        };
+        state.apply(&frame);
+        match frame {
+            Frame::Message { m } => {
+                let commands = state.commands_of(&m);
+                if !commands.is_empty() {
+                    offered.push((m.seq, commands));
+                }
+            }
+            Frame::Member { member } if member.gone => break,
+            _ => {}
+        }
+    }
+    let commands = vec!["/status".to_owned(), "/mute 1h".to_owned()];
+    assert_eq!(offered, [(2, commands)]);
+    assert!(state.is_bot(&id));
+    assert!(
+        state
+            .log("c")
+            .is_none_or(|l| { l.messages.iter().all(|m| state.commands_of(m).is_empty()) })
+    );
+}

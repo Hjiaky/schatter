@@ -911,15 +911,70 @@ const TALKING: [&str; 8] = ["o", "O", "u", "o", ".", "O", "u", "_"];
 /// mouth every 130 ms.
 pub fn face_of(user: &str, speaking: bool) -> String {
     let (left, right) = EYES[hue_of(user) as usize % EYES.len()];
-    let mouth = if speaking {
+    format!("{left}{}{right}", mouth_of(speaking))
+}
+
+/// The mouth of a face now.
+fn mouth_of(speaking: bool) -> &'static str {
+    if speaking {
         let tick = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() / 130);
         TALKING[(tick % TALKING.len() as u128) as usize]
     } else {
         "_"
-    };
-    format!("{left}{mouth}{right}")
+    }
+}
+
+/// An eye of a bot's face, on a face 36 wide.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BotEye {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub hollow: bool,
+}
+const fn eye(x: f32, y: f32, w: f32, h: f32, hollow: bool) -> BotEye {
+    BotEye { x, y, w, h, hollow }
+}
+/// The web client's `BOT_EYES`.
+const BOT_EYES: [[BotEye; 2]; 5] = [
+    [
+        eye(9.0, 11.5, 6.0, 6.0, false),
+        eye(21.0, 11.5, 6.0, 6.0, false),
+    ],
+    [
+        eye(9.0, 11.5, 6.0, 6.0, true),
+        eye(21.0, 11.5, 6.0, 6.0, true),
+    ],
+    [
+        eye(8.0, 13.0, 8.0, 4.0, false),
+        eye(20.0, 13.0, 8.0, 4.0, false),
+    ],
+    [
+        eye(9.5, 10.5, 4.0, 8.0, false),
+        eye(22.5, 10.5, 4.0, 8.0, false),
+    ],
+    [
+        eye(9.0, 11.5, 6.0, 6.0, true),
+        eye(21.0, 13.0, 6.0, 3.0, false),
+    ],
+];
+
+/// The square eyes of a bot, by its key: the same in both clients.
+pub fn bot_eyes(user: &str) -> [BotEye; 2] {
+    BOT_EYES[hue_of(user) as usize % BOT_EYES.len()]
+}
+
+/// How far a bot's mouth is open; while it speaks it moves as a person's.
+pub fn bot_mouth(speaking: bool) -> f32 {
+    match mouth_of(speaking) {
+        "_" | "." => 2.0,
+        "u" => 3.0,
+        "O" => 6.0,
+        _ => 4.0,
+    }
 }
 
 /// A colour somebody chose (`#rrggbb`), if it is one.
@@ -1221,6 +1276,30 @@ mod tests {
             assert_eq!(p.veil, hex("--veil"), "{id} veil");
             assert_eq!(b["--live"], "var(--accent)", "{id}");
         }
+    }
+
+    /// The eyes are the web client's, in its order (`client/src/lib/util.ts`).
+    #[test]
+    fn a_bots_eyes_are_the_web_clients() {
+        let web = include_str!("../../../client/src/lib/util.ts");
+        let list = &web[web.find("const BOT_EYES").unwrap()..];
+        let list = &list[..list.find("];").unwrap()];
+        let theirs: Vec<&str> = list
+            .split('{')
+            .skip(1)
+            .map(|eye| eye.split('}').next().unwrap().trim())
+            .collect();
+        let ours: Vec<String> = BOT_EYES
+            .iter()
+            .flatten()
+            .map(|e| {
+                let hollow = if e.hollow { ", hollow: true" } else { "" };
+                format!("x: {}, y: {}, w: {}, h: {}{hollow}", e.x, e.y, e.w, e.h)
+            })
+            .collect();
+        assert_eq!(theirs, ours);
+        assert_eq!(bot_eyes("abc"), BOT_EYES[hue_of("abc") as usize % 5]);
+        assert_eq!(bot_mouth(false), 2.0);
     }
 
     #[test]

@@ -764,7 +764,7 @@ impl Client {
         tx.open_file(
             FileDialogOptions::default(),
             move |this: &mut Client, picked, _tx| {
-                let Ok(Some(path)) = picked else {
+                let Some(path) = this.file_picked(picked) else {
                     return;
                 };
                 let name = path
@@ -804,7 +804,7 @@ impl Client {
         tx.open_file(
             FileDialogOptions::default(),
             move |this: &mut Client, picked, _tx| {
-                let Ok(Some(path)) = picked else {
+                let Some(path) = this.file_picked(picked) else {
                     return;
                 };
                 let read = crate::store::read_up_to(&path, max as u64).ok().flatten();

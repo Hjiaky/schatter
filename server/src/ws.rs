@@ -8,7 +8,7 @@ use anyhow::Result;
 use axum::extract::ws::{Message as WsMessage, WebSocket};
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
-use schatter_proto::{is_invisible, valid_id};
+use schatter_proto::{command_ok, is_invisible, valid_id};
 use tokio::sync::mpsc;
 
 use crate::app::{App, CaseChange, Out, Outbox, Perm, all_listed, open_to_guests, restricted};
@@ -1158,6 +1158,9 @@ impl Conn {
                 // A picture is an upload; taking one away is not.
                 if data.is_some() {
                     self.no_guest(&me)?;
+                    if me.bot {
+                        return Err(Reject::bad("A bot has no picture of its own."));
+                    }
                 }
                 let image = data.as_deref().map(check_image).transpose()?;
                 let image = image
@@ -2412,6 +2415,20 @@ impl Conn {
                 }
             }
 
+            Action::Bot { user, on } => {
+                require(me, Role::Admin)?;
+                let target = self.member_below(me, &user)?;
+                if target.bot == on {
+                    return Err(Reject::bad("Nothing to change."));
+                }
+                if self
+                    .commit(audit, |tx| db::set_bot(tx, &user, on))?
+                    .is_some()
+                {
+                    self.broadcast_member(&user)?;
+                }
+            }
+
             Action::Timeout {
                 user,
                 until,
@@ -3151,6 +3168,11 @@ impl Conn {
             .map(check_meta)
             .and_then(Result::ok)
             .unwrap_or_default();
+        // Whoever is no bot any more can still correct what they wrote as
+        // one, with the commands it has, and offer no others.
+        if info.cmds != before.cmds {
+            may_offer(me, &info)?;
+        }
         let (listed, stored) = (files_of(meta), files_of(message.meta.as_deref()));
         let mut rest = stored.iter();
         let subset = listed.iter().all(|f| rest.any(|s| s == f));
@@ -3408,6 +3430,7 @@ impl Conn {
         let payload = match meta {
             Some(meta) => {
                 info = check_meta(meta)?;
+                may_offer(me, &info)?;
                 auth::message_payload_v2(app.key.id(), channel, id, ts, meta, content)
             }
             None => auth::message_payload(app.key.id(), channel, id, ts, content),
@@ -4303,6 +4326,8 @@ struct MetaInfo {
     files: Vec<MetaFile>,
     /// Folder the files start in.
     dir: String,
+    /// Commands a bot offers as buttons under the message.
+    cmds: Vec<String>,
 }
 
 impl Default for MetaInfo {
@@ -4314,6 +4339,7 @@ impl Default for MetaInfo {
             here: false,
             files: Vec::new(),
             dir: "/".to_owned(),
+            cmds: Vec::new(),
         }
     }
 }
@@ -4492,6 +4518,26 @@ fn check_meta(meta: &str) -> Reply<MetaInfo> {
         Some(Value::String(dir)) if valid_folder(dir) => dir,
         Some(_) => return Err(Reject::bad("Invalid folder.")),
     };
+    let cmds = match map.get("cmds") {
+        None => Vec::new(),
+        Some(Value::Array(list)) if (1..=MAX_COMMANDS).contains(&list.len()) => {
+            let mut cmds: Vec<String> = Vec::with_capacity(list.len());
+            for cmd in list {
+                match cmd {
+                    Value::String(cmd) if command_ok(cmd) && !cmds.contains(cmd) => {
+                        cmds.push(cmd.clone());
+                    }
+                    _ => return Err(Reject::bad("Invalid command.")),
+                }
+            }
+            cmds
+        }
+        Some(_) => {
+            return Err(Reject::bad(format!(
+                "A message offers 1 to {MAX_COMMANDS} commands."
+            )));
+        }
+    };
     Ok(MetaInfo {
         re,
         at,
@@ -4499,7 +4545,17 @@ fn check_meta(meta: &str) -> Reply<MetaInfo> {
         here: flag("here")?,
         files,
         dir: dir.to_owned(),
+        cmds,
     })
+}
+
+/// Only a bot's messages offer commands: a button under a person's words
+/// would be a way to have others say things.
+fn may_offer(me: &Member, info: &MetaInfo) -> Reply {
+    if !info.cmds.is_empty() && !me.bot {
+        return Err(Reject::new("forbidden", "Only bots can offer commands."));
+    }
+    Ok(())
 }
 
 /// Whether `s` is made of emoji only: short, and every code point from the

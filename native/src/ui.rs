@@ -11,6 +11,7 @@ pub mod card;
 pub mod cases;
 pub mod chat;
 pub mod colour;
+pub mod commands;
 pub mod copy;
 pub mod dialogs;
 pub mod emoji;
@@ -304,6 +305,14 @@ pub fn poke_line(text: &str) -> Option<String> {
     (!line.chars().any(bad)).then_some(line)
 }
 
+/// Why the system's file window did not open, in words.
+pub(crate) fn no_file_window(e: &rune::FileDialogError) -> String {
+    tp(
+        "native.file.noWindow",
+        &[("why", &cut(&e.to_string(), 160))],
+    )
+}
+
 /// What an action was for, to know what to do with its answer.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Acting {
@@ -358,6 +367,24 @@ impl Server {
             invite_asked: None,
             notice: None,
         }
+    }
+
+    /// The server is gone to as `me` from now on. Where that is someone
+    /// else than before (another identity was chosen for it), nothing of
+    /// the one before is kept: not who they were and might do, not their
+    /// conversations, nor what waited to be sent as them. Only the channel
+    /// looked at stays, if whoever comes may see it. Says whether it was
+    /// someone else.
+    fn gone_to_as(&mut self, me: &str) -> bool {
+        if self.state.as_ref().is_none_or(|st| st.me.id == me) {
+            return false;
+        }
+        let new = Self::new(self.key.clone(), std::mem::take(&mut self.saved_name));
+        let old = std::mem::replace(self, new);
+        self.status = old.status;
+        self.selected = old.selected;
+        self.last_text = old.last_text;
+        true
     }
 
     pub fn name(&self) -> String {
@@ -1267,6 +1294,10 @@ pub struct Client {
     /// The window chosen to share, for this run only: a window's id names
     /// another window once its program has started again.
     share_window: Option<String>,
+    /// The desktop was told to ask for the screen again, and nothing was
+    /// shared since: the share menu says so.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    share_asks: bool,
     /// The programs that play sound, by name, each with what it plays, as
     /// last known while the share menu was open; `None` where they cannot
     /// be told apart (`schatter_share::playing`).
@@ -1623,6 +1654,7 @@ impl Client {
             want_share: false,
             share_stats: None,
             share_window: None,
+            share_asks: false,
             share_playing: None,
             levels: HashMap::new(),
             heard: HashSet::new(),
@@ -2038,6 +2070,24 @@ impl Client {
         self.say_on(key.as_deref(), &text.into(), false);
     }
 
+    /// What was picked in the system's file window. Where none could be
+    /// shown (on Linux, without a desktop portal that has one, or while
+    /// another is still being opened) that is said, never swallowed: the
+    /// button would seem to do nothing.
+    pub(crate) fn file_picked<T>(
+        &mut self,
+        picked: Result<Option<T>, rune::FileDialogError>,
+    ) -> Option<T> {
+        match picked {
+            Ok(picked) => picked,
+            Err(e) => {
+                let why = no_file_window(&e);
+                self.say_on(None, &why, true);
+                None
+            }
+        }
+    }
+
     /// Says something of this server, seen while it is open; without a
     /// server (or one that is gone), of the program.
     pub(crate) fn say_on(&mut self, server: Option<&str>, text: &str, error: bool) {
@@ -2084,6 +2134,7 @@ impl Client {
                 let store = self.store.clone();
                 let mut reads = Vec::new();
                 if let Some(s) = self.server_mut(&server) {
+                    s.gone_to_as(&ready.me.id);
                     let before = reads_of(
                         s.state
                             .as_ref()
@@ -3441,6 +3492,7 @@ impl Client {
             };
             let mut options = self.share_options();
             options.target = target;
+            self.share_asks = false;
             self.want_share = true;
             self.send(Cmd::ShareOptions(options));
         } else {
@@ -3748,6 +3800,14 @@ impl Client {
             self.pictures.borrow().known.get(wanted),
             Some(Pic::Missing(_))
         )
+    }
+
+    /// Whether someone is a program and not a person, as an admin of the
+    /// server said.
+    pub fn is_bot(&self, server: &str, user: &str) -> bool {
+        self.server(server)
+            .and_then(|s| s.state.as_ref())
+            .is_some_and(|st| st.is_bot(user))
     }
 
     /// The picture of a member of a server, if they have one.
@@ -5780,6 +5840,40 @@ mod tests {
         store.save_old_archive(&lists).unwrap();
         let unseen = std::collections::HashMap::from([("read".to_owned(), 1u32)]);
         assert!(move_archive(&store, &ready(&["archive"]), address, &unseen).is_empty());
+    }
+
+    // Another identity goes to a server that was gone to before: the window
+    // held on to the first one's state (the core takes no `ready` of
+    // someone else into it), so that who was in voice, what one might do
+    // and whose conversations there were stayed the first one's until the
+    // program was started anew. (Reported from use, 2026-12-25.)
+    #[test]
+    fn whoever_comes_to_a_server_finds_nothing_of_the_one_before() {
+        let was = ready_with(&["msg2"], 0, None);
+        let mut now = was.clone();
+        now.me.id = "f".repeat(64);
+        let mut s = Server::new("https://s".into(), "S".into());
+        assert!(!s.gone_to_as(&was.me.id), "nobody was there before");
+        s.state = Some(State::new(was.clone()));
+        s.status = ConnStatus::Online;
+        s.selected = Some("general".into());
+        s.drafts.insert("dm".into(), "to a friend".into());
+        s.blocked = vec!["e".repeat(64)];
+        assert!(!s.gone_to_as(&was.me.id), "the same person again");
+        assert!(s.state.is_some() && !s.drafts.is_empty());
+        assert!(s.gone_to_as(&now.me.id));
+        assert!(s.state.is_none(), "the state is the other's");
+        assert!(s.drafts.is_empty() && s.blocked.is_empty());
+        assert_eq!(s.selected.as_deref(), Some("general"));
+        assert_eq!((s.key.as_str(), s.name().as_str()), ("https://s", "S"));
+        assert!(matches!(s.status, ConnStatus::Online));
+    }
+
+    // A file window that does not come is said to be missing, with why.
+    #[test]
+    fn a_file_window_that_does_not_open_says_why() {
+        let e = rune::FileDialogError("no portal".into());
+        assert!(no_file_window(&e).contains("no portal"));
     }
 
     // A notice belongs to the server it was said of: a poke sent on one

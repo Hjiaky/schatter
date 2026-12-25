@@ -205,7 +205,8 @@ pub struct Second {
     /// Pictures handed on, and their bytes.
     pub pictures: u32,
     pub bytes: u64,
-    /// Pictures the encoder left out to hold its bit rate.
+    /// Pictures the encoder left out to hold its bit rate, and those not
+    /// made because there was no room for them ([`Taker::room`]).
     pub skipped: u32,
     /// Looks that found the screen as it was, of which nothing was
     /// encoded: whoever watches has that picture.
@@ -224,6 +225,14 @@ pub trait Taker: Send + 'static {
     /// An encoded picture, and whether it is a whole one (a keyframe:
     /// the first, one asked for, the first of a new size).
     fn picture(&mut self, codec: Codec, frame: Vec<u8>, whole: bool);
+
+    /// Whether a picture made now would go out now. While it would only
+    /// wait behind others, none is made: the next one shows the screen as
+    /// it is then, and nobody watches what was on it a while ago. Asked
+    /// before every picture.
+    fn room(&mut self) -> bool {
+        true
+    }
 
     /// A small picture of what is shared, where [`Options::preview`]
     /// asked for one.

@@ -399,6 +399,12 @@ pub enum Action {
         user: String,
         role: Role,
     },
+    /// Says that a member is a program, or takes it back (feature `bot`):
+    /// admins, about someone below them.
+    Bot {
+        user: String,
+        on: bool,
+    },
     Timeout {
         user: String,
         until: Option<i64>,
@@ -612,6 +618,10 @@ pub struct Limits {
     pub case_minutes: u32,
     pub cases_daily: u32,
     pub case_gift: u32,
+    /// Commands a bot's message offers at most, and the characters of one;
+    /// 0 where the server knows no bots.
+    pub commands: usize,
+    pub command: usize,
 }
 
 impl Default for Limits {
@@ -639,6 +649,8 @@ impl Default for Limits {
             case_minutes: 0,
             cases_daily: 0,
             case_gift: 0,
+            commands: 0,
+            command: 0,
         }
     }
 }
@@ -652,6 +664,10 @@ pub struct Member {
     pub online: bool,
     #[serde(default)]
     pub gone: bool,
+    /// A program, not a person: an admin of the server said so (feature
+    /// `bot`). The server's word, as a role is.
+    #[serde(default)]
+    pub bot: bool,
     #[serde(default)]
     pub muted_until: Option<i64>,
     #[serde(default)]
@@ -935,6 +951,8 @@ pub struct MemberName {
     pub name: String,
     #[serde(default)]
     pub gone: bool,
+    #[serde(default)]
+    pub bot: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -1035,6 +1053,35 @@ pub struct Message {
     /// that puts words in someone's mouth is shown up by this.
     #[serde(skip)]
     pub verified: bool,
+}
+
+/// The `meta` of a message that offers `commands` as buttons, for a bot to
+/// send with [`crate::Session::say`]. `None` where a server would refuse
+/// it: none or too many, one twice, or one that is no command
+/// ([`schatter_proto::command_ok`]).
+pub fn commands_meta(commands: &[&str]) -> Option<String> {
+    let meta = serde_json::json!({ "cmds": commands }).to_string();
+    (!commands.is_empty() && commands_in(Some(&meta)).len() == commands.len()).then_some(meta)
+}
+
+/// The commands a message's `meta` offers. A list with something wrong in
+/// it is none at all: no honest server passed it on. Whether they are to
+/// be offered is another question: [`crate::State::commands_of`].
+pub fn commands_in(meta: Option<&str>) -> Vec<String> {
+    #[derive(Deserialize)]
+    struct Offer {
+        #[serde(default)]
+        cmds: Vec<String>,
+    }
+    let Some(Offer { cmds }) = meta.and_then(|m| serde_json::from_str(m).ok()) else {
+        return Vec::new();
+    };
+    let sound = cmds.len() <= schatter_proto::MAX_COMMANDS
+        && cmds
+            .iter()
+            .enumerate()
+            .all(|(n, c)| schatter_proto::command_ok(c) && !cmds.iter().take(n).any(|o| o == c));
+    if sound { cmds } else { Vec::new() }
 }
 
 impl Message {

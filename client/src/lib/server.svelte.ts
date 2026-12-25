@@ -45,6 +45,7 @@ import {
   type FileEntry,
   type Group,
   type Member,
+  type MemberName,
   type Message,
   type MetaFile,
   type Role,
@@ -54,6 +55,7 @@ import {
   type Storage,
   type VoiceState,
 } from './protocol';
+import { commandsIn } from './commands';
 import { CHECKED_MAX, SLOWED, THUMB_MAX, bodyUpTo, filedAs, filesLabel, mediaType, parseMetaFiles, pictureType, safeFileName, sha256Hex, stripMetadata, thumbnail } from './files';
 import { NO_CASES, applyCases, mendMember, readCases, readCasesGroup, readGain, readItem } from './cases';
 import { CHANNEL_ID, MSG_ID, USER_ID, readFrame } from './frames';
@@ -217,6 +219,7 @@ function encodeMeta(fields: MetaFields): string | undefined {
   if (fields.here) out.here = true;
   if (fields.files?.length) out.files = fields.files;
   if (fields.dir && fields.dir !== '/') out.dir = fields.dir;
+  if (fields.cmds?.length) out.cmds = fields.cmds;
   if (fields.game) out.game = fields.game;
   return Object.keys(out).length > 0 ? JSON.stringify(out) : undefined;
 }
@@ -232,6 +235,7 @@ function decodeMeta(meta: string | undefined): MetaFields {
       here: m.here === true,
       files: m.files === undefined ? undefined : parseMetaFiles(m.files),
       dir: typeof m.dir === 'string' ? m.dir : undefined,
+      cmds: commandsIn(meta),
     };
   } catch {
     return {};
@@ -355,7 +359,7 @@ const MAX_KEY = 128;
 const MAX_REACTIONS = 64;
 const MAX_EMOJI = 64;
 /** The most entries of each list a server adds to one frame at a time. */
-const KEPT = { members: MAX_MEMBERS, formerNames: MAX_FORMER, voice: MAX_MEMBERS, presence: MAX_MEMBERS, memberInfo: MAX_MEMBERS } as const;
+const KEPT = { members: MAX_MEMBERS, formerNames: MAX_FORMER, formerBots: MAX_FORMER, voice: MAX_MEMBERS, presence: MAX_MEMBERS, memberInfo: MAX_MEMBERS } as const;
 type Kept = keyof typeof KEPT;
 
 /** Pokes shown at once; an older one gives way to a newer. */
@@ -445,6 +449,8 @@ export class ServerConn {
   members = $state<Record<string, Member>>({});
   /** Names of authors who are not members (anymore). */
   formerNames = $state<Record<string, string>>({});
+  /** Which of them were bots. */
+  formerBots = $state<Record<string, true>>({});
   /** Voice occupancy by user id (only users currently in a channel). */
   voice = $state<Record<string, VoiceState>>({});
   logs = $state<Record<string, ChannelLog>>({});
@@ -530,7 +536,7 @@ export class ServerConn {
 
   private hooks: ConnHooks;
   /** How many entries each list in `KEPT` has: counting 200 000 keys on every frame would cost more than the frame. */
-  private held: Record<Kept, number> = { members: 0, formerNames: 0, voice: 0, presence: 0, memberInfo: 0 };
+  private held: Record<Kept, number> = { members: 0, formerNames: 0, formerBots: 0, voice: 0, presence: 0, memberInfo: 0 };
   private ws: WebSocket | null = null;
   private phase: 'hello' | 'auth' | 'ready' = 'hello';
   private clientNonce = '';
@@ -840,6 +846,16 @@ export class ServerConn {
     return this.members[id]?.name ?? this.formerNames[id] ?? `${id.slice(0, 8)}…`;
   }
 
+  /** Whether this is a program and not a person, as an admin of this server said. */
+  isBot(id: string): boolean {
+    return (this.members[id] ?? { bot: this.formerBots[id] }).bot === true;
+  }
+
+  /** Whether the commands in this message are offered as buttons: a bot's, who is still one here, signed and stored. */
+  offers(m: UiMessage): boolean {
+    return m.verified === true && !m.pending && !m.failed && this.members[m.author]?.bot === true;
+  }
+
   /** Goes up with every change to who is called what. */
   private namesChanged = $state(0);
   private sameNameAt = -1;
@@ -1092,6 +1108,13 @@ export class ServerConn {
     if (which === 'members' || which === 'formerNames') this.namesChanged += 1;
   }
 
+  /** Keeps the name of someone who is not a member, and whether they are a bot. */
+  private former(m: MemberName): void {
+    this.put('formerNames', m.id, m.name);
+    if (m.bot) this.put('formerBots', m.id, true);
+    else this.drop('formerBots', m.id);
+  }
+
   /** Whether one more channel, or one more conversation, is taken. */
   private roomFor(kind: 'dm' | 'channel'): boolean {
     let n = 0;
@@ -1316,7 +1339,7 @@ export class ServerConn {
         break;
       case 'member':
         if (msg.member.gone) {
-          this.put('formerNames', msg.member.id, msg.member.name);
+          this.former(msg.member);
           this.drop('members', msg.member.id);
           this.drop('voice', msg.member.id);
           break;
@@ -1326,7 +1349,7 @@ export class ServerConn {
         if (this.me && msg.member.id === this.me.id) this.me = mendMember(msg.member);
         break;
       case 'members':
-        for (const m of msg.members) this.put('formerNames', m?.id, m.name);
+        for (const m of msg.members) this.former(m);
         break;
       case 'acted': {
         if (msg.id === this.leaveId) this.hooks.onLeft(this);
@@ -3244,7 +3267,8 @@ export class ServerConn {
 
   /** `picture` is a `data:` URL, or null to remove the picture. */
   setAvatar(picture: string | null): void {
-    if (this.has('avatar') && !(picture && this.isGuest)) this.send({ t: 'set_avatar', data: picture?.split(',')[1] });
+    // A bot has no picture of its own.
+    if (this.has('avatar') && !(picture && (this.isGuest || this.me?.bot))) this.send({ t: 'set_avatar', data: picture?.split(',')[1] });
   }
 
   setIcon(picture: string | null): void {
@@ -3410,6 +3434,10 @@ export class ServerConn {
   unban(user: string): void {
     this.act({ k: 'unban', user });
     this.send({ t: 'bans_get' });
+  }
+
+  setBot(user: string, on: boolean): void {
+    this.act({ k: 'bot', user, on });
   }
 
   voiceMute(user: string, on: boolean): void {

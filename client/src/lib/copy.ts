@@ -1,5 +1,6 @@
-// What a copied piece of the message list reads as (#75): one line per message, "Name (time): text",
-// with nothing of the layout in it (no names on their own lines, no times, no labels, no empty rows).
+// What a copied piece of the message list reads as (#75): in one message the text that is selected,
+// over more than one a line per message, "Name (time): text", with nothing of the layout in it (no
+// names on their own lines, no times, no labels, no empty rows).
 import type { Block, Inline } from './markup';
 
 /** One message the selection touches: who wrote it, when, and the part of its text that is selected. */
@@ -7,8 +8,8 @@ export interface CopyPart {
   name: string;
   time: string;
   text: string;
-  /** The whole message is selected, not only a part of its text. */
-  whole: boolean;
+  /** What is selected of it, as it is seen; empty for files, which `text` names. */
+  selected: string;
 }
 
 /** A message's text as it reads, line by line: marks dropped, quotes kept as "> ", code as typed. */
@@ -39,13 +40,13 @@ function tidy(text: string): string {
 }
 
 /**
- * The plain text for a copied selection. A part of one message's text is copied as it is;
- * anything more is one line per message, "Name (time): text". Messages with nothing selected
- * in their text are left out.
+ * The plain text for a copied selection. What is selected in one message, all of it or a part, is
+ * copied as it is; over more than one it is one line per message, "Name (time): text". Messages
+ * with nothing selected in their text are left out.
  */
 export function formatCopy(parts: CopyPart[]): string {
   const kept = parts.map((p) => ({ ...p, text: tidy(p.text) })).filter((p) => p.text);
-  if (kept.length === 1 && !kept[0].whole) return kept[0].text;
+  if (kept.length === 1) return tidy(kept[0].selected) || kept[0].text;
   return kept.map((p) => `${p.name} (${p.time}): ${p.text}`).join('\n');
 }
 

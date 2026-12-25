@@ -344,6 +344,7 @@
             key={fingerprint(me.id)}
             fullKey={me.id}
             src={conn.avatarOf(me.id)}
+            bot={conn.isBot(me.id)}
             background={myPicture}
             seed={myLook.seed}
             tier={myLook.tier}

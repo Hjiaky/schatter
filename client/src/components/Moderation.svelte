@@ -90,6 +90,8 @@
         const role = typeof a.role === 'string' && Object.hasOwn(ROLE_GIVEN, a.role) ? (a.role as Role) : null;
         return t(role ? ROLE_GIVEN[role] : 'dialogs.audit.roleOther', { name: who });
       }
+      case 'bot':
+        return a.on ? t('dialogs.audit.botOn', { name: who }) : t('dialogs.audit.botOff', { name: who });
       case 'timeout':
         if (!a.until) return t('dialogs.audit.timeoutEnded', { name: who });
         return reason === null

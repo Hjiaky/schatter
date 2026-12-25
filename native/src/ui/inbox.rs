@@ -53,6 +53,7 @@ struct DmRow {
     channel: String,
     peer: String,
     name: String,
+    bot: bool,
     mentions: u32,
     unread: bool,
 }
@@ -234,6 +235,7 @@ impl Client {
             .into_iter()
             .map(|d| DmRow {
                 name: cut(&state.name_of(&d.peer), 64),
+                bot: state.is_bot(&d.peer),
                 mentions: s.dm_mentions.get(&d.channel).copied().unwrap_or(0),
                 unread: s.dm_unread(&d),
                 channel: d.channel,
@@ -336,6 +338,7 @@ impl Client {
                         size: 20.0,
                         online: true,
                         speaking: false,
+                        bot: r.bot,
                     },
                     th,
                 ))
@@ -508,6 +511,7 @@ impl Client {
                                 size: 24.0,
                                 online,
                                 speaking: false,
+                                bot: self.is_bot(&s.key, &id),
                             },
                             th,
                         ))
@@ -789,6 +793,7 @@ impl Client {
                     size: 32.0,
                     online: true,
                     speaking: false,
+                    bot: self.is_bot(&e.server, &e.from),
                 },
                 th,
             ))

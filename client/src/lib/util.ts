@@ -119,6 +119,27 @@ export function faceOf(id: string, mouth = '_'): string {
   return left + mouth + right;
 }
 
+/** An eye of a bot's face, on a face 36 wide. */
+export interface BotEye {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  hollow?: boolean;
+}
+const BOT_EYES: [BotEye, BotEye][] = [
+  [{ x: 9, y: 11.5, w: 6, h: 6 }, { x: 21, y: 11.5, w: 6, h: 6 }],
+  [{ x: 9, y: 11.5, w: 6, h: 6, hollow: true }, { x: 21, y: 11.5, w: 6, h: 6, hollow: true }],
+  [{ x: 8, y: 13, w: 8, h: 4 }, { x: 20, y: 13, w: 8, h: 4 }],
+  [{ x: 9.5, y: 10.5, w: 4, h: 8 }, { x: 22.5, y: 10.5, w: 4, h: 8 }],
+  [{ x: 9, y: 11.5, w: 6, h: 6, hollow: true }, { x: 21, y: 13, w: 6, h: 3 }],
+];
+/** How far a bot's mouth is open for each mouth of `TALKING`. */
+export const BOT_MOUTH: Record<string, number> = { _: 2, '.': 2, u: 3, o: 4, O: 6 };
+
+/** The square eyes of the bot with this key: the same for everyone, like `faceOf`. */
+export const botEyes = (id: string): [BotEye, BotEye] => BOT_EYES[hueOf(id) % BOT_EYES.length];
+
 export function initials(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
   if (parts.length === 0) return '?';

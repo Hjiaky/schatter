@@ -494,6 +494,51 @@ everything at once, the older messages included: they are sent `ready`, and
 a client then asks again for logs it held, since what it was told of their
 beginning no longer holds.
 
+### Bots
+
+A bot is a member like any other: a key of its own, an invite, the same
+rights, budgets and signatures. What sets it apart is that an admin said
+so (feature `bot`): `act {"k":"bot","user","on"}`, about someone below
+them, logged like every action. `bot: true` then stands in the member, in
+`ready` and in every `member` frame, and with the name of one who left
+(`members`). Nobody says it about themselves, and a bot nobody marked is
+shown as a person: the server cannot tell. The word belongs to the key and
+outlives leaving, so a bot does not shed it by joining again.
+
+A bot has no picture of its own. Marking one takes its picture away, and
+`set_avatar` with a picture is refused from then on, so that no bot passes
+for a person. Both clients draw every bot as a robot, whatever else they
+are told: as round as everyone, with square eyes that follow from its key
+and an antenna, and "bot" next to the name.
+
+A bot's message can offer commands: `cmds` in its `meta`, 1 to 8 different
+strings, each a `/`, a letter or digit and at most 48 characters in all,
+on one line, with nothing invisible and no white space but single spaces
+(`limits.commands`, `limits.command`; `command_ok` in `proto/`, which
+server and core take from there, `commandOk` in `client/src/lib/commands.ts`, with the same test list).
+They are signed with the message. The server takes them from bots alone
+and refuses the message otherwise; an edit by someone who is no bot any
+more may keep the commands that are there and bring no others.
+
+A client shows them as buttons under the message, in the look of the
+line of formats: each shows what it types. **What is on the button is what
+is said.** A press sends exactly that text as an ordinary message, signed
+by whoever pressed, in the channel, for everyone there to see; there is no
+other effect and nothing hidden in it. That is why a command is short,
+readable and starts with a sign: a bot cannot have someone say words they
+did not see. Buttons are shown only under a message that verified and
+whose author is a bot now. They work in any client that does not know
+them, too: the command can be typed. When a draft starts with `/`, the
+commands offered by the messages loaded in the channel stand above the
+composer where the formats do, the newest first, at most 12; choosing one
+writes it and does not send it. The web client and the native one do all
+of this alike.
+
+A program that is a bot is built on the Rust core: `commands_meta` makes
+the `meta` for `Session::say` (and nothing a server would refuse),
+`State::is_bot` and `State::commands_of` say who is a bot and which
+commands may be offered under a message, by the rules above.
+
 ### Versions
 
 The schema version lives in SQLite's `user_version`. A binary migrates an
@@ -509,6 +554,7 @@ comes with a new schema version, even if no table changes, so that the older
 binary refuses the database: version 16 marks that the role `regular` may be
 stored. Version 17 brings `users.join_seq` (see [Guests](#guests)); for
 people who were there already it is worked out from when they joined.
+Version 18 brings `users.bot` (see [Bots](#bots)).
 A server lists its
 capabilities in `features` (in `/api/info` and the handshake) and a client
 offers only what is listed, because one client talks to servers of many
@@ -1660,7 +1706,18 @@ draw the pictures out of cases as Chromium does
   1.5 s, not in its first five seconds; held,
   it gives up pictures, and it is let go after ten seconds with half its
   bit rate or more, 30 s after it was held at the earliest and twice as
-  long each time it fell again (four minutes at most). Who encodes is
+  long each time it fell again (four minutes at most). A screen is watched
+  for what happens on it now, so nothing of it is kept for later, in
+  either kind: while the oldest packet of its pictures has waited more
+  than 100 ms to go out (`Call::screen_behind`), the share makes no
+  picture (`Taker::room`), and the next one shows the screen as it is
+  then. Should pictures wait for half a second all the same, the core takes
+  no more of them until those have gone, and asks for a whole one to go on
+  from. What waits is str0m's queue, sent at the pace of the estimate; the
+  core tells it the time after each packet without a timer in between,
+  whose shortest wait would hold a share to some six megabits a second.
+  The sound's time runs on through its pauses, as the pictures' does: a
+  browser would hold the pictures back for a sound that lags. Who encodes is
   behind one interface (`crates/video/src/encode.rs`): OpenH264
   (`encoder.rs`), or the graphics card where the settings ask for it (off unless
   switched on, as in the desktop app; a share that runs follows the
@@ -2399,7 +2456,10 @@ draw the pictures out of cases as Chromium does
   as its identity (`Conn::who`) and sends a name, a picture or a card's
   picture only to that identity's servers; another identity for a server
   is a new connection. The window's `me` for a server is the key the core
-  held the server to (`ready.me`). An identity's file (`.schatter-identity`
+  held the server to (`ready.me`). Where that is someone else than before,
+  the window keeps nothing of the one before (`Server::gone_to_as`), and
+  the worker leaves the call, or the one still being joined, before it
+  connects (`voice_ends_on`). An identity's file (`.schatter-identity`
   as this program writes it, JSON as the web client does) is told by what
   is in it, never by its name: dropped anywhere, picked as an attachment
   or for the file browser, it is held back and never sent, and offered to
@@ -3810,6 +3870,12 @@ numbers:
     what was written meanwhile. With the mode on, a frame of a channel
     without a list costs what one with a list always did: a read of who
     the members are.
+38. Bots (see [Bots](#bots)) leave these open. Who is a
+    bot is the server's word, as roles are: a hostile server can call a
+    person one, or a bot none, but not put a command under a message its
+    author did not sign. A command names no bot: where two in a channel
+    know `/help`, both are asked. A bot can still have a picture of its
+    choosing behind its card.
 
 ## Encryption
 

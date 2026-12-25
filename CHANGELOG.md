@@ -3,6 +3,40 @@
 The version number belongs to the desktop app. The web client is served by
 the server and gets the same changes as soon as the server is updated.
 
+## Unreleased
+
+**Bots**
+- An admin can mark a member as a bot, in the menu of a person. A bot is
+  always shown as a robot, with square eyes and an antenna, and has no
+  picture of its own.
+- A bot can put commands under its messages, as buttons that look like the
+  line of formats. A press sends exactly what is on the button as your own
+  message, for everyone in the channel to see.
+- Type `/` to see the commands of the bots in a channel.
+- All of this is in the Rust client too.
+
+**Chat**
+- Ctrl+C copies the text you selected, also when it is all of a message.
+  The name and the time are only added where more than one message is
+  selected. In the Rust client too, where "Copy text" and "Select all" now
+  stand first in the menu of a message.
+
+**Rust client**
+- Whoever watches your screen sees it as it is now. A share of more than
+  some six megabits a second fell further and further behind, after some
+  minutes by a minute. What the connection does not carry is left out, not
+  shown later.
+- Changing the identity for a server takes hold at once: nothing of the
+  one before stays in the window (who is in the voice channel, what you
+  may do, conversations), and a call it was in ends.
+- Import a file and every other button that asks for a file say so when
+  the system's file window cannot be opened, and that it is on its way
+  when it takes long.
+- "Ask me which screen again" asks at once while you are sharing, and
+  otherwise says that it will the next time.
+- The pictures of a large collection no longer flicker while a case is
+  opened.
+
 ## 0.1.14 (2026-12-23)
 
 **Rust client**

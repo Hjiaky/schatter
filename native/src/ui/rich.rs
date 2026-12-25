@@ -1124,7 +1124,7 @@ impl Client {
             ..Default::default()
         };
         tx.save_file(options, move |s: &mut Client, picked, _| {
-            if let Ok(Some(to)) = picked {
+            if let Some(to) = s.file_picked(picked) {
                 if !at.is_empty() {
                     s.saving(name.clone(), at);
                 }

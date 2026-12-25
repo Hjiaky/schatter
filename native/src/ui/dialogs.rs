@@ -1405,7 +1405,7 @@ impl Client {
         tx.open_files(
             FileDialogOptions::default(),
             move |s: &mut Client, paths, tx| {
-                if let Ok(Some(paths)) = paths {
+                if let Some(paths) = s.file_picked(paths) {
                     s.upload_into(server, channel, folder, paths, tx);
                 }
             },
@@ -1709,13 +1709,13 @@ impl Client {
         }
     }
 
-    /// Copy and Select all, for a selection outside the messages, where
+    /// Copy text and Select all, for a selection outside the messages, where
     /// the desktop draws no menu of its own.
     fn selection_menu(&self, selected: &str, all: &str) -> Vec<El> {
         let th = &self.th;
         let (selected, all) = (selected.to_owned(), all.to_owned());
         vec![
-            parts::menu_item("sel-copy", None, t("common.copy"), false, th)
+            parts::menu_item("sel-copy", None, t("native.menu.copyText"), false, th)
                 .px(S2)
                 .on_press_tx(move |s: &mut Client, tx| {
                     tx.copy(selected.clone());
@@ -1992,13 +1992,18 @@ impl Client {
                     th,
                 )
                 .on_press(|this: &mut Client| {
-                    if let Err(why) = this.store.set_portal_token(None) {
-                        log::info!("the screen's token is not let go: {why}");
-                    }
-                    this.trace(|| "share asks again".into());
+                    // One that runs asks at once; else that it will is
+                    // said below, as nothing else is to be seen of it.
+                    this.share_asks = !this.voice.sharing;
+                    this.send(Cmd::AskScreen);
                 }),
             );
-            targets_list = targets_list.child(parts::hint(t("native.share.portalAskNote"), th));
+            let note = if self.share_asks && !self.voice.sharing {
+                "native.share.portalAsks"
+            } else {
+                "native.share.portalAskNote"
+            };
+            targets_list = targets_list.child(parts::hint(t(note), th));
         }
         // Text or a game: asked where sharing starts, as the web client
         // asks it, and taken by a share that runs.
@@ -5290,6 +5295,8 @@ fn describe(act: &str, names: &Names<'_>) -> String {
             &[("name", &user())],
         ),
         "unban" => tp("dialogs.audit.unban", &[("name", &user())]),
+        "bot" if yes("on") => tp("dialogs.audit.botOn", &[("name", &user())]),
+        "bot" => tp("dialogs.audit.botOff", &[("name", &user())]),
         "voice_mute" if yes("on") => tp("dialogs.audit.voiceMuted", &[("name", &user())]),
         "voice_mute" => tp("dialogs.audit.voiceUnmuted", &[("name", &user())]),
         "voice_kick" => tp("dialogs.audit.voiceKick", &[("name", &user())]),
@@ -5868,6 +5875,14 @@ mod tests {
                 json!({"k": "acl_set", "channel": "c1", "perm": "view", "subjects": ["r:regular"]}),
                 "changed access to the channel general — See the channel: Members and up",
             ),
+            (
+                json!({"k": "bot", "user": "u", "on": true}),
+                "marked <u> as a bot",
+            ),
+            (
+                json!({"k": "bot", "user": "u", "on": false}),
+                "said <u> is not a bot",
+            ),
             (json!({"k": "cases", "on": true}), "switched cases on"),
             (json!({"k": "cases", "on": false}), "switched cases off"),
             (json!({"k": "cases"}), "changed the settings for cases"),
@@ -6032,6 +6047,8 @@ mod tests {
             j(serde_json::json!({"k": "server_update", "invites_by": "member"})),
             j(serde_json::json!({"k": "server_update", "invites_by": "mod"})),
             j(serde_json::json!({"k": "server_update", "name": "New", "invites_by": "mod"})),
+            j(serde_json::json!({"k": "bot", "user": ida, "on": true})),
+            j(serde_json::json!({"k": "bot", "user": ida, "on": false})),
             j(serde_json::json!({"k": "tables", "on": true})),
             j(serde_json::json!({"k": "tables", "on": false})),
             j(serde_json::json!({"k": "cases", "on": true})),
