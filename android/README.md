@@ -53,6 +53,23 @@ the core reads messages with `native/`'s parser. So they cannot fall behind.
 - Comments and commit messages as in the rest of the repository: plain
   sentences that say why.
 
+## Notifications without a push service
+
+Schatter has no push server and uses nobody else's, so a phone hears of a
+message only while it is connected. The person chooses (behind the bell, and
+told once when they come back to something that was said to them meanwhile):
+
+- **off**, as it is at first: Android pauses the app soon after it is left,
+  and what was written shows when it is opened again;
+- **staying connected**: `ConnectedService` keeps the app running, with a
+  quiet notification, also after the phone was started again. Its type is
+  `specialUse`, because no other one would be true (`platform/Connected.kt`).
+
+What is told is decided as in the web client (`platform/Attention.kt`, the
+list in `platform/InboxList.kt`) and shown by `platform/Notifier.kt`. One
+thing is the phone's own: connected again after a gap while nobody looks, it
+reads up on what is unread and puts it through the same rules.
+
 ## Building and testing
 
 Needs the Android SDK (platform 37), a JDK 21, Rust 1.95 and, for an APK, the

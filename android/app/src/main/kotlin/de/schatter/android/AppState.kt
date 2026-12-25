@@ -11,9 +11,12 @@ import de.schatter.android.core.Lookups
 import de.schatter.android.core.NativeDoor
 import de.schatter.android.core.Own
 import de.schatter.android.core.Server
+import de.schatter.android.platform.Connected
+import de.schatter.android.platform.Inbox
 import de.schatter.android.platform.KeystoreSeal
 import de.schatter.android.platform.OwnPictures
 import de.schatter.android.platform.PhoneVoice
+import de.schatter.android.platform.Notifier
 import de.schatter.android.platform.Seal
 import de.schatter.android.platform.Store
 import de.schatter.android.ui.Nav
@@ -42,6 +45,9 @@ class AppState(val context: Context, door: Door = NativeDoor, seal: Seal = Keyst
     val nav = Nav()
     /** What is being written, by channel, and the drafts of it. */
     val composers = Composers(context, scope, core, nav)
+    /** The bell's list; [Inbox.unread] is how many of it. */
+    val inbox = Inbox(context, scope)
+    val connected = Connected(this)
     val lookups = Lookups(core, scope)
     val pictures = Pictures(core, scope, Pictures.room(context))
     val pokes = Pokes(this)
@@ -49,6 +55,8 @@ class AppState(val context: Context, door: Door = NativeDoor, seal: Seal = Keyst
     private val _identities = MutableStateFlow(store.identities { secret, name -> core.identityOf(secret, name).getOrNull() })
     /** The person's identities; the first is the one used where none is named. Empty: nobody yet. */
     val identities: StateFlow<List<Own>> = _identities.asStateFlow()
+
+    val notifier = Notifier(this)
 
     private var kept: List<Kept> by mutableStateOf(store.servers())
 
@@ -67,6 +75,8 @@ class AppState(val context: Context, door: Door = NativeDoor, seal: Seal = Keyst
         broken = core.start(_identities.value, kept, context.cacheDir.resolve("core").path)
         // What of the microphone is sent: once now, for the next call, and whenever it is changed.
         scope.launch { store.settings.map { it.gate }.distinctUntilChanged().collect { core.voice.gate(it.mode, it.suppress, it.threshold, it.hold, it.level) } }
+        connected.start()
+        notifier.start()
         scope.launch {
             // The name a server goes by is kept for when it cannot be reached.
             core.servers.map { all -> all.mapNotNull { s -> s.info?.let { s.address to it.name } } }.distinctUntilChanged()
@@ -87,6 +97,7 @@ class AppState(val context: Context, door: Door = NativeDoor, seal: Seal = Keyst
     /** Ends all of it: the call, its sound, the core. A phone ends the whole process; a test has the next app in the same one. */
     fun close() {
         phone.stop()
+        connected.stop()
         scope.cancel()
         core.stop()
     }

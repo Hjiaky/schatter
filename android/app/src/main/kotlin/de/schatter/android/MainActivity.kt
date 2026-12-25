@@ -28,7 +28,7 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         state.core.front(true)
-        state.core.wake()
+        state.connected.wake()
         state.phone.ask = ask
         state.phone.front()
     }
@@ -46,8 +46,7 @@ class MainActivity : ComponentActivity() {
     /** An invite shared to the app, or a notification that was tapped. */
     private fun take(intent: Intent?) {
         val server = intent?.getStringExtra(EXTRA_SERVER)
-        val channel = intent?.getStringExtra(EXTRA_CHANNEL)
-        if (server != null && channel != null) return state.open(server, channel)
+        if (server != null) return state.notifier.open(server, intent.getStringExtra(EXTRA_CHANNEL), intent.getStringExtra(EXTRA_MESSAGE))
         val text = if (intent?.action == Intent.ACTION_SEND) intent.getStringExtra(Intent.EXTRA_TEXT) else intent?.dataString
         if (text != null) state.nav.shared = text.take(4000)
     }
@@ -55,5 +54,6 @@ class MainActivity : ComponentActivity() {
     companion object {
         const val EXTRA_SERVER = "server"
         const val EXTRA_CHANNEL = "channel"
+        const val EXTRA_MESSAGE = "message"
     }
 }
