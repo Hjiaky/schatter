@@ -81,7 +81,7 @@ node e2e/perf.mjs && node e2e/perf.mjs --desktop   # same needs, and `npm ci` in
 (cd native && cargo fmt --all && cargo clippy --workspace --all-targets && cargo test --workspace && ./e2e.sh && ./interop.sh)
 
 # after a change under android/, core/, proto/, native/crates/ or client/src/locales (needs the Android SDK, android/README.md):
-(cd android/rust && cargo fmt --all && cargo clippy --all-targets && cargo test)
+(cd android/rust && cargo fmt && cargo clippy --all-targets && cargo test)
 (cd android && ./gradlew :app:testDebugUnitTest :app:lintDebug -Pabi=x86_64)
 
 # after a change under server/, core/ or proto/: the fuzz and attack crates, each its own workspace, still build
