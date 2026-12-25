@@ -175,8 +175,6 @@ export default {
     'Android no longer asks for the microphone. You can allow it in the phone’s settings, under Permissions.',
   'android.settings.voice.allow': 'Allow the microphone',
   'android.settings.voice.noMic': 'The microphone cannot be used right now. Another app may have it.',
-  'android.settings.messages.notify': 'Notify me about new messages',
-  'android.settings.messages.denied': 'Android does not let Schatter show notifications. You can allow them in the phone’s settings.',
   'android.settings.messages.which': 'Which messages count',
   'android.settings.messages.whichHint': 'Every one, only mentions or none: chosen per server and per channel.',
   'android.settings.about.version': 'Schatter for Android <mono>{version}</mono>, build <mono>{build}</mono>',

@@ -177,9 +177,6 @@ const de: Record<keyof typeof en, string> = {
     'Android fragt nicht mehr nach dem Mikrofon. Du kannst es in den Einstellungen des Telefons unter „Berechtigungen“ erlauben.',
   'android.settings.voice.allow': 'Mikrofon erlauben',
   'android.settings.voice.noMic': 'Das Mikrofon lässt sich gerade nicht nutzen. Vielleicht verwendet es eine andere App.',
-  'android.settings.messages.notify': 'Mich über neue Nachrichten benachrichtigen',
-  'android.settings.messages.denied':
-    'Android lässt Schatter keine Benachrichtigungen zeigen. Du kannst sie in den Einstellungen des Telefons erlauben.',
   'android.settings.messages.which': 'Welche Nachrichten zählen',
   'android.settings.messages.whichHint': 'Alle, nur Erwähnungen oder keine: gewählt wird pro Server und pro Kanal.',
   'android.settings.about.version': 'Schatter für Android <mono>{version}</mono>, Build <mono>{build}</mono>',

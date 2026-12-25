@@ -34,4 +34,15 @@ class WordsTest {
             assertTrue(key, holes.findAll(text).all { it.value in known })
         }
     }
+
+    /** `has("x")`: what no server says is never offered, and nobody notices. */
+    @Test
+    fun everyFeatureAskedForIsOneAServerHas() {
+        val proto = File("../../server/src/proto.rs").readText().substringAfter("pub const FEATURES").substringBefore("];")
+        val known = Regex(""""(\w+)"""").findAll(proto).map { it.groupValues[1] }.toSet()
+        val asked = File("src/main/kotlin").walk().filter { it.extension == "kt" }
+            .flatMap { f -> Regex("""\bhas\("(\w+)"\)""").findAll(f.readText()).map { f.name to it.groupValues[1] } }.toList()
+        assertTrue(known.size > 20 && asked.size > 10)
+        assertEquals(emptyList<Any>(), asked.filter { it.second !in known })
+    }
 }

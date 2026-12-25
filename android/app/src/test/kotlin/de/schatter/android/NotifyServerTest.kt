@@ -120,7 +120,7 @@ class NotifyServerTest {
         val answer = at(there)!!.logs[general]!!.messages.last()
         app.core.chat.react(there, general, answer.id, "⛵", true)
         until { app.inbox.entries.firstOrNull { it.kind == InboxKind.REACTION && it.text == "It floats." } }
-        app.core.poke(there, olivia.id, "come")
+        app.scope.launch { app.core.poke(there, olivia.id, "come") }
         until { manager.activeNotifications.firstOrNull { it.tag == "poke ${link.address} ${gus.id}" } }
 
         // A conversation that is not there yet, muted afterwards through the server.

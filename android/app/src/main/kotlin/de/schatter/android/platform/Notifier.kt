@@ -668,11 +668,8 @@ class Notifier(private val app: AppState) {
             val states = core.servers.map { all -> all.firstOrNull { it.address == server } }
             if (withTimeoutOrNull(20_000) { states.first { it?.ready == true } }?.hasChat(channel) != true || !there()) return@launch
             if (!known) app.open(server, channel)
-            if (message == null) return@launch
-            // The screen asks for the newest page when it opens: asked before that, the place would be lost to it.
-            delay(300)
-            val log = withTimeoutOrNull(5_000) { states.map { it?.logs?.get(channel) }.first { it?.loaded == true } }
-            if (there() && log?.messages?.none { it.id == message } == true) core.chat.around(server, channel, message)
+            // It scrolls there and lights up, whether the list has the message already or not.
+            if (message != null) core.chat.around(server, channel, message)
         }
     }
 
