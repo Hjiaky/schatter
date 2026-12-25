@@ -99,6 +99,40 @@ async fn what_the_server_answers_comes_as_a_frame() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_poke_is_answered_under_the_id_it_was_sent_with() {
+    let server = server().await;
+    let url = server.url.clone();
+    let mut olivia = App::start("Olivia");
+    olivia.join(&server, ("claim", &server.claim)).await;
+    let invite = olivia.invite(&server).await;
+    let mut gus = App::start("Gus");
+    gus.join(&server, ("invite", &invite)).await;
+
+    let id = "fedcba9876543210fedcba9876543210";
+    let poke = |id: &str, text: &str| {
+        json!({ "area": "server", "t": "poke", "server": url, "id": id,
+            "user": gus.id, "text": text })
+    };
+    olivia.send(poke(id, "come"));
+    olivia
+        .wait("answer", |u| {
+            u["frame"]["t"] == "poked" && u["frame"]["id"] == id
+        })
+        .await;
+    // What is refused on this side, before it is sent, names it as well.
+    let bad = "0123456789abcdef0123456789abcdef";
+    olivia.send(poke(bad, "two\nlines"));
+    olivia
+        .wait("refusal", |u| {
+            u["frame"]["t"] == "error" && u["frame"]["ref"] == bad
+        })
+        .await;
+    let came = gus.wait("poke", |u| u["frame"]["t"] == "poke").await;
+    assert_eq!(came["frame"]["text"], "come");
+    assert_eq!(came["frame"]["from"], olivia.id);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_server_with_another_key_is_not_let_in() {
     let server = server().await;
     let own = schatter_android::pure::identity_new("Olivia");

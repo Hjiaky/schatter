@@ -16,8 +16,8 @@ fun Server.conversationWith(user: String): Dm? = dms.firstOrNull { it.peer == us
 /** Messages to us that wait in a conversation. */
 fun Server.mentions(dm: Dm): Int = dmMentions[dm.channel] ?: 0
 
-/** Whether one may write to [user] alone, or poke them: a guest only whom they have a conversation with. */
-fun Server.mayWriteTo(user: String): Boolean = !isGuest || conversationWith(user) != null
+/** Whether whoever had this key is no member here (any more). */
+fun Server.isGone(user: String): Boolean = members[user].let { it == null || it.gone }
 
 /**
  * Puts a conversation away or takes it out again; the server answers with how it is now. It is put

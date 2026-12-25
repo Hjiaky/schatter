@@ -177,7 +177,8 @@ internal fun Away(server: Server) {
             else -> why(server)
         }
         Say(text, Modifier.weight(1f).padding(vertical = S2), Small, look.text2, lines = 3)
-        if (!waiting) Box(Modifier.press({ app.core.retry(server.address) }).heightIn(min = Touch).padding(horizontal = S3), Alignment.Center) {
+        if (server.changed) Button(t("sidebar.conn.trustIdentity"), { app.trust(server.address) }, kind = Kind.DANGER)
+        else if (!waiting) Box(Modifier.press({ app.core.retry(server.address) }).heightIn(min = Touch).padding(horizontal = S3), Alignment.Center) {
             Say(t(if (server.status == Status.OFFLINE) "sidebar.conn.tryNow" else "sidebar.conn.tryAgain"), style = SmallStrong, lines = 1)
         }
     }

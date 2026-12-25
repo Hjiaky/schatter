@@ -18,6 +18,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.Density
@@ -115,6 +116,7 @@ private fun AppState.opened(): Pair<String, String>? {
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [36], qualifiers = "w411dp-h891dp-xhdpi", application = android.app.Application::class)
 class ConversationsTest {
+    @get:Rule(order = Apps.FIRST) val apps = Apps()
     @get:Rule val compose = createComposeRule()
     private val door = ScriptDoor()
     private lateinit var app: AppState
@@ -142,7 +144,7 @@ class ConversationsTest {
     private fun until(done: () -> Boolean) = compose.waitUntil(5000) { shadowOf(Looper.getMainLooper()).idle(); done() }
 
     private fun drawer() {
-        compose.runOnUiThread { app.showDms(); app.nav.drawer = Nav.Drawer.NAV }
+        compose.runOnUiThread { app.openDms(); app.nav.drawer = Nav.Drawer.NAV }
         settle()
     }
 
@@ -263,15 +265,15 @@ class ConversationsTest {
         compose.runOnUiThread { app.open(Water.URL, Water.BOATS); app.open(Harbor.URL, Harbor.MEI) }
         assertEquals(Harbor.MEI, app.channelOf(harbor()))
         // Back to a server: a channel of its own, never the conversation.
-        compose.runOnUiThread { app.showOwn(Water.URL) }
+        compose.runOnUiThread { app.show(Water.URL) }
         assertEquals(Water.BOATS, app.channelOf(app.core.server(Water.URL)!!))
         // And back: the conversation last open, as long as nothing new is in it.
-        compose.runOnUiThread { app.showDms() }
+        compose.runOnUiThread { app.openDms() }
         assertEquals(Harbor.URL, app.nav.server)
         assertEquals(Harbor.MEI, app.channelOf(harbor()))
-        compose.runOnUiThread { app.showOwn(Water.URL) }
+        compose.runOnUiThread { app.show(Water.URL) }
         tell(Harbor.dms(Harbor.URL, Harbor.dm(Harbor.MEI, Harbor.mei, 60, 12))) { harbor().dms.size == 1 }
-        compose.runOnUiThread { app.showDms() }
+        compose.runOnUiThread { app.openDms() }
         assertNull(app.opened())
         settle()
         compose.onNodeWithText("Pick a conversation on the left.").assertExists()
@@ -349,6 +351,47 @@ class ConversationsTest {
         settle()
     }
 
+    /** Where they are found: a section for each server, among the settings of messages. */
+    @Test
+    fun whoMayWriteIsAmongTheSettings() {
+        start(settings = german)
+        compose.runOnUiThread { app.nav.to(Place.Settings("messages")) }
+        settle()
+        compose.onNodeWithText("Direktnachrichten · Harbor").performScrollTo()
+        shot("settings-page")
+        compose.onAllNodesWithText("Mitglieder dürfen mir eine Direktnachricht schreiben").assertCountEquals(2)
+    }
+
+    /** What is said over the composer, which closes only where nobody is left to read it. */
+    @Test
+    fun whatIsInTheWayIsSaidWhereOneWrites() {
+        start()
+        tell(Harbor.online(""""${Harbor.mei}"""")) { harbor().blocked.isNotEmpty() }
+        compose.runOnUiThread { app.open(Harbor.URL, Harbor.MEI) }
+        shot("blocked")
+        compose.runOnUiThread { app.open(Harbor.URL, Harbor.GONE) }
+        shot("gone")
+    }
+
+    /** A page that waits for a refusal shows it itself: it is not said twice. */
+    @Test
+    fun aRefusalIsSaidOnce() {
+        start()
+        val heard = kotlinx.coroutines.CompletableDeferred<Unit>()
+        app.scope.launch { app.core.awaiting(Harbor.URL) { heard.await() } }
+        val frames = mutableListOf<Boolean>()
+        app.scope.launch { app.core.frames.collect { frames += it.awaited } }
+        settle()
+        tell(Harbor.error("bad", "Not a picture.")) { frames.size == 1 }
+        assertEquals(listOf(true), frames)
+        assertNull(app.nav.remark)
+        heard.complete(Unit)
+        settle()
+        // A block has no page that waits for it.
+        tell(Harbor.error("bad", "You can block at most 1000 people.")) { app.nav.remark != null }
+        assertEquals("You can block at most 1000 people.", app.nav.remark)
+    }
+
     @Test fun settingsDark() = settings(1f, dark).also { shot("settings") }
     @Test fun settingsGerman() = settings(1.5f, german).also { shot("settings-german-large") }
 }
@@ -357,6 +400,7 @@ class ConversationsTest {
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = android.app.Application::class)
 class ConversationsServerTest {
+    @get:Rule(order = Apps.FIRST) val apps = Apps()
     private lateinit var server: Process
     private lateinit var data: File
     private lateinit var claim: String
@@ -372,12 +416,11 @@ class ConversationsServerTest {
         val out = server.inputStream.bufferedReader()
         claim = generateSequence { out.readLine() }.firstNotNullOf { Regex("""https?://\S+#claim=\S+""").find(it)?.value }
         Thread { out.forEachLine { } }.apply { isDaemon = true }.start()
-        app = AppState(ApplicationProvider.getApplicationContext(), seal = OpenSeal)
+        app = apps.add(AppState(ApplicationProvider.getApplicationContext(), seal = OpenSeal))
     }
 
     @After
     fun stop() {
-        app.core.stop()
         server.destroy()
         data.deleteRecursively()
     }

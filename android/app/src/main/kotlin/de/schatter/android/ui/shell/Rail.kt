@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import de.schatter.android.core.Server
+import de.schatter.android.core.putAway
 import de.schatter.android.ui.Place
 import de.schatter.android.ui.app
 import de.schatter.android.ui.parts.Count
@@ -76,8 +77,8 @@ fun Rail(servers: List<Server>, edge: Dp = 0.dp) {
         item("dms") {
             val mentions = servers.sumOf { s -> s.dmMentions.values.sumOf { it.toLong() } }.coerceIn(0, 9999).toInt()
             // One that was put away counts again once something new is in it.
-            val unread = servers.any { s -> s.dms.any { d -> s.unread(d) && (d.archived == null || d.lastSeq > d.archived) } }
-            Entry(t("sidebar.section.directMessages"), nav.dms, app::showDms, mentions, unread) {
+            val unread = servers.any { s -> s.dms.any { d -> s.unread(d) && !d.putAway } }
+            Entry(t("sidebar.section.directMessages"), nav.dms, app::openDms, mentions, unread) {
                 Icon("chat", color = if (nav.dms) look.onAccent else look.text2)
             }
         }
@@ -85,7 +86,7 @@ fun Rail(servers: List<Server>, edge: Dp = 0.dp) {
         item("rule") { Box(Modifier.size(24.dp, 2.dp).background(look.fill, RoundedCornerShape(RadiusXs))) }
         items(servers, key = { it.address }) { s ->
             val on = !nav.dms && s.address == nav.server
-            Entry(s.name, on, { app.showOwn(s.address) }, s.ownMentions(), s.ownUnread(), onLong = { nav.up(Place.ServerMenu(s.address)) }) {
+            Entry(s.name, on, { app.show(s.address) }, s.ownMentions(), s.ownUnread(), onLong = { nav.up(Place.ServerMenu(s.address)) }) {
                 val icon = picture(s, "icon", s.info?.icon)
                 val away = Modifier.alpha(if (s.ready) 1f else 0.45f)
                 if (icon != null) Image(icon, null, away.fillMaxSize(), contentScale = ContentScale.Crop)

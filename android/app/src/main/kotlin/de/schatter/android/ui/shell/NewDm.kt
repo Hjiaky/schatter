@@ -25,7 +25,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import de.schatter.android.core.Member
 import de.schatter.android.core.Server
-import de.schatter.android.core.mayWriteTo
 import de.schatter.android.ui.Words
 import de.schatter.android.ui.app
 import de.schatter.android.ui.parts.Avatar
@@ -33,6 +32,7 @@ import de.schatter.android.ui.parts.Field
 import de.schatter.android.ui.parts.Say
 import de.schatter.android.ui.parts.Sheet
 import de.schatter.android.ui.parts.press
+import de.schatter.android.ui.people.canReach
 import de.schatter.android.ui.t
 import de.schatter.android.ui.theme.*
 import java.text.Collator
@@ -41,7 +41,7 @@ import java.text.Collator
 @Composable
 private fun people(s: Server): List<Member> = remember(s.members, s.dms, s.me, s.info, Words.language) {
     val byName = Collator.getInstance(Words.locale)
-    s.members.values.filter { !it.gone && it.id != s.me?.id && s.mayWriteTo(it.id) }
+    s.members.values.filter { !it.gone && it.id != s.me?.id && s.canReach(it.id) }
         .map { it to byName.getCollationKey(it.name) }
         .sortedWith(compareByDescending<Pair<Member, java.text.CollationKey>> { it.first.online }.thenBy { it.second })
         .map { it.first }

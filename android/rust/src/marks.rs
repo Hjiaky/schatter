@@ -1,8 +1,8 @@
 //! What is unread, kept up between two logins. The server says it with a
-//! login; from then on the core moves only the positions of channels, so
-//! what this client adds is here: where reading starts in a channel the
-//! server has no position for, the positions of conversations, and how many
-//! messages wait that call this person (`onMessage` and `onReady` in
+//! login; from then on the core moves how far channels and conversations go
+//! and were read, and what this client adds is here: where reading starts in
+//! a channel the server has no position for, and how many messages wait that
+//! call this person (`onMessage` and `onReady` in
 //! `client/src/lib/server.svelte.ts`).
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -45,14 +45,11 @@ impl Marks {
         match frame {
             Frame::Message { m } => (self.message(state, m, seen(&m.channel)), None),
             Frame::Read { channel, seq } => {
-                let Some(dm) = state.dms.iter_mut().find(|d| d.channel == *channel) else {
-                    return (false, None);
-                };
-                dm.read_seq = Some(*seq);
-                if *seq >= dm.last_seq {
-                    self.dms.remove(channel);
-                }
-                (true, None)
+                let to_the_end = state
+                    .dms
+                    .iter()
+                    .any(|d| d.channel == *channel && *seq >= d.last_seq);
+                (to_the_end && self.dms.remove(channel).is_some(), None)
             }
             Frame::DmSettings { blocked, .. } => {
                 self.blocked = blocked.iter().cloned().collect();
@@ -71,13 +68,12 @@ impl Marks {
         // Only what its author signed, and nothing of someone blocked: a
         // count they could raise would be theirs to ring.
         let counts = !seen && m.author != me && m.verified && !self.blocked.contains(&m.author);
-        if let Some(dm) = state.dms.iter_mut().find(|d| d.channel == m.channel) {
-            dm.last_seq = dm.last_seq.max(m.seq);
+        if state.dms.iter().any(|d| d.channel == m.channel) {
             if counts {
                 let n = self.dms.entry(m.channel.clone()).or_default();
                 *n = n.saturating_add(1);
             }
-            return true;
+            return counts;
         }
         let Some(at) = state.channels.iter().position(|c| c.id == m.channel) else {
             return false;
@@ -113,7 +109,7 @@ fn settle(state: &mut State, id: &str) -> Option<Request> {
 }
 
 /// Whether a message calls `me`: the server says so, or its author did.
-fn pings(m: &Message, me: &str) -> bool {
+pub(crate) fn pings(m: &Message, me: &str) -> bool {
     if m.ping {
         return true;
     }
@@ -209,5 +205,51 @@ mod tests {
             |_| false,
         );
         assert_eq!(marks.dms.len(), 1);
+    }
+
+    #[test]
+    fn a_conversation_counts_until_it_is_read_to_its_end() {
+        let (mut marks, mut state) = (Marks::default(), state());
+        marks.login(&mut state, &[]);
+        // As the engine does it: the core first, which moves the positions.
+        let take = |marks: &mut Marks, state: &mut State, frame: Frame, seen: bool| {
+            state.apply(&frame);
+            marks.frame(state, &frame, |_| seen).0
+        };
+        let read = |seq: i64| frame(serde_json::json!({ "t": "read", "channel": "d", "seq": seq }));
+        assert!(take(
+            &mut marks,
+            &mut state,
+            message("d", "mei", true),
+            false
+        ));
+        assert_eq!((state.dms[0].last_seq, marks.dms["d"]), (9, 1));
+        // One's own, one on the screen and one nobody signed wait for nobody.
+        for (author, verified, seen) in [
+            ("gus", true, false),
+            ("mei", true, true),
+            ("mei", false, false),
+        ] {
+            assert!(!take(
+                &mut marks,
+                &mut state,
+                message("d", author, verified),
+                seen
+            ));
+        }
+        assert_eq!(marks.dms["d"], 1);
+        assert!(!take(&mut marks, &mut state, read(8), false));
+        assert_eq!(marks.dms["d"], 1, "something is left");
+        // A login that says it is still unread keeps the count, one that
+        // says it was read, on another device, does not.
+        marks.login(&mut state, &[]);
+        assert_eq!(marks.dms["d"], 1);
+        assert!(take(&mut marks, &mut state, read(9), false));
+        assert!(marks.dms.is_empty());
+        assert!(!take(&mut marks, &mut state, read(9), false), "nothing new");
+        take(&mut marks, &mut state, message("d", "mei", true), false);
+        state.dms.clear();
+        marks.login(&mut state, &[]);
+        assert!(marks.dms.is_empty(), "no conversation, no count");
     }
 }

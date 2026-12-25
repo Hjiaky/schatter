@@ -29,7 +29,38 @@ data class Log(
     val moreAfter: Boolean = false,
     /** Whether a page has come: before that, empty says nothing. */
     val loaded: Boolean = false,
-)
+) {
+    /**
+     * The messages after an update that says only what changed (`Changes` in android/rust/src/chat.rs):
+     * without those [gone], and with each of [fresh] at its place in [at]. Null where that does not
+     * come to [total]: this side has missed something, and has to be told all of it.
+     */
+    fun changed(gone: Set<String>, at: List<Int>, fresh: List<Message>, total: Int): List<Message>? {
+        val next = ArrayList<Message>(total.coerceIn(0, messages.size + fresh.size))
+        if (gone.isEmpty()) next.addAll(messages) else messages.filterTo(next) { it.id !in gone }
+        for ((i, m) in at.zip(fresh)) {
+            if (i > next.size || i < 0) return null
+            if (i < next.size && next[i].id == m.id) next[i] = m else next.add(i, m)
+        }
+        return next.takeIf { it.size == total && at.size == fresh.size }
+    }
+}
+
+/** A message of one's own that the server has not confirmed; [failed] says why it will not. */
+@Serializable
+data class Unsent(
+    val id: String,
+    val channel: String,
+    val content: String,
+    val meta: String? = null,
+    val ts: Long,
+    val blocks: List<Node> = emptyList(),
+    val failed: String? = null,
+) {
+    /** As a message, to be drawn like one; its place is after all others. */
+    fun message(me: String) =
+        Message(seq = Long.MAX_VALUE, id = id, channel = channel, author = me, content = content, meta = meta, ts = ts, at = ts, verified = true, blocks = blocks)
+}
 
 /** A server in the list, and what is known of it. [address] is what it is called everywhere here. */
 data class Server(
@@ -65,6 +96,7 @@ data class Server(
     val logs: Map<String, Log> = emptyMap(),
     /** Conversations whose other side did not take what was last written there. */
     val undelivered: Set<String> = emptySet(),
+    val unsent: List<Unsent> = emptyList(),
 ) {
     val name: String get() = info?.name ?: savedName.ifEmpty { address.substringAfter("://") }
     val ready: Boolean get() = status == Status.READY
@@ -108,6 +140,8 @@ data class CallState(
     val deafened: Boolean = false,
     val watching: List<String> = emptyList(),
     val why: String? = null,
+    /** What the server said when it refused: to be shown in place of [why]. */
+    val detail: String? = null,
 ) {
     val on: Boolean get() = status != CallStatus.IDLE
 }

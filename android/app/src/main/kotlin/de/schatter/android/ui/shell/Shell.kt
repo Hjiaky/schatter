@@ -50,6 +50,7 @@ import de.schatter.android.ui.parts.Say
 import de.schatter.android.ui.people.MemberList
 import de.schatter.android.ui.t
 import de.schatter.android.ui.theme.*
+import de.schatter.android.ui.voice.CallBar
 import de.schatter.android.ui.voice.VoiceScreen
 
 /** Which columns stand beside the chat, as on a desk, rather than in a drawer. */
@@ -147,6 +148,7 @@ private fun ColumnScope.Middle(servers: List<Server>, server: Server?) {
     val app = app
     val channel = server?.let(app::channelOf)
     val dm = channel != null && server.dm(channel) != null
+    CallBar(server, channel)
     when {
         app.nav.dms && !dm -> NoConversation(servers)
         server == null || channel == null || !readable(server) -> ConnState(server)

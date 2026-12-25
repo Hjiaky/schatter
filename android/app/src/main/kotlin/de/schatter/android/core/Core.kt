@@ -29,7 +29,12 @@ import kotlinx.serialization.json.putJsonArray
 import kotlin.concurrent.thread
 
 /** Something a server said that is no part of its state: an answer, or news. `t` names it. */
-class ServerFrame(val server: String, val frame: JsonObject) {
+class ServerFrame(
+    val server: String,
+    val frame: JsonObject,
+    /** Someone waits for a refusal that names nothing, and says it where it belongs ([Core.awaiting]). */
+    val awaited: Boolean = false,
+) {
     val t: String get() = frame.text("t") ?: ""
 }
 
@@ -77,6 +82,7 @@ class Core(private val door: Door = NativeDoor) {
     val chat = Chat(this)
     val voice = Voice(this)
     val media = Media(this)
+    val ephemeral = Ephemerals(this, door)
 
     fun server(address: String): Server? = _servers.value.firstOrNull { it.address == address }
 
@@ -116,7 +122,8 @@ class Core(private val door: Door = NativeDoor) {
             take(WireJson.parseToJsonElement(text).jsonObject)
         } catch (e: Exception) {
             // One update that cannot be read is one update less, not the end of the app.
-            Logcat.e("schatter", "an update cannot be read", e)
+            // What went wrong would quote what someone wrote.
+            Logcat.e("schatter", "an update cannot be read: ${e.javaClass.simpleName}")
         }
     }
 
@@ -170,12 +177,15 @@ class Core(private val door: Door = NativeDoor) {
                     voice = u.read<List<VoiceState>>("voice")?.associateBy(VoiceState::user) ?: it.voice,
                 )
             }
-            "server.removed" -> _servers.update { all -> all.filter { it.address != server } }
+            "server.removed" -> {
+                _servers.update { all -> all.filter { it.address != server } }
+                ephemeral.forget(server ?: return)
+            }
             "server.frame" -> {
                 val frame = u["frame"]?.jsonObject ?: return
                 if (server == null) return
                 frameState(server, frame)
-                _frames.tryEmit(ServerFrame(server, frame))
+                _frames.tryEmit(ServerFrame(server, frame, (awaited[server] ?: 0) > 0))
             }
             "chat.log" -> {
                 val channel = u.text("channel") ?: return
@@ -185,8 +195,17 @@ class Core(private val door: Door = NativeDoor) {
                     moreAfter = u.flag("more_after"),
                     loaded = u.flag("loaded"),
                 )
-                change(server) { it.copy(logs = it.logs + (channel to log)) }
+                change(server) { it.with(channel, log, log.messages) }
             }
+            "chat.changes" -> {
+                val channel = u.text("channel") ?: return
+                val fresh: List<Message> = u.read("messages") ?: emptyList()
+                val next = server(server ?: return)?.logs?.get(channel)
+                    ?.changed(u.read<Set<String>>("gone").orEmpty(), u.read("at") ?: emptyList(), fresh, u["total"]?.jsonPrimitive?.intOrNull ?: -1)
+                    ?: return chat.anew(server, channel)
+                change(server) { it.with(channel, Log(next, u.flag("more_before"), u.flag("more_after"), u.flag("loaded")), fresh) }
+            }
+            "chat.unsent" -> change(server) { it.copy(unsent = u.read("messages") ?: emptyList()) }
             "chat.came" -> {
                 val message = u.read<Message>("message") ?: return
                 // Something came through: whoever is there takes messages again.
@@ -196,8 +215,21 @@ class Core(private val door: Door = NativeDoor) {
             "voice.call" -> _call.value = WireJson.decodeFromJsonElement(u)
             "voice.speaking" -> _speaking.value = u.read<List<String>>("users").orEmpty().toSet()
             "voice.link" -> _link.value = WireJson.decodeFromJsonElement(u)
-            else -> if (u.text("area") == "media") _mediaNews.tryEmit(u)
+            else -> when (u.text("area")) {
+                "media" -> _mediaNews.tryEmit(u)
+                "ephemeral" -> ephemeral.take(u)
+            }
         }
+    }
+
+    /** With [log] for [channel]. Of the logs of channels that were on the screen the last few are held. */
+    private fun Server.with(channel: String, log: Log, fresh: List<Message>): Server {
+        val rest = logs - channel
+        return copy(
+            logs = (if (rest.size >= HELD_LOGS) rest - rest.keys.first() else rest) + (channel to log),
+            // Confirmed: not for a moment there twice, until the core says that it no longer waits.
+            unsent = if (unsent.isEmpty()) unsent else unsent.filterNot { u -> fresh.any { it.id == u.id && it.author == me?.id } },
+        )
     }
 
     /** What a frame changes that the core's own state does not hold. */
@@ -211,9 +243,21 @@ class Core(private val door: Door = NativeDoor) {
             "dm_settings" -> change(server) {
                 it.copy(blocked = f.read<List<String>>("blocked").orEmpty().toSet(), dmOpen = f.flag("dm_open"))
             }
-            "error" -> if (f.text("code") == "blocked") chat.saidIn(f.text("ref"))?.let { channel ->
+            "error" -> if (f.text("code") == "blocked") chat.wentTo(f.text("ref"))?.let { channel ->
                 change(server) { if (it.dm(channel) == null) it else it.copy(undelivered = it.undelivered + channel) }
             }
+        }
+    }
+
+    private val awaited = java.util.concurrent.ConcurrentHashMap<String, Int>()
+
+    /** While [block] runs, what the server refuses without saying what is its to show, and no remark. */
+    suspend fun <T> awaiting(server: String, block: suspend () -> T): T {
+        awaited.merge(server, 1, Int::plus)
+        try {
+            return block()
+        } finally {
+            awaited.merge(server, -1, Int::plus)
         }
     }
 
@@ -252,16 +296,21 @@ class Core(private val door: Door = NativeDoor) {
      */
     suspend fun act(server: String, k: String, fields: JsonObjectBuilder.() -> Unit = {}): String? {
         val id = newId()
+        return confirmed(server, id, "acted") {
+            send("server", "act") {
+                put("server", server); put("id", id); put("action", buildJsonObject { put("k", k); fields() })
+            }
+        }
+    }
+
+    /** [ask]s under [id], and waits for the frame [yes] with it (null) or for what was said instead. */
+    private suspend fun confirmed(server: String, id: String, yes: String, ask: () -> Unit): String? {
         val answer = withTimeoutOrNull(10_000) {
-            frames.onSubscription {
-                send("server", "act") {
-                    put("server", server); put("id", id); put("action", buildJsonObject { put("k", k); fields() })
-                }
-            }.first {
-                it.server == server && ((it.t == "acted" && it.frame.text("id") == id) || (it.t == "error" && it.frame.text("ref") == id))
+            frames.onSubscription { ask() }.first {
+                it.server == server && ((it.t == yes && it.frame.text("id") == id) || (it.t == "error" && it.frame.text("ref") == id))
             }
         } ?: return "core.conn.noResponse"
-        return if (answer.t == "acted") null else answer.frame.text("message") ?: answer.frame.text("code") ?: ""
+        return if (answer.t == yes) null else answer.frame.text("message") ?: answer.frame.text("code") ?: ""
     }
 
     // --------------------------------------------------------------- servers
@@ -285,8 +334,13 @@ class Core(private val door: Door = NativeDoor) {
 
     fun identities(all: List<Own>) = send("server", "identities") { putJsonArray("identities") { all.forEach { add(own(it)) } } }
 
-    fun poke(server: String, user: String, text: String) =
-        send("server", "poke") { put("server", server); put("user", user); put("text", text) }
+    /** Asks [user] for their attention. Returns null when it reached them, or what was said instead. */
+    suspend fun poke(server: String, user: String, text: String): String? {
+        val id = newId()
+        return confirmed(server, id, "poked") {
+            send("server", "poke") { put("server", server); put("id", id); put("user", user); put("text", text) }
+        }
+    }
 
     // ------------------------------------------------------- without a server
 
@@ -318,6 +372,9 @@ class Core(private val door: Door = NativeDoor) {
     private fun own(o: Own) = buildJsonObject { put("secret", o.secret); put("name", o.name) }
 }
 
+/** Logs held of a server: more than can be open at once (`MAX_OPEN` in android/rust/src/chat.rs). */
+private const val HELD_LOGS = 7
+
 /** What went wrong, as a key of the words (`t(key)`). */
 class Said(val key: String) : Exception(key)
 
@@ -327,30 +384,71 @@ data class Link(val address: String, val invite: String?, val claim: String?)
 @kotlinx.serialization.Serializable
 data class Kept(val address: String, val name: String = "", val pin: String? = null, val who: String? = null)
 
+/** A message in a channel: one to go to, or one just said. */
+class Spot(val server: String, val channel: String, val id: String)
+
 /** Messages (android/rust/src/chat.rs). */
 class Chat internal constructor(private val core: Core) {
     private fun to(t: String, server: String, channel: String, fields: JsonObjectBuilder.() -> Unit = {}) =
         core.send("chat", t) { put("server", server); put("channel", channel); fields() }
 
-    fun open(server: String, channel: String) = to("open", server, channel)
-    fun close(server: String, channel: String) = to("close", server, channel)
+    /** What is on the screen. */
+    private val opened = java.util.concurrent.ConcurrentHashMap.newKeySet<Pair<String, String>>()
+
+    private val _jump = MutableStateFlow<Spot?>(null)
+    /** The message the list of its channel is to go to, until it is there ([jumped]). */
+    val jump: StateFlow<Spot?> = _jump.asStateFlow()
+
+    private val _said = MutableStateFlow<Spot?>(null)
+    /** What was said last: whoever says something is back at the newest. */
+    val said: StateFlow<Spot?> = _said.asStateFlow()
+
+    fun open(server: String, channel: String) { opened += server to channel; to("open", server, channel) }
+    fun close(server: String, channel: String) { opened -= server to channel; to("close", server, channel) }
+
+    /** Has an open log told whole again: an update did not fit what is held. */
+    internal fun anew(server: String, channel: String) { if (server to channel in opened) to("open", server, channel) }
+
     fun more(server: String, channel: String, newer: Boolean = false) = to("more", server, channel) { put("newer", newer) }
-    fun around(server: String, channel: String, id: String) = to("around", server, channel) { put("id", id) }
+
+    /** Goes to a message of a channel that is open or being opened: it is loaded, scrolled to and lights up. */
+    fun around(server: String, channel: String, id: String) {
+        _jump.value = Spot(server, channel, id)
+        to("around", server, channel) { put("id", id) }
+    }
+
+    fun jumped(to: Spot) { _jump.compareAndSet(to, null) }
+
+    /** Where one is in an open channel: the place of the oldest message in view, null at the newest. */
+    fun place(server: String, channel: String, seq: Long?) = to("place", server, channel) { put("seq", seq) }
+
     fun newest(server: String, channel: String) = to("newest", server, channel)
 
     /** Where what was said last went, by the message's id: an `error` names no channel. */
-    private val said = object : LinkedHashMap<String, String>() {
+    private val went = object : LinkedHashMap<String, String>() {
         override fun removeEldestEntry(eldest: Map.Entry<String, String>) = size > 64
     }
-    internal fun saidIn(id: String?): String? = synchronized(said) { said[id] }
+    internal fun wentTo(id: String?): String? = synchronized(went) { went[id] }
 
-    /** Returns the message's id: an `error` frame with it as `ref` says that it was refused. */
+    /**
+     * Returns the message's id. Until the server has it, it is in [Server.unsent], and stays there
+     * with the reason if it is refused or lost ([again], [discard]).
+     */
     fun say(server: String, channel: String, content: String, meta: String? = null): String {
         val id = core.newId()
-        synchronized(said) { said[id] = channel }
+        synchronized(went) { went[id] = channel }
         to("say", server, channel) { put("id", id); put("content", content); put("meta", meta) }
+        _said.value = Spot(server, channel, id)
         return id
     }
+
+    /** Sends one that did not get through again. */
+    fun again(server: String, m: Unsent) {
+        core.send("chat", "again") { put("server", server); put("id", m.id) }
+        _said.value = Spot(server, m.channel, m.id)
+    }
+
+    fun discard(server: String, m: Unsent) = core.send("chat", "discard") { put("server", server); put("id", m.id) }
 
     fun edit(server: String, channel: String, id: String, content: String, meta: String? = null) =
         to("edit", server, channel) { put("id", id); put("content", content); put("meta", meta) }
@@ -360,6 +458,7 @@ class Chat internal constructor(private val core: Core) {
     fun react(server: String, channel: String, id: String, emoji: String, on: Boolean) =
         to("react", server, channel) { put("id", id); put("emoji", emoji); put("on", on) }
 
+    /** Read up to [seq]; further back than before, it is unread again from there, on this phone. */
     fun read(server: String, channel: String, seq: Long) = to("read", server, channel) { put("seq", seq) }
 }
 
@@ -377,9 +476,14 @@ class Voice internal constructor(private val core: Core) {
     fun volume(user: String, gain: Float, screen: Boolean = false) =
         core.send("voice", "volume") { put("user", user); put("screen", screen); put("gain", gain) }
 
-    /** [mode]: `open`, `voice` or `push`; [threshold] in dB above silence. */
-    fun gate(mode: String, suppress: Boolean, threshold: Float) =
-        core.send("voice", "gate") { put("mode", mode); put("suppress", suppress); put("threshold", threshold) }
+    /**
+     * [mode]: `open`, `voice` or `push`; [threshold] in dBFS and [hold] in milliseconds as in the
+     * settings; [level]: a quiet voice is raised.
+     */
+    fun gate(mode: String, suppress: Boolean, threshold: Float, hold: Int = 300, level: Boolean = true) =
+        core.send("voice", "gate") {
+            put("mode", mode); put("suppress", suppress); put("threshold", threshold); put("hold", hold); put("level", level)
+        }
 
     fun talk(on: Boolean) = core.send("voice", "talk") { put("on", on) }
     fun keyframe(user: String) = core.send("voice", "keyframe") { put("user", user) }
@@ -390,8 +494,9 @@ class Media internal constructor(private val core: Core) {
     fun picture(server: String, kind: String, hash: String) =
         core.send("media", "picture") { put("server", server); put("kind", kind); put("hash", hash) }
 
-    fun file(server: String, ref: FileRef) =
-        core.send("media", "file") { put("server", server); put("id", ref.id); put("hash", ref.h); put("name", ref.n) }
+    /** [thumb]: `ref.h` is a thumbnail's hash; [size]: what its sender signed, more is not taken. */
+    fun file(server: String, ref: FileRef, thumb: Boolean = false, size: Long? = null) =
+        core.send("media", "file") { put("server", server); put("id", ref.id); put("hash", ref.h); put("thumb", thumb); put("size", size) }
 
     fun upload(server: String, channel: String, id: String, path: String) =
         core.send("media", "upload") { put("server", server); put("channel", channel); put("id", id); put("path", path) }

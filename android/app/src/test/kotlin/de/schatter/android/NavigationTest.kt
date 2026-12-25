@@ -83,8 +83,8 @@ class NavigationTest {
         row("boats").assertIsDisplayed()
         touch { pull(0.8f, -0.6f, 600) }
         assertEquals(Drawer.NONE, drawer)
-        // And on: the members come from the other side.
-        touch { pull(0.8f, -0.5f, 600) }
+        // And on: the members come from the other side. Over a message that pull answers it.
+        touch { pull(0.8f, -0.5f, 600, y = 0.03f) }
         assertEquals(Drawer.MEMBERS, drawer)
         touch { pull(0.4f, 0.55f, 600) }
         assertEquals("one pull moves one drawer", Drawer.NONE, drawer)
@@ -185,11 +185,11 @@ class NavigationTest {
         start { app.open(Water.URL, Water.BOATS); app.open(Water.URL, Water.DM) }
         val water = { app.core.server(Water.URL)!! }
         assertTrue(app.nav.dms)
-        compose.runOnUiThread { app.showOwn(Water.URL) }
+        compose.runOnUiThread { app.show(Water.URL) }
         assertEquals(Water.BOATS, app.channelOf(water()))
         // Something new is in it: it is not opened, and so read, before one chose to look.
-        compose.runOnUiThread { app.showDms() }
-        assertEquals(Water.BOATS, app.channelOf(water()))
+        compose.runOnUiThread { app.openDms() }
+        assertNull(app.channelOf(water()))
         compose.waitForIdle()
         compose.onNodeWithText("Pick a conversation on the left.").assertIsDisplayed()
     }
@@ -320,7 +320,7 @@ class NavigationTest {
     private fun north(status: String, more: String = "") {
         door.tell(Harbour.status(Harbour.NORTH, status, more = more))
         until { app.core.server(Harbour.NORTH)?.status?.name?.lowercase() == status }
-        app.showOwn(Harbour.NORTH)
+        app.show(Harbour.NORTH)
     }
 
     @Test fun an_invite_is_taken_as_a_link_or_a_code() {
@@ -347,7 +347,7 @@ class NavigationTest {
             until { app.core.server(Water.URL)?.status == Status.OFFLINE }
         }
         compose.mainClock.advanceTimeBy(2000)
-        compose.onNodeWithText("#general").assertIsDisplayed()
+        compose.onNodeWithText("Then let us not disturb it.").assertIsDisplayed()
         compose.onNodeWithText("Try now").performClick()
         assertEquals(Water.URL, sent("retry").single().text("server"))
     }

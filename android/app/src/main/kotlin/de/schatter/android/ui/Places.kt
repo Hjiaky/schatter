@@ -9,10 +9,12 @@ import androidx.compose.ui.Modifier
 import de.schatter.android.ui.cards.CollectionPage
 import de.schatter.android.ui.chat.AttachSheet
 import de.schatter.android.ui.chat.EmojiSheet
+import de.schatter.android.ui.chat.EphemeralPicturePage
 import de.schatter.android.ui.chat.EphemeralSheet
 import de.schatter.android.ui.chat.MessageMenuSheet
 import de.schatter.android.ui.chat.ReactSheet
 import de.schatter.android.ui.chat.ReactionsSheet
+import de.schatter.android.ui.chat.TopicSheet
 import de.schatter.android.ui.files.FilesPage
 import de.schatter.android.ui.files.PicturePage
 import de.schatter.android.ui.parts.Button
@@ -29,7 +31,9 @@ import de.schatter.android.ui.server.ModerationPage
 import de.schatter.android.ui.server.ServerSettingsPage
 import de.schatter.android.ui.settings.InboxPage
 import de.schatter.android.ui.settings.NotificationsSheet
+import de.schatter.android.ui.settings.NotifySheet
 import de.schatter.android.ui.settings.SettingsPage
+import de.schatter.android.ui.settings.WhileAwaySheet
 import de.schatter.android.ui.setup.AddServerSheet
 import de.schatter.android.ui.shell.ChannelMenuSheet
 import de.schatter.android.ui.shell.DmMenuSheet
@@ -39,6 +43,7 @@ import de.schatter.android.ui.shell.UserMenuSheet
 import de.schatter.android.ui.theme.S3
 import de.schatter.android.ui.theme.look
 import de.schatter.android.ui.voice.CallPage
+import de.schatter.android.ui.voice.RoutesSheet
 import de.schatter.android.ui.voice.ScreenPage
 import de.schatter.android.ui.voice.SoundboardSheet
 
@@ -51,16 +56,20 @@ fun BoxScope.SheetOf(place: Place) = when (place) {
     is Place.ChannelMenu -> ChannelMenuSheet(place.server, place.channel)
     is Place.NewDm -> NewDmSheet()
     is Place.DmMenu -> DmMenuSheet(place.server, place.channel)
+    is Place.Topic -> TopicSheet(place.server, place.channel)
     is Place.MessageMenu -> MessageMenuSheet(place.server, place.message)
     is Place.React -> ReactSheet(place.server, place.message)
     is Place.Reactions -> ReactionsSheet(place.server, place.message)
     is Place.Attach -> AttachSheet(place.server, place.channel)
     is Place.Ephemeral -> EphemeralSheet(place.server, place.channel)
-    is Place.Emoji -> EmojiSheet(place.pick)
+    is Place.Emoji -> EmojiSheet(place.pick, place.search)
     is Place.Person -> PersonSheet(place.server, place.user)
     is Place.Poke -> PokeSheet(place.server, place.user)
     is Place.Notifications -> NotificationsSheet(place.server, place.channel)
     is Place.Soundboard -> SoundboardSheet(place.server)
+    is Place.Notify -> NotifySheet()
+    is Place.WhileAway -> WhileAwaySheet()
+    is Place.Routes -> RoutesSheet()
     is Place.Confirm -> ConfirmSheet(place)
     else -> error("$place is a page")
 }
@@ -68,13 +77,14 @@ fun BoxScope.SheetOf(place: Place) = when (place) {
 /** What a page is drawn by. Back closes it, `app.nav.back()` too. */
 @Composable
 fun Page(place: Place) = when (place) {
-    is Place.ChannelSettings -> ChannelSettingsPage(place.server, place.channel)
+    is Place.ChannelSettings -> ChannelSettingsPage(place.server, place.channel, place.kind)
     is Place.ServerSettings -> ServerSettingsPage(place.server)
     is Place.Invites -> InvitesPage(place.server)
     is Place.Groups -> GroupsPage(place.server)
-    is Place.Moderation -> ModerationPage(place.server, place.user)
+    is Place.Moderation -> ModerationPage(place.server, place.user, place.action)
     is Place.Files -> FilesPage(place.server, place.channel)
     is Place.Picture -> PicturePage(place.server, place.message, place.file)
+    is Place.EphemeralPicture -> EphemeralPicturePage(place.server, place.message, place.file)
     is Place.Screen -> ScreenPage(place.user)
     is Place.Call -> CallPage()
     is Place.Collection -> CollectionPage(place.server)

@@ -38,6 +38,7 @@ import de.schatter.android.core.Dm
 import de.schatter.android.core.Server
 import de.schatter.android.core.block
 import de.schatter.android.core.conversations
+import de.schatter.android.core.isGone
 import de.schatter.android.core.mentions
 import de.schatter.android.core.putAway
 import de.schatter.android.core.takeDms
@@ -56,11 +57,11 @@ import de.schatter.android.ui.parts.Say
 import de.schatter.android.ui.parts.Sheet
 import de.schatter.android.ui.parts.Toggle
 import de.schatter.android.ui.parts.press
+import de.schatter.android.ui.people.sharedNames
+import de.schatter.android.ui.people.shortId
 import de.schatter.android.ui.t
 import de.schatter.android.ui.theme.*
 import de.schatter.android.ui.tn
-import java.text.Normalizer
-import java.util.Locale
 
 /**
  * The conversations of every server, in place of a server's channels (`dmSection` in
@@ -146,21 +147,13 @@ internal fun faces(): Boolean = app.store.settings.collectAsStateWithLifecycle()
 internal fun RowScope.Name(s: Server, user: String, namesake: Boolean, style: androidx.compose.ui.text.TextStyle = Body, color: Color = look.text) =
     Row(Modifier.weight(1f), Arrangement.spacedBy(S2), Alignment.CenterVertically) {
         Say(s.nameOf(user), Modifier.weight(1f, fill = false), style, color, lines = 1)
-        if (namesake) Say("${user.take(4)}·${user.drop(4).take(4)}", style = Mono, color = look.text3, lines = 1)
+        if (namesake) Say(shortId(user), style = Mono, color = look.text3, lines = 1)
     }
-
-/** Names that look the same but for case and spaces are one (`nameKey` in client/src/lib/protocol.ts). */
-private fun nameKey(name: String): String {
-    val folded = Normalizer.normalize(name, Normalizer.Form.NFKC).uppercase(Locale.ROOT).lowercase(Locale.ROOT)
-    val spaced = Normalizer.normalize(folded, Normalizer.Form.NFKC).map { if (it.isWhitespace()) ' ' else it }.joinToString("")
-    return spaced.split(' ').filter(String::isNotEmpty).joinToString(" ")
-}
 
 /** Whose name someone else bears too, among those who are or were here: anyone may take a name, only the key is theirs. */
 @Composable
 internal fun namesakes(s: Server): Set<String> = remember(s.members, s.former) {
-    (s.former + s.members.mapValues { it.value.name }).entries.groupBy({ nameKey(it.value) }, { it.key })
-        .values.filter { it.size > 1 }.flatten().toSet()
+    sharedNames((s.former + s.members.mapValues { it.value.name }).toList())
 }
 
 /** What one does with a conversation: a long press on its row. */
@@ -186,7 +179,7 @@ fun BoxScope.DmMenuSheet(server: String, channel: String) {
             MenuItem(t("sidebar.channel.markRead"), does { app.core.chat.read(server, channel, dm.lastSeq) }, "check", enabled = s.ready)
         }
         MenuItem(t("people.showCard"), { nav.instead(Place.Person(server, dm.peer)) }, "users")
-        if (s.has("notify")) MenuItem(t("sidebar.menu.notifications"), { nav.instead(Place.Notifications(server, channel)) }, "bell")
+        if (s.has("read")) MenuItem(t("sidebar.menu.notifications"), { nav.instead(Place.Notifications(server, channel)) }, "bell")
         if (s.has("archive")) MenuItem(
             if (dm.putAway) t("sidebar.dm.unarchiveShort") else t("sidebar.dm.archiveShort"),
             does { app.core.putAway(server, dm, !dm.putAway) }, if (dm.putAway) "unarchive" else "archive", enabled = s.ready,
@@ -237,9 +230,8 @@ fun DmNotice(modifier: Modifier = Modifier) = Say(t("chat.dm.notice"), modifier,
 fun dmHindrance(server: Server, channel: String): String? {
     val peer = server.dm(channel)?.peer ?: return null
     val name = server.nameOf(peer)
-    val member = server.members[peer]
     return when {
-        member == null || member.gone -> t("android.dm.gone", "name" to name)
+        server.isGone(peer) -> t("android.dm.gone", "name" to name)
         peer in server.blocked -> t("android.dm.blocked", "name" to name)
         channel in server.undelivered -> t("android.dm.undelivered", "name" to name)
         else -> null
