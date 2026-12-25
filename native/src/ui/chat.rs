@@ -4012,7 +4012,8 @@ fn meta_files(meta: &Value, m: &Message) -> Vec<FileView> {
                 // written another is not shown as it came.
                 name: cut(&crate::fetch::safe_name(&f.n), 120),
                 size: f.s,
-                mime: cut(&f.m, 100),
+                // Of the whole name: its ending may be past the cut.
+                mime: crate::fetch::played_type(&f.m, &f.n).unwrap_or_else(|| cut(&f.m, 100)),
                 thumb: f
                     .t
                     .filter(|t| t.len() == 64 && t.bytes().all(|b| b.is_ascii_hexdigit())),

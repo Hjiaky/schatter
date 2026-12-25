@@ -8,7 +8,7 @@
   import type { ServerConn, ShownFile, UiMessage } from '../lib/server.svelte';
   import { app } from '../lib/app.svelte';
   import { speakers } from '../lib/devices';
-  import { CHECKED_MAX, mediaType } from '../lib/files';
+  import { CHECKED_MAX, playedType } from '../lib/files';
   import { formatBytes } from '../lib/util';
   import { t } from '../lib/i18n.svelte';
   import Icon from './Icon.svelte';
@@ -52,7 +52,9 @@
   // like pictures; larger ones are not played here, and their download says it is not checked.
   // Opening the link by another way than a click (a new tab, "save link as") still asks the server.
   const checkable = (f: ShownFile) => f.s <= CHECKED_MAX;
-  const playable = (f: ShownFile) => checkable(f) && mediaType(f.m) !== null;
+  const playable = (f: ShownFile) => checkable(f) && kindOf(f) !== null;
+  /** What it is played as: its signed type, or by its name where that says nothing. */
+  const kindOf = (f: ShownFile) => playedType(f.m, f.name);
   /** What was asked of each file by hash: being checked, played from a checked address, or refused. */
   let asked = $state<Record<string, { busy?: boolean; url?: string; error?: string; unplayable?: boolean }>>({});
   // What is played is held until the message is no longer shown: up to `CHECKED_MAX` each.
@@ -75,7 +77,7 @@
   }
 
   async function play(f: ShownFile) {
-    const url = await checked(f, () => conn.checkedMedia(f.h, f.name, f.m));
+    const url = await checked(f, () => conn.checkedMedia(f.h, f.name, kindOf(f) ?? f.m));
     if (!url) return;
     played.push(url);
     asked[f.h] = { url };
@@ -135,7 +137,7 @@
           {:else}
             {@const state = asked[f.h]}
             <div class="file">
-              {#if state?.url && f.m.startsWith('video/')}
+              {#if state?.url && kindOf(f)?.startsWith('video/')}
                 <!-- svelte-ignore a11y_media_has_caption -->
                 <video controls autoplay src={state.url} use:speakers={app.settings.data.outputDevice} data-testid="file-video" onerror={(e) => unplayable(f, e)}></video>
               {:else if state?.url}

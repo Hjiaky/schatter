@@ -434,6 +434,21 @@ try {
   await waitFor('six files in one message', async () => (await partTiles.count()) === 6);
   step('six files attached at once all finish and arrive in one message');
 
+  // A sound whose sender's system had no type for it: played by its name, the download still beside the player.
+  {
+    const flac = readFileSync(new URL('../native/tests/films/tone.flac', import.meta.url));
+    await olivia.getByTestId('attach-file').setInputFiles({ name: 'tone.flac', mimeType: 'application/octet-stream', buffer: flac });
+    await olivia.locator('[data-testid="chip"][data-state="done"]').waitFor();
+    await olivia.getByTestId('composer').fill('Listen.');
+    await olivia.getByTestId('composer').press('Enter');
+    const listen = messageRow(gus, 'Listen.');
+    await listen.getByTestId('file-play').click();
+    await waitFor('the sound to be read', async () => (await listen.getByTestId('file-audio').evaluate((a) => a.duration)) > 0);
+    const [kept] = await Promise.all([gus.waitForEvent('download'), listen.getByTestId('file-download').click()]);
+    if (kept.suggestedFilename() !== 'tone.flac' || !readFileSync(await kept.path()).equals(flac)) throw new Error('what was saved beside the player is not the sound that was sent');
+  }
+  step('a sound sent without a type plays in its message, and is saved from beside its player');
+
   // Uploads removed half way give their place back: five in a row, more than the server's four.
   const held = [];
   await olivia.route('**/api/upload/**', (route) => held.push(route));

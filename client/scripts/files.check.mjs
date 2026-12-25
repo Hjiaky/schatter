@@ -1,6 +1,6 @@
 // Self-check for src/lib/files.ts: `node scripts/files.check.mjs`.
 import assert from 'node:assert/strict';
-import { safeFileName, sha256Hex, stripMetadata, validFileName, validFolder, folderTree, parseMetaFiles, pictureType, filesLabel, bodyUpTo, mediaType, filedAs, CHECKED_MAX } from '../src/lib/files.ts';
+import { safeFileName, sha256Hex, stripMetadata, validFileName, validFolder, folderTree, parseMetaFiles, pictureType, filesLabel, bodyUpTo, mediaType, playedType, sentType, filedAs, CHECKED_MAX } from '../src/lib/files.ts';
 
 const u8 = (...a) => Uint8Array.from(a.flatMap((x) => (typeof x === 'number' ? [x] : [...x])));
 const seg = (marker, body) => u8(0xff, marker, (body.length + 2) >> 8, (body.length + 2) & 255, body);
@@ -199,6 +199,36 @@ assert.equal(mediaType('Audio/OGG'), 'audio/ogg');
 for (const no of ['text/html', 'image/svg+xml', 'application/octet-stream', 'video/', 'video/mp4; x=<script>', 'video/mp4\n', 'xvideo/mp4', '', 7, undefined]) {
   assert.equal(mediaType(no), null, String(no));
 }
+
+// A file whose type says nothing is played by the ending of its name; the same cases as
+// `a_file_without_a_type_is_played_by_its_name` in native/src/fetch.rs.
+for (const [m, name, played] of [
+  ['audio/mpeg', 'x', 'audio/mpeg'],
+  ['Video/MP4', 'x', 'video/mp4'],
+  ['application/octet-stream', 'song.FLAC', 'audio/flac'],
+  ['', 'song.mp3', 'audio/mpeg'],
+  ['', 'clip.mkv', 'video/x-matroska'],
+  ['', 'clip.mov', 'video/quicktime'],
+  ['application/ogg', 'a.ogg', 'audio/ogg'],
+  ['video/mp4', 'a.m4a', 'audio/mp4'],
+  ['video/mp4', 'a.mp4', 'video/mp4'],
+  ['audio/mp4', 'a.mp4', 'audio/mp4'],
+  // Another type stays what it is, whatever the name.
+  ['text/html', 'a.mp3', null],
+  ['image/png', 'a.mp4', null],
+  ['video/mp4; x=<b>', 'a.mp4', null],
+  ['video/', 'a.mp4', null],
+  ['', 'mp3', null],
+  ['', 'a.mp3.exe', null],
+  ['', 'a.constructor', null],
+  ['', '', null],
+  [undefined, 'a.mp3', null],
+]) {
+  assert.equal(playedType(m, name), played, `${m} ${name}`);
+}
+assert.equal(sentType({ type: '', name: 'a.flac' }), 'audio/flac');
+assert.equal(sentType({ type: 'text/plain', name: 'a.flac' }), 'text/plain');
+assert.equal(sentType({ type: '', name: 'a.bin' }), 'application/octet-stream');
 
 // The server's name for a file stands beside the signed one only where it differs and is a name.
 assert.equal(filedAs('notes.txt', 'todo.txt'), 'todo.txt');

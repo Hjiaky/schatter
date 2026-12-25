@@ -233,6 +233,49 @@ export function mediaType(m: unknown): string | null {
   return typeof m === 'string' && /^(?:audio|video)\/[a-z0-9.+-]{1,60}$/i.test(m) ? m.toLowerCase() : null;
 }
 
+const SOUNDS = new Map([
+  ['mp3', 'audio/mpeg'],
+  ['m4a', 'audio/mp4'],
+  ['m4b', 'audio/mp4'],
+  ['aac', 'audio/aac'],
+  ['ogg', 'audio/ogg'],
+  ['oga', 'audio/ogg'],
+  ['opus', 'audio/ogg'],
+  ['flac', 'audio/flac'],
+  ['wav', 'audio/wav'],
+  ['weba', 'audio/webm'],
+  ['mka', 'audio/x-matroska'],
+]);
+const FILMS = new Map([
+  ['mp4', 'video/mp4'],
+  ['m4v', 'video/mp4'],
+  ['mov', 'video/quicktime'],
+  ['mkv', 'video/x-matroska'],
+  ['webm', 'video/webm'],
+]);
+/** Types that say nothing of what a file is. */
+const VAGUE = ['', 'application/octet-stream', 'application/ogg'];
+
+/**
+ * The type a file is played as, if it is a sound or a film: what its sender signed, or by the
+ * ending of its name (signed as well) where the type says nothing, as when a system does not know
+ * the ending. A sound's ending wins over a film's type: `.m4a` and `.mka` are sounds in a film's
+ * container. `played_type` in `native/src/fetch.rs`, case for case.
+ */
+export function playedType(m: unknown, name: string): string | null {
+  const ending = name.slice(name.lastIndexOf('.') + 1 || name.length).toLowerCase();
+  const sound = SOUNDS.get(ending);
+  const said = mediaType(m);
+  if (said) return (said.startsWith('video/') && sound) || said;
+  if (typeof m !== 'string' || !VAGUE.includes(m.toLowerCase())) return null;
+  return sound ?? FILMS.get(ending) ?? null;
+}
+
+/** The type a file is sent under: the browser's word for it, else by its name, else none in particular. */
+export function sentType(file: { type: string; name: string }): string {
+  return (file.type || playedType('', file.name) || 'application/octet-stream').slice(0, 100);
+}
+
 /**
  * The name the server has a message's file under, where that is another than its author signed
  * and can be shown as a name. A file can be renamed in the file browser, so the two may differ

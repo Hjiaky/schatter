@@ -2047,7 +2047,13 @@ draw the pictures out of cases as Chromium does
   whole and held to its signed hash (one request at a time and at most two
   under way, those given up on included), a sound (type audio) and a film
   (type video) each up to 64 MiB, the web's `CHECKED_MAX`, and handed
-  over as its bytes. What its sender said chooses how it is played (a
+  over as its bytes. A type that says nothing (none,
+  `application/octet-stream`, `application/ogg`: a system that does not
+  know the ending) is made up for by the ending of the signed name, and a
+  sound's ending wins over a film's type (`.m4a`, `.mka`), in both clients
+  alike (`played_type` in `fetch.rs`, `playedType` in `files.ts`); any
+  other type stays what it is, whatever the name.
+  What its sender said chooses how it is played (a
   sound's pictures, if it has any, are not shown; a film whose pictures
   are not played is refused); the bytes have to be that. Each is played
   by a thread of its player, `film`, that lives while a

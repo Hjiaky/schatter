@@ -1777,6 +1777,71 @@ async fn a_film_in_the_chat() {
     screenshot("film-6-over");
 }
 
+/// The play button on the tile of a sound, the message's last file.
+const SOUND_PLAY: (u32, u32) = (685, 826);
+
+/// A sound whose sender's system knew no type for it: its name says what
+/// it is, so that it has a play button and plays, the download still on
+/// the tile beside its player.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a display with a window manager and xdotool: run ./e2e.sh"]
+async fn a_sound_without_a_type_in_the_chat() {
+    let _alone = ONE_WINDOW.lock().await;
+    let scratch = std::env::temp_dir().join(format!("schatter-sound-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::create_dir_all(&scratch).unwrap();
+    let (url, claim) = server(scratch.join("server"), "Reel").await;
+
+    let olivia = Identity::generate("Olivia").unwrap();
+    let mut options = Options::new(&url);
+    options.claim = claim;
+    let (mut session, ready) = Session::connect(&olivia, &options).await.unwrap();
+    let general = ready
+        .channels
+        .iter()
+        .find(|c| c.kind == ChannelKind::Text)
+        .unwrap()
+        .id
+        .clone();
+    session
+        .act(&Action::InviteCreate {
+            max_uses: None,
+            expires_in: None,
+        })
+        .await
+        .unwrap();
+    let invite = wait(&mut session, "an invite", |f| match f {
+        Frame::Invite { code } => Some(code.clone()),
+        _ => None,
+    })
+    .await;
+    let sound = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/films/tone.flac"
+    ))
+    .unwrap();
+    let hash = upload(&mut session, &url, &general, &sound).await;
+    let meta = serde_json::json!({ "files": [{
+        "h": hash, "n": "tone.flac", "s": sound.len(), "m": "application/octet-stream",
+    }] })
+    .to_string();
+    session.say(&general, "", Some(&meta)).await.unwrap();
+
+    let mut app = App::start(
+        &["--address", &url, "--invite", &invite, "--name", "Mo"],
+        &scratch.join("app"),
+    );
+    app.expect("online", |l| l.starts_with("TRACE online Reel"))
+        .await;
+    app.expect("ready", |l| l.starts_with("TRACE ready")).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    screenshot("sound-1-tile");
+    click(SOUND_PLAY.0, SOUND_PLAY.1);
+    app.expect("playing", |l| l == "TRACE play playing").await;
+    screenshot("sound-2-playing");
+    app.expect("over", |l| l == "TRACE play done").await;
+}
+
 /// Cards: the picture behind one's own, decided here before and brought
 /// to the server when it says who Mo is; a card that opens when the
 /// pointer rests on someone, with its arrow, and goes when it leaves; the
