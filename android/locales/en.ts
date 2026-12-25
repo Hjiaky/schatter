@@ -6,5 +6,11 @@ export default {
   'android.voice.muted': 'In voice, muted',
   'android.voice.connecting': 'Connecting to voice…',
   'android.voice.reconnecting': 'Voice reconnecting…',
+  'android.voice.held': 'On hold while the phone is busy',
+  'android.voice.noMic': 'The microphone is not allowed, so you only listen. Allow it in the settings of your phone to talk.',
+  'android.route.speaker': 'Loudspeaker',
+  'android.route.earpiece': 'Earpiece',
+  'android.route.wired': 'Headphones',
+  'android.route.bluetooth': 'Bluetooth',
   'android.back': 'Back',
 };
