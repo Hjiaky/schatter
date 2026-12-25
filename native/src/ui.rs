@@ -3450,14 +3450,14 @@ impl Client {
     fn cue(&self, cue: Cue) {
         if self.prefs.sounds {
             let tone = match cue {
-                Cue::Join => crate::net::Tone::Join,
-                Cue::Leave => crate::net::Tone::Leave,
-                Cue::Stream => crate::net::Tone::Stream,
-                Cue::Poke => crate::net::Tone::Poke,
-                Cue::Mute => crate::net::Tone::Mute,
-                Cue::Unmute => crate::net::Tone::Unmute,
-                Cue::Deafen => crate::net::Tone::Deafen,
-                Cue::Undeafen => crate::net::Tone::Undeafen,
+                Cue::Join => crate::tones::Tone::Join,
+                Cue::Leave => crate::tones::Tone::Leave,
+                Cue::Stream => crate::tones::Tone::Stream,
+                Cue::Poke => crate::tones::Tone::Poke,
+                Cue::Mute => crate::tones::Tone::Mute,
+                Cue::Unmute => crate::tones::Tone::Unmute,
+                Cue::Deafen => crate::tones::Tone::Deafen,
+                Cue::Undeafen => crate::tones::Tone::Undeafen,
             };
             self.send(Cmd::Cue {
                 tone,
@@ -6589,85 +6589,6 @@ mod tests {
         // start): the wake that then comes is still known as come.
         assert_eq!(wake_in(21.0, 21.0, ms(1400)), Some(Duration::ZERO));
         assert_eq!(wake_in(f64::NAN, 1.0, Duration::ZERO), None);
-    }
-
-    #[test]
-    fn the_tone_of_a_poke_knocks_twice_and_ends() {
-        let one = crate::net::Tone::Join.samples(1.0).len();
-        let poke = crate::net::Tone::Poke.samples(f32::NAN);
-        assert!(poke.len() > one && poke.len() < 48_000);
-        assert!(poke.iter().all(|s| *s == 0.0), "no volume, no sound");
-        assert!(
-            crate::net::Tone::Poke
-                .samples(1.0)
-                .iter()
-                .any(|s| s.abs() > 0.1)
-        );
-    }
-
-    #[test]
-    fn every_tone_is_the_webs_in_pitch_and_length() {
-        use crate::net::Tone;
-        // (tone, seconds, whether the pitch rises)
-        let tones = [
-            (Tone::Join, 0.16, Some(true)),
-            (Tone::Leave, 0.16, Some(false)),
-            (Tone::Stream, 0.26, Some(true)),
-            (Tone::Poke, 0.12 + 0.06, Some(true)),
-            (Tone::Mute, 0.11, Some(false)),
-            (Tone::Unmute, 0.11, Some(true)),
-            (Tone::Deafen, 0.16, Some(false)),
-            (Tone::Undeafen, 0.16, Some(true)),
-        ];
-        let crossings = |s: &[f32]| s.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count();
-        for (tone, secs, rises) in tones {
-            let samples = tone.samples(1.0);
-            let want = (48_000.0 * secs) as usize;
-            // The poke knocks twice: the second begins 0.18 s after the first.
-            let want = if tone == Tone::Poke {
-                48_000 * 18 / 100 + 5_760
-            } else {
-                want
-            };
-            assert_eq!(samples.len(), want, "{tone:?}");
-            assert!(
-                samples.iter().all(|s| s.is_finite() && s.abs() <= 0.5),
-                "{tone:?}"
-            );
-            // It is heard, and it dies away.
-            assert!(samples.iter().any(|s| s.abs() > 0.3), "{tone:?}");
-            assert!(samples.last().unwrap().abs() < 0.01, "{tone:?}");
-            // And it glides the way its name says.
-            let part = &samples[..if tone == Tone::Poke {
-                5_760
-            } else {
-                samples.len()
-            }];
-            let (a, b) = part.split_at(part.len() / 2);
-            let (first, second) = (crossings(a), crossings(b));
-            match rises {
-                Some(true) => assert!(second > first, "{tone:?} rises: {first} then {second}"),
-                Some(false) => assert!(second < first, "{tone:?} falls: {first} then {second}"),
-                None => {}
-            }
-            // No volume, no sound; a volume that is not one is none.
-            for volume in [0.0, f32::NAN, f32::INFINITY, -1.0] {
-                assert!(
-                    tone.samples(volume).iter().all(|s| *s == 0.0),
-                    "{tone:?} {volume}"
-                );
-            }
-        }
-        // Quieter at a lower volume, and never louder than at full.
-        let loud = Tone::Join
-            .samples(1.0)
-            .iter()
-            .fold(0f32, |m, s| m.max(s.abs()));
-        let soft = Tone::Join
-            .samples(0.3)
-            .iter()
-            .fold(0f32, |m, s| m.max(s.abs()));
-        assert!(soft < loud * 0.5);
     }
 
     #[test]

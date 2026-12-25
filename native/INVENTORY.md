@@ -1115,7 +1115,7 @@ Things the task asked about that do **not exist in the Electron client either** 
 | Tone: left / someone left / ended on purpose | voice.svelte.ts:424, 1018, 1064-1068 | ui.rs:1700, 2710-2712, 2738; net.rs:337 | present |  |  |
 | Tone: someone starts sharing | voice.svelte.ts:1069-1072 | ui.rs:2702-2704; net.rs:338 | present |  |  |
 | Tone: poke (knocks twice) | voice.svelte.ts:1884-1885; app.svelte.ts:512 | ui.rs:2598; net.rs:339 | present |  |  |
-| Tones: mute (480→320 Hz), unmute (320→480), deafen (400→220), undeafen (220→400) | voice.svelte.ts:433, 449, 1895-1898 | ui.rs:2741-2744; net.rs:341-348 | present |  |  |
+| Tones: mute, unmute (two dry knocks, falling and rising), deafen, undeafen (a long glide down and up) | tones.ts, voice.svelte.ts `cue`; made of data/tones.json | tones.rs, of the same file | present | the same samples, tested on both sides |  |
 | Tones switch and their own volume | voice.svelte.ts:1871, 1901 | ui.rs:2746-2750 (`cue_volume`); ui/settings.rs | present |  |  |
 | Window asks for attention when someone joins/leaves/shares (setting) | voice.svelte.ts:363, 1062-1071; app.svelte.ts:188, 385-392 | attention.rs:1-140 (X11 demands-attention, Wayland xdg-activation, Windows `FlashWindowEx`); ui.rs:2690-2730 (`attend`), 2598, 2620, 3909-3913 | present | verified: join, leave, stream, poke and DM each call `attend`; stops when the window is in front (`fronted`); settings ui/settings.rs:1539-1555 |  |
 | Reasons voice ended on purpose (moved, channel deleted, kicked, timed out, no access) | voice.svelte.ts:50-59, 1010-1020 | net.rs:4376-4397 | present | as a note that stays until clicked |  |

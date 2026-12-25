@@ -28,6 +28,13 @@ the server and gets the same changes as soon as the server is updated.
   for each screen you watch, and it is then gone from the app. Close the
   window and it is back. In the browser, the app and the Rust client.
 
+**Tones**
+- New tones, each easy to tell from the others. Someone comes or goes: two
+  soft notes, up or down. Someone shares their screen: a bright chord that
+  swells up. A poke: a small bell, struck twice. Your microphone off and
+  on: two dry knocks. Your headphones off and on: one long glide. In the
+  browser, the app and the Rust client.
+
 **Rust client**
 - Whoever watches your screen sees it as it is now. A share of more than
   some six megabits a second fell further and further behind, after some

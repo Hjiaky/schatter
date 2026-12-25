@@ -4,6 +4,7 @@ import { MAX_VOLUME, type ScreenHint, type ScreenProfile, type Settings } from '
 import { formatNumber, t, type Key } from './i18n.svelte';
 import { FLOOR_FPS, FLOOR_SCALE, nextFloor, noFloor } from './floor';
 import { cameBack, playOn, type Device } from './devices';
+import { RATE, TONE_PEAK, toneSamples, type ToneKind } from './tones';
 // The voice detector for the gate (RNNoise as WebAssembly), built into the server like every other file of the client.
 import rnnoiseUrl from '@jitsi/rnnoise-wasm/dist/rnnoise.wasm?url';
 
@@ -368,6 +369,8 @@ export class Voice {
   private screenBoosts = new Map<string, ScreenBoost>();
   /** The element each watched screen plays from (its tile's), to move it to other speakers. */
   private screenEls = new Map<string, HTMLMediaElement>();
+  /** The tones that were played, made once each. */
+  private tones = new Map<ToneKind, AudioBuffer>();
   /**
    * What the system listed at the last change of its devices, while the microphone runs; null
    * while nothing listens for that.
@@ -2000,12 +2003,12 @@ export class Voice {
   }
 
   /**
-   * Short tone for someone joining, leaving, starting to share their screen or poking us, and for
-   * our own microphone and headphones going off (falling) and on again (rising), so that a key
-   * pressed without looking is answered. Heard here only: it is not part of what we send. Do not
-   * disturb silences them all.
+   * Short tone (`tones.ts`) for someone joining, leaving, starting to share their screen or poking
+   * us, and for our own microphone and headphones going off and on again, so that a key pressed
+   * without looking is answered. Heard here only: it is not part of what we send. Do not disturb
+   * silences them all.
    */
-  cue(kind: 'join' | 'leave' | 'stream' | 'poke' | 'mute' | 'unmute' | 'deafen' | 'undeafen', at = 0): void {
+  cue(kind: ToneKind): void {
     if (!this.settings.data.sounds || this.settings.data.dnd) return;
     const ctx = this.ensureContext();
     if (!ctx) return;
@@ -2014,46 +2017,31 @@ export class Voice {
       const asked = Date.now();
       void ctx
         .resume()
-        .then(() => ctx.state === 'running' && Date.now() - asked < 1000 && this.cue(kind, at))
+        .then(() => ctx.state === 'running' && Date.now() - asked < 1000 && this.cue(kind))
         .catch(() => {});
       return;
     }
     if (ctx.state !== 'running') return;
-    // A poke knocks twice.
-    if (kind === 'poke' && at === 0) this.cue(kind, 0.18);
     try {
-      const t0 = ctx.currentTime + at;
-      const osc = ctx.createOscillator();
+      let tone = this.tones.get(kind);
+      if (!tone) {
+        const samples = toneSamples(kind);
+        tone = new AudioBuffer({ length: samples.length, sampleRate: RATE });
+        tone.copyToChannel(samples, 0);
+        this.tones.set(kind, tone);
+      }
+      const source = ctx.createBufferSource();
       const gain = ctx.createGain();
-      const [from, to, length] = {
-        join: [520, 780, 0.16],
-        leave: [600, 400, 0.16],
-        stream: [440, 880, 0.26],
-        poke: [880, 1175, 0.12],
-        mute: [480, 320, 0.11],
-        unmute: [320, 480, 0.11],
-        deafen: [400, 220, 0.16],
-        undeafen: [220, 400, 0.16],
-      }[kind];
       // Not part of any voice or screen level: the tones have their own.
-      const peak = Math.max(0.0002, CUE_PEAK * Math.min(1, Math.max(0, this.settings.data.cueVolume)));
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(from, t0);
-      osc.frequency.exponentialRampToValueAtTime(to, t0 + length - 0.05);
-      gain.gain.setValueAtTime(0.0001, t0);
-      gain.gain.exponentialRampToValueAtTime(peak, t0 + 0.015);
-      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + length);
-      osc.connect(gain).connect(ctx.destination);
-      osc.start(t0);
-      osc.stop(t0 + length + 0.02);
+      gain.gain.value = TONE_PEAK * Math.min(1, Math.max(0, this.settings.data.cueVolume));
+      source.buffer = tone;
+      source.connect(gain).connect(ctx.destination);
+      source.start();
     } catch {
       /* sounds are best effort */
     }
   }
 }
-
-/** Gain of a tone at full volume. The default volume gives 0.3; it was 0.07 and too quiet to notice. */
-const CUE_PEAK = 0.5;
 
 /**
  * Whose screen a stream is, or null if it is a voice. Screen streams are

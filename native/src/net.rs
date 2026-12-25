@@ -266,7 +266,7 @@ pub enum Cmd {
     },
     /// A tone, at a volume of 0 to 1.
     Cue {
-        tone: Tone,
+        tone: crate::tones::Tone,
         volume: f32,
     },
     /// The sound of a case being opened (`crate::unbox`), played here
@@ -382,103 +382,6 @@ impl SoundFrom {
 
 /// Sounds kept decoded at once.
 const DECODED: usize = 16;
-
-/// The tones of voice, as the web client plays them (`cue` in
-/// `voice.svelte.ts`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Tone {
-    Join,
-    Leave,
-    Stream,
-    /// Someone asks for attention: it knocks twice.
-    Poke,
-    /// One's own microphone goes off (falling) and on again (rising), and
-    /// the same for the headphones, so that a key pressed without looking
-    /// is answered.
-    Mute,
-    Unmute,
-    Deafen,
-    Undeafen,
-}
-
-/// The gain of a tone at full volume (the web client's `CUE_PEAK`).
-const CUE_PEAK: f32 = 0.5;
-
-impl Tone {
-    /// The pitch it begins at and ends at, in Hz, and how long it lasts in
-    /// seconds: the web client's table.
-    fn shape(self) -> (f32, f32, f32) {
-        match self {
-            Tone::Join => (520.0, 780.0, 0.16),
-            Tone::Leave => (600.0, 400.0, 0.16),
-            Tone::Stream => (440.0, 880.0, 0.26),
-            Tone::Poke => (880.0, 1175.0, 0.12),
-            Tone::Mute => (480.0, 320.0, 0.11),
-            Tone::Unmute => (320.0, 480.0, 0.11),
-            Tone::Deafen => (400.0, 220.0, 0.16),
-            Tone::Undeafen => (220.0, 400.0, 0.16),
-        }
-    }
-
-    /// The tone at 48 kHz, as the web client's oscillator makes it: a sine
-    /// whose pitch glides exponentially to its end 50 ms before the tone
-    /// does, and a level that rises exponentially to the peak in 15 ms and
-    /// falls exponentially to nothing.
-    pub fn samples(self, volume: f32) -> Vec<f32> {
-        let (from, to, secs) = self.shape();
-        let one = sweep(from, to, secs, volume);
-        if self != Tone::Poke {
-            return one;
-        }
-        // The second knock 0.18 seconds after the first began.
-        let mut twice = one.clone();
-        twice.resize(48_000 * 18 / 100, 0.0);
-        twice.extend(one);
-        twice
-    }
-}
-
-fn sweep(from: f32, to: f32, secs: f32, volume: f32) -> Vec<f32> {
-    let peak = CUE_PEAK
-        * if volume.is_finite() {
-            volume.clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-    // Never quite silent, as a ramp to nothing cannot be an exponential.
-    let peak = peak.max(0.0002);
-    const FLOOR: f32 = 0.0001;
-    let rate = 48_000.0f32;
-    let n = (rate * secs) as usize;
-    let (rise, glide) = (0.015f32, secs - 0.05);
-    let mut phase = 0.0f64;
-    (0..n)
-        .map(|i| {
-            let t = i as f32 / rate;
-            let hz = if t >= glide {
-                to
-            } else {
-                from * (to / from).powf(t / glide)
-            };
-            phase += f64::from(std::f32::consts::TAU * hz / rate);
-            let gain = if t < rise {
-                FLOOR * (peak / FLOOR).powf(t / rise)
-            } else {
-                peak * (FLOOR / peak).powf((t - rise) / (secs - rise))
-            };
-            // Wrapped, so that a long run stays exact.
-            phase %= std::f64::consts::TAU;
-            // The web's tone ends at 0.0001 and a little after: the last
-            // samples are not worth keeping.
-            (phase.sin() as f32)
-                * if volume.is_finite() && volume > 0.0 {
-                    gain
-                } else {
-                    0.0
-                }
-        })
-        .collect()
-}
 
 /// How the screen is shared.
 #[derive(Debug, Clone, PartialEq)]
