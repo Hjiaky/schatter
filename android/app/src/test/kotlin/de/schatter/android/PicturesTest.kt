@@ -86,6 +86,7 @@ import java.util.Base64
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [36], qualifiers = "w411dp-h891dp-xhdpi", application = Application::class)
 class PicturesTest {
+    @get:Rule(order = Apps.FIRST) val apps = Apps()
     @get:Rule val compose = createComposeRule()
 
     private lateinit var door: FileDoor
@@ -120,6 +121,8 @@ class PicturesTest {
     /** What the core says is taken on the main thread, which stands still in a test unless it is told to go. */
     private fun until(what: String, holds: () -> Boolean) = compose.waitUntil(what, 5_000) {
         shadowOf(Looper.getMainLooper()).idle()
+        // Waiting alone does not have Compose look at what changed.
+        compose.waitForIdle()
         holds()
     }
 
