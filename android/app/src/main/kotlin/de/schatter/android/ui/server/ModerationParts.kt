@@ -83,7 +83,7 @@ internal fun fullDate(ms: Long): String =
     if (ms !in 0..253_402_300_799_000) "–" else DateFormat.getDateInstance(DateFormat.MEDIUM, Words.locale).format(Date(ms))
 
 /** How far a question to the server has come. */
-internal enum class Asking { NOTHING_YET, WAITING, DONE, FAILED }
+internal enum class Loading { NOTHING_YET, WAITING, DONE, FAILED }
 
 /** Asks for the names of people who are no members (any more), each once. */
 internal class Names(private val core: Core, private val server: String) {

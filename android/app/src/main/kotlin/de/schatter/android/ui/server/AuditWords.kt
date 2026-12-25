@@ -24,19 +24,8 @@ private const val MAX_ACT = 4096
 internal fun readAct(act: String): JsonObject? =
     if (act.length > MAX_ACT) null else try { WireJson.parseToJsonElement(act) as? JsonObject } catch (_: Exception) { null }
 
-private class Perm(val label: String, val everyone: Boolean)
-
-/** The lists of who may do what (`PERMS` in ChannelSettings.svelte), and whether everyone may where none is set. */
-private val PERMS = mapOf(
-    "view" to Perm("dialogs.perm.view", true),
-    "send" to Perm("dialogs.perm.send", true),
-    "react" to Perm("dialogs.perm.react", true),
-    "mention_everyone" to Perm("dialogs.perm.mentionEveryone", false),
-    "manage_messages" to Perm("dialogs.perm.manageMessages", false),
-    "attach" to Perm("dialogs.perm.attach", true),
-    "speak" to Perm("dialogs.perm.speak", true),
-    "share" to Perm("dialogs.perm.share", true),
-)
+/** The lists of who may do what, by what the log calls them. */
+private val PERMS = Perms.associateBy(Perm::id)
 
 private fun JsonObject.given(key: String): Boolean = this[key].let { it != null && it != JsonNull }
 
@@ -45,7 +34,7 @@ private fun JsonObject.words(key: String, max: Int = 100): String? =
     (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.let { plain(it.content, max) }
 
 /** Who a list names: a person, a group or a role and up. */
-private fun subjectName(server: Server, subject: String): String {
+private fun listed(server: Server, subject: String): String {
     val id = subject.drop(2)
     return when (subject.take(2)) {
         "u:" -> called(server, id)
@@ -133,7 +122,7 @@ internal fun describe(server: Server, a: JsonObject?): String {
         "acl_set" -> {
             val list = PERMS[a.text("perm")] ?: return t("dialogs.audit.aclOther")
             val subjects = (a["subjects"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)?.content }
-            val named = plain(subjects.take(50).joinToString(", ") { subjectName(server, it) }, 300)
+            val named = plain(subjects.take(50).joinToString(", ") { listed(server, it) }, 300)
             val perm = t(list.label)
             if (a.text("channel") == "") {
                 // The list for all channels taken away: who may is what a server starts with.

@@ -49,7 +49,7 @@ class AppState(val context: Context, door: Door = NativeDoor, seal: Seal = Keyst
     private var kept: List<Kept> by mutableStateOf(store.servers())
 
     /** What each identity looks like, as chosen on this phone. */
-    val pictures = OwnPictures(context.filesDir.resolve("own"), core, scope)
+    val ownPictures = OwnPictures(context.filesDir.resolve("own"), core, scope)
 
     /** The core could not be started: what it said. */
     var broken: String? by mutableStateOf(null)

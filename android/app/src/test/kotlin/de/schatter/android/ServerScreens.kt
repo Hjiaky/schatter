@@ -51,7 +51,7 @@ class ServerScreens {
     private val light = Look("light-de", "moss-light", "de", 1f)
     private val large = Look("large-de", "moss-dark", "de", 1.8f)
 
-    private fun shot(name: String, look: Look, place: Place, state: String = Harbour.state(), then: () -> Unit = {}) {
+    private fun shot(name: String, look: Look, place: Place, state: String = Pages.state(), then: () -> Unit = {}) {
         val door = ScriptDoor()
         val app = Water.app(ApplicationProvider.getApplicationContext(), door)
         app.store.set { it.copy(theme = look.theme, language = look.language) }
@@ -64,7 +64,7 @@ class ServerScreens {
         // Whatever is asked is answered once.
         val lists = mapOf(
             "" to """{"attach":["r:regular"]}""",
-            Water.GENERAL to """{"send":["g:${Harbour.SAILORS}","u:${Water.mei}"],"view":["r:member"]}""",
+            Water.GENERAL to """{"send":["g:${Pages.SAILORS}","u:${Water.mei}"],"view":["r:member"]}""",
         )
         val done = mutableSetOf<String>()
         repeat(40) {
@@ -73,8 +73,8 @@ class ServerScreens {
                 val t = asked.text("t") + asked.text("channel")
                 if (!done.add(t)) continue
                 when (asked.text("t")) {
-                    "acl_get" -> door.tell(Harbour.acl(asked.text("channel")!!, lists[asked.text("channel")] ?: "{}"))
-                    "invite_list" -> door.tell(Harbour.invites(System.currentTimeMillis()))
+                    "acl_get" -> door.tell(Pages.acl(asked.text("channel")!!, lists[asked.text("channel")] ?: "{}"))
+                    "invite_list" -> door.tell(Pages.invites(System.currentTimeMillis()))
                 }
             }
             Thread.sleep(5)
@@ -104,8 +104,8 @@ class ServerScreens {
     @Test fun settingsLight() = shot("settings", light, Place.ServerSettings(Water.URL))
     @Test fun settingsLarge() = shot("settings", large, Place.ServerSettings(Water.URL))
     @Test fun switchesLight() = shot("switches", light, Place.ServerSettings(Water.URL)) { down("Admins") }
-    @Test fun guestsLight() = shot("guests", light, Place.ServerSettings(Water.URL), Harbour.state(guests = false)) { press("Gastmodus") }
-    @Test fun guestsLarge() = shot("guests", large, Place.ServerSettings(Water.URL), Harbour.state(guests = false)) { press("Gastmodus") }
+    @Test fun guestsLight() = shot("guests", light, Place.ServerSettings(Water.URL), Pages.state(guests = false)) { press("Gastmodus") }
+    @Test fun guestsLarge() = shot("guests", large, Place.ServerSettings(Water.URL), Pages.state(guests = false)) { press("Gastmodus") }
     @Test fun invitesDark() = shot("invites", dark, Place.Invites(Water.URL))
     @Test fun invitesLight() = shot("invites", light, Place.Invites(Water.URL))
     @Test fun invitesLarge() = shot("invites", large, Place.Invites(Water.URL))

@@ -95,21 +95,21 @@ internal data class Ban(
 internal class Bans(private val core: Core, private val server: String) {
     var all: List<Ban> by mutableStateOf(emptyList())
         private set
-    var asking: Asking by mutableStateOf(Asking.NOTHING_YET)
+    var asking: Loading by mutableStateOf(Loading.NOTHING_YET)
         private set
     private val names = Names(core, server)
 
     suspend fun load() {
-        if (asking == Asking.FAILED) asking = Asking.WAITING
+        if (asking == Loading.FAILED) asking = Loading.WAITING
         val answer = core.askFor(server, "bans_get", "bans")
         if (answer == null) {
-            asking = Asking.FAILED
+            asking = Loading.FAILED
             return
         }
         // A server lists a thousand at most, each person once.
         all = (answer["bans"] as? JsonArray).orEmpty().take(1000)
             .mapNotNull { try { WireJson.decodeFromJsonElement<Ban>(it) } catch (_: Exception) { null } }.distinctBy { it.user }
-        asking = Asking.DONE
+        asking = Loading.DONE
         names.want(all.map { it.by })
     }
 }
@@ -245,11 +245,11 @@ private fun LazyListScope.bans(app: AppState, server: Server, bans: Bans, load: 
     item(key = if (bans.all.isEmpty()) "none" else "end") {
         Column {
             when (bans.asking) {
-                Asking.FAILED -> Failed(load)
-                Asking.DONE -> if (bans.all.isEmpty()) Hint(t("dialogs.bans.empty"))
+                Loading.FAILED -> Failed(load)
+                Loading.DONE -> if (bans.all.isEmpty()) Hint(t("dialogs.bans.empty"))
                 else -> if (bans.all.isEmpty()) Hint(t("chat.loading"))
             }
-            if (bans.asking == Asking.DONE) Hint(t("dialogs.bans.note"))
+            if (bans.asking == Loading.DONE) Hint(t("dialogs.bans.note"))
         }
     }
 }

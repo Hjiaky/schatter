@@ -160,12 +160,12 @@ private fun java.io.InputStream.readNBytesUpTo(most: Int): ByteArray {
 
 /** Makes a picture of the file at [uri] and wears it. The words for why not, or null. */
 private suspend fun AppState.wear(own: Own, what: String, uri: Uri): String? = try {
-    val limit = pictures.limits(own.id, what)
+    val limit = ownPictures.limits(own.id, what)
     val made = withContext(Dispatchers.Default) {
         val file = read(context, uri, MOST_READ) ?: throw NoPicture("core.picture.tooLarge", "size" to MOST_READ / 1024)
         if (what == OwnPictures.AVATAR) prepareAvatar(file, limit) else prepareCard(file, limit)
     }
-    pictures.set(own.id, what, made)
+    ownPictures.set(own.id, what, made)
     null
 } catch (e: NoPicture) {
     t(e.key, *e.values)
@@ -203,7 +203,7 @@ private fun decoded(file: ByteArray?): ImageBitmap? = remember(file) { file?.let
 @Composable
 internal fun OwnFace(own: Own, size: Dp) {
     val app = app
-    val kept by app.pictures.kept.collectAsStateWithLifecycle()
+    val kept by app.ownPictures.kept.collectAsStateWithLifecycle()
     val servers by app.core.servers.collectAsStateWithLifecycle()
     val here = app.server(servers)?.takeIf { it.me?.id == own.id }
     val shown = picture(here, "avatar", here?.me?.avatar) ?: decoded(kept[own.id]?.avatar)
@@ -215,7 +215,7 @@ internal fun OwnFace(own: Own, size: Dp) {
 @Composable
 private fun PictureChoice(own: Own, on: List<Server>) {
     val app = app
-    val kept by app.pictures.kept.collectAsStateWithLifecycle()
+    val kept by app.ownPictures.kept.collectAsStateWithLifecycle()
     var wrong by remember(own.id) { mutableStateOf<String?>(null) }
     val choose = picking(own, OwnPictures.AVATAR) { wrong = it }
     val guest = on.isNotEmpty() && on.all { it.isGuest }
@@ -224,7 +224,7 @@ private fun PictureChoice(own: Own, on: List<Server>) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(S2), verticalArrangement = Arrangement.spacedBy(S2)) {
             if (!guest) Button(t("settings.picture.choose"), choose)
             if (kept[own.id]?.avatar != null || on.any { it.me?.avatar != null }) {
-                Button(t("common.remove"), { wrong = null; app.heeding { app.pictures.set(own.id, OwnPictures.AVATAR, null) } }, kind = Kind.QUIET)
+                Button(t("common.remove"), { wrong = null; app.heeding { app.ownPictures.set(own.id, OwnPictures.AVATAR, null) } }, kind = Kind.QUIET)
             }
         }
     }
@@ -237,7 +237,7 @@ private fun PictureChoice(own: Own, on: List<Server>) {
 private fun CardChoice(own: Own, on: List<Server>) {
     val app = app
     if (on.none { it.takes(OwnPictures.CARD) }) return
-    val kept by app.pictures.kept.collectAsStateWithLifecycle()
+    val kept by app.ownPictures.kept.collectAsStateWithLifecycle()
     var wrong by remember(own.id) { mutableStateOf<String?>(null) }
     val choose = picking(own, OwnPictures.CARD) { wrong = it }
     val here = on.firstOrNull { it.address == app.nav.server }
@@ -250,7 +250,7 @@ private fun CardChoice(own: Own, on: List<Server>) {
         ) { if (shown != null) Image(shown, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(S2), verticalArrangement = Arrangement.spacedBy(S2)) {
             Button(t("settings.card.choose"), choose)
-            if (set) Button(t("common.remove"), { wrong = null; app.heeding { app.pictures.set(own.id, OwnPictures.CARD, null) } }, kind = Kind.QUIET)
+            if (set) Button(t("common.remove"), { wrong = null; app.heeding { app.ownPictures.set(own.id, OwnPictures.CARD, null) } }, kind = Kind.QUIET)
         }
         wrong?.let { Told(Note(it, true)) }
         Hint(if (set) t("settings.card.hintSet") else t("settings.card.hint"))
