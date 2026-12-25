@@ -7,4 +7,13 @@ export default {
   'android.voice.connecting': 'Connecting to voice…',
   'android.voice.reconnecting': 'Voice reconnecting…',
   'android.back': 'Back',
+  'android.link.open': 'Open {link}',
+  'android.link.failed': 'No app here opens this link.',
+  'android.message.menu': 'Open menu',
+  'android.message.original': 'Go to the original message',
+  'android.message.unveil': 'Show spoilers',
+  'android.reaction.give': 'React with {emoji}',
+  'android.reaction.take': 'Take back {emoji}',
+  'android.reaction.who': 'Show who reacted',
+  'android.game.onComputer': 'This game is played on a computer.',
 };
