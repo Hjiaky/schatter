@@ -8,6 +8,7 @@
 //!   updates ([`Update`]), both as JSON, so that a field added on one side
 //!   needs no glue on the other. Each area of the client has a module of its
 //!   own with its own commands and updates.
+//! - `bounds` holds what is handed over to what a phone can take in.
 //! - [`pure`] are questions with an answer and no connection: identities,
 //!   links, how a text is marked up.
 //! - [`jni`] is the door itself: the functions `Native.kt` declares.
@@ -15,6 +16,7 @@
 //! Sound and pictures do not go through JSON: see [`voice`]. Nor do the
 //! files of ephemeral messages: see [`ephemeral`].
 
+mod bounds;
 pub mod chat;
 pub mod engine;
 pub mod ephemeral;
@@ -36,6 +38,14 @@ mod readmarks;
 #[allow(dead_code)]
 #[path = "../../../native/src/retry.rs"]
 mod retry;
+pub mod skin;
+/// When what happens in the opening of a case, and how it sounds: the
+/// native client's, which is the web client's (`client/src/lib/unbox.ts`).
+#[allow(dead_code)]
+#[path = "../../../native/src/unbox.rs"]
+mod unbox;
+pub mod sounds;
+pub mod upload;
 pub mod voice;
 
 pub use engine::{Cmd, Config, Engine, Update};

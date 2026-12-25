@@ -37,7 +37,7 @@ class SettingsServerTest {
 
     @After
     fun stop() {
-        app.core.stop()
+        app.close()
         process.destroy()
         data.deleteRecursively()
     }

@@ -83,6 +83,8 @@ sealed interface Place {
     data class Notifications(val server: String, val channel: String?) : Place
     // files
     data class Files(val server: String, val channel: String?) : Place
+    /** Files shared from another app: where to. */
+    data class SendTo(val files: List<android.net.Uri>) : Place
     data class Picture(val server: String, val message: Message, val file: String) : Place
     // voice
     data class Soundboard(val server: String) : Place
@@ -92,6 +94,8 @@ sealed interface Place {
     data object Routes : Place
     // cards
     data class Collection(val server: String) : Place
+    /** The owner gives cases: to [user], or to someone chosen there. */
+    data class GiftCases(val server: String, val user: String? = null) : Place
     // settings and the bell
     /** [tab]: a page of the settings (SettingsPage.kt); without one, the list of them. */
     data class Settings(val tab: String = "") : Place

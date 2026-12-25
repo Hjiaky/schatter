@@ -26,6 +26,9 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.Base64
 import kotlin.concurrent.thread
 
 /** Something a server said that is no part of its state: an answer, or news. `t` names it. */
@@ -48,7 +51,7 @@ fun JsonObject.flag(key: String): Boolean = (this[key] as? JsonPrimitive)?.boole
 /**
  * What the app knows, kept up from the Rust core's updates, and what it can ask of it. The state
  * is held here and nowhere else; screens read [servers] and call the functions of an area
- * ([chat], [voice], [media]) or [ask] and [act].
+ * ([chat], [voice], [media], [uploads]) or [ask] and [act].
  *
  * A new kind of update is one more branch in [take]; a new command is a function in its area.
  */
@@ -82,7 +85,10 @@ class Core(private val door: Door = NativeDoor) {
     val chat = Chat(this)
     val voice = Voice(this)
     val media = Media(this)
+    val sounds = Sounds(this)
+    val uploads = Uploads(this)
     val ephemeral = Ephemerals(this, door)
+    val cases = Cases(this)
 
     fun server(address: String): Server? = _servers.value.firstOrNull { it.address == address }
 
@@ -130,7 +136,7 @@ class Core(private val door: Door = NativeDoor) {
     private inline fun change(address: String?, crossinline to: (Server) -> Server) {
         if (address == null) return
         _servers.update { all ->
-            if (all.none { it.address == address }) all + to(Server(address)) else all.map { if (it.address == address) to(it) else it }
+            if (all.none { it.address == address }) all + to(Server(address)) else all.map { if (it.address == address) to(it).clocked() else it }
         }
     }
 
@@ -149,6 +155,7 @@ class Core(private val door: Door = NativeDoor) {
                 )
             }
             "server.online" -> {
+                val cases = readCases(u["cases"])
                 change(server) {
                     it.copy(
                         prefs = u.read("prefs") ?: emptyMap(),
@@ -156,7 +163,8 @@ class Core(private val door: Door = NativeDoor) {
                         dmOpen = u.flag("dm_open"),
                         soundboard = u.read("soundboard") ?: Soundboard(),
                         storage = u.read("storage"),
-                        cases = u.read("cases"),
+                        cases = cases,
+                        caseClock = CaseClock(cases?.ms ?: 0),
                         casesGroup = u.text("cases_group"),
                         undelivered = emptySet(),
                     )
@@ -212,12 +220,14 @@ class Core(private val door: Door = NativeDoor) {
                 change(server) { if (message.channel in it.undelivered) it.copy(undelivered = it.undelivered - message.channel) else it }
                 _came.tryEmit(Came(server ?: return, message))
             }
+            "upload.progress", "upload.done", "upload.failed" -> uploads.take(u)
             "voice.call" -> _call.value = WireJson.decodeFromJsonElement(u)
             "voice.speaking" -> _speaking.value = u.read<List<String>>("users").orEmpty().toSet()
             "voice.link" -> _link.value = WireJson.decodeFromJsonElement(u)
             else -> when (u.text("area")) {
                 "media" -> _mediaNews.tryEmit(u)
                 "ephemeral" -> ephemeral.take(u)
+                "sounds" -> sounds.take(u)
             }
         }
     }
@@ -243,6 +253,7 @@ class Core(private val door: Door = NativeDoor) {
             "dm_settings" -> change(server) {
                 it.copy(blocked = f.read<List<String>>("blocked").orEmpty().toSet(), dmOpen = f.flag("dm_open"))
             }
+            "cases" -> change(server) { it.withCases(f) }
             "error" -> if (f.text("code") == "blocked") chat.wentTo(f.text("ref"))?.let { channel ->
                 change(server) { if (it.dm(channel) == null) it else it.copy(undelivered = it.undelivered + channel) }
             }
@@ -334,6 +345,9 @@ class Core(private val door: Door = NativeDoor) {
 
     fun identities(all: List<Own>) = send("server", "identities") { putJsonArray("identities") { all.forEach { add(own(it)) } } }
 
+    /** New cases were looked at, or the word of them put away. */
+    fun sawCases(server: String) = change(server) { it.copy(caseGain = null) }
+
     /** Asks [user] for their attention. Returns null when it reached them, or what was said instead. */
     suspend fun poke(server: String, user: String, text: String): String? {
         val id = newId()
@@ -366,6 +380,13 @@ class Core(private val door: Door = NativeDoor) {
     }
 
     fun markup(text: String): List<Node> = question("markup", text)?.let { WireJson.decodeFromJsonElement(it) } ?: emptyList()
+
+    /** A tone for when no call plays it: 48 kHz, one channel. */
+    fun tone(tone: Tone, volume: Float): ShortArray? {
+        val pcm = (question("tone", tone.wire, volume.toString()) as? JsonObject)?.text("pcm") ?: return null
+        val bytes = ByteBuffer.wrap(Base64.getUrlDecoder().decode(pcm)).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+        return ShortArray(bytes.remaining()).also(bytes::get)
+    }
 
     fun newId(): String = (question("id") as? JsonObject)?.text("id") ?: ""
 
@@ -497,9 +518,6 @@ class Media internal constructor(private val core: Core) {
     /** [thumb]: `ref.h` is a thumbnail's hash; [size]: what its sender signed, more is not taken. */
     fun file(server: String, ref: FileRef, thumb: Boolean = false, size: Long? = null) =
         core.send("media", "file") { put("server", server); put("id", ref.id); put("hash", ref.h); put("thumb", thumb); put("size", size) }
-
-    fun upload(server: String, channel: String, id: String, path: String) =
-        core.send("media", "upload") { put("server", server); put("channel", channel); put("id", id); put("path", path) }
 
     fun cancel(id: String) = core.send("media", "cancel") { put("id", id) }
 }

@@ -393,7 +393,7 @@ async fn a_call_says_why_it_ended() {
     let mute = |on: bool| json!({ "k": "voice_mute", "user": gus.app.id, "on": on });
     act(&olivia, &server, mute(true));
     olivia.hears_nothing().await;
-    assert!(!gus.app.engine.sound.play(&[0.1; 4800], 1.0));
+    assert!(!gus.app.engine.sound.play([0.1; 4800].into(), 1.0));
     act(&olivia, &server, mute(false));
     olivia.hears(1300).await;
 
@@ -419,11 +419,11 @@ async fn a_sound_of_the_soundboard_reaches_everyone() {
     gus.enter(&server, &den);
     olivia.connected().await;
     gus.connected().await;
-    let tone: Vec<f32> = (0..48_000 * 2)
+    let tone: Arc<[f32]> = (0..48_000 * 2)
         .map(|n| 0.4 * (std::f32::consts::TAU * ((n as f32 / 60.0) % 1.0)).sin())
         .collect();
     let sound = olivia.app.engine.sound.clone();
-    assert!(sound.play(&tone, 0.5));
+    assert!(sound.play(tone.clone(), 0.5));
     let (there, here) = tokio::join!(gus.hears(800), olivia.hears(800));
     assert!((0.1..0.2).contains(&there) && (0.1..0.2).contains(&here));
     sound.stop();
@@ -435,7 +435,7 @@ async fn a_sound_of_the_soundboard_reaches_everyone() {
     olivia.set.records.store(false, Ordering::Relaxed);
     gus.says(1300);
     tokio::time::sleep(Duration::from_millis(500)).await;
-    assert!(sound.play(&tone, 0.5));
+    assert!(sound.play(tone.clone(), 0.5));
     gus.hears(800).await;
     let until = Instant::now() + Duration::from_secs(5);
     while sound.playing() {

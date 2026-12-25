@@ -69,17 +69,22 @@ private fun copy(context: Context, file: File, to: Uri) {
 /** Copies made to be shared are let go of after this long: the other app has read them by then. */
 private const val SHARED_FOR = 60 * 60 * 1000L
 
-/**
- * What opens the phone's own choice of apps to share a file with; null if the copy it needs cannot
- * be made. That one has the name its sender gave it, and the app that is chosen may read nothing else.
- */
+/** The address another app is given a [file] of this one's by; only of those in the folders of res/xml/shared_files.xml. */
+internal fun addressOf(context: Context, file: File): Uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file)
+
+/** The address of a copy of [file] that has the name its sender gave it: all that an app it is handed to can read. */
+internal fun lend(context: Context, file: File, name: String): Uri {
+    val folder = context.cacheDir.resolve("shared")
+    folder.listFiles()?.filter { it.lastModified() < System.currentTimeMillis() - SHARED_FOR }?.forEach(File::deleteRecursively)
+    val copy = folder.resolve(UUID.randomUUID().toString()).apply { mkdirs() }.resolve(safeFileName(name))
+    file.copyTo(copy)
+    return addressOf(context, copy)
+}
+
+/** What opens the phone's own choice of apps to share a file with; null if the copy it needs cannot be made. */
 suspend fun shareFile(context: Context, file: File, name: String, type: String): Intent? = withContext(Dispatchers.IO) {
     try {
-        val folder = context.cacheDir.resolve("shared")
-        folder.listFiles()?.filter { it.lastModified() < System.currentTimeMillis() - SHARED_FOR }?.forEach(File::deleteRecursively)
-        val copy = folder.resolve(UUID.randomUUID().toString()).apply { mkdirs() }.resolve(safeFileName(name))
-        file.copyTo(copy)
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", copy)
+        val uri = lend(context, file, name)
         val send = Intent(Intent.ACTION_SEND).setType(type).putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         send.clipData = ClipData.newRawUri(null, uri)
         Intent.createChooser(send, null)

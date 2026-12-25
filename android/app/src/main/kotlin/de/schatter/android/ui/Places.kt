@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import de.schatter.android.ui.cards.CollectionPage
+import de.schatter.android.ui.cards.GiftCasesSheet
 import de.schatter.android.ui.chat.AttachSheet
 import de.schatter.android.ui.chat.EmojiSheet
 import de.schatter.android.ui.chat.EphemeralPicturePage
@@ -17,6 +18,7 @@ import de.schatter.android.ui.chat.ReactionsSheet
 import de.schatter.android.ui.chat.TopicSheet
 import de.schatter.android.ui.files.FilesPage
 import de.schatter.android.ui.files.PicturePage
+import de.schatter.android.ui.files.SendToSheet
 import de.schatter.android.ui.parts.Button
 import de.schatter.android.ui.parts.Kind
 import de.schatter.android.ui.parts.Say
@@ -67,9 +69,11 @@ fun BoxScope.SheetOf(place: Place) = when (place) {
     is Place.Poke -> PokeSheet(place.server, place.user)
     is Place.Notifications -> NotificationsSheet(place.server, place.channel)
     is Place.Soundboard -> SoundboardSheet(place.server)
+    is Place.SendTo -> SendToSheet(place.files)
     is Place.Notify -> NotifySheet()
     is Place.WhileAway -> WhileAwaySheet()
     is Place.Routes -> RoutesSheet()
+    is Place.GiftCases -> GiftCasesSheet(place.server, place.user)
     is Place.Confirm -> ConfirmSheet(place)
     else -> error("$place is a page")
 }

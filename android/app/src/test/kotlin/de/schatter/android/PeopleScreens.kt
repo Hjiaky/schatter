@@ -26,6 +26,7 @@ import org.robolectric.annotation.GraphicsMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [36], qualifiers = "w411dp-h891dp-xhdpi", application = Application::class)
 class PeopleScreens {
+    @get:Rule(order = Apps.FIRST) val apps = Apps()
     @get:Rule val compose = createComposeRule()
     private val door = ScriptDoor()
 
@@ -104,8 +105,8 @@ class PeopleScreens {
         card("card-moderation-de", Crowd.lars, "dawn", "de", updates = listOf(Crowd.state("mod")))
     }
     @Test fun cardGroups() {
-        press("Groups"); press("Give cases")
-        card("card-groups-gift", Crowd.anna, "plum")
+        press("Groups")
+        card("card-groups", Crowd.anna, "plum")
     }
 
     @Test fun poke() = shot("poke", "moss-light") { it.nav.up(Place.Poke(Water.URL, Water.mei)) }

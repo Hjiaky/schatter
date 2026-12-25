@@ -2592,6 +2592,45 @@ It holds to the rules of the core, with these ends of its own:
   that does not fit is said not to have arrived.
 - **Games:** one at a time, at one table on one server at most.
 
+## The Android app
+
+`android/` is Schatter for phones and tablets with Android 8 and later: the
+screens in Kotlin (Jetpack Compose), everything that talks to a server in
+Rust, on the same core as the native client. How its parts are laid out,
+its rules and how it is built is in `android/README.md`; what matters for
+the whole is here.
+
+- **One door.** `android/rust` runs a connection per server and keeps the
+  state (`core::State`). Kotlin sends commands and is told updates, both as
+  JSON, through a handful of JNI functions; voice samples, the pictures of
+  a watched screen and the files of ephemeral messages have doors of their
+  own. The core's frames can be written out for this
+  (`core/src/wire.rs`): what was found out about a signature (`verified`)
+  goes out with them and is never read from a server.
+- **The server is trusted no further than elsewhere.** What the core
+  checks holds here. On top of it the queue of updates is bounded, so a
+  server that floods waits for the app, and numbers that Kotlin's types
+  cannot hold are cut (`android/rust/tests/hostile.rs`).
+- **What the web client has is read from it.** Words, themes, icons and
+  emoji are taken from `client/src` when the app is built, and messages are
+  parsed by `native/`'s parser, so that these cannot fall behind.
+- **Sound** is recorded and played by Android, whose echo canceller and
+  routing (loudspeaker, earpiece, headset, Bluetooth) it needs; gate, Opus,
+  mixer and the call are the crates of `native/` and the core.
+- **The identity** is sealed with a key in the Android Keystore that never
+  leaves the phone, and is left out of backups. It is exported and imported
+  as the same file as everywhere.
+- **While the app is not in front** a call goes on by a foreground service.
+  Messages reach a phone only while the app runs: there is no push server,
+  since nothing here goes through a third party. Whoever wants to be
+  notified all the time can have the app stay connected, which costs
+  battery and shows a notification.
+- **Not there:** games (an announcement says that they are played on a
+  computer), sharing the phone's own screen, tapping an invite link to open
+  the app (a server's address is anyone's, and Android hands an app only
+  links to addresses it was built for; links can be shared to the app,
+  pasted or scanned).
+
 ## Roles
 
 `owner` > `admin` > `mod` > `regular` > `member`, and one rule for all of
@@ -3944,7 +3983,8 @@ Roughly in order. Each step is usable on its own.
    notifications, no code loaded from servers. Not built: push to talk
    while another window has the focus, the OS keychain for the identity
    key, server keys verified directly instead of via certificate
-   authorities, a macOS package, mobile apps. A program that loads no
+   authorities, a macOS package, an app for iPhones. An app for Android
+   exists (`android/`; [The Android app](#the-android-app)). A program that loads no
    code from servers and has no browser inside is begun as `native/` (Rust,
    Rune; 0.1.0 does what the web client does, in its design, on Linux
    and built for Windows); still to come there: push to talk while another

@@ -83,6 +83,8 @@ android {
                 it.systemProperty("robolectric.graphicsMode", "NATIVE")
                 it.systemProperty("robolectric.dependency.repo.url", "https://maven-central.storage-download.googleapis.com/maven2")
                 it.maxHeapSize = "3g"
+                // Half the machine: each fork brings a whole Android and may start a server beside it.
+                it.maxParallelForks = (Runtime.getRuntime().availableProcessors() / 2).coerceAtLeast(1)
             }
         }
     }
@@ -107,6 +109,8 @@ dependencies {
     implementation(libs.lifecycle.runtime)
     implementation(libs.lifecycle.process)
     implementation(libs.core.ktx)
+    // Reads the QR code of an invite; no services of the phone's.
+    implementation(libs.zxing)
 
     testImplementation(libs.junit)
     testImplementation(libs.coroutines.test)

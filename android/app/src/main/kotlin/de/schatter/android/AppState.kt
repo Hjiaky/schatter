@@ -16,19 +16,23 @@ import de.schatter.android.core.text
 import de.schatter.android.platform.Connected
 import de.schatter.android.platform.Inbox
 import de.schatter.android.platform.KeystoreSeal
+import de.schatter.android.platform.OwnSounds
 import de.schatter.android.platform.OwnPictures
 import de.schatter.android.platform.PhoneVoice
 import de.schatter.android.platform.Notifier
 import de.schatter.android.platform.Seal
 import de.schatter.android.platform.Store
+import de.schatter.android.platform.Tones
 import de.schatter.android.ui.Nav
 import de.schatter.android.ui.Words
+import de.schatter.android.ui.chat.Staged
 import de.schatter.android.ui.chat.Composers
 import de.schatter.android.ui.chat.Composing
 import de.schatter.android.ui.parts.Pictures
 import de.schatter.android.ui.people.Pokes
 import de.schatter.android.ui.people.canReach
 import de.schatter.android.ui.voice.keepVolumes
+import de.schatter.android.ui.voice.stopUnheard
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -54,6 +58,10 @@ class AppState(val context: Context, door: Door = NativeDoor, seal: Seal = Keyst
     val store = Store(context, seal)
     val core = Core(door)
     val nav = Nav()
+    val sounds = OwnSounds(context.filesDir.resolve("sounds"))
+    val tones = Tones(core, store.settings, scope, { notifier.telling })
+    /** Files attached and not sent yet. */
+    val staged by lazy { Staged(this) }
     /** What is being written, by channel, and the drafts of it. */
     val composers = Composers(context, scope, core, nav)
     /** The bell's list; [Inbox.unread] is how many of it. */
@@ -63,13 +71,14 @@ class AppState(val context: Context, door: Door = NativeDoor, seal: Seal = Keyst
     val pictures = Pictures(core, scope, Pictures.room(context))
     val pokes = Pokes(this)
 
-    private val _identities = MutableStateFlow(store.identities { secret, name -> core.identityOf(secret, name).getOrNull() })
+    private fun kept() = store.identities { secret, name -> core.identityOf(secret, name).getOrNull() }
+    private val _identities = MutableStateFlow(kept())
     /** The person's identities; the first is the one used where none is named. Empty: nobody yet. */
     val identities: StateFlow<List<Own>> = _identities.asStateFlow()
 
     val notifier = Notifier(this)
 
-    private var kept: List<Kept> by mutableStateOf(store.servers())
+    private var kept: List<Kept> by mutableStateOf(store.servers { core.link(it).getOrNull()?.address })
 
     /** What each identity looks like, as chosen on this phone. */
     val ownPictures = OwnPictures(context.filesDir.resolve("own"), core, scope)
@@ -83,6 +92,7 @@ class AppState(val context: Context, door: Door = NativeDoor, seal: Seal = Keyst
         Words.use(store.settings.value.language)
         nav.server = store.current?.takeIf { c -> kept.any { it.address == c } } ?: kept.firstOrNull()?.address
         core.onPin = { address, id -> scope.launch { keep(address) { it.copy(pin = id) } } }
+        tones.watch()
         broken = core.start(_identities.value, kept, context.cacheDir.resolve("core").path)
         // What of the microphone is sent: once now, for the next call, and whenever it is changed.
         scope.launch { store.settings.map { it.gate }.distinctUntilChanged().collect { core.voice.gate(it.mode, it.suppress, it.threshold, it.hold, it.level) } }
@@ -106,6 +116,11 @@ class AppState(val context: Context, door: Door = NativeDoor, seal: Seal = Keyst
 
     /** What the phone does for a call. */
     val phone = PhoneVoice(context, core, store.settings, scope, remark = { nav.remark = it })
+
+    init {
+        scope.launch { core.sounds.failed.collect { nav.remark = "voice.soundboard.failed" } }
+        scope.launch { stopUnheard() }
+    }
 
     /** Joins a voice channel, asking for the microphone first; without it one listens. */
     fun joinVoice(server: String, channel: String) = phone.join(server, channel)
@@ -137,7 +152,16 @@ class AppState(val context: Context, door: Door = NativeDoor, seal: Seal = Keyst
 
     /** Takes [all] as the identities: made, imported, renamed or removed ones. */
     fun setIdentities(all: List<Own>) {
-        store.saveIdentities(all)
+        // Used all the same where the phone cannot keep it, and said: it is gone with the app.
+        if (!store.saveIdentities(all)) nav.remark = "android.identity.notKept"
+        _identities.value = all
+        core.identities(all)
+    }
+
+    /** Tries again to open what is kept (see [Store.unreadable]). */
+    fun readIdentities() {
+        val all = kept()
+        if (all.isEmpty()) return
         _identities.value = all
         core.identities(all)
     }
@@ -242,7 +266,8 @@ class AppState(val context: Context, door: Door = NativeDoor, seal: Seal = Keyst
     }
 
     /** What is being written in a channel: `replyTo`, `edit` and `insert` are for whoever has something to put there. */
-    fun compose(server: String, channel: String): Composing = composers.of(server, channel)
+    fun compose(server: String, channel: String): Composing =
+        composers.of(server, channel).also { if (it.files == null) it.files = staged.of(server, channel) }
 
     /**
      * The channel on the screen: in the direct messages the conversation open there, or none; else

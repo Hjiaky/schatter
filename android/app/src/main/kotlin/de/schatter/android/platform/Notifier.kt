@@ -211,7 +211,7 @@ class Notifier(private val app: AppState) {
         viewing() == server.address to channel && server.logs[channel]?.moreAfter != true
 
     /** Notifications are wanted, nothing is to disturb now, the app is not in front, and Android lets us. */
-    private val telling get() = settings.notifications && !settings.dnd && !front && manager.areNotificationsEnabled()
+    internal val telling get() = settings.notifications && !settings.dnd && !front && manager.areNotificationsEnabled()
 
     private fun once(id: String): Boolean {
         if (!seen.add(id)) return false

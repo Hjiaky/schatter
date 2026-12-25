@@ -141,7 +141,7 @@ fun BoxScope.EphemeralSheet(server: String, channel: String) {
                 w.wrong = null
                 // Not this sheet's own: closed while it is under way, the message goes all the same.
                 app.scope.launch {
-                    val refused = app.core.ephemeral.say(server, channel, w.text.trim(), w.ttl, w.files)
+                    val refused = app.core.ephemeral.say(server, channel, w.text.trim(), w.ttl, w.files, app.store.settings.value.stripLocation)
                     w.busy = false
                     when {
                         writing !== w -> if (refused != null) app.nav.remark = why(refused)

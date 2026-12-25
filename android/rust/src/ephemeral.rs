@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use schatter_core::ephemeral::{self as eph, Broken, Incoming, Piece, Seen};
-use schatter_core::wire::{Dm, Ephemeral as Wire, Frame, Ready};
+use schatter_core::wire::{Dm, Ephemeral as Wire, Frame, MAX_CONTENT, Ready};
 use schatter_core::{Identity, State};
 use schatter_proto::valid_id;
 use serde::{Deserialize, Serialize};
@@ -24,8 +24,8 @@ use serde_json::Value;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
-use crate::engine::{self, MAX_SERVERS, Out, Worker, until};
-use crate::pure;
+use crate::engine::{self, MAX_SERVERS, Out, Worker, at_once, until};
+use crate::{bounds, pure};
 
 /// Messages held of one server.
 const ITEMS: usize = 200;
@@ -75,6 +75,9 @@ pub enum Cmd {
         ttl: u32,
         #[serde(default)]
         files: Vec<Pick>,
+        /// Photos go without where they were taken.
+        #[serde(default)]
+        strip: bool,
         #[serde(skip)]
         data: Vec<Loaded>,
     },
@@ -111,7 +114,10 @@ impl std::fmt::Debug for Loaded {
 /// Puts the bytes of its files beside a message. `Err`: the command is not
 /// one that carries them, which is a mistake of the app's.
 pub fn load(cmd: &mut engine::Cmd, bytes: Vec<Vec<u8>>) -> Result<(), String> {
-    let engine::Cmd::Ephemeral(Cmd::Say { files, data, .. }) = cmd else {
+    let engine::Cmd::Ephemeral(Cmd::Say {
+        files, data, strip, ..
+    }) = cmd
+    else {
         return Err("not a message with files".into());
     };
     if files.len() != bytes.len() || files.len() > eph::MAX_FILES {
@@ -120,6 +126,10 @@ pub fn load(cmd: &mut engine::Cmd, bytes: Vec<Vec<u8>>) -> Result<(), String> {
     *data = files
         .iter()
         .zip(bytes)
+        .map(|(pick, bytes)| {
+            let plain = strip.then(|| crate::upload::stripped_bytes(&bytes));
+            (pick, plain.flatten().unwrap_or(bytes))
+        })
         .map(|(pick, bytes)| Loaded {
             hash: eph::hash(&bytes),
             kind: kind_of(&bytes, &pick.name.0),
@@ -490,6 +500,7 @@ impl Worker {
                 ttl,
                 files,
                 data,
+                strip: _,
             } => {
                 let text = content.0.trim().to_owned();
                 let (why, limit) =
@@ -544,7 +555,8 @@ impl Worker {
 
     fn eph_cancel(&self, server: &str, id: String) {
         if let Some(handle) = self.handle(server) {
-            tokio::spawn(async move { handle.eph_cancel(&id).await });
+            // One that does not go out ends with the connection.
+            let _ = at_once(handle.eph_cancel(&id));
         }
     }
 
@@ -816,7 +828,14 @@ impl Worker {
         let Some(files) = eph::files(e.meta.as_deref()) else {
             return;
         };
-        if left <= 0 || !valid_id(&e.id) || (e.content.trim().is_empty() && files.is_empty()) {
+        // Anyone can sign, and so say as much as a frame holds: here no more
+        // than a message has room for.
+        let long = e.content.len() > MAX_CONTENT || e.author.len() > 64 || e.channel.len() > 64;
+        if left <= 0
+            || long
+            || !valid_id(&e.id)
+            || (e.content.trim().is_empty() && files.is_empty())
+        {
             return;
         }
         let (held, arriving, transfers) = self.eph_held();
@@ -1072,9 +1091,12 @@ impl Worker {
         let moved = std::mem::take(&mut conn.eph.moved);
         let mut updates = Vec::new();
         if std::mem::take(&mut conn.eph.changed) {
+            // What there is no room for in an update are the oldest.
+            let mut items = bounds::fit(conn.eph.items.iter().rev().map(Item::shown), bounds::LOG);
+            items.reverse();
             updates.push(Update::List {
                 server: server.to_owned(),
-                items: conn.eph.items.iter().map(Item::shown).collect(),
+                items,
             });
         } else {
             for item in conn.eph.items.iter().filter(|i| moved.contains(&i.id)) {
@@ -1159,4 +1181,28 @@ fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_photo_goes_without_its_place() {
+        // A JPEG of nothing but an APP1 segment and an empty scan.
+        let photo = b"\xff\xd8\xff\xe1\x00\x08Exif51\xff\xda\x00\x02\x01\xff\xd9".to_vec();
+        for (strip, there) in [(true, false), (false, true)] {
+            let mut cmd: engine::Cmd = serde_json::from_value(serde_json::json!({
+                "area": "ephemeral", "t": "say", "server": "s", "channel": "c", "id": "i",
+                "content": "", "ttl": 30, "strip": strip, "files": [{ "name": "a.jpg" }],
+            }))
+            .unwrap();
+            load(&mut cmd, vec![photo.clone()]).unwrap();
+            let engine::Cmd::Ephemeral(Cmd::Say { data, .. }) = cmd else {
+                panic!()
+            };
+            assert_eq!(data[0].data.windows(4).any(|w| w == b"Exif"), there);
+            assert_eq!(data[0].hash, eph::hash(&data[0].data));
+        }
+    }
 }

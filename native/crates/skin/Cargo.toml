@@ -1,0 +1,17 @@
+[package]
+name = "schatter-skin"
+description = "The pictures out of cases and behind a card, drawn from a seed as the web client draws them"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+# From SVG, as the web client does, without fonts or pictures inside a
+# picture. Patched where this is built: see `third_party/resvg/SCHATTER.md`.
+resvg = { version = "0.45.1", default-features = false }
+
+[dev-dependencies]
+image = { version = "0.25.10", default-features = false, features = ["png"] }

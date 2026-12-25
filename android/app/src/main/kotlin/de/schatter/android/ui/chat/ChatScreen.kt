@@ -46,6 +46,7 @@ import de.schatter.android.ui.parts.Sheet
 import de.schatter.android.ui.parts.SheetBody
 import de.schatter.android.ui.parts.press
 import de.schatter.android.ui.shell.MenuButton
+import de.schatter.android.ui.shell.managesFiles
 import de.schatter.android.ui.t
 import de.schatter.android.ui.theme.*
 import kotlinx.coroutines.delay
@@ -68,7 +69,7 @@ fun ColumnScope.ChatScreen(server: Server, channel: String) {
             Count(app.inbox.unread, Modifier.align(Alignment.TopEnd).padding(top = S1))
         }
         if (dm == null) {
-            if (server.has("files")) IconButton("file", t("files.title"), { app.nav.to(Place.Files(server.address, channel)) })
+            if (room != null && managesFiles(server, room)) IconButton("file", t("files.title"), { app.nav.to(Place.Files(server.address, channel)) })
             IconButton("users", t("chat.members"), { app.nav.drawer = Nav.Drawer.MEMBERS })
         }
     }

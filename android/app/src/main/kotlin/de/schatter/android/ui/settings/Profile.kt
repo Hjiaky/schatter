@@ -1,5 +1,7 @@
 package de.schatter.android.ui.settings
 
+import de.schatter.android.ui.cards.SkinBand
+import de.schatter.android.ui.cards.cardArt
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -61,8 +63,12 @@ import de.schatter.android.platform.OwnPictures
 import de.schatter.android.platform.prepareAvatar
 import de.schatter.android.platform.prepareCard
 import de.schatter.android.rename
+import de.schatter.android.ui.NAME_MOST
 import de.schatter.android.ui.Place
 import de.schatter.android.ui.app
+import de.schatter.android.ui.cleanName
+import de.schatter.android.ui.fingerprint
+import de.schatter.android.ui.nameProblem
 import de.schatter.android.ui.parts.Avatar
 import de.schatter.android.ui.parts.Button
 import de.schatter.android.ui.parts.Field
@@ -215,6 +221,7 @@ internal fun OwnFace(own: Own, size: Dp) {
 private fun PictureChoice(own: Own, on: List<Server>) {
     val app = app
     val kept by app.ownPictures.kept.collectAsStateWithLifecycle()
+    val identities by app.identities.collectAsStateWithLifecycle()
     var wrong by remember(own.id) { mutableStateOf<String?>(null) }
     val choose = picking(own, OwnPictures.AVATAR) { wrong = it }
     val guest = on.isNotEmpty() && on.all { it.isGuest }
@@ -228,7 +235,7 @@ private fun PictureChoice(own: Own, on: List<Server>) {
         }
     }
     wrong?.let { Told(Note(it, true)) }
-    Hint(if (guest) t("settings.picture.guest") else if (app.identities.value.size > 1) t("android.settings.pictureHint") else t("settings.picture.hint"))
+    Hint(if (guest) t("settings.picture.guest") else if (identities.size > 1) t("android.settings.pictureHint") else t("settings.picture.hint"))
 }
 
 /** The picture behind the top of one's card: chosen, seen, removed, as the picture above; where a server takes one. */
@@ -243,10 +250,12 @@ private fun CardChoice(own: Own, on: List<Server>) {
     val shown = picture(here, "card", here?.me?.card) ?: decoded(kept[own.id]?.card)
     val set = shown != null || on.any { it.me?.card != null }
     Section(t("settings.card.title")) {
-        // Without a picture the band stays empty here until the pictures of keys and items are drawn (package "cards and cases").
         Box(
             Modifier.widthIn(max = 400.dp).fillMaxWidth().aspectRatio(300f / 96f).clip(RoundedCornerShape(RadiusS)).background(look.surfaceRail),
-        ) { if (shown != null) Image(shown, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+        ) {
+            if (shown != null) Image(shown, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            else SkinBand(cardArt(own.id, here?.me?.skin), Modifier.fillMaxSize())
+        }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(S2), verticalArrangement = Arrangement.spacedBy(S2)) {
             Button(t("settings.card.choose"), choose)
             if (set) Button(t("common.remove"), { wrong = null; app.scope.launch { app.ownPictures.set(own.id, OwnPictures.CARD, null) } }, kind = Kind.QUIET)

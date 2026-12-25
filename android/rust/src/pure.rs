@@ -33,8 +33,16 @@ pub fn identity_of(secret: &str, name: &str) -> Value {
 pub fn identity_import(file: &str) -> Value {
     match Identity::import(file) {
         Ok(identity) => described(&identity),
+        // One that says it is an identity and holds no key, as the web client tells them apart.
+        Err(_) if says_it_is_one(file) => error("core.identity.damaged"),
         Err(_) => error("core.identity.notFile"),
     }
+}
+
+fn says_it_is_one(file: &str) -> bool {
+    file.len() <= 4096
+        && serde_json::from_str::<Value>(file)
+            .is_ok_and(|v| v["type"] == "schatter-identity" && v["secret"].is_string())
 }
 
 /// The file to keep an identity in, readable by every client.
@@ -155,6 +163,10 @@ mod tests {
         assert_eq!(made, again);
         assert_eq!(identity_of(secret, "Olivia"), made);
         assert_eq!(identity_import("{}")["error"], "core.identity.notFile");
+        assert_eq!(
+            identity_import(r#"{"type":"schatter-identity","v":1,"secret":"12","name":""}"#)["error"],
+            "core.identity.damaged"
+        );
         assert_eq!(identity_of("zz", "")["error"], "core.identity.damaged");
     }
 

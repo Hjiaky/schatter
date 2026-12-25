@@ -47,6 +47,7 @@ import java.io.ByteArrayOutputStream
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [36], qualifiers = "w411dp-h891dp-xhdpi", application = Application::class)
 class SettingsShots {
+    @get:Rule(order = Apps.FIRST) val apps = Apps()
     @get:Rule val compose = createComposeRule()
     private lateinit var door: ScriptDoor
     private val context = ApplicationProvider.getApplicationContext<Application>()

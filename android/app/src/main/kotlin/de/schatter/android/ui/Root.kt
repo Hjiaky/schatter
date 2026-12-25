@@ -26,6 +26,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import de.schatter.android.AppState
+import de.schatter.android.ui.cards.CaseNews
 import de.schatter.android.ui.parts.Say
 import de.schatter.android.ui.people.PokeNotes
 import de.schatter.android.ui.setup.Welcome
@@ -61,6 +62,8 @@ fun Root(state: AppState) {
                 }
                 for ((at, sheet) in nav.sheets.withIndex()) key(at, sheet) { SheetOf(sheet) }
                 PokeNotes()
+                // They have one place: someone who asks for one comes before what can wait.
+                if (state.pokes.notes.isEmpty()) CaseNews(Modifier.align(Alignment.TopCenter))
                 Remark(nav)
             }
         }

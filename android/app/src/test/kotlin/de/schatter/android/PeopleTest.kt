@@ -40,6 +40,7 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], qualifiers = "w411dp-h891dp-xhdpi", application = Application::class)
 class PeopleTest {
+    @get:Rule(order = Apps.FIRST) val apps = Apps()
     @get:Rule val compose = createComposeRule()
     private val door = ScriptDoor()
     private lateinit var app: AppState
@@ -140,19 +141,10 @@ class PeopleTest {
     }
 
     @Test
-    fun casesAreGivenWithinWhatTheServerAllows() {
+    fun theOwnerIsLedToGivingThemCases() {
         card(Water.mei)
-        press("Give cases")
-        field().performTextInput("9")
-        // 91 or 19: more than ten at once is not offered. The button says the same as the line above it.
-        compose.onAllNodesWithText("Give cases").assertCountEquals(2)[1].performScrollTo().performClick()
-        assertEquals(emptyList<Any>(), door.actions())
-        field().performTextReplacement("3")
-        press("Give 3 cases")
-        val sent = door.commands().first { it["action"] != null }
-        assertEquals(action("""{"k":"case_gift","user":"${Water.mei}","n":3}"""), sent["action"])
-        tell(Crowd.frame("""{"t":"acted","id":"${sent.text("id")}"}"""))
-        until { compose.onAllNodesWithText("Mei was sent 3 cases and is told so.").fetchSemanticsNodes().isNotEmpty() }
+        press("Give cases…")
+        assertEquals(Place.GiftCases(Water.URL, Water.mei), app.nav.sheets.last())
     }
 
     @Test

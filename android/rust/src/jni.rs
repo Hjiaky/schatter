@@ -9,10 +9,12 @@ use std::time::Duration;
 
 use jni::JNIEnv;
 use jni::objects::{JByteArray, JClass, JFloatArray, JObject, JObjectArray, JString};
-use jni::sys::{jbyteArray, jint, jlong, jobject, jstring};
+use jni::sys::{
+    jboolean, jbyteArray, jfloat, jint, jintArray, jlong, jobject, jshortArray, jstring,
+};
 
 use crate::engine::{Config, Engine};
-use crate::{pure, voice};
+use crate::{pure, skin, sounds, voice};
 
 /// The one engine of the app. Held here and not as a number in Java: there
 /// is no number that could be wrong.
@@ -132,6 +134,12 @@ pub extern "system" fn Java_de_schatter_android_core_Native_ask(
         "identity_export" => pure::identity_export(&a, &b),
         "link" => pure::link(&a),
         "markup" => pure::markup(&a),
+        "looks" => skin::facts(&a),
+        "stars" => skin::stars_of(&a),
+        "tiers" => skin::tiers(),
+        "reel" => skin::throw(),
+        "plan" => skin::plan(&a, &b),
+        "tone" => sounds::tone(&a, &b),
         "id" => serde_json::json!({ "id": schatter_core::new_id().unwrap_or_default() }),
         _ => serde_json::Value::Null,
     });
@@ -285,4 +293,63 @@ pub extern "system" fn Java_de_schatter_android_core_Native_picture(
         }
         std::ptr::null_mut()
     })
+}
+
+/// A picture out of a case, `w` by `h` colours (see [`skin::draw`]); null for what is none. Takes a while: not for the
+/// thread that draws the screen.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_de_schatter_android_core_Native_skin(
+    mut env: JNIEnv,
+    _: JClass,
+    tier: jint,
+    seed: JString,
+    heat: jint,
+    w: jint,
+    h: jint,
+    foil: jboolean,
+    small: jboolean,
+) -> jintArray {
+    let seed = read(&mut env, &seed).unwrap_or_default();
+    let Some(points) = quietly(None, || {
+        skin::draw((tier, seed, heat), (w, h), foil != 0, small != 0)
+    }) else {
+        return std::ptr::null_mut();
+    };
+    let Some(out) = i32::try_from(points.len())
+        .ok()
+        .and_then(|n| env.new_int_array(n).ok())
+    else {
+        return std::ptr::null_mut();
+    };
+    match env.set_int_array_region(&out, 0, &points) {
+        Ok(()) => out.into_raw(),
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
+/// The sound of an opening (see [`skin::sound`]); null for what is none.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_de_schatter_android_core_Native_unbox(
+    mut env: JNIEnv,
+    _: JClass,
+    reel: JString,
+    won: JString,
+    motion: jboolean,
+    volume: jfloat,
+) -> jshortArray {
+    let reel = read(&mut env, &reel).unwrap_or_default();
+    let won = read(&mut env, &won).unwrap_or_default();
+    let Some(sound) = quietly(None, || skin::sound(&reel, &won, motion != 0, volume)) else {
+        return std::ptr::null_mut();
+    };
+    let Some(out) = i32::try_from(sound.len())
+        .ok()
+        .and_then(|n| env.new_short_array(n).ok())
+    else {
+        return std::ptr::null_mut();
+    };
+    match env.set_short_array_region(&out, 0, &sound) {
+        Ok(()) => out.into_raw(),
+        Err(_) => std::ptr::null_mut(),
+    }
 }

@@ -46,6 +46,7 @@ import java.io.ByteArrayOutputStream
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], qualifiers = "w411dp-h891dp-xhdpi", application = Application::class)
 class SettingsPagesTest {
+    @get:Rule(order = Apps.FIRST) val apps = Apps()
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private val door = ScriptDoor()
     private val app by lazy { Water.app(compose.activity, door) }

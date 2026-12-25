@@ -1,5 +1,7 @@
 package de.schatter.android.ui.people
 
+import de.schatter.android.core.canSwitchCases
+import de.schatter.android.core.casesOn
 import de.schatter.android.core.Role
 import de.schatter.android.core.Server
 
@@ -14,11 +16,6 @@ val Server.canModerate: Boolean get() = has("mod") && atLeast(Role.MOD)
 
 /** Whether the server has the role between guest and moderator: it says so, or someone bears it. */
 val Server.hasRegular: Boolean get() = has("regular") || members.values.any { it.role == Role.REGULAR }
-
-val Server.casesOn: Boolean get() = has("cases")
-
-/** The owner switches cases and gives them away. */
-val Server.canSwitchCases: Boolean get() = me?.role == Role.OWNER && has("cases_switch")
 
 /** Whether one may write to [user] alone or poke them: a guest only whom they have a conversation with. */
 fun Server.canReach(user: String): Boolean = !isGuest || dms.any { it.peer == user }
