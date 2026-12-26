@@ -1918,11 +1918,15 @@ async fn a_film_in_an_ephemeral_message() {
     app.expect("large", |l| l == "TRACE dialog film").await;
     app.expect("full screen", |l| l == "TRACE film full screen")
         .await;
-    // The view closes with the message, and the player ends right after.
-    app.expect("a window again", |l| l == "TRACE film window")
-        .await;
-    app.expect("over with its message", |l| l == "TRACE play stopped")
-        .await;
+    // The view closes and the player ends with the message, each saying so
+    // on its own: in either order.
+    let (window, over) = (std::cell::Cell::new(false), std::cell::Cell::new(false));
+    app.expect("a window again, and over with its message", |l| {
+        window.set(window.get() || l == "TRACE film window");
+        over.set(over.get() || l == "TRACE play stopped");
+        window.get() && over.get()
+    })
+    .await;
     tokio::time::sleep(Duration::from_secs(1)).await;
     screenshot("eph-3-gone");
 }

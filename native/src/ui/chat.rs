@@ -845,8 +845,21 @@ impl Client {
                 }
                 self.more.played.insert(id, Played::Checking);
             }
-            // The player says how it stands from here on (`player_sync`).
-            Playing::Sounding => return,
+            // The player says how it stands from here on (`player_sync`). It
+            // may have said so before `Checking` was read here, which then
+            // stands over it: a file that is in memory starts at once. So
+            // it is asked again, now that nothing older can follow; one
+            // that was stopped meanwhile is no longer on its way.
+            Playing::Sounding => {
+                if self.players.of(&id).is_none()
+                    && self.more.played.get(&id) == Some(&Played::Checking)
+                {
+                    self.more.played.remove(&id);
+                    self.rebuild();
+                }
+                self.player_sync();
+                return;
+            }
             Playing::Failed(why) => {
                 if self.more.played.len() >= 32 {
                     self.more.played.clear();
