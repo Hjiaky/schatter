@@ -1,8 +1,8 @@
 // The tones of voice: someone comes, goes, shares their screen or pokes, and one's own microphone
 // and headphones go off and on. Each family has a sound of its own kind, to be told apart without
-// looking: people are two soft notes (up: came, down: left), a screen is a bright chord that swells
-// up, a poke is a small bell struck twice, the microphone two dry knocks on wood, the headphones
-// one long glide.
+// looking: people are two soft notes (up: came, down: left), a screen is a short note twice and a
+// higher one that rings, a poke is a small bell struck twice, the microphone two dry knocks on
+// wood, the headphones one long glide.
 //
 // What they are made of is in `data/tones.json`, which the native client reads too
 // (`native/src/tones.rs`); both make the same samples of it.
