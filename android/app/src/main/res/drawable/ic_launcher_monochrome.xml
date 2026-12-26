@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The same in one colour, which the launcher gives it (themed icons): only what is covered counts. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="64"
+    android:viewportHeight="64">
+    <group android:translateX="1" android:translateY="-1" android:pivotX="31" android:pivotY="33" android:scaleX="0.76" android:scaleY="0.76">
+        <path
+            android:pathData="M20,24 L44,20 L40,44 L18,46Z"
+            android:strokeColor="#99FFFFFF"
+            android:strokeWidth="2"
+            android:strokeLineJoin="round" />
+        <path android:fillColor="#FFFFFF" android:pathData="M20,24m-6,0a6,6 0,1 1,12 0a6,6 0,1 1,-12 0" />
+        <path android:fillColor="#FFFFFF" android:pathData="M44,20m-4,0a4,4 0,1 1,8 0a4,4 0,1 1,-8 0" />
+        <path android:fillColor="#FFFFFF" android:pathData="M40,44m-7,0a7,7 0,1 1,14 0a7,7 0,1 1,-14 0" />
+        <path android:fillColor="#FFFFFF" android:pathData="M18,46m-3.5,0a3.5,3.5 0,1 1,7 0a3.5,3.5 0,1 1,-7 0" />
+    </group>
+</vector>

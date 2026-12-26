@@ -1,0 +1,73 @@
+# The Android app's Rust side: the shared core (`../../core`) behind a small
+# door for Kotlin. A workspace of its own, as `native/` is, so that neither
+# its lock file nor its targets touch the server's.
+[workspace]
+resolver = "2"
+# Not a member, so that no check builds its tests (see its Cargo.toml).
+exclude = ["sound"]
+
+[package]
+name = "schatter-android"
+description = "The Schatter core for the Android app: connections, state and voice behind JNI"
+version = "0.3.0"
+edition = "2024"
+rust-version = "1.95"
+license = "AGPL-3.0-or-later"
+repository = "https://github.com/hjiaky/schatter"
+publish = false
+
+[lib]
+name = "schatter_android"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+schatter-core = { path = "../../core" }
+schatter-proto = { path = "../../proto" }
+# Opus, the mixer and its jitter queues; not the sound card, which is Android's.
+schatter-audio = { path = "../../native/crates/audio", default-features = false }
+schatter-gate = { path = "../../native/crates/gate" }
+# The pictures out of cases.
+schatter-skin = { path = "../../native/crates/skin" }
+# Sound files of the soundboard, read by the native client's reader.
+schatter-sound = { path = "sound" }
+jni = { version = "0.21", default-features = false }
+log = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+# The address of a link as a browser reads it: for the native client's parser.
+url = "2"
+# Dice for what means nothing in an opening: for the native client's unbox.rs.
+getrandom = "0.4"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "io-util"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+android_logger = { version = "0.15", default-features = false }
+
+[dev-dependencies]
+tempfile = "3"
+# Reads the browser's pictures that `src/skin.rs` is held to.
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+schatter-server = { path = "../../server" }
+clap = { version = "4", features = ["derive", "env"] }
+# Servers that lie (`tests/hostile.rs` and others): the version the core has.
+futures-util = "0.3"
+tokio-tungstenite = "0.30"
+
+[patch.crates-io]
+# As in `native/`: with resvg as released, the pictures out of cases do not
+# come out as the web client's (third_party/resvg/SCHATTER.md).
+resvg = { path = "../../third_party/resvg" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"
+
+# The tests encrypt and run Opus: with no optimisation both are far too slow.
+[profile.dev.package."*"]
+opt-level = 2
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"

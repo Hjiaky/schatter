@@ -22,12 +22,16 @@
 //! has an end, and a frame that does not decode is dropped.
 
 mod codec;
+#[cfg(feature = "devices")]
 mod devices;
+#[cfg_attr(not(feature = "devices"), allow(dead_code))]
 mod echo;
 mod mixer;
+#[cfg(feature = "devices")]
 mod recover;
 
 pub use codec::{MonoDecoder, VoiceEncoder, decode_mono, purity};
+#[cfg(feature = "devices")]
 pub use devices::{Backend, Devices, OnFrame, Status, Tended, Told, choose, names};
 pub use echo::EchoCanceller;
 pub use mixer::{FILES, Mixer};
@@ -50,6 +54,7 @@ use std::sync::{Mutex, MutexGuard};
 /// where nothing else in the process holds COM (the tests; the program's
 /// window does). So COM is held open for the life of the process, once,
 /// before cpal is first asked.
+#[cfg(feature = "devices")]
 pub(crate) fn host() -> cpal::Host {
     #[cfg(windows)]
     {

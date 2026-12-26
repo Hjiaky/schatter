@@ -7,9 +7,15 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+[features]
+default = ["devices"]
+# The sound card by way of cpal. The Android app (`android/rust`) goes
+# without: there the system's own recorder and player do that.
+devices = ["dep:cpal"]
+
 [dependencies]
 opus = "0.4"
-cpal = "0.15"
+cpal = { version = "0.15", optional = true }
 # WebRTC's echo canceller (AEC3), in Rust: what a browser does to the microphone.
 aec3 = { version = "0.4", default-features = false }
 log = "0.4"
