@@ -5669,6 +5669,38 @@ fn share_summary_words(what: &str, pointer: bool, sound: bool) -> String {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn of_the_invites_a_server_lists_ones_own_open_ones_are_shown() {
+        let invite = |code: &str, by: &str, max: Option<u32>, uses: u32, end: Option<i64>| {
+            schatter_core::wire::InviteInfo {
+                code: code.into(),
+                created_by: by.into(),
+                created_at: 0,
+                max_uses: max,
+                uses,
+                expires_at: end,
+            }
+        };
+        let all = [
+            invite("good", "me", None, 9, None),
+            invite("once", "me", Some(1), 0, Some(200)),
+            invite("used", "me", Some(1), 1, None),
+            invite("over", "me", None, 0, Some(100)),
+            invite("theirs", "mo", None, 0, None),
+        ];
+        let codes = |me: Option<&str>| -> Vec<String> {
+            super::open_invites(&all, me, 100)
+                .into_iter()
+                .map(|i| i.code)
+                .collect()
+        };
+        assert_eq!(codes(Some("me")), ["good", "once"]);
+        assert!(codes(None).is_empty());
+        // However many a server lists, there is an end.
+        let many = vec![all[0].clone(); 5000];
+        assert_eq!(super::open_invites(&many, Some("me"), 0).len(), 1000);
+    }
+
+    #[test]
     fn a_folder_path_is_cut_into_steps() {
         assert!(crumbs("/").is_empty());
         assert_eq!(crumbs("/maps"), vec![("maps".into(), "/maps".into())]);

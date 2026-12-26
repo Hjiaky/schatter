@@ -3065,14 +3065,19 @@ impl Client {
                 }
                 s.reacted.deleted(id);
             }
-            Frame::Notify { scope, level } => match level {
-                Some(level) => {
-                    s.prefs.insert(scope.clone(), level.clone());
+            Frame::Notify { scope, level } => {
+                match level {
+                    Some(level) => {
+                        s.prefs.insert(scope.clone(), level.clone());
+                    }
+                    None => {
+                        s.prefs.remove(scope);
+                    }
                 }
-                None => {
-                    s.prefs.remove(scope);
+                if trace {
+                    println!("TRACE notify {}", level.as_deref().unwrap_or("default"));
                 }
-            },
+            }
             Frame::DmSettings { blocked, dm_open } => {
                 s.blocked = blocked.clone();
                 s.dm_open = *dm_open;

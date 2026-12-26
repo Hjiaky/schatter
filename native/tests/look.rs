@@ -2188,3 +2188,159 @@ async fn a_guest_in_the_lobby_who_becomes_a_member() {
     })
     .await;
 }
+
+/// What the owner of a server does with links, files and conversations:
+/// an invite made and ended where it is made, a file sent for an hour
+/// only, and the messages of one person made quiet and heard again. Two
+/// people of one name are in the list of members by their names.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a display with a window manager and xdotool: run ./e2e.sh"]
+async fn an_invite_ended_a_file_for_an_hour_and_a_quiet_conversation() {
+    let _alone = ONE_WINDOW.lock().await;
+    let scratch = std::env::temp_dir().join(format!("schatter-hour-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::create_dir_all(&scratch).unwrap();
+    let (url, claim) = server(scratch.join("server"), "Quay").await;
+    let app_dir = scratch.join("app");
+    let mut app = App::start(
+        &[
+            "--address",
+            &url,
+            "--claim",
+            &claim.unwrap(),
+            "--name",
+            "Mo",
+        ],
+        &app_dir,
+    );
+    app.expect("online", |l| l.starts_with("TRACE online Quay"))
+        .await;
+    app.expect("ready", |l| l.starts_with("TRACE ready")).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+
+    // The invite dialog, from the server's menu.
+    click(209, 105);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    click(225, 151);
+    app.expect("the invite dialog", |l| l == "TRACE dialog invite")
+        .await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    click(930, 503);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    // Copied, it lets in two people of one name.
+    click(950, 451);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let copied = Command::new("xclip")
+        .args(["-selection", "clipboard", "-o"])
+        .output()
+        .expect("xclip is installed");
+    let link = String::from_utf8(copied.stdout).unwrap();
+    let code = link.split("#invite=").nth(1).unwrap().to_owned();
+    let join = |name: &'static str, code: String| {
+        let mut options = Options::new(&url);
+        options.invite = Some(code);
+        async move { Session::connect(&Identity::generate(name).unwrap(), &options).await }
+    };
+    let (mut kajo, ready) = join("Kajo", code.clone()).await.unwrap();
+    let (_other, _) = join("Kajo", code.clone()).await.unwrap();
+    app.expect("the two of one name", |l| l == "TRACE namesakes 2")
+        .await;
+    screenshot("hour-1-invite");
+    // Ended where it was made: gone from the list and the field, and it
+    // lets nobody in any more.
+    click(950, 629);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    screenshot("hour-2-ended");
+    assert!(
+        join("Late", code).await.is_err(),
+        "an invite that was ended still lets someone in"
+    );
+    xdotool(&["key", "Escape"]);
+
+    // A file from the clipboard, as a file manager copies one.
+    let note = scratch.join("note.txt");
+    std::fs::write(&note, "for an hour\n").unwrap();
+    let list = scratch.join("uris");
+    std::fs::write(&list, format!("file://{}\r\n", note.display())).unwrap();
+    let held = Command::new("xclip")
+        .args(["-selection", "clipboard", "-t", "text/uri-list", "-i"])
+        .arg(&list)
+        .status()
+        .expect("xclip is installed");
+    assert!(held.success());
+    click(800, 887);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    xdotool(&["key", "ctrl+v"]);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    click(604, 799);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    screenshot("hour-3-choices");
+    click(604, 700);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    screenshot("hour-4-chosen");
+    xdotool(&["key", "Return"]);
+    let meta = wait(&mut kajo, "the file", |f| match f {
+        Frame::Message { m } if !m.files.is_empty() => m.meta.clone(),
+        _ => None,
+    })
+    .await;
+    let meta: serde_json::Value = serde_json::from_str(&meta).unwrap();
+    assert_eq!(meta["ttl"], 3600, "{meta}");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    screenshot("hour-5-sent");
+
+    // A conversation with one of them.
+    let mo = ready
+        .members
+        .iter()
+        .find(|m| m.name == "Mo")
+        .unwrap()
+        .id
+        .clone();
+    kajo.request(Request::DmOpen { user: mo }).await.unwrap();
+    let dm = wait(&mut kajo, "the conversation", |f| match f {
+        Frame::Dm { dm } => Some(dm.channel.clone()),
+        _ => None,
+    })
+    .await;
+    kajo.say(&dm, "Do you have a minute?", None).await.unwrap();
+    app.expect("the direct message", |l| {
+        l.contains("Kajo signed Do you have a minute?")
+    })
+    .await;
+    click(132, 105);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    xdotool(&["mousemove", "260", "157"]);
+    xdotool(&["click", "3"]);
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    screenshot("hour-6-menu");
+    // Quiet: what they write is counted, and nothing else is told of it.
+    click(350, 293);
+    app.expect("the conversation quiet", |l| l == "TRACE notify none")
+        .await;
+    xdotool(&["mousemove", "260", "157"]);
+    xdotool(&["click", "3"]);
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    screenshot("hour-7-quiet");
+    click(350, 293);
+    app.expect("the conversation heard again", |l| {
+        l == "TRACE notify default"
+    })
+    .await;
+
+    // An admin whose name someone else has too: the list says the name,
+    // and the start of the key under it.
+    xdotool(&["mousemove", "260", "157"]);
+    xdotool(&["click", "3"]);
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    click(320, 365);
+    wait(&mut kajo, "being an admin", |f| match f {
+        Frame::Member { member } if member.name == "Kajo" && member.role == Role::Admin => Some(()),
+        _ => None,
+    })
+    .await;
+    click(132, 163);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    screenshot("hour-8-members");
+    let _ = std::fs::remove_dir_all(&scratch);
+}
