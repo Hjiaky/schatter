@@ -33,7 +33,7 @@ the server and gets the same changes as soon as the server is updated.
   soft notes, up or down. Someone shares their screen: a short note twice
   and a higher one after it. A poke: a small bell, struck twice. Your
   microphone off and on: two dry knocks. Your headphones off and on: one
-  long glide. In the browser, the app and the Rust client.
+  long glide. In the browser, the app, the Rust client and on Android.
 
 **Rust client**
 - Whoever watches your screen sees it as it is now. A share of more than

@@ -1,12 +1,14 @@
 //! The tones of voice, as the web client plays them (`lib/tones.ts`, which
-//! says what each family sounds like and why). What they are made of is read
-//! from the same file, and both make the same samples of it.
+//! says what each family sounds like and why), for the desktop client and
+//! the Android app. What they are made of is read from the same file, and
+//! all make the same samples of it.
 
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
-/// One tone.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// One tone, by its name in lower case where it is read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Tone {
     Join,
     Leave,
@@ -59,7 +61,7 @@ struct Note {
 
 /// Part of the program, not of what anyone sends: the tests read all of it.
 static MADE: LazyLock<Made> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("../../client/src/data/tones.json"))
+    serde_json::from_str(include_str!("../../../../client/src/data/tones.json"))
         .expect("the program's own tones")
 });
 

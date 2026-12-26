@@ -4,8 +4,8 @@
 // higher one that rings, a poke is a small bell struck twice, the microphone two dry knocks on
 // wood, the headphones one long glide.
 //
-// What they are made of is in `data/tones.json`, which the native client reads too
-// (`native/src/tones.rs`); both make the same samples of it.
+// What they are made of is in `data/tones.json`, which the native client and the Android app read
+// too (`native/crates/audio/src/tones.rs`); all make the same samples of it.
 import made from '../data/tones.json' with { type: 'json' };
 
 export type ToneKind = keyof typeof made.tones;

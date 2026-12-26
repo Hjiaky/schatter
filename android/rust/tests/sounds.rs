@@ -381,12 +381,13 @@ async fn a_tone_is_heard_and_not_sent() {
         assert!(!gus.engine.sound.playing());
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     }
-    assert!(loudest > 0.4, "{loudest}");
-    // For when there is no call: 0.16 s of 16 bits.
+    // As loud as this tone gets: 0.45 of half the full scale.
+    assert!((0.15..=0.25).contains(&loudest), "{loudest}");
+    // For when there is no call: 0.41 s of 16 bits.
     let pcm = schatter_android::sounds::tone("join", "0.6");
     assert_eq!(
         pcm["pcm"].as_str().unwrap().len(),
-        (7_680 * 2 * 4usize).div_ceil(3)
+        (19_680 * 2 * 4usize).div_ceil(3)
     );
     assert!(schatter_android::sounds::tone("nothing", "1").is_null());
 }

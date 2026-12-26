@@ -39,7 +39,6 @@ mod sounds;
 mod stage;
 mod store;
 mod toast;
-mod tones;
 mod ui;
 mod unbox;
 mod update;

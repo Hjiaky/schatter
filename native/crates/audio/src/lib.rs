@@ -29,12 +29,14 @@ mod echo;
 mod mixer;
 #[cfg(feature = "devices")]
 mod recover;
+mod tones;
 
 pub use codec::{MonoDecoder, VoiceEncoder, decode_mono, purity};
 #[cfg(feature = "devices")]
 pub use devices::{Backend, Devices, OnFrame, Status, Tended, Told, choose, names};
 pub use echo::EchoCanceller;
 pub use mixer::{FILES, Mixer};
+pub use tones::Tone;
 
 /// Sample rate of everything in this crate, in Hz.
 pub const RATE: u32 = 48_000;

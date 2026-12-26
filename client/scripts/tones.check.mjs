@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { RATE, TONES, toneSamples } from '../src/lib/tones.ts';
 
-// Samples, loudness (RMS) and sample 4000: `native/src/tones.rs` has the same numbers.
+// Samples, loudness (RMS) and sample 4000: `native/crates/audio/src/tones.rs` has the same numbers.
 const MADE = {
   join: [19680, 0.11415, -0.05506],
   leave: [24480, 0.18846, -0.16833],

@@ -3450,14 +3450,14 @@ impl Client {
     fn cue(&self, cue: Cue) {
         if self.prefs.sounds {
             let tone = match cue {
-                Cue::Join => crate::tones::Tone::Join,
-                Cue::Leave => crate::tones::Tone::Leave,
-                Cue::Stream => crate::tones::Tone::Stream,
-                Cue::Poke => crate::tones::Tone::Poke,
-                Cue::Mute => crate::tones::Tone::Mute,
-                Cue::Unmute => crate::tones::Tone::Unmute,
-                Cue::Deafen => crate::tones::Tone::Deafen,
-                Cue::Undeafen => crate::tones::Tone::Undeafen,
+                Cue::Join => schatter_audio::Tone::Join,
+                Cue::Leave => schatter_audio::Tone::Leave,
+                Cue::Stream => schatter_audio::Tone::Stream,
+                Cue::Poke => schatter_audio::Tone::Poke,
+                Cue::Mute => schatter_audio::Tone::Mute,
+                Cue::Unmute => schatter_audio::Tone::Unmute,
+                Cue::Deafen => schatter_audio::Tone::Deafen,
+                Cue::Undeafen => schatter_audio::Tone::Undeafen,
             };
             self.send(Cmd::Cue {
                 tone,

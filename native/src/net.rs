@@ -266,7 +266,7 @@ pub enum Cmd {
     },
     /// A tone, at a volume of 0 to 1.
     Cue {
-        tone: crate::tones::Tone,
+        tone: schatter_audio::Tone,
         volume: f32,
     },
     /// The sound of a case being opened (`crate::unbox`), played here

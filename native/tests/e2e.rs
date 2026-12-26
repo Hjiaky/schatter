@@ -1526,7 +1526,10 @@ async fn the_program_from_the_outside() {
         l.starts_with("TRACE gate ") && l.contains("Voice")
     })
     .await;
-    bot.run(Duration::from_millis(400)).await;
+    // The tone that said the microphone is on again is taken out of it, as
+    // an echo would be, and for that moment this one is not steady: the
+    // gate takes some two seconds to know it for what it is again.
+    bot.run(Duration::from_secs(3)).await;
     let before = bot.audio[&track].len();
     bot.run(Duration::from_secs(2)).await;
     assert!(
@@ -1819,8 +1822,9 @@ async fn the_program_from_the_outside() {
     let (twin_session, _) = Session::connect(&twin, &Options::new(&server.url()))
         .await
         .unwrap();
-    let mut twin_call = Call::join(&twin_session.handle(), &second).await.unwrap();
+    // Before it joins: the program may be told before that is done here.
     app.forget();
+    let mut twin_call = Call::join(&twin_session.handle(), &second).await.unwrap();
     app.expect(&mut bot, "being moved out", |l| {
         l == "TRACE voice closed moved"
     })
