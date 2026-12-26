@@ -1477,7 +1477,7 @@ Added on 2026-12-24, after the counts at the top were taken.
 
 ### Cases: Collection.svelte, CaseOpening.svelte, GiftCases.svelte, ItemGrid.svelte, SkinBand.svelte, cases.ts, skin.ts, unbox.ts
 
-Native has all of it: the UI in `native/src/ui/cases.rs` (dialog, scene, gift, news), the skin picture in `native/src/skin.rs`, the opening's plan and sounds in `native/src/unbox.rs`. The core carries the wire: `Request::CaseOpen/CaseWear/CaseDrop` (core/src/wire.rs:307-320), `Action::Cases/CaseGift` (wire.rs:463-475), `Member.skin/card` (wire.rs:595-604), `CaseState` (wire.rs:676-730).
+Native has all of it: the UI in `native/src/ui/cases.rs` (dialog, scene, gift, news), the skin picture in `native/crates/skin` (kept by `native/src/skin.rs`), the opening's plan and sounds in `native/src/unbox.rs`. The core carries the wire: `Request::CaseOpen/CaseWear/CaseDrop` (core/src/wire.rs:307-320), `Action::Cases/CaseGift` (wire.rs:463-475), `Member.skin/card` (wire.rs:595-604), `CaseState` (wire.rs:676-730).
 
 | Feature | Electron (file:line) | Native (file:line) | Status | What is missing | Size |
 |---|---|---|---|---|---|
@@ -1496,7 +1496,7 @@ Native has all of it: the UI in `native/src/ui/cases.rs` (dialog, scene, gift, n
 | Preview of one's own card with what it shows (picture covers / wearing / plain), "Take off" | Collection.svelte:339-366 | native/src/ui/cases.rs:1975-2062 (`mine_view`) | present | - | - |
 | How cases are earned: minutes in voice, per-day cap, today's count, whether one's group earns, timer with progress (running/paused/done) | Collection.svelte:372-398 | native/src/ui/cases.rs:2064-2145 (`how_view`) | present | - | - |
 | Gift cases (owner): member select (or fixed member from the person menu), count 1..limit, Give, result/refusal text | GiftCases.svelte:17-74; Dlg:363, 396-398 | native/src/ui/cases.rs:804-860, 1117-1250; native/src/ui/members.rs:1025-1028 | present | The count is a number field (`dialogs::number_box`); where it is none or above the limit the button says "Give cases" and does nothing, as the web's | - |
-| Skin band on every card: generated picture by seed/tier/heat (5 tiers, finishes, foil/glare) | SkinBand.svelte; skin.ts:7-103, 487; UC:62 | native/src/ui/cases.rs:860-930 (`band`, `card_picture`); native/src/skin.rs | present | - | - |
+| Skin band on every card: generated picture by seed/tier/heat (5 tiers, finishes, foil/glare) | SkinBand.svelte; skin.ts:7-103, 487; UC:62 | native/src/ui/cases.rs:860-930 (`band`, `card_picture`); native/crates/skin | present | - | - |
 | What moves over a band: the gloss under the pointer, the foil drifting and following the pointer, the stars of gold twinkling; still under less motion | SkinBand.svelte:27-34, 36-44, 80-140; skin.ts:38-52 | native/src/ui/sheen.rs (live values, one tick ten times a second, eight bands at most); native/src/ui/cases.rs (`band`) | present | laid over, not blended (`overlay`, `color-dodge`): LOOK.md; still too while the window is behind others | - |
 | Case news notice at the top (time / gift), Show / Dismiss | Pk:22-47 | native/src/ui/cases.rs:1022-1080 | present | - | - |
 ## Inventory: settings, dialogs, channel settings, moderation, changelog

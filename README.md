@@ -26,8 +26,9 @@ one small program.
 </table>
 
 **Status: early.** What a community needs every day works end to end: text with
-files, direct messages, voice, screen sharing, moderation, a desktop app. Not
-built: camera video, search, end-to-end encryption, mobile apps, federation.
+files, direct messages, voice, screen sharing, moderation, a desktop app, an
+app for Android. Not built: camera video, search, end-to-end encryption, an
+app for iPhones, federation.
 See the [roadmap](docs/ARCHITECTURE.md#roadmap).
 
 ## What it does today
@@ -93,6 +94,10 @@ See the [roadmap](docs/ARCHITECTURE.md#roadmap).
   nearly everything the web client does. Its first release is new, and nobody
   has used it on a Windows desktop yet; see
   [native/RELEASE.md](native/RELEASE.md).
+- **An app for Android** in Kotlin on the same Rust core as the native client,
+  with the web client's themes and words. It has no games and cannot share its
+  own screen. It is new, and has been tested without a phone only; see
+  [android/README.md](android/README.md).
 - **English and German.**
 - **Nothing phones home.** No telemetry, CDN, external fonts or external
   STUN/TURN servers.

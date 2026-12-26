@@ -91,7 +91,7 @@ fn ids<'a>(ids: impl IntoIterator<Item = &'a String>) -> bool {
 
 /// A frame from the client. The signed ones are easier made with the
 /// methods of [`crate::Handle`], which sign.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum Request {
     Hello {
@@ -536,7 +536,7 @@ pub enum Action {
 
 // -------------------------------------------------------------- received
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ServerInfo {
     pub id: String,
     pub name: String,
@@ -583,7 +583,7 @@ impl ServerInfo {
 
 /// The server's limits. A server that names none has those of the first
 /// version of the protocol.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Limits {
     pub content: usize,
@@ -655,7 +655,7 @@ impl Default for Limits {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Member {
     pub id: String,
     pub name: String,
@@ -687,7 +687,7 @@ pub struct Member {
 /// What an item looks like follows from these three; how is the
 /// program's business. `tier` is a rank from 0, the commonest, to
 /// [`MAX_TIER`]; `heat` is 0 to [`MAX_HEAT`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Skin {
     pub tier: u32,
     pub seed: u32,
@@ -719,7 +719,7 @@ impl Skin {
 }
 
 /// An item out of a case.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Item {
     pub id: String,
     pub tier: u32,
@@ -744,7 +744,7 @@ impl Item {
 
 /// What this member has of cases apart from the items: what a `cases`
 /// frame says each time something changes.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CaseCounts {
     /// Unopened cases.
     #[serde(default)]
@@ -762,7 +762,7 @@ pub struct CaseCounts {
 
 /// What this member has of cases, whole; told to them alone, in `ready`
 /// and nowhere else.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CaseState {
     /// Unopened cases.
     #[serde(default)]
@@ -813,7 +813,7 @@ impl Member {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Sound {
     pub id: String,
     pub name: String,
@@ -823,7 +823,7 @@ pub struct Sound {
     pub file: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SoundSlots {
     pub member: u32,
@@ -832,14 +832,14 @@ pub struct SoundSlots {
     pub admin: u32,
 }
 
-#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Soundboard {
     pub slots: SoundSlots,
     pub sounds: Vec<Sound>,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Presence {
     pub user: String,
     pub joined_at: i64,
@@ -853,7 +853,7 @@ pub struct Presence {
     pub voice: Option<VoiceLink>,
 }
 
-#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct VoiceLink {
     pub since: i64,
@@ -866,7 +866,7 @@ pub struct VoiceLink {
     pub rate_down: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Dm {
     pub channel: String,
     pub peer: String,
@@ -881,7 +881,7 @@ pub struct Dm {
     pub archived: Option<i64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Group {
     pub id: String,
     pub name: String,
@@ -889,7 +889,7 @@ pub struct Group {
     pub color: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ban {
     pub user: String,
     #[serde(default)]
@@ -902,7 +902,7 @@ pub struct Ban {
     pub reason: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InviteInfo {
     pub code: String,
     pub created_by: String,
@@ -915,7 +915,7 @@ pub struct InviteInfo {
     pub expires_at: Option<i64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MemberInfo {
     pub user: String,
     pub name: String,
@@ -928,7 +928,7 @@ pub struct MemberInfo {
 }
 
 /// An entry of the audit log.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuditEntry {
     pub seq: i64,
     pub id: String,
@@ -941,11 +941,11 @@ pub struct AuditEntry {
     /// Whether `actor` signed this entry (see [`crate::verify::audit`]):
     /// `None` where nothing is signed, so that only the server says the
     /// actor did it. Not from the server: filled in here.
-    #[serde(skip)]
+    #[serde(skip_deserializing)]
     pub verified: Option<bool>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MemberName {
     pub id: String,
     pub name: String,
@@ -955,7 +955,7 @@ pub struct MemberName {
     pub bot: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Channel {
     pub id: String,
     pub name: String,
@@ -995,14 +995,14 @@ impl Channel {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileRef {
     pub id: String,
     pub h: String,
     pub n: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileEntry {
     pub id: String,
     /// Which channel it is in: always there in the list of all channels,
@@ -1021,13 +1021,13 @@ pub struct FileEntry {
     pub msg: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Storage {
     pub used: i64,
     pub quota: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Message {
     pub seq: i64,
     pub id: String,
@@ -1051,7 +1051,7 @@ pub struct Message {
     /// filled in here, for every message that passes through a
     /// [`crate::Session`]. A server can withhold or reorder messages; one
     /// that puts words in someone's mouth is shown up by this.
-    #[serde(skip)]
+    #[serde(skip_deserializing)]
     pub verified: bool,
 }
 
@@ -1105,7 +1105,7 @@ impl Message {
 /// An ephemeral message: passed on to whoever was connected, kept by
 /// nobody. A [`crate::Session`] passes on only those its author signed and
 /// that are of now; see [`crate::ephemeral`].
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ephemeral {
     pub id: String,
     pub channel: String,
@@ -1124,13 +1124,13 @@ pub struct Ephemeral {
     pub at: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Edit {
     pub ts: i64,
     pub sig: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReactionCount {
     pub e: String,
     pub n: u32,
@@ -1138,7 +1138,7 @@ pub struct ReactionCount {
     pub me: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Reaction {
     pub user: String,
     pub emoji: String,
@@ -1146,7 +1146,7 @@ pub struct Reaction {
     pub sig: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VoiceState {
     pub user: String,
     /// `None`: the user left voice.
@@ -1209,7 +1209,7 @@ impl Group {
 }
 
 /// The m-lines of a `voice_offer` that wait for this client's screen.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScreenSlots {
     pub video: String,
     #[serde(default)]
@@ -1218,7 +1218,7 @@ pub struct ScreenSlots {
 
 /// Everything a member is told on arrival, and again whenever what they may
 /// see changes: the client rebuilds from it.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Ready {
     pub me: Member,
     pub server: ServerInfo,
@@ -1294,7 +1294,7 @@ impl Ready {
 }
 
 /// A frame from the server.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum Frame {
     Challenge {
@@ -1469,7 +1469,7 @@ pub enum Frame {
         by: String,
         ts: i64,
         sig: String,
-        #[serde(skip)]
+        #[serde(skip_deserializing)]
         verified: bool,
     },
     Purged {
@@ -1965,5 +1965,42 @@ mod limits_tests {
         assert_eq!(silent.reason, 200);
         assert_eq!(Limits::default().reason, 200);
         assert!(serde_json::from_str::<Limits>(r#"{"reason":-1}"#).is_err());
+    }
+}
+
+#[cfg(test)]
+mod passed_on {
+    use super::*;
+
+    /// A frame is written out again for a program in another language (the
+    /// Android app), with what this side found out about its signature; a
+    /// server that writes that itself is not believed.
+    #[test]
+    fn what_was_checked_is_said_on_and_never_read() {
+        let text = r#"{"t":"message","m":{"seq":1,"id":"a","channel":"c","author":"b",
+            "content":"x","ts":1,"at":1,"sig":"","verified":true}}"#;
+        let mut frame = Frame::parse(text).unwrap();
+        let Frame::Message { m } = &mut frame else {
+            panic!("not a message")
+        };
+        assert!(!m.verified);
+        m.verified = true;
+        let out = serde_json::to_value(&frame).unwrap();
+        assert_eq!(out["t"], "message");
+        assert_eq!(out["m"]["verified"], true);
+
+        let audit = r#"{"t":"audit","entries":[{"seq":1,"id":"a","actor":"b","ts":1,"at":1,
+            "act":"{}","verified":true}]}"#;
+        let Frame::Audit { entries, .. } = Frame::parse(audit).unwrap() else {
+            panic!("not an audit")
+        };
+        assert_eq!(entries[0].verified, None);
+
+        let gone = r#"{"t":"deleted","channel":"c","id":"a","by":"b","ts":1,"sig":"",
+            "verified":true}"#;
+        let Frame::Deleted { verified, .. } = Frame::parse(gone).unwrap() else {
+            panic!("not a deletion")
+        };
+        assert!(!verified);
     }
 }
