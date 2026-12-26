@@ -398,6 +398,13 @@ try {
       await page.waitForTimeout(300);
       await add();
       await page.getByTestId('composer').fill('');
+      // A file that waits to be sent, where one can be attached, and what is asked of it.
+      if (await page.getByTestId('attach-file').count()) {
+        await page.getByTestId('attach-file').setInputFiles({ name: 'waits.txt', mimeType: 'text/plain', buffer: Buffer.from('waits\n') });
+        await page.getByTestId('chip').waitFor();
+        await add();
+        await page.getByTestId('chip-remove').click();
+      }
       await page.getByTestId('server-menu').click();
       await add();
       await page.getByTestId('menu-rename').click();

@@ -15143,10 +15143,12 @@ async fn who_joined_before_there_was_guest_mode_sees_from_the_day_they_came() {
     owner.recv_t("message").await;
     stop(&dir).await;
     let db = database(&server);
-    // As version 16 left it: without what 17 and 18 brought.
+    // As version 16 left it: without what 17 to 19 brought.
     db.execute_batch(
         "ALTER TABLE users DROP COLUMN join_seq;
          ALTER TABLE users DROP COLUMN bot;
+         DROP INDEX files_expires;
+         ALTER TABLE files DROP COLUMN expires;
          DELETE FROM meta WHERE key = 'guests';
          PRAGMA user_version = 16;",
     )
