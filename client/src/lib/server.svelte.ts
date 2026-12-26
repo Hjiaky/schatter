@@ -56,7 +56,7 @@ import {
   type VoiceState,
 } from './protocol';
 import { commandsIn } from './commands';
-import { CHECKED_MAX, SLOWED, THUMB_MAX, bodyUpTo, filedAs, filesLabel, mediaType, parseMetaFiles, pictureType, safeFileName, sha256Hex, stripMetadata, thumbnail } from './files';
+import { CHECKED_MAX, SLOWED, THUMB_MAX, bodyUpTo, filedAs, filesLabel, heldType, mediaType, parseMetaFiles, pictureType, safeFileName, sentType, sha256Hex, stripMetadata, thumbnail } from './files';
 import { NO_CASES, applyCases, mendMember, readCases, readCasesGroup, readGain, readItem } from './cases';
 import { CHANNEL_ID, MSG_ID, USER_ID, readFrame } from './frames';
 import { snippet } from './inbox';
@@ -2450,7 +2450,7 @@ export class ServerConn {
         n: safeFileName(file.name),
         s: file.size,
         h: await sha256Hex(bytes[i]),
-        m: (file.type || 'application/octet-stream').slice(0, 100),
+        m: sentType(file),
         ...(spoiler ? { sp: true as const } : {}),
       })),
     );
@@ -2470,7 +2470,7 @@ export class ServerConn {
       at: ts,
       until: ts + ttl * 1000,
       // What we send, we can see: the type comes from the bytes, as for every file shown.
-      files: listed.map((f, i) => ({ ...f, got: 0, url: URL.createObjectURL(new Blob([bytes[i]], { type: pictureType(bytes[i]) })) })),
+      files: listed.map((f, i) => ({ ...f, got: 0, url: URL.createObjectURL(new Blob([bytes[i]], { type: heldType(bytes[i], f) })) })),
       mine: true,
       sending: true,
     });
@@ -2688,7 +2688,7 @@ export class ServerConn {
       f.error = t('core.file.notSigned');
       return;
     }
-    f.url = URL.createObjectURL(new Blob([bytes], { type: pictureType(bytes) }));
+    f.url = URL.createObjectURL(new Blob([bytes], { type: heldType(bytes, f) }));
     this.ephKept += f.s;
     if (item.files.every((x) => x.url || x.error)) this.ephParts.delete(item.id);
   }
@@ -2770,8 +2770,8 @@ export class ServerConn {
 
   /**
    * The same for sound and film, to be played from what was checked and not from the server's
-   * address: under the type its sender signed if that is one of the two, which a player needs
-   * and which makes no page of it.
+   * address: under the type it is played as (`playedType`), which a player needs and which makes no
+   * page of it.
    */
   async checkedMedia(hash: string, name: string, type: string): Promise<string> {
     return URL.createObjectURL(await this.checkedBlob(hash, name, CHECKED_MAX, mediaType(type) ?? undefined));
@@ -2968,7 +2968,7 @@ export class ServerConn {
     const lead = thumb?.blob.size ?? 0;
     if (thumb) await this.transfer(channelId, thumb.blob, thumbHash!, opts.signal, (n) => opts.onProgress(n, total));
     await this.transfer(channelId, new Blob([bytes as BlobPart]), h, opts.signal, (n) => opts.onProgress(lead + n, total));
-    const out: MetaFile = { h, n: safeFileName(file.name), s: bytes.length, m: (file.type || 'application/octet-stream').slice(0, 100) };
+    const out: MetaFile = { h, n: safeFileName(file.name), s: bytes.length, m: sentType(file) };
     if (thumb) Object.assign(out, { w: thumb.w, ht: thumb.h, t: thumbHash });
     if (opts.spoiler) out.sp = true;
     return out;
